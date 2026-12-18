@@ -20862,6 +20862,122 @@ async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_cle
 }
 
 #[gpui::test]
+async fn provider_settings_protocol_override_persists_and_shows_fallback_warning_banner(
+    cx: &mut TestAppContext,
+) {
+    use nmd_protocol::provider::ProviderApiProtocol;
+
+    use crate::app_state::ProviderModelNotice;
+
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
+
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+
+    let (overlays, settings_dialog, store) = view.read_with(visual_cx, |main_view, _| {
+        (
+            main_view.overlays().clone(),
+            main_view.settings_dialog().clone(),
+            main_view.state().clone(),
+        )
+    });
+
+    overlays.update(visual_cx, |overlays, cx| {
+        overlays.open_settings(cx);
+    });
+
+    let panel = settings_dialog.update(visual_cx, |dlg, cx| {
+        dlg.set_section_for_test(SettingsSection::Providers, cx);
+
+        dlg.providers_panel_for_test().clone()
+    });
+
+    visual_cx.run_until_parked();
+
+    let codex_id = ProviderId::from("codex");
+
+    panel.update(visual_cx, |panel, cx| {
+        panel.select_provider_for_test(codex_id.clone(), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.update(|window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.set_api_endpoint_input_for_test("https://anthropic-proxy.example", window, cx);
+            panel.set_api_protocol_for_test(Some(ProviderApiProtocol::Anthropic), cx);
+        });
+    });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            store.read_with(vcx, |store, _| {
+                store.provider_by_id(&codex_id).is_some_and(|p| {
+                    p.options.custom_api_protocol() == Some(ProviderApiProtocol::Anthropic)
+                        && p.options.custom_api_endpoint() == "https://anthropic-proxy.example"
+                })
+            })
+        })
+        .await,
+        "protocol override and endpoint should persist in store"
+    );
+
+    // Setting a fallback notice surfaces the warning banner inside the Models section without
+    // bumping data_revision, settings_revision, or providers_revision.
+    let (data_rev_before, settings_rev_before, providers_rev_before) =
+        store.read_with(visual_cx, |store, _| {
+            (
+                store.data_revision(),
+                store.settings_revision(),
+                store.providers_revision(),
+            )
+        });
+
+    store.update(visual_cx, |store, cx| {
+        store.set_provider_model_notice(
+            codex_id.clone(),
+            Some(ProviderModelNotice::FallbackWarning("HTTP 404".to_string())),
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        store.read_with(visual_cx, |store, _| (
+            store.data_revision(),
+            store.settings_revision(),
+            store.providers_revision()
+        )),
+        (data_rev_before, settings_rev_before, providers_rev_before),
+        "updating a model discovery notice must stay isolated from data/settings/providers revisions"
+    );
+
+    assert!(
+        visual_cx
+            .debug_bounds("provider-models-fallback-warning")
+            .is_some(),
+        "fallback warning banner should render when endpoint model fetch falls back to CLI"
+    );
+
+    // Clearing the notice removes the banner.
+    store.update(visual_cx, |store, cx| {
+        store.set_provider_model_notice(codex_id.clone(), None, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("provider-models-fallback-warning")
+            .is_none(),
+        "clearing fallback warning should hide the banner"
+    );
+}
+
+#[gpui::test]
 async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_provider_switch(
     cx: &mut TestAppContext,
 ) {

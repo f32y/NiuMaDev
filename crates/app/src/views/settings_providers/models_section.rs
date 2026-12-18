@@ -13,11 +13,13 @@ use nmd_storage::provider::{
     ModelThoughtLevelsPolicy, ProviderModelSettings, ThoughtLevelOption, format_thought_level_label,
 };
 use nmd_ui::{
-    ActiveTheme, Button, Disableable, IconName, Select, SelectAlign, SelectOption, UiSize,
+    ActiveTheme, Banner, Button, Disableable, IconName, Select, SelectAlign, SelectOption, UiSize,
+    UiTone,
 };
 
 use super::helpers::{collect_provider_effort_choices, compact_row_icon_button};
 use super::{ActiveSelectMenu, PROVIDERS_SELECT_PRIORITY, ProviderDraft, ProvidersSettingsPanel};
+use crate::app_state::ProviderModelNotice;
 
 pub(super) struct ResolvedModelRow {
     pub(super) slug: String,
@@ -370,12 +372,46 @@ impl ProvidersSettingsPanel {
                     ),
             );
 
-        let mut content = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .w_full()
-            .child(defaults_row);
+        let mut content = div().flex().flex_col().gap(px(8.0)).w_full();
+
+        if let Some(notice) = self.store.read(cx).provider_model_notice(&draft.base.id) {
+            match notice {
+                ProviderModelNotice::FallbackWarning(warning_detail) => {
+                    content = content.child(
+                        div()
+                            .debug_selector(|| "provider-models-fallback-warning".to_string())
+                            .w_full()
+                            .child(
+                                Banner::new(
+                                    UiTone::Warn,
+                                    tr!(
+                                        cx,
+                                        "providers_page.models_endpoint_fallback_desc",
+                                        detail = warning_detail
+                                    ),
+                                )
+                                .title(tr!(cx, "providers_page.models_endpoint_fallback_title")),
+                            ),
+                    );
+                }
+                ProviderModelNotice::FetchError(error_detail) => {
+                    content = content.child(
+                        div()
+                            .debug_selector(|| "provider-models-fetch-error".to_string())
+                            .w_full()
+                            .child(
+                                Banner::new(
+                                    UiTone::Danger,
+                                    SharedString::from(error_detail.clone()),
+                                )
+                                .title(tr!(cx, "providers_page.models_fetch_error_title")),
+                            ),
+                    );
+                }
+            }
+        }
+
+        content = content.child(defaults_row);
 
         if all_models.len() > 6 {
             content = content.child(draft.model_search_input.clone());

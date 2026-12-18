@@ -1550,3 +1550,275 @@ fn provider_has_custom_endpoint_checks_custom_api_env_and_antigravity_args() {
 
     assert!(provider_has_custom_endpoint(&agy));
 }
+
+#[test]
+fn custom_endpoint_live_curation_uses_discovered_models_and_strict_thought_levels() {
+    use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
+    use nmd_protocol::provider::{
+        DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor,
+    };
+    use nmd_storage::provider::{
+        CodexProviderOptions, DshProviderOptions, ModelThoughtLevelSpec, ModelThoughtLevelsPolicy,
+        ProviderApiConfig, ThoughtLevelOption,
+    };
+
+    use super::{
+        apply_provider_model_curation, claude_models_to_discovered, is_provider_runtime_equal,
+    };
+    use crate::claude::normalize::ClaudeModelDescriptor;
+
+    let codex_custom = ProviderConfig {
+        id: ProviderId::from("codex-custom"),
+        name: "Codex Proxy".to_string(),
+        icon: "codex".to_string(),
+        accent_color: None,
+        enabled: true,
+        is_builtin: false,
+        options: ProviderOptions::Codex(CodexProviderOptions {
+            custom_api: Some(ProviderApiConfig::with_plaintext_key(
+                "https://proxy.example/v1",
+                "sk-test",
+            )),
+            ..Default::default()
+        }),
+        env: Vec::new(),
+        models: None,
+        prompt_cache_ttl: None,
+        sort_order: 1,
+    };
+
+    let discovered = vec![
+        DiscoveredProviderModel {
+            slug: "deepseek-chat".to_string(),
+            name: "DeepSeek Chat".to_string(),
+            description: None,
+            is_default: Some(true),
+            options: None,
+        },
+        DiscoveredProviderModel {
+            slug: "deepseek-reasoner".to_string(),
+            name: "DeepSeek Reasoner".to_string(),
+            description: None,
+            is_default: None,
+            options: Some(vec![ModelOptionDescriptor::Select {
+                id: "thought_level".to_string(),
+                label: "Effort".to_string(),
+                description: None,
+                choices: vec![
+                    ModelOptionChoice {
+                        value: "low".to_string(),
+                        label: "Low".to_string(),
+                        description: None,
+                        is_default: Some(false),
+                    },
+                    ModelOptionChoice {
+                        value: "high".to_string(),
+                        label: "High".to_string(),
+                        description: None,
+                        is_default: Some(true),
+                    },
+                ],
+            }]),
+        },
+    ];
+
+    // Codex CLI returned built-in GPT-5 models and fallback effort levels; live curation on
+    // a custom-endpoint provider must prefer discovered endpoint models and hide efforts when
+    // the endpoint did not report any for `deepseek-chat`.
+    let cli_slots = vec![
+        ChatConfigOption::select(
+            "model",
+            "Model",
+            "deepseek-chat",
+            vec![ConfigSelectOption::new("gpt-5-codex", "GPT-5 Codex")],
+        ),
+        ChatConfigOption::select(
+            "thought_level",
+            "Effort",
+            "medium",
+            vec![
+                ConfigSelectOption::new("low", "Low"),
+                ConfigSelectOption::new("medium", "Medium"),
+                ConfigSelectOption::new("high", "High"),
+            ],
+        ),
+    ];
+
+    let curated_no_effort = apply_provider_model_curation(cli_slots, &codex_custom, &discovered);
+
+    let model_opt = curated_no_effort
+        .iter()
+        .find(|opt| opt.id == "model")
+        .expect("model option");
+
+    assert_eq!(model_opt.current_value, "deepseek-chat");
+    assert_eq!(
+        model_opt
+            .options
+            .iter()
+            .map(|c| c.value.as_str())
+            .collect::<Vec<_>>(),
+        vec!["deepseek-chat", "deepseek-reasoner"]
+    );
+    assert!(
+        !curated_no_effort
+            .iter()
+            .any(ChatConfigOption::is_thought_level),
+        "must not leak CLI fallback efforts onto custom endpoint model without effort metadata"
+    );
+
+    // When active model IS `deepseek-reasoner`, its strict endpoint-returned efforts appear.
+    let cli_slots_reasoner = vec![
+        ChatConfigOption::select(
+            "model",
+            "Model",
+            "deepseek-reasoner",
+            vec![ConfigSelectOption::new("gpt-5-codex", "GPT-5 Codex")],
+        ),
+        ChatConfigOption::select(
+            "thought_level",
+            "Effort",
+            "medium",
+            vec![
+                ConfigSelectOption::new("minimal", "Minimal"),
+                ConfigSelectOption::new("medium", "Medium"),
+            ],
+        ),
+    ];
+
+    let curated_reasoner =
+        apply_provider_model_curation(cli_slots_reasoner, &codex_custom, &discovered);
+
+    let effort_opt = curated_reasoner
+        .iter()
+        .find(|opt| opt.is_thought_level())
+        .expect("discovered effort option");
+
+    assert_eq!(
+        effort_opt
+            .options
+            .iter()
+            .map(|c| c.value.as_str())
+            .collect::<Vec<_>>(),
+        vec!["low", "high"]
+    );
+    assert_eq!(effort_opt.current_value, "high");
+
+    // Manual Custom thought policy configured by the user still takes precedence.
+    let mut codex_with_manual = codex_custom.clone();
+
+    let mut manual_specs = BTreeMap::new();
+
+    manual_specs.insert(
+        "deepseek-chat".to_string(),
+        ModelThoughtLevelSpec {
+            supported: ModelThoughtLevelsPolicy::Custom {
+                levels: vec![ThoughtLevelOption {
+                    value: "high".to_string(),
+                    label: None,
+                    description: None,
+                }],
+            },
+            default_level: Some("high".to_string()),
+        },
+    );
+
+    codex_with_manual.models = Some(ProviderModelSettings {
+        model_thought_specs: manual_specs,
+        ..Default::default()
+    });
+
+    let curated_manual = apply_provider_model_curation(
+        vec![ChatConfigOption::select(
+            "model",
+            "Model",
+            "deepseek-chat",
+            vec![],
+        )],
+        &codex_with_manual,
+        &discovered,
+    );
+
+    let manual_effort = curated_manual
+        .iter()
+        .find(|opt| opt.is_thought_level())
+        .expect("manual effort option");
+
+    assert_eq!(manual_effort.current_value, "high");
+
+    // DSH custom endpoint strips `niumadev-custom/` prefix from current_value to match bare slug.
+    let dsh_custom = ProviderConfig {
+        id: ProviderId::from("dsh-custom"),
+        name: "DSH Custom".to_string(),
+        icon: "deepseek".to_string(),
+        accent_color: None,
+        enabled: true,
+        is_builtin: false,
+        options: ProviderOptions::Dsh(DshProviderOptions {
+            custom_api: Some(ProviderApiConfig::with_plaintext_key(
+                "https://ds.example/v1",
+                "sk-ds",
+            )),
+            ..Default::default()
+        }),
+        env: Vec::new(),
+        models: None,
+        prompt_cache_ttl: None,
+        sort_order: 2,
+    };
+
+    let dsh_curated = apply_provider_model_curation(
+        vec![ChatConfigOption::select(
+            "model",
+            "Model",
+            "niumadev-custom/deepseek-reasoner",
+            vec![],
+        )],
+        &dsh_custom,
+        &discovered,
+    );
+
+    assert_eq!(
+        dsh_curated
+            .iter()
+            .find(|opt| opt.id == "model")
+            .map(|opt| opt.current_value.as_str()),
+        Some("deepseek-reasoner")
+    );
+
+    // Changing `models` on custom-endpoint DSH invalidates runtime equality.
+    let mut dsh_custom_edited = dsh_custom.clone();
+
+    dsh_custom_edited.models = Some(ProviderModelSettings {
+        default_model: Some("deepseek-reasoner".to_string()),
+        ..Default::default()
+    });
+
+    assert!(!is_provider_runtime_equal(&dsh_custom, &dsh_custom_edited));
+
+    // Claude per-model conversion preserves distinct effort lists per model.
+    let claude_discovered = claude_models_to_discovered(
+        &[
+            ClaudeModelDescriptor {
+                value: "claude-opus-4-6".to_string(),
+                display_name: "Claude Opus 4.6".to_string(),
+                description: None,
+                supported_efforts: vec!["low".to_string(), "high".to_string(), "max".to_string()],
+                supports_adaptive_thinking: true,
+            },
+            ClaudeModelDescriptor {
+                value: "claude-haiku-4-5".to_string(),
+                display_name: "Claude Haiku 4.5".to_string(),
+                description: None,
+                supported_efforts: Vec::new(),
+                supports_adaptive_thinking: false,
+            },
+        ],
+        Some("claude-opus-4-6"),
+    );
+
+    assert_eq!(claude_discovered.len(), 2);
+    assert_eq!(claude_discovered[0].is_default, Some(true));
+    assert!(claude_discovered[0].options.is_some());
+    assert!(claude_discovered[1].options.is_none());
+}

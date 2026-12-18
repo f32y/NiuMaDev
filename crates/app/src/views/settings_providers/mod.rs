@@ -21,7 +21,7 @@ use nmd_chat::drivers::ACP_PRESETS;
 use nmd_chat::provider_ops::{format_shell_args, is_provider_runtime_equal, parse_shell_args};
 use nmd_chat_ui::ProviderLogo;
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::provider::ProviderStatusSnapshot;
+use nmd_protocol::provider::{ModelDiscoverySource, ProviderApiProtocol, ProviderStatusSnapshot};
 use nmd_storage::provider::{
     DEFAULT_CUSTOM_CACHE_TTL_MINUTES, PROMPT_CACHE_TTL_MAX_MINUTES, PROMPT_CACHE_TTL_MIN_MINUTES,
     PromptCacheTtl, ProviderApiConfig, ProviderConfig, ProviderOptions,
@@ -38,7 +38,7 @@ use self::wizard_modal::AddProviderWizard;
 use self::wizard_modal::WizardTemplate;
 use super::ShellOverlayState;
 use super::settings_helpers::probe_provider_and_warm_models;
-use crate::app_state::AppState;
+use crate::app_state::{AppState, ProviderModelNotice};
 
 const PROVIDERS_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
 const PROVIDERS_SUBMODAL_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 10;
@@ -68,6 +68,7 @@ enum RailSelection {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ActiveSelectMenu {
+    ApiProtocol,
     Permission,
     Model,
     Effort,
@@ -140,7 +141,11 @@ impl ProvidersSettingsPanel {
                 RailSelection::Provider(p.id.clone())
             });
 
-        let mut last_data_revision = store.read(cx).settings_revision();
+        let mut last_revs = {
+            let s = store.read(cx);
+
+            (s.settings_revision(), s.provider_model_notices_revision())
+        };
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
             if !this
@@ -151,15 +156,25 @@ impl ProvidersSettingsPanel {
                 return;
             }
 
-            let data_rev = store.read(cx).settings_revision();
+            let revs = {
+                let s = store.read(cx);
 
-            if data_rev == last_data_revision {
+                (s.settings_revision(), s.provider_model_notices_revision())
+            };
+
+            if revs == last_revs {
                 return;
             }
 
-            last_data_revision = data_rev;
+            let settings_changed = revs.0 != last_revs.0;
 
-            this.sync_after_store_change(&store, cx);
+            last_revs = revs;
+
+            if settings_changed {
+                this.sync_after_store_change(&store, cx);
+            } else {
+                cx.notify();
+            }
         });
 
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
@@ -511,10 +526,13 @@ impl ProvidersSettingsPanel {
         let api_endpoint = draft.api_endpoint_input.read(cx).text().trim().to_string();
         let api_key = draft.api_key_input.read(cx).text().trim().to_string();
 
+        let protocol = config.options.custom_api_protocol();
+
         let custom_api = Some(if !api_key.is_empty() {
-            ProviderApiConfig::with_plaintext_key(api_endpoint, api_key)
+            ProviderApiConfig::with_plaintext_key(api_endpoint, api_key).with_protocol(protocol)
         } else {
             ProviderApiConfig::redacted(api_endpoint, draft.api_key_redacted)
+                .with_protocol(protocol)
         })
         .filter(|cfg| !cfg.is_empty());
 
@@ -679,22 +697,67 @@ impl ProvidersSettingsPanel {
         });
     }
 
-    fn refresh_current_provider_models(&mut self, cx: &mut Context<Self>) {
-        self.flush_pending_saves(cx);
+    pub(super) fn set_draft_api_protocol(
+        &mut self,
+        protocol: Option<ProviderApiProtocol>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let changed = self.provider_draft.as_mut().is_some_and(|draft| {
+            if draft.base.options.custom_api_protocol() == protocol {
+                return false;
+            }
 
-        let Some(provider_id) = self
+            let mut updated = draft.base.clone();
+
+            Self::apply_text_inputs_to_config(draft, &mut updated, cx);
+
+            let next_api = match updated.options.custom_api().cloned() {
+                Some(cfg) => cfg.with_protocol(protocol),
+                None => ProviderApiConfig::redacted("", false).with_protocol(protocol),
+            };
+
+            updated.options.set_custom_api(Some(next_api));
+
+            draft.base = updated;
+            draft.text_dirty = false;
+
+            true
+        });
+
+        if changed {
+            self.save_discrete_provider_change(cx);
+        }
+
+        changed
+    }
+
+    fn refresh_current_provider_models(&mut self, cx: &mut Context<Self>) {
+        if self
             .provider_draft
             .as_ref()
-            .map(|draft| draft.base.id.clone())
-        else {
+            .is_none_or(|draft| draft.refreshing_models)
+        {
+            return;
+        }
+
+        let Some(draft_config) = self.materialize_provider_draft(cx) else {
             return;
         };
 
-        if let Some(draft) = &mut self.provider_draft {
-            if draft.refreshing_models {
-                return;
-            }
+        let has_dirty = self
+            .provider_draft
+            .as_ref()
+            .is_some_and(|draft| draft.text_dirty || draft.env.dirty);
 
+        if has_dirty {
+            let weak = cx.weak_entity();
+
+            self.flush_pending_saves_in_app(Some(weak), cx, true, true);
+        }
+
+        let provider_id = draft_config.id.clone();
+
+        if let Some(draft) = &mut self.provider_draft {
             draft.refreshing_models = true;
         }
 
@@ -708,20 +771,41 @@ impl ProvidersSettingsPanel {
 
         store.update(cx, |store, cx| {
             store.set_provider_models_refreshing(provider_id.clone(), true, cx);
+            store.set_provider_model_notice(provider_id.clone(), None, cx);
         });
 
-        bridge.refresh_provider_models(provider_id, cx, move |outcome, async_cx| {
+        bridge.refresh_provider_models_for_draft(draft_config, cx, move |outcome, async_cx| {
             match outcome {
-                Ok(models) => {
-                    let count = models.len();
+                Ok(result) => {
+                    let count = result.models.len();
+                    let is_fallback = result.source == ModelDiscoverySource::HarnessCliFallback;
+
+                    let notice = is_fallback.then(|| {
+                        ProviderModelNotice::FallbackWarning(
+                            result
+                                .endpoint_error
+                                .unwrap_or_else(|| "Unsupported model list endpoint".to_string()),
+                        )
+                    });
 
                     store.update(async_cx, |store, cx| {
-                        store.set_provider_models_refreshing(target_id.clone(), false, cx);
-                        store.set_provider_discovered_models(target_id.clone(), models, cx);
+                        store.complete_provider_models_refresh(
+                            target_id.clone(),
+                            Some(result.models),
+                            notice,
+                            cx,
+                        );
                     });
 
                     overlays.update(async_cx, |overlays, cx| {
-                        if count > 0 {
+                        if is_fallback {
+                            overlays.push_toast(
+                                ToastTone::Warning,
+                                tr!(cx, "providers_page.toast_models_fallback", count = count),
+                                None,
+                                cx,
+                            );
+                        } else if count > 0 {
                             overlays.push_toast(
                                 ToastTone::Success,
                                 tr!(cx, "providers_page.toast_models_updated", count = count),
@@ -739,8 +823,10 @@ impl ProvidersSettingsPanel {
                     });
                 }
                 Err(error) => {
+                    let notice = Some(ProviderModelNotice::FetchError(error.clone()));
+
                     store.update(async_cx, |store, cx| {
-                        store.set_provider_models_refreshing(target_id.clone(), false, cx);
+                        store.complete_provider_models_refresh(target_id.clone(), None, notice, cx);
                     });
 
                     overlays.update(async_cx, |overlays, cx| {
@@ -757,6 +843,7 @@ impl ProvidersSettingsPanel {
             let _ = panel_weak.update(async_cx, |panel, cx| {
                 if let Some(draft) = &mut panel.provider_draft
                     && draft.base.id == target_id
+                    && draft.refreshing_models
                 {
                     draft.refreshing_models = false;
 
@@ -1399,6 +1486,15 @@ impl ProvidersSettingsPanel {
         }
 
         self.submit_wizard(cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_api_protocol_for_test(
+        &mut self,
+        protocol: Option<ProviderApiProtocol>,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_draft_api_protocol(protocol, cx);
     }
 
     #[cfg(test)]

@@ -4,12 +4,37 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::{env, fs, io, process};
 
+use nmd_protocol::provider::{DiscoveredProviderModel, ProviderApiProtocol, ProviderKind};
 use nmd_storage::mcp::{McpServerConfig, McpTransportConfig};
+use nmd_storage::provider::{ProviderConfig, ProviderModelSettings};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::MAX_SERVER_NAME_LEN;
-use crate::provider_ops::parse_shell_args;
+use super::{DSH_CUSTOM_PROVIDER_ID, MAX_SERVER_NAME_LEN};
+use crate::model_discovery::validate_custom_endpoint_url;
+use crate::provider_ops::{
+    get_env_value, parse_shell_args, provider_custom_api_env_names, provider_has_custom_endpoint,
+    resolve_custom_endpoint_base_url, resolve_effective_thought_option,
+    resolve_provider_api_protocol,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DshCustomModelPatch {
+    pub id: String,
+    pub name: String,
+    pub reasoning_efforts: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DshCustomEndpointPatch {
+    pub provider_key: String,
+    pub display_name: String,
+    pub api: String,
+    pub base_url: String,
+    pub api_key_env: Option<String>,
+    pub models: Vec<DshCustomModelPatch>,
+    pub default_model: Option<String>,
+}
 
 #[derive(Clone, Debug)]
 pub struct DshPatchSpec {
@@ -406,9 +431,249 @@ pub fn compute_dsh_mcp_fingerprint(servers: &[McpServerConfig]) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// Computes a stable SHA-256 fingerprint of a DSH custom-endpoint patch so pooled DSH
+/// processes restart whenever custom endpoint URL, protocol, models, or effort rules change.
+pub fn compute_dsh_custom_endpoint_fingerprint(patch: Option<&DshCustomEndpointPatch>) -> String {
+    let Some(patch) = patch else {
+        return String::new();
+    };
+
+    let mut hasher = Sha256::new();
+
+    hasher.update(patch.provider_key.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(patch.display_name.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(patch.api.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(patch.base_url.as_bytes());
+    hasher.update(b"\0");
+
+    if let Some(key_env) = &patch.api_key_env {
+        hasher.update(key_env.as_bytes());
+    }
+
+    hasher.update(b"\0");
+
+    if let Some(def_model) = &patch.default_model {
+        hasher.update(def_model.as_bytes());
+    }
+
+    hasher.update(b"\x1e");
+
+    for model in &patch.models {
+        hasher.update(model.id.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(model.name.as_bytes());
+        hasher.update(b"\0");
+
+        for effort in &model.reasoning_efforts {
+            hasher.update(effort.as_bytes());
+            hasher.update(b",");
+        }
+
+        hasher.update(b"\x1e");
+    }
+
+    hex::encode(hasher.finalize())
+}
+
+/// Builds a Cordis `llm-pi-ai` custom-endpoint patch for a DeepSeek Harness provider when
+/// a custom endpoint and at least one discovered or custom model are configured.
+pub fn build_dsh_custom_endpoint_patch(
+    provider: &ProviderConfig,
+    env_overrides: &BTreeMap<String, String>,
+    discovered_models: &[DiscoveredProviderModel],
+) -> Option<DshCustomEndpointPatch> {
+    if provider.kind() != ProviderKind::Dsh || !provider_has_custom_endpoint(provider) {
+        return None;
+    }
+
+    let raw_base = resolve_custom_endpoint_base_url(provider, env_overrides)?;
+
+    // Verify the URL parses as http/https, then preserve user path without trailing slash.
+    validate_custom_endpoint_url(&raw_base)?;
+
+    let base_url = raw_base.trim().trim_end_matches('/').to_string();
+
+    let protocol = resolve_provider_api_protocol(&provider.options);
+
+    let api = match protocol {
+        ProviderApiProtocol::OpenAi => "openai-completions",
+        ProviderApiProtocol::Anthropic => "anthropic-messages",
+        ProviderApiProtocol::Gemini => "google-generative-ai",
+        ProviderApiProtocol::CloudCode => return None,
+    };
+
+    let settings = provider.models.as_ref();
+
+    let mut seen_ids = HashSet::new();
+    let mut models = Vec::new();
+    let mut discovered_default: Option<String> = None;
+
+    for entry in discovered_models {
+        let slug = entry.slug.trim();
+
+        if slug.is_empty() || !seen_ids.insert(slug.to_string()) {
+            continue;
+        }
+
+        if entry.is_default == Some(true) && discovered_default.is_none() {
+            discovered_default = Some(slug.to_string());
+        }
+
+        let name = if entry.name.trim().is_empty() {
+            slug.to_string()
+        } else {
+            entry.name.trim().to_string()
+        };
+
+        let reasoning_efforts = resolve_dsh_model_efforts(slug, discovered_models, settings, api);
+
+        models.push(DshCustomModelPatch {
+            id: slug.to_string(),
+            name,
+            reasoning_efforts,
+        });
+    }
+
+    if let Some(s) = settings {
+        for custom in &s.custom_models {
+            let slug = custom.slug.trim();
+
+            if slug.is_empty() {
+                continue;
+            }
+
+            let name = custom
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .unwrap_or(slug)
+                .to_string();
+
+            let reasoning_efforts =
+                resolve_dsh_model_efforts(slug, discovered_models, settings, api);
+
+            if let Some(existing) = models.iter_mut().find(|m| m.id == slug) {
+                existing.name = name;
+                existing.reasoning_efforts = reasoning_efforts;
+            } else if seen_ids.insert(slug.to_string()) {
+                models.push(DshCustomModelPatch {
+                    id: slug.to_string(),
+                    name,
+                    reasoning_efforts,
+                });
+            }
+        }
+    }
+
+    // DSH rejects custom `llm-pi-ai` routes that declare an empty `models` list.
+    if models.is_empty() {
+        return None;
+    }
+
+    let configured_default = settings
+        .and_then(|s| s.default_model.as_deref())
+        .map(str::trim)
+        .filter(|val| !val.is_empty());
+
+    let default_model = configured_default
+        .filter(|slug| models.iter().any(|m| m.id == *slug))
+        .map(str::to_string)
+        .or_else(|| {
+            discovered_default
+                .as_deref()
+                .filter(|slug| models.iter().any(|m| m.id == *slug))
+                .map(str::to_string)
+        })
+        .or_else(|| models.first().map(|m| m.id.clone()));
+
+    let candidate_key_env = match protocol {
+        ProviderApiProtocol::Anthropic => ["DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY"],
+        ProviderApiProtocol::Gemini => ["DEEPSEEK_API_KEY", "GEMINI_API_KEY"],
+        ProviderApiProtocol::OpenAi | ProviderApiProtocol::CloudCode => {
+            ["DEEPSEEK_API_KEY", "OPENAI_API_KEY"]
+        }
+    };
+
+    let api_key_env = candidate_key_env
+        .into_iter()
+        .chain(provider_custom_api_env_names(&provider.options).1)
+        .find(|name| get_env_value(env_overrides, name).is_some_and(|val| !val.trim().is_empty()))
+        .map(str::to_string);
+
+    let display_name = if provider.name.trim().is_empty() {
+        "Custom Endpoint".to_string()
+    } else {
+        provider.name.trim().to_string()
+    };
+
+    Some(DshCustomEndpointPatch {
+        provider_key: DSH_CUSTOM_PROVIDER_ID.to_string(),
+        display_name,
+        api: api.to_string(),
+        base_url,
+        api_key_env,
+        models,
+        default_model,
+    })
+}
+
+fn resolve_dsh_model_efforts(
+    slug: &str,
+    discovered_models: &[DiscoveredProviderModel],
+    settings: Option<&ProviderModelSettings>,
+    api: &str,
+) -> Vec<String> {
+    let Some(opt) = resolve_effective_thought_option(slug, None, discovered_models, settings, None)
+    else {
+        return Vec::new();
+    };
+
+    let allowed: &[&str] = if api == "google-generative-ai" {
+        &["off", "minimal", "low", "medium", "high"]
+    } else {
+        &["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+    };
+
+    let mut seen = HashSet::new();
+    let mut normalized = Vec::new();
+
+    for choice in &opt.options {
+        let lower = choice.value.trim().to_ascii_lowercase();
+
+        let mapped = match lower.as_str() {
+            "none" | "off" => "off",
+            other => other,
+        };
+
+        if allowed.contains(&mapped) && seen.insert(mapped.to_string()) {
+            normalized.push(mapped.to_string());
+        }
+    }
+
+    // DSH rejects `reasoningEfforts` dicts that contain only `off` without any active level.
+    if !normalized.iter().any(|lvl| lvl != "off") {
+        return Vec::new();
+    }
+
+    normalized
+}
+
 /// Builds a Cordis `--patch` YAML mounting enabled stdio and Streamable HTTP MCP servers
 /// while keeping credential values in private child-process environment variables.
 pub fn build_dsh_patch_spec(servers: &[McpServerConfig]) -> DshPatchSpec {
+    build_dsh_patch_spec_with_custom_endpoint(servers, None)
+}
+
+/// Builds a Cordis `--patch` YAML with MCP servers and an optional custom-endpoint
+/// `llm-pi-ai` provider route plus `agent-default-model` override.
+pub fn build_dsh_patch_spec_with_custom_endpoint(
+    servers: &[McpServerConfig],
+    custom_endpoint: Option<&DshCustomEndpointPatch>,
+) -> DshPatchSpec {
     let mut lines = vec![
         "# Generated by NiuMaDev for dsh --profile web".to_string(),
         "- id: web-runtime".to_string(),
@@ -507,6 +772,71 @@ pub fn build_dsh_patch_spec(servers: &[McpServerConfig]) -> DshPatchSpec {
                 }
             }
             McpTransportConfig::Sse { .. } => {}
+        }
+    }
+
+    if let Some(custom) = custom_endpoint
+        && !custom.models.is_empty()
+    {
+        lines.push(String::new());
+        lines.push("- id: llm-pi-ai".to_string());
+        lines.push("  config:".to_string());
+        lines.push("    providers:".to_string());
+        lines.push(format!("      {}:", yaml_quote(&custom.provider_key)));
+
+        lines.push(format!(
+            "        displayName: {}",
+            yaml_quote(&custom.display_name)
+        ));
+
+        if let Some(key_env) = custom
+            .api_key_env
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            lines.push(format!("        apiKeyEnv: {}", yaml_quote(key_env)));
+        }
+
+        lines.push(format!("        api: {}", yaml_quote(&custom.api)));
+        lines.push(format!("        baseURL: {}", yaml_quote(&custom.base_url)));
+        lines.push("        models:".to_string());
+
+        for model in &custom.models {
+            lines.push(format!("          - id: {}", yaml_quote(&model.id)));
+            lines.push(format!("            name: {}", yaml_quote(&model.name)));
+
+            if model.reasoning_efforts.iter().any(|lvl| lvl != "off") {
+                lines.push("            reasoningEfforts:".to_string());
+
+                for level in &model.reasoning_efforts {
+                    if level == "off" {
+                        lines.push("              off:".to_string());
+                    } else {
+                        lines.push(format!("              {level}: {}", yaml_quote(level)));
+                    }
+                }
+            } else {
+                lines.push("            reasoningEfforts: false".to_string());
+            }
+        }
+
+        if let Some(default_model) = custom
+            .default_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            lines.push(String::new());
+            lines.push("- id: agent-default-model".to_string());
+            lines.push("  config:".to_string());
+
+            lines.push(format!(
+                "    provider: {}",
+                yaml_quote(&custom.provider_key)
+            ));
+
+            lines.push(format!("    model: {}", yaml_quote(default_model)));
         }
     }
 
@@ -741,5 +1071,152 @@ mod command_line_tests {
             }
             _ => panic!("expected DshNormalizedWaterfall::Approval"),
         }
+    }
+
+    #[test]
+    fn dsh_custom_endpoint_patch_emits_pi_ai_route_efforts_and_default_model() {
+        use nmd_base::id::ProviderId;
+        use nmd_protocol::provider::{
+            DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderApiProtocol,
+        };
+        use nmd_storage::provider::{
+            DshProviderOptions, ProviderApiConfig, ProviderConfig, ProviderOptions,
+        };
+
+        let provider = ProviderConfig {
+            id: ProviderId::from("dsh-proxy"),
+            name: "My Gateway".to_string(),
+            icon: "deepseek".to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: false,
+            options: ProviderOptions::Dsh(DshProviderOptions {
+                custom_api: Some(
+                    ProviderApiConfig::with_plaintext_key("https://gw.example/v1/", "sk-gw")
+                        .with_protocol(Some(ProviderApiProtocol::OpenAi)),
+                ),
+                ..Default::default()
+            }),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 0,
+        };
+
+        let mut env_overrides = BTreeMap::new();
+
+        env_overrides.insert("DEEPSEEK_API_KEY".to_string(), "sk-gw".to_string());
+
+        let discovered = vec![
+            DiscoveredProviderModel {
+                slug: "acme-think".to_string(),
+                name: "Acme Think".to_string(),
+                description: None,
+                is_default: Some(true),
+                options: Some(vec![ModelOptionDescriptor::Select {
+                    id: "thought_level".to_string(),
+                    label: "Effort".to_string(),
+                    description: None,
+                    choices: vec![
+                        ModelOptionChoice {
+                            value: "none".to_string(),
+                            label: "None".to_string(),
+                            description: None,
+                            is_default: None,
+                        },
+                        ModelOptionChoice {
+                            value: "low".to_string(),
+                            label: "Low".to_string(),
+                            description: None,
+                            is_default: None,
+                        },
+                        ModelOptionChoice {
+                            value: "high".to_string(),
+                            label: "High".to_string(),
+                            description: None,
+                            is_default: Some(true),
+                        },
+                    ],
+                }]),
+            },
+            DiscoveredProviderModel {
+                slug: "acme-fast".to_string(),
+                name: "Acme Fast".to_string(),
+                description: None,
+                is_default: None,
+                options: None,
+            },
+        ];
+
+        let custom = build_dsh_custom_endpoint_patch(&provider, &env_overrides, &discovered)
+            .expect("custom patch");
+
+        assert_eq!(custom.api, "openai-completions");
+        assert_eq!(custom.base_url, "https://gw.example/v1");
+        assert_eq!(custom.api_key_env.as_deref(), Some("DEEPSEEK_API_KEY"));
+        assert_eq!(custom.default_model.as_deref(), Some("acme-think"));
+
+        let spec = build_dsh_patch_spec_with_custom_endpoint(&[], Some(&custom));
+
+        assert!(spec.yaml.contains("- id: llm-pi-ai"));
+        assert!(spec.yaml.contains("\"niumadev-custom\":"));
+        assert!(spec.yaml.contains("api: \"openai-completions\""));
+        assert!(spec.yaml.contains("baseURL: \"https://gw.example/v1\""));
+        assert!(spec.yaml.contains("apiKeyEnv: \"DEEPSEEK_API_KEY\""));
+        assert!(spec.yaml.contains("              off:"));
+        assert!(spec.yaml.contains("              low: \"low\""));
+        assert!(spec.yaml.contains("              high: \"high\""));
+        assert!(spec.yaml.contains("            reasoningEfforts: false"));
+        assert!(spec.yaml.contains("- id: agent-default-model"));
+        assert!(spec.yaml.contains("    model: \"acme-think\""));
+
+        let fp1 = compute_dsh_custom_endpoint_fingerprint(Some(&custom));
+
+        // Gemini protocol filters efforts to supported Gemini levels (`minimal/low/medium/high/off`).
+        let mut gemini_provider = provider.clone();
+
+        gemini_provider.options.set_custom_api(Some(
+            ProviderApiConfig::with_plaintext_key("https://gemini.example/v1beta", "")
+                .with_protocol(Some(ProviderApiProtocol::Gemini)),
+        ));
+
+        let gemini_patch = build_dsh_custom_endpoint_patch(
+            &gemini_provider,
+            &BTreeMap::new(),
+            &[DiscoveredProviderModel {
+                slug: "gemini-2.5-pro".to_string(),
+                name: "Gemini 2.5 Pro".to_string(),
+                description: None,
+                is_default: None,
+                options: Some(vec![ModelOptionDescriptor::Select {
+                    id: "thought_level".to_string(),
+                    label: "Effort".to_string(),
+                    description: None,
+                    choices: vec![
+                        ModelOptionChoice {
+                            value: "low".to_string(),
+                            label: "Low".to_string(),
+                            description: None,
+                            is_default: None,
+                        },
+                        ModelOptionChoice {
+                            value: "xhigh".to_string(),
+                            label: "Extra High".to_string(),
+                            description: None,
+                            is_default: None,
+                        },
+                    ],
+                }]),
+            }],
+        )
+        .expect("gemini patch");
+
+        assert_eq!(gemini_patch.api, "google-generative-ai");
+        assert_eq!(gemini_patch.api_key_env, None);
+        assert_eq!(gemini_patch.models[0].reasoning_efforts, vec!["low"]);
+
+        let fp2 = compute_dsh_custom_endpoint_fingerprint(Some(&gemini_patch));
+
+        assert_ne!(fp1, fp2);
     }
 }

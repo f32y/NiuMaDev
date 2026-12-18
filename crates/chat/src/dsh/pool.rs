@@ -19,10 +19,11 @@ use tokio::time::{sleep, timeout};
 use crate::agent_client::BoxFuture;
 use crate::backend_pool::{HasProviderId, PooledServer, SharedBackendPool, SubscriberLifecycle};
 use crate::dsh::normalize::{
-    DSH_DEFAULT_COMMAND, DshModelCatalog, DshPermissionCatalog, build_dsh_patch_spec,
-    build_dsh_web_cli_args, ensure_npx_yes_arg, is_dsh_auth_error, is_dsh_js_entrypoint,
-    parse_dsh_command_line, parse_dsh_launch_url_line, parse_dsh_model_catalog,
-    parse_dsh_permission_catalog, remove_dsh_patch_file, write_dsh_patch_file,
+    DSH_DEFAULT_COMMAND, DshCustomEndpointPatch, DshModelCatalog, DshPermissionCatalog,
+    build_dsh_patch_spec_with_custom_endpoint, build_dsh_web_cli_args, ensure_npx_yes_arg,
+    is_dsh_auth_error, is_dsh_js_entrypoint, parse_dsh_command_line, parse_dsh_launch_url_line,
+    parse_dsh_model_catalog, parse_dsh_permission_catalog, remove_dsh_patch_file,
+    write_dsh_patch_file,
 };
 use crate::dsh::transport::{
     DEFAULT_DSH_HTTP_TIMEOUT, DshRpcClient, DshRpcError, DshStreamEvent, DshStreamHandle,
@@ -30,7 +31,9 @@ use crate::dsh::transport::{
 };
 use crate::error::ChatError;
 use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
-use crate::provider_ops::{apply_env_overrides_and_unsets, contains_env_key, set_env_key};
+use crate::provider_ops::{
+    apply_env_overrides_and_unsets, contains_env_key, get_env_value, set_env_key,
+};
 
 pub const DEFAULT_DSH_IDLE_SHUTDOWN: Duration = Duration::from_secs(45);
 pub const DEFAULT_DSH_STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -48,6 +51,7 @@ pub struct DshPoolKey {
     pub env_overrides: BTreeMap<String, String>,
     pub unset_env: Vec<String>,
     pub mcp_fingerprint: String,
+    pub custom_endpoint_fingerprint: String,
     pub debug_log: bool,
 }
 
@@ -61,6 +65,7 @@ impl HasProviderId for DshPoolKey {
 pub struct DshServerConfig {
     pub key: DshPoolKey,
     pub mcp_servers: Vec<McpServerConfig>,
+    pub custom_endpoint: Option<DshCustomEndpointPatch>,
     pub idle_shutdown: Duration,
     pub startup_timeout: Duration,
     pub debug_log_path: Option<PathBuf>,
@@ -164,7 +169,26 @@ impl DshServerConnector for ProcessDshConnector {
                 set_env_key(&mut env, "DSH_TELEMETRY_DISABLED", "1");
             }
 
-            let patch_spec = build_dsh_patch_spec(&cfg.mcp_servers);
+            let effective_custom = cfg.custom_endpoint.clone().map(|mut custom| {
+                // Only emit `apiKeyEnv` when the referenced variable is present and non-empty
+                // in the final child environment; otherwise leave the route keyless.
+                let has_key = custom
+                    .api_key_env
+                    .as_deref()
+                    .and_then(|name| get_env_value(&env, name))
+                    .is_some_and(|val| !val.trim().is_empty());
+
+                if !has_key {
+                    custom.api_key_env = None;
+                }
+
+                custom
+            });
+
+            let patch_spec = build_dsh_patch_spec_with_custom_endpoint(
+                &cfg.mcp_servers,
+                effective_custom.as_ref(),
+            );
 
             for (key, value) in patch_spec.extra_env {
                 set_env_key(&mut env, key, value);
@@ -874,11 +898,22 @@ impl DshProcessPool {
         mcp_servers: Vec<McpServerConfig>,
         debug_log_path: Option<PathBuf>,
     ) -> Arc<DshSharedServer> {
+        self.acquire_with_options(key, mcp_servers, None, debug_log_path)
+    }
+
+    pub fn acquire_with_options(
+        &self,
+        key: DshPoolKey,
+        mcp_servers: Vec<McpServerConfig>,
+        custom_endpoint: Option<DshCustomEndpointPatch>,
+        debug_log_path: Option<PathBuf>,
+    ) -> Arc<DshSharedServer> {
         self.pool.acquire_or_insert_with(key, |pool_key| {
             DshSharedServer::new(
                 DshServerConfig {
                     key: pool_key.clone(),
                     mcp_servers,
+                    custom_endpoint,
                     idle_shutdown: self.idle_shutdown,
                     startup_timeout: self.startup_timeout,
                     debug_log_path,

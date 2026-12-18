@@ -12,6 +12,7 @@ pub mod drivers;
 pub mod error;
 pub mod external_sessions;
 pub mod host_events;
+pub mod model_discovery;
 pub mod provider_ops;
 pub mod quota;
 pub mod runtime;

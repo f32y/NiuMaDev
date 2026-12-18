@@ -8,6 +8,7 @@ use nmd_storage::records::ChatRecordPatch;
 use super::ActiveChat;
 use crate::drivers::is_elevated_permission_mode;
 use crate::error::ChatError;
+use crate::provider_ops::{find_discovered_thought_option, provider_has_custom_endpoint};
 use crate::thought_level_memory::{is_thought_level_option_id, resolve_model_switch_thought_level};
 use crate::time::now_ms;
 
@@ -352,12 +353,24 @@ impl ActiveChat {
         } else if is_model_change && sync_thought_on_model_switch {
             let provider_id_read = provider_id.clone();
 
-            let provider_settings = self
+            let (provider_settings, has_custom_endpoint, discovered_models) = self
                 .db
-                .read(move |db| Ok(db.get_provider(&provider_id_read)?.and_then(|p| p.models)))
+                .read(move |db| {
+                    let provider = db.get_provider(&provider_id_read)?;
+
+                    let has_custom = provider.as_ref().is_some_and(provider_has_custom_endpoint);
+
+                    let settings = provider.and_then(|p| p.models);
+
+                    let cached = db
+                        .list_provider_model_caches()?
+                        .remove(&provider_id_read)
+                        .unwrap_or_default();
+
+                    Ok((settings, has_custom, cached))
+                })
                 .await
-                .ok()
-                .flatten();
+                .unwrap_or((None, false, Vec::new()));
 
             let spec = provider_settings
                 .as_ref()
@@ -378,6 +391,17 @@ impl ActiveChat {
                 }
                 _ => None,
             };
+
+            let has_discovered_entry = discovered_models.iter().any(|entry| entry.slug == value);
+
+            let discovered_thought_info: Option<(String, Vec<String>)> =
+                find_discovered_thought_option(&discovered_models, &value).map(
+                    |(id, _, _, choices)| {
+                        let vals: Vec<String> = choices.iter().map(|c| c.value.clone()).collect();
+
+                        (id.to_string(), vals)
+                    },
+                );
 
             let follow_up_plan = if is_disabled {
                 None
@@ -410,17 +434,32 @@ impl ActiveChat {
                         )
                     });
 
-                let effective_target = match (native_thought, custom_supported) {
-                    (Some((thought_id, current_thought, _)), Some(custom)) => {
-                        Some((thought_id, current_thought, Some(custom)))
+                let effective_target = if let Some(custom) = custom_supported {
+                    match native_thought {
+                        Some((thought_id, current_thought, _)) => {
+                            Some((thought_id, current_thought, Some(custom)))
+                        }
+                        None => Some(("thought_level".to_string(), String::new(), Some(custom))),
                     }
-                    (Some((thought_id, current_thought, native_supported)), None) => {
-                        Some((thought_id, current_thought, native_supported))
+                } else if has_custom_endpoint && has_discovered_entry {
+                    discovered_thought_info.map(|(disc_id, disc_vals)| {
+                        let (thought_id, current_thought) = match native_thought {
+                            Some((id, current, _)) => (id, current),
+                            None => (disc_id, String::new()),
+                        };
+
+                        (thought_id, current_thought, Some(disc_vals))
+                    })
+                } else {
+                    match (native_thought, discovered_thought_info) {
+                        (Some((thought_id, current_thought, native_supported)), _) => {
+                            Some((thought_id, current_thought, native_supported))
+                        }
+                        (None, Some((disc_id, disc_vals))) => {
+                            Some((disc_id, String::new(), Some(disc_vals)))
+                        }
+                        (None, None) => None,
                     }
-                    (None, Some(custom)) => {
-                        Some(("thought_level".to_string(), String::new(), Some(custom)))
-                    }
-                    (None, None) => None,
                 };
 
                 effective_target.map(|(thought_id, current_thought, supported)| {

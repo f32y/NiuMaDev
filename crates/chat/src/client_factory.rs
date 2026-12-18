@@ -1,34 +1,118 @@
 //! Agent client factory trait, default multi-driver spawner, and ACP/provider launch builders.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nmd_base::id::ProviderId;
-use nmd_protocol::provider::DiscoveredProviderModel;
+use nmd_protocol::provider::{DiscoveredProviderModel, ModelOptionDescriptor};
 use nmd_storage::mcp::McpServerConfig;
 use nmd_storage::provider::{ProviderConfig, ProviderOptions};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 use crate::acp::{AcpClient, AcpDialect, AcpLaunchConfig};
-use crate::agent_client::{BoxFuture, ClientEvent, SharedAgentClient, sanitize_additional_dirs};
+use crate::agent_client::{
+    AgentClient, BoxFuture, ChatSessionStart, ClientEvent, SharedAgentClient,
+    sanitize_additional_dirs,
+};
 use crate::claude::{ClaudeClient, ClaudeLaunchConfig};
 use crate::codex::{CodexClient, CodexPoolKey, CodexProcessPool, ProcessCodexConnector};
 use crate::drivers::driver_for_kind;
-use crate::dsh::normalize::compute_dsh_mcp_fingerprint;
+use crate::dsh::normalize::{
+    build_dsh_custom_endpoint_patch, compute_dsh_custom_endpoint_fingerprint,
+    compute_dsh_mcp_fingerprint,
+};
 use crate::dsh::{DshClient, DshPoolKey, DshProcessPool, ProcessDshConnector};
 use crate::error::ChatError;
 use crate::provider_ops::{
     codex_models_to_discovered, dsh_catalog_to_discovered,
-    extract_discovered_models_from_config_options,
+    extract_discovered_models_from_config_options, extract_thought_descriptor_from_config_options,
 };
 use crate::quota::service::CodexRateLimitsPair;
 use crate::stdio_transport::StdioTransportConfig;
 
 pub(crate) const MODEL_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(15);
+const PER_MODEL_PROBE_TOTAL_BUDGET: Duration = Duration::from_secs(8);
+const PER_MODEL_PROBE_STEP_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_PER_MODEL_PROBES: usize = 24;
+
+/// Discovers per-model thought-level choices from an initialized `AgentClient` session by
+/// inspecting the initial config options and probing other model choices via `set_config_option`
+/// within a bounded time budget.
+pub(crate) async fn discover_per_model_options_via_client(
+    client: &SharedAgentClient,
+    started: &ChatSessionStart,
+) -> Vec<DiscoveredProviderModel> {
+    let Some(model_opt) = started.config_options.iter().find(|opt| opt.is_model()) else {
+        return Vec::new();
+    };
+
+    if model_opt.options.is_empty() {
+        return Vec::new();
+    }
+
+    let mut thought_by_slug: HashMap<String, Option<Vec<ModelOptionDescriptor>>> = HashMap::new();
+
+    let initial_thought = extract_thought_descriptor_from_config_options(&started.config_options);
+
+    if !model_opt.current_value.trim().is_empty() {
+        thought_by_slug.insert(model_opt.current_value.clone(), initial_thought);
+    }
+
+    let deadline = Instant::now() + PER_MODEL_PROBE_TOTAL_BUDGET;
+
+    let mut probed_count = 0usize;
+
+    for choice in &model_opt.options {
+        if choice.value == model_opt.current_value || probed_count >= MAX_PER_MODEL_PROBES {
+            continue;
+        }
+
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+
+        let step_budget = remaining.min(PER_MODEL_PROBE_STEP_TIMEOUT);
+
+        probed_count += 1;
+
+        match timeout(
+            step_budget,
+            client.set_config_option(
+                started.external_chat_id.clone(),
+                model_opt.id.clone(),
+                choice.value.clone(),
+            ),
+        )
+        .await
+        {
+            Ok(Ok(updated_options)) => {
+                let model_thought =
+                    extract_thought_descriptor_from_config_options(&updated_options);
+
+                thought_by_slug.insert(choice.value.clone(), model_thought);
+            }
+            Ok(Err(_)) | Err(_) => {
+                break;
+            }
+        }
+    }
+
+    model_opt
+        .options
+        .iter()
+        .map(|choice| DiscoveredProviderModel {
+            slug: choice.value.clone(),
+            name: choice.name.clone(),
+            description: choice.description.clone(),
+            is_default: (model_opt.current_value == choice.value).then_some(true),
+            options: thought_by_slug.get(&choice.value).cloned().flatten(),
+        })
+        .collect()
+}
 
 #[derive(Clone, Debug)]
 pub struct ClientSpawnRequest {
@@ -40,6 +124,7 @@ pub struct ClientSpawnRequest {
     pub mcp_servers: Vec<McpServerConfig>,
     pub mcp_bridge_binary: Option<String>,
     pub debug_log_path: Option<PathBuf>,
+    pub discovered_models: Vec<DiscoveredProviderModel>,
 }
 
 /// Factory creating provider-specific `AgentClient` instances. Tests can supply an in-memory
@@ -58,23 +143,24 @@ pub trait AgentClientFactory: Send + Sync {
             let cwd = request.cwd.to_string_lossy().into_owned();
             let (client, _events_rx) = self.spawn_client(request).await?;
 
-            let discovered = timeout(MODEL_DISCOVERY_TIMEOUT, async {
+            let started = timeout(MODEL_DISCOVERY_TIMEOUT, async {
                 client.initialize().await?;
 
-                let started = client.start_chat(cwd, Vec::new(), Vec::new()).await?;
-
-                Ok::<Vec<DiscoveredProviderModel>, ChatError>(
-                    extract_discovered_models_from_config_options(&started.config_options),
-                )
+                client.start_chat(cwd, Vec::new(), Vec::new()).await
             })
             .await;
 
+            let result = match started {
+                Ok(Ok(session_start)) => {
+                    Ok(discover_per_model_options_via_client(&client, &session_start).await)
+                }
+                Ok(Err(err)) => Err(err),
+                Err(_) => Err(ChatError::internal("Timed out discovering provider models")),
+            };
+
             client.close().await;
 
-            match discovered {
-                Ok(result) => result,
-                Err(_) => Err(ChatError::internal("Timed out discovering provider models")),
-            }
+            result
         })
     }
 
@@ -240,6 +326,15 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                 ProviderOptions::Dsh(opts) => {
                     let mcp_fingerprint = compute_dsh_mcp_fingerprint(&request.mcp_servers);
 
+                    let custom_endpoint = build_dsh_custom_endpoint_patch(
+                        &request.provider,
+                        &request.env_overrides,
+                        &request.discovered_models,
+                    );
+
+                    let custom_endpoint_fingerprint =
+                        compute_dsh_custom_endpoint_fingerprint(custom_endpoint.as_ref());
+
                     let key = DshPoolKey {
                         provider_id: request.provider.id.clone(),
                         binary_path: opts.binary_path.clone(),
@@ -249,12 +344,14 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                         env_overrides: request.env_overrides,
                         unset_env: request.unset_env,
                         mcp_fingerprint,
+                        custom_endpoint_fingerprint,
                         debug_log: opts.debug_log,
                     };
 
-                    let server = self.dsh_pool.acquire_with_debug_log(
+                    let server = self.dsh_pool.acquire_with_options(
                         key,
                         request.mcp_servers,
+                        custom_endpoint,
                         request.debug_log_path,
                     );
 
@@ -316,6 +413,7 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                         env_overrides: request.env_overrides,
                         unset_env: request.unset_env,
                         mcp_fingerprint,
+                        custom_endpoint_fingerprint: String::new(),
                         debug_log: opts.debug_log,
                     };
 
@@ -337,29 +435,74 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                         .map(dsh_catalog_to_discovered)
                         .unwrap_or_default())
                 }
-                ProviderOptions::Antigravity(_)
-                | ProviderOptions::Claude(_)
-                | ProviderOptions::Acp(_) => {
+                ProviderOptions::Claude(opts) => {
                     let cwd = request.cwd.to_string_lossy().into_owned();
-                    let (client, _events_rx) = self.spawn_client(request).await?;
+
+                    let config_dir =
+                        (!opts.config_dir.trim().is_empty()).then(|| opts.config_dir.clone());
+
+                    let (claude_client, _events_rx) = ClaudeClient::new(ClaudeLaunchConfig {
+                        binary_path: opts.binary_path.clone(),
+                        config_dir,
+                        allow_bypass_permissions: true,
+                        extra_args: opts.extra_args.clone(),
+                        cwd: request.cwd,
+                        env_overrides: request.env_overrides,
+                        unset_env: request.unset_env,
+                        transport_config: StdioTransportConfig::default(),
+                        debug_log_path: request.debug_log_path,
+                    });
 
                     let discovered = timeout(MODEL_DISCOVERY_TIMEOUT, async {
-                        client.initialize().await?;
+                        claude_client.initialize().await?;
 
-                        let started = client.start_chat(cwd, Vec::new(), Vec::new()).await?;
+                        let started = claude_client
+                            .start_chat(cwd, Vec::new(), Vec::new())
+                            .await?;
 
-                        Ok::<Vec<DiscoveredProviderModel>, ChatError>(
-                            extract_discovered_models_from_config_options(&started.config_options),
-                        )
+                        let per_model = claude_client.discovered_models();
+
+                        if !per_model.is_empty() {
+                            Ok::<Vec<DiscoveredProviderModel>, ChatError>(per_model)
+                        } else {
+                            Ok(extract_discovered_models_from_config_options(
+                                &started.config_options,
+                            ))
+                        }
                     })
                     .await;
 
-                    client.close().await;
+                    claude_client.close().await;
 
                     match discovered {
                         Ok(result) => result,
-                        Err(_) => Err(ChatError::internal("Timed out discovering provider models")),
+                        Err(_) => Err(ChatError::internal("Timed out discovering Claude models")),
                     }
+                }
+                ProviderOptions::Antigravity(_) | ProviderOptions::Acp(_) => {
+                    let cwd = request.cwd.to_string_lossy().into_owned();
+                    let (client, _events_rx) = self.spawn_client(request).await?;
+
+                    let started = timeout(MODEL_DISCOVERY_TIMEOUT, async {
+                        client.initialize().await?;
+
+                        client.start_chat(cwd, Vec::new(), Vec::new()).await
+                    })
+                    .await;
+
+                    let result = match started {
+                        Ok(Ok(session_start)) => Ok(discover_per_model_options_via_client(
+                            &client,
+                            &session_start,
+                        )
+                        .await),
+                        Ok(Err(err)) => Err(err),
+                        Err(_) => Err(ChatError::internal("Timed out discovering provider models")),
+                    };
+
+                    client.close().await;
+
+                    result
                 }
             }
         })

@@ -1556,6 +1556,7 @@ impl QuotaProbeBackend for RuntimeQuotaBackend {
                 mcp_servers: Vec::new(),
                 mcp_bridge_binary: None,
                 debug_log_path: env.debug_log_path,
+                discovered_models: Vec::new(),
             };
 
             rt.client_factory
@@ -1608,6 +1609,7 @@ mod tests {
                 mcp_servers: Vec::new(),
                 mcp_bridge_binary: None,
                 debug_log_path: Some(log_path.clone()),
+                discovered_models: Vec::new(),
             },
             ClientIdentity::default(),
         )
@@ -1665,6 +1667,7 @@ mod tests {
                 mcp_servers: Vec::new(),
                 mcp_bridge_binary: None,
                 debug_log_path: None,
+                discovered_models: Vec::new(),
             },
             ClientIdentity::default(),
         )

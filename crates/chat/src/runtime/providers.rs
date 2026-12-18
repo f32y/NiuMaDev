@@ -5,8 +5,12 @@ use std::env;
 use std::sync::Arc;
 
 use nmd_base::id::ProviderId;
+use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::chat::ChatConfigOption;
-use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
+use nmd_protocol::provider::{
+    DiscoveredProviderModel, ModelDiscoveryOutcome, ModelDiscoverySource, ProviderKind,
+    ProviderStatusSnapshot,
+};
 use nmd_storage::provider::{
     AntigravityProviderOptions, BUILTIN_ANTIGRAVITY_PROVIDER_ID, BUILTIN_CLAUDE_CODE_PROVIDER_ID,
     BUILTIN_CODEX_PROVIDER_ID, BUILTIN_DSH_PROVIDER_ID, ClaudeProviderOptions,
@@ -14,14 +18,19 @@ use nmd_storage::provider::{
 };
 use nmd_storage::{CoalesceKey, DbWrite, StorageError};
 use tokio::runtime::Handle as TokioHandle;
+use tracing::warn;
 
 use super::ChatRuntime;
 use crate::client_factory::ClientSpawnRequest;
 use crate::error::ChatError;
 use crate::host_events::HostEvent;
+use crate::model_discovery::{
+    EndpointModelFetchError, fetch_models_from_endpoint, resolve_endpoint_target,
+};
 use crate::provider_ops::{
-    extract_discovered_models_from_config_options, is_provider_runtime_equal,
-    resolve_effective_provider_env, verify_provider_draft as run_verify_provider_draft,
+    EffectiveProviderEnv, extract_discovered_models_from_config_options, is_provider_runtime_equal,
+    provider_has_custom_endpoint, resolve_effective_provider_env, sanitize_endpoint_for_log,
+    verify_provider_draft as run_verify_provider_draft,
 };
 use crate::quota::is_subscription_quota_provider;
 use crate::time::now_ms;
@@ -371,11 +380,11 @@ impl ChatRuntime {
     pub async fn refresh_provider_models(
         &self,
         provider_id: &ProviderId,
-    ) -> Result<Vec<DiscoveredProviderModel>, ChatError> {
+    ) -> Result<ModelDiscoveryOutcome, ChatError> {
         let pid = provider_id.clone();
         let cipher = Arc::clone(&self.cipher);
 
-        let (provider, effective_env) = self
+        let (provider, effective_env, custom_api_key) = self
             .db
             .read(move |db| {
                 let Some(provider) = db
@@ -392,18 +401,106 @@ impl ChatRuntime {
                 let effective_env =
                     resolve_effective_provider_env(&provider, &provider_secrets, &global_env);
 
-                Ok(Some((provider, effective_env)))
+                Ok(Some((
+                    provider,
+                    effective_env,
+                    provider_secrets.custom_api_key,
+                )))
             })
             .await?
             .ok_or_else(|| {
                 ChatError::not_found(format!("Provider '{}' not found", provider_id.as_str()))
             })?;
 
-        let cwd = env::temp_dir();
+        self.discover_and_cache_provider_models(provider, effective_env, custom_api_key)
+            .await
+    }
 
+    pub async fn refresh_provider_models_for_draft(
+        &self,
+        draft: &ProviderConfig,
+    ) -> Result<ModelDiscoveryOutcome, ChatError> {
+        let draft_clone = draft.clone();
+        let cipher = Arc::clone(&self.cipher);
+
+        let (effective_env, custom_api_key) = self
+            .db
+            .read(move |db| {
+                let provider_secrets = db.resolve_provider_secrets(&draft_clone, &cipher)?;
+                let global_env = db.resolve_global_env(&cipher)?;
+
+                let effective_env =
+                    resolve_effective_provider_env(&draft_clone, &provider_secrets, &global_env);
+
+                Ok((effective_env, provider_secrets.custom_api_key))
+            })
+            .await?;
+
+        self.discover_and_cache_provider_models(draft.clone(), effective_env, custom_api_key)
+            .await
+    }
+
+    async fn discover_and_cache_provider_models(
+        &self,
+        provider: ProviderConfig,
+        effective_env: EffectiveProviderEnv,
+        custom_api_key: Option<String>,
+    ) -> Result<ModelDiscoveryOutcome, ChatError> {
+        let provider_id = provider.id.clone();
+        let provider_kind = provider.kind();
+
+        let endpoint_target = if provider_has_custom_endpoint(&provider) {
+            let shell_env = LoginShellEnv::resolve_async().await;
+
+            resolve_endpoint_target(
+                &provider,
+                &effective_env,
+                custom_api_key.as_deref(),
+                &shell_env,
+            )
+        } else {
+            None
+        };
+
+        let mut fallback_reason: Option<String> = None;
+
+        if let Some(target) = endpoint_target {
+            match fetch_models_from_endpoint(&target).await {
+                Ok(models) => {
+                    self.persist_discovered_models(&provider_id, &models)
+                        .await?;
+
+                    if provider_kind == ProviderKind::Dsh {
+                        self.invalidate_provider_pools(Some(&provider_id)).await;
+                    }
+
+                    return Ok(ModelDiscoveryOutcome {
+                        models,
+                        source: ModelDiscoverySource::CustomEndpoint,
+                        endpoint_error: None,
+                    });
+                }
+                Err(EndpointModelFetchError::Unsupported { message, .. }) => {
+                    warn!(
+                        provider_id = provider_id.as_str(),
+                        protocol = target.protocol.as_str(),
+                        endpoint = %sanitize_endpoint_for_log(&target.base_url),
+                        reason = message.as_str(),
+                        "custom endpoint does not support model listing; falling back to harness CLI"
+                    );
+
+                    fallback_reason = Some(message);
+                }
+                Err(EndpointModelFetchError::Failed(message)) => {
+                    return Err(ChatError::internal(message));
+                }
+            }
+        }
+
+        let cwd = env::temp_dir();
         let debug_log_path = self.resolve_debug_log_path(&provider);
 
-        let models = self
+        let cli_result = self
             .client_factory
             .discover_provider_models(ClientSpawnRequest {
                 provider,
@@ -414,20 +511,68 @@ impl ChatRuntime {
                 mcp_servers: Vec::new(),
                 mcp_bridge_binary: self.mcp_bridge_binary.clone(),
                 debug_log_path,
+                discovered_models: Vec::new(),
             })
+            .await;
+
+        let models = match (cli_result, &fallback_reason) {
+            (Ok(models), _) => models,
+            (Err(cli_err), Some(endpoint_err)) => {
+                return Err(ChatError::internal(format!(
+                    "Custom endpoint model discovery failed ({endpoint_err}); CLI fallback failed: {cli_err}"
+                )));
+            }
+            (Err(cli_err), None) => return Err(cli_err),
+        };
+
+        self.persist_discovered_models(&provider_id, &models)
             .await?;
 
-        if !models.is_empty() {
-            let pid = provider_id.clone();
-            let models_write = models.clone();
-            let now = now_ms();
+        let source = if fallback_reason.is_some() {
+            ModelDiscoverySource::HarnessCliFallback
+        } else {
+            ModelDiscoverySource::HarnessCli
+        };
 
-            self.db
-                .write(move |db| db.set_provider_model_cache(&pid, &models_write, now))
-                .await?;
+        Ok(ModelDiscoveryOutcome {
+            models,
+            source,
+            endpoint_error: fallback_reason,
+        })
+    }
+
+    async fn persist_discovered_models(
+        &self,
+        provider_id: &ProviderId,
+        models: &[DiscoveredProviderModel],
+    ) -> Result<(), ChatError> {
+        if models.is_empty() {
+            return Ok(());
         }
 
-        Ok(models)
+        let pid = provider_id.clone();
+        let models_write = models.to_vec();
+        let now = now_ms();
+
+        self.db
+            .write(move |db| db.set_provider_model_cache(&pid, &models_write, now))
+            .await?;
+
+        Ok(())
+    }
+
+    pub(super) async fn load_provider_discovered_models(
+        &self,
+        provider_id: &ProviderId,
+    ) -> Vec<DiscoveredProviderModel> {
+        let pid = provider_id.clone();
+
+        self.db
+            .read(move |db| Ok(db.list_provider_model_caches()?.remove(&pid)))
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default()
     }
 
     pub(super) async fn resolve_provider_env(
@@ -456,22 +601,36 @@ impl ChatRuntime {
 
     pub(super) fn cache_discovered_models_from_slots(
         &self,
-        provider_id: &ProviderId,
+        provider: &ProviderConfig,
         config_options: &[ChatConfigOption],
     ) {
         let discovered = extract_discovered_models_from_config_options(config_options);
 
-        if !discovered.is_empty() {
-            let pid = provider_id.clone();
-            let now = now_ms();
-
-            self.db
-                .write_coalesced(CoalesceKey::ProviderModelCache(pid.clone()), move |db| {
-                    let _ = db.set_provider_model_cache(&pid, &discovered, now);
-
-                    Ok(())
-                });
+        if discovered.is_empty() {
+            return;
         }
+
+        let pid = provider.id.clone();
+        let preserve_existing = provider_has_custom_endpoint(provider);
+        let now = now_ms();
+
+        self.db
+            .write_coalesced(CoalesceKey::ProviderModelCache(pid.clone()), move |db| {
+                if preserve_existing
+                    && db
+                        .read()
+                        .list_provider_model_caches()
+                        .ok()
+                        .and_then(|mut caches| caches.remove(&pid))
+                        .is_some_and(|existing| !existing.is_empty())
+                {
+                    return Ok(());
+                }
+
+                let _ = db.set_provider_model_cache(&pid, &discovered, now);
+
+                Ok(())
+            });
     }
 
     pub async fn ensure_default_providers(&self) -> Result<Vec<ProviderConfig>, ChatError> {

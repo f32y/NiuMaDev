@@ -11,20 +11,21 @@ use nmd_chat::drivers::{ACP_PRESETS, AcpPreset, all_drivers, driver_for_kind};
 use nmd_chat::provider_ops::parse_shell_args;
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::{ActiveLocale, tr};
-use nmd_protocol::provider::{ProviderKind, ProviderStatusSnapshot};
+use nmd_protocol::provider::{ProviderApiProtocol, ProviderKind, ProviderStatusSnapshot};
 use nmd_storage::provider::{
     AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
     DshProviderOptions, ProviderApiConfig, ProviderConfig, ProviderOptions,
 };
 use nmd_ui::{
-    ActiveTheme, Button, Disableable, IconName, ModalDialog, Scrollbar, TextInputEvent,
-    TextInputView, ToastTone, UiSize,
+    ActiveTheme, Button, Disableable, IconName, ModalDialog, Scrollbar, Select, SelectAlign,
+    TextInputEvent, TextInputView, ToastTone, UiSize,
 };
 use uuid::Uuid;
 
 use super::super::settings_helpers::probe_provider_and_warm_models;
 use super::helpers::{
-    custom_api_endpoint_placeholder, custom_api_field_labels, labeled_field, render_verify_banner,
+    build_api_protocol_select_options, custom_api_endpoint_placeholder, custom_api_field_labels,
+    labeled_field, render_verify_banner,
 };
 use super::{
     PROVIDERS_SUBMODAL_PRIORITY, ProvidersSettingsPanel, ProvidersSubmodal, RailSelection,
@@ -62,6 +63,8 @@ pub(super) struct AddProviderWizard {
     pub(super) binary_input: Entity<TextInputView>,
     pub(super) dir_input: Entity<TextInputView>,
     pub(super) api_endpoint_input: Entity<TextInputView>,
+    pub(super) api_protocol: Option<ProviderApiProtocol>,
+    pub(super) api_protocol_open: bool,
     pub(super) api_key_input: Entity<TextInputView>,
     pub(super) args_input: Entity<TextInputView>,
     pub(super) verifying: bool,
@@ -114,6 +117,8 @@ impl ProvidersSettingsPanel {
                 binary_input,
                 dir_input,
                 api_endpoint_input,
+                api_protocol: None,
+                api_protocol_open: false,
                 api_key_input,
                 args_input,
                 verifying: false,
@@ -158,6 +163,8 @@ impl ProvidersSettingsPanel {
         if let Some(ProvidersSubmodal::AddProvider(wizard)) = &mut self.submodal {
             wizard.template = Some(template);
             wizard.step = WizardStep::Configure;
+            wizard.api_protocol = None;
+            wizard.api_protocol_open = false;
             wizard.verifying = false;
             wizard.verify_result = None;
 
@@ -211,8 +218,11 @@ impl ProvidersSettingsPanel {
         let api_endpoint = wizard.api_endpoint_input.read(cx).text().trim().to_string();
         let api_key = wizard.api_key_input.read(cx).text().trim().to_string();
 
-        let custom_api = Some(ProviderApiConfig::with_plaintext_key(api_endpoint, api_key))
-            .filter(|cfg| !cfg.is_empty());
+        let custom_api = Some(
+            ProviderApiConfig::with_plaintext_key(api_endpoint, api_key)
+                .with_protocol(wizard.api_protocol),
+        )
+        .filter(|cfg| !cfg.is_empty());
 
         let args = parse_shell_args(wizard.args_input.read(cx).text());
 
@@ -673,19 +683,63 @@ impl ProvidersSettingsPanel {
                     ));
                 }
 
-                let (wizard_endpoint_label, wizard_key_label) = template
-                    .map(|tpl| custom_api_field_labels(&tpl.default_options(), cx))
-                    .unwrap_or_else(|| {
-                        (
-                            tr!(cx, "providers_page.custom_api_endpoint"),
-                            tr!(cx, "providers_page.custom_api_key"),
-                        )
-                    });
+                let default_opts = template
+                    .map(WizardTemplate::default_options)
+                    .unwrap_or_else(|| driver_for_kind(ProviderKind::Acp).default_options());
+
+                let (wizard_endpoint_label, wizard_key_label) =
+                    custom_api_field_labels(&default_opts, cx);
+
+                let (protocol_values, protocol_options) =
+                    build_api_protocol_select_options(&default_opts, cx);
+
+                let selected_protocol_index = protocol_values
+                    .iter()
+                    .position(|val| *val == wizard.api_protocol)
+                    .unwrap_or(0);
+
+                let protocol_select = Select::new(
+                    "wizard-api-protocol-select",
+                    protocol_options,
+                    selected_protocol_index,
+                    wizard.api_protocol_open,
+                )
+                .align(SelectAlign::Left)
+                .min_width(px(220.0))
+                .priority(PROVIDERS_SUBMODAL_PRIORITY + 2)
+                .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
+                    if let Some(ProvidersSubmodal::AddProvider(wizard)) = &mut this.submodal
+                        && wizard.api_protocol_open != open
+                    {
+                        wizard.api_protocol_open = open;
+
+                        cx.notify();
+                    }
+                }))
+                .on_select(cx.listener(
+                    move |this, &index: &usize, _window, cx| {
+                        let chosen = protocol_values.get(index).copied().flatten();
+
+                        if let Some(ProvidersSubmodal::AddProvider(wizard)) = &mut this.submodal
+                            && (wizard.api_protocol_open || wizard.api_protocol != chosen)
+                        {
+                            wizard.api_protocol_open = false;
+                            wizard.api_protocol = chosen;
+
+                            cx.notify();
+                        }
+                    },
+                ));
 
                 fields = fields
                     .child(labeled_field(
                         wizard_endpoint_label,
                         wizard.api_endpoint_input.clone(),
+                        theme,
+                    ))
+                    .child(labeled_field(
+                        tr!(cx, "providers_page.custom_api_protocol"),
+                        protocol_select,
                         theme,
                     ))
                     .child(labeled_field(

@@ -10,10 +10,63 @@ use nmd_storage::provider::{
     ModelThoughtLevelsPolicy, ProviderConfig, ProviderModelSettings, format_thought_level_label,
 };
 
+use crate::claude::normalize::ClaudeModelDescriptor;
 use crate::codex::normalize::CodexModelDescriptor;
 use crate::drivers::{driver_for_kind, is_elevated_permission_mode};
-use crate::dsh::normalize::DshModelCatalog;
+use crate::dsh::normalize::{DSH_CUSTOM_PROVIDER_ID, DshModelCatalog};
+use crate::provider_ops::provider_has_custom_endpoint;
 use crate::thought_level_memory::{ModelThoughtLevelMemory, is_thought_level_option_id};
+
+/// Converts Claude Code model descriptors into normalized `DiscoveredProviderModel` entries,
+/// preserving each model's own supported effort levels.
+pub fn claude_models_to_discovered(
+    models: &[ClaudeModelDescriptor],
+    current_model: Option<&str>,
+) -> Vec<DiscoveredProviderModel> {
+    let active_slug = current_model.map(str::trim).filter(|val| !val.is_empty());
+
+    models
+        .iter()
+        .map(|entry| {
+            let options = if entry.supported_efforts.is_empty() {
+                None
+            } else {
+                let default_effort = entry
+                    .supported_efforts
+                    .iter()
+                    .find(|lvl| lvl.as_str() == "high")
+                    .or_else(|| entry.supported_efforts.first())
+                    .map(String::as_str);
+
+                let choices = entry
+                    .supported_efforts
+                    .iter()
+                    .map(|effort| ModelOptionChoice {
+                        value: effort.clone(),
+                        label: format_thought_level_label(effort),
+                        description: None,
+                        is_default: Some(default_effort == Some(effort.as_str())),
+                    })
+                    .collect();
+
+                Some(vec![ModelOptionDescriptor::Select {
+                    id: "thought_level".to_string(),
+                    label: "Effort".to_string(),
+                    description: None,
+                    choices,
+                }])
+            };
+
+            DiscoveredProviderModel {
+                slug: entry.value.clone(),
+                name: entry.display_name.clone(),
+                description: entry.description.clone(),
+                is_default: (active_slug == Some(entry.value.as_str())).then_some(true),
+                options,
+            }
+        })
+        .collect()
+}
 
 /// Converts Codex model descriptors into normalized `DiscoveredProviderModel` entries.
 pub fn codex_models_to_discovered(models: &[CodexModelDescriptor]) -> Vec<DiscoveredProviderModel> {
@@ -107,18 +160,13 @@ pub fn dsh_catalog_to_discovered(catalog: &DshModelCatalog) -> Vec<DiscoveredPro
     models
 }
 
-/// Extracts `DiscoveredProviderModel` entries from live `ChatConfigOption` slots
-/// (`id == "model"` and optional `id == "thought_level"`).
-pub fn extract_discovered_models_from_config_options(
+/// Extracts a single `thought_level` `ModelOptionDescriptor` from live `ChatConfigOption` slots.
+pub fn extract_thought_descriptor_from_config_options(
     config_options: &[ChatConfigOption],
-) -> Vec<DiscoveredProviderModel> {
-    let Some(model_opt) = config_options.iter().find(|opt| opt.id == "model") else {
-        return Vec::new();
-    };
-
-    let thought_opt = config_options
+) -> Option<Vec<ModelOptionDescriptor>> {
+    config_options
         .iter()
-        .find(|opt| opt.id == "thought_level")
+        .find(|opt| opt.is_thought_level())
         .and_then(|opt| {
             if opt.options.is_empty() {
                 return None;
@@ -136,12 +184,24 @@ pub fn extract_discovered_models_from_config_options(
                 .collect();
 
             Some(vec![ModelOptionDescriptor::Select {
-                id: "thought_level".to_string(),
+                id: opt.id.clone(),
                 label: opt.name.clone(),
                 description: opt.description.clone(),
                 choices,
             }])
-        });
+        })
+}
+
+/// Extracts `DiscoveredProviderModel` entries from live `ChatConfigOption` slots
+/// (`id == "model"` and optional thought-level slot).
+pub fn extract_discovered_models_from_config_options(
+    config_options: &[ChatConfigOption],
+) -> Vec<DiscoveredProviderModel> {
+    let Some(model_opt) = config_options.iter().find(|opt| is_model_opt(opt)) else {
+        return Vec::new();
+    };
+
+    let thought_opt = extract_thought_descriptor_from_config_options(config_options);
 
     model_opt
         .options
@@ -327,15 +387,24 @@ pub fn resolve_effective_thought_option(
     provider_settings: Option<&ProviderModelSettings>,
     preferred_value: Option<&str>,
 ) -> Option<ChatConfigOption> {
+    resolve_effective_thought_option_inner(
+        model_slug,
+        native_option,
+        discovered_models,
+        provider_settings,
+        preferred_value,
+        false,
+    )
+}
+
+/// Finds the first non-empty thought-level select descriptor on a discovered model entry.
+pub(crate) fn find_discovered_thought_option<'a>(
+    discovered_models: &'a [DiscoveredProviderModel],
+    model_slug: &str,
+) -> Option<(&'a str, &'a str, Option<&'a str>, &'a [ModelOptionChoice])> {
     let clean_slug = model_slug.trim();
 
-    if clean_slug.is_empty() {
-        return None;
-    }
-
-    let spec = provider_settings.and_then(|s| s.thought_level_spec(clean_slug));
-
-    let discovered_thought = discovered_models
+    discovered_models
         .iter()
         .find(|entry| entry.slug == clean_slug)
         .and_then(|entry| entry.options.as_deref())
@@ -346,16 +415,42 @@ pub fn resolve_effective_thought_option(
                     label,
                     description,
                     choices,
-                } if is_thought_level_option_id(id) && !choices.is_empty() => {
-                    Some((id, label, description, choices))
-                }
+                } if is_thought_level_option_id(id) && !choices.is_empty() => Some((
+                    id.as_str(),
+                    label.as_str(),
+                    description.as_deref(),
+                    choices.as_slice(),
+                )),
                 _ => None,
             })
-        });
+        })
+}
+
+fn resolve_effective_thought_option_inner(
+    model_slug: &str,
+    native_option: Option<&ChatConfigOption>,
+    discovered_models: &[DiscoveredProviderModel],
+    provider_settings: Option<&ProviderModelSettings>,
+    preferred_value: Option<&str>,
+    strict_discovered_only: bool,
+) -> Option<ChatConfigOption> {
+    let clean_slug = model_slug.trim();
+
+    if clean_slug.is_empty() {
+        return None;
+    }
+
+    let spec = provider_settings.and_then(|s| s.thought_level_spec(clean_slug));
+
+    let has_discovered_entry = discovered_models
+        .iter()
+        .any(|entry| entry.slug == clean_slug);
+
+    let discovered_thought = find_discovered_thought_option(discovered_models, clean_slug);
 
     let option_id = native_option
         .map(|opt| opt.id.clone())
-        .or_else(|| discovered_thought.map(|(id, _, _, _)| id.clone()))
+        .or_else(|| discovered_thought.map(|(id, _, _, _)| id.to_string()))
         .unwrap_or_else(|| "thought_level".to_string());
 
     let option_name = native_option
@@ -363,14 +458,14 @@ pub fn resolve_effective_thought_option(
         .filter(|name| !name.trim().is_empty())
         .or_else(|| {
             discovered_thought
-                .map(|(_, label, _, _)| label.clone())
+                .map(|(_, label, _, _)| label.to_string())
                 .filter(|label| !label.trim().is_empty())
         })
         .unwrap_or_else(|| "Effort".to_string());
 
     let option_description = native_option
         .and_then(|opt| opt.description.clone())
-        .or_else(|| discovered_thought.and_then(|(_, _, desc, _)| desc.clone()));
+        .or_else(|| discovered_thought.and_then(|(_, _, desc, _)| desc.map(str::to_string)));
 
     let (select_choices, fallback_model_default): (Vec<ConfigSelectOption>, Option<String>) =
         match spec.map(|s| &s.supported) {
@@ -399,7 +494,26 @@ pub fn resolve_effective_thought_option(
                 (built, None)
             }
             Some(ModelThoughtLevelsPolicy::Inherit) | None => {
-                if let Some(native) = native_option
+                if strict_discovered_only && has_discovered_entry {
+                    if let Some((_, _, _, choices)) = discovered_thought {
+                        let mapped: Vec<ConfigSelectOption> = choices
+                            .iter()
+                            .map(|choice| {
+                                ConfigSelectOption::new(choice.value.clone(), choice.label.clone())
+                                    .with_optional_description(choice.description.clone())
+                            })
+                            .collect();
+
+                        let model_default = choices
+                            .iter()
+                            .find(|choice| choice.is_default == Some(true))
+                            .map(|choice| choice.value.clone());
+
+                        (mapped, model_default)
+                    } else {
+                        return None;
+                    }
+                } else if let Some(native) = native_option
                     && !native.options.is_empty()
                 {
                     let native_current = (!native.current_value.trim().is_empty())
@@ -580,6 +694,24 @@ fn curate_model_choices(
     fav_rows
 }
 
+fn discovered_models_to_select_choices(
+    discovered_models: &[DiscoveredProviderModel],
+) -> Vec<ConfigSelectOption> {
+    discovered_models
+        .iter()
+        .map(|entry| {
+            let name = if entry.name.trim().is_empty() {
+                entry.slug.clone()
+            } else {
+                entry.name.clone()
+            };
+
+            ConfigSelectOption::new(entry.slug.clone(), name)
+                .with_optional_description(entry.description.clone())
+        })
+        .collect()
+}
+
 /// Applies provider settings curation (ensuring Full access mode availability, custom models,
 /// model order, favorites, hidden models, and per-model thinking intensity policy) onto a set
 /// of composer `ChatConfigOption` slots.
@@ -590,6 +722,8 @@ pub fn apply_provider_model_curation(
 ) -> Vec<ChatConfigOption> {
     let provider_kind = provider.kind();
     let settings = provider.models.as_ref();
+    let has_custom_endpoint = provider_has_custom_endpoint(provider);
+    let use_discovered_catalog = has_custom_endpoint && !discovered_models.is_empty();
 
     let mut active_model_slug: Option<String> = None;
 
@@ -599,7 +733,31 @@ pub fn apply_provider_model_curation(
             if is_mode_opt(&opt) {
                 ensure_full_access_mode_choice(&mut opt, provider_kind);
             } else if is_model_opt(&opt) {
-                let curated = curate_model_choices(&opt.options, &opt.current_value, settings);
+                let discovered_choices = if use_discovered_catalog {
+                    discovered_models_to_select_choices(discovered_models)
+                } else {
+                    Vec::new()
+                };
+
+                if use_discovered_catalog
+                    && provider_kind == ProviderKind::Dsh
+                    && let Some(stripped) = opt
+                        .current_value
+                        .strip_prefix(&format!("{DSH_CUSTOM_PROVIDER_ID}/"))
+                    && discovered_choices
+                        .iter()
+                        .any(|choice| choice.value == stripped)
+                {
+                    opt.current_value = stripped.to_string();
+                }
+
+                let base_choices: &[ConfigSelectOption] = if use_discovered_catalog {
+                    &discovered_choices
+                } else {
+                    &opt.options
+                };
+
+                let curated = curate_model_choices(base_choices, &opt.current_value, settings);
 
                 if !curated.is_empty()
                     && !curated
@@ -631,12 +789,13 @@ pub fn apply_provider_model_curation(
             .map(|opt| opt.current_value.as_str())
             .filter(|val| !val.trim().is_empty());
 
-        let resolved = resolve_effective_thought_option(
+        let resolved = resolve_effective_thought_option_inner(
             model_slug,
             native_thought.as_ref(),
             discovered_models,
             settings,
             native_current,
+            has_custom_endpoint,
         );
 
         match (existing_idx, resolved) {
@@ -788,12 +947,13 @@ pub fn build_prestart_config_options(
         let template_thought =
             template_options.and_then(|opts| opts.iter().find(|opt| opt.is_thought_level()));
 
-        if let Some(thought_opt) = resolve_effective_thought_option(
+        if let Some(thought_opt) = resolve_effective_thought_option_inner(
             &resolved_model_slug,
             template_thought,
             discovered_models,
             settings,
             saved_thought_level,
+            provider_has_custom_endpoint(provider),
         ) {
             options.push(thought_opt);
         }

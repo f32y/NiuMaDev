@@ -36,7 +36,7 @@ use nmd_ui::ThemeContrast;
 use uuid::Uuid;
 
 use super::theme_locale::contrast_to_preference;
-use super::{AppState, StateChange};
+use super::{AppState, ProviderModelNotice, StateChange};
 use crate::app_runtime::now_ms;
 use crate::shortcuts::{apply_keybindings, normalize_shortcut_spec};
 
@@ -839,6 +839,9 @@ impl AppState {
         self.providers.retain(|entry| &entry.id != provider_id);
         self.provider_statuses.remove(provider_id);
         self.provider_model_caches.remove(provider_id);
+
+        let notice_removed = self.provider_model_notices.remove(provider_id).is_some();
+
         self.refreshing_model_providers.remove(provider_id);
         self.provider_quotas.remove(provider_id);
         self.in_flight_quota_providers.remove(provider_id);
@@ -846,7 +849,14 @@ impl AppState {
         self.providers_revision = self.providers_revision.wrapping_add(1);
 
         self.ensure_valid_default_provider();
-        self.notify_changed(StateChange::SETTINGS, cx);
+
+        let change = if notice_removed {
+            StateChange::SETTINGS.union(StateChange::PROVIDER_MODEL_NOTICES)
+        } else {
+            StateChange::SETTINGS
+        };
+
+        self.notify_changed(change, cx);
 
         Ok(())
     }
@@ -874,13 +884,22 @@ impl AppState {
             self.providers.push(restored.clone());
         }
 
+        let notice_removed = self.provider_model_notices.remove(provider_id).is_some();
+
         self.provider_quotas.remove(provider_id);
         self.in_flight_quota_providers.remove(provider_id);
 
         self.providers_revision = self.providers_revision.wrapping_add(1);
 
         self.ensure_valid_default_provider();
-        self.notify_changed(StateChange::SETTINGS, cx);
+
+        let change = if notice_removed {
+            StateChange::SETTINGS.union(StateChange::PROVIDER_MODEL_NOTICES)
+        } else {
+            StateChange::SETTINGS
+        };
+
+        self.notify_changed(change, cx);
 
         Ok(restored)
     }
@@ -993,6 +1012,88 @@ impl AppState {
 
             self.notify_changed(StateChange::SETTINGS, cx);
         }
+    }
+
+    fn apply_provider_model_notice_change(
+        &mut self,
+        provider_id: &ProviderId,
+        notice: Option<ProviderModelNotice>,
+    ) -> bool {
+        let normalized = notice.and_then(|entry| match entry {
+            ProviderModelNotice::FallbackWarning(msg) => {
+                let trimmed = msg.trim();
+
+                (!trimmed.is_empty())
+                    .then(|| ProviderModelNotice::FallbackWarning(trimmed.to_string()))
+            }
+            ProviderModelNotice::FetchError(msg) => {
+                let trimmed = msg.trim();
+
+                (!trimmed.is_empty()).then(|| ProviderModelNotice::FetchError(trimmed.to_string()))
+            }
+        });
+
+        match normalized {
+            Some(next) => {
+                if self.provider_model_notices.get(provider_id) == Some(&next) {
+                    false
+                } else {
+                    self.provider_model_notices
+                        .insert(provider_id.clone(), next);
+
+                    true
+                }
+            }
+            None => self.provider_model_notices.remove(provider_id).is_some(),
+        }
+    }
+
+    pub fn set_provider_model_notice(
+        &mut self,
+        provider_id: ProviderId,
+        notice: Option<ProviderModelNotice>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.apply_provider_model_notice_change(&provider_id, notice) {
+            self.notify_changed(StateChange::PROVIDER_MODEL_NOTICES, cx);
+        }
+    }
+
+    /// Atomically settles a provider model refresh, updating refreshing state, discovered
+    /// models, and discovery notices with a single notification and isolated revisions.
+    pub fn complete_provider_models_refresh(
+        &mut self,
+        provider_id: ProviderId,
+        models: Option<Vec<DiscoveredProviderModel>>,
+        notice: Option<ProviderModelNotice>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut settings_changed = self.refreshing_model_providers.remove(&provider_id);
+
+        if let Some(discovered) = models
+            && !discovered.is_empty()
+            && self.provider_model_caches.get(&provider_id) != Some(&discovered)
+        {
+            self.provider_model_caches
+                .insert(provider_id.clone(), discovered);
+
+            settings_changed = true;
+        }
+
+        let notice_changed = self.apply_provider_model_notice_change(&provider_id, notice);
+
+        if settings_changed {
+            self.providers_revision = self.providers_revision.wrapping_add(1);
+        }
+
+        let change = match (settings_changed, notice_changed) {
+            (true, true) => StateChange::SETTINGS.union(StateChange::PROVIDER_MODEL_NOTICES),
+            (true, false) => StateChange::SETTINGS,
+            (false, true) => StateChange::PROVIDER_MODEL_NOTICES,
+            (false, false) => return,
+        };
+
+        self.notify_changed(change, cx);
     }
 
     fn ensure_valid_default_provider(&mut self) {

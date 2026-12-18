@@ -33,6 +33,7 @@ pub const DSH_BYPASS_MODE_ID: &str = "danger-full-access";
 pub const DSH_DEFAULT_MODE_ID: &str = "workspace-write";
 pub const DSH_CUSTOM_MODE_ID: &str = "custom";
 pub const DSH_DEFAULT_PROVIDER_ID: &str = "deepseek-official";
+pub const DSH_CUSTOM_PROVIDER_ID: &str = "niumadev-custom";
 
 #[cfg(any(test, feature = "test-support"))]
 pub const DSH_DEFAULT_PACKAGE: &str = "@deepseek-ai/dsh@0.2.2-rc.5";

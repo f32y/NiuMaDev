@@ -36,6 +36,71 @@ impl ProviderKind {
     }
 }
 
+/// HTTP API dialect used when querying a provider's custom endpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ProviderApiProtocol {
+    #[serde(rename = "openai")]
+    OpenAi,
+    #[serde(rename = "anthropic")]
+    Anthropic,
+    #[serde(rename = "gemini")]
+    Gemini,
+    #[serde(rename = "cloud_code")]
+    CloudCode,
+}
+
+impl ProviderApiProtocol {
+    pub const ALL: &'static [Self] =
+        &[Self::OpenAi, Self::Anthropic, Self::Gemini, Self::CloudCode];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenAi => "openai",
+            Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
+            Self::CloudCode => "cloud_code",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::OpenAi => "OpenAI",
+            Self::Anthropic => "Anthropic",
+            Self::Gemini => "Gemini",
+            Self::CloudCode => "Cloud Code",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "openai" | "open_ai" => Some(Self::OpenAi),
+            "anthropic" => Some(Self::Anthropic),
+            "gemini" => Some(Self::Gemini),
+            "cloud_code" | "cloudcode" => Some(Self::CloudCode),
+            _ => None,
+        }
+    }
+}
+
+/// Origin of a provider model discovery run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelDiscoverySource {
+    HarnessCli,
+    CustomEndpoint,
+    HarnessCliFallback,
+}
+
+/// Result returned by refreshing a provider's discovered models.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelDiscoveryOutcome {
+    pub models: Vec<DiscoveredProviderModel>,
+    pub source: ModelDiscoverySource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_error: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelOptionChoice {

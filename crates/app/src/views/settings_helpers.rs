@@ -11,7 +11,7 @@ use gpui::{
 use nmd_base::id::ProviderId;
 use nmd_chat_ui::{ImageActionNotice, ProviderIcon, ProviderLogo};
 use nmd_i18n::{UiLocale, tr, translate_in_app};
-use nmd_protocol::provider::{ProviderKind, ProviderStatusState};
+use nmd_protocol::provider::{ModelDiscoverySource, ProviderKind, ProviderStatusState};
 use nmd_protocol::terminal::TerminalPreferencesPatch;
 use nmd_ui::{
     Button, Disableable, Icon, IconName, ModalDialog, SegmentOption, SegmentedControl, SettingRow,
@@ -19,7 +19,7 @@ use nmd_ui::{
 };
 
 use super::ShellOverlayState;
-use crate::app_state::AppState;
+use crate::app_state::{AppState, ProviderModelNotice};
 use crate::utils::resolve_provider_logo;
 
 /// Ergonomic toast helpers on `Entity<ShellOverlayState>`.
@@ -283,13 +283,26 @@ pub(super) fn refresh_provider_models_silently(
     });
 
     bridge.refresh_provider_models(provider_id, cx, move |outcome, async_cx| {
-        store_ref.update(async_cx, |store, cx| {
-            store.set_provider_models_refreshing(target_id.clone(), false, cx);
+        store_ref.update(async_cx, |store, cx| match outcome {
+            Ok(result) => {
+                let notice =
+                    (result.source == ModelDiscoverySource::HarnessCliFallback).then(|| {
+                        ProviderModelNotice::FallbackWarning(
+                            result
+                                .endpoint_error
+                                .unwrap_or_else(|| "Unsupported model list endpoint".to_string()),
+                        )
+                    });
 
-            if let Ok(models) = outcome
-                && !models.is_empty()
-            {
-                store.set_provider_discovered_models(target_id.clone(), models, cx);
+                store.complete_provider_models_refresh(
+                    target_id.clone(),
+                    Some(result.models),
+                    notice,
+                    cx,
+                );
+            }
+            Err(_) => {
+                store.set_provider_models_refreshing(target_id.clone(), false, cx);
             }
         });
     });

@@ -22,9 +22,7 @@ use nmd_chat::workspace::{
 };
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_platform::path::resolve_home_dir;
-use nmd_protocol::provider::{
-    DiscoveredProviderModel, ProviderStatusSnapshot, ProviderStatusState,
-};
+use nmd_protocol::provider::{ModelDiscoveryOutcome, ProviderStatusSnapshot, ProviderStatusState};
 use nmd_protocol::quota::ProviderQuotaSnapshot;
 use nmd_protocol::token_usage::TokenUsageSnapshot;
 use nmd_storage::mcp::{McpServerApproval, McpServerConfig, McpTransportConfig};
@@ -387,12 +385,12 @@ impl AppRuntime {
         );
     }
 
-    /// Discovers live models for a provider via the Tokio runtime and caches them in SQLite.
+    /// Discovers live models for a saved provider via the Tokio runtime and caches them in SQLite.
     pub fn refresh_provider_models(
         &self,
         provider_id: ProviderId,
         cx: &mut App,
-        on_result: impl FnOnce(Result<Vec<DiscoveredProviderModel>, String>, &mut AsyncApp) + 'static,
+        on_result: impl FnOnce(Result<ModelDiscoveryOutcome, String>, &mut AsyncApp) + 'static,
     ) {
         let Some(runtime) = self.chat_runtime() else {
             cx.spawn(async move |cx| {
@@ -409,6 +407,35 @@ impl AppRuntime {
             async move {
                 runtime
                     .refresh_provider_models(&provider_id)
+                    .await
+                    .map_err(|err| err.to_string())
+            },
+            on_result,
+        );
+    }
+
+    /// Discovers live models using a materialized provider draft (without waiting for async save).
+    pub fn refresh_provider_models_for_draft(
+        &self,
+        draft: ProviderConfig,
+        cx: &mut App,
+        on_result: impl FnOnce(Result<ModelDiscoveryOutcome, String>, &mut AsyncApp) + 'static,
+    ) {
+        let Some(runtime) = self.chat_runtime() else {
+            cx.spawn(async move |cx| {
+                on_result(Err("Runtime is still starting".to_string()), cx);
+            })
+            .detach();
+
+            return;
+        };
+
+        spawn_tokio_result(
+            cx,
+            "Model discovery failed",
+            async move {
+                runtime
+                    .refresh_provider_models_for_draft(&draft)
                     .await
                     .map_err(|err| err.to_string())
             },

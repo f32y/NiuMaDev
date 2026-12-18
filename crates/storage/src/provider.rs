@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use nmd_base::id::ProviderId;
-use nmd_protocol::provider::{ModelOptionDescriptor, ProviderKind};
+use nmd_protocol::provider::{ModelOptionDescriptor, ProviderApiProtocol, ProviderKind};
 use serde::{Deserialize, Serialize};
 
 pub const BUILTIN_ANTIGRAVITY_PROVIDER_ID: &str = "antigravity";
@@ -362,6 +362,7 @@ pub enum SecretFieldValue {
 pub struct ProviderApiConfig {
     pub endpoint: String,
     pub api_key: SecretFieldValue,
+    pub protocol: Option<ProviderApiProtocol>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -373,6 +374,8 @@ struct ProviderApiConfigRaw {
     api_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     api_key_redacted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    protocol: Option<ProviderApiProtocol>,
 }
 
 impl Serialize for ProviderApiConfig {
@@ -387,6 +390,7 @@ impl Serialize for ProviderApiConfig {
             endpoint: self.endpoint.clone(),
             api_key,
             api_key_redacted,
+            protocol: self.protocol,
         }
         .serialize(serializer)
     }
@@ -407,6 +411,7 @@ impl<'de> Deserialize<'de> for ProviderApiConfig {
         Ok(Self {
             endpoint: raw.endpoint,
             api_key,
+            protocol: raw.protocol,
         })
     }
 }
@@ -422,6 +427,7 @@ impl ProviderApiConfig {
             } else {
                 SecretFieldValue::Plaintext(raw_key)
             },
+            protocol: None,
         }
     }
 
@@ -433,7 +439,14 @@ impl ProviderApiConfig {
             } else {
                 SecretFieldValue::Unset
             },
+            protocol: None,
         }
+    }
+
+    pub fn with_protocol(mut self, protocol: Option<ProviderApiProtocol>) -> Self {
+        self.protocol = protocol;
+
+        self
     }
 
     pub fn plaintext_key(&self) -> Option<&str> {
@@ -452,7 +465,10 @@ impl ProviderApiConfig {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.endpoint.trim().is_empty() && !self.is_redacted() && self.plaintext_key().is_none()
+        self.endpoint.trim().is_empty()
+            && self.protocol.is_none()
+            && !self.is_redacted()
+            && self.plaintext_key().is_none()
     }
 }
 
@@ -571,6 +587,10 @@ impl ProviderOptions {
         self.custom_api()
             .map(|api| api.endpoint.trim())
             .unwrap_or("")
+    }
+
+    pub fn custom_api_protocol(&self) -> Option<ProviderApiProtocol> {
+        self.custom_api().and_then(|api| api.protocol)
     }
 
     pub fn set_custom_api(&mut self, api: Option<ProviderApiConfig>) {

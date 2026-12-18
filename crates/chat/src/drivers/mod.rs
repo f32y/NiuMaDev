@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use nmd_protocol::chat::{
     BackgroundTask, ChatConfigOption, ConfigSelectOption, RewindCapabilities,
 };
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::{ProviderApiProtocol, ProviderKind};
 use nmd_storage::provider::{
     AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
     DshProviderOptions, ProviderAuthGuidanceTemplate, ProviderCapabilities, ProviderConfig,
@@ -188,6 +188,10 @@ pub trait ProviderDriver: Sync {
         self.metadata()
             .custom_api_endpoint_target
             .or_else(|| self.custom_api_env_names(options).0)
+    }
+
+    fn default_api_protocol(&self, _options: &ProviderOptions) -> ProviderApiProtocol {
+        ProviderApiProtocol::OpenAi
     }
 
     fn default_command_hint(&self, _options: &ProviderOptions) -> &'static str {
@@ -468,6 +472,10 @@ impl ProviderDriver for AntigravityDriver {
         ProviderOptions::Antigravity(AntigravityProviderOptions::default())
     }
 
+    fn default_api_protocol(&self, _options: &ProviderOptions) -> ProviderApiProtocol {
+        ProviderApiProtocol::CloudCode
+    }
+
     fn build_launch_spec(&self, options: &ProviderOptions) -> ProviderLaunchSpec {
         let ProviderOptions::Antigravity(opts) = options else {
             return ProviderLaunchSpec {
@@ -577,6 +585,10 @@ impl ProviderDriver for ClaudeDriver {
 
     fn default_options(&self) -> ProviderOptions {
         ProviderOptions::Claude(ClaudeProviderOptions::default())
+    }
+
+    fn default_api_protocol(&self, _options: &ProviderOptions) -> ProviderApiProtocol {
+        ProviderApiProtocol::Anthropic
     }
 
     fn build_launch_spec(&self, options: &ProviderOptions) -> ProviderLaunchSpec {
@@ -896,6 +908,16 @@ impl ProviderDriver for AcpDriver {
         }
 
         self.metadata().custom_api_endpoint_placeholder
+    }
+
+    fn default_api_protocol(&self, options: &ProviderOptions) -> ProviderApiProtocol {
+        if let ProviderOptions::Acp(opts) = options
+            && opts.preset.as_deref() == Some("gemini-cli")
+        {
+            return ProviderApiProtocol::Gemini;
+        }
+
+        ProviderApiProtocol::OpenAi
     }
 
     fn default_command_hint(&self, options: &ProviderOptions) -> &'static str {

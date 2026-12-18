@@ -113,6 +113,7 @@ impl ChatRuntime {
                     mcp_servers: Vec::new(),
                     mcp_bridge_binary: self.mcp_bridge_binary.clone(),
                     debug_log_path,
+                    discovered_models: Vec::new(),
                 }),
             )
             .await;

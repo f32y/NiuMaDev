@@ -5,6 +5,7 @@ pub use nmd_platform::login_env::{
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use nmd_protocol::provider::{ProviderApiProtocol, ProviderKind};
 use nmd_storage::provider::{ProviderConfig, ProviderOptions};
 use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 use tracing::{debug, warn};
@@ -42,6 +43,38 @@ pub fn provider_custom_api_env_names(
     driver_for_kind(options.kind()).custom_api_env_names(options)
 }
 
+/// Returns the effective HTTP API protocol for a provider's custom endpoint,
+/// falling back to the driver's default protocol when no override is configured.
+pub fn resolve_provider_api_protocol(options: &ProviderOptions) -> ProviderApiProtocol {
+    options
+        .custom_api_protocol()
+        .unwrap_or_else(|| driver_for_kind(options.kind()).default_api_protocol(options))
+}
+
+/// Extracts the endpoint value passed via `--cloud_code_endpoint` / `--cloud-code-endpoint`.
+pub fn antigravity_endpoint_from_args(args: &[String]) -> Option<&str> {
+    let mut iter = args.iter();
+
+    while let Some(arg) = iter.next() {
+        if arg == "--cloud_code_endpoint" || arg == "--cloud-code-endpoint" {
+            if let Some(next) = iter.next().map(String::as_str).map(str::trim)
+                && !next.is_empty()
+            {
+                return Some(next);
+            }
+        } else if let Some(val) = arg
+            .strip_prefix("--cloud_code_endpoint=")
+            .or_else(|| arg.strip_prefix("--cloud-code-endpoint="))
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            return Some(val);
+        }
+    }
+
+    None
+}
+
 /// Returns whether `args` already passes `--cloud_code_endpoint` (or `--cloud-code-endpoint`).
 pub fn antigravity_args_have_endpoint(args: &[String]) -> bool {
     args.iter().any(|arg| {
@@ -52,6 +85,61 @@ pub fn antigravity_args_have_endpoint(args: &[String]) -> bool {
     })
 }
 
+fn provider_env_has_non_empty_var(provider: &ProviderConfig, env_name: &str) -> bool {
+    let mut present = false;
+
+    for entry in &provider.env {
+        if !entry.enabled || !env_key_eq(entry.name.trim(), env_name) {
+            continue;
+        }
+
+        if entry.unset == Some(true) {
+            present = false;
+        } else {
+            present = !entry.value.trim().is_empty() || entry.redacted == Some(true);
+        }
+    }
+
+    present
+}
+
+/// Resolves the custom API base URL configured for a provider from its dedicated Custom API
+/// endpoint field, provider environment overrides, or Antigravity `--cloud_code_endpoint` args.
+pub fn resolve_custom_endpoint_base_url(
+    provider: &ProviderConfig,
+    env_overrides: &BTreeMap<String, String>,
+) -> Option<String> {
+    let custom_endpoint = provider.options.custom_api_endpoint();
+
+    if !custom_endpoint.is_empty() {
+        return Some(custom_endpoint.to_string());
+    }
+
+    if let Some(endpoint_env_name) = provider_custom_api_env_names(&provider.options).0
+        && let Some(val) = get_env_value(env_overrides, endpoint_env_name)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+    {
+        return Some(val.to_string());
+    }
+
+    if provider.kind() == ProviderKind::Dsh
+        && let Some(val) = get_env_value(env_overrides, "DEEPSEEK_BASE_URL")
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+    {
+        return Some(val.to_string());
+    }
+
+    if let ProviderOptions::Antigravity(opts) = &provider.options
+        && let Some(arg_endpoint) = antigravity_endpoint_from_args(&opts.extra_args)
+    {
+        return Some(arg_endpoint.to_string());
+    }
+
+    None
+}
+
 /// Returns whether a provider configures a custom API endpoint (via its dedicated Custom API
 /// endpoint field, an enabled provider-level endpoint environment variable such as
 /// `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL`, or Antigravity's `--cloud_code_endpoint` flag).
@@ -60,24 +148,16 @@ pub fn provider_has_custom_endpoint(provider: &ProviderConfig) -> bool {
         return true;
     }
 
-    if let Some(endpoint_env_name) = provider_custom_api_env_names(&provider.options).0 {
-        let mut has_env_endpoint = false;
+    if let Some(endpoint_env_name) = provider_custom_api_env_names(&provider.options).0
+        && provider_env_has_non_empty_var(provider, endpoint_env_name)
+    {
+        return true;
+    }
 
-        for entry in &provider.env {
-            if !entry.enabled || !env_key_eq(entry.name.trim(), endpoint_env_name) {
-                continue;
-            }
-
-            if entry.unset == Some(true) {
-                has_env_endpoint = false;
-            } else {
-                has_env_endpoint = !entry.value.trim().is_empty() || entry.redacted == Some(true);
-            }
-        }
-
-        if has_env_endpoint {
-            return true;
-        }
+    if provider.kind() == ProviderKind::Dsh
+        && provider_env_has_non_empty_var(provider, "DEEPSEEK_BASE_URL")
+    {
+        return true;
     }
 
     matches!(
@@ -210,12 +290,17 @@ pub fn apply_resolved_env(base: &mut BTreeMap<String, String>, resolved: &Effect
 /// Returns true when two provider configurations have identical process-execution settings.
 /// Presentation and client-side review changes (display name, icon, accent color, sort order,
 /// model preferences, client-side MCP auto-allow) return true so running backend pools do not
-/// restart needlessly.
+/// restart needlessly. For DeepSeek Harness providers with a custom endpoint, model settings
+/// also affect the generated Cordis `--patch` file and are included in equality.
 pub fn is_provider_runtime_equal(left: &ProviderConfig, right: &ProviderConfig) -> bool {
+    let models_affect_runtime = left.kind() == ProviderKind::Dsh
+        && (provider_has_custom_endpoint(left) || provider_has_custom_endpoint(right));
+
     left.id == right.id
         && left.enabled == right.enabled
         && is_provider_options_runtime_equal(&left.options, &right.options)
         && left.env == right.env
+        && (!models_affect_runtime || left.models == right.models)
 }
 
 fn is_provider_options_runtime_equal(left: &ProviderOptions, right: &ProviderOptions) -> bool {

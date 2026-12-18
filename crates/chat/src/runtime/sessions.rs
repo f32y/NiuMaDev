@@ -9,6 +9,7 @@ use nmd_base::id::{ChatId, ExternalChatId, ProviderId, WorkspaceId};
 use nmd_protocol::chat::{
     ChatBackendMeta, ChatPatch, ChatPhase, ChatSnapshot, TranscriptItem, ViewSlots,
 };
+use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle, ExternalChatSyncState};
 use nmd_storage::CoalesceKey;
 use nmd_storage::mcp::McpServerConfig;
@@ -32,6 +33,7 @@ use crate::error::ChatError;
 use crate::external_sessions::{inspect_chat_external_sync, resolve_resume_cwd};
 use crate::handoff::{DEFAULT_HANDOFF_CHAR_BUDGET, build_fork_handoff_digest};
 use crate::host_events::HostEvent;
+use crate::provider_ops::provider_has_custom_endpoint;
 use crate::time::now_ms;
 
 pub(super) struct ChatLifecycleState {
@@ -165,6 +167,13 @@ impl ChatRuntime {
 
         let debug_log_path = self.resolve_debug_log_path(provider);
 
+        let discovered_models =
+            if provider.kind() == ProviderKind::Dsh && provider_has_custom_endpoint(provider) {
+                self.load_provider_discovered_models(&provider.id).await
+            } else {
+                Vec::new()
+            };
+
         let (client, events_rx) = match self
             .client_factory
             .spawn_client(ClientSpawnRequest {
@@ -176,6 +185,7 @@ impl ChatRuntime {
                 mcp_servers: merged_mcp.clone(),
                 mcp_bridge_binary: self.mcp_bridge_binary.clone(),
                 debug_log_path,
+                discovered_models,
             })
             .await
         {
@@ -335,10 +345,7 @@ impl ChatRuntime {
             return Err(ChatError::Storage(error));
         }
 
-        self.cache_discovered_models_from_slots(
-            &request.provider.id,
-            &session_start.config_options,
-        );
+        self.cache_discovered_models_from_slots(&request.provider, &session_start.config_options);
 
         let initial_slots = ViewSlots {
             phase: ChatPhase::Ready,
@@ -636,10 +643,7 @@ impl ChatRuntime {
             )));
         };
 
-        self.cache_discovered_models_from_slots(
-            &request.provider.id,
-            &session_start.config_options,
-        );
+        self.cache_discovered_models_from_slots(&request.provider, &session_start.config_options);
 
         if let Some(dormant) = self.get_active_chat(&request.chat_id) {
             let handle = self.resolve_tokio_handle();

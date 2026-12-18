@@ -19,7 +19,7 @@ use nmd_protocol::chat::{
     ChatConfigOption, ContextUsage, SlashCommand, SlashCommandKind, SteeringMode,
     SubagentStopOutcome, TokenUsageBreakdown,
 };
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::{DiscoveredProviderModel, ProviderKind};
 use nmd_storage::mcp::McpServerConfig;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -54,6 +54,7 @@ use crate::drivers::driver_for_kind;
 use crate::error::ChatError;
 use crate::interaction_bridge::PendingInteractionMap;
 use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess};
+use crate::provider_ops::claude_models_to_discovered;
 use crate::stdio_transport::{
     StdioIncoming, StdioLineTransport, WriteCancelOutcome, WriteCancelToken,
 };
@@ -291,6 +292,12 @@ impl ClaudeClient {
         });
 
         (client, events_rx)
+    }
+
+    pub fn discovered_models(&self) -> Vec<DiscoveredProviderModel> {
+        let core = self.core.lock();
+
+        claude_models_to_discovered(&core.config.models, core.config.current_model.as_deref())
     }
 
     async fn start_session_process(

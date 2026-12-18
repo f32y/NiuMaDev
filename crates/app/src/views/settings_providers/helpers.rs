@@ -11,7 +11,8 @@ use nmd_chat::provider_ops::provider_custom_api_env_names;
 use nmd_i18n::tr;
 use nmd_protocol::chat::is_thought_level_option_id;
 use nmd_protocol::provider::{
-    ModelOptionDescriptor, ProviderKind, ProviderStatusSnapshot, ProviderStatusState,
+    ModelOptionDescriptor, ProviderApiProtocol, ProviderKind, ProviderStatusSnapshot,
+    ProviderStatusState,
 };
 use nmd_storage::provider::{
     ModelThoughtLevelsPolicy, ProviderModelSettings, ProviderOptions, STANDARD_THOUGHT_LEVELS,
@@ -149,6 +150,32 @@ pub(super) fn custom_api_field_labels(
 
 pub(super) fn custom_api_endpoint_placeholder(options: &ProviderOptions) -> &'static str {
     driver_for_kind(options.kind()).custom_api_endpoint_placeholder(options)
+}
+
+pub(super) fn build_api_protocol_select_options(
+    options: &ProviderOptions,
+    cx: &App,
+) -> (Vec<Option<ProviderApiProtocol>>, Vec<SelectOption>) {
+    let default_proto = driver_for_kind(options.kind()).default_api_protocol(options);
+
+    let auto_label = tr!(
+        cx,
+        "providers_page.custom_api_protocol_auto",
+        protocol = default_proto.display_name()
+    );
+
+    let mut values = Vec::with_capacity(ProviderApiProtocol::ALL.len() + 1);
+    let mut select_options = Vec::with_capacity(ProviderApiProtocol::ALL.len() + 1);
+
+    values.push(None);
+    select_options.push(SelectOption::new(auto_label));
+
+    for &proto in ProviderApiProtocol::ALL {
+        values.push(Some(proto));
+        select_options.push(SelectOption::new(proto.display_name()));
+    }
+
+    (values, select_options)
 }
 
 pub(super) fn quick_add_env_presets(kind: Option<ProviderKind>) -> &'static [&'static str] {

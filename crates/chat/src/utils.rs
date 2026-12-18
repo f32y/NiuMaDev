@@ -2,8 +2,11 @@
 
 use serde_json::{Map, Value};
 
-/// Returns the first non-empty trimmed string value found for any key in `keys`.
-pub(crate) fn extract_str_any(obj: &Map<String, Value>, keys: &[&str]) -> Option<String> {
+/// Returns the first non-empty trimmed string slice found for any key in `keys`.
+pub(crate) fn extract_str_ref_any<'a>(
+    obj: &'a Map<String, Value>,
+    keys: &[&str],
+) -> Option<&'a str> {
     for key in keys {
         if let Some(val) = obj
             .get(*key)
@@ -11,11 +14,16 @@ pub(crate) fn extract_str_any(obj: &Map<String, Value>, keys: &[&str]) -> Option
             .map(str::trim)
             .filter(|val| !val.is_empty())
         {
-            return Some(val.to_string());
+            return Some(val);
         }
     }
 
     None
+}
+
+/// Returns the first non-empty trimmed string value found for any key in `keys`.
+pub(crate) fn extract_str_any(obj: &Map<String, Value>, keys: &[&str]) -> Option<String> {
+    extract_str_ref_any(obj, keys).map(str::to_string)
 }
 
 /// Extracts a JSON object from CLI stdout, tolerating leading/trailing banners, warnings,

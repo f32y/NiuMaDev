@@ -586,16 +586,40 @@ impl DshClient {
             return Err(ChatError::invalid_request("Model id cannot be empty"));
         }
 
-        let fallback_provider = self
-            .state
-            .lock()
-            .config
-            .catalog
-            .as_ref()
-            .map(|c| c.default.provider.clone())
-            .unwrap_or_else(|| DSH_DEFAULT_PROVIDER_ID.to_string());
+        let (provider, model) = {
+            let guard = self.state.lock();
 
-        let (provider, model) = decode_dsh_model_slug(trimmed, &fallback_provider);
+            let fallback_provider = guard
+                .config
+                .catalog
+                .as_ref()
+                .map(|c| c.default.provider.clone())
+                .unwrap_or_else(|| DSH_DEFAULT_PROVIDER_ID.to_string());
+
+            if let Some(catalog) = guard.config.catalog.as_ref() {
+                if let Some((prefix, rest)) = trimmed.split_once('/')
+                    && !rest.is_empty()
+                    && catalog.groups.iter().any(|group| group.id == prefix)
+                {
+                    (prefix.to_string(), rest.to_string())
+                } else if catalog.groups.iter().any(|group| {
+                    group.id == fallback_provider
+                        && group.models.iter().any(|entry| entry.id == trimmed)
+                }) {
+                    (fallback_provider, trimmed.to_string())
+                } else if let Some(group) = catalog
+                    .groups
+                    .iter()
+                    .find(|group| group.models.iter().any(|entry| entry.id == trimmed))
+                {
+                    (group.id.clone(), trimmed.to_string())
+                } else {
+                    decode_dsh_model_slug(trimmed, &fallback_provider)
+                }
+            } else {
+                decode_dsh_model_slug(trimmed, &fallback_provider)
+            }
+        };
 
         let mut req = Map::new();
 

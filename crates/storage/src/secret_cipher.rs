@@ -592,7 +592,11 @@ pub(crate) fn prepare_custom_api_for_storage(
         SecretFieldValue::Unset
     };
 
-    let sanitized = ProviderApiConfig { endpoint, api_key };
+    let sanitized = ProviderApiConfig {
+        endpoint,
+        api_key,
+        protocol: raw.protocol,
+    };
 
     Ok((!sanitized.is_empty()).then_some(sanitized))
 }
@@ -609,7 +613,9 @@ pub(crate) fn redact_custom_api_for_client(
         .map(|cfg| cfg.endpoint.trim().to_string())
         .unwrap_or_default();
 
-    let redacted = ProviderApiConfig::redacted(endpoint, has_secret);
+    let protocol = api.and_then(|cfg| cfg.protocol);
+
+    let redacted = ProviderApiConfig::redacted(endpoint, has_secret).with_protocol(protocol);
 
     (!redacted.is_empty()).then_some(redacted)
 }
@@ -819,6 +825,55 @@ mod tests {
             resolve_stored_custom_api_key(scope, Some(&sanitized_v3), &secrets_v3, &cipher),
             None
         );
+    }
+
+    #[test]
+    fn custom_api_protocol_override_persists_across_storage_and_redaction() {
+        use nmd_protocol::provider::ProviderApiProtocol;
+
+        let cipher = SecretCipher::ephemeral();
+        let scope = SecretScope::Provider("codex-proto");
+        let existing = BTreeMap::new();
+
+        let mut secrets = BTreeMap::new();
+
+        let initial =
+            ProviderApiConfig::with_plaintext_key("https://anthropic-proxy.example", "sk-proto-1")
+                .with_protocol(Some(ProviderApiProtocol::Anthropic));
+
+        let sanitized =
+            prepare_custom_api_for_storage(scope, Some(&initial), &existing, &mut secrets, &cipher)
+                .expect("prepare with protocol")
+                .expect("non-empty api config");
+
+        assert_eq!(sanitized.protocol, Some(ProviderApiProtocol::Anthropic));
+        assert!(sanitized.is_redacted());
+
+        let redacted =
+            redact_custom_api_for_client(Some(&sanitized), &secrets).expect("redacted config");
+
+        assert_eq!(redacted.protocol, Some(ProviderApiProtocol::Anthropic));
+        assert_eq!(redacted.endpoint, "https://anthropic-proxy.example");
+        assert!(redacted.is_redacted());
+
+        // Protocol override alone keeps ProviderApiConfig non-empty (for env-var endpoints).
+        let proto_only =
+            ProviderApiConfig::redacted("", false).with_protocol(Some(ProviderApiProtocol::Gemini));
+
+        assert!(!proto_only.is_empty());
+
+        let encoded = serde_json::to_string(&proto_only).expect("serialize");
+        let decoded: ProviderApiConfig = serde_json::from_str(&encoded).expect("deserialize");
+
+        assert_eq!(decoded, proto_only);
+
+        // Legacy JSON without `protocol` deserializes with `protocol: None`.
+        let legacy: ProviderApiConfig =
+            serde_json::from_str(r#"{"endpoint":"https://legacy.example/v1"}"#)
+                .expect("deserialize legacy");
+
+        assert_eq!(legacy.protocol, None);
+        assert_eq!(legacy.endpoint, "https://legacy.example/v1");
     }
 
     #[test]

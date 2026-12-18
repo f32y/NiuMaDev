@@ -139,7 +139,9 @@ impl StateChange {
 
     pub(super) const TOKEN_USAGE: Self = Self(1 << 6);
 
-    pub(super) const ALL: Self = Self(0b0111_1111);
+    pub(super) const PROVIDER_MODEL_NOTICES: Self = Self(1 << 7);
+
+    pub(super) const ALL: Self = Self(0b1111_1111);
 
     pub(super) const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -150,6 +152,13 @@ impl StateChange {
     }
 }
 
+/// Notice displayed in the Provider settings Models section after a discovery attempt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProviderModelNotice {
+    FallbackWarning(String),
+    FetchError(String),
+}
+
 /// Top-level GPUI metadata store backing the desktop shell.
 pub struct AppState {
     runtime: AppRuntime,
@@ -157,6 +166,8 @@ pub struct AppState {
     providers: Vec<ProviderConfig>,
     global_env: Vec<ProviderEnvVar>,
     provider_model_caches: BTreeMap<ProviderId, Vec<DiscoveredProviderModel>>,
+    provider_model_notices: BTreeMap<ProviderId, ProviderModelNotice>,
+    provider_model_notices_revision: u64,
     refreshing_model_providers: HashSet<ProviderId>,
     provider_statuses: BTreeMap<ProviderId, ProviderStatusSnapshot>,
     providers_last_checked_ms: Option<u64>,
@@ -389,6 +400,8 @@ impl AppState {
             providers,
             global_env,
             provider_model_caches,
+            provider_model_notices: BTreeMap::new(),
+            provider_model_notices_revision: 0,
             refreshing_model_providers: HashSet::new(),
             provider_statuses: BTreeMap::new(),
             providers_last_checked_ms: None,
@@ -562,6 +575,13 @@ impl AppState {
         self.providers_revision
     }
 
+    /// Monotonic revision incremented only when provider model discovery notices change.
+    /// Isolated from `data_revision`, `settings_revision`, and `providers_revision` so
+    /// warning/error banner updates never wake unrelated shell, composer, or quota views.
+    pub fn provider_model_notices_revision(&self) -> u64 {
+        self.provider_model_notices_revision
+    }
+
     pub fn provider_quotas(&self) -> &BTreeMap<ProviderId, ProviderQuotaSnapshot> {
         &self.provider_quotas
     }
@@ -612,6 +632,10 @@ impl AppState {
             .get(provider_id)
             .map(Vec::as_slice)
             .unwrap_or(&[])
+    }
+
+    pub fn provider_model_notice(&self, provider_id: &ProviderId) -> Option<&ProviderModelNotice> {
+        self.provider_model_notices.get(provider_id)
     }
 
     pub fn is_provider_models_refreshing(&self, provider_id: &ProviderId) -> bool {
@@ -1657,7 +1681,9 @@ impl AppState {
     }
 
     fn bump_revisions(&mut self, change: StateChange) {
-        const ISOLATED_REVISIONS: u8 = StateChange::QUOTA.0 | StateChange::TOKEN_USAGE.0;
+        const ISOLATED_REVISIONS: u8 = StateChange::QUOTA.0
+            | StateChange::TOKEN_USAGE.0
+            | StateChange::PROVIDER_MODEL_NOTICES.0;
 
         if (change.0 & !ISOLATED_REVISIONS) != 0 {
             self.data_revision = self.data_revision.wrapping_add(1);
@@ -1681,6 +1707,11 @@ impl AppState {
 
         if change.contains(StateChange::TOKEN_USAGE) {
             self.token_usage_revision = self.token_usage_revision.wrapping_add(1);
+        }
+
+        if change.contains(StateChange::PROVIDER_MODEL_NOTICES) {
+            self.provider_model_notices_revision =
+                self.provider_model_notices_revision.wrapping_add(1);
         }
     }
 

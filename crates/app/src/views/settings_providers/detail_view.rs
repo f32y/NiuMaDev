@@ -23,7 +23,8 @@ use nmd_ui::{
 
 use super::env_editor::EnvEditorTarget;
 use super::helpers::{
-    custom_api_field_labels, driver_display_label, render_verify_banner, section_block,
+    build_api_protocol_select_options, custom_api_field_labels, driver_display_label,
+    render_verify_banner, section_block,
 };
 use super::{
     ACP_ICON_OPTIONS, ActiveSelectMenu, PROVIDERS_SELECT_PRIORITY, ProviderDraft,
@@ -647,6 +648,53 @@ impl ProvidersSettingsPanel {
                     .debug_selector(|| "provider-api-endpoint".to_string())
                     .w_full()
                     .child(draft.api_endpoint_input.clone()),
+            ),
+        );
+
+        let (protocol_values, protocol_options) =
+            build_api_protocol_select_options(&draft.base.options, cx);
+
+        let selected_protocol_index = protocol_values
+            .iter()
+            .position(|val| *val == draft.base.options.custom_api_protocol())
+            .unwrap_or(0);
+
+        let protocol_select_open = self.active_select == Some(ActiveSelectMenu::ApiProtocol);
+
+        group = group.row(
+            SettingRow::new(tr!(cx, "providers_page.custom_api_protocol")).control(
+                div()
+                    .debug_selector(|| "provider-api-protocol".to_string())
+                    .child(
+                        Select::new(
+                            "provider-api-protocol-select",
+                            protocol_options,
+                            selected_protocol_index,
+                            protocol_select_open,
+                        )
+                        .align(SelectAlign::Right)
+                        .min_width(px(184.0))
+                        .priority(PROVIDERS_SELECT_PRIORITY)
+                        .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
+                            let next = open.then_some(ActiveSelectMenu::ApiProtocol);
+
+                            if this.active_select != next {
+                                this.active_select = next;
+
+                                cx.notify();
+                            }
+                        }))
+                        .on_select(cx.listener(
+                            move |this, &index: &usize, _window, cx| {
+                                let was_open = this.active_select.take().is_some();
+                                let chosen = protocol_values.get(index).copied().flatten();
+
+                                if !this.set_draft_api_protocol(chosen, cx) && was_open {
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                    ),
             ),
         );
 
