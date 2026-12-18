@@ -20,7 +20,6 @@ use nmd_platform::shell_integration::{
     is_shell_integration_registered, register_shell_integration, unregister_shell_integration,
 };
 use nmd_protocol::state::FrameRateLimit;
-use nmd_remote_core::protocol::RemoteHostStatus;
 use nmd_storage::preferences::{BusySubmitBehavior, SendShortcut};
 use nmd_ui::{
     ActiveTheme, Badge, Button, Icon, IconButton, IconName, Kbd, ModalDialog,
@@ -36,6 +35,7 @@ use super::settings_appearance::AppearanceSettingsPanel;
 use super::settings_helpers::{OverlayToastExt, enum_segmented_control, pref_toggle_row};
 use super::settings_mcp::McpSettingsPanel;
 use super::settings_memory_panel::MemoryDiagnosticsPanel;
+use super::settings_notifications::{NotificationsPanelEvent, NotificationsSettingsPanel};
 use super::settings_providers::ProvidersSettingsPanel;
 use super::settings_remote::RemoteSettingsPanel;
 use super::settings_sessions::ExternalSessionsSettingsPanel;
@@ -147,6 +147,7 @@ pub(crate) struct SettingsDialog {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     appearance_panel: Entity<AppearanceSettingsPanel>,
+    notifications_panel: Entity<NotificationsSettingsPanel>,
     shortcuts_panel: Entity<ShortcutsSettingsPanel>,
     workspaces_panel: Entity<WorkspacesSettingsPanel>,
     terminal_panel: Entity<TerminalSettingsPanel>,
@@ -174,7 +175,6 @@ pub(crate) struct SettingsDialog {
     cold_start_duration: Duration,
     memory_snapshot: Option<MemorySnapshot>,
     storage_snapshot: Option<StorageDiagnosticsSnapshot>,
-    remote_status: Option<RemoteHostStatus>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -199,6 +199,9 @@ impl SettingsDialog {
 
         let appearance_panel =
             cx.new(|cx| AppearanceSettingsPanel::new(store.clone(), overlays.clone(), cx));
+
+        let notifications_panel =
+            cx.new(|cx| NotificationsSettingsPanel::new(store.clone(), overlays.clone(), cx));
 
         let shortcuts_panel = cx.new(|cx| ShortcutsSettingsPanel::new(store.clone(), cx));
 
@@ -378,6 +381,11 @@ impl SettingsDialog {
                     this.providers_panel
                         .update(cx, |panel, cx| panel.flush_pending_saves(cx));
 
+                    if this.section == SettingsSection::Notifications {
+                        this.notifications_panel
+                            .update(cx, |panel, cx| panel.flush_pending_saves(cx));
+                    }
+
                     this.remote_panel
                         .update(cx, |panel, _cx| panel.on_deactivated());
 
@@ -397,6 +405,16 @@ impl SettingsDialog {
             }
         });
 
+        let notifications_sub =
+            cx.subscribe(
+                &notifications_panel,
+                |this, _panel, event, cx| match event {
+                    NotificationsPanelEvent::OpenRemoteSettings => {
+                        this.select_section(SettingsSection::Remote, cx);
+                    }
+                },
+            );
+
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
         let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
 
@@ -404,6 +422,7 @@ impl SettingsDialog {
             store,
             overlays,
             appearance_panel,
+            notifications_panel,
             shortcuts_panel,
             workspaces_panel,
             terminal_panel,
@@ -433,8 +452,13 @@ impl SettingsDialog {
             cold_start_duration,
             memory_snapshot,
             storage_snapshot,
-            remote_status: None,
-            _subscriptions: vec![store_sub, overlay_sub, theme_sub, locale_sub],
+            _subscriptions: vec![
+                store_sub,
+                overlay_sub,
+                notifications_sub,
+                theme_sub,
+                locale_sub,
+            ],
         }
     }
 
@@ -504,7 +528,8 @@ impl SettingsDialog {
                     .update(cx, |panel, cx| panel.on_activated(cx));
             }
             SettingsSection::Notifications => {
-                self.refresh_remote_status(cx);
+                self.notifications_panel
+                    .update(cx, |panel, cx| panel.on_activated(cx));
             }
             SettingsSection::Diagnostics => {
                 self.refresh_diagnostics(cx);
@@ -551,6 +576,11 @@ impl SettingsDialog {
 
         if self.section == SettingsSection::Providers {
             self.providers_panel
+                .update(cx, |panel, cx| panel.flush_pending_saves(cx));
+        }
+
+        if self.section == SettingsSection::Notifications {
+            self.notifications_panel
                 .update(cx, |panel, cx| panel.flush_pending_saves(cx));
         }
 
@@ -642,6 +672,11 @@ impl SettingsDialog {
     }
 
     #[cfg(test)]
+    pub(crate) fn notifications_panel_for_test(&self) -> &Entity<NotificationsSettingsPanel> {
+        &self.notifications_panel
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_frame_rate_select_open_for_test(&self) -> bool {
         self.frame_rate_select_open
     }
@@ -669,26 +704,6 @@ impl SettingsDialog {
     #[cfg(test)]
     pub(crate) fn scroll_max_y_for_test(&self) -> f32 {
         f32::from(self.scroll_handle.max_offset().y)
-    }
-
-    fn refresh_remote_status(&mut self, cx: &mut Context<Self>) {
-        let task = self.store.read(cx).runtime().remote_host_status(cx);
-
-        cx.spawn(async move |this, cx| {
-            let status = task.await;
-
-            let _ = this.update(cx, |this, cx| {
-                if this.was_open
-                    && this.section == SettingsSection::Notifications
-                    && this.remote_status != status
-                {
-                    this.remote_status = status;
-
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
     }
 
     fn refresh_diagnostics(&mut self, cx: &mut Context<Self>) {
@@ -1014,108 +1029,6 @@ impl SettingsDialog {
         );
 
         group.into_any_element()
-    }
-
-    fn render_notifications(&self, cx: &Context<Self>) -> AnyElement {
-        let store_ref = self.store.read(cx);
-        let prefs = store_ref.preferences();
-        let notify_turn = prefs.notify_on_turn_complete;
-        let notify_approval = prefs.notify_on_approval;
-        let notify_show_output = prefs.notify_show_output_preview;
-        let notify_mobile_push = prefs.notify_mobile_push;
-
-        let mobile_hint = match &self.remote_status {
-            Some(status) if status.enabled => {
-                let push_count = status
-                    .paired_devices
-                    .iter()
-                    .filter(|d| d.push_enabled)
-                    .count();
-
-                if push_count == 0 {
-                    tr!(cx, "settings.notify_mobile_push_status_none")
-                } else {
-                    tr!(
-                        cx,
-                        "settings.notify_mobile_push_status_active",
-                        count = push_count
-                    )
-                }
-            }
-            _ => tr!(cx, "settings.notify_mobile_push_status_disabled"),
-        };
-
-        let store_mobile = self.store.clone();
-
-        SettingGroup::new()
-            .row(pref_toggle_row(
-                "settings-notify-turn",
-                tr!(cx, "settings.notify_turn_complete"),
-                Some(tr!(cx, "settings.notify_turn_complete_desc")),
-                notify_turn,
-                None,
-                &self.store,
-                AppState::set_notify_on_turn_complete,
-            ))
-            .row(pref_toggle_row(
-                "settings-notify-approval",
-                tr!(cx, "settings.notify_approval"),
-                Some(tr!(cx, "settings.notify_approval_desc")),
-                notify_approval,
-                None,
-                &self.store,
-                AppState::set_notify_on_approval,
-            ))
-            .row(pref_toggle_row(
-                "settings-notify-show-output",
-                tr!(cx, "settings.notify_show_output_preview"),
-                Some(tr!(cx, "settings.notify_show_output_preview_desc")),
-                notify_show_output,
-                None,
-                &self.store,
-                AppState::set_notify_show_output_preview,
-            ))
-            .row(
-                SettingRow::new(tr!(cx, "settings.notify_mobile_push"))
-                    .description(format!(
-                        "{} {}",
-                        tr!(cx, "settings.notify_mobile_push_desc"),
-                        mobile_hint
-                    ))
-                    .control(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                Button::new(
-                                    "settings-notify-open-remote",
-                                    tr!(cx, "settings.notify_mobile_push_configure"),
-                                )
-                                .size(UiSize::Xs)
-                                .secondary()
-                                .on_click(cx.listener(
-                                    |this, _event, _window, cx| {
-                                        this.select_section(SettingsSection::Remote, cx);
-                                    },
-                                )),
-                            )
-                            .child(
-                                ToggleSwitch::new(
-                                    "settings-notify-mobile-push",
-                                    notify_mobile_push,
-                                )
-                                .on_toggle(
-                                    move |&checked, _window, cx| {
-                                        store_mobile.update(cx, |store, cx| {
-                                            store.set_notify_mobile_push(checked, cx);
-                                        });
-                                    },
-                                ),
-                            ),
-                    ),
-            )
-            .into_any_element()
     }
 
     fn render_diagnostics(&self, cx: &Context<Self>) -> AnyElement {
@@ -1458,7 +1371,9 @@ impl Render for SettingsDialog {
             let section_body: AnyElement = match self.section {
                 SettingsSection::General => self.render_general(cx),
                 SettingsSection::Appearance => self.appearance_panel.clone().into_any_element(),
-                SettingsSection::Notifications => self.render_notifications(cx),
+                SettingsSection::Notifications => {
+                    self.notifications_panel.clone().into_any_element()
+                }
                 SettingsSection::Shortcuts => self.shortcuts_panel.clone().into_any_element(),
                 SettingsSection::Terminal => self.terminal_panel.clone().into_any_element(),
                 SettingsSection::Remote => self.remote_panel.clone().into_any_element(),

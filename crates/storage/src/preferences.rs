@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use nmd_base::FieldPatch;
 use nmd_base::id::{ProviderId, ThemeId};
 use nmd_protocol::quota::QuotaDisplayMode;
+use nmd_protocol::remote::{MobilePushQuietHours, MobilePushQuietHoursPatch};
 use nmd_protocol::state::{
     CHAT_FONT_SIZE_DEFAULT, CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, ChatWidthPreference,
     FrameRateLimit, TRANSCRIPT_FONT_SIZE_DEFAULT, TRANSCRIPT_FONT_SIZE_MAX,
@@ -194,6 +195,8 @@ pub struct AppPreferences {
     #[serde(default = "default_true")]
     pub notify_show_output_preview: bool,
     pub notify_mobile_push: bool,
+    #[serde(default)]
+    pub notify_mobile_push_quiet_hours: MobilePushQuietHours,
     pub auto_check_updates: bool,
     pub update_channel: UpdateChannel,
     pub keybindings: BTreeMap<String, Option<String>>,
@@ -242,6 +245,7 @@ pub fn create_default_preferences() -> AppPreferences {
         notify_on_turn_complete: false,
         notify_show_output_preview: true,
         notify_mobile_push: true,
+        notify_mobile_push_quiet_hours: MobilePushQuietHours::default(),
         auto_check_updates: true,
         update_channel: UpdateChannel::Stable,
         keybindings: BTreeMap::new(),
@@ -327,6 +331,8 @@ pub struct AppPreferencesPatch {
     pub notify_show_output_preview: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify_mobile_push: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_mobile_push_quiet_hours: Option<MobilePushQuietHoursPatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_check_updates: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -473,6 +479,10 @@ impl AppPreferences {
 
         if let Some(notify_mobile_push) = patch.notify_mobile_push {
             self.notify_mobile_push = notify_mobile_push;
+        }
+
+        if let Some(quiet_hours) = patch.notify_mobile_push_quiet_hours {
+            self.notify_mobile_push_quiet_hours.apply_patch(quiet_hours);
         }
 
         if let Some(auto_check_updates) = patch.auto_check_updates {
@@ -640,5 +650,56 @@ mod tests {
             serde_json::from_value(legacy_json).expect("deserialize legacy preferences");
 
         assert!(!legacy.auto_load_external_images);
+    }
+
+    #[test]
+    fn mobile_push_quiet_hours_defaults_patches_and_loads_legacy_json() {
+        use nmd_protocol::remote::{
+            MobilePushQuietHours, MobilePushQuietHoursPatch, QUIET_HOURS_WEEKDAYS_WORKDAYS,
+        };
+
+        let mut prefs = AppPreferences::default();
+
+        assert_eq!(
+            prefs.notify_mobile_push_quiet_hours,
+            MobilePushQuietHours::default()
+        );
+
+        prefs.apply_patch(AppPreferencesPatch {
+            notify_mobile_push_quiet_hours: Some(MobilePushQuietHoursPatch {
+                enabled: Some(true),
+                start_minute: Some(22 * 60 + 45),
+                end_minute: Some(7 * 60 + 15),
+                weekdays: Some(QUIET_HOURS_WEEKDAYS_WORKDAYS),
+            }),
+            ..AppPreferencesPatch::default()
+        });
+
+        assert!(prefs.notify_mobile_push_quiet_hours.enabled);
+        assert_eq!(
+            prefs.notify_mobile_push_quiet_hours.start_minute,
+            22 * 60 + 45
+        );
+        assert_eq!(prefs.notify_mobile_push_quiet_hours.end_minute, 7 * 60 + 15);
+        assert_eq!(
+            prefs.notify_mobile_push_quiet_hours.weekdays,
+            QUIET_HOURS_WEEKDAYS_WORKDAYS
+        );
+
+        let mut legacy_json =
+            serde_json::to_value(AppPreferences::default()).expect("serialize default preferences");
+
+        legacy_json
+            .as_object_mut()
+            .expect("preferences object")
+            .remove("notifyMobilePushQuietHours");
+
+        let legacy: AppPreferences =
+            serde_json::from_value(legacy_json).expect("deserialize legacy preferences");
+
+        assert_eq!(
+            legacy.notify_mobile_push_quiet_hours,
+            MobilePushQuietHours::default()
+        );
     }
 }

@@ -24,6 +24,7 @@ mod settings_dialog;
 mod settings_helpers;
 mod settings_mcp;
 mod settings_memory_panel;
+mod settings_notifications;
 mod settings_providers;
 mod settings_remote;
 mod settings_sessions;

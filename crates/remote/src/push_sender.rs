@@ -3,9 +3,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::{Datelike, Local, Timelike};
 use nmd_base::id::DeviceId;
 use nmd_chat::host_events::{HostAttentionEvent, HostEvent};
 use nmd_chat::runtime::ChatRuntime;
+use nmd_protocol::remote::{MobilePushQuietHours, format_time_of_day};
 use nmd_remote_core::protocol::RemotePushKind;
 use nmd_remote_core::{build_bounded_push_payload, derive_collapse_id, seal_push_payload};
 use nmd_storage::records::RemoteDevicePushUpdate;
@@ -97,7 +99,50 @@ async fn dispatch_attention(
     permits: &Arc<Semaphore>,
     event: &HostAttentionEvent,
 ) {
+    let (day_index_from_monday, minute_of_day) = current_local_schedule_time();
+
+    dispatch_attention_at(
+        runtime,
+        host_id,
+        http,
+        permits,
+        event,
+        day_index_from_monday,
+        minute_of_day,
+    )
+    .await;
+}
+
+fn current_local_schedule_time() -> (u8, u16) {
+    let now = Local::now();
+    let day_index = now.weekday().num_days_from_monday() as u8;
+    let minute_of_day = (now.hour() * 60 + now.minute()) as u16;
+
+    (day_index, minute_of_day)
+}
+
+/// Evaluates whether `quiet_hours` is active right now in the host's local timezone.
+pub fn is_quiet_hours_active_now(quiet_hours: MobilePushQuietHours) -> bool {
+    if !quiet_hours.enabled {
+        return false;
+    }
+
+    let (day_index, minute_of_day) = current_local_schedule_time();
+
+    quiet_hours.is_active_at(day_index, minute_of_day)
+}
+
+async fn dispatch_attention_at(
+    runtime: &Arc<ChatRuntime>,
+    host_id: &DeviceId,
+    http: &Client,
+    permits: &Arc<Semaphore>,
+    event: &HostAttentionEvent,
+    day_index_from_monday: u8,
+    minute_of_day: u16,
+) {
     let push_kind: RemotePushKind = event.kind.into();
+    let chat_id_for_log = event.chat_id.clone();
 
     let cipher = Arc::clone(runtime.cipher());
     let cipher_read = Arc::clone(&cipher);
@@ -108,12 +153,31 @@ async fn dispatch_attention(
             let host_cfg = db.get_remote_host_config().ok().flatten();
             let host_enabled = host_cfg.as_ref().is_some_and(|cfg| cfg.enabled);
 
-            let (mobile_pref, show_output_preview) =
-                db.get_preferences().ok().map_or((false, true), |prefs| {
-                    (prefs.notify_mobile_push, prefs.notify_show_output_preview)
-                });
+            let (mobile_pref, show_output_preview, quiet_hours) = db.get_preferences().ok().map_or(
+                (false, true, MobilePushQuietHours::default()),
+                |prefs| {
+                    (
+                        prefs.notify_mobile_push,
+                        prefs.notify_show_output_preview,
+                        prefs.notify_mobile_push_quiet_hours,
+                    )
+                },
+            );
 
             if !host_enabled || !mobile_pref {
+                return Ok(None);
+            }
+
+            if quiet_hours.is_active_at(day_index_from_monday, minute_of_day) {
+                debug!(
+                    chat_id = %chat_id_for_log.as_str(),
+                    kind = ?push_kind,
+                    start = %format_time_of_day(quiet_hours.start_minute),
+                    end = %format_time_of_day(quiet_hours.end_minute),
+                    weekdays = quiet_hours.weekdays,
+                    "skipping mobile push during quiet hours"
+                );
+
                 return Ok(None);
             }
 
@@ -405,5 +469,171 @@ mod tests {
             resolve_push_body(RemotePushKind::QuestionAsked, "Deploy to prod?", false),
             "Question asked"
         );
+    }
+
+    #[tokio::test]
+    async fn dispatch_attention_skips_during_quiet_hours_and_sends_outside() {
+        use nmd_base::id::{ChatId, WorkspaceId};
+        use nmd_chat::host_events::HostAttentionKind;
+        use nmd_chat::runtime::ChatRuntimeConfig;
+        use nmd_protocol::remote::{
+            MobilePushQuietHoursPatch, QUIET_HOURS_WEEKDAYS_WORKDAYS, RemoteDevicePlatform,
+            RemotePushEnvironment,
+        };
+        use nmd_storage::Database;
+        use nmd_storage::blob_store::BlobStore;
+        use nmd_storage::html_render_store::HtmlRenderStore;
+        use nmd_storage::preferences::AppPreferencesPatch;
+        use nmd_storage::records::{StoredRemoteHostConfig, StoredRemotePairedDevice};
+        use tempfile::tempdir;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio::sync::mpsc;
+        use tokio::time::timeout;
+
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
+        let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
+
+        let runtime = ChatRuntime::start(ChatRuntimeConfig::new(db, blobs, html_renders))
+            .await
+            .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let (hit_tx, mut hit_rx) = mpsc::unbounded_channel::<()>();
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+
+                let mut buf = [0u8; 2048];
+
+                let _ = socket.read(&mut buf).await;
+
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+
+                let _ = hit_tx.send(());
+            }
+        });
+
+        let device_id = DeviceId::from("dev-1");
+        let aad = push_key_aad(&device_id);
+
+        let enc_key = runtime
+            .cipher()
+            .encrypt_bytes_with_aad(&[7u8; 32], aad.as_bytes())
+            .unwrap();
+
+        let endpoint = format!("http://{addr}/push");
+
+        runtime
+            .db()
+            .write(move |db| {
+                db.upsert_remote_host_config(&StoredRemoteHostConfig {
+                    enabled: true,
+                    device_name: "Host".to_string(),
+                    lan_enabled: false,
+                    lan_port: 47470,
+                    lan_announce: false,
+                    lan_wss_urls: Vec::new(),
+                    web_app_url: None,
+                    relay_url: None,
+                    relay_fallback_url: None,
+                    relay_access_key_enc: None,
+                    relay_host_token_enc: None,
+                    device_private_key_enc: Vec::new(),
+                    device_public_key_b64: "pub".to_string(),
+                    wt_cert_current: None,
+                    wt_cert_next: None,
+                    updated_at_ms: 1,
+                })?;
+
+                db.upsert_remote_paired_device(&StoredRemotePairedDevice {
+                    device_id: device_id.clone(),
+                    public_key_b64: "client-pub".to_string(),
+                    name: "iPhone".to_string(),
+                    platform: RemoteDevicePlatform::Ios,
+                    app_version: "1.0.0".to_string(),
+                    paired_at_ms: 1,
+                    last_seen_at_ms: 1,
+                    last_hello_ms: 1,
+                    push_endpoint: Some(endpoint),
+                    push_token: Some("tok".to_string()),
+                    push_environment: Some(RemotePushEnvironment::Production),
+                    push_key_enc: Some(enc_key),
+                    push_kinds: vec![RemotePushKind::TurnFinished],
+                })?;
+
+                db.patch_preferences(
+                    AppPreferencesPatch {
+                        notify_mobile_push: Some(true),
+                        notify_mobile_push_quiet_hours: Some(MobilePushQuietHoursPatch {
+                            enabled: Some(true),
+                            start_minute: Some(22 * 60 + 45),
+                            end_minute: Some(7 * 60 + 15),
+                            weekdays: Some(QUIET_HOURS_WEEKDAYS_WORKDAYS),
+                        }),
+                        ..AppPreferencesPatch::default()
+                    },
+                    2,
+                )?;
+
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let http = Client::builder().timeout(PUSH_TIMEOUT).build().unwrap();
+        let permits = Arc::new(Semaphore::new(MAX_INFLIGHT_PUSHES));
+        let host_id = DeviceId::from("host-1");
+
+        let event = HostAttentionEvent {
+            chat_id: ChatId::from("chat-1"),
+            workspace_id: WorkspaceId::from("ws-1"),
+            chat_title: "Chat 1".to_string(),
+            kind: HostAttentionKind::TurnFinished,
+            title: "Build done".to_string(),
+            body: "All green".to_string(),
+            at_ms: 100,
+        };
+
+        // Saturday (5) 03:00 falls in Friday night's quiet window -> suppressed.
+        dispatch_attention_at(&runtime, &host_id, &http, &permits, &event, 5, 3 * 60).await;
+
+        assert!(
+            timeout(Duration::from_millis(120), hit_rx.recv())
+                .await
+                .is_err(),
+            "push should be suppressed during Friday overnight quiet hours"
+        );
+
+        // Saturday (5) 07:15 is the exclusive end boundary -> delivered.
+        dispatch_attention_at(&runtime, &host_id, &http, &permits, &event, 5, 7 * 60 + 15).await;
+
+        assert!(
+            timeout(Duration::from_secs(2), hit_rx.recv())
+                .await
+                .is_ok_and(|hit| hit.is_some()),
+            "push should be delivered once quiet hours end"
+        );
+
+        // Saturday (5) 23:30 is outside workday-only schedule -> delivered.
+        dispatch_attention_at(&runtime, &host_id, &http, &permits, &event, 5, 23 * 60 + 30).await;
+
+        assert!(
+            timeout(Duration::from_secs(2), hit_rx.recv())
+                .await
+                .is_ok_and(|hit| hit.is_some()),
+            "push should be delivered on unselected weekday evenings"
+        );
+
+        server.abort();
     }
 }

@@ -16,6 +16,7 @@ use nmd_chat::workspace::{
 use nmd_i18n::ResolvedLocale;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
 use nmd_protocol::quota::{ProviderQuotaSnapshot, QuotaDisplayMode};
+use nmd_protocol::remote::MobilePushQuietHoursPatch;
 use nmd_protocol::state::{
     CHAT_FONT_SIZE_DEFAULT, ChatWidthPreference, FrameRateLimit, TRANSCRIPT_FONT_SIZE_DEFAULT,
     UpdateChannel, normalize_font_family_preference,
@@ -205,6 +206,29 @@ impl AppState {
     pref_setter!(pub fn set_notify_show_output_preview(enabled: bool) -> notify_show_output_preview);
 
     pref_setter!(pub fn set_notify_mobile_push(enabled: bool) -> notify_mobile_push);
+
+    pub fn patch_notify_mobile_push_quiet_hours(
+        &mut self,
+        patch: MobilePushQuietHoursPatch,
+        cx: &mut Context<Self>,
+    ) {
+        let mut next = self.preferences.notify_mobile_push_quiet_hours;
+
+        next.apply_patch(patch);
+
+        if next == self.preferences.notify_mobile_push_quiet_hours {
+            return;
+        }
+
+        self.preferences.notify_mobile_push_quiet_hours = next;
+
+        self.persist_preferences(AppPreferencesPatch {
+            notify_mobile_push_quiet_hours: Some(patch),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.notify_changed(StateChange::SETTINGS, cx);
+    }
 
     pref_setter!(pub fn set_auto_pre_trust_workspaces(enabled: bool) -> auto_pre_trust_workspaces);
 
