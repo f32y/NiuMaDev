@@ -22,16 +22,26 @@ use nmd_protocol::chat::{
     TokenUsageBreakdown,
 };
 use nmd_ui::{
-    ActiveTheme, AnimatedPresence, OVERLAY_PRIORITY_POPOVER, OverlayMotion, Theme,
+    ActiveTheme, AnimatedPresence, OVERLAY_PRIORITY_POPOVER, OverlayMotion, ScrollArea, Theme,
     overlay_surface_transition,
 };
 
 const POPOVER_WIDTH_PX: f32 = 264.0;
-const POPOVER_MAX_BODY_HEIGHT_PX: f32 = 384.0;
+const POPOVER_VIEWPORT_MARGIN_PX: f32 = 8.0;
+const POPOVER_BORDER_TOTAL_PX: f32 = 2.0;
+const POPOVER_MIN_HEIGHT_PX: f32 = 120.0;
 const HOVER_OPEN_DELAY: Duration = Duration::from_millis(200);
 const HOVER_CLOSE_DELAY: Duration = Duration::from_millis(140);
 const WARN_THRESHOLD: f32 = 0.65;
 const DANGER_THRESHOLD: f32 = 0.85;
+
+/// Computes the maximum inner content height that still fits inside the current window viewport
+/// with `POPOVER_VIEWPORT_MARGIN_PX` top/bottom margin and the card's 1px top/bottom borders.
+fn popover_max_content_height(viewport_height: Pixels) -> Pixels {
+    let vertical_chrome = px(POPOVER_VIEWPORT_MARGIN_PX * 2.0 + POPOVER_BORDER_TOTAL_PX);
+
+    (viewport_height - vertical_chrome).max(px(POPOVER_MIN_HEIGHT_PX))
+}
 
 /// Returns `true` when the trigger ring should be visible in the composer toolbar.
 pub(super) fn is_context_usage_visible(usage: Option<ContextUsage>) -> bool {
@@ -249,7 +259,12 @@ impl ContextUsagePopover {
         }
     }
 
-    fn render_popover_card(&self, usage: ContextUsage, cx: &mut Context<Self>) -> AnyElement {
+    fn render_popover_card(
+        &self,
+        usage: ContextUsage,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let ratio = usage.used_ratio();
         let used_percent = usage.used_percent();
@@ -277,6 +292,7 @@ impl ContextUsagePopover {
         let header = div()
             .flex()
             .flex_col()
+            .flex_shrink_0()
             .gap(px(6.0))
             .px(px(12.0))
             .py(px(10.0))
@@ -347,13 +363,87 @@ impl ContextUsagePopover {
 
         let session_stats = self.session_stats.filter(|stats| stats.steps > 0);
         let cumulative = usage.cumulative;
+        let max_content_height = popover_max_content_height(window.viewport_size().height);
 
-        let has_sections = !segment_rows.is_empty()
-            || !current_rows.is_empty()
-            || session_stats.is_some()
-            || cumulative.is_some();
+        let mut content = ScrollArea::keyed("composer-context-usage-popover-body")
+            .debug_selector(|| "composer-context-usage-popover-body".to_string())
+            .max_h(max_content_height)
+            .child(header);
 
-        let mut card = div()
+        if !segment_rows.is_empty() {
+            content = content.child(render_section(
+                tr!(cx, "composer.context_composition_heading"),
+                segment_rows
+                    .into_iter()
+                    .map(|row| render_segment_row(row, theme))
+                    .collect(),
+                theme,
+                "composer-context-usage-section-composition",
+            ));
+        }
+
+        if !current_rows.is_empty() {
+            content = content.child(render_section(
+                tr!(cx, "composer.context_current_heading"),
+                current_rows
+                    .into_iter()
+                    .map(|row| render_token_usage_row(row, theme))
+                    .collect(),
+                theme,
+                "composer-context-usage-section-current",
+            ));
+        }
+
+        if let Some(stats) = session_stats {
+            let stat_rows = [
+                (
+                    tr!(cx, "composer.context_session_turns"),
+                    stats.turns.to_string(),
+                ),
+                (
+                    tr!(cx, "composer.context_session_steps"),
+                    stats.steps.to_string(),
+                ),
+                (
+                    tr!(cx, "composer.context_session_model_time"),
+                    format_session_wall_time(stats.model_ms),
+                ),
+                (
+                    tr!(cx, "composer.context_session_tool_time"),
+                    format_session_wall_time(stats.tool_ms),
+                ),
+            ];
+
+            content = content.child(render_section(
+                tr!(cx, "composer.context_session_heading"),
+                stat_rows
+                    .into_iter()
+                    .map(|(label, value)| render_stat_row(label, value, theme))
+                    .collect(),
+                theme,
+                "composer-context-usage-section-session",
+            ));
+        }
+
+        if let Some(cumulative) = cumulative {
+            let heading = match cumulative.scope {
+                ContextUsageScope::Thread => tr!(cx, "composer.context_thread_total"),
+                ContextUsageScope::LastTurn => tr!(cx, "composer.context_last_turn"),
+            };
+
+            let rows = build_token_usage_rows(cumulative.breakdown, cx);
+
+            content = content.child(render_section(
+                heading,
+                rows.into_iter()
+                    .map(|row| render_token_usage_row(row, theme))
+                    .collect(),
+                theme,
+                "composer-context-usage-section-cumulative",
+            ));
+        }
+
+        div()
             .id("composer-context-usage-popover")
             .debug_selector(|| "composer-context-usage-popover".to_string())
             .w(px(POPOVER_WIDTH_PX))
@@ -376,94 +466,13 @@ impl ContextUsagePopover {
                     this.schedule_close_popover(cx);
                 }
             }))
-            .child(header);
-
-        if has_sections {
-            let mut body = div()
-                .id("composer-context-usage-popover-body")
-                .flex()
-                .flex_col()
-                .max_h(px(POPOVER_MAX_BODY_HEIGHT_PX))
-                .overflow_y_scroll();
-
-            if !segment_rows.is_empty() {
-                body = body.child(render_section(
-                    tr!(cx, "composer.context_composition_heading"),
-                    segment_rows
-                        .into_iter()
-                        .map(|row| render_segment_row(row, theme))
-                        .collect(),
-                    theme,
-                ));
-            }
-
-            if !current_rows.is_empty() {
-                body = body.child(render_section(
-                    tr!(cx, "composer.context_current_heading"),
-                    current_rows
-                        .into_iter()
-                        .map(|row| render_token_usage_row(row, theme))
-                        .collect(),
-                    theme,
-                ));
-            }
-
-            if let Some(stats) = session_stats {
-                let stat_rows = [
-                    (
-                        tr!(cx, "composer.context_session_turns"),
-                        stats.turns.to_string(),
-                    ),
-                    (
-                        tr!(cx, "composer.context_session_steps"),
-                        stats.steps.to_string(),
-                    ),
-                    (
-                        tr!(cx, "composer.context_session_model_time"),
-                        format_session_wall_time(stats.model_ms),
-                    ),
-                    (
-                        tr!(cx, "composer.context_session_tool_time"),
-                        format_session_wall_time(stats.tool_ms),
-                    ),
-                ];
-
-                body = body.child(render_section(
-                    tr!(cx, "composer.context_session_heading"),
-                    stat_rows
-                        .into_iter()
-                        .map(|(label, value)| render_stat_row(label, value, theme))
-                        .collect(),
-                    theme,
-                ));
-            }
-
-            if let Some(cumulative) = cumulative {
-                let heading = match cumulative.scope {
-                    ContextUsageScope::Thread => tr!(cx, "composer.context_thread_total"),
-                    ContextUsageScope::LastTurn => tr!(cx, "composer.context_last_turn"),
-                };
-
-                let rows = build_token_usage_rows(cumulative.breakdown, cx);
-
-                body = body.child(render_section(
-                    heading,
-                    rows.into_iter()
-                        .map(|row| render_token_usage_row(row, theme))
-                        .collect(),
-                    theme,
-                ));
-            }
-
-            card = card.child(body);
-        }
-
-        card.into_any_element()
+            .child(content)
+            .into_any_element()
     }
 }
 
 impl Render for ContextUsagePopover {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_count.set(self.render_count.get() + 1);
 
         let Some(usage) = self.usage.filter(|u| is_context_usage_visible(Some(*u))) else {
@@ -509,7 +518,7 @@ impl Render for ContextUsagePopover {
 
         if let Some((&bounds, is_open)) = self.popover_presence.current() {
             let open_epoch = self.popover_presence.open_epoch();
-            let popover_card = self.render_popover_card(usage, cx);
+            let popover_card = self.render_popover_card(usage, window, cx);
 
             let animated = overlay_surface_transition(
                 ("composer-context-usage-popover-anim", open_epoch as usize),
@@ -524,7 +533,7 @@ impl Render for ContextUsagePopover {
                         .attach(bounds, Anchor::TopRight)
                         .anchor(Anchor::BottomRight)
                         .offset(point(px(0.0), px(-8.0)))
-                        .snap_to_window_with_margin(px(8.0))
+                        .snap_to_window_with_margin(px(POPOVER_VIEWPORT_MARGIN_PX))
                         .child(animated),
                 )
                 .with_priority(OVERLAY_PRIORITY_POPOVER),
@@ -635,10 +644,17 @@ pub(super) fn format_session_wall_time(millis: u64) -> String {
     }
 }
 
-fn render_section(heading: SharedString, rows: Vec<AnyElement>, theme: &Theme) -> AnyElement {
+fn render_section(
+    heading: SharedString,
+    rows: Vec<AnyElement>,
+    theme: &Theme,
+    debug_name: &'static str,
+) -> AnyElement {
     div()
+        .debug_selector(move || debug_name.to_string())
         .flex()
         .flex_col()
+        .flex_shrink_0()
         .gap(px(4.0))
         .px(px(12.0))
         .py(px(8.0))
@@ -757,6 +773,8 @@ fn render_stat_row(label: SharedString, value: String, theme: &Theme) -> AnyElem
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestAppContext;
+
     use super::*;
 
     #[test]
@@ -813,5 +831,132 @@ mod tests {
         assert_eq!(format_session_wall_time(14_000), "14s");
         assert_eq!(format_session_wall_time(125_000), "2m 5s");
         assert_eq!(format_session_wall_time(4_320_000), "1h 12m");
+    }
+
+    #[test]
+    fn popover_max_content_height_tracks_viewport_with_minimum_floor() {
+        assert_eq!(popover_max_content_height(px(900.0)), px(882.0));
+        assert_eq!(popover_max_content_height(px(480.0)), px(462.0));
+        assert_eq!(popover_max_content_height(px(100.0)), px(120.0));
+    }
+
+    #[gpui::test]
+    fn popover_clamps_to_compact_viewport_without_overflowing_window(cx: &mut TestAppContext) {
+        use gpui::{VisualTestContext, size};
+        use nmd_protocol::chat::ScopedTokenUsage;
+
+        use crate::views::test_support::init_test_app;
+
+        init_test_app(cx);
+
+        let viewport_height = 420.0;
+
+        let window = cx.open_window(size(px(600.0), px(viewport_height)), |_window, cx| {
+            ContextUsagePopover::new(cx)
+        });
+
+        let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
+
+        let popover = window.root(&mut visual_cx).expect("popover root");
+
+        let usage = ContextUsage {
+            used_tokens: 150_000,
+            window_tokens: 200_000,
+            current: Some(TokenUsageBreakdown {
+                total_tokens: 150_000,
+                input_tokens: Some(140_000),
+                cache_read_input_tokens: Some(110_000),
+                cache_write_input_tokens: Some(10_000),
+                output_tokens: Some(10_000),
+                reasoning_output_tokens: Some(2_000),
+            }),
+            cumulative: Some(ScopedTokenUsage {
+                scope: ContextUsageScope::Thread,
+                breakdown: TokenUsageBreakdown {
+                    total_tokens: 450_000,
+                    input_tokens: Some(410_000),
+                    cache_read_input_tokens: Some(320_000),
+                    cache_write_input_tokens: Some(40_000),
+                    output_tokens: Some(40_000),
+                    reasoning_output_tokens: Some(8_000),
+                },
+            }),
+        };
+
+        let composition = ContextComposition {
+            segments: vec![
+                ContextSegment {
+                    label: "System prompt".to_string(),
+                    tokens: 25_000,
+                    color: None,
+                    deferred: false,
+                },
+                ContextSegment {
+                    label: "System tools".to_string(),
+                    tokens: 15_000,
+                    color: None,
+                    deferred: false,
+                },
+                ContextSegment {
+                    label: "MCP tools".to_string(),
+                    tokens: 10_000,
+                    color: None,
+                    deferred: false,
+                },
+                ContextSegment {
+                    label: "Messages".to_string(),
+                    tokens: 100_000,
+                    color: None,
+                    deferred: false,
+                },
+            ],
+            used_tokens: 150_000,
+            max_tokens: Some(200_000),
+            raw_max_tokens: None,
+            auto_compact_threshold: None,
+        };
+
+        let stats = ChatSessionStats {
+            turns: 4,
+            steps: 12,
+            model_ms: 48_000,
+            tool_ms: 9_000,
+            decode_tokens: 5_000,
+            decode_ms: 35_000,
+        };
+
+        popover.update(&mut visual_cx, |p, cx| {
+            p.sync(Some(usage), Some(composition), Some(stats), false, cx);
+        });
+
+        visual_cx.run_until_parked();
+
+        let trigger_bounds = Bounds::new(point(px(550.0), px(380.0)), size(px(24.0), px(24.0)));
+
+        popover.update(&mut visual_cx, |p, cx| {
+            p.open_popover_for_test(trigger_bounds, cx);
+        });
+
+        visual_cx.run_until_parked();
+
+        let popover_bounds = visual_cx
+            .debug_bounds("composer-context-usage-popover")
+            .expect("compact viewport popover bounds");
+
+        let max_expected = viewport_height - POPOVER_VIEWPORT_MARGIN_PX * 2.0;
+
+        assert!(
+            f32::from(popover_bounds.size.height) <= max_expected + 0.5,
+            "compact viewport popover must clamp within viewport margins ({max_expected}px), got {}",
+            f32::from(popover_bounds.size.height)
+        );
+        assert!(
+            f32::from(popover_bounds.top()) >= POPOVER_VIEWPORT_MARGIN_PX - 0.5
+                && f32::from(popover_bounds.bottom())
+                    <= viewport_height - POPOVER_VIEWPORT_MARGIN_PX + 0.5,
+            "compact viewport popover must stay inside window vertical margins: top={}, bottom={}",
+            f32::from(popover_bounds.top()),
+            f32::from(popover_bounds.bottom())
+        );
     }
 }

@@ -23123,18 +23123,165 @@ async fn composer_context_usage_popover_isolates_redraws_and_renders_details(
         "leaf ring entity must redraw when ratio changes"
     );
 
-    // Opening the popover mounts the detail card.
+    // Opening the popover mounts the detail card with adaptive height showing every section.
     popover.update(visual_cx, |p, cx| {
         p.open_popover_for_test(trigger_bounds, cx);
     });
 
     visual_cx.run_until_parked();
 
+    let popover_bounds = visual_cx
+        .debug_bounds("composer-context-usage-popover")
+        .expect("context usage detail popover card must mount when opened");
+
+    let cumulative_bounds = visual_cx
+        .debug_bounds("composer-context-usage-section-cumulative")
+        .expect("cumulative usage section must render inside the popover");
+
     assert!(
-        visual_cx
-            .debug_bounds("composer-context-usage-popover")
-            .is_some(),
-        "context usage detail popover card must mount when opened"
+        f32::from(popover_bounds.size.height) > 480.0,
+        "full 4-section popover must grow past the old 384px body cap, got {}",
+        f32::from(popover_bounds.size.height)
+    );
+    assert!(
+        f32::from(cumulative_bounds.bottom()) <= f32::from(popover_bounds.bottom()) + 0.5,
+        "last section must fit completely inside popover bounds without clipping: section bottom {} > card bottom {}",
+        f32::from(cumulative_bounds.bottom()),
+        f32::from(popover_bounds.bottom())
+    );
+
+    // Adding more composition segments must further expand the popover height automatically.
+    let expanded_composition_slots = ViewSlots {
+        context_composition: Some(ContextComposition {
+            segments: vec![
+                ContextSegment {
+                    label: "System prompt".to_string(),
+                    tokens: 25_000,
+                    color: None,
+                    deferred: false,
+                },
+                ContextSegment {
+                    label: "System tools".to_string(),
+                    tokens: 18_000,
+                    color: None,
+                    deferred: false,
+                },
+                ContextSegment {
+                    label: "MCP tools".to_string(),
+                    tokens: 12_000,
+                    color: None,
+                    deferred: false,
+                },
+                ContextSegment {
+                    label: "Memory files".to_string(),
+                    tokens: 8_000,
+                    color: None,
+                    deferred: false,
+                },
+                ContextSegment {
+                    label: "Custom agents".to_string(),
+                    tokens: 6_000,
+                    color: None,
+                    deferred: false,
+                },
+                ContextSegment {
+                    label: "Messages".to_string(),
+                    tokens: 101_000,
+                    color: None,
+                    deferred: false,
+                },
+            ],
+            used_tokens: 170_000,
+            max_tokens: Some(200_000),
+            raw_max_tokens: None,
+            auto_compact_threshold: None,
+        }),
+        ..higher_usage_slots.clone()
+    };
+
+    composer.update(visual_cx, |composer, cx| {
+        composer.sync_session(
+            ComposerSessionState::from_slots(
+                Some(ws.clone()),
+                provider_id.clone(),
+                ProviderKind::Claude,
+                true,
+                &expanded_composition_slots,
+                false,
+            )
+            .with_chat_id(chat_a.chat_id.clone()),
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let expanded_popover_bounds = visual_cx
+        .debug_bounds("composer-context-usage-popover")
+        .expect("expanded popover bounds");
+
+    let expanded_cumulative_bounds = visual_cx
+        .debug_bounds("composer-context-usage-section-cumulative")
+        .expect("expanded cumulative section bounds");
+
+    assert!(
+        f32::from(expanded_popover_bounds.size.height)
+            > f32::from(popover_bounds.size.height) + 40.0,
+        "adding 4 composition rows must increase popover height: before={}, after={}",
+        f32::from(popover_bounds.size.height),
+        f32::from(expanded_popover_bounds.size.height)
+    );
+    assert!(
+        f32::from(expanded_cumulative_bounds.bottom())
+            <= f32::from(expanded_popover_bounds.bottom()) + 0.5,
+        "expanded popover must still show the last section completely without clipping: section bottom {} > card bottom {}",
+        f32::from(expanded_cumulative_bounds.bottom()),
+        f32::from(expanded_popover_bounds.bottom())
+    );
+
+    // Settled open popover must not keep redrawing while idle.
+    let settled_renders = popover.read_with(visual_cx, |p, _| p.render_count());
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        popover.read_with(visual_cx, |p, _| p.render_count()),
+        settled_renders,
+        "settled open popover must incur zero idle redraws"
+    );
+
+    // Shrinking back to header-only usage must collapse popover height tightly around the header.
+    let minimal_usage_slots = ViewSlots {
+        phase: ChatPhase::Ready,
+        usage: Some(ContextUsage::new(40_000, 200_000)),
+        ..ViewSlots::default()
+    };
+
+    composer.update(visual_cx, |composer, cx| {
+        composer.sync_session(
+            ComposerSessionState::from_slots(
+                Some(ws.clone()),
+                provider_id.clone(),
+                ProviderKind::Claude,
+                true,
+                &minimal_usage_slots,
+                false,
+            )
+            .with_chat_id(chat_a.chat_id.clone()),
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let minimal_popover_bounds = visual_cx
+        .debug_bounds("composer-context-usage-popover")
+        .expect("minimal popover bounds");
+
+    assert!(
+        f32::from(minimal_popover_bounds.size.height) < 120.0,
+        "header-only popover must shrink tightly to its content height, got {}",
+        f32::from(minimal_popover_bounds.size.height)
     );
 
     // Switching chats immediately closes the popover.
