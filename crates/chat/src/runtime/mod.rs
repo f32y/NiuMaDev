@@ -438,6 +438,11 @@ impl ChatRuntime {
         self.quota_service.refresh_quota(provider_id, force).await
     }
 
+    /// Reconciles cached subscription quotas against the latest provider catalog.
+    pub fn sync_quota_providers(&self, providers: Vec<ProviderConfig>) {
+        self.quota_service.sync_providers(providers);
+    }
+
     /// Lock-free read of the latest in-memory ccusage token usage snapshot.
     pub fn get_token_usage(&self) -> TokenUsageSnapshot {
         self.token_usage_service.get_snapshot()

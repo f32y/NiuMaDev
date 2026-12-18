@@ -187,11 +187,7 @@ impl SidebarQuotaButton {
         let state = self.store.read(cx);
         let signed_in = signed_in_quota_entries(state.providers(), state.provider_quotas());
 
-        let any_fetching = state.is_refreshing_all_quotas()
-            || state
-                .provider_quotas()
-                .values()
-                .any(|snap| snap.status == ProviderQuotaStatus::Fetching);
+        let any_fetching = state.is_refreshing_all_quotas();
 
         let current_ms = now_ms();
 

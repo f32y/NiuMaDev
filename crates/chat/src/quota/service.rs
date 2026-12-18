@@ -31,11 +31,27 @@ use super::codex::{
 use crate::agent_client::{BoxFuture, ClaudeUsageProbeData, LiveRateLimitEvent};
 use crate::error::ChatError;
 use crate::host_events::{HostEvent, HostEventBus};
+use crate::provider_ops::provider_has_custom_endpoint;
 use crate::time::now_ms;
 
 pub const QUOTA_AUTO_REFRESH_TTL_MS: u64 = 5 * 60_000;
 pub const QUOTA_LIVE_COALESCE_MS: u64 = 10_000;
 pub const QUOTA_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Returns whether a provider should be tracked and displayed under subscription quotas.
+///
+/// Providers with a custom API endpoint configured are treated as non-subscription endpoints
+/// and excluded from subscription quota probing and display.
+pub fn is_subscription_quota_provider(provider: &ProviderConfig) -> bool {
+    is_quota_supported_kind(provider.kind()) && !provider_has_custom_endpoint(provider)
+}
+
+fn is_disabled_snapshot(snapshot: Option<&ProviderQuotaSnapshot>) -> bool {
+    snapshot.is_some_and(|snap| {
+        snap.status == ProviderQuotaStatus::Unavailable
+            && snap.unavailable_reason == Some(ProviderQuotaUnavailableReason::Disabled)
+    })
+}
 
 const ERROR_BACKOFF_STEPS_MS: &[u64] = &[30_000, 60_000, 120_000, 300_000, 600_000, 900_000];
 
@@ -529,7 +545,7 @@ impl QuotaActor {
         let mut out = Vec::new();
 
         for provider in &self.providers {
-            if !is_quota_supported_kind(provider.kind()) {
+            if !is_subscription_quota_provider(provider) {
                 continue;
             }
 
@@ -582,12 +598,18 @@ impl QuotaActor {
         force: bool,
         reply: Option<oneshot::Sender<Result<Vec<ProviderQuotaSnapshot>, ChatError>>>,
     ) {
+        let mut state_changed = false;
+
         if let Ok(fresh_providers) = self.backend.list_providers().await {
-            self.reconcile_providers(fresh_providers, false);
+            state_changed |= self.reconcile_providers(fresh_providers, false);
         }
 
         let targets: Vec<ProviderConfig> = if let Some(ref target_id) = provider_id {
             let Some(provider) = self.providers.iter().find(|p| &p.id == target_id).cloned() else {
+                if state_changed {
+                    self.emit_now();
+                }
+
                 if let Some(tx) = reply {
                     let _ = tx.send(Err(ChatError::not_found(format!(
                         "Provider \"{}\" was not found",
@@ -598,7 +620,11 @@ impl QuotaActor {
                 return;
             };
 
-            if !is_quota_supported_kind(provider.kind()) {
+            if !is_subscription_quota_provider(&provider) {
+                if state_changed {
+                    self.emit_now();
+                }
+
                 if let Some(tx) = reply {
                     let _ = tx.send(Ok(self.build_ordered_quotas()));
                 }
@@ -610,7 +636,7 @@ impl QuotaActor {
         } else {
             self.providers
                 .iter()
-                .filter(|p| is_quota_supported_kind(p.kind()))
+                .filter(|p| is_subscription_quota_provider(p))
                 .cloned()
                 .collect()
         };
@@ -618,7 +644,6 @@ impl QuotaActor {
         let now_ms_val = now_ms();
 
         let mut waiting_ids = HashSet::new();
-        let mut state_changed = false;
 
         for provider in targets {
             if self
@@ -632,15 +657,11 @@ impl QuotaActor {
             }
 
             if !provider.enabled {
-                let disabled = Self::make_idle_snapshot(&provider, now_ms_val);
                 let state = self.provider_states.entry(provider.id.clone()).or_default();
 
-                let changed = state.snapshot.as_ref().is_none_or(|prev| prev != &disabled);
-
-                state.snapshot = Some(disabled);
-                state.failure_streak = 0;
-
-                if changed {
+                if !is_disabled_snapshot(state.snapshot.as_ref()) {
+                    state.snapshot = Some(Self::make_idle_snapshot(&provider, now_ms_val));
+                    state.failure_streak = 0;
                     state_changed = true;
                 }
 
@@ -772,7 +793,11 @@ impl QuotaActor {
             state.active_probe = None;
         }
 
-        let provider = self.providers.iter().find(|p| p.id == provider_id).cloned();
+        let provider = self
+            .providers
+            .iter()
+            .find(|p| p.id == provider_id && is_subscription_quota_provider(p))
+            .cloned();
 
         if let Some(provider) = provider {
             let state = self.provider_states.entry(provider_id.clone()).or_default();
@@ -885,7 +910,7 @@ impl QuotaActor {
             return;
         };
 
-        if !provider.enabled {
+        if !provider.enabled || !is_subscription_quota_provider(provider) {
             return;
         }
 
@@ -1052,9 +1077,11 @@ impl QuotaActor {
     }
 
     fn handle_invalidate_provider(&mut self, provider_id: &ProviderId) {
-        if let Some(removed) = self.provider_states.remove(provider_id)
-            && let Some(active) = removed.active_probe
-        {
+        let Some(removed) = self.provider_states.remove(provider_id) else {
+            return;
+        };
+
+        if let Some(active) = removed.active_probe {
             active.handle.abort();
         }
 
@@ -1063,10 +1090,24 @@ impl QuotaActor {
     }
 
     fn handle_sync_providers(&mut self, providers: Vec<ProviderConfig>) {
-        self.reconcile_providers(providers, true);
+        let _ = self.reconcile_providers(providers, true);
     }
 
-    fn reconcile_providers(&mut self, providers: Vec<ProviderConfig>, emit_on_change: bool) {
+    fn reconcile_providers(
+        &mut self,
+        providers: Vec<ProviderConfig>,
+        emit_on_change: bool,
+    ) -> bool {
+        let mut list_changed = !self
+            .providers
+            .iter()
+            .filter(|p| is_subscription_quota_provider(p))
+            .map(|p| &p.id)
+            .eq(providers
+                .iter()
+                .filter(|p| is_subscription_quota_provider(p))
+                .map(|p| &p.id));
+
         self.providers = providers;
 
         let tracked_ids: Vec<ProviderId> = self.provider_states.keys().cloned().collect();
@@ -1079,7 +1120,7 @@ impl QuotaActor {
             let current = self
                 .providers
                 .iter()
-                .find(|p| p.id == existing_id && is_quota_supported_kind(p.kind()));
+                .find(|p| p.id == existing_id && is_subscription_quota_provider(p));
 
             match current {
                 None => {
@@ -1090,6 +1131,8 @@ impl QuotaActor {
                     }
 
                     removed_ids.push(existing_id);
+
+                    list_changed = true;
                 }
                 Some(current) if !current.enabled => {
                     if let Some(state) = self.provider_states.get_mut(&existing_id) {
@@ -1097,18 +1140,20 @@ impl QuotaActor {
                             active.handle.abort();
                         }
 
-                        state.snapshot = Some(Self::make_idle_snapshot(current, now_ms_val));
+                        if !is_disabled_snapshot(state.snapshot.as_ref()) {
+                            state.snapshot = Some(Self::make_idle_snapshot(current, now_ms_val));
+                            list_changed = true;
+                        }
                     }
 
                     removed_ids.push(existing_id);
                 }
                 Some(_) => {
                     if let Some(state) = self.provider_states.get_mut(&existing_id)
-                        && state.snapshot.as_ref().is_some_and(|s| {
-                            s.unavailable_reason == Some(ProviderQuotaUnavailableReason::Disabled)
-                        })
+                        && is_disabled_snapshot(state.snapshot.as_ref())
                     {
                         state.snapshot = None;
+                        list_changed = true;
                     }
                 }
             }
@@ -1121,5 +1166,7 @@ impl QuotaActor {
         for id in removed_ids {
             self.settle_pending_refreshes(&id);
         }
+
+        list_changed
     }
 }

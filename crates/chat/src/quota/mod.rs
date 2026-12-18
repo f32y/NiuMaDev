@@ -16,7 +16,7 @@ pub use codex::{
 pub use service::{
     ProviderQuotaService, QUOTA_AUTO_REFRESH_TTL_MS, QUOTA_LIVE_COALESCE_MS, QUOTA_PROBE_TIMEOUT,
     QuotaActorRunner, QuotaProbeBackend, QuotaProbeOutcome, QuotaServiceConfig,
-    ResolvedQuotaProbeEnv,
+    ResolvedQuotaProbeEnv, is_subscription_quota_provider,
 };
 
 pub mod antigravity;

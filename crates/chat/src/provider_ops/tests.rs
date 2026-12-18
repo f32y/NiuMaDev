@@ -23,8 +23,8 @@ use super::{
     build_prestart_config_options, detect_onboarding_harnesses_with_env,
     extract_discovered_models_from_config_options, is_provider_runtime_equal,
     is_sensitive_env_name, parse_cli_version, parse_dotenv, parse_shell_args,
-    provider_custom_api_env_names, resolve_effective_provider_env, resolve_provider_command,
-    verify_provider_draft,
+    provider_custom_api_env_names, provider_has_custom_endpoint, resolve_effective_provider_env,
+    resolve_provider_command, verify_provider_draft,
 };
 use crate::runtime::default_builtin_providers;
 use crate::thought_level_memory::ModelThoughtLevelMemory;
@@ -1404,4 +1404,149 @@ fn pending_options_startup_model_injection_preserves_queued_thought_level() {
             ("thought_level".to_string(), "xhigh".to_string()),
         ]
     );
+}
+
+#[test]
+fn provider_has_custom_endpoint_checks_custom_api_env_and_antigravity_args() {
+    use nmd_storage::provider::ProviderApiConfig;
+
+    let mut claude = sample_claude_provider();
+
+    assert!(!provider_has_custom_endpoint(&claude));
+
+    // API key alone without an endpoint does not count as a custom endpoint.
+    claude
+        .options
+        .set_custom_api(Some(ProviderApiConfig::with_plaintext_key(
+            "   ",
+            "sk-ant-key",
+        )));
+
+    assert!(!provider_has_custom_endpoint(&claude));
+
+    // Dedicated Custom API endpoint marks the provider as custom-endpoint.
+    claude
+        .options
+        .set_custom_api(Some(ProviderApiConfig::with_plaintext_key(
+            "https://proxy.example.com",
+            "",
+        )));
+
+    assert!(provider_has_custom_endpoint(&claude));
+
+    // Provider-level env overrides follow entry precedence (enabled / unset / redacted).
+    claude.options.set_custom_api(None);
+
+    claude.env = vec![
+        ProviderEnvVar {
+            id: "1".to_string(),
+            name: "ANTHROPIC_BASE_URL".to_string(),
+            value: "https://env-proxy.example.com".to_string(),
+            enabled: false,
+            sensitive: false,
+            unset: None,
+            redacted: None,
+        },
+        ProviderEnvVar {
+            id: "2".to_string(),
+            name: "ANTHROPIC_BASE_URL".to_string(),
+            value: "   ".to_string(),
+            enabled: true,
+            sensitive: false,
+            unset: None,
+            redacted: None,
+        },
+    ];
+
+    assert!(!provider_has_custom_endpoint(&claude));
+
+    claude.env.push(ProviderEnvVar {
+        id: "3".to_string(),
+        name: "ANTHROPIC_BASE_URL".to_string(),
+        value: "https://env-proxy.example.com".to_string(),
+        enabled: true,
+        sensitive: false,
+        unset: None,
+        redacted: None,
+    });
+
+    assert!(provider_has_custom_endpoint(&claude));
+
+    // A subsequent unset clears the earlier provider env endpoint.
+    claude.env.push(ProviderEnvVar {
+        id: "4".to_string(),
+        name: "ANTHROPIC_BASE_URL".to_string(),
+        value: String::new(),
+        enabled: true,
+        sensitive: false,
+        unset: Some(true),
+        redacted: None,
+    });
+
+    assert!(!provider_has_custom_endpoint(&claude));
+
+    // Dedicated custom_api.endpoint takes precedence over an env unset entry.
+    claude
+        .options
+        .set_custom_api(Some(ProviderApiConfig::redacted(
+            "https://override.example.com",
+            false,
+        )));
+
+    assert!(provider_has_custom_endpoint(&claude));
+
+    // Redacted sensitive env var endpoint also counts as configured.
+    claude.options.set_custom_api(None);
+
+    claude.env = vec![ProviderEnvVar {
+        id: "5".to_string(),
+        name: "ANTHROPIC_BASE_URL".to_string(),
+        value: String::new(),
+        enabled: true,
+        sensitive: true,
+        unset: None,
+        redacted: Some(true),
+    }];
+
+    assert!(provider_has_custom_endpoint(&claude));
+
+    // Codex checks OPENAI_BASE_URL in provider.env.
+    let mut codex = default_builtin_providers()
+        .into_iter()
+        .find(|p| matches!(p.options, ProviderOptions::Codex(_)))
+        .expect("codex builtin");
+
+    assert!(!provider_has_custom_endpoint(&codex));
+
+    codex.env.push(ProviderEnvVar {
+        id: "c1".to_string(),
+        name: "OPENAI_BASE_URL".to_string(),
+        value: "https://codex-proxy.example/v1".to_string(),
+        enabled: true,
+        sensitive: false,
+        unset: None,
+        redacted: None,
+    });
+
+    assert!(provider_has_custom_endpoint(&codex));
+
+    // Antigravity checks both custom_api.endpoint and --cloud_code_endpoint extra_args.
+    let mut agy = default_builtin_providers()
+        .into_iter()
+        .find(|p| matches!(p.options, ProviderOptions::Antigravity(_)))
+        .expect("antigravity builtin");
+
+    assert!(!provider_has_custom_endpoint(&agy));
+
+    if let ProviderOptions::Antigravity(ref mut opts) = agy.options {
+        opts.extra_args = vec!["--verbose".to_string()];
+    }
+
+    assert!(!provider_has_custom_endpoint(&agy));
+
+    if let ProviderOptions::Antigravity(ref mut opts) = agy.options {
+        opts.extra_args = vec!["--cloud-code-endpoint=https://agy-proxy.example".to_string()];
+    }
+
+    assert!(provider_has_custom_endpoint(&agy));
 }

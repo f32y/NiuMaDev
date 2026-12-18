@@ -4,11 +4,12 @@ use std::collections::{BTreeMap, HashMap};
 
 use gpui::{App, SharedString};
 use nmd_base::id::ProviderId;
+use nmd_chat::quota::is_subscription_quota_provider;
 use nmd_i18n::tr;
 use nmd_protocol::quota::{
     ProviderQuotaSnapshot, QuotaDisplayMode, QuotaExtraUsage, QuotaHealthTone, QuotaPaceInfo,
-    QuotaWindow, QuotaWindowKind, is_quota_supported_kind, quota_health_tone,
-    remaining_quota_percent, used_quota_display_percent,
+    QuotaWindow, QuotaWindowKind, quota_health_tone, remaining_quota_percent,
+    used_quota_display_percent,
 };
 use nmd_storage::provider::ProviderConfig;
 use nmd_ui::{ProgressBar, UiTone};
@@ -302,11 +303,106 @@ pub(crate) fn signed_in_quota_entries<'a>(
 ) -> Vec<(&'a ProviderConfig, &'a ProviderQuotaSnapshot)> {
     providers
         .iter()
-        .filter(|p| p.enabled && is_quota_supported_kind(p.kind()))
+        .filter(|p| p.enabled && is_subscription_quota_provider(p))
         .filter_map(|p| {
             let snap = quotas.get(&p.id)?;
 
             snap.has_display_data().then_some((p, snap))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_chat::runtime::default_builtin_providers;
+    use nmd_protocol::provider::ProviderKind;
+    use nmd_protocol::quota::{ProviderQuotaSource, ProviderQuotaStatus};
+    use nmd_storage::provider::{ProviderApiConfig, ProviderEnvVar, ProviderOptions};
+
+    use super::*;
+
+    fn ok_snapshot(provider: &ProviderConfig) -> ProviderQuotaSnapshot {
+        ProviderQuotaSnapshot {
+            provider_id: provider.id.clone(),
+            kind: provider.kind(),
+            status: ProviderQuotaStatus::Ok,
+            source: Some(ProviderQuotaSource::Sdk),
+            plan_type: Some("pro".to_string()),
+            email: None,
+            windows: vec![QuotaWindow {
+                id: "five_hour".to_string(),
+                kind: QuotaWindowKind::Session,
+                label: "Session".to_string(),
+                group: None,
+                group_description: None,
+                used_percent: 30.0,
+                resets_at_ms: None,
+                window_duration_mins: Some(300),
+            }],
+            extra_usage: None,
+            checked_at_ms: 1_750_000_000_000,
+            updated_at_ms: Some(1_750_000_000_000),
+            unavailable_reason: None,
+            error: None,
+            retry_at_ms: None,
+        }
+    }
+
+    #[test]
+    fn signed_in_quota_entries_excludes_providers_with_custom_endpoints() {
+        let mut providers = default_builtin_providers();
+
+        for provider in &mut providers {
+            match provider.kind() {
+                ProviderKind::Claude => {
+                    provider
+                        .options
+                        .set_custom_api(Some(ProviderApiConfig::with_plaintext_key(
+                            "https://custom-claude.example",
+                            "sk-ant-custom",
+                        )));
+                }
+                ProviderKind::Codex => {
+                    provider.env.push(ProviderEnvVar {
+                        id: "e1".to_string(),
+                        name: "OPENAI_BASE_URL".to_string(),
+                        value: "https://custom-codex.example/v1".to_string(),
+                        enabled: true,
+                        sensitive: false,
+                        unset: None,
+                        redacted: None,
+                    });
+                }
+                ProviderKind::Antigravity => {
+                    // API key without custom endpoint stays eligible; custom arg would exclude it.
+                    provider
+                        .options
+                        .set_custom_api(Some(ProviderApiConfig::with_plaintext_key("", "gm-key")));
+                }
+                _ => {}
+            }
+        }
+
+        let quotas: BTreeMap<ProviderId, ProviderQuotaSnapshot> = providers
+            .iter()
+            .map(|p| (p.id.clone(), ok_snapshot(p)))
+            .collect();
+
+        let entries = signed_in_quota_entries(&providers, &quotas);
+        let ids: Vec<&str> = entries.iter().map(|(p, _)| p.id.as_str()).collect();
+
+        assert_eq!(ids, vec!["antigravity"]);
+
+        // Adding --cloud_code_endpoint to Antigravity excludes it as well.
+        if let Some(agy) = providers
+            .iter_mut()
+            .find(|p| p.kind() == ProviderKind::Antigravity)
+            && let ProviderOptions::Antigravity(ref mut opts) = agy.options
+        {
+            opts.extra_args
+                .push("--cloud_code_endpoint=https://custom-agy.example".to_string());
+        }
+
+        assert!(signed_in_quota_entries(&providers, &quotas).is_empty());
+    }
 }

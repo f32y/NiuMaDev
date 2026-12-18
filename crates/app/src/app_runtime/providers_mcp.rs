@@ -166,9 +166,14 @@ impl AppRuntime {
 
     pub fn delete_provider(&self, provider_id: &ProviderId, cx: &App) {
         let provider_id_write = provider_id.clone();
+        let chat_runtime = Arc::clone(&self.inner.chat_runtime);
 
         self.inner.db.write_detached(move |db| {
             let _ = db.delete_provider(&provider_id_write)?;
+
+            if let Ok(all) = db.read().list_providers_redacted() {
+                chat_runtime.sync_quota_providers(all);
+            }
 
             Ok(())
         });
@@ -199,6 +204,7 @@ impl AppRuntime {
         let now = now_ms();
         let pid = provider_id.clone();
         let template_write = template.clone();
+        let chat_runtime = Arc::clone(&self.inner.chat_runtime);
 
         self.inner.db.write_detached(move |db| {
             let mut record = template_write;
@@ -213,7 +219,13 @@ impl AppRuntime {
                 record.sort_order = existing.sort_order;
             }
 
-            db.reset_provider_clearing_secrets(&record, now)
+            db.reset_provider_clearing_secrets(&record, now)?;
+
+            if let Ok(all) = db.read().list_providers_redacted() {
+                chat_runtime.sync_quota_providers(all);
+            }
+
+            Ok(())
         });
 
         self.inner

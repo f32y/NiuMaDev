@@ -2,7 +2,8 @@ pub use env::{
     EffectiveProviderEnv, antigravity_args_have_endpoint, apply_driver_dir_env,
     apply_env_overrides_and_unsets, apply_resolved_env, contains_env_key, env_key_eq,
     get_env_value, is_provider_runtime_equal, is_sensitive_env_name, provider_custom_api_env_names,
-    remove_env_key, resolve_effective_provider_env, sanitize_endpoint_for_log, set_env_key,
+    provider_has_custom_endpoint, remove_env_key, resolve_effective_provider_env,
+    sanitize_endpoint_for_log, set_env_key,
 };
 pub use options::{
     PendingChatOptions, apply_pending_option_overlay, apply_provider_model_curation,

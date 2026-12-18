@@ -23,6 +23,7 @@ use crate::provider_ops::{
     extract_discovered_models_from_config_options, is_provider_runtime_equal,
     resolve_effective_provider_env, verify_provider_draft as run_verify_provider_draft,
 };
+use crate::quota::is_subscription_quota_provider;
 use crate::time::now_ms;
 
 impl ChatRuntime {
@@ -77,12 +78,14 @@ impl ChatRuntime {
 
         self.sync_provider_mcp_auto_allow(&sanitized);
 
-        if runtime_changed {
-            self.quota_service.invalidate_provider(sanitized.id.clone());
-        }
-
         if let Ok(all) = self.list_providers().await {
             self.quota_service.sync_providers(all);
+
+            if runtime_changed && redacted.enabled && is_subscription_quota_provider(&redacted) {
+                self.quota_service.invalidate_provider(sanitized.id.clone());
+            }
+        } else if runtime_changed {
+            self.quota_service.invalidate_provider(sanitized.id.clone());
         }
 
         self.host_events.emit(HostEvent::ProvidersChanged);

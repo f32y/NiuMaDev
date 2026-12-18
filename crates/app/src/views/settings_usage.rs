@@ -9,13 +9,14 @@ use gpui::{
 };
 use nmd_base::id::ProviderId;
 use nmd_chat::drivers::driver_for_kind;
+use nmd_chat::quota::is_subscription_quota_provider;
 use nmd_chat_ui::{ProviderIcon, format_exact_timestamp};
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::quota::{
     ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus,
     ProviderQuotaUnavailableReason, QuotaDisplayMode, QuotaExtraUsage, QuotaHealthTone,
-    QuotaPaceStatus, compute_quota_pace, is_quota_supported_kind, quota_health_tone,
-    remaining_quota_percent, used_quota_display_percent,
+    QuotaPaceStatus, compute_quota_pace, quota_health_tone, remaining_quota_percent,
+    used_quota_display_percent,
 };
 use nmd_storage::provider::ProviderConfig;
 use nmd_ui::{
@@ -151,7 +152,6 @@ impl UsageSettingsPanel {
         &self,
         provider: &ProviderConfig,
         snapshot: Option<&ProviderQuotaSnapshot>,
-        is_refreshing: bool,
         display_mode: QuotaDisplayMode,
         current_ms: u64,
         cx: &mut Context<Self>,
@@ -162,8 +162,7 @@ impl UsageSettingsPanel {
         let has_data = snapshot.is_some_and(ProviderQuotaSnapshot::has_display_data);
         let plan_label = snapshot.and_then(|s| format_plan_label(s.plan_type.as_deref()));
 
-        let is_fetching =
-            is_refreshing || snapshot.is_some_and(|s| s.status == ProviderQuotaStatus::Fetching);
+        let is_fetching = snapshot.is_some_and(|s| s.status == ProviderQuotaStatus::Fetching);
 
         let source_label = snapshot.and_then(|s| s.source).map(|src| match src {
             ProviderQuotaSource::Live => tr!(cx, "quota.source_live"),
@@ -842,7 +841,7 @@ impl Render for UsageSettingsPanel {
             let supported: Vec<ProviderConfig> = state
                 .providers()
                 .iter()
-                .filter(|p| is_quota_supported_kind(p.kind()))
+                .filter(|p| is_subscription_quota_provider(p))
                 .cloned()
                 .collect();
 
@@ -904,6 +903,8 @@ impl Render for UsageSettingsPanel {
 
         let store_for_refresh_all = self.store.clone();
 
+        let has_enabled_supported = supported_providers.iter().any(|p| p.enabled);
+
         let refresh_all_btn = Button::new(
             "usage-refresh-all",
             if refreshing_all {
@@ -915,7 +916,7 @@ impl Render for UsageSettingsPanel {
         .outline()
         .size(UiSize::Sm)
         .icon(IconName::RefreshCw)
-        .disabled(refreshing_all || supported_providers.is_empty())
+        .disabled(refreshing_all || !has_enabled_supported)
         .on_click(move |_event, _window, cx| {
             store_for_refresh_all.update(cx, |store, cx| {
                 store.refresh_provider_quotas(None, true, cx);
@@ -1000,15 +1001,9 @@ impl Render for UsageSettingsPanel {
             for provider in &supported_providers {
                 let snapshot = quotas_map.get(&provider.id);
 
-                let is_refreshing = self
-                    .store
-                    .read(cx)
-                    .is_provider_quota_refreshing(&provider.id);
-
                 list = list.child(self.render_provider_card(
                     provider,
                     snapshot,
-                    is_refreshing,
                     display_mode,
                     current_ms,
                     cx,

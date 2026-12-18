@@ -41,11 +41,12 @@ use anyhow::{Result, bail};
 use gpui::{App, Context, SharedString, Task, WindowAppearance};
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ProviderId, TerminalId, TranscriptItemId, WorkspaceId};
+use nmd_chat::quota::is_subscription_quota_provider;
 use nmd_chat::usage::RefreshTokenUsageOptions;
 use nmd_i18n::{ResolvedLocale, UiLocale};
 use nmd_protocol::chat::StoredComposerDraft;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
-use nmd_protocol::quota::{ProviderQuotaSnapshot, QuotaDisplayMode};
+use nmd_protocol::quota::{ProviderQuotaSnapshot, ProviderQuotaStatus, QuotaDisplayMode};
 use nmd_protocol::state::FrameRateLimit;
 use nmd_protocol::terminal::TerminalProfile;
 use nmd_protocol::theme::ThemeAppearance;
@@ -161,8 +162,8 @@ pub struct AppState {
     providers_last_checked_ms: Option<u64>,
     providers_revision: u64,
     provider_quotas: BTreeMap<ProviderId, ProviderQuotaSnapshot>,
-    refreshing_all_quotas: bool,
-    refreshing_quota_providers: HashSet<ProviderId>,
+    in_flight_all_quotas: bool,
+    in_flight_quota_providers: HashSet<ProviderId>,
     quota_revision: u64,
     last_quota_focus_check_ms: u64,
     quota_watch_task: Option<Task<()>>,
@@ -393,8 +394,8 @@ impl AppState {
             providers_last_checked_ms: None,
             providers_revision: 0,
             provider_quotas: BTreeMap::new(),
-            refreshing_all_quotas: false,
-            refreshing_quota_providers: HashSet::new(),
+            in_flight_all_quotas: false,
+            in_flight_quota_providers: HashSet::new(),
             quota_revision: 0,
             last_quota_focus_check_ms: 0,
             quota_watch_task: None,
@@ -566,11 +567,14 @@ impl AppState {
     }
 
     pub fn is_refreshing_all_quotas(&self) -> bool {
-        self.refreshing_all_quotas
-    }
-
-    pub fn is_provider_quota_refreshing(&self, provider_id: &ProviderId) -> bool {
-        self.refreshing_quota_providers.contains(provider_id)
+        self.providers.iter().any(|p| {
+            p.enabled
+                && is_subscription_quota_provider(p)
+                && self
+                    .provider_quotas
+                    .get(&p.id)
+                    .is_some_and(|snap| snap.status == ProviderQuotaStatus::Fetching)
+        })
     }
 
     pub fn quota_display_mode(&self) -> QuotaDisplayMode {
@@ -2085,6 +2089,100 @@ mod tests {
             assert_eq!(s.quota_revision(), rev_after_first + 1);
             assert_eq!(s.data_revision(), base_data);
             assert_eq!(s.settings_revision(), base_settings);
+        });
+    }
+
+    #[gpui::test]
+    async fn saving_custom_endpoint_clears_provider_subscription_quota(cx: &mut TestAppContext) {
+        use nmd_protocol::provider::ProviderKind;
+        use nmd_protocol::quota::{
+            ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus, QuotaWindow,
+            QuotaWindowKind,
+        };
+        use nmd_storage::provider::ProviderApiConfig;
+
+        cx.background_executor.allow_parking();
+        cx.update(gpui_tokio::init);
+
+        let temp_dir = TempDir::new().expect("create temp dir");
+        let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+        let hydrated = bridge
+            .hydrate_initial_state()
+            .expect("hydrate initial state");
+
+        let store = cx.update(|cx| {
+            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
+        });
+
+        let mut claude = store.read_with(cx, |s, _| {
+            s.providers()
+                .iter()
+                .find(|p| p.kind() == ProviderKind::Claude)
+                .cloned()
+                .expect("claude builtin provider")
+        });
+
+        let claude_id = claude.id.clone();
+
+        let snap = ProviderQuotaSnapshot {
+            provider_id: claude_id.clone(),
+            kind: ProviderKind::Claude,
+            status: ProviderQuotaStatus::Ok,
+            source: Some(ProviderQuotaSource::Sdk),
+            plan_type: Some("max".to_string()),
+            email: None,
+            windows: vec![QuotaWindow {
+                id: "five_hour".to_string(),
+                kind: QuotaWindowKind::Session,
+                label: "Session".to_string(),
+                group: None,
+                group_description: None,
+                used_percent: 35.0,
+                resets_at_ms: None,
+                window_duration_mins: Some(300),
+            }],
+            extra_usage: None,
+            checked_at_ms: 1_750_000_000_000,
+            updated_at_ms: Some(1_750_000_000_000),
+            unavailable_reason: None,
+            error: None,
+            retry_at_ms: None,
+        };
+
+        store.update(cx, |s, cx| {
+            s.apply_provider_quotas(vec![snap], cx);
+        });
+
+        store.read_with(cx, |s, _| {
+            assert!(s.provider_quotas().contains_key(&claude_id));
+        });
+
+        claude
+            .options
+            .set_custom_api(Some(ProviderApiConfig::with_plaintext_key(
+                "https://proxy.example.com",
+                "sk-custom",
+            )));
+
+        let save_task = store.update(cx, |s, cx| s.save_provider(claude, cx));
+
+        save_task.await.expect("save provider with custom endpoint");
+
+        store.read_with(cx, |s, _| {
+            assert!(!s.provider_quotas().contains_key(&claude_id));
+        });
+
+        // Refreshing a custom-endpoint provider is a strict no-op (zero speculative redraws).
+        let quota_rev_before = store.read_with(cx, |s, _| s.quota_revision());
+
+        store.update(cx, |s, cx| {
+            s.refresh_provider_quotas(Some(claude_id.clone()), true, cx);
+        });
+
+        store.read_with(cx, |s, _| {
+            assert_eq!(s.quota_revision(), quota_rev_before);
+            assert!(!s.is_refreshing_all_quotas());
         });
     }
 

@@ -52,6 +52,40 @@ pub fn antigravity_args_have_endpoint(args: &[String]) -> bool {
     })
 }
 
+/// Returns whether a provider configures a custom API endpoint (via its dedicated Custom API
+/// endpoint field, an enabled provider-level endpoint environment variable such as
+/// `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL`, or Antigravity's `--cloud_code_endpoint` flag).
+pub fn provider_has_custom_endpoint(provider: &ProviderConfig) -> bool {
+    if !provider.options.custom_api_endpoint().is_empty() {
+        return true;
+    }
+
+    if let Some(endpoint_env_name) = provider_custom_api_env_names(&provider.options).0 {
+        let mut has_env_endpoint = false;
+
+        for entry in &provider.env {
+            if !entry.enabled || !env_key_eq(entry.name.trim(), endpoint_env_name) {
+                continue;
+            }
+
+            if entry.unset == Some(true) {
+                has_env_endpoint = false;
+            } else {
+                has_env_endpoint = !entry.value.trim().is_empty() || entry.redacted == Some(true);
+            }
+        }
+
+        if has_env_endpoint {
+            return true;
+        }
+    }
+
+    matches!(
+        &provider.options,
+        ProviderOptions::Antigravity(opts) if antigravity_args_have_endpoint(&opts.extra_args)
+    )
+}
+
 fn remove_unset_key(unset_set: &mut BTreeSet<String>, key: &str) {
     unset_set.retain(|existing| !env_key_eq(existing, key));
 }

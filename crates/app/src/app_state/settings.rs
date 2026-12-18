@@ -6,6 +6,7 @@ use anyhow::{Result, anyhow, bail};
 use gpui::{Context, Task};
 use nmd_base::FieldPatch;
 use nmd_base::id::{McpServerId, ProviderId, ThemeId, WorkspaceId};
+use nmd_chat::quota::is_subscription_quota_provider;
 use nmd_chat::usage::RefreshTokenUsageOptions;
 use nmd_chat::workspace::{
     McpImportConflictStrategy, McpImportReport, ParsedMcpImport, normalize_mcp_key_value_entries,
@@ -774,6 +775,11 @@ impl AppState {
                         .then_with(|| left.id.as_str().cmp(right.id.as_str()))
                 });
 
+                if !is_subscription_quota_provider(&saved) {
+                    this.provider_quotas.remove(&saved.id);
+                    this.in_flight_quota_providers.remove(&saved.id);
+                }
+
                 this.providers_revision = this.providers_revision.wrapping_add(1);
 
                 this.ensure_valid_default_provider();
@@ -835,7 +841,7 @@ impl AppState {
         self.provider_model_caches.remove(provider_id);
         self.refreshing_model_providers.remove(provider_id);
         self.provider_quotas.remove(provider_id);
-        self.refreshing_quota_providers.remove(provider_id);
+        self.in_flight_quota_providers.remove(provider_id);
 
         self.providers_revision = self.providers_revision.wrapping_add(1);
 
@@ -867,6 +873,9 @@ impl AppState {
         } else {
             self.providers.push(restored.clone());
         }
+
+        self.provider_quotas.remove(provider_id);
+        self.in_flight_quota_providers.remove(provider_id);
 
         self.providers_revision = self.providers_revision.wrapping_add(1);
 
@@ -1056,40 +1065,51 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         if let Some(ref pid) = provider_id {
-            if !self.refreshing_quota_providers.insert(pid.clone()) {
+            if self
+                .provider_by_id(pid)
+                .is_some_and(|p| !p.enabled || !is_subscription_quota_provider(p))
+            {
+                return;
+            }
+
+            if !self.in_flight_quota_providers.insert(pid.clone()) {
                 return;
             }
         } else {
-            if self.refreshing_all_quotas {
+            if !self.providers.is_empty()
+                && !self
+                    .providers
+                    .iter()
+                    .any(|p| p.enabled && is_subscription_quota_provider(p))
+            {
                 return;
             }
 
-            self.refreshing_all_quotas = true;
+            if self.in_flight_all_quotas {
+                return;
+            }
+
+            self.in_flight_all_quotas = true;
         }
 
-        self.notify_quota_only(cx);
-
+        // Do not eagerly emit a GPUI notification here: when `ProviderQuotaService` hits its
+        // in-memory TTL or error backoff it returns immediately without starting a probe,
+        // avoiding spurious observer wakeups across the shell. Real probes transition affected
+        // snapshots to `ProviderQuotaStatus::Fetching` via the watch channel.
         let store_weak = cx.weak_entity();
         let target_for_done = provider_id.clone();
 
         self.runtime
             .refresh_provider_quota(provider_id, force, cx, move |result, async_cx| {
                 let _ = store_weak.update(async_cx, |store, cx| {
-                    let mut changed = false;
-
                     if let Some(pid) = target_for_done {
-                        changed |= store.refreshing_quota_providers.remove(&pid);
-                    } else if store.refreshing_all_quotas {
-                        store.refreshing_all_quotas = false;
-                        changed = true;
+                        store.in_flight_quota_providers.remove(&pid);
+                    } else {
+                        store.in_flight_all_quotas = false;
                     }
 
                     if let Ok(quotas) = result {
-                        changed |= store.apply_provider_quotas_inner(quotas);
-                    }
-
-                    if changed {
-                        store.notify_quota_only(cx);
+                        store.apply_provider_quotas(quotas, cx);
                     }
                 });
             });

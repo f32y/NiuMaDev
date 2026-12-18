@@ -10,7 +10,8 @@ use nmd_protocol::quota::{
     ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus,
     ProviderQuotaUnavailableReason, QuotaExtraUsage, QuotaWindow, QuotaWindowKind,
 };
-use nmd_storage::provider::ProviderConfig;
+use nmd_storage::provider::{ProviderApiConfig, ProviderConfig};
+use parking_lot::Mutex;
 use serde_json::json;
 use tokio::time::timeout;
 
@@ -24,7 +25,7 @@ use super::claude::{
 use super::codex::{normalize_codex_rate_limit_update, normalize_codex_rate_limits};
 use super::service::{
     ProviderQuotaService, QuotaProbeBackend, QuotaProbeOutcome, QuotaServiceConfig,
-    ResolvedQuotaProbeEnv,
+    ResolvedQuotaProbeEnv, is_subscription_quota_provider,
 };
 use crate::agent_client::{BoxFuture, LiveRateLimitEvent};
 use crate::error::ChatError;
@@ -264,14 +265,14 @@ fn antigravity_normalization_parses_prefixed_json_groups_and_disables_updater() 
 }
 
 struct StubQuotaBackend {
-    providers: Vec<ProviderConfig>,
+    providers: Mutex<Vec<ProviderConfig>>,
     probe_calls: AtomicUsize,
     fail_claude: AtomicBool,
 }
 
 impl QuotaProbeBackend for StubQuotaBackend {
     fn list_providers(&self) -> BoxFuture<'_, Result<Vec<ProviderConfig>, ChatError>> {
-        let list = self.providers.clone();
+        let list = self.providers.lock().clone();
 
         Box::pin(async move { Ok(list) })
     }
@@ -352,7 +353,7 @@ async fn quota_service_handles_ttl_force_error_retention_and_live_updates() {
     let claude_id = providers[0].id.clone();
 
     let backend = Arc::new(StubQuotaBackend {
-        providers,
+        providers: Mutex::new(providers),
         probe_calls: AtomicUsize::new(0),
         fail_claude: AtomicBool::new(false),
     });
@@ -432,6 +433,134 @@ async fn quota_service_handles_ttl_force_error_retention_and_live_updates() {
     })
     .await
     .expect("live host event");
+
+    service.shutdown();
+}
+
+#[tokio::test]
+async fn quota_service_excludes_custom_endpoint_providers_and_reconciles_transitions() {
+    let mut claude = default_builtin_providers()
+        .into_iter()
+        .find(|p| p.kind() == ProviderKind::Claude)
+        .expect("claude builtin");
+
+    let mut codex = default_builtin_providers()
+        .into_iter()
+        .find(|p| p.kind() == ProviderKind::Codex)
+        .expect("codex builtin");
+
+    codex
+        .options
+        .set_custom_api(Some(ProviderApiConfig::with_plaintext_key(
+            "https://custom-codex.example/v1",
+            "sk-test",
+        )));
+
+    assert!(is_subscription_quota_provider(&claude));
+    assert!(!is_subscription_quota_provider(&codex));
+
+    let claude_id = claude.id.clone();
+    let codex_id = codex.id.clone();
+
+    let backend = Arc::new(StubQuotaBackend {
+        providers: Mutex::new(vec![claude.clone(), codex.clone()]),
+        probe_calls: AtomicUsize::new(0),
+        fail_claude: AtomicBool::new(false),
+    });
+
+    let bus = HostEventBus::new();
+
+    let mut host_rx = bus.subscribe();
+
+    let service = ProviderQuotaService::spawn_with_backend(
+        Arc::clone(&backend) as Arc<dyn QuotaProbeBackend>,
+        bus,
+        QuotaServiceConfig {
+            auto_refresh_ttl_ms: 60_000,
+            live_coalesce_ms: 0,
+            probe_timeout: Duration::from_secs(5),
+        },
+    );
+
+    // Refreshing all only probes and returns Claude; custom-endpoint Codex is excluded.
+    let all = service
+        .refresh_quota(None, true)
+        .await
+        .expect("refresh all");
+
+    assert_eq!(backend.probe_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].provider_id, claude_id);
+    assert_eq!(all[0].status, ProviderQuotaStatus::Ok);
+
+    // Refreshing the custom-endpoint provider directly does not probe it or return it.
+    let targeted = service
+        .refresh_quota(Some(codex_id.clone()), true)
+        .await
+        .expect("targeted refresh");
+
+    assert_eq!(backend.probe_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(targeted.len(), 1);
+    assert_eq!(targeted[0].provider_id, claude_id);
+
+    // Live rate-limit updates for a custom-endpoint provider are ignored.
+    service.ingest_live_rate_limit(
+        codex_id.clone(),
+        LiveRateLimitEvent::Codex {
+            rate_limits: json!({
+                "limitId": "codex",
+                "primary": { "usedPercent": 88.0, "windowDurationMins": 300 }
+            }),
+            account: None,
+        },
+    );
+
+    // Adding a custom endpoint to Claude drops its cached quota immediately on sync_providers.
+    claude
+        .options
+        .set_custom_api(Some(ProviderApiConfig::with_plaintext_key(
+            "https://custom-claude.example",
+            "",
+        )));
+
+    let updated_both_custom = vec![claude.clone(), codex.clone()];
+
+    *backend.providers.lock() = updated_both_custom.clone();
+
+    service.sync_providers(updated_both_custom);
+
+    timeout(Duration::from_secs(2), async {
+        loop {
+            if let Ok(HostEvent::ProviderQuotas(quotas)) = host_rx.recv().await
+                && quotas.is_empty()
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("empty quotas after Claude gained custom endpoint");
+
+    assert!(service.get_quotas().is_empty());
+
+    // Clearing Codex's custom endpoint brings it back into subscription quota tracking.
+    codex.options.set_custom_api(None);
+
+    let codex_restored = vec![claude, codex];
+
+    *backend.providers.lock() = codex_restored.clone();
+
+    service.sync_providers(codex_restored);
+
+    let after_restore = service
+        .refresh_quota(None, true)
+        .await
+        .expect("refresh after restore");
+
+    assert_eq!(backend.probe_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(after_restore.len(), 1);
+    assert_eq!(after_restore[0].provider_id, codex_id);
+    assert_eq!(after_restore[0].status, ProviderQuotaStatus::Ok);
 
     service.shutdown();
 }
