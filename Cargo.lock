@@ -4741,7 +4741,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_app"
-version = "3.4.294"
+version = "3.5.300"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5028,7 +5028,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_shell_extension"
-version = "3.4.294"
+version = "3.5.300"
 dependencies = [
  "embed-resource",
  "parking_lot 0.13.0",
