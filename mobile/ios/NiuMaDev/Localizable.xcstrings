@@ -3367,6 +3367,23 @@
         }
       }
     },
+    "Reasoning Effort": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reasoning Effort"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "思考强度"
+          }
+        }
+      }
+    },
     "Recommended": {
       "extractionState": "manual",
       "localizations": {

@@ -513,11 +513,40 @@ struct ConfigSelectOptionPayload: Decodable, Identifiable, Hashable {
 struct ChatConfigOptionPayload: Decodable, Identifiable, Hashable {
     let id: String
     let name: String
+    let kind: String?
     let category: String?
     let description: String?
     let type: String
     let currentValue: String
     let options: [ConfigSelectOptionPayload]
+
+    var isModelOption: Bool {
+        if kind?.lowercased() == "model" {
+            return true
+        }
+
+        return category?.lowercased() == "model" || id.lowercased() == "model"
+    }
+
+    var isThoughtLevelOption: Bool {
+        if kind?.lowercased() == "thought_level" {
+            return true
+        }
+
+        if category?.lowercased() == "thought_level" {
+            return true
+        }
+
+        let loweredId = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        return loweredId == "thought_level"
+            || loweredId == "reasoning_effort"
+            || loweredId == "effort"
+    }
+
+    var currentOptionLabel: String {
+        options.first { $0.value == currentValue }?.name ?? currentValue
+    }
 }
 
 struct SlashCommandPayload: Decodable, Identifiable, Hashable {

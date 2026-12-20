@@ -80,14 +80,28 @@ struct ChatSessionView: View {
 
                     ComposerView(
                         session: session,
-                        draftText: $draftText,
-                        onOpenMetrics: { showingMetrics = true }
+                        draftText: $draftText
                     )
                 }
             }
         .navigationTitle(session.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 6) {
+                    if let provider = session.provider {
+                        ProviderLogoView(provider: provider, size: 16, color: Theme.ink)
+                            .accessibilityHidden(true)
+                    }
+
+                    Text(session.displayTitle)
+                        .font(.headline)
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button {

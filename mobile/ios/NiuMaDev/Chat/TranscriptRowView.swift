@@ -444,7 +444,7 @@ private struct ThoughtRowCard: View {
             }
             .buttonStyle(.plain)
 
-            if expanded || thought.streaming {
+            if expanded && !thought.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 HStack(alignment: .top, spacing: 8) {
                     RoundedRectangle(cornerRadius: 1)
                         .fill(Theme.rule)
@@ -455,11 +455,11 @@ private struct ThoughtRowCard: View {
                         .font(.system(size: max(11, fontSize - 2)))
                         .foregroundStyle(Theme.secondary)
                         .lineSpacing(max(3, ((fontSize - 2) * 0.28).rounded()))
-                        .lineLimit(expanded ? nil : 4)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.leading, 3)
+                .transition(.opacity)
             }
         }
     }

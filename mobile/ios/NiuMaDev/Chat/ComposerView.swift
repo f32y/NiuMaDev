@@ -7,7 +7,6 @@ import NiuMaDevCore
 struct ComposerView: View {
     @Bindable var session: ChatSessionModel
     @Binding var draftText: String
-    let onOpenMetrics: () -> Void
 
     @State private var attachments: [BlobRefPayload] = []
     @State private var attachmentThumbs: [String: UIImage] = [:]
@@ -82,15 +81,22 @@ struct ComposerView: View {
     }
 
     private var modelConfigOption: ChatConfigOptionPayload? {
-        slots.configOptions.first { opt in
-            opt.category?.lowercased() == "model" || opt.id.lowercased() == "model"
+        slots.configOptions.first { $0.isModelOption && $0.type != "boolean" }
+    }
+
+    private var thoughtLevelConfigOption: ChatConfigOptionPayload? {
+        let modelId = modelConfigOption?.id
+
+        return slots.configOptions.first { opt in
+            opt.id != modelId && opt.isThoughtLevelOption && opt.type != "boolean"
         }
     }
 
     private var otherConfigOptions: [ChatConfigOptionPayload] {
         let modelId = modelConfigOption?.id
+        let thoughtId = thoughtLevelConfigOption?.id
 
-        return slots.configOptions.filter { $0.id != modelId }
+        return slots.configOptions.filter { $0.id != modelId && $0.id != thoughtId }
     }
 
     var body: some View {
@@ -457,39 +463,12 @@ struct ComposerView: View {
                 .disabled(attachments.count >= 5 || isUploadingImage)
             }
 
-            if let provider = session.provider {
-                ProviderLogoView(provider: provider, size: 16, color: Theme.ink)
-                    .frame(width: 32, height: 32)
-                    .background(Theme.fill, in: Circle())
-                    .accessibilityLabel(provider.name)
-            }
-
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     modelSelectorControl
 
                     ForEach(otherConfigOptions) { opt in
                         configOptionControl(opt)
-                    }
-
-                    if let usage = slots.usage {
-                        Button(action: onOpenMetrics) {
-                            HStack(spacing: 4) {
-                                Image(systemName: "gauge.medium")
-                                    .font(.caption2)
-
-                                Text("\(usage.percentInt)%")
-                                    .font(Theme.mono(11, weight: .medium))
-                            }
-                            .foregroundStyle(usage.percentInt >= 85 ? Theme.attention : Theme.ink2)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 6)
-                            .background(
-                                usage.percentInt >= 85 ? Theme.attention.opacity(0.16) : Theme.fill,
-                                in: .capsule
-                            )
-                        }
-                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -517,37 +496,117 @@ struct ComposerView: View {
 
     @ViewBuilder
     private var modelSelectorControl: some View {
-        if let modelOpt = modelConfigOption {
-            let currentLabel = modelOpt.options.first { $0.value == modelOpt.currentValue }?.name
-                ?? (modelOpt.currentValue.isEmpty ? tr("Model") : modelOpt.currentValue)
+        let modelOpt = modelConfigOption
+        let thoughtOpt = thoughtLevelConfigOption
+
+        if modelOpt != nil || thoughtOpt != nil {
+            let primaryLabel: String = if let modelOpt {
+                modelOpt.currentOptionLabel.isEmpty ? tr("Model") : modelOpt.currentOptionLabel
+            } else if let thoughtOpt {
+                thoughtOpt.currentOptionLabel.isEmpty ? tr("Reasoning Effort") : thoughtOpt.currentOptionLabel
+            } else {
+                tr("Model")
+            }
+
+            let secondaryLabel: String? = if modelOpt != nil, let thoughtOpt {
+                thoughtOpt.currentOptionLabel.isEmpty ? nil : thoughtOpt.currentOptionLabel
+            } else {
+                nil
+            }
 
             Menu {
-                ForEach(modelOpt.options) { choice in
-                    Button {
-                        session.setConfigOption(configId: modelOpt.id, value: choice.value)
-                    } label: {
-                        if choice.value == modelOpt.currentValue {
-                            Label(choice.name, systemImage: "checkmark")
-                        } else {
-                            Text(choice.name)
+                if let modelOpt, !modelOpt.options.isEmpty {
+                    Section(tr("Model")) {
+                        Picker(
+                            selection: Binding(
+                                get: { modelOpt.currentValue },
+                                set: { newValue in
+                                    guard newValue != modelOpt.currentValue else { return }
+
+                                    session.setConfigOption(configId: modelOpt.id, value: newValue)
+                                }
+                            )
+                        ) {
+                            ForEach(modelOpt.options) { choice in
+                                Text(choice.name).tag(choice.value)
+                            }
+                        } label: {
+                            EmptyView()
+                        }
+                        .pickerStyle(.inline)
+                    }
+                }
+
+                if let thoughtOpt, !thoughtOpt.options.isEmpty {
+                    let thoughtBinding = Binding(
+                        get: { thoughtOpt.currentValue },
+                        set: { newValue in
+                            guard newValue != thoughtOpt.currentValue else { return }
+
+                            session.setConfigOption(configId: thoughtOpt.id, value: newValue)
+                        }
+                    )
+
+                    if modelOpt != nil {
+                        Section {
+                            Menu {
+                                Picker(selection: thoughtBinding) {
+                                    ForEach(thoughtOpt.options) { choice in
+                                        Text(choice.name).tag(choice.value)
+                                    }
+                                } label: {
+                                    EmptyView()
+                                }
+                                .pickerStyle(.inline)
+                            } label: {
+                                Text(tr("Reasoning Effort"))
+
+                                if !thoughtOpt.currentOptionLabel.isEmpty {
+                                    Text(thoughtOpt.currentOptionLabel)
+                                }
+                            }
+                        }
+                    } else {
+                        Section(tr("Reasoning Effort")) {
+                            Picker(selection: thoughtBinding) {
+                                ForEach(thoughtOpt.options) { choice in
+                                    Text(choice.name).tag(choice.value)
+                                }
+                            } label: {
+                                EmptyView()
+                            }
+                            .pickerStyle(.inline)
                         }
                     }
                 }
             } label: {
                 HStack(spacing: 5) {
-                    Text(currentLabel)
+                    Text(primaryLabel)
                         .font(.caption.weight(.medium))
+                        .foregroundStyle(Theme.ink)
                         .lineLimit(1)
+
+                    if let secondaryLabel {
+                        Text("·")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.tertiary)
+
+                        Text(secondaryLabel)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(Theme.secondary)
+                            .lineLimit(1)
+                    }
 
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 8.5, weight: .semibold))
                         .foregroundStyle(Theme.secondary)
                 }
-                .foregroundStyle(Theme.ink)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .background(Theme.fill, in: .capsule)
+                .animation(.snappy(duration: 0.22), value: "\(primaryLabel)|\(secondaryLabel ?? "")")
             }
+            .menuOrder(.fixed)
         } else if session.state.isHibernatedPreview {
             Button {
                 session.wakeAndAttach()
