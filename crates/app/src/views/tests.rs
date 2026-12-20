@@ -123,13 +123,13 @@ use crate::views::composer_view::{
     filter_model_options, is_queued_item_expandable,
 };
 use crate::views::settings_dialog::SettingsSection;
+#[cfg(target_os = "windows")]
+use crate::window::WINDOWS_CAPTION_BUTTON_WIDTH;
 use crate::window::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TRAFFIC_LIGHT_X, MACOS_TRAFFIC_LIGHT_Y,
-    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PersistedWindowBounds,
+    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PersistedWindowBounds, TITLEBAR_HEIGHT,
     main_window_options_with_saved_bounds, resolve_window_bounds,
 };
-#[cfg(target_os = "windows")]
-use crate::window::{TITLEBAR_HEIGHT, WINDOWS_CAPTION_BUTTON_WIDTH};
 
 #[gpui::test]
 async fn main_view_mounts_switches_surfaces_and_persists_theme_and_locale(cx: &mut TestAppContext) {
