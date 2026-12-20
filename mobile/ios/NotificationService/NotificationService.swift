@@ -28,6 +28,7 @@ final class NotificationService: UNNotificationServiceExtension {
             content.threadIdentifier = "\(host)/\(message.chatId)"
             content.userInfo["host"] = host
             content.userInfo["chatId"] = message.chatId
+            content.userInfo["kind"] = message.kind
         }
 
         handler(content)

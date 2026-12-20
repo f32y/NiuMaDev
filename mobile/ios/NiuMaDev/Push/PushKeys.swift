@@ -10,6 +10,10 @@ enum PushKeys {
         Bundle.main.object(forInfoDictionaryKey: "NMDPushKeyGroup") as? String
     }
 
+    static func rawKey(for host: String) -> Data? {
+        read(host)
+    }
+
     static func key(for host: String) -> String? {
         if let existing = read(host) {
             return existing.base64EncodedString()

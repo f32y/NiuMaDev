@@ -33,10 +33,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     ) async -> UNNotificationPresentationOptions {
         let userInfo = notification.request.content.userInfo
 
-        if let host = userInfo["host"] as? String,
-           let chatId = userInfo["chatId"] as? String {
+        if let payload = PushNotificationPayload.resolve(from: userInfo) {
             let isViewingChat = await MainActor.run {
-                AppModel.shared.activeChatRoute == ChatRoute(hostId: host, chatId: chatId)
+                let model = AppModel.shared
+
+                return !model.lockManager.isLocked
+                    && !model.showingSettings
+                    && !model.showingPairing
+                    && model.newSessionHostId == nil
+                    && model.activeChatRoute == payload.route
             }
 
             if isViewingChat {
@@ -51,12 +56,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else {
+            return
+        }
+
         let userInfo = response.notification.request.content.userInfo
 
-        if let host = userInfo["host"] as? String,
-           let chatId = userInfo["chatId"] as? String {
+        if let payload = PushNotificationPayload.resolve(from: userInfo) {
             await MainActor.run {
-                AppModel.shared.openChat(hostId: host, chatId: chatId)
+                AppModel.shared.handleNotificationTap(payload)
             }
         }
     }

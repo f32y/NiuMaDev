@@ -11,6 +11,7 @@ final class ChatSessionModel {
     let route: ChatRoute
 
     private(set) var state: ChatRenderPayload = .empty
+    private(set) var refreshTick: Int = 0
     private(set) var isLoadingOlder = false
     private(set) var isSubmitting = false
     var bannerError: String?
@@ -22,6 +23,10 @@ final class ChatSessionModel {
     init(appModel: AppModel, route: ChatRoute) {
         self.appModel = appModel
         self.route = route
+    }
+
+    var isHostOnline: Bool {
+        appModel.host(for: route.hostId)?.status.isOnline == true
     }
 
     var summary: ChatSummaryRecord? {
@@ -99,6 +104,7 @@ final class ChatSessionModel {
         else { return }
 
         state = decoded
+        refreshTick &+= 1
     }
 
     func reload() {

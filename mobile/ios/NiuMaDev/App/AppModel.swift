@@ -27,6 +27,8 @@ final class AppModel {
 
     var selectedRoute: ChatRoute?
     var activeChatRoute: ChatRoute?
+    var pendingChatDirective: ChatNotificationDirective?
+    private var deferredNotificationPayload: PushNotificationPayload?
 
     var showingPairing = false
     var pendingPairingUri: String?
@@ -307,11 +309,85 @@ final class AppModel {
 
         selectedRoute = route
 
-        if let core {
+        clearDeliveredNotifications(for: route)
+
+        if let core, host(for: hostId)?.status.isOnline == true {
             Task.detached {
                 try? core.markChatRead(hostId: hostId, chatId: chatId)
             }
         }
+    }
+
+    func handleNotificationTap(_ payload: PushNotificationPayload) {
+        if lockManager.isLocked {
+            deferredNotificationPayload = payload
+
+            return
+        }
+
+        applyNotificationPayload(payload)
+    }
+
+    func consumeDeferredNotificationIfUnlocked() {
+        guard !lockManager.isLocked, let payload = deferredNotificationPayload else {
+            return
+        }
+
+        deferredNotificationPayload = nil
+
+        applyNotificationPayload(payload)
+    }
+
+    func consumeChatDirective(id: UUID) {
+        if pendingChatDirective?.id == id {
+            pendingChatDirective = nil
+        }
+    }
+
+    func clearDeliveredNotifications(for route: ChatRoute) {
+        let targetThread = route.id
+
+        UNUserNotificationCenter.current().getDeliveredNotifications { notifications in
+            let identifiers = notifications.compactMap { notification -> String? in
+                let content = notification.request.content
+
+                if content.threadIdentifier == targetThread {
+                    return notification.request.identifier
+                }
+
+                if let payload = PushNotificationPayload.resolve(from: content.userInfo),
+                   payload.route == route {
+                    return notification.request.identifier
+                }
+
+                return nil
+            }
+
+            if !identifiers.isEmpty {
+                UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: identifiers)
+            }
+        }
+    }
+
+    private func applyNotificationPayload(_ payload: PushNotificationPayload) {
+        guard let host = host(for: payload.hostId) else {
+            return
+        }
+
+        showingSettings = false
+        showingPairing = false
+        newSessionHostId = nil
+
+        if !host.status.isOnline {
+            retryHost(payload.hostId)
+        }
+
+        pendingChatDirective = ChatNotificationDirective(
+            route: payload.route,
+            kind: payload.kind
+        )
+
+        openChat(hostId: payload.hostId, chatId: payload.chatId)
     }
 
     func reloadAllSnapshots() {
@@ -386,6 +462,14 @@ final class AppModel {
             selectedRoute = nil
         }
 
+        if pendingChatDirective?.route.hostId == hostId {
+            pendingChatDirective = nil
+        }
+
+        if deferredNotificationPayload?.hostId == hostId {
+            deferredNotificationPayload = nil
+        }
+
         reloadAllSnapshots()
     }
 
@@ -446,8 +530,14 @@ final class AppModel {
             try core.closeChat(hostId: hostId, chatId: chatId)
         }.value
 
-        if selectedRoute == ChatRoute(hostId: hostId, chatId: chatId) {
+        let closedRoute = ChatRoute(hostId: hostId, chatId: chatId)
+
+        if selectedRoute == closedRoute {
             selectedRoute = nil
+        }
+
+        if pendingChatDirective?.route == closedRoute {
+            pendingChatDirective = nil
         }
     }
 
@@ -458,8 +548,14 @@ final class AppModel {
             try core.archiveChat(hostId: hostId, chatId: chatId)
         }.value
 
-        if selectedRoute == ChatRoute(hostId: hostId, chatId: chatId) {
+        let archivedRoute = ChatRoute(hostId: hostId, chatId: chatId)
+
+        if selectedRoute == archivedRoute {
             selectedRoute = nil
+        }
+
+        if pendingChatDirective?.route == archivedRoute {
+            pendingChatDirective = nil
         }
     }
 
@@ -478,8 +574,14 @@ final class AppModel {
             try core.deleteChat(hostId: hostId, chatId: chatId)
         }.value
 
-        if selectedRoute == ChatRoute(hostId: hostId, chatId: chatId) {
+        let deletedRoute = ChatRoute(hostId: hostId, chatId: chatId)
+
+        if selectedRoute == deletedRoute {
             selectedRoute = nil
+        }
+
+        if pendingChatDirective?.route == deletedRoute {
+            pendingChatDirective = nil
         }
 
         reloadHostData(hostId: hostId)

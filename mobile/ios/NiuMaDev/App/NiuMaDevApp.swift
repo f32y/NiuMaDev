@@ -19,6 +19,11 @@ struct NiuMaDevApp: App {
                 .onChange(of: scenePhase) { _, newPhase in
                     model.handleScenePhase(newPhase)
                 }
+                .onChange(of: model.lockManager.isLocked) { _, isLocked in
+                    if !isLocked {
+                        model.consumeDeferredNotificationIfUnlocked()
+                    }
+                }
                 .overlay {
                     if model.lockManager.isLocked {
                         AppLockOverlayView(manager: model.lockManager)
@@ -79,7 +84,12 @@ struct RootShellView: View {
 
 private struct iPhoneRootShell: View {
     @Bindable var model: AppModel
-    @State private var path: [ChatRoute] = []
+    @State private var path: [ChatRoute]
+
+    init(model: AppModel) {
+        self.model = model
+        self._path = State(initialValue: model.selectedRoute.map { [$0] } ?? [])
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -88,21 +98,31 @@ private struct iPhoneRootShell: View {
             }
             .navigationDestination(for: ChatRoute.self) { route in
                 ChatSessionView(model: model, route: route)
+                    .id(route.id)
             }
         }
-        .onChange(of: model.selectedRoute) { _, route in
-            if let route {
-                if path.last != route {
-                    path = [route]
-                }
-            } else if !path.isEmpty {
-                path = []
+        .onChange(of: model.selectedRoute, initial: true) { _, route in
+            syncPath(to: route)
+        }
+        .onChange(of: model.pendingChatDirective?.id) { _, _ in
+            if let route = model.selectedRoute {
+                syncPath(to: route)
             }
         }
         .onChange(of: path) { _, newPath in
             if newPath.isEmpty && model.selectedRoute != nil {
                 model.selectedRoute = nil
             }
+        }
+    }
+
+    private func syncPath(to route: ChatRoute?) {
+        if let route {
+            if path != [route] {
+                path = [route]
+            }
+        } else if !path.isEmpty {
+            path = []
         }
     }
 }

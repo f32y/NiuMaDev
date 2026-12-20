@@ -10,7 +10,7 @@ use nmd_protocol::chat::{
     BackgroundTaskOutputSnapshot, BlobRef, ChatSnapshot, ConversationOutline, FileReference,
     SubagentSummary, SubagentViewSnapshot,
 };
-use nmd_remote::{ClientHostEvent, HostConnectionState, RemoteHostClient};
+use nmd_remote::{ClientHostEvent, HostConnectionState, RemoteHostClient, RemoteTransportError};
 use nmd_remote_core::protocol::{
     RemoteAttachResult, RemoteChatSummary, RemoteCommand, RemoteEvent,
 };
@@ -94,23 +94,16 @@ impl ChatSessionHandle {
             shutdown_tx,
         });
 
+        // Live event stream subscriber for `ChatPatch`, `ChatSnapshot`, and reconnect resync.
         // Use Weak references in background tasks so dropping the UniFFI handle runs Drop
         // and signals shutdown even if the caller did not invoke `detach()`.
-        let init_handle = Arc::downgrade(&handle);
-
-        tokio.spawn(async move {
-            if let Some(handle) = init_handle.upgrade() {
-                handle.initial_attach(is_hibernated).await;
-            }
-        });
-
-        // Event-driven 16ms coalescing loop that stays parked while idle.
         let wake_dirty = Arc::clone(&handle.dirty);
         let wake_notify = Arc::clone(&handle.dirty_notify);
         let wake_observer = Arc::clone(&handle.observer);
 
         let mut wake_shutdown = handle.shutdown_tx.subscribe();
 
+        // Event-driven 16ms coalescing loop that stays parked while idle.
         tokio.spawn(async move {
             loop {
                 tokio::select! {
@@ -139,10 +132,23 @@ impl ChatSessionHandle {
             }
         });
 
-        // Live event stream subscriber for `ChatPatch`, `ChatSnapshot`, and reconnect resync.
         let ev_handle = Arc::downgrade(&handle);
 
         tokio.spawn(async move {
+            if let Some(init_handle) = ev_handle.upgrade() {
+                tokio::select! {
+                    changed = shutdown_rx.changed() => {
+                        if changed.is_err() || *shutdown_rx.borrow() {
+                            return;
+                        }
+                    }
+
+                    () = init_handle.initial_attach(is_hibernated) => {}
+                }
+            } else {
+                return;
+            }
+
             loop {
                 tokio::select! {
                     changed = shutdown_rx.changed() => {
@@ -208,19 +214,16 @@ impl ChatSessionHandle {
                                 }
                             }
                             Ok(ClientHostEvent::StateChanged { host_id, state })
-                                if host_id.as_str() == ev_handle.host_id
-                                    && matches!(state, HostConnectionState::Online { .. }) =>
+                                if host_id.as_str() == ev_handle.host_id =>
                             {
-                                let rev = ev_handle
-                                    .state
-                                    .lock()
-                                    .replica
-                                    .as_deref()
-                                    .map(ChatViewReplica::revision);
-
-                                ev_handle.attach_live(rev).await;
+                                ev_handle.handle_connection_state_changed(state).await;
                             }
-                            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                            Ok(_) => {}
+                            Err(broadcast::error::RecvError::Lagged(_)) => {
+                                if matches!(ev_handle.client.state(), HostConnectionState::Online { .. }) {
+                                    ev_handle.attach_after_online().await;
+                                }
+                            }
                             Err(broadcast::error::RecvError::Closed) => break,
                         }
                     }
@@ -231,7 +234,100 @@ impl ChatSessionHandle {
         handle
     }
 
+    async fn handle_connection_state_changed(&self, state: HostConnectionState) {
+        match state {
+            HostConnectionState::Online { .. } => {
+                self.attach_after_online().await;
+            }
+            HostConnectionState::Connecting | HostConnectionState::Reconnecting => {
+                let changed = {
+                    let mut st = self.state.lock();
+
+                    if st.replica.is_none() && (!st.is_loading || st.error_message.is_some()) {
+                        st.is_loading = true;
+                        st.error_message = None;
+
+                        true
+                    } else {
+                        false
+                    }
+                };
+
+                if changed {
+                    self.notify_immediate();
+                }
+            }
+            HostConnectionState::Offline
+            | HostConnectionState::Refused
+            | HostConnectionState::VersionMismatch { .. }
+            | HostConnectionState::Unreachable { .. } => {
+                let changed = {
+                    let mut st = self.state.lock();
+
+                    if st.replica.is_none() {
+                        st.is_loading = false;
+                        st.error_message = Some(connection_state_error_message(&state));
+
+                        true
+                    } else {
+                        false
+                    }
+                };
+
+                if changed {
+                    self.notify_immediate();
+                }
+            }
+            HostConnectionState::Disconnected => {}
+        }
+    }
+
+    async fn attach_after_online(&self) {
+        let (rev, hibernated_preview) = {
+            let st = self.state.lock();
+
+            (
+                st.replica.as_deref().map(ChatViewReplica::revision),
+                st.replica.is_none() && st.is_hibernated_preview,
+            )
+        };
+
+        if hibernated_preview {
+            self.initial_attach(true).await;
+        } else {
+            self.attach_live(rev).await;
+        }
+    }
+
     async fn initial_attach(&self, is_hibernated: bool) {
+        match self.client.state() {
+            HostConnectionState::Online { .. } => {}
+            HostConnectionState::Disconnected
+            | HostConnectionState::Connecting
+            | HostConnectionState::Reconnecting => {
+                // Wait for `StateChanged(Online)` instead of failing immediately with
+                // "host is not connected" during cold start or background resume.
+                return;
+            }
+            state @ (HostConnectionState::Offline
+            | HostConnectionState::Refused
+            | HostConnectionState::VersionMismatch { .. }
+            | HostConnectionState::Unreachable { .. }) => {
+                {
+                    let mut st = self.state.lock();
+
+                    if st.replica.is_none() {
+                        st.is_loading = false;
+                        st.error_message = Some(connection_state_error_message(&state));
+                    }
+                }
+
+                self.notify_immediate();
+
+                return;
+            }
+        }
+
         if is_hibernated {
             match self
                 .client
@@ -261,10 +357,7 @@ impl ChatSessionHandle {
                     }
                 }
                 Err(err) => {
-                    let mut st = self.state.lock();
-
-                    st.is_loading = false;
-                    st.error_message = Some(err.to_string());
+                    self.record_attach_error(err);
                 }
             }
 
@@ -347,14 +440,33 @@ impl ChatSessionHandle {
                 }
             },
             Err(err) => {
-                let mut st = self.state.lock();
-
-                st.is_loading = false;
-                st.error_message = Some(err.to_string());
+                self.record_attach_error(err);
             }
         }
 
         self.notify_immediate();
+    }
+
+    fn record_attach_error(&self, err: RemoteTransportError) {
+        let current_state = self.client.state();
+
+        let mut st = self.state.lock();
+
+        if st.replica.is_none()
+            && matches!(err, RemoteTransportError::ChannelClosed(_))
+            && matches!(
+                current_state,
+                HostConnectionState::Disconnected
+                    | HostConnectionState::Connecting
+                    | HostConnectionState::Reconnecting
+            )
+        {
+            st.is_loading = true;
+            st.error_message = None;
+        } else {
+            st.is_loading = false;
+            st.error_message = Some(err.to_string());
+        }
     }
 
     fn mark_dirty(&self, coalesced: bool) {
@@ -386,6 +498,20 @@ impl ChatSessionHandle {
         command: RemoteCommand,
     ) -> Result<T, MobileError> {
         decode_internal(self.request_value(command)?)
+    }
+}
+
+fn connection_state_error_message(state: &HostConnectionState) -> String {
+    match state {
+        HostConnectionState::Offline => "Host is currently offline.".to_string(),
+        HostConnectionState::Refused => {
+            "This device was revoked on the host. Forget and pair again.".to_string()
+        }
+        HostConnectionState::VersionMismatch { host_major } => {
+            format!("Host uses incompatible protocol v{host_major}.")
+        }
+        HostConnectionState::Unreachable { message } => message.clone(),
+        _ => "Host is not connected.".to_string(),
     }
 }
 
@@ -426,6 +552,22 @@ impl ChatSessionHandle {
     }
 
     pub fn reload(&self) -> Result<(), MobileError> {
+        if !matches!(self.client.state(), HostConnectionState::Online { .. }) {
+            {
+                let mut st = self.state.lock();
+
+                if st.replica.is_none() {
+                    st.is_loading = true;
+                    st.error_message = None;
+                }
+            }
+
+            self.notify_immediate();
+            self.client.retry_now();
+
+            return Ok(());
+        }
+
         self.tokio.block_on(self.attach_live(None));
 
         Ok(())

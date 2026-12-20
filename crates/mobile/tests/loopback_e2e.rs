@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use nmd_base::id::{ToolCallId, TranscriptItemId, WorkspaceId};
 use nmd_chat::runtime::{ChatRuntime, ChatRuntimeConfig};
-use nmd_mobile::{ChatObserver, CoreObserver, HostStatusKind, MobileCore};
+use nmd_mobile::{AppPhase, ChatObserver, CoreObserver, HostStatusKind, MobileCore};
 use nmd_protocol::chat::{
     AssistantMessageItem, NoticeItem, NoticeKind, NoticeLevel, PlanStep, PlanStepStatus,
     QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
@@ -457,6 +457,58 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
     assert!(has_interrupted, "expected cancelled TurnStatus row");
 
     session.detach();
+
+    // Simulate backgrounded/cold-start open (e.g., tapping a push notification before reconnect):
+    // opening the chat while disconnected should stay loading without flashing a disconnect error,
+    // then attach automatically once the host comes back online.
+    core.set_app_phase(AppPhase::Background);
+
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            core.hosts()
+                .iter()
+                .any(|h| h.host_id == host_id && h.status == HostStatusKind::Disconnected)
+        }),
+        "mobile core should disconnect when backgrounded"
+    );
+
+    let cold_changes = Arc::new(AtomicUsize::new(0));
+
+    let cold_session = core
+        .open_chat(
+            host_id.clone(),
+            main_chat_id.as_str().to_string(),
+            Box::new(CountingChatObserver {
+                changes: Arc::clone(&cold_changes),
+            }),
+        )
+        .unwrap();
+
+    // Give the background initial_attach task time to settle while still disconnected.
+    thread::sleep(Duration::from_millis(100));
+
+    let pending_payload: Value = serde_json::from_str(&cold_session.render_state_json()).unwrap();
+
+    assert_eq!(pending_payload["isLoading"], Value::Bool(true));
+    assert!(
+        pending_payload["errorMessage"].is_null(),
+        "opening a chat while connecting/disconnected should not flash an error: {pending_payload:?}"
+    );
+
+    core.set_app_phase(AppPhase::Active);
+
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let val: Value = serde_json::from_str(&cold_session.render_state_json()).unwrap();
+
+            val["isLoading"] == Value::Bool(false)
+                && val["errorMessage"].is_null()
+                && val["rows"].as_array().is_some_and(|rows| !rows.is_empty())
+        }),
+        "chat opened before reconnect should attach automatically once host returns online"
+    );
+
+    cold_session.detach();
     core.shutdown();
 
     host_rt.block_on(async move {

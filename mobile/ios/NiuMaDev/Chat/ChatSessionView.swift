@@ -31,6 +31,11 @@ struct ChatSessionView: View {
     @State private var showingDeleteConfirm = false
     @State private var renameDraft = ""
     @State private var scrollTargetId: String?
+    @State private var scrollToBottomToken = 0
+    @State private var pendingAutoPrompt: ChatNotificationDirective?
+    @State private var awaitingPostConnectRefresh = false
+    @State private var autoPromptTimeoutTask: Task<Void, Never>?
+    @State private var pendingSheetPresentTask: Task<Void, Never>?
 
     init(model: AppModel, route: ChatRoute) {
         self.model = model
@@ -162,9 +167,30 @@ struct ChatSessionView: View {
         }
         .onAppear {
             session.attach()
+
+            adoptNotificationDirectiveIfNeeded()
         }
         .onDisappear {
+            autoPromptTimeoutTask?.cancel()
+
+            autoPromptTimeoutTask = nil
+
+            pendingSheetPresentTask?.cancel()
+
+            pendingSheetPresentTask = nil
+            pendingAutoPrompt = nil
+            awaitingPostConnectRefresh = false
+
             session.detach()
+        }
+        .onChange(of: model.pendingChatDirective?.id) { _, _ in
+            adoptNotificationDirectiveIfNeeded()
+        }
+        .onChange(of: session.refreshTick) { _, _ in
+            tryFulfillPendingAutoPrompt()
+        }
+        .onChange(of: session.state.isLoading) { _, _ in
+            tryFulfillPendingAutoPrompt()
         }
         .sheet(item: $previewImage) { item in
             ImagePreviewSheet(item: item)
@@ -540,7 +566,11 @@ struct ChatSessionView: View {
                             isNearBottom = true
                             hasUserScrolledUp = false
 
-                            scrollToBottom(proxy: proxy, animated: false)
+                            scrollToBottom(
+                                proxy: proxy,
+                                animated: false,
+                                settleLazyLayout: scrollToBottomToken > 0
+                            )
                         }
                         .onChange(of: session.state.revision) { _, _ in
                             if isNearBottom {
@@ -551,6 +581,12 @@ struct ChatSessionView: View {
                             if isNearBottom {
                                 scrollToBottom(proxy: proxy, animated: true)
                             }
+                        }
+                        .onChange(of: scrollToBottomToken) { _, _ in
+                            isNearBottom = true
+                            hasUserScrolledUp = false
+
+                            scrollToBottom(proxy: proxy, animated: true, settleLazyLayout: true)
                         }
                         .onChange(of: scrollTargetId) { _, target in
                             guard let target else { return }
@@ -582,7 +618,11 @@ struct ChatSessionView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func scrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
+    private func scrollToBottom(
+        proxy: ScrollViewProxy,
+        animated: Bool,
+        settleLazyLayout: Bool = false
+    ) {
         let perform = {
             if animated {
                 withAnimation(.easeOut(duration: 0.16)) {
@@ -595,12 +635,20 @@ struct ChatSessionView: View {
 
         perform()
 
-        if !animated {
+        if !animated || settleLazyLayout {
             Task { @MainActor in
                 await Task.yield()
 
                 if isNearBottom {
                     proxy.scrollTo("transcript-bottom", anchor: .bottom)
+                }
+
+                if settleLazyLayout {
+                    try? await Task.sleep(for: .milliseconds(120))
+
+                    if isNearBottom {
+                        proxy.scrollTo("transcript-bottom", anchor: .bottom)
+                    }
                 }
             }
         }
@@ -746,6 +794,236 @@ struct ChatSessionView: View {
         case "completed": Theme.online
         case "in_progress": Theme.accent
         default: Theme.tertiary
+        }
+    }
+
+    private enum AutoPromptTarget {
+        case permission(PermissionPromptPayload)
+        case question(QuestionPromptPayload)
+        case url(UrlPromptPayload)
+        case artifact(ArtifactItemPayload)
+    }
+
+    private var awaitingReviewArtifact: ArtifactItemPayload? {
+        if let plan = slots.latestPlanArtifact, plan.status == "awaiting_review" {
+            return plan
+        }
+
+        for row in session.state.rows.reversed() {
+            if case .artifact(let item) = row, item.status == "awaiting_review" {
+                return item
+            }
+        }
+
+        return nil
+    }
+
+    private var hasAnyPresentedSheet: Bool {
+        previewImage != nil
+            || diffInput != nil
+            || activeSubagent != nil
+            || activeBackgroundTask != nil
+            || activeArtifact != nil
+            || activeHtmlRender != nil
+            || activePermission != nil
+            || activeQuestion != nil
+            || activeUrlPrompt != nil
+            || showingOutline
+            || showingRewindFork
+            || showingMetrics
+    }
+
+    private func adoptNotificationDirectiveIfNeeded() {
+        guard let directive = model.pendingChatDirective, directive.route == route else {
+            return
+        }
+
+        model.consumeChatDirective(id: directive.id)
+
+        isNearBottom = true
+        hasUserScrolledUp = false
+        scrollToBottomToken &+= 1
+
+        guard directive.shouldAutoPresentInteraction else {
+            return
+        }
+
+        pendingAutoPrompt = directive
+        awaitingPostConnectRefresh = session.state.isLoading || !session.isHostOnline
+
+        scheduleAutoPromptTimeout(seconds: awaitingPostConnectRefresh ? 12.0 : 3.0)
+        tryFulfillPendingAutoPrompt()
+    }
+
+    private func tryFulfillPendingAutoPrompt() {
+        guard let directive = pendingAutoPrompt else {
+            return
+        }
+
+        if let target = resolveAutoPromptTarget(for: directive.kind) {
+            pendingAutoPrompt = nil
+            awaitingPostConnectRefresh = false
+
+            autoPromptTimeoutTask?.cancel()
+
+            autoPromptTimeoutTask = nil
+
+            presentAutoPrompt(target)
+
+            return
+        }
+
+        if awaitingPostConnectRefresh && !session.state.isLoading && session.isHostOnline {
+            awaitingPostConnectRefresh = false
+
+            scheduleAutoPromptTimeout(seconds: 1.5)
+        }
+    }
+
+    private func scheduleAutoPromptTimeout(seconds: Double) {
+        autoPromptTimeoutTask?.cancel()
+
+        autoPromptTimeoutTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(seconds))
+
+            guard !Task.isCancelled else { return }
+
+            pendingAutoPrompt = nil
+            awaitingPostConnectRefresh = false
+            autoPromptTimeoutTask = nil
+        }
+    }
+
+    private func resolveAutoPromptTarget(for kind: NotificationPushKind?) -> AutoPromptTarget? {
+        let permissions = slots.pendingPermissions
+        let questions = slots.pendingQuestions ?? []
+        let urls = slots.pendingUrlElicitations ?? []
+
+        switch kind {
+        case .approvalNeeded:
+            if let perm = permissions.first(where: { !$0.isQuestion }) ?? permissions.first {
+                return .permission(perm)
+            }
+
+            return nil
+        case .questionAsked:
+            if let question = questions.first {
+                return .question(question)
+            }
+
+            if let perm = permissions.first(where: { $0.isQuestion }) {
+                return .permission(perm)
+            }
+
+            if let url = urls.first {
+                return .url(url)
+            }
+
+            return nil
+        case .artifactReviewNeeded:
+            if let artifact = awaitingReviewArtifact {
+                return .artifact(artifact)
+            }
+
+            return nil
+        case .none:
+            if let perm = permissions.first {
+                return .permission(perm)
+            }
+
+            if let question = questions.first {
+                return .question(question)
+            }
+
+            if let url = urls.first {
+                return .url(url)
+            }
+
+            if let artifact = awaitingReviewArtifact {
+                return .artifact(artifact)
+            }
+
+            return nil
+        case .turnFinished, .turnFailed:
+            return nil
+        }
+    }
+
+    private func isAlreadyPresenting(_ target: AutoPromptTarget) -> Bool {
+        switch target {
+        case .permission(let prompt):
+            activePermission?.id == prompt.id
+        case .question(let prompt):
+            activeQuestion?.id == prompt.id
+        case .url(let prompt):
+            activeUrlPrompt?.id == prompt.id
+        case .artifact(let artifact):
+            activeArtifact?.id == artifact.id
+        }
+    }
+
+    private func isTargetStillPending(_ target: AutoPromptTarget) -> Bool {
+        switch target {
+        case .permission(let prompt):
+            slots.pendingPermissions.contains { $0.id == prompt.id }
+        case .question(let prompt):
+            (slots.pendingQuestions ?? []).contains { $0.id == prompt.id }
+        case .url(let prompt):
+            (slots.pendingUrlElicitations ?? []).contains { $0.id == prompt.id }
+        case .artifact(let artifact):
+            awaitingReviewArtifact?.id == artifact.id
+        }
+    }
+
+    private func dismissLocalSheets() {
+        previewImage = nil
+        diffInput = nil
+        activeSubagent = nil
+        activeBackgroundTask = nil
+        activeArtifact = nil
+        activeHtmlRender = nil
+        activePermission = nil
+        activeQuestion = nil
+        activeUrlPrompt = nil
+        showingOutline = false
+        showingRewindFork = false
+        showingMetrics = false
+    }
+
+    private func presentAutoPrompt(_ target: AutoPromptTarget) {
+        if isAlreadyPresenting(target) {
+            return
+        }
+
+        if hasAnyPresentedSheet {
+            dismissLocalSheets()
+
+            pendingSheetPresentTask?.cancel()
+
+            pendingSheetPresentTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(350))
+
+                guard !Task.isCancelled, isTargetStillPending(target) else { return }
+
+                applyAutoPrompt(target)
+
+                pendingSheetPresentTask = nil
+            }
+        } else {
+            applyAutoPrompt(target)
+        }
+    }
+
+    private func applyAutoPrompt(_ target: AutoPromptTarget) {
+        switch target {
+        case .permission(let prompt):
+            activePermission = prompt
+        case .question(let prompt):
+            activeQuestion = prompt
+        case .url(let prompt):
+            activeUrlPrompt = prompt
+        case .artifact(let artifact):
+            activeArtifact = artifact
         }
     }
 }
