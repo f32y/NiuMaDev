@@ -118,6 +118,7 @@ def main() -> int:
         "teamID": team,
         "signingStyle": "automatic",
         "manageAppVersionAndBuildNumber": False,
+        "testFlightInternalTestingOnly": False,
         "uploadSymbols": True,
     }
     export_plist = work / "ExportOptions.plist"
