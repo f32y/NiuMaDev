@@ -1055,23 +1055,6 @@
         }
       }
     },
-    "Copy Patch": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Copy Patch"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "复制补丁"
-          }
-        }
-      }
-    },
     "Core is not initialized.": {
       "extractionState": "manual",
       "localizations": {

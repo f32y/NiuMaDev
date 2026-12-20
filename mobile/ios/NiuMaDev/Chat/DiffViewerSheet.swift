@@ -11,7 +11,6 @@ struct DiffViewerSheet: View {
     @State private var computed: DiffResultPayload?
     @State private var layoutMetrics: DiffLayoutMetrics = .empty
     @State private var showAllLines = false
-    @State private var copiedPatch = false
     @State private var errorMessage: String?
 
     private let initialLineLimit = 160
@@ -37,35 +36,15 @@ struct DiffViewerSheet: View {
                 }
 
                 if let activeDiff {
-                    HStack(spacing: 8) {
-                        Text(activeDiff.path)
-                            .font(Theme.mono(12, weight: .semibold))
-                            .foregroundStyle(Theme.ink)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-
-                        Spacer()
-
-                        if let computed, !computed.unifiedPatch.isEmpty {
-                            Button {
-                                UIPasteboard.general.string = computed.unifiedPatch
-                                copiedPatch = true
-
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                                    copiedPatch = false
-                                }
-                            } label: {
-                                Label(
-                                    copiedPatch ? tr("Copied") : tr("Copy Patch"),
-                                    systemImage: copiedPatch ? "checkmark" : "doc.on.doc"
-                                )
-                            }
-                            .buttonStyle(GlassActionPillStyle(tint: Theme.accent))
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(Theme.sheet)
+                    Text(activeDiff.path)
+                        .font(Theme.mono(12, weight: .semibold))
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(Theme.sheet)
 
                     Divider().overlay(Theme.rule)
                 }
