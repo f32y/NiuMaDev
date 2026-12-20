@@ -494,9 +494,10 @@ impl AppRuntime {
 
         if old_unpersisted_tab_order.is_none() {
             let old_chat_id = chat_id.clone();
+            let host_events = self.inner.chat_runtime.host_events().clone();
 
             self.inner.db.write_detached(move |db| {
-                db.transaction(|tx| {
+                let event = db.transaction(|tx| {
                     if tx.read().get_chat(&old_chat_id)?.is_some() {
                         let db_has_items = tx
                             .read()
@@ -506,13 +507,27 @@ impl AppRuntime {
 
                         if live_has_items || db_has_items {
                             let _ = tx.close_chat_tab(&old_chat_id, now)?;
+
+                            return Ok(Some(HostEvent::ChatSummaryChanged {
+                                chat_id: old_chat_id.clone(),
+                            }));
                         } else {
                             let _ = tx.delete_chat(&old_chat_id, &ChatDeleteOptions::default())?;
+
+                            return Ok(Some(HostEvent::ChatDeleted {
+                                chat_id: old_chat_id.clone(),
+                            }));
                         }
                     }
 
-                    Ok(())
-                })
+                    Ok(None)
+                })?;
+
+                if let Some(event) = event {
+                    host_events.emit(event);
+                }
+
+                Ok(())
             });
         }
 
@@ -626,7 +641,7 @@ impl AppRuntime {
     pub async fn reopen_chat_tab(&self, chat_id: &ChatId) -> Result<Option<ChatRecord>> {
         let _ = self.inner.db.flush().await;
 
-        let chat_id = chat_id.clone();
+        let chat_id_write = chat_id.clone();
 
         let patch = ChatRecordPatch {
             lifecycle: Some(ChatLifecycle::Open),
@@ -636,11 +651,22 @@ impl AppRuntime {
             ..ChatRecordPatch::default()
         };
 
-        Ok(self
+        let updated = self
             .inner
             .db
-            .write(move |db| db.update_chat(&chat_id, &patch))
-            .await?)
+            .write(move |db| db.update_chat(&chat_id_write, &patch))
+            .await?;
+
+        if updated.is_some() {
+            self.inner
+                .chat_runtime
+                .host_events()
+                .emit(HostEvent::ChatSummaryChanged {
+                    chat_id: chat_id.clone(),
+                });
+        }
+
+        Ok(updated)
     }
 
     pub fn hibernate_chat(&self, chat_id: &ChatId, cx: &mut App) {

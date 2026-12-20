@@ -146,7 +146,7 @@ export function HostPanel() {
             const isCollapsed = collapsed[host.hostId] ?? false;
 
             const activeChats = (data?.chats ?? []).filter(
-              (c) => c.lifecycle === "active" || c.lifecycle === "closed",
+              (c) => c.lifecycle === "open" && c.kind !== "side",
             );
 
             return (

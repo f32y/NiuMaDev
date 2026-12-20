@@ -81,218 +81,242 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
         .build()
         .unwrap();
 
-    let (host, runtime, main_chat_id, archived_chat_id, web_pairing_url) =
-        host_rt.block_on(async {
-            let runtime = ChatRuntime::start(ChatRuntimeConfig::new(
-                db.clone(),
-                Arc::clone(&blobs),
-                Arc::clone(&html_renders),
-            ))
-            .await
-            .unwrap();
+    let (
+        host,
+        runtime,
+        main_chat_id,
+        archived_chat_id,
+        closed_chat_id,
+        side_chat_id,
+        web_pairing_url,
+    ) = host_rt.block_on(async {
+        let runtime = ChatRuntime::start(ChatRuntimeConfig::new(
+            db.clone(),
+            Arc::clone(&blobs),
+            Arc::clone(&html_renders),
+        ))
+        .await
+        .unwrap();
 
-            let providers = runtime.ensure_default_providers().await.unwrap();
-            let provider = providers.first().cloned().unwrap();
+        let providers = runtime.ensure_default_providers().await.unwrap();
+        let provider = providers.first().cloned().unwrap();
 
-            let normal_ws = WorkspaceConfig {
-                id: WorkspaceId::from("ws-main"),
-                name: "NiuMaDev".to_string(),
-                root_path: dir.path().to_string_lossy().into_owned(),
-                additional_dirs: Vec::new(),
-                trust_policy: None,
-                default_provider_id: Some(provider.id.clone()),
-                temporary: false,
-                pinned: false,
-                created_at_ms: 100,
-                updated_at_ms: 100,
-            };
+        let normal_ws = WorkspaceConfig {
+            id: WorkspaceId::from("ws-main"),
+            name: "NiuMaDev".to_string(),
+            root_path: dir.path().to_string_lossy().into_owned(),
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: Some(provider.id.clone()),
+            temporary: false,
+            pinned: false,
+            created_at_ms: 100,
+            updated_at_ms: 100,
+        };
 
-            let temp_ws = WorkspaceConfig {
-                id: WorkspaceId::from("ws-temp"),
-                name: "Scratch Pad".to_string(),
-                root_path: dir.path().join("scratch").to_string_lossy().into_owned(),
-                additional_dirs: Vec::new(),
-                trust_policy: None,
-                default_provider_id: Some(provider.id.clone()),
-                temporary: true,
-                pinned: false,
-                created_at_ms: 110,
-                updated_at_ms: 110,
-            };
+        let temp_ws = WorkspaceConfig {
+            id: WorkspaceId::from("ws-temp"),
+            name: "Scratch Pad".to_string(),
+            root_path: dir.path().join("scratch").to_string_lossy().into_owned(),
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: Some(provider.id.clone()),
+            temporary: true,
+            pinned: false,
+            created_at_ms: 110,
+            updated_at_ms: 110,
+        };
 
-            runtime.upsert_workspace(&normal_ws, Some(0)).await.unwrap();
-            runtime.upsert_workspace(&temp_ws, Some(1)).await.unwrap();
+        runtime.upsert_workspace(&normal_ws, Some(0)).await.unwrap();
+        runtime.upsert_workspace(&temp_ws, Some(1)).await.unwrap();
 
-            let main_chat = runtime
-                .create_local_chat(
-                    &normal_ws.id,
-                    &provider,
-                    normal_ws.root_path.clone(),
-                    Some("iOS Sync Showcase".to_string()),
-                )
-                .await
-                .unwrap();
-
-            let archived_chat = runtime
-                .create_local_chat(
-                    &temp_ws.id,
-                    &provider,
-                    temp_ws.root_path.clone(),
-                    Some("Archived Scratch".to_string()),
-                )
-                .await
-                .unwrap();
-
-            runtime
-                .set_chat_lifecycle(&archived_chat.chat_id, ChatLifecycle::Archived)
-                .await
-                .unwrap();
-
-            // Seed rich transcript rows covering all recent v3 desktop features.
-            let items = vec![
-                TranscriptItem::UserMessage(Box::new(UserMessageItem {
-                    id: TranscriptItemId::from("u-1"),
-                    turn: 1,
-                    text: "Inspect MCP tools and summarize".to_string(),
-                    attachments: Vec::new(),
-                    references: None,
-                    created_at_ms: 1000,
-                })),
-                TranscriptItem::ToolCall(Box::new(ToolCallItem {
-                    id: TranscriptItemId::from("tc-1"),
-                    turn: 1,
-                    tool_call_id: ToolCallId::from("call-mcp-1"),
-                    name: "mcp__github__search_issues".to_string(),
-                    title: "Search GitHub issues".to_string(),
-                    tool_kind: ToolCallKind::Search,
-                    status: ToolCallStatus::Completed,
-                    locations: Vec::new(),
-                    diffs: None,
-                    images: None,
-                    html_render: None,
-                    input_text: Some(
-                        "{\"query\":\"ios companion\",\"state\":\"open\"}".to_string(),
-                    ),
-                    output_text: Some("Found 2 matching issues".to_string()),
-                    exit_code: None,
-                    created_at_ms: 1100,
-                })),
-                TranscriptItem::QuestionAnswer(Box::new(QuestionAnswerItem {
-                    id: TranscriptItemId::from("qa-1"),
-                    turn: 1,
-                    request_kind: QuestionAnswerRequestKind::Form,
-                    title: Some("Release scope".to_string()),
-                    entries: vec![
-                        QuestionAnswerReceiptEntry {
-                            question: "Target platform?".to_string(),
-                            answer: "iOS".to_string(),
-                            skipped: None,
-                        },
-                        QuestionAnswerReceiptEntry {
-                            question: "Optional free-form answer to: Target platform?".to_string(),
-                            answer: "Include iPad split view".to_string(),
-                            skipped: None,
-                        },
-                    ],
-                    outcome: QuestionAnswerOutcome::Answered,
-                    url: None,
-                    display_host: None,
-                    elicitation_id: None,
-                    completed_at_ms: Some(1200),
-                    created_at_ms: 1200,
-                })),
-                TranscriptItem::Notice(Box::new(NoticeItem {
-                    id: TranscriptItemId::from("n-compact"),
-                    turn: 1,
-                    level: NoticeLevel::Info,
-                    notice_kind: NoticeKind::ContextCompacted,
-                    message: "Context compacted".to_string(),
-                    created_at_ms: 1250,
-                })),
-                TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
-                    id: TranscriptItemId::from("a-1"),
-                    turn: 1,
-                    text: "Everything is synced and verified.".to_string(),
-                    images: None,
-                    streaming: false,
-                    created_at_ms: 1300,
-                })),
-                TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-                    id: TranscriptItemId::from("ts-1"),
-                    turn: 1,
-                    status: TurnOutcome::Completed,
-                    started_at_ms: 1000,
-                    ended_at_ms: 1350,
-                    duration_ms: 350,
-                    plan: Some(vec![
-                        PlanStep {
-                            content: "Sync Web pairing QR".to_string(),
-                            status: PlanStepStatus::Completed,
-                            priority: None,
-                        },
-                        PlanStep {
-                            content: "Render MCP input & dividers".to_string(),
-                            status: PlanStepStatus::Completed,
-                            priority: None,
-                        },
-                    ]),
-                    created_at_ms: 1350,
-                })),
-                TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-                    id: TranscriptItemId::from("ts-2"),
-                    turn: 2,
-                    status: TurnOutcome::Cancelled,
-                    started_at_ms: 1400,
-                    ended_at_ms: 1500,
-                    duration_ms: 100,
-                    plan: None,
-                    created_at_ms: 1500,
-                })),
-            ];
-
-            let main_chat_id_write = main_chat.chat_id.clone();
-
-            db.write(move |db| db.append_transcript_items(&main_chat_id_write, 0, &items))
-                .await
-                .unwrap();
-
-            let host = RemoteHostService::start_with_options(
-                Arc::clone(&runtime),
-                "3.0.56-test".to_string(),
-                Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-                false,
+        let main_chat = runtime
+            .create_local_chat(
+                &normal_ws.id,
+                &provider,
+                normal_ws.root_path.clone(),
+                Some("iOS Sync Showcase".to_string()),
             )
             .await
             .unwrap();
 
-            let status = host
-                .update_config(RemoteHostConfigPatch {
-                    enabled: Some(true),
-                    device_name: Some("Loopback Studio".to_string()),
-                    lan_enabled: Some(true),
-                    lan_port: Some(47493),
-                    lan_announce: Some(false),
-                    ..RemoteHostConfigPatch::default()
-                })
-                .await
-                .unwrap();
-
-            assert!(status.enabled);
-
-            let pairing = host.start_pairing().await.unwrap();
-
-            let web_url = pairing
-                .web_pairing_url
-                .expect("web pairing URL should be generated");
-
-            (
-                host,
-                runtime,
-                main_chat.chat_id,
-                archived_chat.chat_id,
-                web_url,
+        let archived_chat = runtime
+            .create_local_chat(
+                &temp_ws.id,
+                &provider,
+                temp_ws.root_path.clone(),
+                Some("Archived Scratch".to_string()),
             )
-        });
+            .await
+            .unwrap();
+
+        runtime
+            .set_chat_lifecycle(&archived_chat.chat_id, ChatLifecycle::Archived)
+            .await
+            .unwrap();
+
+        let closed_chat = runtime
+            .create_local_chat(
+                &normal_ws.id,
+                &provider,
+                normal_ws.root_path.clone(),
+                Some("Closed History Tab".to_string()),
+            )
+            .await
+            .unwrap();
+
+        runtime.close_chat(&closed_chat.chat_id).await;
+
+        let side_chat = runtime
+            .create_side_chat(&main_chat.chat_id, Some("Side Inquiry".to_string()))
+            .await
+            .unwrap();
+
+        // Seed rich transcript rows covering all recent v3 desktop features.
+        let items = vec![
+            TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from("u-1"),
+                turn: 1,
+                text: "Inspect MCP tools and summarize".to_string(),
+                attachments: Vec::new(),
+                references: None,
+                created_at_ms: 1000,
+            })),
+            TranscriptItem::ToolCall(Box::new(ToolCallItem {
+                id: TranscriptItemId::from("tc-1"),
+                turn: 1,
+                tool_call_id: ToolCallId::from("call-mcp-1"),
+                name: "mcp__github__search_issues".to_string(),
+                title: "Search GitHub issues".to_string(),
+                tool_kind: ToolCallKind::Search,
+                status: ToolCallStatus::Completed,
+                locations: Vec::new(),
+                diffs: None,
+                images: None,
+                html_render: None,
+                input_text: Some("{\"query\":\"ios companion\",\"state\":\"open\"}".to_string()),
+                output_text: Some("Found 2 matching issues".to_string()),
+                exit_code: None,
+                created_at_ms: 1100,
+            })),
+            TranscriptItem::QuestionAnswer(Box::new(QuestionAnswerItem {
+                id: TranscriptItemId::from("qa-1"),
+                turn: 1,
+                request_kind: QuestionAnswerRequestKind::Form,
+                title: Some("Release scope".to_string()),
+                entries: vec![
+                    QuestionAnswerReceiptEntry {
+                        question: "Target platform?".to_string(),
+                        answer: "iOS".to_string(),
+                        skipped: None,
+                    },
+                    QuestionAnswerReceiptEntry {
+                        question: "Optional free-form answer to: Target platform?".to_string(),
+                        answer: "Include iPad split view".to_string(),
+                        skipped: None,
+                    },
+                ],
+                outcome: QuestionAnswerOutcome::Answered,
+                url: None,
+                display_host: None,
+                elicitation_id: None,
+                completed_at_ms: Some(1200),
+                created_at_ms: 1200,
+            })),
+            TranscriptItem::Notice(Box::new(NoticeItem {
+                id: TranscriptItemId::from("n-compact"),
+                turn: 1,
+                level: NoticeLevel::Info,
+                notice_kind: NoticeKind::ContextCompacted,
+                message: "Context compacted".to_string(),
+                created_at_ms: 1250,
+            })),
+            TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                id: TranscriptItemId::from("a-1"),
+                turn: 1,
+                text: "Everything is synced and verified.".to_string(),
+                images: None,
+                streaming: false,
+                created_at_ms: 1300,
+            })),
+            TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                id: TranscriptItemId::from("ts-1"),
+                turn: 1,
+                status: TurnOutcome::Completed,
+                started_at_ms: 1000,
+                ended_at_ms: 1350,
+                duration_ms: 350,
+                plan: Some(vec![
+                    PlanStep {
+                        content: "Sync Web pairing QR".to_string(),
+                        status: PlanStepStatus::Completed,
+                        priority: None,
+                    },
+                    PlanStep {
+                        content: "Render MCP input & dividers".to_string(),
+                        status: PlanStepStatus::Completed,
+                        priority: None,
+                    },
+                ]),
+                created_at_ms: 1350,
+            })),
+            TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                id: TranscriptItemId::from("ts-2"),
+                turn: 2,
+                status: TurnOutcome::Cancelled,
+                started_at_ms: 1400,
+                ended_at_ms: 1500,
+                duration_ms: 100,
+                plan: None,
+                created_at_ms: 1500,
+            })),
+        ];
+
+        let main_chat_id_write = main_chat.chat_id.clone();
+
+        db.write(move |db| db.append_transcript_items(&main_chat_id_write, 0, &items))
+            .await
+            .unwrap();
+
+        let host = RemoteHostService::start_with_options(
+            Arc::clone(&runtime),
+            "3.0.56-test".to_string(),
+            Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            false,
+        )
+        .await
+        .unwrap();
+
+        let status = host
+            .update_config(RemoteHostConfigPatch {
+                enabled: Some(true),
+                device_name: Some("Loopback Studio".to_string()),
+                lan_enabled: Some(true),
+                lan_port: Some(47493),
+                lan_announce: Some(false),
+                ..RemoteHostConfigPatch::default()
+            })
+            .await
+            .unwrap();
+
+        assert!(status.enabled);
+
+        let pairing = host.start_pairing().await.unwrap();
+
+        let web_url = pairing
+            .web_pairing_url
+            .expect("web pairing URL should be generated");
+
+        (
+            host,
+            runtime,
+            main_chat.chat_id,
+            archived_chat.chat_id,
+            closed_chat.chat_id,
+            side_chat.chat_id,
+            web_url,
+        )
+    });
 
     // Boot real `MobileCore` and pair using the Web pairing URL (`https://nmd.f32.io/#pair=...`).
     let core_changes = Arc::new(AtomicUsize::new(0));
@@ -335,6 +359,15 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
 
     let chats = core.chats(host_id.clone());
 
+    assert!(
+        chats.iter().all(|c| c.chat_id != closed_chat_id.as_str()),
+        "closed chats must not appear in remote chat list"
+    );
+    assert!(
+        chats.iter().all(|c| c.chat_id != side_chat_id.as_str()),
+        "side chats must not appear in remote chat list"
+    );
+
     let archived_summary = chats
         .iter()
         .find(|c| c.chat_id == archived_chat_id.as_str())
@@ -342,6 +375,51 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
 
     assert!(archived_summary.is_archived);
     assert_eq!(archived_summary.lifecycle, "archived");
+
+    // Reopening a closed chat adds it to the remote list; closing removes it again.
+    host_rt.block_on(async {
+        runtime
+            .set_chat_lifecycle(&closed_chat_id, ChatLifecycle::Open)
+            .await
+            .unwrap();
+    });
+
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            core.chats(host_id.clone())
+                .iter()
+                .find(|c| c.chat_id == closed_chat_id.as_str())
+                .is_some_and(|c| !c.is_archived && c.lifecycle == "open")
+        }),
+        "reopened chat should appear in remote chat list"
+    );
+
+    core.close_chat(host_id.clone(), closed_chat_id.as_str().to_string())
+        .unwrap();
+
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            core.chats(host_id.clone())
+                .iter()
+                .all(|c| c.chat_id != closed_chat_id.as_str())
+        }),
+        "closing a chat should remove it from remote chat list"
+    );
+
+    // Promoting a side chat to main makes it visible on remote clients.
+    host_rt.block_on(async {
+        runtime.promote_side_chat(&side_chat_id).await.unwrap();
+    });
+
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            core.chats(host_id.clone())
+                .iter()
+                .find(|c| c.chat_id == side_chat_id.as_str())
+                .is_some_and(|c| !c.is_archived && c.lifecycle == "open")
+        }),
+        "promoted side chat should appear in remote chat list"
+    );
 
     // Test unarchive -> archive -> delete round-trips!
     core.unarchive_chat(host_id.clone(), archived_chat_id.as_str().to_string())

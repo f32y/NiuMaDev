@@ -9,6 +9,7 @@ use nmd_base::id::{
     BackgroundTaskId, BlobId, ChatId, DeviceId, HtmlRenderId, ProviderId, SubagentId, WorkspaceId,
 };
 use nmd_protocol::quota::ProviderQuotaSnapshot;
+use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
 use nmd_remote::{
     ClientHostEvent, ClientIdentityMeta, ClientSecretStore, HostConnectionState, NetworkPreference,
     PairedHostStore, RemoteHostClient, pair_with_uri,
@@ -1091,9 +1092,11 @@ fn process_client_event(
                 observer.host_data_changed(host_id.as_str().to_string());
             }
             RemoteEvent::ChatSummaryChanged { summary } => {
+                let is_main = summary.kind == ChatKind::Main;
+
                 upsert_cached_chat_into(state, observer, &host_id, *summary);
 
-                if let Some(client) = state.lock().client(&host_id) {
+                if is_main && let Some(client) = state.lock().client(&host_id) {
                     spawn_refresh_feed_on(tokio, state, observer, host_id, client);
                 }
             }
@@ -1115,6 +1118,14 @@ fn process_client_event(
     }
 }
 
+fn is_remote_visible_chat(summary: &RemoteChatSummary) -> bool {
+    summary.kind == ChatKind::Main && summary.lifecycle != ChatLifecycle::Closed
+}
+
+fn is_remote_visible_feed_entry(entry: &RemoteFeedEntry) -> bool {
+    entry.chat.kind == ChatKind::Main && entry.chat.lifecycle == ChatLifecycle::Open
+}
+
 fn apply_host_info_into(
     state: &Arc<Mutex<CoreState>>,
     observer: &Arc<dyn CoreObserver>,
@@ -1129,7 +1140,13 @@ fn apply_host_info_into(
         entry.workspaces = info.workspaces;
         entry.providers = info.providers;
         entry.provider_quotas = info.provider_quotas;
-        entry.chats = info.chats;
+
+        entry.chats = info
+            .chats
+            .into_iter()
+            .filter(is_remote_visible_chat)
+            .collect();
+
         entry.has_synced = true;
         entry.syncing = false;
         entry.sync_generation = entry.sync_generation.wrapping_add(1);
@@ -1234,6 +1251,11 @@ fn spawn_initial_sync_fallback(
         if let Ok(val) = feed_res
             && let Ok(feed) = serde_json::from_value::<Vec<RemoteFeedEntry>>(val)
         {
+            let feed = feed
+                .into_iter()
+                .filter(is_remote_visible_feed_entry)
+                .collect();
+
             {
                 let mut st = state.lock();
 
@@ -1251,23 +1273,35 @@ fn upsert_cached_chat_into(
     host_id: &DeviceId,
     summary: RemoteChatSummary,
 ) {
-    {
+    let changed = {
         let mut st = state.lock();
 
         let entry = st.cache_entry(host_id.clone());
 
-        if let Some(existing) = entry
+        if !is_remote_visible_chat(&summary) {
+            let before = entry.chats.len();
+
+            entry.chats.retain(|c| c.chat_id != summary.chat_id);
+
+            entry.chats.len() != before
+        } else if let Some(existing) = entry
             .chats
             .iter_mut()
             .find(|c| c.chat_id == summary.chat_id)
         {
             *existing = summary;
+
+            true
         } else {
             entry.chats.push(summary);
-        }
-    }
 
-    observer.host_data_changed(host_id.as_str().to_string());
+            true
+        }
+    };
+
+    if changed {
+        observer.host_data_changed(host_id.as_str().to_string());
+    }
 }
 
 fn spawn_refresh_feed_on(
@@ -1292,6 +1326,11 @@ fn spawn_refresh_feed_on(
                         elapsed_ms = started.elapsed().as_millis() as u64,
                         "feed snapshot updated"
                     );
+
+                    let feed = feed
+                        .into_iter()
+                        .filter(is_remote_visible_feed_entry)
+                        .collect();
 
                     {
                         let mut st = state.lock();

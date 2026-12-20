@@ -122,7 +122,9 @@ export type ChatPhase =
   | "error"
   | "closed";
 
-export type ChatLifecycle = "active" | "closed" | "archived" | "deleted";
+export type ChatLifecycle = "open" | "closed" | "archived";
+
+export type ChatKind = "main" | "side";
 
 export interface RemoteChatSummary {
   chatId: string;
@@ -131,7 +133,7 @@ export interface RemoteChatSummary {
   title: string;
   customTitle?: string;
   lifecycle: ChatLifecycle;
-  kind: string;
+  kind: ChatKind;
   parentChatId?: string;
   phase: ChatPhase;
   isHibernated: boolean;
@@ -635,4 +637,12 @@ export function displayChatTitle(chat: RemoteChatSummary): string {
   const title = chat.title.trim();
   if (title) return title;
   return "Untitled chat";
+}
+
+export function isRemoteVisibleChat(chat: RemoteChatSummary): boolean {
+  return chat.kind !== "side" && chat.lifecycle !== "closed";
+}
+
+export function isRemoteVisibleFeedEntry(entry: RemoteFeedEntry): boolean {
+  return entry.chat.kind !== "side" && entry.chat.lifecycle === "open";
 }

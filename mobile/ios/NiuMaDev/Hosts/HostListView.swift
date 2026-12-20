@@ -351,7 +351,10 @@ private struct HostSectionView: View {
             } else {
                 ForEach(workspaces) { workspace in
                     let wsChats = chats
-                        .filter { $0.workspaceId == workspace.id && (model.showArchivedChats || !$0.isArchived) }
+                        .filter {
+                            $0.workspaceId == workspace.id
+                                && ($0.lifecycle == "open" || (model.showArchivedChats && $0.isArchived))
+                        }
                         .sorted { $0.updatedAtMs > $1.updatedAtMs }
 
                     let foldKey = "\(host.hostId)/\(workspace.id)"

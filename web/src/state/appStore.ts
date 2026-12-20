@@ -1,22 +1,24 @@
 import { create } from "zustand";
 import { type Locale, detectDefaultLocale } from "../i18n";
-import type {
-  BackgroundTaskOutputSnapshot,
-  BlobRef,
-  ChatRenderPayload,
-  ConversationOutline,
-  FileReference,
-  NetworkPreference,
-  PairedHostRecord,
-  RemoteAttachResult,
-  RemoteChatSummary,
-  RemoteEvent,
-  RemoteFeedEntry,
-  RemoteHostInfo,
-  RemoteProviderSummary,
-  RemoteWorkspaceSummary,
-  SubagentSummary,
-  ToolDiff,
+import {
+  type BackgroundTaskOutputSnapshot,
+  type BlobRef,
+  type ChatRenderPayload,
+  type ConversationOutline,
+  type FileReference,
+  type NetworkPreference,
+  type PairedHostRecord,
+  type RemoteAttachResult,
+  type RemoteChatSummary,
+  type RemoteEvent,
+  type RemoteFeedEntry,
+  type RemoteHostInfo,
+  type RemoteProviderSummary,
+  type RemoteWorkspaceSummary,
+  type SubagentSummary,
+  type ToolDiff,
+  isRemoteVisibleChat,
+  isRemoteVisibleFeedEntry,
 } from "../protocol/types";
 import {
   ALL_REMOTE_PUSH_KINDS,
@@ -467,8 +469,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         cachedData[host.hostId] = {
           workspaces: cached.info.workspaces,
           providers: cached.info.providers,
-          chats: cached.info.chats,
-          feed: cached.feed,
+          chats: cached.info.chats.filter(isRemoteVisibleChat),
+          feed: cached.feed.filter(isRemoteVisibleFeedEntry),
         };
       }
     }
@@ -912,19 +914,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         client.request<RemoteFeedEntry[]>({ op: "feed_snapshot" }),
       ]);
 
+      const visibleChats = info.chats.filter(isRemoteVisibleChat);
+      const visibleFeed = feed.filter(isRemoteVisibleFeedEntry);
+
       set((s) => ({
         hostData: {
           ...s.hostData,
           [hostId]: {
             workspaces: info.workspaces,
             providers: info.providers,
-            chats: info.chats,
-            feed,
+            chats: visibleChats,
+            feed: visibleFeed,
           },
         },
       }));
 
-      void saveCachedHostData(hostId, info, feed);
+      void saveCachedHostData(hostId, { ...info, chats: visibleChats }, visibleFeed);
       updateDocumentBadgeAndNotify(get());
     } catch (err) {
       logDiagnostic("warn", "refresh", `Failed refreshing host ${hostId}: ${String(err)}`);
@@ -1510,7 +1515,7 @@ function handleRemoteEvent(
           [hostId]: {
             workspaces: event.info.workspaces,
             providers: event.info.providers,
-            chats: event.info.chats,
+            chats: event.info.chats.filter(isRemoteVisibleChat),
             feed: s.hostData[hostId]?.feed ?? [],
           },
         },
@@ -1542,6 +1547,16 @@ function handleRemoteEvent(
     case "chat_summary_changed": {
       set((s) => {
         const prev = s.hostData[hostId] ?? { workspaces: [], providers: [], chats: [], feed: [] };
+
+        if (!isRemoteVisibleChat(event.summary)) {
+          const chats = prev.chats.filter((c) => c.chatId !== event.summary.chatId);
+          const feed = prev.feed.filter((f) => f.chat.chatId !== event.summary.chatId);
+
+          return {
+            hostData: { ...s.hostData, [hostId]: { ...prev, chats, feed } },
+          };
+        }
+
         const exists = prev.chats.some((c) => c.chatId === event.summary.chatId);
         const chats = exists
           ? prev.chats.map((c) => (c.chatId === event.summary.chatId ? event.summary : c))
@@ -1551,7 +1566,10 @@ function handleRemoteEvent(
           hostData: { ...s.hostData, [hostId]: { ...prev, chats } },
         };
       });
-      void get().refreshHost(hostId);
+
+      if (event.summary.kind !== "side") {
+        void get().refreshHost(hostId);
+      }
       break;
     }
 

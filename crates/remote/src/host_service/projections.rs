@@ -9,7 +9,7 @@ use nmd_protocol::chat::{
     ViewCursor, ViewSlots, classify_chat_feed_bucket, derive_view_slots_activity,
     question_prompt_title,
 };
-use nmd_protocol::workspace::ChatLifecycle;
+use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
 use nmd_remote_core::protocol::{
     REMOTE_PROTOCOL_MAJOR, RemoteChatSummary, RemoteError, RemoteErrorCode, RemoteFeedBlocker,
     RemoteFeedBucket, RemoteFeedEntry, RemoteHostHello, RemoteHostInfo, RemoteProviderSummary,
@@ -131,6 +131,7 @@ impl RemoteHostService {
             .runtime
             .list_chats(&ChatListFilter {
                 include_archived: true,
+                chat_kind: Some(ChatKind::Main),
                 ..ChatListFilter::default()
             })
             .await
@@ -138,6 +139,7 @@ impl RemoteHostService {
 
         records
             .into_iter()
+            .filter(|record| record.lifecycle != ChatLifecycle::Closed)
             .map(|record| self.record_to_summary(record))
             .collect()
     }
