@@ -21,10 +21,12 @@ use nmd_platform::shell_integration::{
 };
 use nmd_protocol::state::FrameRateLimit;
 use nmd_storage::preferences::{BusySubmitBehavior, SendShortcut};
+#[cfg(windows)]
+use nmd_ui::ToggleSwitch;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Icon, IconButton, IconName, Kbd, ModalDialog,
     OVERLAY_PRIORITY_DIALOG, ScrollArea, Select, SelectAlign, SelectOption, SettingGroup,
-    SettingRow, Theme, ToggleSwitch, UiSize, UiTone, ensure_system_fonts_loaded,
+    SettingRow, Theme, UiSize, UiTone, ensure_system_fonts_loaded,
 };
 #[cfg(windows)]
 use tracing::warn;
