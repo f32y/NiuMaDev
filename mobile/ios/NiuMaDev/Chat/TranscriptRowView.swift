@@ -18,7 +18,8 @@ struct TranscriptRowView: View {
     let hostId: String
     let core: MobileCore?
     let monospaced: Bool
-    var fontSize: CGFloat = 17
+    var fontSize: CGFloat = 16
+    var isFirstRow: Bool = false
     let callbacks: TranscriptCallbacks
 
     var body: some View {
@@ -29,6 +30,7 @@ struct TranscriptRowView: View {
                 hostId: hostId,
                 core: core,
                 fontSize: fontSize,
+                isFirstRow: isFirstRow,
                 onOpenImage: callbacks.onOpenImage
             )
         case .assistant(let item):
@@ -86,7 +88,7 @@ struct TranscriptRowView: View {
 
                 Rectangle().fill(Theme.rule).frame(height: 0.5)
             }
-            .padding(.vertical, 4)
+            .padding(.vertical, 10)
         }
     }
 }
@@ -96,11 +98,16 @@ private struct UserMessageRow: View {
     let hostId: String
     let core: MobileCore?
     let fontSize: CGFloat
+    let isFirstRow: Bool
     let onOpenImage: (UIImage) -> Void
+
+    private var bodyLineSpacing: CGFloat {
+        max(4, (fontSize * 0.32).rounded())
+    }
 
     var body: some View {
         HStack {
-            Spacer(minLength: 44)
+            Spacer(minLength: 56)
 
             VStack(alignment: .trailing, spacing: 8) {
                 if !item.attachments.isEmpty {
@@ -137,13 +144,19 @@ private struct UserMessageRow: View {
                     Text(item.text)
                         .font(.system(size: fontSize))
                         .foregroundStyle(Theme.ink)
+                        .lineSpacing(bodyLineSpacing)
                         .textSelection(.enabled)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 16))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+                        .background(
+                            Theme.bubble,
+                            in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        )
                 }
             }
         }
+        .padding(.top, isFirstRow ? 0 : 12)
+        .padding(.bottom, 4)
     }
 }
 
@@ -189,7 +202,7 @@ private struct AssistantMessageRow: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
     }
 }
 
@@ -441,6 +454,7 @@ private struct ThoughtRowCard: View {
                     Text(thought.text)
                         .font(.system(size: max(11, fontSize - 2)))
                         .foregroundStyle(Theme.secondary)
+                        .lineSpacing(max(3, ((fontSize - 2) * 0.28).rounded()))
                         .lineLimit(expanded ? nil : 4)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -652,9 +666,11 @@ private struct ToolCallCard: View {
                                 Text(input.prefix(4000))
                                     .font(Theme.mono(monoSize))
                                     .foregroundStyle(Theme.codeText)
+                                    .lineSpacing(4)
+                                    .fixedSize(horizontal: true, vertical: false)
                                     .textSelection(.enabled)
-                                    .padding(.horizontal, 12)
-                                    .padding(.bottom, 10)
+                                    .padding(.horizontal, 14)
+                                    .padding(.bottom, 12)
                             }
                         }
                     }
@@ -673,26 +689,28 @@ private struct ToolCallCard: View {
                                     .textCase(.uppercase)
                                     .tracking(0.5)
                                     .foregroundStyle(Theme.codePrompt)
-                                    .padding(.horizontal, 12)
-                                    .padding(.top, 9)
+                                    .padding(.horizontal, 14)
+                                    .padding(.top, 10)
                             }
 
                             ScrollView(.horizontal, showsIndicators: false) {
                                 Text(output.prefix(6000))
                                     .font(Theme.mono(monoSize))
                                     .foregroundStyle(Theme.codeText)
+                                    .lineSpacing(4)
+                                    .fixedSize(horizontal: true, vertical: false)
                                     .textSelection(.enabled)
-                                    .padding(.horizontal, 12)
-                                    .padding(.top, cleanedInput == nil ? 10 : 0)
-                                    .padding(.bottom, 10)
+                                    .padding(.horizontal, 14)
+                                    .padding(.top, cleanedInput == nil ? 12 : 0)
+                                    .padding(.bottom, 12)
                             }
                         }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 12))
+                .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 12)
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
                 )
                 .transition(.opacity)
@@ -766,20 +784,21 @@ private struct TurnDiffRollupCard: View {
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(Theme.tertiary)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
             }
         }
-        .background(Theme.card.opacity(0.82), in: RoundedRectangle(cornerRadius: 12))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .background(Theme.card.opacity(0.82), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(Theme.rule.opacity(0.85), lineWidth: 0.5)
         )
+        .padding(.vertical, 2)
     }
 }
 
@@ -869,7 +888,7 @@ private struct TranscriptDividerRow: View {
                 .fill(Theme.rule)
                 .frame(height: 0.5)
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 10)
     }
 }
 

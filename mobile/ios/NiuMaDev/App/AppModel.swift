@@ -65,7 +65,7 @@ final class AppModel {
         }
     }
 
-    static let defaultTranscriptFontSize: Double = 17.0
+    static let defaultTranscriptFontSize: Double = 16.0
     static let minTranscriptFontSize: Double = 11.0
     static let maxTranscriptFontSize: Double = 24.0
     static let transcriptFontSizeStep: Double = 0.5

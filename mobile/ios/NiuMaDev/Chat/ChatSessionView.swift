@@ -485,7 +485,9 @@ struct ChatSessionView: View {
                 ScrollViewReader { proxy in
                     ZStack(alignment: .bottom) {
                         ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 12) {
+                            let firstRowId = session.state.rows.first?.id
+
+                            LazyVStack(alignment: .leading, spacing: 14) {
                                 if session.state.hasOlder {
                                     Button {
                                         loadOlder(proxy: proxy)
@@ -518,6 +520,7 @@ struct ChatSessionView: View {
                                         core: model.core,
                                         monospaced: model.monospacedTranscript,
                                         fontSize: CGFloat(model.transcriptFontSize),
+                                        isFirstRow: row.id == firstRowId,
                                         callbacks: callbacks
                                     )
                                     .id(row.primaryItemId)
@@ -527,8 +530,11 @@ struct ChatSessionView: View {
                                     .frame(height: 1)
                                     .id("transcript-bottom")
                             }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
+                            .frame(maxWidth: 760, alignment: .leading)
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, 20)
+                            .padding(.top, 16)
+                            .padding(.bottom, 28)
                         }
                         .defaultScrollAnchor(.bottom, for: .initialOffset)
                         .scrollDismissesKeyboard(.interactively)

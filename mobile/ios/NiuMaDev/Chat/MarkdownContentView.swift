@@ -1,21 +1,29 @@
 import SwiftUI
 import UIKit
 
-/// Native SwiftUI Markdown renderer with dark code blocks, tables, lists, blockquotes,
-/// headings, and an external-link confirmation prompt.
+/// Native SwiftUI Markdown renderer with dark code cards, nested lists, inline code pills,
+/// tables, blockquotes, headings, and an external-link confirmation prompt.
 struct MarkdownContentView: View {
     let text: String
     var monospaced: Bool = false
-    var fontSize: CGFloat = 17
+    var fontSize: CGFloat = 16
 
     @State private var pendingExternalURL: URL?
+
+    private var bodyLineSpacing: CGFloat {
+        max(4, (fontSize * 0.32).rounded())
+    }
+
+    private var blockSpacing: CGFloat {
+        max(12, (fontSize * 0.88).rounded())
+    }
 
     var body: some View {
         let blocks = MarkdownParser.parse(text)
 
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(blocks) { block in
-                renderBlock(block)
+        VStack(alignment: .leading, spacing: blockSpacing) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { idx, block in
+                renderBlock(block, isFirst: idx == 0, isLast: idx == blocks.count - 1)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -50,63 +58,63 @@ struct MarkdownContentView: View {
     }
 
     @ViewBuilder
-    private func renderBlock(_ block: MarkdownBlock) -> some View {
+    private func renderBlock(_ block: MarkdownBlock, isFirst: Bool, isLast: Bool) -> some View {
         switch block {
         case .heading(let level, let content):
             inlineText(content)
                 .font(headingFont(level))
                 .foregroundStyle(Theme.ink)
-                .padding(.top, level <= 2 ? 4 : 2)
+                .lineSpacing(max(3, bodyLineSpacing - 1))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, isFirst ? 0 : headingTopPadding(level))
         case .paragraph(let content):
             inlineText(content)
                 .font(bodyFont)
-                .foregroundStyle(Theme.ink)
+                .foregroundStyle(Theme.transcriptInk)
+                .lineSpacing(bodyLineSpacing)
+                .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
         case .codeFence(let language, let code):
-            CodeFenceView(language: language, code: code, fontSize: max(11, fontSize - 2))
-        case .bulletList(let items):
-            VStack(alignment: .leading, spacing: 5) {
-                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                    HStack(alignment: .top, spacing: 8) {
-                        Text("•")
-                            .font(bodyFont)
-                            .foregroundStyle(Theme.accent)
+            CodeFenceView(language: language, code: code, fontSize: max(12, fontSize - 2))
+                .padding(.top, isFirst ? 0 : 2)
+                .padding(.bottom, isLast ? 0 : 6)
+        case .list(let items):
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(items) { item in
+                    HStack(alignment: .firstTextBaseline, spacing: 9) {
+                        Text(item.marker)
+                            .font(item.isOrdered ? bodyFont.weight(.medium) : bodyFont)
+                            .foregroundStyle(Theme.secondary)
+                            .frame(
+                                minWidth: item.isOrdered ? 20 : 10,
+                                alignment: item.isOrdered ? .trailing : .center
+                            )
 
-                        inlineText(item)
+                        inlineText(item.text)
                             .font(bodyFont)
-                            .foregroundStyle(Theme.ink)
+                            .foregroundStyle(Theme.transcriptInk)
+                            .lineSpacing(bodyLineSpacing)
+                            .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
                     }
-                }
-            }
-        case .orderedList(let items):
-            VStack(alignment: .leading, spacing: 5) {
-                ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
-                    HStack(alignment: .top, spacing: 8) {
-                        Text("\(idx + 1).")
-                            .font(bodyFont.weight(.medium))
-                            .foregroundStyle(Theme.accent)
-                            .frame(minWidth: 18, alignment: .trailing)
-
-                        inlineText(item)
-                            .font(bodyFont)
-                            .foregroundStyle(Theme.ink)
-                            .textSelection(.enabled)
-                    }
+                    .padding(.leading, CGFloat(item.indentLevel) * 18)
                 }
             }
         case .blockquote(let content):
-            HStack(spacing: 10) {
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(Theme.accent.opacity(0.6))
-                    .frame(width: 3)
+            HStack(alignment: .top, spacing: 12) {
+                RoundedRectangle(cornerRadius: 1.5)
+                    .fill(Theme.accent.opacity(0.55))
+                    .frame(width: 2.5)
+                    .padding(.vertical, 2)
 
                 inlineText(content)
                     .font(bodyFont)
                     .foregroundStyle(Theme.ink2)
+                    .lineSpacing(bodyLineSpacing)
+                    .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
-            .padding(.vertical, 2)
+            .padding(.vertical, 3)
         case .table(let headers, let rows):
             ScrollView(.horizontal, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -115,14 +123,14 @@ struct MarkdownContentView: View {
                             inlineText(cell)
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(Theme.ink)
-                                .frame(minWidth: 96, alignment: .leading)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
+                                .frame(minWidth: 100, alignment: .leading)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
                         }
                     }
                     .background(Theme.fill)
 
-                    Divider()
+                    Divider().overlay(Theme.rule)
 
                     ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
                         HStack(spacing: 0) {
@@ -130,23 +138,26 @@ struct MarkdownContentView: View {
                                 inlineText(cell)
                                     .font(.caption)
                                     .foregroundStyle(Theme.ink2)
-                                    .frame(minWidth: 96, alignment: .leading)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
+                                    .lineSpacing(3)
+                                    .frame(minWidth: 100, alignment: .leading)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
                             }
                         }
                         .background(rowIdx.isMultiple(of: 2) ? Color.clear : Theme.fill.opacity(0.45))
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .stroke(Theme.rule, lineWidth: 0.5)
                 )
             }
+            .padding(.vertical, 3)
         case .divider:
             Divider()
-                .overlay(Theme.rule)
+                .overlay(Theme.rule.opacity(0.75))
+                .padding(.vertical, 8)
         }
     }
 
@@ -156,39 +167,103 @@ struct MarkdownContentView: View {
 
     private func headingFont(_ level: Int) -> Font {
         switch level {
-        case 1: .system(size: fontSize + 5, weight: .bold)
-        case 2: .system(size: fontSize + 3, weight: .bold)
-        case 3: .system(size: fontSize + 1.5, weight: .semibold)
+        case 1: .system(size: fontSize + 4.5, weight: .bold)
+        case 2: .system(size: fontSize + 2.5, weight: .bold)
+        case 3: .system(size: fontSize + 1, weight: .semibold)
         default: .system(size: fontSize, weight: .semibold)
         }
     }
 
+    private func headingTopPadding(_ level: Int) -> CGFloat {
+        switch level {
+        case 1: 12
+        case 2: 10
+        case 3: 8
+        default: 4
+        }
+    }
+
     private func inlineText(_ raw: String) -> Text {
-        if let attributed = try? AttributedString(
+        guard var attributed = try? AttributedString(
             markdown: raw,
             options: AttributedString.MarkdownParsingOptions(
                 interpretedSyntax: .inlineOnlyPreservingWhitespace
             )
-        ) {
-            return Text(attributed)
+        ) else {
+            return Text(raw)
         }
 
-        return Text(raw)
+        let inlineCodeFont = Theme.mono(max(11, fontSize - 1.5))
+
+        let codeRanges: [Range<AttributedString.Index>] = attributed.runs.compactMap { run in
+            guard let intent = run.inlinePresentationIntent, intent.contains(.code) else {
+                return nil
+            }
+
+            return run.range
+        }
+
+        for range in codeRanges.reversed() {
+            attributed[range].font = inlineCodeFont
+            attributed[range].foregroundColor = Theme.ink
+            attributed[range].backgroundColor = Theme.inlineCodeBg
+
+            var spacer = AttributedString("\u{2009}")
+
+            spacer.font = inlineCodeFont
+            spacer.backgroundColor = Theme.inlineCodeBg
+
+            attributed.insert(spacer, at: range.upperBound)
+            attributed.insert(spacer, at: range.lowerBound)
+        }
+
+        return Text(attributed)
     }
 }
 
 private struct CodeFenceView: View {
     let language: String
     let code: String
-    var fontSize: CGFloat = 15
+    var fontSize: CGFloat = 14
 
     @State private var copied = false
 
+    private var displayLanguage: String {
+        let lowered = language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        switch lowered {
+        case "": return "Code"
+        case "sh", "zsh", "shell": return "Shell"
+        case "bash": return "Bash"
+        case "powershell", "pwsh", "ps1": return "PowerShell"
+        case "rs", "rust": return "Rust"
+        case "swift": return "Swift"
+        case "ts", "typescript": return "TypeScript"
+        case "tsx": return "TSX"
+        case "js", "javascript": return "JavaScript"
+        case "jsx": return "JSX"
+        case "py", "python": return "Python"
+        case "go", "golang": return "Go"
+        case "json": return "JSON"
+        case "yaml", "yml": return "YAML"
+        case "toml": return "TOML"
+        case "html": return "HTML"
+        case "css": return "CSS"
+        case "sql": return "SQL"
+        case "cpp", "c++": return "C++"
+        case "c": return "C"
+        case "objc", "objective-c": return "Objective-C"
+        case "md", "markdown": return "Markdown"
+        case "diff": return "Diff"
+        default: return language.capitalized
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(language.isEmpty ? "code" : language)
-                    .font(Theme.mono(11, weight: .medium))
+            HStack(spacing: 8) {
+                Text(displayLanguage)
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Theme.codePrompt)
 
                 Spacer()
@@ -201,54 +276,54 @@ private struct CodeFenceView: View {
                         copied = false
                     }
                 } label: {
-                    Label(copied ? tr("Copied") : tr("Copy"), systemImage: copied ? "checkmark" : "doc.on.doc")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(Theme.codePrompt)
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(copied ? Theme.online : Theme.codePrompt)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(copied ? tr("Copied") : tr("Copy"))
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(Color.white.opacity(0.06))
+            .padding(.horizontal, 16)
+            .padding(.top, 11)
+            .padding(.bottom, 8)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(code)
                     .font(Theme.mono(fontSize))
                     .foregroundStyle(Theme.codeText)
+                    .lineSpacing(5)
+                    .fixedSize(horizontal: true, vertical: false)
                     .textSelection(.enabled)
-                    .padding(12)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
             }
         }
-        .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 10))
+        .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
         )
     }
 }
 
-private enum MarkdownBlock: Identifiable {
+private struct MarkdownListItem: Identifiable {
+    let id: Int
+    let marker: String
+    let indentLevel: Int
+    let isOrdered: Bool
+    let text: String
+}
+
+private enum MarkdownBlock {
     case heading(level: Int, text: String)
     case paragraph(String)
     case codeFence(language: String, code: String)
-    case bulletList([String])
-    case orderedList([String])
+    case list([MarkdownListItem])
     case blockquote(String)
     case table(headers: [String], rows: [[String]])
     case divider
-
-    var id: String {
-        switch self {
-        case .heading(let lvl, let txt): "h\(lvl):\(txt.prefix(40))"
-        case .paragraph(let txt): "p:\(txt.prefix(60)):\(txt.count)"
-        case .codeFence(let lang, let code): "c:\(lang):\(code.prefix(40)):\(code.count)"
-        case .bulletList(let items): "ul:\(items.count):\(items.first?.prefix(30) ?? "")"
-        case .orderedList(let items): "ol:\(items.count):\(items.first?.prefix(30) ?? "")"
-        case .blockquote(let txt): "q:\(txt.prefix(40))"
-        case .table(let headers, let rows): "t:\(headers.count):\(rows.count)"
-        case .divider: "hr"
-        }
-    }
 }
 
 private enum MarkdownParser {
@@ -358,42 +433,40 @@ private enum MarkdownParser {
                 continue
             }
 
-            if isBullet(trimmed) {
-                var items: [String] = []
+            if parseListLine(line) != nil {
+                var items: [MarkdownListItem] = []
+                var indentStack: [Int] = []
 
                 while idx < lines.count {
-                    let t = lines[idx].trimmingCharacters(in: .whitespaces)
-
-                    if isBullet(t) {
-                        items.append(String(t.dropFirst(2)).trimmingCharacters(in: .whitespaces))
-
-                        idx += 1
-                    } else {
+                    guard let parsed = parseListLine(lines[idx]) else {
                         break
                     }
-                }
 
-                blocks.append(.bulletList(items))
-
-                continue
-            }
-
-            if orderedItem(trimmed) != nil {
-                var items: [String] = []
-
-                while idx < lines.count {
-                    let t = lines[idx].trimmingCharacters(in: .whitespaces)
-
-                    if let text = orderedItem(t) {
-                        items.append(text)
-
-                        idx += 1
-                    } else {
-                        break
+                    while let last = indentStack.last, last > parsed.indent {
+                        indentStack.removeLast()
                     }
+
+                    if indentStack.isEmpty || parsed.indent > indentStack[indentStack.count - 1] {
+                        indentStack.append(parsed.indent)
+                    }
+
+                    let level = min(4, max(0, indentStack.count - 1))
+                    let marker = parsed.isOrdered ? parsed.marker : bulletSymbol(for: level)
+
+                    items.append(
+                        MarkdownListItem(
+                            id: items.count,
+                            marker: marker,
+                            indentLevel: level,
+                            isOrdered: parsed.isOrdered,
+                            text: parsed.text
+                        )
+                    )
+
+                    idx += 1
                 }
 
-                blocks.append(.orderedList(items))
+                blocks.append(.list(items))
 
                 continue
             }
@@ -408,9 +481,10 @@ private enum MarkdownParser {
                     || t.hasPrefix("```")
                     || parseHeading(t) != nil
                     || t.hasPrefix("> ")
-                    || isBullet(t)
-                    || orderedItem(t) != nil
+                    || parseListLine(current) != nil
                     || t == "---"
+                    || t == "***"
+                    || t == "___"
                     || isTableHeader(lines: lines, index: idx) {
                     break
                 }
@@ -450,11 +524,50 @@ private enum MarkdownParser {
         return (count, String(rest.dropFirst()).trimmingCharacters(in: .whitespaces))
     }
 
-    private static func isBullet(_ line: String) -> Bool {
-        line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("+ ")
+    private static func leadingIndentWidth(_ line: String) -> Int {
+        var width = 0
+
+        for ch in line {
+            if ch == " " {
+                width += 1
+            } else if ch == "\t" {
+                width += 4
+            } else {
+                break
+            }
+        }
+
+        return width
     }
 
-    private static func orderedItem(_ line: String) -> String? {
+    private static func bulletSymbol(for indentLevel: Int) -> String {
+        switch indentLevel {
+        case 0: "•"
+        case 1: "◦"
+        default: "▪"
+        }
+    }
+
+    private static func parseListLine(
+        _ line: String
+    ) -> (indent: Int, isOrdered: Bool, marker: String, text: String)? {
+        let indent = leadingIndentWidth(line)
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+
+        if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ") {
+            let text = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+
+            return (indent, false, "", text)
+        }
+
+        if let (number, text) = parseOrderedItem(trimmed) {
+            return (indent, true, "\(number).", text)
+        }
+
+        return nil
+    }
+
+    private static func parseOrderedItem(_ line: String) -> (String, String)? {
         guard let dotIndex = line.firstIndex(of: ".") else { return nil }
 
         let prefix = line[..<dotIndex]
@@ -465,7 +578,9 @@ private enum MarkdownParser {
 
         guard afterDot < line.endIndex, line[afterDot] == " " else { return nil }
 
-        return String(line[line.index(after: afterDot)...]).trimmingCharacters(in: .whitespaces)
+        let text = String(line[line.index(after: afterDot)...]).trimmingCharacters(in: .whitespaces)
+
+        return (String(prefix), text)
     }
 
     private static func isTableHeader(lines: [String], index: Int) -> Bool {

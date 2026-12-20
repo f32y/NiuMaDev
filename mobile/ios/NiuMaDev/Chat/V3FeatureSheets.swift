@@ -160,6 +160,8 @@ struct SubagentSheet: View {
                     }
 
                     if let rows = model.payload?.rows, !rows.isEmpty {
+                        let firstRowId = rows.first?.id
+
                         ForEach(rows) { row in
                             TranscriptRowView(
                                 row: row,
@@ -167,6 +169,7 @@ struct SubagentSheet: View {
                                 core: core,
                                 monospaced: monospaced,
                                 fontSize: fontSize,
+                                isFirstRow: row.id == firstRowId,
                                 callbacks: callbacks
                             )
                         }
@@ -182,7 +185,8 @@ struct SubagentSheet: View {
                             .padding(.top, 40)
                     }
                 }
-                .padding(14)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 16)
             }
             .background(Theme.transcriptBackground)
             .navigationTitle(summary?.label ?? subagent.label)

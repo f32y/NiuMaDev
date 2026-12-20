@@ -5,6 +5,7 @@ import UIKit
 enum Theme {
     static let accent = Color(light: 0x8C5A3C, dark: 0xB07D56)
     static let ink = Color(light: 0x0F0F12, dark: 0xF5F5F7)
+    static let transcriptInk = Color(light: 0x141418, dark: 0xE6E6EB)
     static let ink2 = Color(light: 0x3A3A40, dark: 0xD1D1D6)
     static let secondary = Color(light: 0x6E6E73, dark: 0x8E8E93)
     static let tertiary = Color(light: 0x98989F, dark: 0x636366)
@@ -19,6 +20,7 @@ enum Theme {
     static let onAccent = Color(light: 0xFFFFFF, dark: 0xFFFFFF)
     static let card = Color(light: 0xF5F5F7, dark: 0x111113)
     static let fill = Color(light: 0x000000, lightOpacity: 0.05, dark: 0xFFFFFF, darkOpacity: 0.09)
+    static let inlineCodeBg = Color(light: 0x000000, lightOpacity: 0.06, dark: 0x26262A, darkOpacity: 1.0)
 
     static let attention = Color(light: 0xD97706, dark: 0xF59E0B)
     static let danger = Color(light: 0xDC2626, dark: 0xFF453A)
@@ -31,9 +33,9 @@ enum Theme {
     static let diffAddedText = Color(light: 0x15803D, dark: 0x56D364)
     static let diffDeletedText = Color(light: 0xB91C1C, dark: 0xFF7B72)
 
-    static let codeBackground = Color(light: 0x141416, dark: 0x0D0D0F)
-    static let codeText = Color(hex: 0xF2F2F5)
-    static let codePrompt = Color(hex: 0x8E98A8)
+    static let codeBackground = Color(light: 0x161619, dark: 0x17171A)
+    static let codeText = Color(hex: 0xE6E6EB)
+    static let codePrompt = Color(hex: 0x9A9AA4)
 
     static func mono(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
         .system(size: size, weight: weight, design: .monospaced)

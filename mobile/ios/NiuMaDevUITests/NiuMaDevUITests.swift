@@ -46,7 +46,7 @@ final class NiuMaDevUITests: XCTestCase {
         }
 
         XCTAssertTrue(fontSizeLabel.waitForExistence(timeout: 5), "Transcript Font Size row should exist")
-        XCTAssertTrue(app.staticTexts["17pt"].waitForExistence(timeout: 3), "Default font size should be 17pt")
+        XCTAssertTrue(app.staticTexts["16pt"].waitForExistence(timeout: 3), "Default font size should be 16pt")
 
         let stepper = app.steppers["settings.fontSizeStepper"].firstMatch
 
@@ -55,7 +55,7 @@ final class NiuMaDevUITests: XCTestCase {
         stepper.buttons.element(boundBy: 1).tap()
         stepper.buttons.element(boundBy: 1).tap()
 
-        XCTAssertTrue(app.staticTexts["15pt"].waitForExistence(timeout: 3), "Font size should increment to 15pt")
+        XCTAssertTrue(app.staticTexts["17pt"].waitForExistence(timeout: 3), "Font size should increment to 17pt")
 
         let resetBtn = app.buttons["settings.fontSizeReset"].firstMatch
 
@@ -65,7 +65,7 @@ final class NiuMaDevUITests: XCTestCase {
 
         resetBtn.tap()
 
-        XCTAssertTrue(app.staticTexts["17pt"].waitForExistence(timeout: 3), "Font size should reset to 17pt")
+        XCTAssertTrue(app.staticTexts["16pt"].waitForExistence(timeout: 3), "Font size should reset to 16pt")
 
         app.buttons["Done"].firstMatch.tap()
     }
