@@ -9,6 +9,7 @@ struct DiffViewerSheet: View {
 
     @State private var selectedIndex: Int
     @State private var computed: DiffResultPayload?
+    @State private var layoutMetrics: DiffLayoutMetrics = .empty
     @State private var showAllLines = false
     @State private var copiedPatch = false
     @State private var errorMessage: String?
@@ -134,57 +135,68 @@ struct DiffViewerSheet: View {
         let total = result.lines.count
         let visibleLines = showAllLines ? result.lines : Array(result.lines.prefix(initialLineLimit))
 
-        return ScrollView([.vertical, .horizontal]) {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(visibleLines) { line in
-                    HStack(spacing: 0) {
-                        Text(line.oldLine.map(String.init) ?? "")
-                            .font(Theme.mono(10.5))
-                            .foregroundStyle(Theme.tertiary)
-                            .frame(width: 42, alignment: .trailing)
-                            .padding(.trailing, 6)
+        return GeometryReader { geo in
+            let contentWidth = max(geo.size.width, layoutMetrics.minContentWidth)
 
-                        Text(line.newLine.map(String.init) ?? "")
-                            .font(Theme.mono(10.5))
-                            .foregroundStyle(Theme.tertiary)
-                            .frame(width: 42, alignment: .trailing)
-                            .padding(.trailing, 8)
+            ScrollView([.vertical, .horizontal]) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(visibleLines) { line in
+                        HStack(alignment: .firstTextBaseline, spacing: 0) {
+                            Text(line.oldLine.map(String.init) ?? "")
+                                .font(Theme.mono(10.5))
+                                .foregroundStyle(Theme.tertiary)
+                                .frame(width: layoutMetrics.lineNumberWidth, alignment: .trailing)
+                                .padding(.trailing, 4)
 
-                        Text(prefixSymbol(line.kind))
-                            .font(Theme.mono(11.5, weight: .bold))
-                            .foregroundStyle(lineTextColor(line.kind))
-                            .frame(width: 14, alignment: .center)
+                            Text(line.newLine.map(String.init) ?? "")
+                                .font(Theme.mono(10.5))
+                                .foregroundStyle(Theme.tertiary)
+                                .frame(width: layoutMetrics.lineNumberWidth, alignment: .trailing)
+                                .padding(.trailing, 6)
 
-                        Text(line.text)
-                            .font(Theme.mono(11.5))
-                            .foregroundStyle(lineTextColor(line.kind))
-                            .textSelection(.enabled)
+                            Text(prefixSymbol(line.kind))
+                                .font(Theme.mono(11.5, weight: .bold))
+                                .foregroundStyle(lineTextColor(line.kind))
+                                .frame(width: 14, alignment: .center)
 
-                        Spacer(minLength: 16)
+                            Text(Self.displayText(line.text))
+                                .font(Theme.mono(11.5))
+                                .foregroundStyle(lineTextColor(line.kind))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .textSelection(.enabled)
+
+                            Spacer(minLength: 16)
+                        }
+                        .padding(.vertical, 2)
+                        .padding(.horizontal, 6)
+                        .frame(width: contentWidth, alignment: .leading)
+                        .background(lineBackground(line.kind))
                     }
-                    .padding(.vertical, 1.5)
-                    .padding(.horizontal, 6)
-                    .background(lineBackground(line.kind))
-                }
 
-                if !showAllLines && total > initialLineLimit {
-                    Button {
-                        showAllLines = true
-                    } label: {
-                        Text(tr("Show all %d lines", total))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Theme.accent)
-                            .padding(.vertical, 14)
-                            .padding(.horizontal, 20)
+                    if !showAllLines && total > initialLineLimit {
+                        Button {
+                            showAllLines = true
+                            layoutMetrics = DiffLayoutMetrics.measure(lines: result.lines)
+                        } label: {
+                            Text(tr("Show all %d lines", total))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Theme.accent)
+                                .padding(.vertical, 14)
+                                .padding(.horizontal, 20)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
+                .frame(width: contentWidth, alignment: .leading)
+                .padding(.vertical, 8)
             }
-            .padding(.vertical, 8)
         }
     }
 
     private func loadDiff() async {
         computed = nil
+        layoutMetrics = .empty
         errorMessage = nil
 
         guard let activeDiff else { return }
@@ -203,12 +215,24 @@ struct DiffViewerSheet: View {
                 return
             }
 
-            computed = try JSONDecoder().decode(DiffResultPayload.self, from: data)
+            let decoded = try JSONDecoder().decode(DiffResultPayload.self, from: data)
+            let visible = showAllLines ? decoded.lines : Array(decoded.lines.prefix(initialLineLimit))
+
+            layoutMetrics = DiffLayoutMetrics.measure(lines: visible)
+            computed = decoded
         } catch let err as MobileError {
             errorMessage = err.friendlyMessage
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    static func displayText(_ raw: String) -> String {
+        if raw.contains("\t") {
+            return raw.replacingOccurrences(of: "\t", with: "    ")
+        }
+
+        return raw
     }
 
     private func prefixSymbol(_ kind: String) -> String {
@@ -236,5 +260,58 @@ struct DiffViewerSheet: View {
         case "gap": Theme.secondary
         default: Theme.ink
         }
+    }
+}
+
+private struct DiffLayoutMetrics {
+    let lineNumberWidth: CGFloat
+    let minContentWidth: CGFloat
+
+    static let empty = DiffLayoutMetrics(lineNumberWidth: 34, minContentWidth: 0)
+
+    static func measure(lines: [MobileDiffLine]) -> DiffLayoutMetrics {
+        let maxLineNum = lines.reduce(0) { acc, line in
+            max(acc, Int(line.oldLine ?? 0), Int(line.newLine ?? 0))
+        }
+
+        let digitCount = max(3, String(max(1, maxLineNum)).count)
+        let lineNumFont = UIFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        let digitWidth = ceil(("8" as NSString).size(withAttributes: [.font: lineNumFont]).width)
+        let lineNumberWidth = max(30, ceil(CGFloat(digitCount) * digitWidth) + 8)
+
+        let codeFont = UIFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+
+        let candidates = lines
+            .map { line -> (text: String, weight: Int) in
+                let expanded = DiffViewerSheet.displayText(line.text)
+
+                let weight = expanded.unicodeScalars.reduce(0) { sum, scalar in
+                    sum + (scalar.isASCII ? 1 : 2)
+                }
+
+                return (expanded, weight)
+            }
+            .sorted { $0.weight > $1.weight }
+            .prefix(16)
+
+        var maxTextWidth: CGFloat = 0
+
+        for candidate in candidates {
+            let width = ceil((candidate.text as NSString).size(withAttributes: [.font: codeFont]).width)
+
+            if width > maxTextWidth {
+                maxTextWidth = width
+            }
+        }
+
+        // Row horizontal budget:
+        // leading padding (6) + oldLine + gap (4) + newLine + gap (6)
+        // + prefix (14) + code text + trailing padding/spacer (28) + safety slack (12)
+        let fixedWidth = 6 + lineNumberWidth + 4 + lineNumberWidth + 6 + 14 + 28 + 12
+
+        return DiffLayoutMetrics(
+            lineNumberWidth: lineNumberWidth,
+            minContentWidth: fixedWidth + maxTextWidth
+        )
     }
 }
