@@ -24,6 +24,7 @@ use nmd_updater::{
     UpdaterError, check_for_update, current_install_dir, current_target_key, download_and_verify,
     is_install_dir_writable, resolve_feed_base_url,
 };
+use tokio::fs as tokio_fs;
 use tokio::sync::mpsc;
 use tokio::task::JoinError;
 use tracing::{info, warn};
@@ -424,26 +425,37 @@ impl UpdaterController {
         let channel = self.state.channel;
         let current_version = self.config.current_version.clone();
         let target_key = self.config.target_key.clone();
+        let checked_archive_path = self.downloaded_archive.clone();
+        let archive_path_for_probe = checked_archive_path.clone();
 
         self.spawn_op(
             op_seq,
             cx,
             async move {
-                check_for_update(
+                let outcome = check_for_update(
                     &feed_base_url,
                     channel,
                     &current_version,
                     &target_key,
                     &APP_UPDATE_POLICY,
                 )
-                .await
+                .await?;
+
+                let archive_exists = match (&outcome, archive_path_for_probe.as_ref()) {
+                    (CheckOutcome::Available(_), Some(path)) => tokio_fs::metadata(path)
+                        .await
+                        .is_ok_and(|meta| meta.is_file()),
+                    _ => false,
+                };
+
+                Ok((outcome, archive_exists))
             },
             |err| UpdaterError::Network(format!("update check failed: {err}")),
             move |controller, result, cx| {
                 controller.state.checked_at_ms = Some(now_ms());
 
                 match result {
-                    Ok(CheckOutcome::UpToDate) => {
+                    Ok((CheckOutcome::UpToDate, _)) => {
                         controller.available_update = None;
                         controller.downloaded_archive = None;
                         controller.state.release = None;
@@ -451,21 +463,18 @@ impl UpdaterController {
 
                         controller.clear_error();
                     }
-                    Ok(CheckOutcome::Available(update)) => {
+                    Ok((CheckOutcome::Available(update), archive_exists)) => {
                         let update = *update;
 
-                        let same_downloaded =
-                            controller
+                        let same_downloaded = archive_exists
+                            && controller.downloaded_archive == checked_archive_path
+                            && controller
                                 .available_update
                                 .as_ref()
                                 .is_some_and(|existing| {
                                     existing.release.version == update.release.version
                                         && existing.asset.sha256 == update.asset.sha256
-                                })
-                                && controller
-                                    .downloaded_archive
-                                    .as_ref()
-                                    .is_some_and(|path| path.is_file());
+                                });
 
                         controller.state.release = Some(update.release.clone());
                         controller.available_update = Some(update);
@@ -511,12 +520,41 @@ impl UpdaterController {
             return;
         };
 
-        if !self.is_target_install_writable() {
-            self.set_not_writable_error(cx);
+        // Reserve an operation sequence number and probe install-dir writability off the UI
+        // thread before emitting any Downloading state or progress bar.
+        self.active_op_seq = self.active_op_seq.saturating_add(1);
 
-            return;
-        }
+        let probe_seq = self.active_op_seq;
+        let install_dir = self.config.install_dir.clone();
+        let has_install_hook = self.config.install_hook.is_some();
 
+        self._op_task = Some(cx.spawn(async move |this, cx| {
+            let writable = cx
+                .background_executor()
+                .spawn(async move { check_install_dir_writable(install_dir, has_install_hook) })
+                .await;
+
+            let _ = this.update(cx, |controller, cx| {
+                if controller.active_op_seq != probe_seq {
+                    return;
+                }
+
+                if !writable {
+                    controller.set_not_writable_error(cx);
+
+                    return;
+                }
+
+                controller.start_download_after_writable_check(update, cx);
+            });
+        }));
+    }
+
+    fn start_download_after_writable_check(
+        &mut self,
+        update: AvailableUpdate,
+        cx: &mut Context<Self>,
+    ) {
         let op_seq = self.begin_op(AppUpdateStatus::Downloading, true);
 
         let cancel = Arc::new(AtomicBool::new(false));
@@ -714,22 +752,45 @@ impl UpdaterController {
             return;
         };
 
-        if !self.is_target_install_writable() {
-            self.set_not_writable_error(cx);
+        self.active_op_seq = self.active_op_seq.saturating_add(1);
 
-            return;
-        }
-
-        let op_seq = self.begin_op(AppUpdateStatus::Installing, true);
-
-        cx.notify();
-
+        let probe_seq = self.active_op_seq;
+        let probe_install_dir = Some(install_dir.clone());
+        let has_install_hook = self.config.install_hook.is_some();
         let staging_dir = self.config.updates_dir.join("staging");
         let install_hook = self.config.install_hook.clone();
         let quit_on_install = self.config.quit_on_install;
         let bridge = self.store.read(cx).runtime().clone();
 
         self._op_task = Some(cx.spawn(async move |this, cx| {
+            let writable = cx
+                .background_executor()
+                .spawn(
+                    async move { check_install_dir_writable(probe_install_dir, has_install_hook) },
+                )
+                .await;
+
+            let op_seq = match this.update(cx, |controller, cx| {
+                if controller.active_op_seq != probe_seq {
+                    return None;
+                }
+
+                if !writable {
+                    controller.set_not_writable_error(cx);
+
+                    return None;
+                }
+
+                let op_seq = controller.begin_op(AppUpdateStatus::Installing, true);
+
+                cx.notify();
+
+                Some(op_seq)
+            }) {
+                Ok(Some(seq)) => seq,
+                _ => return,
+            };
+
             // Wait for any synchronous observer flush (e.g. composer drafts flushed on `Installing`)
             // to commit to SQLite before launching the updated binary.
             bridge.flush_db().await;
@@ -846,31 +907,6 @@ impl UpdaterController {
             )
     }
 
-    fn is_target_install_writable(&self) -> bool {
-        if self.config.install_hook.is_some() {
-            return self
-                .config
-                .install_dir
-                .as_deref()
-                .is_some_and(is_install_dir_writable);
-        }
-
-        #[cfg(target_os = "linux")]
-        {
-            return current_appimage_path()
-                .and_then(|path| path.parent().map(is_install_dir_writable))
-                .unwrap_or(false);
-        }
-
-        #[cfg(not(target_os = "linux"))]
-        {
-            self.config
-                .install_dir
-                .as_deref()
-                .is_some_and(is_install_dir_writable)
-        }
-    }
-
     fn set_not_writable_error(&mut self, cx: &mut Context<Self>) {
         let dir_hint = self
             .config
@@ -920,6 +956,24 @@ impl UpdaterController {
             }
             _ => None,
         }
+    }
+}
+
+fn check_install_dir_writable(install_dir: Option<PathBuf>, has_install_hook: bool) -> bool {
+    if has_install_hook {
+        return install_dir.as_deref().is_some_and(is_install_dir_writable);
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        return current_appimage_path()
+            .and_then(|path| path.parent().map(is_install_dir_writable))
+            .unwrap_or(false);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        install_dir.as_deref().is_some_and(is_install_dir_writable)
     }
 }
 

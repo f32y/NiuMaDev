@@ -64,6 +64,56 @@ enum OpenSessionsSelect {
     Provider,
 }
 
+struct CandidateSearchText {
+    title_lower: String,
+    id_lower: String,
+    backend_lower: String,
+    cwd_lower: String,
+    snippet_lower: String,
+}
+
+impl CandidateSearchText {
+    fn from_candidate(candidate: &ExternalChatCandidate) -> Self {
+        Self {
+            title_lower: candidate.title.to_ascii_lowercase(),
+            id_lower: candidate.external_chat_id.as_str().to_ascii_lowercase(),
+            backend_lower: candidate.backend_id.to_ascii_lowercase(),
+            cwd_lower: candidate
+                .cwd
+                .as_deref()
+                .unwrap_or_default()
+                .to_ascii_lowercase(),
+            snippet_lower: candidate
+                .preview_snippet
+                .as_deref()
+                .unwrap_or_default()
+                .to_ascii_lowercase(),
+        }
+    }
+
+    fn matches_all(&self, tokens: &[String]) -> bool {
+        tokens.iter().all(|tok| {
+            self.title_lower.contains(tok)
+                || self.id_lower.contains(tok)
+                || self.backend_lower.contains(tok)
+                || self.cwd_lower.contains(tok)
+                || self.snippet_lower.contains(tok)
+        })
+    }
+}
+
+struct FilteredSessionsCache {
+    candidates_rev: u64,
+    providers_rev: u64,
+    query: String,
+    source_filter: SourceFilter,
+    show_all_folders: bool,
+    filtered_indices: Vec<usize>,
+    source_counts: [usize; 5],
+    has_provider_by_kind: [bool; 5],
+    importable_all_count: usize,
+}
+
 pub(crate) struct ExternalSessionsSettingsPanel {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
@@ -73,6 +123,9 @@ pub(crate) struct ExternalSessionsSettingsPanel {
     source_filter: SourceFilter,
     show_all_folders: bool,
     candidates: Vec<ExternalChatCandidate>,
+    candidate_search_index: Vec<CandidateSearchText>,
+    candidates_rev: u64,
+    filtered_cache: Option<FilteredSessionsCache>,
     scanning: bool,
     syncing_remote: bool,
     importing: bool,
@@ -198,6 +251,9 @@ impl ExternalSessionsSettingsPanel {
             source_filter: SourceFilter::All,
             show_all_folders: false,
             candidates: Vec::new(),
+            candidate_search_index: Vec::new(),
+            candidates_rev: 0,
+            filtered_cache: None,
             scanning: false,
             syncing_remote: false,
             importing: false,
@@ -270,11 +326,22 @@ impl ExternalSessionsSettingsPanel {
             .cloned()
     }
 
+    fn set_candidates(&mut self, next: Vec<ExternalChatCandidate>) {
+        self.candidate_search_index = next
+            .iter()
+            .map(CandidateSearchText::from_candidate)
+            .collect();
+
+        self.candidates = next;
+        self.candidates_rev = self.candidates_rev.wrapping_add(1);
+        self.filtered_cache = None;
+    }
+
     fn trigger_disk_scan(&mut self, cx: &mut Context<Self>) {
         self.refresh_tombstone_count_async(cx);
 
         let Some(workspace) = self.current_workspace(cx) else {
-            self.candidates.clear();
+            self.set_candidates(Vec::new());
 
             self.selected_key = None;
 
@@ -310,7 +377,8 @@ impl ExternalSessionsSettingsPanel {
                 }
 
                 this.scanning = false;
-                this.candidates = candidates;
+
+                this.set_candidates(candidates);
 
                 this.refresh_tombstone_count_async(cx);
                 this.prune_selection_state(cx);
@@ -359,7 +427,7 @@ impl ExternalSessionsSettingsPanel {
                         return;
                     }
 
-                    this.candidates = merged;
+                    this.set_candidates(merged);
 
                     this.prune_selection_state(cx);
 
@@ -374,14 +442,22 @@ impl ExternalSessionsSettingsPanel {
 
         self.checked_keys.retain(|key| valid_keys.contains(key));
 
-        let filtered = self.filtered_candidates();
+        self.ensure_filtered_cache(cx);
 
-        if self
-            .selected_key
+        let filtered_indices = &self
+            .filtered_cache
             .as_ref()
-            .is_none_or(|key| !filtered.iter().any(|c| &candidate_key(c) == key))
-        {
-            self.selected_key = filtered.first().map(candidate_key);
+            .expect("filtered cache populated above")
+            .filtered_indices;
+
+        if self.selected_key.as_ref().is_none_or(|key| {
+            !filtered_indices
+                .iter()
+                .any(|&idx| &candidate_key(&self.candidates[idx]) == key)
+        }) {
+            self.selected_key = filtered_indices
+                .first()
+                .map(|&idx| candidate_key(&self.candidates[idx]));
         }
 
         if let Some(key) = self.selected_key.clone() {
@@ -389,54 +465,86 @@ impl ExternalSessionsSettingsPanel {
         }
     }
 
-    fn filtered_candidates(&self) -> Vec<ExternalChatCandidate> {
-        let tokens: Vec<String> = self
-            .query
-            .split_whitespace()
-            .map(|token| token.to_ascii_lowercase())
-            .collect();
+    fn ensure_filtered_cache(&mut self, cx: &App) -> &FilteredSessionsCache {
+        let store = self.store.read(cx);
+        let providers_rev = store.providers_revision();
 
-        self.candidates
-            .iter()
-            .filter(|candidate| {
+        let valid = self.filtered_cache.as_ref().is_some_and(|cache| {
+            cache.candidates_rev == self.candidates_rev
+                && cache.providers_rev == providers_rev
+                && cache.source_filter == self.source_filter
+                && cache.show_all_folders == self.show_all_folders
+                && cache.query == self.query
+        });
+
+        if !valid {
+            let mut has_provider_by_kind = [false; 5];
+
+            for provider in store.providers() {
+                if provider.enabled {
+                    has_provider_by_kind[provider_kind_index(provider.kind())] = true;
+                }
+            }
+
+            let tokens: Vec<String> = self
+                .query
+                .split_whitespace()
+                .map(str::to_ascii_lowercase)
+                .collect();
+
+            let mut source_counts = [0usize; 5];
+            let mut filtered_indices = Vec::new();
+            let mut importable_all_count = 0usize;
+
+            for (idx, candidate) in self.candidates.iter().enumerate() {
                 if !self.show_all_folders && !candidate.cwd_matches_workspace {
-                    return false;
+                    continue;
+                }
+
+                source_counts[0] += 1;
+
+                match candidate.source {
+                    ExternalChatSource::Antigravity => source_counts[1] += 1,
+                    ExternalChatSource::Claude => source_counts[2] += 1,
+                    ExternalChatSource::Codex => source_counts[3] += 1,
+                    ExternalChatSource::Acp => source_counts[4] += 1,
                 }
 
                 if !self.source_filter.matches(candidate) {
-                    return false;
+                    continue;
                 }
 
-                if tokens.is_empty() {
-                    return true;
+                if !tokens.is_empty() && !self.candidate_search_index[idx].matches_all(&tokens) {
+                    continue;
                 }
 
-                let hay_title = candidate.title.to_ascii_lowercase();
-                let hay_id = candidate.external_chat_id.as_str().to_ascii_lowercase();
-                let hay_backend = candidate.backend_id.to_ascii_lowercase();
+                if candidate.cwd_matches_workspace
+                    && !candidate.was_deleted
+                    && !candidate.already_imported
+                    && has_provider_by_kind[provider_kind_index(candidate.provider_kind)]
+                {
+                    importable_all_count += 1;
+                }
 
-                let hay_cwd = candidate
-                    .cwd
-                    .as_deref()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
+                filtered_indices.push(idx);
+            }
 
-                let hay_snippet = candidate
-                    .preview_snippet
-                    .as_deref()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
+            self.filtered_cache = Some(FilteredSessionsCache {
+                candidates_rev: self.candidates_rev,
+                providers_rev,
+                query: self.query.clone(),
+                source_filter: self.source_filter,
+                show_all_folders: self.show_all_folders,
+                filtered_indices,
+                source_counts,
+                has_provider_by_kind,
+                importable_all_count,
+            });
+        }
 
-                tokens.iter().all(|tok| {
-                    hay_title.contains(tok)
-                        || hay_id.contains(tok)
-                        || hay_backend.contains(tok)
-                        || hay_cwd.contains(tok)
-                        || hay_snippet.contains(tok)
-                })
-            })
-            .cloned()
-            .collect()
+        self.filtered_cache
+            .as_ref()
+            .expect("filtered cache populated above")
     }
 
     fn ensure_preview_loaded(&mut self, key: &CandidateKey, cx: &mut Context<Self>) {
@@ -557,25 +665,31 @@ impl ExternalSessionsSettingsPanel {
     }
 
     fn toggle_checked_at(&mut self, filtered_idx: usize, shift: bool, cx: &mut Context<Self>) {
-        let filtered = self.filtered_candidates();
+        self.ensure_filtered_cache(cx);
 
-        let Some(target) = filtered.get(filtered_idx) else {
+        let filtered_indices = &self
+            .filtered_cache
+            .as_ref()
+            .expect("filtered cache populated above")
+            .filtered_indices;
+
+        let Some(&target_idx) = filtered_indices.get(filtered_idx) else {
             return;
         };
 
-        let key = candidate_key(target);
+        let key = candidate_key(&self.candidates[target_idx]);
 
         if shift && let Some(anchor) = self.last_checked_anchor {
             let start = anchor.min(filtered_idx);
 
             let end = anchor
                 .max(filtered_idx)
-                .min(filtered.len().saturating_sub(1));
+                .min(filtered_indices.len().saturating_sub(1));
 
             let next_checked = !self.checked_keys.contains(&key);
 
-            for entry in &filtered[start..=end] {
-                let entry_key = candidate_key(entry);
+            for &cand_idx in &filtered_indices[start..=end] {
+                let entry_key = candidate_key(&self.candidates[cand_idx]);
 
                 if next_checked {
                     self.checked_keys.insert(entry_key);
@@ -593,20 +707,29 @@ impl ExternalSessionsSettingsPanel {
     }
 
     fn toggle_select_all_filtered(&mut self, cx: &mut Context<Self>) {
-        let filtered = self.filtered_candidates();
+        self.ensure_filtered_cache(cx);
 
-        let all_selected = !filtered.is_empty()
-            && filtered
-                .iter()
-                .all(|candidate| self.checked_keys.contains(&candidate_key(candidate)));
+        let filtered_indices = &self
+            .filtered_cache
+            .as_ref()
+            .expect("filtered cache populated above")
+            .filtered_indices;
+
+        let all_selected = !filtered_indices.is_empty()
+            && filtered_indices.iter().all(|&idx| {
+                self.checked_keys
+                    .contains(&candidate_key(&self.candidates[idx]))
+            });
 
         if all_selected {
-            for candidate in &filtered {
-                self.checked_keys.remove(&candidate_key(candidate));
+            for &idx in filtered_indices {
+                self.checked_keys
+                    .remove(&candidate_key(&self.candidates[idx]));
             }
         } else {
-            for candidate in &filtered {
-                self.checked_keys.insert(candidate_key(candidate));
+            for &idx in filtered_indices {
+                self.checked_keys
+                    .insert(candidate_key(&self.candidates[idx]));
             }
         }
 
@@ -736,9 +859,19 @@ impl ExternalSessionsSettingsPanel {
                 .cloned()
                 .collect()
         } else {
-            self.filtered_candidates()
-                .into_iter()
+            self.ensure_filtered_cache(cx);
+
+            let filtered_indices = &self
+                .filtered_cache
+                .as_ref()
+                .expect("filtered cache populated above")
+                .filtered_indices;
+
+            filtered_indices
+                .iter()
+                .map(|&idx| &self.candidates[idx])
                 .filter(|c| c.cwd_matches_workspace && !c.was_deleted && !c.already_imported)
+                .cloned()
                 .collect()
         };
 
@@ -1074,38 +1207,11 @@ impl ExternalSessionsSettingsPanel {
 
     fn render_filter_strip(
         &self,
-        filtered: &[ExternalChatCandidate],
+        cache: &FilteredSessionsCache,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-
-        let scoped: Vec<&ExternalChatCandidate> = self
-            .candidates
-            .iter()
-            .filter(|c| self.show_all_folders || c.cwd_matches_workspace)
-            .collect();
-
-        let count_all = scoped.len();
-
-        let count_ag = scoped
-            .iter()
-            .filter(|c| c.source == ExternalChatSource::Antigravity)
-            .count();
-
-        let count_claude = scoped
-            .iter()
-            .filter(|c| c.source == ExternalChatSource::Claude)
-            .count();
-
-        let count_codex = scoped
-            .iter()
-            .filter(|c| c.source == ExternalChatSource::Codex)
-            .count();
-
-        let count_acp = scoped
-            .iter()
-            .filter(|c| c.source == ExternalChatSource::Acp)
-            .count();
+        let [count_all, count_ag, count_claude, count_codex, count_acp] = cache.source_counts;
 
         let pills: Vec<(SourceFilter, SharedString, usize)> = vec![
             (
@@ -1176,11 +1282,13 @@ impl ExternalSessionsSettingsPanel {
                     .text_color(fg)
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _ev, _window, cx| {
-                        this.source_filter = filter;
+                        if this.source_filter != filter {
+                            this.source_filter = filter;
 
-                        this.prune_selection_state(cx);
+                            this.prune_selection_state(cx);
 
-                        cx.notify();
+                            cx.notify();
+                        }
                     }))
                     .child(label)
                     .child(
@@ -1192,22 +1300,14 @@ impl ExternalSessionsSettingsPanel {
             );
         }
 
-        let all_checked = !filtered.is_empty()
-            && filtered
-                .iter()
-                .all(|c| self.checked_keys.contains(&candidate_key(c)));
+        let all_checked = !cache.filtered_indices.is_empty()
+            && cache.filtered_indices.iter().all(|&idx| {
+                self.checked_keys
+                    .contains(&candidate_key(&self.candidates[idx]))
+            });
 
         let checked_count = self.checked_keys.len();
-
-        let importable_all_count = filtered
-            .iter()
-            .filter(|c| {
-                c.cwd_matches_workspace
-                    && !c.was_deleted
-                    && !c.already_imported
-                    && !self.matching_providers(c, cx).is_empty()
-            })
-            .count();
+        let importable_all_count = cache.importable_all_count;
 
         let bulk_spec = if checked_count > 0 {
             Some((
@@ -1266,7 +1366,7 @@ impl ExternalSessionsSettingsPanel {
             .child(
                 Checkbox::new("external-sessions-select-all", all_checked)
                     .label(tr!(cx, "external_sessions.select_all"))
-                    .disabled(filtered.is_empty())
+                    .disabled(cache.filtered_indices.is_empty())
                     .on_toggle(cx.listener(|this, _checked, _window, cx| {
                         this.toggle_select_all_filtered(cx);
                     })),
@@ -1293,7 +1393,7 @@ impl ExternalSessionsSettingsPanel {
 
     fn render_candidate_list(
         &self,
-        filtered: &[ExternalChatCandidate],
+        cache: &FilteredSessionsCache,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -1301,7 +1401,7 @@ impl ExternalSessionsSettingsPanel {
 
         let mut list = div().flex().flex_col().gap(px(4.0)).p(px(10.0)).w_full();
 
-        if self.scanning && filtered.is_empty() {
+        if self.scanning && cache.filtered_indices.is_empty() {
             list = list.child(
                 div()
                     .flex()
@@ -1314,7 +1414,7 @@ impl ExternalSessionsSettingsPanel {
                     .child(Spinner::new().size(px(14.0)))
                     .child(tr!(cx, "external_sessions.scanning")),
             );
-        } else if filtered.is_empty() {
+        } else if cache.filtered_indices.is_empty() {
             list = list.child(
                 div()
                     .flex()
@@ -1340,11 +1440,14 @@ impl ExternalSessionsSettingsPanel {
         } else {
             let hover_bg = theme.bg_control;
 
-            for (idx, candidate) in filtered.iter().enumerate() {
+            for (idx, &cand_idx) in cache.filtered_indices.iter().enumerate() {
+                let candidate = &self.candidates[cand_idx];
                 let key = candidate_key(candidate);
                 let is_selected = self.selected_key.as_ref() == Some(&key);
                 let is_checked = self.checked_keys.contains(&key);
-                let has_provider = !self.matching_providers(candidate, cx).is_empty();
+
+                let has_provider =
+                    cache.has_provider_by_kind[provider_kind_index(candidate.provider_kind)];
 
                 let logo = resolve_provider_logo(
                     Some(candidate.provider_kind),
@@ -1969,7 +2072,12 @@ impl Render for ExternalSessionsSettingsPanel {
                 .into_any_element();
         }
 
-        let filtered = self.filtered_candidates();
+        self.ensure_filtered_cache(cx);
+
+        let cache = self
+            .filtered_cache
+            .as_ref()
+            .expect("filtered cache populated above");
 
         div()
             .debug_selector(|| "settings-external-sessions-panel".to_string())
@@ -1978,7 +2086,7 @@ impl Render for ExternalSessionsSettingsPanel {
             .size_full()
             .overflow_hidden()
             .child(self.render_toolbar(workspace.as_ref(), &workspaces, cx))
-            .child(self.render_filter_strip(&filtered, cx))
+            .child(self.render_filter_strip(cache, cx))
             .child(Divider::horizontal())
             .child(
                 div()
@@ -1987,7 +2095,7 @@ impl Render for ExternalSessionsSettingsPanel {
                     .min_h_0()
                     .w_full()
                     .overflow_hidden()
-                    .child(self.render_candidate_list(&filtered, cx))
+                    .child(self.render_candidate_list(cache, cx))
                     .child(self.render_detail_pane(workspace.as_ref(), cx)),
             )
             .into_any_element()

@@ -57,17 +57,24 @@ pub(crate) fn clipboard_has_attachable_media(item: &ClipboardItem) -> bool {
     })
 }
 
-pub(crate) fn classify_clipboard_item(item: &ClipboardItem) -> ClipboardMediaAction {
+pub(crate) fn classify_clipboard_item(item: ClipboardItem) -> ClipboardMediaAction {
     let mut paths = Vec::new();
-    let mut seen: HashSet<&Path> = HashSet::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut first_image = None;
 
-    for entry in &item.entries {
-        if let ClipboardEntry::ExternalPaths(external) = entry {
-            for path in external.paths() {
-                if seen.insert(path.as_path()) {
-                    paths.push(path.clone());
+    for entry in item.entries {
+        match entry {
+            ClipboardEntry::ExternalPaths(external) => {
+                for path in external.paths() {
+                    if seen.insert(path.clone()) {
+                        paths.push(path.clone());
+                    }
                 }
             }
+            ClipboardEntry::Image(image) if first_image.is_none() => {
+                first_image = Some(image);
+            }
+            ClipboardEntry::Image(_) | ClipboardEntry::String(_) => {}
         }
     }
 
@@ -75,10 +82,8 @@ pub(crate) fn classify_clipboard_item(item: &ClipboardItem) -> ClipboardMediaAct
         return ClipboardMediaAction::Paths(paths);
     }
 
-    for entry in &item.entries {
-        if let ClipboardEntry::Image(image) = entry {
-            return ClipboardMediaAction::Image(image.clone());
-        }
+    if let Some(image) = first_image {
+        return ClipboardMediaAction::Image(image);
     }
 
     ClipboardMediaAction::None
@@ -378,7 +383,7 @@ mod tests {
             ],
         };
 
-        match classify_clipboard_item(&item) {
+        match classify_clipboard_item(item) {
             ClipboardMediaAction::Paths(paths) => assert_eq!(paths, vec![a, b]),
             other => panic!("expected Paths, got {other:?}"),
         }
@@ -394,14 +399,14 @@ mod tests {
         };
 
         assert!(matches!(
-            classify_clipboard_item(&img_item),
+            classify_clipboard_item(img_item),
             ClipboardMediaAction::Image(img) if img.format == ImageFormat::Png
         ));
 
         let text_only = ClipboardItem::new_string("hello".to_string());
 
         assert!(matches!(
-            classify_clipboard_item(&text_only),
+            classify_clipboard_item(text_only),
             ClipboardMediaAction::None
         ));
     }

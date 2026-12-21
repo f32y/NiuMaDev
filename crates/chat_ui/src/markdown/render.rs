@@ -16,6 +16,7 @@ use nmd_protocol::chat::BlobRef;
 use nmd_ui::{
     ActiveTheme, FileIcon, HorizontalScrollArea, Icon, IconName, Spinner, Theme, tooltip_text,
 };
+use rustc_hash::FxHashMap;
 
 use super::inline_math::InlineMathTextElement;
 use super::parser::{
@@ -31,7 +32,7 @@ use crate::diff_stats::short_display_path;
 use crate::highlight::{HighlightRequest, peek_or_queue_code_highlight_with_digest};
 use crate::image_cache::{
     ImageContextMenuHandler, ImageDecodeRequest, ImageGalleryItem, ImageOpenHandler,
-    ImageSourceRef, InlineImageRenderOpts, MarkdownImageTarget, classify_markdown_image_src,
+    ImageSourceRef, InlineImageRenderOpts, MarkdownImageTarget, classify_markdown_image_shared,
     compute_inline_display_size, is_previewable_image_path, render_inline_image_gallery,
 };
 use crate::math::{MathCacheEntry, MathRenderRequest, pack_math_fg_rgba, peek_or_queue_math};
@@ -50,6 +51,7 @@ pub struct MarkdownRenderContext<'a> {
     pub local_media_epoch: u64,
     pub auto_load_external_images: bool,
     pub message_image_gallery: Option<Rc<[ImageGalleryItem]>>,
+    pub(crate) resolved_markdown_images: Option<&'a FxHashMap<usize, ResolvedMarkdownImage>>,
     pub expanded_code_blocks: &'a HashSet<SharedString>,
     pub markdown_view_toggles: Option<&'a HashSet<SharedString>>,
     pub selection: Option<&'a SelectionRenderContext<'a>>,
@@ -374,16 +376,22 @@ fn render_markdown_block(
         MarkdownBlock::Image {
             alt,
             src,
+            src_digest,
             dark_src,
+            dark_src_digest,
             light_src,
+            light_src_digest,
             href,
             authored_width_px,
             authored_height_px,
         } => render_markdown_image(
             alt,
             src,
+            *src_digest,
             dark_src.as_ref(),
+            *dark_src_digest,
             light_src.as_ref(),
+            *light_src_digest,
             href.as_ref(),
             *authored_width_px,
             *authored_height_px,
@@ -407,24 +415,41 @@ fn render_markdown_block(
 
 fn select_themed_image_src<'a>(
     src: &'a SharedString,
+    src_digest: Option<ContentDigest>,
     dark_src: Option<&'a SharedString>,
+    dark_src_digest: Option<ContentDigest>,
     light_src: Option<&'a SharedString>,
+    light_src_digest: Option<ContentDigest>,
     is_dark: bool,
-) -> &'a str {
-    let themed = if is_dark { dark_src } else { light_src };
+) -> (&'a SharedString, Option<ContentDigest>) {
+    let (themed, themed_digest) = if is_dark {
+        (dark_src, dark_src_digest)
+    } else {
+        (light_src, light_src_digest)
+    };
 
-    themed
-        .map(SharedString::as_ref)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .unwrap_or_else(|| src.as_ref())
+    if let Some(candidate) = themed
+        && !candidate.trim().is_empty()
+    {
+        return (candidate, themed_digest);
+    }
+
+    (src, src_digest)
 }
 
-enum ResolvedMarkdownImage {
+#[derive(Clone)]
+pub(crate) enum ResolvedMarkdownImage {
     Inline(ImageGalleryItem),
     LocalFileLink { path: SharedString },
     ExternalCard { img_url: SharedString },
     Invalid,
+}
+
+/// Pre-resolved message-wide lightbox gallery and per-block Markdown image classifications so
+/// `render_markdown_image` never resolves or hashes the same image twice in one frame.
+pub(crate) struct MessageImageBundle {
+    pub gallery: Option<Rc<[ImageGalleryItem]>>,
+    pub resolved_blocks: FxHashMap<usize, ResolvedMarkdownImage>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -433,8 +458,11 @@ fn resolve_markdown_image(
     block_idx: usize,
     alt: &SharedString,
     src: &SharedString,
+    src_digest: Option<ContentDigest>,
     dark_src: Option<&SharedString>,
+    dark_src_digest: Option<ContentDigest>,
     light_src: Option<&SharedString>,
+    light_src_digest: Option<ContentDigest>,
     authored_width_px: Option<u32>,
     authored_height_px: Option<u32>,
     workspace_root: Option<&str>,
@@ -442,9 +470,17 @@ fn resolve_markdown_image(
     auto_load_external_images: bool,
     markdown_view_toggles: Option<&HashSet<SharedString>>,
 ) -> ResolvedMarkdownImage {
-    let effective_src = select_themed_image_src(src, dark_src, light_src, is_dark);
+    let (effective_src, effective_digest) = select_themed_image_src(
+        src,
+        src_digest,
+        dark_src,
+        dark_src_digest,
+        light_src,
+        light_src_digest,
+        is_dark,
+    );
 
-    match classify_markdown_image_src(effective_src, workspace_root) {
+    match classify_markdown_image_shared(effective_src, effective_digest, workspace_root) {
         Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile { path }))
             if !is_previewable_image_path(path.as_ref()) =>
         {
@@ -481,9 +517,10 @@ fn resolve_markdown_image(
 }
 
 /// Collects all renderable inline images across a message's Markdown blocks and trailing response
-/// image blobs into a single deduplicated gallery for Lightbox navigation.
+/// image blobs into a single deduplicated gallery for Lightbox navigation, also caching per-block
+/// image resolutions for reuse during the same frame.
 ///
-/// Returns `None` without heap allocation when the message contains no renderable inline images.
+/// Returns `None` without heap allocation when the message contains no images.
 pub(crate) fn collect_message_image_gallery<'a>(
     row_key: &str,
     blocks: impl Iterator<Item = &'a MarkdownBlock>,
@@ -492,8 +529,9 @@ pub(crate) fn collect_message_image_gallery<'a>(
     is_dark: bool,
     auto_load_external_images: bool,
     markdown_view_toggles: Option<&HashSet<SharedString>>,
-) -> Option<Rc<[ImageGalleryItem]>> {
+) -> Option<MessageImageBundle> {
     let mut items: Vec<ImageGalleryItem> = Vec::new();
+    let mut resolved_blocks: FxHashMap<usize, ResolvedMarkdownImage> = FxHashMap::default();
 
     for (block_idx, block) in blocks.enumerate() {
         collect_block_gallery_images(
@@ -505,6 +543,7 @@ pub(crate) fn collect_message_image_gallery<'a>(
             auto_load_external_images,
             markdown_view_toggles,
             &mut items,
+            &mut resolved_blocks,
         );
     }
 
@@ -519,7 +558,14 @@ pub(crate) fn collect_message_image_gallery<'a>(
         }
     }
 
-    (!items.is_empty()).then(|| Rc::from(items))
+    if items.is_empty() && resolved_blocks.is_empty() {
+        return None;
+    }
+
+    Some(MessageImageBundle {
+        gallery: (!items.is_empty()).then(|| Rc::from(items)),
+        resolved_blocks,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -532,34 +578,46 @@ fn collect_block_gallery_images(
     auto_load_external_images: bool,
     markdown_view_toggles: Option<&HashSet<SharedString>>,
     out: &mut Vec<ImageGalleryItem>,
+    resolved_blocks: &mut FxHashMap<usize, ResolvedMarkdownImage>,
 ) {
     match block {
         MarkdownBlock::Image {
             alt,
             src,
+            src_digest,
             dark_src,
+            dark_src_digest,
             light_src,
+            light_src_digest,
             authored_width_px,
             authored_height_px,
             ..
         } => {
-            if let ResolvedMarkdownImage::Inline(item) = resolve_markdown_image(
+            let resolved = resolve_markdown_image(
                 row_key,
                 block_idx,
                 alt,
                 src,
+                *src_digest,
                 dark_src.as_ref(),
+                *dark_src_digest,
                 light_src.as_ref(),
+                *light_src_digest,
                 *authored_width_px,
                 *authored_height_px,
                 workspace_root,
                 is_dark,
                 auto_load_external_images,
                 markdown_view_toggles,
-            ) && !out.iter().any(|existing| existing.source == item.source)
+            );
+
+            if let ResolvedMarkdownImage::Inline(ref item) = resolved
+                && !out.iter().any(|existing| existing.source == item.source)
             {
-                out.push(item);
+                out.push(item.clone());
             }
+
+            resolved_blocks.insert(block_idx, resolved);
         }
         MarkdownBlock::BlockQuote(children) => {
             for (idx, child) in children.iter().enumerate() {
@@ -572,6 +630,7 @@ fn collect_block_gallery_images(
                     auto_load_external_images,
                     markdown_view_toggles,
                     out,
+                    resolved_blocks,
                 );
             }
         }
@@ -587,6 +646,7 @@ fn collect_block_gallery_images(
                         auto_load_external_images,
                         markdown_view_toggles,
                         out,
+                        resolved_blocks,
                     );
                 }
             }
@@ -603,6 +663,7 @@ fn collect_block_gallery_images(
                         auto_load_external_images,
                         markdown_view_toggles,
                         out,
+                        resolved_blocks,
                     );
                 }
             }
@@ -615,8 +676,11 @@ fn collect_block_gallery_images(
 fn render_markdown_image(
     alt: &SharedString,
     src: &SharedString,
+    src_digest: Option<ContentDigest>,
     dark_src: Option<&SharedString>,
+    dark_src_digest: Option<ContentDigest>,
     light_src: Option<&SharedString>,
+    light_src_digest: Option<ContentDigest>,
     href: Option<&SharedString>,
     authored_width_px: Option<u32>,
     authored_height_px: Option<u32>,
@@ -626,20 +690,28 @@ fn render_markdown_image(
     pending_images: &mut Vec<ImageDecodeRequest>,
     cx: &App,
 ) -> AnyElement {
-    let resolved = resolve_markdown_image(
-        ctx.row_key,
-        block_idx,
-        alt,
-        src,
-        dark_src,
-        light_src,
-        authored_width_px,
-        authored_height_px,
-        ctx.workspace_root,
-        theme.is_dark(),
-        ctx.auto_load_external_images,
-        ctx.markdown_view_toggles,
-    );
+    let resolved = ctx
+        .resolved_markdown_images
+        .and_then(|map| map.get(&block_idx).cloned())
+        .unwrap_or_else(|| {
+            resolve_markdown_image(
+                ctx.row_key,
+                block_idx,
+                alt,
+                src,
+                src_digest,
+                dark_src,
+                dark_src_digest,
+                light_src,
+                light_src_digest,
+                authored_width_px,
+                authored_height_px,
+                ctx.workspace_root,
+                theme.is_dark(),
+                ctx.auto_load_external_images,
+                ctx.markdown_view_toggles,
+            )
+        });
 
     match resolved {
         ResolvedMarkdownImage::Inline(item) => {
@@ -2379,8 +2451,10 @@ fn render_code_body_section(
             (preview, None)
         }
     } else if streaming_hidden_lines > 0 {
-        let tail =
-            build_streaming_code_tail_preview(code, line_count).unwrap_or_else(|| code.clone());
+        let tail = collapsed_preview
+            .cloned()
+            .or_else(|| build_streaming_code_tail_preview(code, line_count))
+            .unwrap_or_else(|| code.clone());
 
         (tail, None)
     } else {

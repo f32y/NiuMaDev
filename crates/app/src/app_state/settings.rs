@@ -1,6 +1,6 @@
 //! Preferences, appearance, themes, workspaces, trusts, keybindings, MCP servers, and providers mutations.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{Result, anyhow, bail};
 use gpui::{Context, Task};
@@ -831,6 +831,97 @@ impl AppState {
         provider.enabled = enabled;
 
         self.save_provider(provider, cx)
+    }
+
+    /// Saves multiple provider additions/updates and an optional default provider selection in
+    /// one background DB pass and one `AppState` settings notification.
+    pub fn apply_provider_batch(
+        &mut self,
+        mut providers: Vec<ProviderConfig>,
+        default_provider_id: Option<ProviderId>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Vec<ProviderConfig>>> {
+        for provider in &mut providers {
+            let trimmed_name = provider.name.trim().to_string();
+
+            if trimmed_name.is_empty() {
+                return Task::ready(Err(anyhow!("provider name must not be empty")));
+            }
+
+            provider.name = trimmed_name;
+        }
+
+        // Verify that applying this batch leaves at least one enabled provider.
+        let mut simulated_enabled: HashMap<ProviderId, bool> = self
+            .providers
+            .iter()
+            .map(|entry| (entry.id.clone(), entry.enabled))
+            .collect();
+
+        for provider in &providers {
+            simulated_enabled.insert(provider.id.clone(), provider.enabled);
+        }
+
+        if !simulated_enabled.values().any(|&enabled| enabled) {
+            return Task::ready(Err(anyhow!("at least one provider must remain enabled")));
+        }
+
+        if providers.is_empty() {
+            if let Some(default_id) = default_provider_id {
+                let _ = self.set_default_provider_id(default_id, cx);
+            }
+
+            return Task::ready(Ok(Vec::new()));
+        }
+
+        let save_fut = self.runtime.save_providers_batch(providers, cx);
+
+        cx.spawn(async move |this, cx| {
+            let saved_batch = save_fut.await?;
+
+            this.update(cx, |this, cx| {
+                for saved in &saved_batch {
+                    if let Some(slot) = this.providers.iter_mut().find(|entry| entry.id == saved.id)
+                    {
+                        *slot = saved.clone();
+                    } else {
+                        this.providers.push(saved.clone());
+                    }
+
+                    if !is_subscription_quota_provider(saved) {
+                        this.provider_quotas.remove(&saved.id);
+                        this.in_flight_quota_providers.remove(&saved.id);
+                    }
+                }
+
+                this.providers.sort_by(|left, right| {
+                    left.sort_order
+                        .cmp(&right.sort_order)
+                        .then_with(|| left.id.as_str().cmp(right.id.as_str()))
+                });
+
+                this.providers_revision = this.providers_revision.wrapping_add(1);
+
+                if let Some(default_id) = default_provider_id
+                    && this
+                        .provider_by_id(&default_id)
+                        .is_some_and(|provider| provider.enabled)
+                    && this.preferences.default_provider_id != default_id
+                {
+                    this.preferences.default_provider_id = default_id.clone();
+
+                    this.persist_preferences(AppPreferencesPatch {
+                        default_provider_id: Some(default_id),
+                        ..AppPreferencesPatch::default()
+                    });
+                }
+
+                this.ensure_valid_default_provider();
+                this.notify_changed(StateChange::SETTINGS, cx);
+
+                Ok(saved_batch)
+            })?
+        })
     }
 
     pub fn delete_provider(

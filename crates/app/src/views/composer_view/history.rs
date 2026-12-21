@@ -159,17 +159,6 @@ impl ComposerView {
             return;
         };
 
-        if let Some(live_prompts) = self
-            .bridge
-            .recent_user_prompts_if_active(&chat_id, MAX_PROMPT_HISTORY_ENTRIES)
-        {
-            self.history_by_chat.remove(&chat_id);
-            self.prompt_history.reset_with_entries(live_prompts);
-            self.sync_history_navigation_capture(cx);
-
-            return;
-        }
-
         if use_cache && let Some(cached) = self.history_by_chat.remove(&chat_id) {
             self.prompt_history.reset_with_entries(cached);
         } else {
@@ -180,12 +169,13 @@ impl ComposerView {
 
         let expected_gen = self.history_load_gen;
         let target_chat_id = chat_id.clone();
-        let bridge = self.bridge.clone();
+
+        let load_fut =
+            self.bridge
+                .load_recent_user_prompts(&chat_id, MAX_PROMPT_HISTORY_ENTRIES, cx);
 
         cx.spawn(async move |this, cx| {
-            let loaded = bridge
-                .load_recent_user_prompts(&chat_id, MAX_PROMPT_HISTORY_ENTRIES)
-                .await;
+            let loaded = load_fut.await;
 
             let Ok(prompts) = loaded else {
                 return;

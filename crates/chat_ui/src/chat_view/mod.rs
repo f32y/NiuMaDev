@@ -57,8 +57,8 @@ use crate::mermaid::{
     MermaidLightboxRequest, dispatch_mermaid_requests, flush_pending_mermaid_gpu_drops,
 };
 use crate::minimap::{
-    ActiveTurnQuery, MINIMAP_MIN_TURNS, MINIMAP_OVERLAY_WIDTH_PX, MinimapSyncState, MinimapTurn,
-    MinimapView, resolve_active_turn_index,
+    ActiveTurnQuery, MINIMAP_MIN_TURNS, MINIMAP_OVERLAY_WIDTH_PX, MinimapPreviewCache,
+    MinimapSyncState, MinimapTurn, MinimapView, resolve_active_turn_index,
 };
 use crate::selection::{DetectedTarget, SelectionRegistry, TranscriptSelection};
 use crate::selection_menu::{
@@ -233,6 +233,10 @@ pub struct ChatView {
     list_state: ListState,
     grouper: TranscriptGrouper,
     items: Vec<TranscriptItem>,
+    item_bytes: Vec<usize>,
+    cached_items_bytes: usize,
+    item_versions: Vec<u64>,
+    next_item_version: u64,
     pending_user_messages: Vec<UserMessageItem>,
     pending_status_label: Option<SharedString>,
     optimistic_turn_started_at_ms: Option<u64>,
@@ -277,6 +281,7 @@ pub struct ChatView {
     plan_docked: bool,
     subagents_docked: bool,
     outline_entries: Vec<OutlineEntry>,
+    minimap_preview_cache: MinimapPreviewCache,
     minimap_turns: Rc<[MinimapTurn]>,
     active_turn_index: Option<usize>,
     pinned_jump_turn: Option<usize>,
@@ -533,6 +538,10 @@ impl ChatView {
             list_state,
             grouper: TranscriptGrouper::new(),
             items: Vec::new(),
+            item_bytes: Vec::new(),
+            cached_items_bytes: 0,
+            item_versions: Vec::new(),
+            next_item_version: 1,
             pending_user_messages: Vec::new(),
             pending_status_label: None,
             optimistic_turn_started_at_ms: None,
@@ -579,6 +588,7 @@ impl ChatView {
             plan_docked: false,
             subagents_docked: false,
             outline_entries: Vec::new(),
+            minimap_preview_cache: MinimapPreviewCache::default(),
             minimap_turns: Rc::from([]),
             active_turn_index: None,
             pinned_jump_turn: None,
@@ -629,7 +639,7 @@ impl ChatView {
     /// Estimates UI-side heap memory held by this `ChatView` (transcript copy, grouper rows,
     /// background task output cache, minimap/outline metadata, and selection/find state).
     pub fn estimate_memory_bytes(&self) -> usize {
-        let items_bytes: usize = self.items.iter().map(TranscriptItem::estimated_bytes).sum();
+        let items_bytes = self.cached_items_bytes;
 
         let pending_user_bytes: usize = self
             .pending_user_messages
@@ -643,7 +653,7 @@ impl ChatView {
             .map(|output| {
                 let text_len = match output {
                     BackgroundTaskOutputState::Loading => 0,
-                    BackgroundTaskOutputState::Loaded(text) => text.len(),
+                    BackgroundTaskOutputState::Loaded(pre) => pre.estimated_bytes(),
                 };
 
                 size_of::<(BackgroundTaskId, BackgroundTaskOutputState)>() + text_len
@@ -894,13 +904,14 @@ impl ChatView {
     }
 
     fn save_image_from_context_menu(&self, item: ImageGalleryItem, cx: &mut Context<Self>) {
-        let default_dir = default_image_save_dir(&item.source, self.workspace_root.as_deref());
         let suggested_name = suggested_image_filename(&item);
+        let source_for_dir = item.source.clone();
+        let workspace_root = self.workspace_root.clone();
         let source = item.source;
         let loader = self.image_loader.clone();
 
         spawn_save_image_with_prompt(
-            default_dir,
+            move || default_image_save_dir(&source_for_dir, workspace_root.as_deref()),
             suggested_name,
             move || load_raw_image_bytes_for_export(&source, loader.as_ref()).map(|res| res.bytes),
             |_view, outcome, cx| match outcome {
@@ -1325,7 +1336,7 @@ impl Render for ChatView {
             self.flush_deferred_stream_updates_impl(true, cx);
         }
 
-        self.sync_find_index_if_stale(false);
+        self.schedule_find_index_if_stale(false, cx);
 
         let has_plan_card = self.inline_plan_row_index().is_some();
         let track_subagents = !self.compact_subagent_mode && self.has_active_subagents();

@@ -1489,3 +1489,167 @@ async fn remote_image_fetcher_loads_png_and_rejects_non_image_or_bad_scheme() {
 
     let _ = server.await;
 }
+
+#[gpui::test]
+async fn foreground_runtime_chat_ops_execute_on_tokio_without_main_thread_runtime(
+    cx: &mut gpui::TestAppContext,
+) {
+    use nmd_base::id::TranscriptItemId;
+    use nmd_protocol::chat::{AssistantMessageItem, ChatBackendMeta, UserMessageItem};
+    use nmd_protocol::workspace::ChatLifecycle;
+    use nmd_storage::records::{ChatRecord, WorkspaceConfig};
+
+    cx.background_executor.allow_parking();
+    cx.update(gpui_tokio::init);
+
+    assert!(
+        TokioHandle::try_current().is_err(),
+        "test must run on the GPUI foreground thread outside any Tokio runtime context"
+    );
+
+    let temp = TempDir::new().expect("temp dir");
+    let runtime = AppRuntime::open_in_memory(temp.path()).expect("open in-memory runtime");
+    let hydrated = runtime.hydrate_initial_state().expect("hydrate initial");
+
+    let provider = hydrated
+        .providers
+        .into_iter()
+        .next()
+        .expect("default builtin provider");
+
+    let ws = WorkspaceConfig {
+        id: WorkspaceId::from("ws-fg-offload"),
+        name: "Offload WS".to_string(),
+        root_path: temp.path().to_string_lossy().into_owned(),
+        additional_dirs: Vec::new(),
+        trust_policy: None,
+        pinned: false,
+        temporary: false,
+        default_provider_id: None,
+        created_at_ms: 1_000,
+        updated_at_ms: 1_000,
+    };
+
+    runtime.upsert_workspace(&ws);
+
+    let chat_id = ChatId::from("chat-fg-offload-cold");
+
+    let chat = ChatRecord {
+        chat_id: chat_id.clone(),
+        workspace_id: ws.id.clone(),
+        provider_id: Some(provider.id.clone()),
+        provider_kind: provider.kind(),
+        external_chat_id: ExternalChatId::from("local-chat-fg-offload-cold"),
+        cwd: ws.root_path.clone(),
+        title: "Cold Offload Chat".to_string(),
+        custom_title: None,
+        lifecycle: ChatLifecycle::Open,
+        hibernated: false,
+        pinned: false,
+        chat_kind: ChatKind::Main,
+        parent_chat_id: None,
+        forked_from_turn: None,
+        forked_from_item_id: None,
+        pending_handoff_text: None,
+        tab_order: 1_000,
+        last_mode_id: None,
+        last_model_id: None,
+        last_thought_level: None,
+        usage: None,
+        plan: Vec::new(),
+        backend_meta: ChatBackendMeta::default(),
+        created_at_ms: 1_000,
+        updated_at_ms: 1_000,
+        last_activity_at_ms: None,
+        archived_at_ms: None,
+    };
+
+    let chat_for_db = chat.clone();
+
+    runtime
+        .db_for_test()
+        .write(move |db| db.upsert_chat(&chat_for_db))
+        .await
+        .expect("persist chat record");
+
+    let chat_id_seed = chat.chat_id.clone();
+
+    runtime
+        .db_for_test()
+        .write(move |db| {
+            db.replace_transcript(
+                &chat_id_seed,
+                &[
+                    TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                        id: TranscriptItemId::from("u1"),
+                        turn: 1,
+                        text: "Check Tokio offload".to_string(),
+                        attachments: Vec::new(),
+                        references: None,
+                        created_at_ms: 1_100,
+                    })),
+                    TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                        id: TranscriptItemId::from("a1"),
+                        turn: 1,
+                        text: "Offloaded cleanly".to_string(),
+                        streaming: false,
+                        images: None,
+                        created_at_ms: 1_200,
+                    })),
+                ],
+            )
+        })
+        .await
+        .expect("seed transcript");
+
+    let attached = cx
+        .update(|cx| runtime.attach_chat(&chat.chat_id, DEFAULT_HISTORY_TAIL_SIZE, cx))
+        .await
+        .expect("attach_chat on Tokio");
+
+    match attached {
+        AttachedChat::Live { snapshot, .. } => assert_eq!(snapshot.items.len(), 2),
+    }
+
+    let outline = cx
+        .update(|cx| runtime.outline(&chat.chat_id, cx))
+        .await
+        .expect("outline on Tokio");
+
+    assert_eq!(outline.entries.len(), 1);
+
+    let full = cx
+        .update(|cx| runtime.load_full_transcript(&chat.chat_id, cx))
+        .await
+        .expect("load_full_transcript on Tokio");
+
+    assert_eq!(full.len(), 2);
+
+    let prompts = cx
+        .update(|cx| runtime.load_recent_user_prompts(&chat.chat_id, 10, cx))
+        .await
+        .expect("load_recent_user_prompts on Tokio");
+
+    assert_eq!(prompts, vec!["Check Tokio offload".to_string()]);
+
+    let forked = cx
+        .update(|cx| runtime.fork_local_chat(&chat.chat_id, Some("Forked".to_string()), None, cx))
+        .await
+        .expect("fork_local_chat on Tokio");
+
+    assert_ne!(forked.chat_id, chat.chat_id);
+
+    let side = cx
+        .update(|cx| runtime.create_side_chat(&chat.chat_id, Some("Side".to_string()), cx))
+        .await
+        .expect("create_side_chat on Tokio");
+
+    assert_eq!(side.parent_chat_id.as_ref(), Some(&chat.chat_id));
+
+    let promoted = cx
+        .update(|cx| runtime.promote_side_chat(&side.chat_id, cx))
+        .await
+        .expect("promote_side_chat on Tokio");
+
+    assert!(promoted.is_some());
+}

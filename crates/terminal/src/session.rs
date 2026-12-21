@@ -394,6 +394,12 @@ impl TerminalSession {
         });
     }
 
+    /// Formats and inserts a command string into the PTY on the `Termio` actor thread without
+    /// pressing Enter, keeping `ghostty_paste_encode` FFI work off the UI thread.
+    pub fn paste_command_without_executing(&self, command: String) {
+        let _ = self.inner.cmd_tx.send(TermioCmd::PasteCommand(command));
+    }
+
     pub fn resize(&self, size: PtySize) {
         let _ = self.inner.cmd_tx.send(TermioCmd::Resize(size));
     }

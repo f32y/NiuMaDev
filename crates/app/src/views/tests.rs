@@ -4197,17 +4197,10 @@ async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
     click_debug(visual_cx, "selection-menu-add-ref");
 
     // Poll briefly for background Tokio file resolution to deliver the @Ref chip.
-    for _ in 0..20 {
-        let count = composer_view.read_with(visual_cx, |c, _| c.references_for_test().len());
-
-        if count > 0 {
-            break;
-        }
-
-        sleep(Duration::from_millis(10)).await;
-
-        visual_cx.run_until_parked();
-    }
+    let _ = pump_until(visual_cx, |vcx| {
+        composer_view.read_with(vcx, |c, _| !c.references_for_test().is_empty())
+    })
+    .await;
 
     let refs = composer_view.read_with(visual_cx, |c, _| c.references_for_test().to_vec());
 
@@ -7458,6 +7451,13 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
 
     click_debug(visual_cx, "topbar-copy-md");
 
+    wait_until(visual_cx, 40, 15, |vcx| {
+        vcx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .is_some()
+    })
+    .await;
+
     let clipboard_text = visual_cx
         .read_from_clipboard()
         .and_then(|item| item.text())
@@ -7472,10 +7472,10 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
     );
 
     // 2. Reopen Topbar More Menu -> Export as Markdown -> simulate Save dialog -> verify file.
+    // Let the Copy toast auto-dismiss so the top-right ToastViewport does not occlude the menu.
     visual_cx
         .background_executor
-        .timer(Duration::from_millis(200))
-        .await;
+        .advance_clock(Duration::from_millis(4_500));
 
     visual_cx.run_until_parked();
 
@@ -7483,8 +7483,10 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
 
     click_debug(visual_cx, "topbar-export-md");
 
+    let prompted = wait_until(visual_cx, 40, 15, |vcx| vcx.did_prompt_for_new_path()).await;
+
     assert!(
-        visual_cx.did_prompt_for_new_path(),
+        prompted,
         "export action must invoke native save path prompt"
     );
 
@@ -16539,6 +16541,14 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     );
 
     // 8. Dismiss hides banner & clears dot until another external write arrives.
+    // Let earlier Settings import toasts expire so the top-right ToastViewport does not occlude
+    // the banner's right-aligned Dismiss button.
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(4_500));
+
+    visual_cx.run_until_parked();
+
     click_debug_no_park(visual_cx, "external-sync-dismiss-btn");
 
     wait_until(visual_cx, 60, 10, |visual_cx| {
@@ -22402,6 +22412,10 @@ async fn right_sidebar_toggle_btw_side_tabs_hide_reopen_delete_and_zero_sidebar_
             .create_chat(Some(ws.id.clone()), None, Some("Main Chat".to_string()), cx)
             .expect("main_chat");
 
+        // Disable spring animations so redraw-count assertions measure store/layout isolation
+        // instead of real-time wall-clock spring frames from Step 1's panel opening.
+        store.set_reduce_motion(true, cx);
+
         (ws, chat)
     });
 
@@ -26215,6 +26229,15 @@ async fn right_sidebar_shortcuts_toggle_focus_ask_in_side_and_selection_menu(
                 .cloned()
         })
         .expect("active side chat id");
+
+    // Let SideChatPane finish its initial async Tokio attach before injecting the synthetic
+    // snapshot so the background attach response cannot race with the test's drag selection.
+    let _ = pump_until(visual_cx, |vcx| {
+        side_chat_view.read_with(vcx, |pane, _| {
+            pane.cursor().revision > 0 || !pane.items().is_empty()
+        })
+    })
+    .await;
 
     side_chat_view.update(visual_cx, |pane, cx| {
         pane.apply_snapshot(

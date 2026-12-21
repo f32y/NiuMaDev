@@ -1,6 +1,7 @@
 //! Settings › Remote Access panel: host config, LAN/Bonjour, Cloudflare Relay, vector QR pairing,
 //! and paired mobile devices management.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
@@ -30,6 +31,38 @@ use crate::app_state::AppState;
 
 const QR_QUIET_ZONE_MODULES: usize = 4;
 
+type CachedQrMatrix = Rc<(usize, Vec<Color>)>;
+
+#[derive(Default)]
+struct QrMatrixCache {
+    entry: Option<(String, Option<CachedQrMatrix>)>,
+}
+
+impl QrMatrixCache {
+    fn get_or_encode(&mut self, payload: &str) -> Option<CachedQrMatrix> {
+        if let Some((cached_payload, matrix)) = &self.entry
+            && cached_payload == payload
+        {
+            return matrix.clone();
+        }
+
+        let matrix = QrCode::new(payload.as_bytes()).ok().map(|code| {
+            let width = code.width();
+            let colors = code.to_colors();
+
+            Rc::new((width, colors))
+        });
+
+        self.entry = Some((payload.to_string(), matrix.clone()));
+
+        matrix
+    }
+
+    fn clear(&mut self) {
+        self.entry = None;
+    }
+}
+
 pub(crate) struct RemoteSettingsPanel {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
@@ -41,6 +74,7 @@ pub(crate) struct RemoteSettingsPanel {
     relay_fallback_url_input: Entity<TextInputView>,
     relay_key_input: Entity<TextInputView>,
     show_web_qr: bool,
+    qr_cache: QrMatrixCache,
     status: Option<RemoteHostStatus>,
     status_task: Option<Task<()>>,
     busy: bool,
@@ -125,6 +159,7 @@ impl RemoteSettingsPanel {
             relay_fallback_url_input,
             relay_key_input,
             show_web_qr: false,
+            qr_cache: QrMatrixCache::default(),
             status: None,
             status_task: None,
             busy: false,
@@ -144,6 +179,8 @@ impl RemoteSettingsPanel {
     pub fn on_deactivated(&mut self) {
         self.poll_task = None;
         self.status_task = None;
+
+        self.qr_cache.clear();
     }
 
     fn notify_if_active(&mut self, cx: &mut Context<Self>) {
@@ -383,15 +420,27 @@ impl RemoteSettingsPanel {
     }
 
     fn cancel_pairing(&mut self, cx: &mut Context<Self>) {
-        self.store.read(cx).runtime().cancel_remote_pairing();
-        self.refresh_status(cx);
+        let cancel_fut = self.store.read(cx).runtime().cancel_remote_pairing(cx);
+
+        cx.spawn(async move |this, cx| {
+            cancel_fut.await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.refresh_status(cx);
+            });
+        })
+        .detach();
     }
 
     fn revoke_device(&mut self, device_id: DeviceId, cx: &mut Context<Self>) {
-        let bridge = self.store.read(cx).runtime().clone();
+        let revoke_fut = self
+            .store
+            .read(cx)
+            .runtime()
+            .revoke_remote_device(&device_id, cx);
 
         cx.spawn(async move |this, cx| {
-            let res = bridge.revoke_remote_device(&device_id).await;
+            let res = revoke_fut.await;
 
             let _ = this.update(cx, |this, cx| match res {
                 Ok(_) => this.refresh_status(cx),
@@ -734,6 +783,8 @@ impl Render for RemoteSettingsPanel {
                 &uri
             };
 
+            let qr_matrix = self.qr_cache.get_or_encode(qr_payload);
+
             let uri_copy = uri.clone();
             let web_url_copy = web_url.clone();
 
@@ -745,7 +796,7 @@ impl Render for RemoteSettingsPanel {
                 .gap(px(20.0))
                 .px(px(16.0))
                 .py(px(16.0))
-                .child(render_qr_code(qr_payload, px(188.0)))
+                .child(render_qr_code(qr_matrix, px(188.0)))
                 .child(
                     div()
                         .flex()
@@ -787,9 +838,11 @@ impl Render for RemoteSettingsPanel {
                                     .selected(!self.show_web_qr)
                                     .on_click(cx.listener(
                                         |this, _event, _window, cx| {
-                                            this.show_web_qr = false;
+                                            if this.show_web_qr {
+                                                this.show_web_qr = false;
 
-                                            cx.notify();
+                                                cx.notify();
+                                            }
                                         },
                                     )),
                                 )
@@ -803,9 +856,11 @@ impl Render for RemoteSettingsPanel {
                                         .selected(self.show_web_qr)
                                         .on_click(
                                             cx.listener(|this, _event, _window, cx| {
-                                                this.show_web_qr = true;
+                                                if !this.show_web_qr {
+                                                    this.show_web_qr = true;
 
-                                                cx.notify();
+                                                    cx.notify();
+                                                }
                                             }),
                                         ),
                                     )
@@ -1031,14 +1086,7 @@ impl Render for RemoteSettingsPanel {
 }
 
 /// Renders a crisp vector QR code on a solid white canvas with 4-module quiet zone.
-fn render_qr_code(payload: &str, side: Pixels) -> impl IntoElement {
-    let matrix = QrCode::new(payload.as_bytes()).ok().map(|code| {
-        let width = code.width();
-        let colors = code.to_colors();
-
-        (width, colors)
-    });
-
+fn render_qr_code(matrix: Option<CachedQrMatrix>, side: Pixels) -> impl IntoElement {
     div()
         .w(side)
         .h(side)
@@ -1052,9 +1100,12 @@ fn render_qr_code(payload: &str, side: Pixels) -> impl IntoElement {
                 move |bounds: Bounds<Pixels>, data, window: &mut Window, _cx: &mut App| {
                     window.paint_quad(fill(bounds, hsla(0.0, 0.0, 1.0, 1.0)));
 
-                    let Some((width, colors)) = data else {
+                    let Some(matrix) = data else {
                         return;
                     };
+
+                    let (width, colors) = matrix.as_ref();
+                    let width = *width;
 
                     let total_modules = (width + QR_QUIET_ZONE_MODULES * 2) as f32;
                     let module_px = f32::from(bounds.size.width.min(bounds.size.height)) / total_modules;
@@ -1111,6 +1162,8 @@ fn platform_display(platform: RemoteDevicePlatform) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use gpui::TestAppContext;
     use tempfile::TempDir;
 
@@ -1173,5 +1226,34 @@ mod tests {
         panel.read_with(visual_cx, |panel, _| {
             assert!(panel.poll_task.is_none() && panel.status_task.is_none());
         });
+    }
+
+    #[test]
+    fn qr_matrix_cache_reuses_rc_for_same_payload_and_recomputes_on_change() {
+        let mut cache = super::QrMatrixCache::default();
+
+        let first = cache
+            .get_or_encode("niumadev://pair?token=abc")
+            .expect("valid QR payload");
+
+        let second = cache
+            .get_or_encode("niumadev://pair?token=abc")
+            .expect("cached QR payload");
+
+        assert!(Rc::ptr_eq(&first, &second));
+
+        let third = cache
+            .get_or_encode("https://example.com/pair?token=xyz")
+            .expect("updated QR payload");
+
+        assert!(!Rc::ptr_eq(&first, &third));
+
+        cache.clear();
+
+        let fourth = cache
+            .get_or_encode("https://example.com/pair?token=xyz")
+            .expect("recomputed after clear");
+
+        assert!(!Rc::ptr_eq(&third, &fourth));
     }
 }

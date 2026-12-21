@@ -8,7 +8,7 @@ use nmd_base::id::BackgroundTaskId;
 use nmd_ui::AnimatedDisclosureSet;
 
 use super::{ChatView, ChatViewEvent};
-use crate::background_task_card::BackgroundTaskOutputState;
+use crate::background_task_card::{BackgroundTaskOutputState, PreformattedInlineOutput};
 use crate::diff_summary::INITIAL_VISIBLE_DIFF_FILES;
 use crate::grouper::{GrouperUpdate, PreparedRow};
 
@@ -181,8 +181,10 @@ impl ChatView {
                 self.bg_task_outputs.remove(&evict_id);
             }
 
-            self.bg_task_outputs
-                .insert(task_id.clone(), BackgroundTaskOutputState::Loaded(text));
+            self.bg_task_outputs.insert(
+                task_id.clone(),
+                BackgroundTaskOutputState::Loaded(PreformattedInlineOutput::from_text(text)),
+            );
         } else if matches!(
             self.bg_task_outputs.get(&task_id),
             Some(BackgroundTaskOutputState::Loading)

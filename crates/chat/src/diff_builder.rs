@@ -5,7 +5,9 @@ pub use nmd_chat_core::diff::DIFF_CONTEXT_LINES;
 use nmd_base::format::{FNV_OFFSET_BASIS, fnv_mix};
 use nmd_base::path::normalize_local_path;
 use nmd_chat_core::diff::{compute_histogram_hunks, infer_diff_change_kind, split_diff_lines};
-use nmd_protocol::chat::{PrecomputedToolDiff, ToolDiff, ToolDiffChangeKind, ToolDiffHunk};
+use nmd_protocol::chat::{
+    PrecomputedToolDiff, ToolDiff, ToolDiffChangeKind, ToolDiffHunk, TranscriptItem,
+};
 
 /// Upper bound per side on raw file input fed into `imara-diff` to prevent OOM on huge blobs.
 pub const MAX_RAW_DIFF_INPUT_BYTES: usize = 16 * 1024 * 1024;
@@ -19,6 +21,32 @@ pub const MAX_PRECOMPUTED_DIFF_BYTES: usize = 512 * 1024;
 const MAX_PRECOMPUTED_LINE_BYTES: usize = 16 * 1024;
 const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 const FALLBACK_HASH_PREFIX_BYTES: usize = 4 * 1024;
+
+/// Upgrades any legacy `ToolDiff` entries lacking `precomputed` hunks in place off the UI thread,
+/// so UI reconciliation never falls back to synchronous `imara-diff` computation on the main thread.
+pub fn ensure_items_diffs_precomputed(items: &mut [TranscriptItem]) {
+    for item in items {
+        if let TranscriptItem::ToolCall(tool) = item
+            && let Some(diffs) = tool.diffs.as_mut()
+        {
+            for diff in diffs.iter_mut() {
+                if diff.precomputed.is_none()
+                    && (diff.old_text.is_some() || !diff.new_text.is_empty())
+                {
+                    let upgraded = build_precomputed_tool_diff(
+                        diff.path.clone(),
+                        diff.old_text.as_deref(),
+                        &diff.new_text,
+                        diff.change_kind,
+                        diff.truncated.unwrap_or(false),
+                    );
+
+                    *diff = upgraded;
+                }
+            }
+        }
+    }
+}
 
 /// Computes `imara-diff` hunks from full `raw_old` and `raw_new` file contents and stores only the
 /// bounded hunks on the returned `ToolDiff`, dropping raw file bodies.

@@ -2,10 +2,11 @@
 //! live executable/endpoint verification, auto-discovery, and JSON config import.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
+    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, Window, div, px,
 };
 use nmd_base::id::{McpServerId, WorkspaceId};
 use nmd_chat::provider_ops::{format_shell_args, parse_shell_args};
@@ -73,7 +74,10 @@ pub(crate) struct McpSettingsPanel {
     import_strategy: McpImportConflictStrategy,
     import_json_input: Entity<TextAreaView>,
     import_error: Option<SharedString>,
+    import_parse_seq: u64,
     discovered: Vec<DiscoveredExternalMcp>,
+    always_allowed: Arc<[McpServerApproval]>,
+    _approvals_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -159,6 +163,41 @@ impl McpSettingsPanel {
         subscriptions.push(cx.observe_global::<Theme>(|_this, cx| cx.notify()));
         subscriptions.push(cx.observe_global::<UiLocale>(|_this, cx| cx.notify()));
 
+        let (always_allowed, mut approvals_rx) = {
+            let runtime = store.read(cx).runtime();
+
+            (
+                runtime.always_allowed_mcp_servers(),
+                runtime.subscribe_mcp_approvals(),
+            )
+        };
+
+        let approvals_task = cx.spawn(async move |this, cx| {
+            while approvals_rx.changed().await.is_ok() {
+                let next = Arc::clone(&*approvals_rx.borrow_and_update());
+
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        let changed = this.always_allowed.as_ref() != next.as_ref();
+
+                        if changed {
+                            this.always_allowed = next;
+
+                            if this.overlays.read(cx).is_settings_section_active(
+                                super::settings_dialog::SettingsSection::Mcp,
+                            ) {
+                                cx.notify();
+                            }
+                        }
+                    })
+                    .is_ok();
+
+                if !keep_going {
+                    break;
+                }
+            }
+        });
+
         Self {
             store,
             overlays,
@@ -182,12 +221,23 @@ impl McpSettingsPanel {
             import_strategy: McpImportConflictStrategy::Overwrite,
             import_json_input,
             import_error: None,
+            import_parse_seq: 0,
             discovered: Vec::new(),
+            always_allowed,
+            _approvals_task: approvals_task,
             _subscriptions: subscriptions,
         }
     }
 
     pub fn on_activated(&mut self, cx: &mut Context<Self>) {
+        let latest = self.store.read(cx).runtime().always_allowed_mcp_servers();
+
+        if self.always_allowed.as_ref() != latest.as_ref() {
+            self.always_allowed = latest;
+
+            cx.notify();
+        }
+
         self.refresh_discovered(cx);
     }
 
@@ -504,14 +554,33 @@ impl McpSettingsPanel {
             None => (McpServerScope::Global, None),
         };
 
-        match parse_mcp_config_json(&raw, scope, workspace_id, now_ms()) {
-            Ok(parsed) => self.apply_import(parsed, true, cx),
-            Err(err) => {
-                self.import_error = Some(SharedString::from(err.user_message()));
+        self.import_parse_seq = self.import_parse_seq.wrapping_add(1);
 
-                cx.notify();
-            }
-        }
+        let seq = self.import_parse_seq;
+        let now = now_ms();
+
+        cx.spawn(async move |this, cx| {
+            let parsed = cx
+                .background_executor()
+                .spawn(async move { parse_mcp_config_json(&raw, scope, workspace_id, now) })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                if this.import_parse_seq != seq {
+                    return;
+                }
+
+                match parsed {
+                    Ok(parsed) => this.apply_import(parsed, true, cx),
+                    Err(err) => {
+                        this.import_error = Some(SharedString::from(err.user_message()));
+
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn render_editor_card(&self, cx: &Context<Self>) -> AnyElement {
@@ -919,10 +988,14 @@ impl McpSettingsPanel {
                         .ghost()
                         .on_click(cx.listener(
                             |this, _event, _window, cx| {
-                                let bridge = this.store.read(cx).runtime().clone();
+                                let clear_fut = this
+                                    .store
+                                    .read(cx)
+                                    .runtime()
+                                    .clear_all_mcp_server_approvals(cx);
 
                                 cx.spawn(async move |this, cx| {
-                                    let res = bridge.clear_all_mcp_server_approvals().await;
+                                    let res = clear_fut.await;
 
                                     if matches!(res, Ok(true)) {
                                         let _ = this.update(cx, |this, cx| {
@@ -996,13 +1069,16 @@ impl McpSettingsPanel {
                                     .secondary()
                                     .on_click(cx.listener(
                                         move |this, _event, _window, cx| {
-                                            let bridge = this.store.read(cx).runtime().clone();
+                                            let revoke_fut = this
+                                                .store
+                                                .read(cx)
+                                                .runtime()
+                                                .revoke_mcp_server_approval(&server_name, cx);
+
                                             let server_name = server_name.clone();
 
                                             cx.spawn(async move |this, cx| {
-                                                let res = bridge
-                                                    .revoke_mcp_server_approval(&server_name)
-                                                    .await;
+                                                let res = revoke_fut.await;
 
                                                 if matches!(res, Ok(true)) {
                                                     let _ = this.update(cx, |this, cx| {
@@ -1043,15 +1119,13 @@ impl Render for McpSettingsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
 
-        let (servers, workspaces, always_allowed) = {
+        let (servers, workspaces) = {
             let store = self.store.read(cx);
 
-            (
-                store.mcp_servers().to_vec(),
-                store.workspaces().to_vec(),
-                store.runtime().list_always_allowed_mcp_servers(),
-            )
+            (store.mcp_servers().to_vec(), store.workspaces().to_vec())
         };
+
+        let always_allowed = Arc::clone(&self.always_allowed);
 
         let global_count = servers
             .iter()

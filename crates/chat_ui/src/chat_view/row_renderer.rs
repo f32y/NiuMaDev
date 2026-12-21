@@ -91,7 +91,7 @@ impl ChatView {
             selection_bg,
             Rc::clone(&self.selection_registry),
         )
-        .with_find(self.find_highlight_for_row(index, cx));
+        .with_find(self.find_highlight_for_row(index, row.key(), cx));
 
         let agent_hover_target = match row.as_ref() {
             PreparedRow::AssistantMarkdown(assistant) => {
@@ -180,7 +180,7 @@ impl ChatView {
                 cx,
             ),
             PreparedRow::AssistantMarkdown(assistant) => {
-                let message_gallery = collect_message_image_gallery(
+                let image_bundle = collect_message_image_gallery(
                     assistant.key.as_ref(),
                     assistant.blocks.iter().map(Rc::as_ref),
                     &assistant.images,
@@ -190,12 +190,20 @@ impl ChatView {
                     Some(&self.markdown_view_toggles),
                 );
 
+                let message_gallery = image_bundle
+                    .as_ref()
+                    .and_then(|bundle| bundle.gallery.clone());
+
+                let resolved_markdown_images =
+                    image_bundle.as_ref().map(|bundle| &bundle.resolved_blocks);
+
                 let md_ctx = MarkdownRenderContext {
                     row_key: assistant.key.as_ref(),
                     workspace_root: self.workspace_root.as_deref(),
                     local_media_epoch: self.local_media_epoch,
                     auto_load_external_images: self.auto_load_external_images,
                     message_image_gallery: message_gallery.clone(),
+                    resolved_markdown_images,
                     expanded_code_blocks: &self.expanded_code_blocks,
                     markdown_view_toggles: Some(&self.markdown_view_toggles),
                     selection: Some(&sel_ctx),

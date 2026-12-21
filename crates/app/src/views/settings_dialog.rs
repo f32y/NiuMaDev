@@ -14,20 +14,20 @@ use gpui::{
 };
 use nmd_base::format::format_iec_bytes;
 use nmd_i18n::{UiLocale, tr};
-use nmd_platform::memory::{MemorySnapshot, read_process_memory};
+use nmd_platform::memory::MemorySnapshot;
 #[cfg(windows)]
 use nmd_platform::shell_integration::{
     is_shell_integration_registered, register_shell_integration, unregister_shell_integration,
 };
 use nmd_protocol::state::FrameRateLimit;
 use nmd_storage::preferences::{BusySubmitBehavior, SendShortcut};
-#[cfg(windows)]
-use nmd_ui::ToggleSwitch;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Icon, IconButton, IconName, Kbd, ModalDialog,
     OVERLAY_PRIORITY_DIALOG, ScrollArea, Select, SelectAlign, SelectOption, SettingGroup,
     SettingRow, Theme, UiSize, UiTone, ensure_system_fonts_loaded,
 };
+#[cfg(windows)]
+use nmd_ui::{Disableable, ToggleSwitch};
 #[cfg(windows)]
 use tracing::warn;
 
@@ -174,6 +174,10 @@ pub(crate) struct SettingsDialog {
     was_open: bool,
     #[cfg(windows)]
     windows_context_menu_enabled: bool,
+    #[cfg(windows)]
+    windows_context_menu_busy: bool,
+    #[cfg(windows)]
+    windows_context_menu_seq: u64,
     cold_start_duration: Duration,
     memory_snapshot: Option<MemorySnapshot>,
     storage_snapshot: Option<StorageDiagnosticsSnapshot>,
@@ -448,9 +452,11 @@ impl SettingsDialog {
             applied_token_stats_request_seq: 0,
             was_open: false,
             #[cfg(windows)]
-            windows_context_menu_enabled: is_shell_integration_registered(
-                &APP_SHELL_INTEGRATION_SPEC,
-            ),
+            windows_context_menu_enabled: false,
+            #[cfg(windows)]
+            windows_context_menu_busy: false,
+            #[cfg(windows)]
+            windows_context_menu_seq: 0,
             cold_start_duration,
             memory_snapshot,
             storage_snapshot,
@@ -465,12 +471,6 @@ impl SettingsDialog {
     }
 
     pub fn focus_on_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(windows)]
-        {
-            self.windows_context_menu_enabled =
-                is_shell_integration_registered(&APP_SHELL_INTEGRATION_SPEC);
-        }
-
         ensure_system_fonts_loaded(cx, false);
 
         self.overlays
@@ -488,10 +488,7 @@ impl SettingsDialog {
         match section {
             SettingsSection::General => {
                 #[cfg(windows)]
-                {
-                    self.windows_context_menu_enabled =
-                        is_shell_integration_registered(&APP_SHELL_INTEGRATION_SPEC);
-                }
+                self.refresh_windows_context_menu(cx);
             }
             SettingsSection::Appearance => {
                 self.appearance_panel
@@ -709,8 +706,6 @@ impl SettingsDialog {
     }
 
     fn refresh_diagnostics(&mut self, cx: &mut Context<Self>) {
-        self.memory_snapshot = read_process_memory();
-
         self.memory_panel.update(cx, |panel, cx| panel.refresh(cx));
 
         let bridge = self.store.read(cx).runtime().clone();
@@ -719,14 +714,13 @@ impl SettingsDialog {
             let snapshot = bridge.storage_diagnostics_snapshot().await.ok();
 
             let _ = this.update(cx, |this, cx| {
+                this.memory_snapshot = snapshot.as_ref().and_then(|s| s.memory);
                 this.storage_snapshot = snapshot;
 
                 cx.notify();
             });
         })
         .detach();
-
-        cx.notify();
     }
 
     fn reclaim_and_refresh(&mut self, cx: &mut Context<Self>) {
@@ -820,27 +814,87 @@ impl SettingsDialog {
     }
 
     #[cfg(windows)]
-    fn toggle_windows_context_menu(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        let result = if enabled {
-            register_shell_integration(&APP_SHELL_INTEGRATION_SPEC)
-        } else {
-            unregister_shell_integration(&APP_SHELL_INTEGRATION_SPEC)
-        };
-
-        self.windows_context_menu_enabled =
-            is_shell_integration_registered(&APP_SHELL_INTEGRATION_SPEC);
-
-        if let Err(err) = result {
-            warn!(?err, "failed to toggle Windows Explorer context menu");
-
-            self.overlays.toast_err(
-                tr!(cx, "settings.windows_context_menu_failed"),
-                Some(SharedString::from(err.to_string())),
-                cx,
-            );
+    fn refresh_windows_context_menu(&mut self, cx: &mut Context<Self>) {
+        if self.windows_context_menu_busy {
+            return;
         }
 
+        self.windows_context_menu_seq = self.windows_context_menu_seq.wrapping_add(1);
+
+        let seq = self.windows_context_menu_seq;
+
+        cx.spawn(async move |this, cx| {
+            let registered = cx
+                .background_executor()
+                .spawn(async move { is_shell_integration_registered(&APP_SHELL_INTEGRATION_SPEC) })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                if this.windows_context_menu_seq != seq {
+                    return;
+                }
+
+                if this.windows_context_menu_enabled != registered {
+                    this.windows_context_menu_enabled = registered;
+
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(windows)]
+    fn toggle_windows_context_menu(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.windows_context_menu_busy {
+            return;
+        }
+
+        self.windows_context_menu_busy = true;
+        self.windows_context_menu_seq = self.windows_context_menu_seq.wrapping_add(1);
+
+        let seq = self.windows_context_menu_seq;
+
         cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let (result, registered) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = if enabled {
+                        register_shell_integration(&APP_SHELL_INTEGRATION_SPEC)
+                    } else {
+                        unregister_shell_integration(&APP_SHELL_INTEGRATION_SPEC)
+                    };
+
+                    let registered = is_shell_integration_registered(&APP_SHELL_INTEGRATION_SPEC);
+
+                    (result, registered)
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                if this.windows_context_menu_seq != seq {
+                    return;
+                }
+
+                this.windows_context_menu_busy = false;
+                this.windows_context_menu_enabled = registered;
+
+                if let Err(err) = result {
+                    warn!(?err, "failed to toggle Windows Explorer context menu");
+
+                    this.overlays.toast_err(
+                        tr!(cx, "settings.windows_context_menu_failed"),
+                        Some(SharedString::from(err.to_string())),
+                        cx,
+                    );
+                }
+
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn render_general(&self, cx: &Context<Self>) -> AnyElement {
@@ -1021,6 +1075,7 @@ impl SettingsDialog {
                                 "settings-windows-context-menu",
                                 self.windows_context_menu_enabled,
                             )
+                            .disabled(self.windows_context_menu_busy)
                             .on_toggle(cx.listener(
                                 |this, &checked: &bool, _window, cx| {
                                     this.toggle_windows_context_menu(checked, cx);

@@ -1,4 +1,5 @@
 pub use background_task_output::load_background_task_output_blocking;
+pub use diff_builder::ensure_items_diffs_precomputed;
 pub use error::ChatError;
 pub use runtime::ChatRuntime;
 pub use subagent_coordinator::SubagentStreamHandle;

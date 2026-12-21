@@ -38,12 +38,13 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-use gpui::{App, Context, SharedString, Task, WindowAppearance};
+use gpui::{App, BorrowAppContext, Context, Global, SharedString, Task, WindowAppearance};
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ProviderId, TerminalId, TranscriptItemId, WorkspaceId};
 use nmd_chat::quota::is_subscription_quota_provider;
 use nmd_chat::usage::RefreshTokenUsageOptions;
 use nmd_i18n::{ResolvedLocale, UiLocale};
+use nmd_platform::fonts::probe_installed_font_families;
 use nmd_protocol::chat::StoredComposerDraft;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
 use nmd_protocol::quota::{ProviderQuotaSnapshot, ProviderQuotaStatus, QuotaDisplayMode};
@@ -61,8 +62,11 @@ use nmd_storage::records::{RepoScriptTrustRecord, WorkspaceConfig};
 use nmd_storage::theme::{CustomThemeFile, builtin_themes};
 use nmd_terminal::{merge_profiles, resolve_effective_default_profile};
 use nmd_ui::{
-    MotionConfig, ThemeContrast, TypographyScale, is_dark_window, resolve_default_mono_font_family,
-    resolve_default_ui_font_family,
+    DEFAULT_MONO_FONT_CANDIDATES, DEFAULT_UI_FONT_CANDIDATES, MotionConfig, SystemFontCatalogStore,
+    ThemeContrast, TypographyScale, default_mono_font_family, default_ui_font_family,
+    is_dark_window, resolve_default_mono_font_family, resolve_default_mono_font_family_with,
+    resolve_default_ui_font_family, resolve_default_ui_font_family_with,
+    system_font_catalog_snapshot,
 };
 use uuid::Uuid;
 
@@ -83,6 +87,161 @@ use crate::shortcuts::apply_keybindings;
 use crate::window::PersistedWindowBounds;
 
 pub const HIDDEN_PUBLISHER_COALESCE_MS: u64 = 150;
+
+#[cfg(target_os = "windows")]
+pub(crate) const WINDOWS_CAPTION_FONT_CANDIDATES: &[&str] =
+    &["Segoe Fluent Icons", "Segoe MDL2 Assets"];
+
+/// Lightweight startup font probe results for default UI/mono families (and Windows caption
+/// glyph font), resolved via targeted OS lookups without enumerating the full system font catalog.
+pub struct PlatformFontDefaults {
+    pub default_ui_font_family: SharedString,
+    pub default_mono_font_family: SharedString,
+    #[cfg(target_os = "windows")]
+    pub windows_caption_font: Option<&'static str>,
+    pub resolved: bool,
+    probe_started: bool,
+    _probe_task: Option<Task<()>>,
+}
+
+impl Default for PlatformFontDefaults {
+    fn default() -> Self {
+        Self {
+            default_ui_font_family: SharedString::new_static(default_ui_font_family()),
+            default_mono_font_family: SharedString::new_static(default_mono_font_family()),
+            #[cfg(target_os = "windows")]
+            windows_caption_font: None,
+            resolved: false,
+            probe_started: false,
+            _probe_task: None,
+        }
+    }
+}
+
+impl Global for PlatformFontDefaults {}
+
+/// Launches a lightweight background OS probe for only the startup default font candidates
+/// (UI, monospace, and Windows caption glyph font).
+///
+/// On Windows and macOS this queries only those 4-6 names directly via DirectWrite / CoreText
+/// so full system font enumeration (`ensure_system_fonts_loaded`) stays lazy until Settings opens.
+/// On platforms without a fast targeted probe (e.g. Linux), falls back to the background catalog scan.
+pub fn probe_platform_default_fonts_async(cx: &mut App) {
+    if !cx.has_global::<PlatformFontDefaults>() {
+        cx.set_global(PlatformFontDefaults::default());
+    }
+
+    let should_start = {
+        let state = cx.global_mut::<PlatformFontDefaults>();
+
+        if state.probe_started || state.resolved {
+            false
+        } else {
+            state.probe_started = true;
+
+            true
+        }
+    };
+
+    if !should_start {
+        return;
+    }
+
+    let bg_task = cx.background_executor().spawn(async move {
+        let mut candidates: Vec<&'static str> = Vec::with_capacity(
+            DEFAULT_UI_FONT_CANDIDATES.len() + DEFAULT_MONO_FONT_CANDIDATES.len() + 2,
+        );
+
+        candidates.extend_from_slice(DEFAULT_UI_FONT_CANDIDATES);
+        candidates.extend_from_slice(DEFAULT_MONO_FONT_CANDIDATES);
+
+        #[cfg(target_os = "windows")]
+        candidates.extend_from_slice(WINDOWS_CAPTION_FONT_CANDIDATES);
+
+        let flags = probe_installed_font_families(&candidates)?;
+
+        let ui_len = DEFAULT_UI_FONT_CANDIDATES.len();
+        let mono_len = DEFAULT_MONO_FONT_CANDIDATES.len();
+
+        let ui_flags = &flags[..ui_len];
+        let mono_flags = &flags[ui_len..ui_len + mono_len];
+
+        let next_ui = DEFAULT_UI_FONT_CANDIDATES
+            .iter()
+            .zip(ui_flags.iter().copied())
+            .find_map(|(&name, installed)| {
+                (name.starts_with('.') || installed).then(|| SharedString::new_static(name))
+            })
+            .unwrap_or_else(|| SharedString::new_static(default_ui_font_family()));
+
+        let next_mono = DEFAULT_MONO_FONT_CANDIDATES
+            .iter()
+            .zip(mono_flags.iter().copied())
+            .find_map(|(&name, installed)| {
+                (name.starts_with('.') || installed).then(|| SharedString::new_static(name))
+            })
+            .unwrap_or_else(|| SharedString::new_static(default_mono_font_family()));
+
+        #[cfg(target_os = "windows")]
+        let next_caption = {
+            let caption_flags = &flags[ui_len + mono_len..];
+
+            WINDOWS_CAPTION_FONT_CANDIDATES
+                .iter()
+                .zip(caption_flags.iter().copied())
+                .find_map(|(&name, installed)| installed.then_some(name))
+        };
+
+        #[cfg(target_os = "windows")]
+        {
+            Some((next_ui, next_mono, next_caption))
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            Some((next_ui, next_mono))
+        }
+    });
+
+    let task = cx.spawn(async move |cx| {
+        let probed = bg_task.await;
+
+        cx.update(|cx| {
+            if let Some(resolved) = probed {
+                #[cfg(target_os = "windows")]
+                let (next_ui, next_mono, next_caption) = resolved;
+
+                #[cfg(not(target_os = "windows"))]
+                let (next_ui, next_mono) = resolved;
+
+                cx.update_global::<PlatformFontDefaults, _>(|state, _cx| {
+                    state.default_ui_font_family = next_ui;
+                    state.default_mono_font_family = next_mono;
+
+                    #[cfg(target_os = "windows")]
+                    {
+                        state.windows_caption_font = next_caption;
+                    }
+
+                    state.resolved = true;
+                    state._probe_task = None;
+                });
+            } else {
+                // Platforms without a fast targeted probe (e.g. Linux) fall back to the
+                // background full catalog scan.
+                cx.global_mut::<PlatformFontDefaults>()._probe_task = None;
+
+                nmd_ui::ensure_system_fonts_loaded(cx, false);
+            }
+        });
+    });
+
+    let state = cx.global_mut::<PlatformFontDefaults>();
+
+    if !state.resolved {
+        state._probe_task = Some(task);
+    }
+}
 
 fn publisher_coalesce_ms_for_display(
     limit: FrameRateLimit,
@@ -248,6 +407,8 @@ pub struct AppState {
     pending_jump_revision: u64,
     pending_terminal_meta_writes: HashMap<TerminalId, (String, String, String)>,
     terminal_meta_flush_task: Option<Task<()>>,
+    _platform_font_defaults_sub: gpui::Subscription,
+    _font_catalog_sub: gpui::Subscription,
 }
 
 impl AppState {
@@ -388,9 +549,56 @@ impl AppState {
             background_views.touch(chat_id.clone());
         }
 
-        let installed_fonts = cx.text_system().all_font_names();
-        let default_ui_font_family = resolve_default_ui_font_family(&installed_fonts);
-        let default_mono_font_family = resolve_default_mono_font_family(&installed_fonts);
+        let (default_ui_font_family, default_mono_font_family) = if let Some(defaults) = cx
+            .try_global::<PlatformFontDefaults>()
+            .filter(|d| d.resolved)
+        {
+            (
+                defaults.default_ui_font_family.clone(),
+                defaults.default_mono_font_family.clone(),
+            )
+        } else if let (Some(catalog), _) = system_font_catalog_snapshot(cx) {
+            (
+                resolve_default_ui_font_family_with(|name| catalog.contains_case_insensitive(name)),
+                resolve_default_mono_font_family_with(|name| {
+                    catalog.contains_case_insensitive(name)
+                }),
+            )
+        } else {
+            (
+                resolve_default_ui_font_family(&[]),
+                resolve_default_mono_font_family(&[]),
+            )
+        };
+
+        let _platform_font_defaults_sub = cx.observe_global::<PlatformFontDefaults>(|this, cx| {
+            let Some(defaults) = cx
+                .try_global::<PlatformFontDefaults>()
+                .filter(|d| d.resolved)
+            else {
+                return;
+            };
+
+            let next_ui = defaults.default_ui_font_family.clone();
+            let next_mono = defaults.default_mono_font_family.clone();
+
+            this.apply_resolved_default_fonts(next_ui, next_mono, cx);
+        });
+
+        let _font_catalog_sub = cx.observe_global::<SystemFontCatalogStore>(|this, cx| {
+            let (Some(catalog), _) = system_font_catalog_snapshot(cx) else {
+                return;
+            };
+
+            let next_ui =
+                resolve_default_ui_font_family_with(|name| catalog.contains_case_insensitive(name));
+
+            let next_mono = resolve_default_mono_font_family_with(|name| {
+                catalog.contains_case_insensitive(name)
+            });
+
+            this.apply_resolved_default_fonts(next_ui, next_mono, cx);
+        });
 
         let initial_contrast = contrast_from_preference(preferences.theme_contrast);
 
@@ -469,6 +677,8 @@ impl AppState {
             pending_jump_revision: 0,
             pending_terminal_meta_writes: HashMap::new(),
             terminal_meta_flush_task: None,
+            _platform_font_defaults_sub,
+            _font_catalog_sub,
         };
 
         store.apply_theme(cx);
@@ -1201,6 +1411,32 @@ impl AppState {
 
     pub fn default_mono_font_family(&self) -> &SharedString {
         &self.default_mono_font_family
+    }
+
+    fn apply_resolved_default_fonts(
+        &mut self,
+        next_ui: SharedString,
+        next_mono: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        if self.default_ui_font_family == next_ui && self.default_mono_font_family == next_mono {
+            return;
+        }
+
+        let mono_changed = self.default_mono_font_family != next_mono;
+
+        self.default_ui_font_family = next_ui;
+        self.default_mono_font_family = next_mono;
+
+        self.apply_theme(cx);
+
+        let change = if mono_changed {
+            StateChange::SETTINGS.union(StateChange::TERMINALS)
+        } else {
+            StateChange::SETTINGS
+        };
+
+        self.notify_changed(change, cx);
     }
 
     pub fn apply_locale(&self, cx: &mut App) {
@@ -2531,6 +2767,47 @@ mod tests {
 
             assert!(panel.open_tabs.is_empty());
             assert!(panel.side_chats.is_empty());
+        });
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[gpui::test]
+    async fn startup_lightweight_font_probe_resolves_defaults_without_full_catalog_scan(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            nmd_ui::init(cx, WindowAppearance::Light);
+            super::probe_platform_default_fonts_async(cx);
+        });
+
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            let defaults = cx
+                .try_global::<super::PlatformFontDefaults>()
+                .expect("PlatformFontDefaults global should exist");
+
+            assert!(defaults.resolved, "lightweight font probe should complete");
+            assert!(
+                super::DEFAULT_UI_FONT_CANDIDATES
+                    .contains(&defaults.default_ui_font_family.as_ref()),
+                "resolved UI font should be one of the platform candidates"
+            );
+            assert!(
+                super::DEFAULT_MONO_FONT_CANDIDATES
+                    .contains(&defaults.default_mono_font_family.as_ref()),
+                "resolved mono font should be one of the platform candidates"
+            );
+            #[cfg(target_os = "windows")]
+            assert!(
+                defaults.windows_caption_font.is_some(),
+                "Windows caption glyph font should be detected via DirectWrite"
+            );
+
+            // Full system font catalog scan must remain lazy and untouched at startup.
+            let (catalog, loading) = super::system_font_catalog_snapshot(cx);
+
+            assert!(catalog.is_none() && !loading);
         });
     }
 }

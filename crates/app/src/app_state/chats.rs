@@ -308,13 +308,12 @@ impl AppState {
     ) -> Task<Result<ChatSummary>> {
         self.ensure_chat_persisted(source_chat_id);
 
-        let bridge = self.runtime.clone();
-        let source_chat_id = source_chat_id.clone();
+        let fork_task = self
+            .runtime
+            .fork_local_chat(source_chat_id, None, up_to_turn, cx);
 
         cx.spawn(async move |this, cx| {
-            let forked = bridge
-                .fork_local_chat(&source_chat_id, None, up_to_turn)
-                .await?;
+            let forked = fork_task.await?;
 
             this.update(cx, |this, cx| Ok(this.apply_forked_chat(forked, cx)))?
         })

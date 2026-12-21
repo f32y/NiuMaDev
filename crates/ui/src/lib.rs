@@ -22,8 +22,8 @@ pub use crate::file_icon::{FileIcon, FileIconId, SvgIconId, clear_file_icon_cach
 pub use crate::find_bar::FindBar;
 pub use crate::floating_scroll_pill::FloatingScrollPill;
 pub use crate::font_select::{
-    FontChoice, FontSelect, FontSelectEvent, FontSelectPreset, ensure_system_fonts_loaded,
-    set_system_font_catalog,
+    FontChoice, FontSelect, FontSelectEvent, FontSelectPreset, SystemFontCatalogStore,
+    ensure_system_fonts_loaded, set_system_font_catalog, system_font_catalog_snapshot,
 };
 pub use crate::hover_action_bar::{ACTION_FADE_SPRING, HoverActionBar, HoverActionItem};
 pub use crate::icon::{Icon, Spinner};
@@ -78,7 +78,8 @@ pub use crate::theme::{
     MotionConfig, Theme, ThemeColorSpec, ThemeContrast, ThemeMode, ThemeSpec, TypographyScale,
     blend_hsla, contrast_foreground, default_font_fallbacks, default_mono_font_family,
     default_ui_font_display_name, default_ui_font_family, hex_hsla, is_dark_window,
-    parse_css_color, resolve_default_mono_font_family, resolve_default_ui_font_family, rgba_hsla,
+    parse_css_color, resolve_default_mono_font_family, resolve_default_mono_font_family_with,
+    resolve_default_ui_font_family, resolve_default_ui_font_family_with, rgba_hsla,
     ui_font_display_name,
 };
 pub use crate::toast::{MAX_TOASTS, ToastEntry, ToastQueue, ToastTone, ToastViewport};

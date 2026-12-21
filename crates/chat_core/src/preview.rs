@@ -1,6 +1,6 @@
 //! Conversation outline extraction and markdown/user message preview formatting.
 
-use nmd_base::format::{collapse_whitespace, truncate_chars_plain};
+use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_plain};
 use nmd_protocol::chat::{FileReference, OutlineEntry, TranscriptItem};
 
 pub const OUTLINE_PREVIEW_MAX_CHARS: usize = 240;
@@ -48,68 +48,111 @@ fn strip_markdown_prefix(line: &str) -> &str {
     trimmed
 }
 
-fn strip_inline_markdown(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
+fn strip_inline_markdown(line: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
 
-    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len().min(max_chars.saturating_mul(4).min(256)));
+    let mut last_was_space = true;
+    let mut char_count = 0usize;
+    let mut index = 0usize;
 
-    let mut index = 0;
+    let bytes = line.as_bytes();
 
-    while index < chars.len() {
-        if chars[index] == '!' && index + 1 < chars.len() && chars[index + 1] == '[' {
-            if let Some((label, next_index)) = parse_markdown_link(&chars, index + 1) {
-                out.push_str(&label);
+    let mut push_collapsed = |ch: char| -> bool {
+        if ch.is_whitespace() {
+            if !last_was_space {
+                if char_count >= max_chars {
+                    return false;
+                }
+
+                out.push(' ');
+
+                char_count += 1;
+                last_was_space = true;
+            }
+        } else if !matches!(ch, '`' | '*' | '_' | '~') {
+            if char_count >= max_chars {
+                return false;
+            }
+
+            out.push(ch);
+
+            char_count += 1;
+            last_was_space = false;
+        }
+
+        true
+    };
+
+    while index < bytes.len() {
+        if bytes[index] == b'!' && index + 1 < bytes.len() && bytes[index + 1] == b'[' {
+            if let Some((label, next_index)) = parse_markdown_link(line, index + 1) {
+                for ch in label.chars() {
+                    if !push_collapsed(ch) {
+                        while out.ends_with(' ') {
+                            out.pop();
+                        }
+
+                        return out;
+                    }
+                }
 
                 index = next_index;
 
                 continue;
             }
-        } else if chars[index] == '['
-            && let Some((label, next_index)) = parse_markdown_link(&chars, index)
+        } else if bytes[index] == b'['
+            && let Some((label, next_index)) = parse_markdown_link(line, index)
         {
-            out.push_str(&label);
+            for ch in label.chars() {
+                if !push_collapsed(ch) {
+                    while out.ends_with(' ') {
+                        out.pop();
+                    }
+
+                    return out;
+                }
+            }
 
             index = next_index;
 
             continue;
         }
 
-        let ch = chars[index];
+        let Some(ch) = line[index..].chars().next() else {
+            break;
+        };
 
-        if !matches!(ch, '`' | '*' | '_' | '~') {
-            out.push(ch);
+        if !push_collapsed(ch) {
+            break;
         }
 
-        index += 1;
+        index += ch.len_utf8();
     }
 
-    collapse_whitespace(&out)
+    while out.ends_with(' ') {
+        out.pop();
+    }
+
+    out
 }
 
-fn parse_markdown_link(chars: &[char], open_bracket: usize) -> Option<(String, usize)> {
-    let mut close_bracket = open_bracket + 1;
+fn parse_markdown_link(line: &str, open_bracket: usize) -> Option<(&str, usize)> {
+    let after_open = open_bracket + 1;
+    let rel_close_bracket = line.get(after_open..)?.find(']')?;
+    let close_bracket = after_open + rel_close_bracket;
 
-    while close_bracket < chars.len() && chars[close_bracket] != ']' {
-        close_bracket += 1;
-    }
-
-    if close_bracket + 1 >= chars.len() || chars[close_bracket + 1] != '(' {
+    if line.as_bytes().get(close_bracket + 1) != Some(&b'(') {
         return None;
     }
 
-    let mut close_paren = close_bracket + 2;
+    let after_paren = close_bracket + 2;
+    let rel_close_paren = line.get(after_paren..)?.find(')')?;
+    let close_paren = after_paren + rel_close_paren;
 
-    while close_paren < chars.len() && chars[close_paren] != ')' {
-        close_paren += 1;
-    }
-
-    if close_paren >= chars.len() {
-        return None;
-    }
-
-    let label: String = chars[open_bracket + 1..close_bracket].iter().collect();
-
-    Some((label, close_paren + 1))
+    Some((&line[after_open..close_bracket], close_paren + 1))
 }
 
 pub fn format_assistant_reply_preview(markdown: &str, max_chars: usize) -> Option<String> {
@@ -143,7 +186,8 @@ pub fn format_assistant_reply_preview(markdown: &str, max_chars: usize) -> Optio
             continue;
         }
 
-        let plain = strip_inline_markdown(strip_markdown_prefix(trimmed));
+        let remaining = max_chars.saturating_sub(collected).saturating_add(1);
+        let plain = strip_inline_markdown(strip_markdown_prefix(trimmed), remaining);
 
         if plain.chars().any(char::is_alphanumeric) {
             collected += plain.chars().count() + 1;
@@ -175,10 +219,10 @@ pub fn format_user_message_preview(
     references: &[FileReference],
     max_chars: usize,
 ) -> String {
-    let collapsed = collapse_whitespace(text);
+    let collapsed = collapse_whitespace_truncated(text, max_chars);
 
     if !collapsed.is_empty() {
-        return truncate_preview_text(&collapsed, max_chars);
+        return collapsed;
     }
 
     if !references.is_empty() {

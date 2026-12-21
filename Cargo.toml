@@ -184,6 +184,7 @@ windows = { version = "0.101.0", features = [
     "Foundation",
     "UI_Notifications",
     "Win32_Foundation",
+    "Win32_Graphics_DirectWrite",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",

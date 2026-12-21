@@ -5,7 +5,7 @@ use std::sync::Arc;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
-use nmd_terminal::{BlockHandle, BlockReader, BlockRef, GraphicData, ImageDelta, PixelFormat};
+use nmd_terminal::{GraphicData, PixelFormat};
 use nmd_ui::TwoGenCache;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -149,6 +149,32 @@ pub fn decode_graphic_to_render_image(data: &GraphicData) -> Option<Arc<RenderIm
     Some(Arc::new(RenderImage::new(SmallVec::from_elem(frame, 1))))
 }
 
+/// Pre-decoded Kitty image payload ready for O(1) insertion on the UI thread.
+#[derive(Clone, Debug)]
+pub struct DecodedGraphic {
+    pub id: u32,
+    pub image: Arc<RenderImage>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Decodes all added Kitty images in a batch off the UI thread.
+pub fn decode_delta_added(added: &[(u32, GraphicData)]) -> Vec<DecodedGraphic> {
+    added
+        .iter()
+        .filter_map(|(id, data)| {
+            let image = decode_graphic_to_render_image(data)?;
+
+            Some(DecodedGraphic {
+                id: *id,
+                image,
+                width: data.width as u32,
+                height: data.height as u32,
+            })
+        })
+        .collect()
+}
+
 /// Live per-session Kitty image store with zero-overhead empty fast path.
 pub struct GenerationStore {
     generations: FxHashMap<u32, Rc<ImageGeneration>>,
@@ -174,21 +200,19 @@ impl GenerationStore {
         !self.generations.is_empty()
     }
 
-    pub fn apply_delta(&mut self, delta: &ImageDelta) {
-        for &(id, ref data) in &delta.added {
-            if let Some(image) = decode_graphic_to_render_image(data) {
-                let generation = Rc::new(ImageGeneration::new(
-                    image,
-                    data.width as u32,
-                    data.height as u32,
-                    Rc::clone(&self.release),
-                ));
+    pub fn insert_decoded(&mut self, decoded: DecodedGraphic) {
+        let generation = Rc::new(ImageGeneration::new(
+            decoded.image,
+            decoded.width,
+            decoded.height,
+            Rc::clone(&self.release),
+        ));
 
-                self.generations.insert(id, generation);
-            }
-        }
+        self.generations.insert(decoded.id, generation);
+    }
 
-        for &id in &delta.removed {
+    pub fn remove_ids(&mut self, removed: &[u32]) {
+        for &id in removed {
             self.generations.remove(&id);
         }
     }
@@ -227,25 +251,22 @@ impl FrozenImageCache {
         self.cache.values().map(|entry| entry.rgba_bytes()).sum()
     }
 
-    fn decode_and_insert(
-        &mut self,
-        key: (u64, u32),
-        image_id: u32,
-        block_ref: &BlockRef,
-    ) -> Option<Rc<ImageGeneration>> {
-        let data = block_ref.image_pixels(image_id)?;
-        let image = decode_graphic_to_render_image(&data)?;
+    /// Non-blocking cache lookup for frozen block paint; returns `None` on cache miss so the
+    /// caller can schedule an off-thread decode instead of blocking the paint pass.
+    pub fn get(&mut self, block_id: u64, image_id: u32) -> Option<Rc<ImageGeneration>> {
+        self.cache.get_promoted((block_id, image_id)).cloned()
+    }
 
+    /// Inserts an already-decoded frozen block image from a background fetch task.
+    pub fn insert_decoded(&mut self, block_id: u64, decoded: DecodedGraphic) {
         let generation = Rc::new(ImageGeneration::new(
-            image,
-            data.width as u32,
-            data.height as u32,
+            decoded.image,
+            decoded.width,
+            decoded.height,
             Rc::clone(&self.release),
         ));
 
-        self.cache.insert(key, Rc::clone(&generation));
-
-        Some(generation)
+        self.cache.insert((block_id, decoded.id), generation);
     }
 
     pub fn retain_blocks(&mut self, live_block_ids: &FxHashSet<u64>) {
@@ -255,25 +276,6 @@ impl FrozenImageCache {
 
     pub fn clear(&mut self) {
         self.cache.clear();
-    }
-
-    /// Resolves a frozen block image directly via `BlockReader` if not cached.
-    pub fn load_via_reader(
-        &mut self,
-        block_id: u64,
-        handle: BlockHandle,
-        image_id: u32,
-        reader: &BlockReader,
-    ) -> Option<Rc<ImageGeneration>> {
-        let key = (block_id, image_id);
-
-        if let Some(existing) = self.cache.get_promoted(key) {
-            return Some(Rc::clone(existing));
-        }
-
-        let block_ref = reader.acquire(handle)?;
-
-        self.decode_and_insert(key, image_id, &block_ref)
     }
 }
 
@@ -310,21 +312,20 @@ mod tests {
 
         let mut store = GenerationStore::new(Rc::clone(&queue));
 
-        let delta = ImageDelta {
-            added: vec![(
-                7,
-                GraphicData {
-                    id: GraphicId::new(7),
-                    width: 2,
-                    height: 2,
-                    format: PixelFormat::Rgba,
-                    pixels: vec![255; 16],
-                },
-            )],
-            removed: Vec::new(),
-        };
+        let added = vec![(
+            7,
+            GraphicData {
+                id: GraphicId::new(7),
+                width: 2,
+                height: 2,
+                format: PixelFormat::Rgba,
+                pixels: vec![255; 16],
+            },
+        )];
 
-        store.apply_delta(&delta);
+        for decoded in decode_delta_added(&added) {
+            store.insert_decoded(decoded);
+        }
 
         assert!(store.has_live_images());
 
@@ -336,12 +337,47 @@ mod tests {
 
         assert_eq!(queue.borrow().pending_count(), 0);
 
-        store.apply_delta(&ImageDelta {
-            added: Vec::new(),
-            removed: vec![7],
-        });
+        store.remove_ids(&[7]);
 
         assert!(!store.has_live_images());
+        assert_eq!(queue.borrow().pending_count(), 1);
+    }
+
+    #[test]
+    fn frozen_image_cache_is_non_blocking_on_miss_and_returns_inserted_decoded_image() {
+        let queue: ReleaseQueue = Rc::new(RefCell::new(ImageReleases::default()));
+
+        let mut cache = FrozenImageCache::new(Rc::clone(&queue));
+
+        assert!(cache.get(42, 7).is_none());
+
+        let decoded = decode_delta_added(&[(
+            7,
+            GraphicData {
+                id: GraphicId::new(7),
+                width: 2,
+                height: 2,
+                format: PixelFormat::Rgba,
+                pixels: vec![128; 16],
+            },
+        )])
+        .into_iter()
+        .next()
+        .expect("valid RGBA image should decode");
+
+        cache.insert_decoded(42, decoded);
+
+        let generation = cache.get(42, 7).expect("inserted image should hit cache");
+
+        assert_eq!(generation.width(), 2);
+        assert_eq!(generation.height(), 2);
+
+        generation.mark_uploaded();
+
+        drop(generation);
+
+        cache.clear();
+
         assert_eq!(queue.borrow().pending_count(), 1);
     }
 

@@ -492,8 +492,10 @@ impl ComposerView {
                 TextAreaEvent::CursorMoved(_) => {
                     this.refresh_completion_trigger(cx);
                 }
-                TextAreaEvent::PasteIntercepted(item) => {
-                    this.handle_clipboard_media(item, cx);
+                TextAreaEvent::PasteIntercepted(item_slot) => {
+                    if let Some(item) = item_slot.borrow_mut().take() {
+                        this.handle_clipboard_media(item, cx);
+                    }
                 }
                 TextAreaEvent::SecondarySubmit(text) => {
                     this.handle_alternate_submit(text.as_ref(), window, cx);

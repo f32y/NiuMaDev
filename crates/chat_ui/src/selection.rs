@@ -7,6 +7,7 @@ use std::mem;
 use std::ops::Range;
 use std::panic::Location;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     App, Bounds, Corners, CursorStyle, Element, ElementId, GlobalElementId, HighlightStyle, Hitbox,
@@ -20,7 +21,7 @@ use nmd_protocol::chat::NoticeKind;
 use nmd_ui::AnimatedDisclosureSet;
 use rustc_hash::FxHashMap;
 
-use crate::chat_find::{FindNeedle, find_substring_ranges_with_needle};
+use crate::chat_find::RowFindHighlights;
 use crate::grouper::{PreparedRow, WorkStep};
 use crate::markdown::{
     INITIAL_VISIBLE_CODE_LINES, INITIAL_VISIBLE_TABLE_ROWS, ListItemBlock, MarkdownBlock,
@@ -630,9 +631,9 @@ impl SelectionRegistry {
     }
 }
 
-/// In-chat find highlight parameters threaded through `SelectionRenderContext` for the active row.
-pub struct FindHighlightSpec<'a> {
-    pub needle: FindNeedle<'a>,
+/// In-chat find highlight parameters threaded through `SelectionRenderContext` for a matching row.
+pub struct FindHighlightSpec {
+    pub row_highlights: Arc<RowFindHighlights>,
     pub active_ordinal_in_row: Option<usize>,
     pub match_bg: Hsla,
     pub active_match_bg: Hsla,
@@ -664,7 +665,7 @@ pub struct SelectionRenderContext<'a> {
     pub selection: Option<&'a TranscriptSelection>,
     pub selection_bg: Hsla,
     pub registry: Rc<RefCell<SelectionRegistry>>,
-    find: Option<FindHighlightSpec<'a>>,
+    find: Option<FindHighlightSpec>,
     next_segment: Cell<u32>,
     next_find_ordinal: Cell<usize>,
 }
@@ -689,7 +690,7 @@ impl<'a> SelectionRenderContext<'a> {
         }
     }
 
-    pub fn with_find(mut self, find: Option<FindHighlightSpec<'a>>) -> Self {
+    pub fn with_find(mut self, find: Option<FindHighlightSpec>) -> Self {
         self.find = find;
 
         self
@@ -698,11 +699,11 @@ impl<'a> SelectionRenderContext<'a> {
     fn collect_find_paint(&self, text: &str) -> Option<FindPaintConfig> {
         let spec = self.find.as_ref()?;
 
-        if spec.needle.raw.is_empty() || text.is_empty() {
+        if text.is_empty() {
             return None;
         }
 
-        let raw_ranges = find_substring_ranges_with_needle(text, spec.needle);
+        let raw_ranges = spec.row_highlights.ranges_for_text(text)?;
 
         if raw_ranges.is_empty() {
             return None;
@@ -714,7 +715,7 @@ impl<'a> SelectionRenderContext<'a> {
         for range in raw_ranges {
             let is_active = spec.active_ordinal_in_row == Some(ordinal);
 
-            ranges.push((range, is_active));
+            ranges.push((range.clone(), is_active));
 
             ordinal += 1;
         }
@@ -746,26 +747,23 @@ impl<'a> SelectionRenderContext<'a> {
         let mut is_active_find = false;
 
         if let Some(spec) = self.find.as_ref()
-            && !spec.needle.raw.is_empty()
             && !searchable_text.is_empty()
+            && let Some(raw_ranges) = spec.row_highlights.ranges_for_text(searchable_text)
+            && !raw_ranges.is_empty()
         {
-            let raw_ranges = find_substring_ranges_with_needle(searchable_text, spec.needle);
+            has_find_match = true;
 
-            if !raw_ranges.is_empty() {
-                has_find_match = true;
+            let mut ordinal = self.next_find_ordinal.get();
 
-                let mut ordinal = self.next_find_ordinal.get();
-
-                for _ in &raw_ranges {
-                    if spec.active_ordinal_in_row == Some(ordinal) {
-                        is_active_find = true;
-                    }
-
-                    ordinal += 1;
+            for _ in raw_ranges {
+                if spec.active_ordinal_in_row == Some(ordinal) {
+                    is_active_find = true;
                 }
 
-                self.next_find_ordinal.set(ordinal);
+                ordinal += 1;
             }
+
+            self.next_find_ordinal.set(ordinal);
         }
 
         (is_selected, has_find_match, is_active_find)
@@ -1514,31 +1512,41 @@ fn collect_row_text_pieces(
                                 }
                             }
                             WorkStep::Command {
-                                id, input, output, ..
+                                id,
+                                input,
+                                input_display,
+                                output,
+                                output_display,
+                                ..
                             }
                             | WorkStep::GenericTool {
-                                id, input, output, ..
+                                id,
+                                input,
+                                input_display,
+                                output,
+                                output_display,
+                                ..
                             } if expanded_tool_steps.is_mounted(id) => {
-                                if let Some(input_text) = input {
-                                    let display = format_tool_input_display(input_text);
-
-                                    if !display.is_empty() {
-                                        pieces.push(RowTextPiece {
-                                            text: display,
-                                            join_before: "\n\n",
-                                        });
-                                    }
+                                if let Some(display) = input_display
+                                    .clone()
+                                    .or_else(|| input.as_ref().map(format_tool_input_display))
+                                    && !display.is_empty()
+                                {
+                                    pieces.push(RowTextPiece {
+                                        text: display,
+                                        join_before: "\n\n",
+                                    });
                                 }
 
-                                if let Some(output_text) = output {
-                                    let display = format_command_output_display(output_text);
-
-                                    if !display.is_empty() {
-                                        pieces.push(RowTextPiece {
-                                            text: display,
-                                            join_before: "\n\n",
-                                        });
-                                    }
+                                if let Some(display) = output_display
+                                    .clone()
+                                    .or_else(|| output.as_ref().map(format_command_output_display))
+                                    && !display.is_empty()
+                                {
+                                    pieces.push(RowTextPiece {
+                                        text: display,
+                                        join_before: "\n\n",
+                                    });
                                 }
                             }
                             _ => {}
@@ -1623,7 +1631,9 @@ fn collect_markdown_block_pieces(
                         SharedString::from(truncated)
                     })
                 } else if !*is_closed && *line_count > INITIAL_VISIBLE_CODE_LINES {
-                    build_streaming_code_tail_preview(code, *line_count)
+                    collapsed_preview
+                        .clone()
+                        .or_else(|| build_streaming_code_tail_preview(code, *line_count))
                         .unwrap_or_else(|| code.clone())
                 } else {
                     code.clone()

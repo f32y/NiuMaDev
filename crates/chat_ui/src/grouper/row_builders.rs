@@ -17,7 +17,7 @@ use super::rows::{
     ForkBoundaryRow, NoticeRow, PreparedRow, QuestionAnswerRow, SubagentEntry, SubagentGroupRow,
     TurnInterruptedRow, UserRow,
 };
-use super::{CachedRow, PrevRowsByKey, reuse_or_build};
+use super::{CachedRow, PreparsedTranscriptMarkdown, PrevRowsByKey, reuse_or_build};
 use crate::markdown::parse_markdown_blocks;
 
 pub(super) fn build_or_reuse_fork_banner(
@@ -51,22 +51,30 @@ pub(super) fn build_or_reuse_fork_boundary(prev_by_key: &PrevRowsByKey) -> Cache
 
 pub(super) fn build_or_reuse_user_row(
     user: &UserMessageItem,
+    version: Option<u64>,
     prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
     let key = SharedString::from(format!("user-{}", user.id.as_str()));
 
     let mut hasher = DefaultHasher::new();
 
-    user.id.hash(&mut hasher);
-    user.text.hash(&mut hasher);
-    user.attachments.len().hash(&mut hasher);
+    if let Some(ver) = version {
+        1u8.hash(&mut hasher);
+        user.id.hash(&mut hasher);
+        ver.hash(&mut hasher);
+    } else {
+        0u8.hash(&mut hasher);
+        user.id.hash(&mut hasher);
+        user.text.hash(&mut hasher);
+        user.attachments.len().hash(&mut hasher);
 
-    user.references
-        .as_ref()
-        .map_or(0, Vec::len)
-        .hash(&mut hasher);
+        user.references
+            .as_ref()
+            .map_or(0, Vec::len)
+            .hash(&mut hasher);
 
-    user.created_at_ms.hash(&mut hasher);
+        user.created_at_ms.hash(&mut hasher);
+    }
 
     reuse_or_build(key, hasher.finish(), prev_by_key, |key| {
         PreparedRow::UserMessage(UserRow {
@@ -102,16 +110,27 @@ pub(super) fn build_or_reuse_turn_interrupted(
     })
 }
 
-pub(super) fn build_or_reuse_notice(notice: &NoticeItem, prev_by_key: &PrevRowsByKey) -> CachedRow {
+pub(super) fn build_or_reuse_notice(
+    notice: &NoticeItem,
+    version: Option<u64>,
+    prev_by_key: &PrevRowsByKey,
+) -> CachedRow {
     let key = SharedString::from(format!("notice-{}", notice.id.as_str()));
 
     let mut hasher = DefaultHasher::new();
 
-    notice.id.hash(&mut hasher);
-    notice.turn.hash(&mut hasher);
-    notice.level.hash(&mut hasher);
-    notice.notice_kind.hash(&mut hasher);
-    notice.message.hash(&mut hasher);
+    if let Some(ver) = version {
+        1u8.hash(&mut hasher);
+        notice.id.hash(&mut hasher);
+        ver.hash(&mut hasher);
+    } else {
+        0u8.hash(&mut hasher);
+        notice.id.hash(&mut hasher);
+        notice.turn.hash(&mut hasher);
+        notice.level.hash(&mut hasher);
+        notice.notice_kind.hash(&mut hasher);
+        notice.message.hash(&mut hasher);
+    }
 
     reuse_or_build(key, hasher.finish(), prev_by_key, |key| {
         PreparedRow::Notice(NoticeRow {
@@ -126,22 +145,30 @@ pub(super) fn build_or_reuse_notice(notice: &NoticeItem, prev_by_key: &PrevRowsB
 
 pub(super) fn build_or_reuse_question_answer(
     qa: &QuestionAnswerItem,
+    version: Option<u64>,
     prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
     let key = SharedString::from(format!("qa-{}", qa.id.as_str()));
 
     let mut hasher = DefaultHasher::new();
 
-    qa.id.hash(&mut hasher);
-    qa.turn.hash(&mut hasher);
-    qa.title.hash(&mut hasher);
-    qa.outcome.hash(&mut hasher);
-    qa.entries.len().hash(&mut hasher);
+    if let Some(ver) = version {
+        1u8.hash(&mut hasher);
+        qa.id.hash(&mut hasher);
+        ver.hash(&mut hasher);
+    } else {
+        0u8.hash(&mut hasher);
+        qa.id.hash(&mut hasher);
+        qa.turn.hash(&mut hasher);
+        qa.title.hash(&mut hasher);
+        qa.outcome.hash(&mut hasher);
+        qa.entries.len().hash(&mut hasher);
 
-    for entry in &qa.entries {
-        entry.question.hash(&mut hasher);
-        entry.answer.hash(&mut hasher);
-        entry.skipped.hash(&mut hasher);
+        for entry in &qa.entries {
+            entry.question.hash(&mut hasher);
+            entry.answer.hash(&mut hasher);
+            entry.skipped.hash(&mut hasher);
+        }
     }
 
     reuse_or_build(key, hasher.finish(), prev_by_key, |key| {
@@ -157,8 +184,10 @@ pub(super) fn build_or_reuse_question_answer(
 
 pub(super) fn build_or_reuse_subagent_group(
     slice: &[TranscriptItem],
+    versions: Option<&[u64]>,
     anchor_id: &TranscriptItemId,
     turn: u32,
+    mut preparsed: Option<&mut PreparsedTranscriptMarkdown>,
     prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
     let key = SharedString::from(format!("subagent-{}", anchor_id.as_str()));
@@ -168,37 +197,44 @@ pub(super) fn build_or_reuse_subagent_group(
     anchor_id.hash(&mut hasher);
     turn.hash(&mut hasher);
 
-    for item in slice {
-        if let TranscriptItem::Subagent(sub) = item {
-            let s = &sub.summary;
+    if let Some(vers) = versions {
+        1u8.hash(&mut hasher);
+        vers.hash(&mut hasher);
+    } else {
+        0u8.hash(&mut hasher);
 
-            sub.id.hash(&mut hasher);
-            s.subagent_id.hash(&mut hasher);
-            s.parent_subagent_id.hash(&mut hasher);
-            s.turn.hash(&mut hasher);
-            s.label.hash(&mut hasher);
-            s.agent_type.hash(&mut hasher);
-            s.model.hash(&mut hasher);
-            s.effort.hash(&mut hasher);
-            s.status.hash(&mut hasher);
-            s.started_at_ms.hash(&mut hasher);
-            s.settled_at_ms.hash(&mut hasher);
-            s.tokens.hash(&mut hasher);
-            s.tool_count.hash(&mut hasher);
+        for item in slice {
+            if let TranscriptItem::Subagent(sub) = item {
+                let s = &sub.summary;
 
-            if let Some(op) = &s.current_operation {
-                true.hash(&mut hasher);
-                op.tool_name.hash(&mut hasher);
-                op.summary.hash(&mut hasher);
-            } else {
-                false.hash(&mut hasher);
+                sub.id.hash(&mut hasher);
+                s.subagent_id.hash(&mut hasher);
+                s.parent_subagent_id.hash(&mut hasher);
+                s.turn.hash(&mut hasher);
+                s.label.hash(&mut hasher);
+                s.agent_type.hash(&mut hasher);
+                s.model.hash(&mut hasher);
+                s.effort.hash(&mut hasher);
+                s.status.hash(&mut hasher);
+                s.started_at_ms.hash(&mut hasher);
+                s.settled_at_ms.hash(&mut hasher);
+                s.tokens.hash(&mut hasher);
+                s.tool_count.hash(&mut hasher);
+
+                if let Some(op) = &s.current_operation {
+                    true.hash(&mut hasher);
+                    op.tool_name.hash(&mut hasher);
+                    op.summary.hash(&mut hasher);
+                } else {
+                    false.hash(&mut hasher);
+                }
+
+                s.last_message.hash(&mut hasher);
+                s.error.hash(&mut hasher);
+                s.is_background.hash(&mut hasher);
+                s.can_stop.hash(&mut hasher);
+                s.has_transcript.hash(&mut hasher);
             }
-
-            s.last_message.hash(&mut hasher);
-            s.error.hash(&mut hasher);
-            s.is_background.hash(&mut hasher);
-            s.can_stop.hash(&mut hasher);
-            s.has_transcript.hash(&mut hasher);
         }
     }
 
@@ -206,7 +242,9 @@ pub(super) fn build_or_reuse_subagent_group(
         let entries = slice
             .iter()
             .filter_map(|item| match item {
-                TranscriptItem::Subagent(sub) => Some(subagent_entry(sub)),
+                TranscriptItem::Subagent(sub) => {
+                    Some(subagent_entry(sub, preparsed.as_deref_mut()))
+                }
                 _ => None,
             })
             .collect();
@@ -219,14 +257,21 @@ pub(super) fn build_or_reuse_subagent_group(
     })
 }
 
-fn subagent_entry(sub: &SubagentItem) -> SubagentEntry {
+fn subagent_entry(
+    sub: &SubagentItem,
+    preparsed: Option<&mut PreparsedTranscriptMarkdown>,
+) -> SubagentEntry {
     let preview_blocks = sub
         .summary
         .last_message
         .as_deref()
         .map(str::trim)
         .filter(|text| !text.is_empty())
-        .map(|text| parse_markdown_blocks(text, false));
+        .map(|text| {
+            preparsed
+                .and_then(|cache| cache.take_subagent_preview(&sub.id, text))
+                .unwrap_or_else(|| parse_markdown_blocks(text, false))
+        });
 
     SubagentEntry {
         item_id: sub.id.clone(),
@@ -237,6 +282,7 @@ fn subagent_entry(sub: &SubagentItem) -> SubagentEntry {
 
 pub(super) fn build_or_reuse_background_group(
     slice: &[TranscriptItem],
+    versions: Option<&[u64]>,
     anchor_id: &TranscriptItemId,
     group_id: &str,
     turn: u32,
@@ -249,23 +295,30 @@ pub(super) fn build_or_reuse_background_group(
     group_id.hash(&mut hasher);
     turn.hash(&mut hasher);
 
-    for item in slice {
-        if let TranscriptItem::BackgroundTask(task) = item {
-            task.id.hash(&mut hasher);
-            task.task_id.hash(&mut hasher);
-            task.label.hash(&mut hasher);
-            task.command.hash(&mut hasher);
-            task.cwd.hash(&mut hasher);
-            task.status.hash(&mut hasher);
-            task.settled_at_ms.hash(&mut hasher);
-            task.duration_ms.hash(&mut hasher);
-            task.exit_code.hash(&mut hasher);
-            task.summary.hash(&mut hasher);
-            task.progress.hash(&mut hasher);
-            task.error.hash(&mut hasher);
-            task.output_preview.hash(&mut hasher);
-            task.output_file.hash(&mut hasher);
-            task.can_stop.hash(&mut hasher);
+    if let Some(vers) = versions {
+        1u8.hash(&mut hasher);
+        vers.hash(&mut hasher);
+    } else {
+        0u8.hash(&mut hasher);
+
+        for item in slice {
+            if let TranscriptItem::BackgroundTask(task) = item {
+                task.id.hash(&mut hasher);
+                task.task_id.hash(&mut hasher);
+                task.label.hash(&mut hasher);
+                task.command.hash(&mut hasher);
+                task.cwd.hash(&mut hasher);
+                task.status.hash(&mut hasher);
+                task.settled_at_ms.hash(&mut hasher);
+                task.duration_ms.hash(&mut hasher);
+                task.exit_code.hash(&mut hasher);
+                task.summary.hash(&mut hasher);
+                task.progress.hash(&mut hasher);
+                task.error.hash(&mut hasher);
+                task.output_preview.hash(&mut hasher);
+                task.output_file.hash(&mut hasher);
+                task.can_stop.hash(&mut hasher);
+            }
         }
     }
 
@@ -317,21 +370,29 @@ fn background_task_entry(task: &BackgroundTaskItem) -> BackgroundTaskEntry {
 
 pub(super) fn build_or_reuse_artifact_row(
     artifact: &ArtifactItem,
+    version: Option<u64>,
     prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
     let key = SharedString::from(format!("artifact-{}", artifact.artifact_id));
 
     let mut hasher = DefaultHasher::new();
 
-    artifact.id.hash(&mut hasher);
-    artifact.turn.hash(&mut hasher);
-    artifact.artifact_id.hash(&mut hasher);
-    artifact.artifact_kind.hash(&mut hasher);
-    artifact.title.hash(&mut hasher);
-    artifact.summary.hash(&mut hasher);
-    artifact.path.hash(&mut hasher);
-    artifact.request_feedback.hash(&mut hasher);
-    artifact.status.hash(&mut hasher);
+    if let Some(ver) = version {
+        1u8.hash(&mut hasher);
+        artifact.id.hash(&mut hasher);
+        ver.hash(&mut hasher);
+    } else {
+        0u8.hash(&mut hasher);
+        artifact.id.hash(&mut hasher);
+        artifact.turn.hash(&mut hasher);
+        artifact.artifact_id.hash(&mut hasher);
+        artifact.artifact_kind.hash(&mut hasher);
+        artifact.title.hash(&mut hasher);
+        artifact.summary.hash(&mut hasher);
+        artifact.path.hash(&mut hasher);
+        artifact.request_feedback.hash(&mut hasher);
+        artifact.status.hash(&mut hasher);
+    }
 
     reuse_or_build(key, hasher.finish(), prev_by_key, |key| {
         PreparedRow::Artifact(ArtifactRow {

@@ -671,7 +671,6 @@ impl ImageLightboxView {
         if let LightboxLoadState::Mermaid(state) = &self.loaded {
             let current_image = Arc::clone(&state.current_image);
             let background_rgba = state.background_rgba;
-            let default_dir = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
 
             let suggested_name = format!(
                 "{}.png",
@@ -679,7 +678,7 @@ impl ImageLightboxView {
             );
 
             spawn_save_image_with_prompt(
-                default_dir,
+                || env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
                 suggested_name,
                 move || encode_render_image_png_bytes(&current_image, background_rgba),
                 on_done,
@@ -694,11 +693,11 @@ impl ImageLightboxView {
         };
 
         let loader = self.loader.clone();
-        let default_dir = default_image_save_dir(&item.source, None);
+        let source_for_dir = item.source.clone();
         let suggested_name = suggested_image_filename(&item);
 
         spawn_save_image_with_prompt(
-            default_dir,
+            move || default_image_save_dir(&source_for_dir, None),
             suggested_name,
             move || {
                 load_raw_image_bytes_for_export(&item.source, loader.as_ref())

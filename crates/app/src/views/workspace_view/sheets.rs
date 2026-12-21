@@ -2,7 +2,6 @@
 
 use std::rc::Rc;
 
-use anyhow::{Error, Result};
 use gpui::{App, AppContext, ClipboardItem, Context, Entity, Focusable, SharedString};
 use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_chat_ui::{
@@ -25,21 +24,7 @@ use crate::utils::fetch_background_task_output_into_pane;
 pub(super) enum PromptResponseOutcome {
     Submitted,
     NoActiveChat,
-    Failed(Error),
-}
-
-fn dispatch_prompt_action(
-    chat_id: Option<ChatId>,
-    action: impl FnOnce(&ChatId) -> Result<()>,
-) -> PromptResponseOutcome {
-    let Some(id) = chat_id.as_ref() else {
-        return PromptResponseOutcome::NoActiveChat;
-    };
-
-    match action(id) {
-        Ok(()) => PromptResponseOutcome::Submitted,
-        Err(err) => PromptResponseOutcome::Failed(err),
-    }
+    Failed(String),
 }
 
 impl WorkspaceView {
@@ -258,20 +243,45 @@ impl WorkspaceView {
         from_composer: bool,
         cx: &mut Context<Self>,
     ) {
-        let outcome = dispatch_prompt_action(chat_id, |id| {
-            self.store
-                .read(cx)
-                .runtime()
-                .respond_permission(id, request_id, decision.clone())
-        });
+        let Some(id) = chat_id else {
+            self.finish_prompt_response(
+                PromptResponseOutcome::NoActiveChat,
+                "Failed to submit approval",
+                from_composer,
+                |composer, cx| composer.clear_permission_submitting(request_id, cx),
+                |sheet, cx| sheet.clear_permission_submitting(request_id, cx),
+                cx,
+            );
 
-        self.finish_prompt_response(
-            outcome,
-            "Failed to submit approval",
-            from_composer,
-            |composer, cx| composer.clear_permission_submitting(request_id, cx),
-            |sheet, cx| sheet.clear_permission_submitting(request_id, cx),
+            return;
+        };
+
+        let bridge = self.store.read(cx).runtime().clone();
+        let req_id = request_id.to_string();
+        let weak_self = cx.weak_entity();
+
+        bridge.respond_permission(
+            id,
+            req_id.clone(),
+            decision.clone(),
             cx,
+            move |result, async_cx| {
+                let outcome = match result {
+                    Ok(()) => PromptResponseOutcome::Submitted,
+                    Err(err) => PromptResponseOutcome::Failed(err),
+                };
+
+                let _ = weak_self.update(async_cx, |this, cx| {
+                    this.finish_prompt_response(
+                        outcome,
+                        "Failed to submit approval",
+                        from_composer,
+                        |composer, cx| composer.clear_permission_submitting(&req_id, cx),
+                        |sheet, cx| sheet.clear_permission_submitting(&req_id, cx),
+                        cx,
+                    );
+                });
+            },
         );
     }
 
@@ -283,20 +293,45 @@ impl WorkspaceView {
         from_composer: bool,
         cx: &mut Context<Self>,
     ) {
-        let outcome = dispatch_prompt_action(chat_id, |id| {
-            self.store
-                .read(cx)
-                .runtime()
-                .respond_question(id, request_id, decision.clone())
-        });
+        let Some(id) = chat_id else {
+            self.finish_prompt_response(
+                PromptResponseOutcome::NoActiveChat,
+                "Failed to submit response",
+                from_composer,
+                |composer, cx| composer.clear_question_submitting(request_id, cx),
+                |sheet, cx| sheet.clear_question_submitting(request_id, cx),
+                cx,
+            );
 
-        self.finish_prompt_response(
-            outcome,
-            "Failed to submit response",
-            from_composer,
-            |composer, cx| composer.clear_question_submitting(request_id, cx),
-            |sheet, cx| sheet.clear_question_submitting(request_id, cx),
+            return;
+        };
+
+        let bridge = self.store.read(cx).runtime().clone();
+        let req_id = request_id.to_string();
+        let weak_self = cx.weak_entity();
+
+        bridge.respond_question(
+            id,
+            req_id.clone(),
+            decision.clone(),
             cx,
+            move |result, async_cx| {
+                let outcome = match result {
+                    Ok(()) => PromptResponseOutcome::Submitted,
+                    Err(err) => PromptResponseOutcome::Failed(err),
+                };
+
+                let _ = weak_self.update(async_cx, |this, cx| {
+                    this.finish_prompt_response(
+                        outcome,
+                        "Failed to submit response",
+                        from_composer,
+                        |composer, cx| composer.clear_question_submitting(&req_id, cx),
+                        |sheet, cx| sheet.clear_question_submitting(&req_id, cx),
+                        cx,
+                    );
+                });
+            },
         );
     }
 
@@ -308,21 +343,40 @@ impl WorkspaceView {
         from_composer: bool,
         cx: &mut Context<Self>,
     ) {
-        let outcome = dispatch_prompt_action(chat_id, |id| {
-            self.store
-                .read(cx)
-                .runtime()
-                .respond_url(id, request_id, decision)
-        });
+        let Some(id) = chat_id else {
+            self.finish_prompt_response(
+                PromptResponseOutcome::NoActiveChat,
+                "Failed to respond to link request",
+                from_composer,
+                |composer, cx| composer.clear_url_submitting(request_id, cx),
+                |sheet, cx| sheet.clear_url_submitting(request_id, cx),
+                cx,
+            );
 
-        self.finish_prompt_response(
-            outcome,
-            "Failed to respond to link request",
-            from_composer,
-            |composer, cx| composer.clear_url_submitting(request_id, cx),
-            |sheet, cx| sheet.clear_url_submitting(request_id, cx),
-            cx,
-        );
+            return;
+        };
+
+        let bridge = self.store.read(cx).runtime().clone();
+        let req_id = request_id.to_string();
+        let weak_self = cx.weak_entity();
+
+        bridge.respond_url(id, req_id.clone(), decision, cx, move |result, async_cx| {
+            let outcome = match result {
+                Ok(()) => PromptResponseOutcome::Submitted,
+                Err(err) => PromptResponseOutcome::Failed(err),
+            };
+
+            let _ = weak_self.update(async_cx, |this, cx| {
+                this.finish_prompt_response(
+                    outcome,
+                    "Failed to respond to link request",
+                    from_composer,
+                    |composer, cx| composer.clear_url_submitting(&req_id, cx),
+                    |sheet, cx| sheet.clear_url_submitting(&req_id, cx),
+                    cx,
+                );
+            });
+        });
     }
 
     pub(super) fn finish_prompt_response(
@@ -346,7 +400,7 @@ impl WorkspaceView {
 
         if let PromptResponseOutcome::Failed(err) = outcome {
             self.overlays
-                .toast_err(err_title, Some(SharedString::from(err.to_string())), cx);
+                .toast_err(err_title, Some(SharedString::from(err)), cx);
         }
     }
 

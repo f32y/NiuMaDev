@@ -57,17 +57,26 @@ pub(crate) fn fetch_background_task_output_into_pane(
     cx: &mut App,
 ) {
     bridge.read_background_task_output(chat_id, task, cx, move |snapshot, async_cx| {
-        let combined: String = snapshot
-            .chunks
-            .iter()
-            .map(|c| c.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
+        async_cx
+            .spawn(async move |cx| {
+                let output = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let combined: String = snapshot
+                            .chunks
+                            .iter()
+                            .map(|c| c.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n");
 
-        let output = (!combined.trim().is_empty()).then(|| SharedString::from(combined));
+                        (!combined.trim().is_empty()).then(|| SharedString::from(combined))
+                    })
+                    .await;
 
-        let _ = pane_weak.update(async_cx, |pane, cx| {
-            pane.set_background_task_output(task_id, output, cx);
-        });
+                let _ = pane_weak.update(cx, |pane, cx| {
+                    pane.set_background_task_output(task_id, output, cx);
+                });
+            })
+            .detach();
     });
 }

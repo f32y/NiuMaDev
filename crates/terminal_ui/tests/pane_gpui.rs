@@ -677,3 +677,52 @@ fn block_action_pill_is_hidden_on_hover_and_toggles_on_click(cx: &mut TestAppCon
 
     drop(rt);
 }
+
+#[gpui::test]
+fn frozen_block_rows_populate_async_and_paste_command_reaches_pty(cx: &mut TestAppContext) {
+    let rt = build_runtime();
+
+    let config = TerminalConfig {
+        prompt_position: TerminalPromptPosition::Top,
+        command_blocks: true,
+        ..TerminalConfig::default()
+    };
+
+    let (pane, visual_cx, controller, session) = setup_pane(cx, &rt, config, true);
+
+    wait_until(visual_cx, Duration::from_secs(2), |vcx| {
+        vcx.read(|cx| pane.read(cx).cursor_ime_bounds().is_some())
+    });
+
+    // Establish OSC 133 trust and freeze one command block.
+    controller.push_output(
+        b"\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;0\x07\
+          \x1b]133;A\x07$ \x1b]133;B\x07echo hello\r\n\x1b]133;C\x07frozen-async-row\r\n\x1b]133;D;0\x07\
+          \x1b]133;A\x07$ \x1b]133;B\x07live-ready",
+    );
+
+    wait_until(visual_cx, Duration::from_secs(3), |_vcx| {
+        session.block_snapshot().entries().len() == 1
+            && session.latest_frame().plain_text().contains("live-ready")
+    });
+
+    // Paint queues non-blocking background fetches for visible frozen rows; draining parked
+    // tasks should populate `FrozenRowCache` asynchronously.
+    wait_until(visual_cx, Duration::from_secs(3), |vcx| {
+        vcx.read(|cx| pane.read(cx).estimated_ui_memory_bytes().block_ui_bytes > 0)
+    });
+
+    // `paste_command_without_executing` encodes and dispatches through the Termio background actor.
+    visual_cx.update(|_window, cx| {
+        pane.read(cx)
+            .paste_command_without_executing("echo one\necho two\n");
+    });
+
+    wait_until(visual_cx, Duration::from_secs(3), |_vcx| {
+        controller.written_input() == b"echo one; echo two"
+    });
+
+    session.shutdown();
+
+    drop(rt);
+}

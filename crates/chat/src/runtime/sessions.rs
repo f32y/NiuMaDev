@@ -29,6 +29,7 @@ use crate::builtin_mcp::{BuiltinMcpGrant, HTML_RENDER_MCP_SERVER_NAME};
 use crate::client_factory::{
     ClientSpawnRequest, provider_auto_allow_mcp_in_auto_mode, resolve_provider_debug_log_path,
 };
+use crate::diff_builder::ensure_items_diffs_precomputed;
 use crate::error::ChatError;
 use crate::external_sessions::{inspect_chat_external_sync, resolve_resume_cwd};
 use crate::handoff::{DEFAULT_HANDOFF_CHAR_BUDGET, build_fork_handoff_digest};
@@ -183,7 +184,7 @@ impl ChatRuntime {
                 env_overrides,
                 unset_env,
                 mcp_servers: merged_mcp.clone(),
-                mcp_bridge_binary: self.mcp_bridge_binary.clone(),
+                mcp_bridge_binary: self.resolved_mcp_bridge_binary(),
                 debug_log_path,
                 discovered_models,
             })
@@ -400,7 +401,10 @@ impl ChatRuntime {
                     return Ok(None);
                 };
 
-                let page = db.get_transcript_tail(&req_chat_id, MAX_HYDRATED_TRANSCRIPT_ITEMS)?;
+                let mut page =
+                    db.get_transcript_tail(&req_chat_id, MAX_HYDRATED_TRANSCRIPT_ITEMS)?;
+
+                ensure_items_diffs_precomputed(&mut page.items);
 
                 Ok(Some((record, page.items)))
             })
@@ -796,7 +800,10 @@ impl ChatRuntime {
                     return Ok(None);
                 };
 
-                let page = db.get_transcript_tail(&chat_id_read, MAX_HYDRATED_TRANSCRIPT_ITEMS)?;
+                let mut page =
+                    db.get_transcript_tail(&chat_id_read, MAX_HYDRATED_TRANSCRIPT_ITEMS)?;
+
+                ensure_items_diffs_precomputed(&mut page.items);
 
                 let resolved_provider_id = record
                     .provider_id

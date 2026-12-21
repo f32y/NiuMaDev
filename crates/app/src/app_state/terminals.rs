@@ -11,7 +11,7 @@ use nmd_protocol::terminal::{
 };
 use nmd_storage::preferences::AppPreferencesPatch;
 use nmd_storage::records::{TerminalPlacement, TerminalRecord};
-use nmd_terminal::{resolve_default_shell, resolve_effective_default_profile, resolve_profile_cwd};
+use nmd_terminal::resolve_effective_default_profile;
 use uuid::Uuid;
 
 use super::models::{
@@ -57,7 +57,7 @@ impl AppState {
         let shell = profile
             .map(|p| p.command.clone())
             .filter(|cmd| !cmd.trim().is_empty())
-            .unwrap_or_else(resolve_default_shell);
+            .unwrap_or_default();
 
         let now = now_ms();
 
@@ -103,12 +103,17 @@ impl AppState {
                 )
             });
 
+        // Store the raw preferred directory without synchronous `Path::is_dir()` probing;
+        // `TerminalSession::spawn_local` validates and falls back to `workspace.root_path`
+        // off the UI thread when launching the PTY.
         let cwd = cwd_override
             .filter(|c| !c.trim().is_empty())
             .or_else(|| {
                 profile
-                    .and_then(|p| resolve_profile_cwd(p, Some(&workspace.root_path)))
-                    .map(|path| path.to_string_lossy().into_owned())
+                    .and_then(|p| p.starting_directory.as_deref())
+                    .map(str::trim)
+                    .filter(|dir| !dir.is_empty())
+                    .map(str::to_string)
             })
             .unwrap_or_else(|| workspace.root_path.clone());
 

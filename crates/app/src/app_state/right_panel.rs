@@ -319,11 +319,11 @@ impl AppState {
         self.ensure_chat_persisted(parent_chat_id);
         self.ensure_side_chats_loaded(parent_chat_id, cx);
 
-        let bridge = self.runtime.clone();
         let parent_id = parent_chat_id.clone();
+        let create_task = self.runtime.create_side_chat(&parent_id, title, cx);
 
         cx.spawn(async move |this, cx| {
-            let record = bridge.create_side_chat(&parent_id, title).await?;
+            let record = create_task.await?;
 
             this.update(cx, |this, cx| {
                 let entry = SideChatEntry::from_record(record, &parent_id);
@@ -456,13 +456,12 @@ impl AppState {
         side_chat_id: &ChatId,
         cx: &mut Context<Self>,
     ) -> Task<Result<ChatSummary>> {
-        let bridge = self.runtime.clone();
         let parent_id = parent_chat_id.clone();
         let side_id = side_chat_id.clone();
+        let promote_task = self.runtime.promote_side_chat(&side_id, cx);
 
         cx.spawn(async move |this, cx| {
-            let promoted = bridge
-                .promote_side_chat(&side_id)
+            let promoted = promote_task
                 .await?
                 .ok_or_else(|| anyhow!("Side chat {} not found", side_id.as_str()))?;
 

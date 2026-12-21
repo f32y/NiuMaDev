@@ -35,6 +35,20 @@ pub struct ResolvedLink {
     pub segments: Vec<RowSegment>,
 }
 
+/// Pure text-extracted link candidate before any filesystem existence check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkCandidate {
+    /// Fully resolved OSC 8 or RFC 3986 URL requiring no filesystem probe.
+    Url(ResolvedLink),
+    /// Candidate local or workspace-relative file path token requiring off-thread validation.
+    FilePath {
+        raw_path: String,
+        line: Option<u32>,
+        column: Option<u32>,
+        segments: Vec<RowSegment>,
+    },
+}
+
 /// Minimal per-row data needed by `resolve_link`.
 #[derive(Clone, Debug)]
 pub struct RowLinkInput {
@@ -57,6 +71,16 @@ fn is_path_token_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || matches!(ch, '/' | '\\' | '.' | '_' | '-' | ':' | '(' | ')' | ',')
 }
 
+/// Parses an OSC 8 hyperlink, a soft-wrap-aware RFC 3986 URL, or a candidate workspace file
+/// token `path[:line[:col]]` at column `col` on row `delta = 0` WITHOUT performing any
+/// filesystem syscalls (`stat`/`is_file`).
+pub fn parse_link_candidate(
+    col: usize,
+    row_at: impl Fn(i64) -> Option<RowLinkInput>,
+) -> Option<LinkCandidate> {
+    parse_link_candidate_inner(col, &row_at)
+}
+
 /// Resolves an OSC 8 hyperlink, a soft-wrap-aware RFC 3986 URL, or an existing
 /// workspace file `path[:line[:col]]` at column `col` on row `delta = 0`.
 pub fn resolve_link(
@@ -64,15 +88,29 @@ pub fn resolve_link(
     workspace_root: Option<&Path>,
     row_at: impl Fn(i64) -> Option<RowLinkInput>,
 ) -> Option<ResolvedLink> {
-    resolve_link_inner(col, workspace_root, &row_at)
+    match parse_link_candidate_inner(col, &row_at)? {
+        LinkCandidate::Url(resolved) => Some(resolved),
+        LinkCandidate::FilePath {
+            raw_path,
+            line,
+            column,
+            segments,
+        } => {
+            let path = resolve_existing_file(&raw_path, workspace_root)?;
+
+            Some(ResolvedLink {
+                target: LinkTarget::WorkspaceFile { path, line, column },
+                segments,
+            })
+        }
+    }
 }
 
 #[inline(never)]
-fn resolve_link_inner(
+fn parse_link_candidate_inner(
     col: usize,
-    workspace_root: Option<&Path>,
     row_at: &dyn Fn(i64) -> Option<RowLinkInput>,
-) -> Option<ResolvedLink> {
+) -> Option<LinkCandidate> {
     let pointed = row_at(0)?;
 
     // 1. Explicit OSC 8 hyperlink on the hovered cell takes precedence.
@@ -85,14 +123,14 @@ fn resolve_link_inner(
             return None;
         }
 
-        return Some(ResolvedLink {
+        return Some(LinkCandidate::Url(ResolvedLink {
             target: LinkTarget::Url(span.uri.clone()),
             segments: vec![RowSegment {
                 delta: 0,
                 col: span.start_col as usize,
                 cols: (span.end_col - span.start_col) as usize + 1,
             }],
-        });
+        }));
     }
 
     // 2. Join soft-wrapped neighbors up to +/- 8 rows around the hovered row.
@@ -132,20 +170,18 @@ fn resolve_link_inner(
     }
 
     if let Some((url, range)) = url_at_col(&joined, joined_col) {
-        return Some(ResolvedLink {
+        return Some(LinkCandidate::Url(ResolvedLink {
             target: LinkTarget::Url(url),
             segments: range_to_segments(range, width, back),
-        });
+        }));
     }
 
-    if let Some(matched) = workspace_file_at_col(&joined, joined_col, workspace_root) {
-        return Some(ResolvedLink {
-            target: LinkTarget::WorkspaceFile {
-                path: matched.path,
-                line: matched.line,
-                column: matched.column,
-            },
-            segments: range_to_segments(matched.range, width, back),
+    if let Some(candidate) = file_path_candidate_at_col(&joined, joined_col) {
+        return Some(LinkCandidate::FilePath {
+            raw_path: candidate.raw_path,
+            line: candidate.line,
+            column: candidate.column,
+            segments: range_to_segments(candidate.range, width, back),
         });
     }
 
@@ -215,18 +251,14 @@ fn url_at_col(text: &str, col: usize) -> Option<(String, Range<usize>)> {
     (url_range.contains(&col) && open_allowed(url)).then(|| (url.to_string(), url_range))
 }
 
-struct WorkspaceFileMatch {
-    path: PathBuf,
+struct FilePathCandidate {
+    raw_path: String,
     line: Option<u32>,
     column: Option<u32>,
     range: Range<usize>,
 }
 
-fn workspace_file_at_col(
-    text: &str,
-    col: usize,
-    workspace_root: Option<&Path>,
-) -> Option<WorkspaceFileMatch> {
+fn file_path_candidate_at_col(text: &str, col: usize) -> Option<FilePathCandidate> {
     let chars: Vec<char> = text.chars().collect();
 
     if !chars.get(col).copied().is_some_and(is_path_token_char) {
@@ -268,10 +300,9 @@ fn workspace_file_at_col(
     }
 
     let (raw_path, line, column) = split_path_location(token);
-    let resolved = resolve_existing_file(raw_path, workspace_root)?;
 
-    Some(WorkspaceFileMatch {
-        path: resolved,
+    Some(FilePathCandidate {
+        raw_path: raw_path.to_string(),
         line,
         column,
         range: token_start..token_end,
@@ -324,7 +355,10 @@ fn split_path_location(token: &str) -> (&str, Option<u32>, Option<u32>) {
     }
 }
 
-fn resolve_existing_file(raw_path: &str, workspace_root: Option<&Path>) -> Option<PathBuf> {
+/// Resolves a candidate absolute or workspace-relative file path to an existing regular file.
+///
+/// Performs filesystem `is_file()` checks and should therefore only be called off the UI thread.
+pub fn resolve_existing_file(raw_path: &str, workspace_root: Option<&Path>) -> Option<PathBuf> {
     let direct = to_native_path_buf(&normalize_local_path(raw_path));
 
     if direct.is_absolute() {
@@ -438,5 +472,43 @@ mod tests {
         };
 
         assert!(resolve_link(2, None, |delta| (delta == 0).then(|| unsafe_osc.clone())).is_none());
+    }
+
+    #[test]
+    fn parse_link_candidate_classifies_url_and_file_without_filesystem_io() {
+        let url_row = RowLinkInput {
+            text: "open https://example.com/docs now".to_string(),
+            wrapped: false,
+            hyperlinks: Vec::new(),
+        };
+
+        let url_cand = parse_link_candidate(10, |delta| (delta == 0).then(|| url_row.clone()))
+            .expect("HTTP URL should parse without I/O");
+
+        assert!(matches!(
+            url_cand,
+            LinkCandidate::Url(ref link)
+                if link.target == LinkTarget::Url("https://example.com/docs".to_string())
+        ));
+
+        // Even a non-existent file path yields FilePath candidate cleanly without hitting the disk.
+        let path_row = RowLinkInput {
+            text: "panic at nonexistent/foo/bar.rs:42:9!".to_string(),
+            wrapped: false,
+            hyperlinks: Vec::new(),
+        };
+
+        let path_cand = parse_link_candidate(15, |delta| (delta == 0).then(|| path_row.clone()))
+            .expect("path token should parse as FilePath candidate");
+
+        assert!(matches!(
+            path_cand,
+            LinkCandidate::FilePath {
+                ref raw_path,
+                line: Some(42),
+                column: Some(9),
+                ..
+            } if raw_path == "nonexistent/foo/bar.rs"
+        ));
     }
 }

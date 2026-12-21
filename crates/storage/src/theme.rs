@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use nmd_base::id::ThemeId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -636,18 +638,24 @@ const BUILTIN_THEMES: &[(&str, &str, BuiltinVariantSpec, BuiltinVariantSpec)] = 
     ),
 ];
 
-pub fn builtin_themes() -> Vec<CustomThemeFile> {
-    BUILTIN_THEMES
-        .iter()
-        .map(|(id, name, light, dark)| CustomThemeFile {
-            version: 1,
-            id: ThemeId::from(*id),
-            name: (*name).to_string(),
-            author: Some("NiuMaDev".to_string()),
-            variants: ThemeVariants {
-                light: Some(light.build()),
-                dark: Some(dark.build()),
-            },
+pub fn builtin_themes() -> &'static [CustomThemeFile] {
+    static BUILTIN_THEME_FILES: OnceLock<Vec<CustomThemeFile>> = OnceLock::new();
+
+    BUILTIN_THEME_FILES
+        .get_or_init(|| {
+            BUILTIN_THEMES
+                .iter()
+                .map(|(id, name, light, dark)| CustomThemeFile {
+                    version: 1,
+                    id: ThemeId::from(*id),
+                    name: (*name).to_string(),
+                    author: Some("NiuMaDev".to_string()),
+                    variants: ThemeVariants {
+                        light: Some(light.build()),
+                        dark: Some(dark.build()),
+                    },
+                })
+                .collect()
         })
-        .collect()
+        .as_slice()
 }

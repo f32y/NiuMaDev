@@ -4199,11 +4199,9 @@ async fn lightbox_open_source_file_button_and_controls_hint_render_and_emit(
         lb.open_payload(
             LightboxPayload::Images(ImageLightboxRequest {
                 images: vec![ImageGalleryItem::from_source(
-                    ImageSourceRef::DataUri {
-                        uri: SharedString::from(
-                            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgAAIAAAUAAQ2p9AAAAABJRU5ErkJggg==",
-                        ),
-                    },
+                    ImageSourceRef::data_uri(
+                        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgAAIAAAUAAQ2p9AAAAABJRU5ErkJggg==",
+                    ),
                     Some(SharedString::from("inline.png")),
                 )],
                 initial_index: 0,
@@ -5657,7 +5655,11 @@ async fn chat_find_bar_searches_highlights_toggles_case_and_navigates_matches(
 
     pane.update(visual_cx, |pane, cx| {
         pane.set_find_query("test", cx);
+    });
 
+    visual_cx.run_until_parked();
+
+    pane.update(visual_cx, |pane, cx| {
         assert_eq!(pane.find_match_count(), 4);
         assert_eq!(pane.find_active_index(), Some(0));
 
@@ -5685,10 +5687,15 @@ async fn chat_find_bar_searches_highlights_toggles_case_and_navigates_matches(
 
         // Case-sensitive mode restricts to exact lowercase "test" matches ("--tests" and "test").
         pane.toggle_find_case(cx);
-
-        assert_eq!(pane.find_match_count(), 2);
-        assert_eq!(pane.find_active_index(), Some(0));
     });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(pane.read_with(visual_cx, |p, _| p.find_match_count()), 2);
+    assert_eq!(
+        pane.read_with(visual_cx, |p, _| p.find_active_index()),
+        Some(0)
+    );
 
     // Escape captured on FindBar closes it.
     visual_cx.simulate_keystrokes("escape");
@@ -5826,7 +5833,11 @@ async fn chat_view_renders_inline_math_flow_with_find_and_zero_extra_redraws(
     pane.update_in(visual_cx, |pane, window, cx| {
         pane.open_find(window, cx);
         pane.set_find_query("mc^2", cx);
+    });
 
+    visual_cx.run_until_parked();
+
+    pane.update(visual_cx, |pane, cx| {
         assert_eq!(pane.find_match_count(), 2);
         assert_eq!(pane.find_active_index(), Some(0));
 

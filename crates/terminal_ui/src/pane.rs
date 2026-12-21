@@ -1,8 +1,10 @@
 use std::array;
 use std::cell::RefCell;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use gpui::{
@@ -15,23 +17,30 @@ use gpui::{
 };
 use nmd_protocol::terminal::TerminalPromptPosition;
 use nmd_terminal::{
-    AutoScrollDir, BlockEntry, KeyAction, KeyGuardDecision, KeyInput, LinkTarget, MouseAction,
-    MouseButton, MouseEventInput, OptionAsAlt, PaneController, ProgressReport, PublishedFrame,
-    RowLinkInput, SearchMatch, SearchMatchLocation, TargetPlatform, TerminalEvent,
-    TerminalEventReceiver, TerminalKey, TerminalModes, TerminalModifiers, TerminalSession,
-    UnifiedSurface, WakeHook, WakeReceiver, WakeSignal, WheelOutcome, escape_path_for_shell,
-    extract_selected_text, format_shell_command_for_input, resolve_link, wake_channel,
+    AutoScrollDir, BlockEntry, KeyAction, KeyGuardDecision, KeyInput, LinkCandidate, LinkTarget,
+    MouseAction, MouseButton, MouseEventInput, OptionAsAlt, PaneController, ProgressReport,
+    PublishedFrame, Rgb, RowLinkInput, RowSegment, SearchCache, SearchMatch, SearchMatchLocation,
+    SelectionMode, TargetPlatform, TerminalEvent, TerminalEventReceiver, TerminalKey,
+    TerminalModes, TerminalModifiers, TerminalSession, UnifiedSurface, WakeHook, WakeReceiver,
+    WakeSignal, WheelOutcome, build_search_match_index, escape_path_for_shell, expand_logical_line,
+    expand_word, extract_selected_text, parse_link_candidate, resolve_existing_file, resolve_link,
+    wake_channel,
 };
 use nmd_ui::{ActiveTheme, Scrollbar, TextInputEvent, TextInputView};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::block_list::{BlockListMirror, ListOp};
 use crate::config::{TerminalActionLabels, TerminalConfig, TerminalTheme};
+use crate::display_line::{DisplayLine, build_display_line};
 use crate::elements::{
-    BlockCatalogSnapshot, BlockListElement, TerminalGridElement, TerminalPaintInput,
-    TerminalRenderState, base_text_run, live_rows_for_block_list,
+    BlockCatalogSnapshot, BlockListElement, FrozenImageFetchRequest, FrozenRowCacheKey,
+    FrozenRowFetchRequest, TerminalGridElement, TerminalPaintInput, TerminalRenderState,
+    base_text_run, live_rows_for_block_list,
 };
-use crate::graphics::{GenerationStore, ImageReleases, ReleaseQueue};
+use crate::graphics::{
+    DecodedGraphic, GenerationStore, ImageReleases, ReleaseQueue, decode_delta_added,
+    decode_graphic_to_render_image,
+};
 use crate::overlays::{
     BlockPillAction, render_block_action_pill, render_find_bar, render_terminal_context_menu,
 };
@@ -81,6 +90,19 @@ pub enum TerminalPaneEvent {
     ClearRequested,
 }
 
+const STREAM_FIND_DEBOUNCE: Duration = Duration::from_millis(180);
+const LINK_PATH_CACHE_TTL: Duration = Duration::from_secs(5);
+const LINK_PATH_CACHE_CAPACITY: usize = 256;
+const ASYNC_COPY_ROW_THRESHOLD: usize = 64;
+
+type FrozenBlockFlightKey = (u64, u64, Rgb, Rgb);
+
+type DecodedFrozenBlockRows = (
+    FrozenBlockFlightKey,
+    u16,
+    Vec<(FrozenRowCacheKey, DisplayLine)>,
+);
+
 struct TerminalContextMenuState {
     position: Point<Pixels>,
     block_id: Option<u64>,
@@ -120,6 +142,19 @@ pub struct TerminalPane {
     dirty_while_hidden: bool,
     focused: bool,
     wake_signal: Option<WakeSignal>,
+    kitty_delta_seq: u64,
+    kitty_latest_seq: FxHashMap<u32, u64>,
+    kitty_inflight_decodes: usize,
+    search_cache: Option<SearchCache>,
+    find_search_seq: u64,
+    find_debounce_task: Option<Task<()>>,
+    find_reschedule_needed: bool,
+    find_reschedule_debounced: bool,
+    find_clear_cache_pending: bool,
+    link_path_cache: FxHashMap<(String, Option<PathBuf>), (Instant, Option<PathBuf>)>,
+    link_probe_seq: u64,
+    link_probe_task: Option<Task<()>>,
+    selection_expand_seq: u64,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -195,7 +230,7 @@ impl TerminalPane {
         let find_sub = cx.subscribe(&find_input, |this, _input, event, cx| match event {
             TextInputEvent::Changed(value) => {
                 this.controller.set_find_query(value.to_string());
-                this.refresh_find_results();
+                this.schedule_find_refresh(false, cx);
 
                 cx.notify();
             }
@@ -203,7 +238,7 @@ impl TerminalPane {
                 this.find_next(cx);
             }
             TextInputEvent::Escape => {
-                this.controller.close_find();
+                this.close_find_state();
 
                 cx.notify();
             }
@@ -283,6 +318,19 @@ impl TerminalPane {
             dirty_while_hidden: false,
             focused: false,
             wake_signal: wake_signal_for_pane,
+            kitty_delta_seq: 0,
+            kitty_latest_seq: FxHashMap::default(),
+            kitty_inflight_decodes: 0,
+            search_cache: Some(SearchCache::default()),
+            find_search_seq: 0,
+            find_debounce_task: None,
+            find_reschedule_needed: false,
+            find_reschedule_debounced: false,
+            find_clear_cache_pending: false,
+            link_path_cache: FxHashMap::default(),
+            link_probe_seq: 0,
+            link_probe_task: None,
+            selection_expand_seq: 0,
             _tasks: tasks,
             _subscriptions: subscriptions,
         }
@@ -390,18 +438,12 @@ impl TerminalPane {
         }
     }
 
-    /// Inserts a command string into the terminal without pressing Enter,
-    /// using bracketed paste when supported or safe single-line folding otherwise.
+    /// Inserts a command string into the terminal without pressing Enter, encoding on the `Termio`
+    /// actor thread so `ghostty_paste_encode` FFI never runs on the UI thread.
     pub fn paste_command_without_executing(&self, command: &str) {
-        let bracketed = self
-            .session
-            .modes()
-            .contains(TerminalModes::BRACKETED_PASTE);
-
-        let formatted = format_shell_command_for_input(command, bracketed);
-
-        if !formatted.is_empty() {
-            self.session.send_input(formatted);
+        if !command.is_empty() {
+            self.session
+                .paste_command_without_executing(command.to_string());
         }
     }
 
@@ -417,13 +459,81 @@ impl TerminalPane {
         (!text.is_empty()).then_some(text)
     }
 
-    /// Copies the active selection (or the visible screen plain text if nothing is selected).
-    pub fn copy_selection_or_screen(&mut self, cx: &mut Context<Self>) -> bool {
-        let text = self.extract_selected_text().unwrap_or_else(|| {
-            let frame = self.session.latest_frame();
+    fn selection_needs_async_extract(
+        &self,
+        range: nmd_terminal::SelectionRange,
+        frame: &PublishedFrame,
+        blocks: &nmd_terminal::BlockSnapshot,
+    ) -> bool {
+        let (start, end) = range.ordered();
+        let line_span = end.line.saturating_sub(start.line) + 1;
 
-            frame.plain_text()
-        });
+        if line_span > ASYNC_COPY_ROW_THRESHOLD {
+            return true;
+        }
+
+        if resolve_viewport_mode(
+            frame.alt_screen,
+            self.config.command_blocks,
+            blocks.entries().len(),
+        ) == ViewportMode::BlockList
+        {
+            let frozen_rows: usize = blocks.entries().iter().map(|e| e.rows).sum();
+
+            if start.line < frozen_rows {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    /// Copies the active selection (or the visible screen plain text if nothing is selected).
+    /// Selections touching frozen blocks or spanning > 64 rows are extracted off the UI thread.
+    pub fn copy_selection_or_screen(&mut self, cx: &mut Context<Self>) -> bool {
+        let frame = self.session.latest_frame();
+
+        if let Some(range) = self.controller.selection {
+            let blocks = self.session.block_snapshot();
+
+            if self.selection_needs_async_extract(range, &frame, &blocks) {
+                let reader = self.session.block_reader().clone();
+                let command_blocks = self.config.command_blocks;
+
+                cx.spawn(async move |_weak, cx| {
+                    let text = cx
+                        .background_executor()
+                        .spawn(async move {
+                            if resolve_viewport_mode(
+                                frame.alt_screen,
+                                command_blocks,
+                                blocks.entries().len(),
+                            ) == ViewportMode::BlockList
+                            {
+                                let surface = UnifiedSurface::new(&blocks, &reader, &frame);
+
+                                extract_selected_text(&surface, range)
+                            } else {
+                                extract_selected_text(frame.as_ref(), range)
+                            }
+                        })
+                        .await;
+
+                    if !text.is_empty() {
+                        cx.update(|cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        });
+                    }
+                })
+                .detach();
+
+                return true;
+            }
+        }
+
+        let text = self
+            .extract_selected_text()
+            .unwrap_or_else(|| frame.plain_text());
 
         if text.is_empty() {
             return false;
@@ -465,17 +575,43 @@ impl TerminalPane {
 
         self.controller.search_cache.clear();
 
+        if let Some(cache) = self.search_cache.as_mut() {
+            cache.clear();
+        } else {
+            self.find_clear_cache_pending = true;
+        }
+
+        self.find_search_seq = self.find_search_seq.wrapping_add(1);
+        self.find_debounce_task = None;
+        self.find_reschedule_needed = false;
+
         self.pending_block_click = None;
+        self.link_probe_seq = self.link_probe_seq.wrapping_add(1);
+        self.link_probe_task = None;
+
+        self.link_path_cache.clear();
 
         {
             let mut state = self.render_state.borrow_mut();
 
             state.frozen_images.clear();
             state.frozen_rows.clear();
+            state.frozen_block_cols.clear();
+
+            state.frozen_fetch_epoch = state.frozen_fetch_epoch.wrapping_add(1);
+
+            state.in_flight_frozen_rows.clear();
+            state.in_flight_frozen_images.clear();
+            state.pending_frozen_row_fetches.clear();
+            state.pending_frozen_image_fetches.clear();
             state.live_scrollback_rows.clear();
 
             state.last_live_scrollback_request = None;
         }
+
+        self.kitty_delta_seq = self.kitty_delta_seq.wrapping_add(1);
+
+        self.kitty_latest_seq.clear();
 
         self.session.clear();
         self.list_state.scroll_to_end();
@@ -496,7 +632,7 @@ impl TerminalPane {
 
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.controller.open_find();
-        self.refresh_find_results();
+        self.schedule_find_refresh(false, cx);
 
         let input_focus = self.find_input.read(cx).focus_handle(cx);
 
@@ -509,8 +645,16 @@ impl TerminalPane {
         cx.notify();
     }
 
-    pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn close_find_state(&mut self) {
         self.controller.close_find();
+
+        self.find_search_seq = self.find_search_seq.wrapping_add(1);
+        self.find_debounce_task = None;
+        self.find_reschedule_needed = false;
+    }
+
+    pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_find_state();
         window.focus(&self.focus_handle, cx);
 
         cx.notify();
@@ -527,7 +671,7 @@ impl TerminalPane {
         });
 
         if self.controller.find.dirty {
-            self.refresh_find_results();
+            self.schedule_find_refresh(false, cx);
         }
 
         cx.notify();
@@ -535,43 +679,31 @@ impl TerminalPane {
 
     pub(crate) fn toggle_find_case(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.controller.toggle_find_case();
-        self.refresh_find_results();
+        self.schedule_find_refresh(false, cx);
 
         cx.notify();
     }
 
     pub(crate) fn find_next(&mut self, cx: &mut Context<Self>) {
-        let refreshed = if self.controller.find.dirty {
-            self.refresh_find_results();
-
-            true
-        } else {
-            false
-        };
+        if self.controller.find.dirty {
+            self.schedule_find_refresh(false, cx);
+        }
 
         if let Some(matched) = self.controller.find_next() {
             self.reveal_search_match(matched);
 
             cx.notify();
-        } else if refreshed {
-            cx.notify();
         }
     }
 
     pub(crate) fn find_prev(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let refreshed = if self.controller.find.dirty {
-            self.refresh_find_results();
-
-            true
-        } else {
-            false
-        };
+        if self.controller.find.dirty {
+            self.schedule_find_refresh(false, cx);
+        }
 
         if let Some(matched) = self.controller.find_prev() {
             self.reveal_search_match(matched);
 
-            cx.notify();
-        } else if refreshed {
             cx.notify();
         }
     }
@@ -636,9 +768,26 @@ impl TerminalPane {
                 }
             }
             BlockPillAction::CopyOutput => {
-                if let Some(output) = self.read_block_plain_text(&entry) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(output));
-                }
+                let handle = entry.handle;
+                let reader = self.session.block_reader().clone();
+
+                cx.spawn(async move |_weak, cx| {
+                    let output = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let block_ref = reader.acquire(handle)?;
+
+                            block_ref.format_plain().ok()
+                        })
+                        .await;
+
+                    if let Some(output) = output {
+                        cx.update(|cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(output));
+                        });
+                    }
+                })
+                .detach();
             }
             BlockPillAction::Rerun => {
                 if let Some(cmd) = entry.meta.command {
@@ -655,15 +804,34 @@ impl TerminalPane {
                 }
             }
             BlockPillAction::CustomAction(action_id) => {
-                let output = self.read_block_plain_text(&entry).unwrap_or_default();
+                let handle = entry.handle;
+                let reader = self.session.block_reader().clone();
+                let command = entry.meta.command;
+                let cwd = entry.meta.cwd.or_else(|| self.last_cwd.clone());
+                let exit_code = entry.meta.exit_code;
 
-                cx.emit(TerminalPaneEvent::CustomBlockAction {
-                    action_id,
-                    command: entry.meta.command,
-                    cwd: entry.meta.cwd.or_else(|| self.last_cwd.clone()),
-                    exit_code: entry.meta.exit_code,
-                    output,
-                });
+                cx.spawn(async move |weak, cx| {
+                    let output = cx
+                        .background_executor()
+                        .spawn(async move {
+                            reader
+                                .acquire(handle)
+                                .and_then(|block_ref| block_ref.format_plain().ok())
+                                .unwrap_or_default()
+                        })
+                        .await;
+
+                    let _ = weak.update(cx, |_this, cx| {
+                        cx.emit(TerminalPaneEvent::CustomBlockAction {
+                            action_id,
+                            command,
+                            cwd,
+                            exit_code,
+                            output,
+                        });
+                    });
+                })
+                .detach();
             }
         }
     }
@@ -673,6 +841,54 @@ impl TerminalPane {
         action_id: SharedString,
         cx: &mut Context<Self>,
     ) {
+        let Some(range) = self.controller.selection else {
+            return;
+        };
+
+        let frame = self.session.latest_frame();
+        let blocks = self.session.block_snapshot();
+
+        if self.selection_needs_async_extract(range, &frame, &blocks) {
+            let reader = self.session.block_reader().clone();
+            let command_blocks = self.config.command_blocks;
+            let cwd = self.last_cwd.clone();
+
+            cx.spawn(async move |weak, cx| {
+                let output = cx
+                    .background_executor()
+                    .spawn(async move {
+                        if resolve_viewport_mode(
+                            frame.alt_screen,
+                            command_blocks,
+                            blocks.entries().len(),
+                        ) == ViewportMode::BlockList
+                        {
+                            let surface = UnifiedSurface::new(&blocks, &reader, &frame);
+
+                            extract_selected_text(&surface, range)
+                        } else {
+                            extract_selected_text(frame.as_ref(), range)
+                        }
+                    })
+                    .await;
+
+                if !output.is_empty() {
+                    let _ = weak.update(cx, |_this, cx| {
+                        cx.emit(TerminalPaneEvent::CustomBlockAction {
+                            action_id,
+                            command: None,
+                            cwd,
+                            exit_code: None,
+                            output,
+                        });
+                    });
+                }
+            })
+            .detach();
+
+            return;
+        }
+
         let Some(output) = self.extract_selected_text() else {
             return;
         };
@@ -786,6 +1002,18 @@ impl TerminalPane {
 
                     state.frozen_images.retain_blocks(&live_ids);
                     state.frozen_rows.retain_blocks(&live_ids);
+
+                    state
+                        .frozen_block_cols
+                        .retain(|(block_id, _), _| live_ids.contains(block_id));
+
+                    state
+                        .in_flight_frozen_rows
+                        .retain(|(block_id, ..), _| live_ids.contains(block_id));
+
+                    state
+                        .in_flight_frozen_images
+                        .retain(|(block_id, ..)| live_ids.contains(block_id));
                 }
 
                 if self.controller.find.open && !self.controller.find.query.is_empty() {
@@ -795,9 +1023,75 @@ impl TerminalPane {
                 self.notify_if_visible(cx);
             }
             TerminalEvent::ImageDelta(delta) => {
-                self.generations.borrow_mut().apply_delta(&delta);
+                self.kitty_delta_seq = self.kitty_delta_seq.wrapping_add(1);
 
-                self.notify_if_visible(cx);
+                let seq = self.kitty_delta_seq;
+
+                for &(id, _) in &delta.added {
+                    self.kitty_latest_seq.insert(id, seq);
+                }
+
+                for &id in &delta.removed {
+                    self.kitty_latest_seq.insert(id, seq);
+                }
+
+                if !delta.removed.is_empty() {
+                    self.generations.borrow_mut().remove_ids(&delta.removed);
+                }
+
+                if delta.added.is_empty() {
+                    if self.kitty_inflight_decodes == 0
+                        && !self.generations.borrow().has_live_images()
+                    {
+                        self.kitty_latest_seq.clear();
+                    }
+
+                    if !delta.removed.is_empty() {
+                        self.notify_if_visible(cx);
+                    }
+
+                    return;
+                }
+
+                self.kitty_inflight_decodes += 1;
+
+                let added = delta.added;
+
+                cx.spawn(async move |weak, cx| {
+                    let decoded = cx
+                        .background_executor()
+                        .spawn(async move { decode_delta_added(&added) })
+                        .await;
+
+                    let _ = weak.update(cx, |this, cx| {
+                        this.kitty_inflight_decodes = this.kitty_inflight_decodes.saturating_sub(1);
+
+                        let mut inserted_any = false;
+
+                        {
+                            let mut store = this.generations.borrow_mut();
+
+                            for item in decoded {
+                                if this.kitty_latest_seq.get(&item.id).copied() == Some(seq) {
+                                    store.insert_decoded(item);
+
+                                    inserted_any = true;
+                                }
+                            }
+                        }
+
+                        if this.kitty_inflight_decodes == 0
+                            && !this.generations.borrow().has_live_images()
+                        {
+                            this.kitty_latest_seq.clear();
+                        }
+
+                        if inserted_any {
+                            this.notify_if_visible(cx);
+                        }
+                    });
+                })
+                .detach();
             }
             TerminalEvent::Exited(code) => {
                 cx.emit(TerminalPaneEvent::Exited(code));
@@ -805,18 +1099,269 @@ impl TerminalPane {
         }
     }
 
-    fn read_block_plain_text(&self, entry: &BlockEntry) -> Option<String> {
-        let block_ref = self.session.block_reader().acquire(entry.handle)?;
+    pub(crate) fn dispatch_frozen_fetches(
+        &mut self,
+        row_reqs: Vec<FrozenRowFetchRequest>,
+        img_reqs: Vec<FrozenImageFetchRequest>,
+        cx: &mut Context<Self>,
+    ) {
+        if row_reqs.is_empty() && img_reqs.is_empty() {
+            return;
+        }
 
-        block_ref.format_plain().ok()
+        let epoch = self.render_state.borrow().frozen_fetch_epoch;
+        let reader = self.session.block_reader().clone();
+
+        cx.spawn(async move |weak, cx| {
+            let (row_results, img_results) = cx
+                .background_executor()
+                .spawn(async move {
+                    let palette = reader.palette();
+
+                    let mut decoded_rows: Vec<DecodedFrozenBlockRows> =
+                        Vec::with_capacity(row_reqs.len());
+
+                    for req in row_reqs {
+                        let block_id = req.handle.id();
+                        let block_gen = req.handle.generation();
+                        let flight_key = (block_id, block_gen, req.default_fg, req.default_bg);
+
+                        let Some(block_ref) = reader.acquire(req.handle) else {
+                            decoded_rows.push((flight_key, 0, Vec::new()));
+
+                            continue;
+                        };
+
+                        let block_cols = block_ref.cols();
+
+                        let mut lines = Vec::with_capacity(req.row_range.len());
+
+                        for local_row in req.row_range {
+                            if let Ok(Some(snapshot_row)) = block_ref.read_row(local_row, &palette)
+                            {
+                                let display = build_display_line(
+                                    &snapshot_row,
+                                    block_cols,
+                                    req.default_fg,
+                                    req.default_bg,
+                                    None,
+                                    (req.default_bg, req.default_fg),
+                                );
+
+                                let cache_key = (
+                                    block_id,
+                                    block_gen,
+                                    local_row,
+                                    req.default_fg,
+                                    req.default_bg,
+                                );
+
+                                lines.push((cache_key, display));
+                            }
+                        }
+
+                        drop(block_ref);
+
+                        decoded_rows.push((flight_key, block_cols, lines));
+                    }
+
+                    let mut decoded_imgs: Vec<(u64, u64, Vec<u32>, Vec<DecodedGraphic>)> =
+                        Vec::with_capacity(img_reqs.len());
+
+                    for req in img_reqs {
+                        let block_id = req.handle.id();
+                        let block_gen = req.handle.generation();
+
+                        let Some(block_ref) = reader.acquire(req.handle) else {
+                            decoded_imgs.push((block_id, block_gen, req.image_ids, Vec::new()));
+
+                            continue;
+                        };
+
+                        let mut decoded = Vec::with_capacity(req.image_ids.len());
+
+                        for &image_id in &req.image_ids {
+                            if let Some(data) = block_ref.image_pixels(image_id)
+                                && let Some(image) = decode_graphic_to_render_image(&data)
+                            {
+                                decoded.push(DecodedGraphic {
+                                    id: image_id,
+                                    image,
+                                    width: data.width as u32,
+                                    height: data.height as u32,
+                                });
+                            }
+                        }
+
+                        drop(block_ref);
+
+                        decoded_imgs.push((block_id, block_gen, req.image_ids, decoded));
+                    }
+
+                    (decoded_rows, decoded_imgs)
+                })
+                .await;
+
+            let _ = weak.update(cx, |this, cx| {
+                let mut inserted_any = false;
+
+                {
+                    let mut state = this.render_state.borrow_mut();
+
+                    if state.frozen_fetch_epoch != epoch {
+                        return;
+                    }
+
+                    for (flight_key, block_cols, lines) in row_results {
+                        state.in_flight_frozen_rows.remove(&flight_key);
+
+                        if block_cols > 0 {
+                            state
+                                .frozen_block_cols
+                                .insert((flight_key.0, flight_key.1), block_cols);
+                        }
+
+                        for (cache_key, line) in lines {
+                            state.frozen_rows.insert(cache_key, line);
+
+                            inserted_any = true;
+                        }
+                    }
+
+                    for (block_id, block_gen, requested_ids, decoded) in img_results {
+                        for image_id in requested_ids {
+                            state
+                                .in_flight_frozen_images
+                                .remove(&(block_id, block_gen, image_id));
+                        }
+
+                        for item in decoded {
+                            state.frozen_images.insert_decoded(block_id, item);
+
+                            inserted_any = true;
+                        }
+                    }
+                }
+
+                if inserted_any {
+                    this.notify_if_visible(cx);
+                }
+            });
+        })
+        .detach();
     }
 
-    fn refresh_find_results(&mut self) {
-        let frame = self.session.latest_frame();
-        let blocks = self.session.block_snapshot();
-        let reader = self.session.block_reader();
+    fn schedule_find_refresh(&mut self, debounced: bool, cx: &mut Context<Self>) {
+        if !self.controller.find.open {
+            return;
+        }
 
-        self.controller.refresh_find(&blocks, reader, &frame);
+        if self.controller.find.query.is_empty() {
+            self.find_search_seq = self.find_search_seq.wrapping_add(1);
+            self.find_debounce_task = None;
+            self.find_reschedule_needed = false;
+
+            self.controller.find.matches.clear();
+
+            self.controller.find.match_index = Arc::default();
+            self.controller.find.active_index = None;
+            self.controller.find.dirty = false;
+
+            return;
+        }
+
+        if debounced {
+            if self.find_debounce_task.is_some() {
+                return;
+            }
+
+            if self.search_cache.is_none() {
+                self.find_reschedule_needed = true;
+                self.find_reschedule_debounced = true;
+
+                return;
+            }
+
+            self.find_debounce_task = Some(cx.spawn(async move |weak, cx| {
+                cx.background_executor().timer(STREAM_FIND_DEBOUNCE).await;
+
+                let _ = weak.update(cx, |this, cx| {
+                    this.find_debounce_task = None;
+
+                    if this.controller.find.open && this.controller.find.dirty {
+                        this.launch_find_worker(cx);
+                    }
+                });
+            }));
+
+            return;
+        }
+
+        self.find_debounce_task = None;
+
+        self.launch_find_worker(cx);
+    }
+
+    fn launch_find_worker(&mut self, cx: &mut Context<Self>) {
+        if !self.controller.find.open || self.controller.find.query.is_empty() {
+            return;
+        }
+
+        let Some(mut cache) = self.search_cache.take() else {
+            self.find_reschedule_needed = true;
+            self.find_reschedule_debounced = false;
+
+            return;
+        };
+
+        self.find_search_seq = self.find_search_seq.wrapping_add(1);
+        self.controller.find.dirty = false;
+
+        let seq = self.find_search_seq;
+        let query = self.controller.find.query.clone();
+        let options = self.controller.find.options;
+        let blocks = self.session.block_snapshot();
+        let reader = self.session.block_reader().clone();
+        let frame = self.session.latest_frame();
+
+        cx.spawn(async move |weak, cx| {
+            let (mut cache, matches, match_index) = cx
+                .background_executor()
+                .spawn(async move {
+                    let matches = cache.search(&query, options, &blocks, &reader, &frame);
+                    let index = Arc::new(build_search_match_index(&matches));
+
+                    (cache, matches, index)
+                })
+                .await;
+
+            let _ = weak.update(cx, |this, cx| {
+                if this.find_clear_cache_pending {
+                    cache.clear();
+
+                    this.find_clear_cache_pending = false;
+                }
+
+                this.search_cache = Some(cache);
+
+                if this.controller.find.open && this.find_search_seq == seq {
+                    this.controller.apply_find_results(matches, match_index);
+                    this.notify_if_visible(cx);
+                }
+
+                if this.find_reschedule_needed {
+                    let debounced = this.find_reschedule_debounced;
+
+                    this.find_reschedule_needed = false;
+                    this.find_reschedule_debounced = false;
+
+                    if this.controller.find.open && !this.controller.find.query.is_empty() {
+                        this.schedule_find_refresh(debounced, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn reveal_search_match(&mut self, matched: SearchMatch) {
@@ -1155,12 +1700,10 @@ impl TerminalPane {
             return;
         }
 
-        // Cmd/Ctrl + Click opens hovered link.
+        // Cmd/Ctrl + Click opens hovered link (resolving uncached file paths / frozen blocks off-thread).
         if nmd_ui::is_primary_modifier(event.modifiers, cx.platform_info().os)
-            && let Some(link) = self.resolve_link_at_point(event.position, &frame)
+            && self.open_link_at_click(event.position, &frame, cx)
         {
-            cx.emit(TerminalPaneEvent::OpenLink(link.target));
-
             return;
         }
 
@@ -1196,14 +1739,84 @@ impl TerminalPane {
         if let Some(hit) = hit {
             let prev_selection = self.controller.selection;
 
-            with_selection_surface!(self, &frame, |surface| {
-                self.controller.start_selection(
-                    surface,
-                    hit.point,
-                    event.click_count,
-                    event.modifiers.alt,
-                );
-            });
+            if event.click_count <= 1 {
+                self.selection_expand_seq = self.selection_expand_seq.wrapping_add(1);
+
+                self.controller
+                    .start_simple_selection(hit.point, event.modifiers.alt);
+            } else {
+                let mode = if event.click_count >= 3 {
+                    SelectionMode::Line
+                } else {
+                    SelectionMode::Word
+                };
+
+                let blocks = self.session.block_snapshot();
+
+                let is_block_list = resolve_viewport_mode(
+                    frame.alt_screen,
+                    self.config.command_blocks,
+                    blocks.entries().len(),
+                ) == ViewportMode::BlockList;
+
+                let frozen_lines: usize = blocks.entries().iter().map(|entry| entry.rows).sum();
+
+                let touches_frozen = is_block_list
+                    && (hit.point.line < frozen_lines
+                        || (hit.point.line == frozen_lines && mode == SelectionMode::Line));
+
+                if touches_frozen {
+                    self.selection_expand_seq = self.selection_expand_seq.wrapping_add(1);
+
+                    let seq = self.selection_expand_seq;
+
+                    self.controller
+                        .start_pending_expanded_selection(hit.point, mode);
+
+                    let reader = self.session.block_reader().clone();
+                    let frame_clone = Arc::clone(&frame);
+                    let point = hit.point;
+
+                    let bg_task = cx.background_executor().spawn(async move {
+                        let surface = UnifiedSurface::new(&blocks, &reader, &frame_clone);
+
+                        match mode {
+                            SelectionMode::Line => expand_logical_line(&surface, point),
+                            _ => expand_word(&surface, point),
+                        }
+                    });
+
+                    cx.spawn(async move |this, cx| {
+                        let range = bg_task.await;
+
+                        let _ = this.update(cx, |pane, cx| {
+                            if pane.selection_expand_seq != seq {
+                                return;
+                            }
+
+                            let prev = pane.controller.selection;
+
+                            pane.controller.apply_expanded_selection_start(range);
+
+                            if pane.controller.selection != prev {
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                } else {
+                    self.selection_expand_seq = self.selection_expand_seq.wrapping_add(1);
+
+                    with_selection_surface!(self, &frame, |surface| {
+                        self.controller.start_selection(
+                            surface,
+                            hit.point,
+                            event.click_count,
+                            event.modifiers.alt,
+                        );
+                    });
+                }
+            }
 
             if self.controller.selection != prev_selection {
                 cx.notify();
@@ -1235,13 +1848,67 @@ impl TerminalPane {
             {
                 if matches!(
                     self.controller.drag.mode,
-                    nmd_terminal::SelectionMode::Char | nmd_terminal::SelectionMode::Block
+                    SelectionMode::Char | SelectionMode::Block
                 ) {
                     self.controller.update_simple_selection_drag(hit.point);
                 } else {
-                    with_selection_surface!(self, &frame, |surface| {
-                        self.controller.update_selection_drag(surface, hit.point);
-                    });
+                    let mode = self.controller.drag.mode;
+                    let blocks = self.session.block_snapshot();
+
+                    let is_block_list = resolve_viewport_mode(
+                        frame.alt_screen,
+                        self.config.command_blocks,
+                        blocks.entries().len(),
+                    ) == ViewportMode::BlockList;
+
+                    let frozen_lines: usize = blocks.entries().iter().map(|entry| entry.rows).sum();
+
+                    let touches_frozen = is_block_list
+                        && (hit.point.line < frozen_lines
+                            || (hit.point.line == frozen_lines && mode == SelectionMode::Line));
+
+                    if touches_frozen {
+                        self.controller.drag.last_point = Some(hit.point);
+                        self.selection_expand_seq = self.selection_expand_seq.wrapping_add(1);
+
+                        let seq = self.selection_expand_seq;
+                        let reader = self.session.block_reader().clone();
+                        let frame_clone = Arc::clone(&frame);
+                        let point = hit.point;
+
+                        let bg_task = cx.background_executor().spawn(async move {
+                            let surface = UnifiedSurface::new(&blocks, &reader, &frame_clone);
+
+                            match mode {
+                                SelectionMode::Line => expand_logical_line(&surface, point),
+                                _ => expand_word(&surface, point),
+                            }
+                        });
+
+                        cx.spawn(async move |this, cx| {
+                            let expanded = bg_task.await;
+
+                            let _ = this.update(cx, |pane, cx| {
+                                if pane.selection_expand_seq != seq {
+                                    return;
+                                }
+
+                                let prev = pane.controller.selection;
+
+                                pane.controller
+                                    .apply_expanded_selection_drag(point, expanded);
+
+                                if pane.controller.selection != prev {
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
+                    } else {
+                        with_selection_surface!(self, &frame, |surface| {
+                            self.controller.update_selection_drag(surface, hit.point);
+                        });
+                    }
                 }
             }
 
@@ -1331,16 +1998,24 @@ impl TerminalPane {
                 });
 
                 if !stays_on_resolved_link {
-                    let next_link = hit.and_then(|h| self.resolve_link_at_hit(h, &frame));
+                    if let Some(hit) = hit {
+                        if self.probe_link_for_hover(hit, &frame, cx) {
+                            changed = true;
+                        }
+                    } else {
+                        self.link_probe_seq = self.link_probe_seq.wrapping_add(1);
+                        self.link_probe_task = None;
 
-                    if self.controller.hovered_link != next_link {
-                        self.controller.hovered_link = next_link;
-                        changed = true;
+                        if self.controller.hovered_link.take().is_some() {
+                            changed = true;
+                        }
                     }
                 }
             }
         } else {
             self.controller.last_link_probe = None;
+            self.link_probe_seq = self.link_probe_seq.wrapping_add(1);
+            self.link_probe_task = None;
 
             if self.controller.hovered_link.take().is_some() {
                 changed = true;
@@ -1501,105 +2176,375 @@ impl TerminalPane {
         true
     }
 
-    fn resolve_link_at_point(
-        &self,
-        position: Point<Pixels>,
-        frame: &PublishedFrame,
-    ) -> Option<HoveredLink> {
-        let hit = self
-            .render_state
-            .borrow()
-            .hit_map
-            .hit_test(position, false)?;
+    fn hovered_link_covers_hit(&self, hit: HitTestResult) -> Option<HoveredLink> {
+        let link = self.controller.hovered_link.as_ref()?;
 
-        self.resolve_link_at_hit(hit, frame)
+        let covers = link.segments.iter().any(|&(line, col, cols)| {
+            line == hit.point.line
+                && hit.point.col >= col
+                && hit.point.col < col.saturating_add(cols)
+        });
+
+        covers.then(|| link.clone())
     }
 
-    fn resolve_link_at_hit(
-        &self,
+    fn lookup_cached_link_path(
+        &mut self,
+        raw_path: &str,
+        workspace_root: Option<&PathBuf>,
+    ) -> Option<Option<PathBuf>> {
+        let key = (raw_path.to_string(), workspace_root.cloned());
+
+        if let Some((stored_at, resolved)) = self.link_path_cache.get(&key) {
+            if stored_at.elapsed() <= LINK_PATH_CACHE_TTL {
+                return Some(resolved.clone());
+            }
+
+            self.link_path_cache.remove(&key);
+        }
+
+        None
+    }
+
+    fn insert_cached_link_path(
+        &mut self,
+        raw_path: String,
+        workspace_root: Option<PathBuf>,
+        resolved: Option<PathBuf>,
+    ) {
+        if self.link_path_cache.len() >= LINK_PATH_CACHE_CAPACITY {
+            let now = Instant::now();
+
+            self.link_path_cache.retain(|_, (stored_at, _)| {
+                now.saturating_duration_since(*stored_at) <= LINK_PATH_CACHE_TTL
+            });
+
+            if self.link_path_cache.len() >= LINK_PATH_CACHE_CAPACITY {
+                self.link_path_cache.clear();
+            }
+        }
+
+        self.link_path_cache
+            .insert((raw_path, workspace_root), (Instant::now(), resolved));
+    }
+
+    fn parse_live_link_candidate(
         hit: HitTestResult,
         frame: &PublishedFrame,
-    ) -> Option<HoveredLink> {
-        const LINK_WRAP_WINDOW: i64 = 8;
+    ) -> Option<LinkCandidate> {
+        let base_row = hit.local_row as i64;
+        let row_count = frame.live_block_row_count() as i64;
 
-        let workspace_root = self.config.workspace_root.as_deref();
+        parse_link_candidate(hit.point.col as usize, |delta| {
+            let target = base_row + delta;
 
-        let resolved = if let Some(block_id) = hit.block_id {
-            // Snapshot only the small wrapped-line window from the frozen block and release
-            // `BlockRef` BEFORE running filesystem `is_file()` probes.
-            let window_rows: [Option<RowLinkInput>; 17] = {
-                let blocks = self.session.block_snapshot();
-                let reader = self.session.block_reader();
-                let palette = reader.palette();
-                let entry = blocks.find_by_id(block_id)?;
-                let block_ref = reader.acquire(entry.handle)?;
-                let cols = block_ref.cols();
-                let base_row = hit.local_row as i64;
-                let row_count = entry.rows as i64;
+            if target < 0 || target >= row_count {
+                return None;
+            }
 
-                array::from_fn(|slot| {
-                    let delta = slot as i64 - LINK_WRAP_WINDOW;
-                    let target = base_row + delta;
+            let snap = frame.live_block_row(target as usize)?;
 
-                    if target < 0 || target >= row_count {
-                        return None;
-                    }
+            Some(RowLinkInput {
+                text: snap.plain_text(frame.cols),
+                wrapped: snap.meta.wrapped,
+                hyperlinks: snap.meta.hyperlinks.clone(),
+            })
+        })
+    }
 
-                    let snap = block_ref
-                        .read_row(target as usize, &palette)
-                        .ok()
-                        .flatten()?;
-
-                    Some(RowLinkInput {
-                        text: snap.plain_text(cols),
-                        wrapped: snap.meta.wrapped,
-                        hyperlinks: snap.meta.hyperlinks,
-                    })
-                })
-            };
-
-            resolve_link(hit.point.col as usize, workspace_root, |delta| {
-                let slot = usize::try_from(delta + LINK_WRAP_WINDOW).ok()?;
-
-                window_rows.get(slot)?.clone()
-            })?
-        } else {
-            let base_row = hit.local_row as i64;
-            let row_count = frame.live_block_row_count() as i64;
-
-            resolve_link(hit.point.col as usize, workspace_root, |delta| {
-                let target = base_row + delta;
-
-                if target < 0 || target >= row_count {
-                    return None;
-                }
-
-                let snap = frame.live_block_row(target as usize)?;
-
-                Some(RowLinkInput {
-                    text: snap.plain_text(frame.cols),
-                    wrapped: snap.meta.wrapped,
-                    hyperlinks: snap.meta.hyperlinks.clone(),
-                })
-            })?
-        };
-
-        let anchor_line = hit.point.line;
-
-        let segments = resolved
-            .segments
+    fn map_link_segments(anchor_line: usize, segments: Vec<RowSegment>) -> Vec<(usize, u16, u16)> {
+        segments
             .into_iter()
             .filter_map(|seg| {
                 let line = anchor_line.checked_add_signed(seg.delta as isize)?;
 
                 Some((line, seg.col as u16, seg.cols as u16))
             })
-            .collect();
+            .collect()
+    }
+
+    fn resolve_frozen_link_blocking(
+        hit: HitTestResult,
+        block_id: u64,
+        blocks: &nmd_terminal::BlockSnapshot,
+        reader: &nmd_terminal::BlockReader,
+        workspace_root: Option<&Path>,
+    ) -> Option<HoveredLink> {
+        const LINK_WRAP_WINDOW: i64 = 8;
+
+        let window_rows: [Option<RowLinkInput>; 17] = {
+            let palette = reader.palette();
+            let entry = blocks.find_by_id(block_id)?;
+            let block_ref = reader.acquire(entry.handle)?;
+            let cols = block_ref.cols();
+            let base_row = hit.local_row as i64;
+            let row_count = entry.rows as i64;
+
+            array::from_fn(|slot| {
+                let delta = slot as i64 - LINK_WRAP_WINDOW;
+                let target = base_row + delta;
+
+                if target < 0 || target >= row_count {
+                    return None;
+                }
+
+                let snap = block_ref
+                    .read_row(target as usize, &palette)
+                    .ok()
+                    .flatten()?;
+
+                Some(RowLinkInput {
+                    text: snap.plain_text(cols),
+                    wrapped: snap.meta.wrapped,
+                    hyperlinks: snap.meta.hyperlinks,
+                })
+            })
+        };
+
+        let resolved = resolve_link(hit.point.col as usize, workspace_root, |delta| {
+            let slot = usize::try_from(delta + LINK_WRAP_WINDOW).ok()?;
+
+            window_rows.get(slot)?.clone()
+        })?;
 
         Some(HoveredLink {
             target: resolved.target,
-            segments,
+            segments: Self::map_link_segments(hit.point.line, resolved.segments),
         })
+    }
+
+    /// Resolves live OSC-8 / URLs and TTL-cached paths synchronously (zero I/O), and offloads
+    /// uncached filesystem path probes and frozen-block `BlockReader` reads to `background_executor`.
+    fn probe_link_for_hover(
+        &mut self,
+        hit: HitTestResult,
+        frame: &PublishedFrame,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.link_probe_seq = self.link_probe_seq.wrapping_add(1);
+        self.link_probe_task = None;
+
+        let seq = self.link_probe_seq;
+        let workspace_root = self.config.workspace_root.clone();
+
+        if let Some(block_id) = hit.block_id {
+            let blocks = self.session.block_snapshot();
+            let reader = self.session.block_reader().clone();
+
+            self.link_probe_task = Some(cx.spawn(async move |weak, cx| {
+                let next_link = cx
+                    .background_executor()
+                    .spawn(async move {
+                        Self::resolve_frozen_link_blocking(
+                            hit,
+                            block_id,
+                            &blocks,
+                            &reader,
+                            workspace_root.as_deref(),
+                        )
+                    })
+                    .await;
+
+                let _ = weak.update(cx, |this, cx| {
+                    if this.link_probe_seq != seq {
+                        return;
+                    }
+
+                    this.link_probe_task = None;
+
+                    if this.controller.hovered_link != next_link {
+                        this.controller.hovered_link = next_link;
+
+                        cx.notify();
+                    }
+                });
+            }));
+
+            return false;
+        }
+
+        let next_link = match Self::parse_live_link_candidate(hit, frame) {
+            None => None,
+            Some(LinkCandidate::Url(resolved)) => Some(HoveredLink {
+                target: resolved.target,
+                segments: Self::map_link_segments(hit.point.line, resolved.segments),
+            }),
+            Some(LinkCandidate::FilePath {
+                raw_path,
+                line,
+                column,
+                segments,
+            }) => {
+                if let Some(cached) =
+                    self.lookup_cached_link_path(&raw_path, workspace_root.as_ref())
+                {
+                    cached.map(|path| HoveredLink {
+                        target: LinkTarget::WorkspaceFile { path, line, column },
+                        segments: Self::map_link_segments(hit.point.line, segments),
+                    })
+                } else {
+                    let mapped_segments = Self::map_link_segments(hit.point.line, segments);
+                    let raw_for_cache = raw_path.clone();
+                    let root_for_cache = workspace_root.clone();
+
+                    self.link_probe_task = Some(cx.spawn(async move |weak, cx| {
+                        let resolved = cx
+                            .background_executor()
+                            .spawn(async move {
+                                resolve_existing_file(&raw_path, workspace_root.as_deref())
+                            })
+                            .await;
+
+                        let _ = weak.update(cx, |this, cx| {
+                            this.insert_cached_link_path(
+                                raw_for_cache,
+                                root_for_cache,
+                                resolved.clone(),
+                            );
+
+                            if this.link_probe_seq != seq {
+                                return;
+                            }
+
+                            this.link_probe_task = None;
+
+                            let next_link = resolved.map(|path| HoveredLink {
+                                target: LinkTarget::WorkspaceFile { path, line, column },
+                                segments: mapped_segments,
+                            });
+
+                            if this.controller.hovered_link != next_link {
+                                this.controller.hovered_link = next_link;
+
+                                cx.notify();
+                            }
+                        });
+                    }));
+
+                    return false;
+                }
+            }
+        };
+
+        if self.controller.hovered_link != next_link {
+            self.controller.hovered_link = next_link;
+
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Handles Cmd/Ctrl+Click without blocking the UI thread on filesystem stats or frozen reads.
+    /// Returns `true` if a link was opened immediately or an async probe was dispatched.
+    fn open_link_at_click(
+        &mut self,
+        position: Point<Pixels>,
+        frame: &PublishedFrame,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(hit) = self.render_state.borrow().hit_map.hit_test(position, false) else {
+            return false;
+        };
+
+        if let Some(link) = self.hovered_link_covers_hit(hit) {
+            cx.emit(TerminalPaneEvent::OpenLink(link.target));
+
+            return true;
+        }
+
+        let workspace_root = self.config.workspace_root.clone();
+
+        if let Some(block_id) = hit.block_id {
+            let blocks = self.session.block_snapshot();
+            let reader = self.session.block_reader().clone();
+
+            cx.spawn(async move |weak, cx| {
+                let resolved = cx
+                    .background_executor()
+                    .spawn(async move {
+                        Self::resolve_frozen_link_blocking(
+                            hit,
+                            block_id,
+                            &blocks,
+                            &reader,
+                            workspace_root.as_deref(),
+                        )
+                    })
+                    .await;
+
+                if let Some(link) = resolved {
+                    let _ = weak.update(cx, |_this, cx| {
+                        cx.emit(TerminalPaneEvent::OpenLink(link.target));
+                    });
+                }
+            })
+            .detach();
+
+            return true;
+        }
+
+        match Self::parse_live_link_candidate(hit, frame) {
+            None => false,
+            Some(LinkCandidate::Url(resolved)) => {
+                cx.emit(TerminalPaneEvent::OpenLink(resolved.target));
+
+                true
+            }
+            Some(LinkCandidate::FilePath {
+                raw_path,
+                line,
+                column,
+                ..
+            }) => {
+                if let Some(cached) =
+                    self.lookup_cached_link_path(&raw_path, workspace_root.as_ref())
+                {
+                    if let Some(path) = cached {
+                        cx.emit(TerminalPaneEvent::OpenLink(LinkTarget::WorkspaceFile {
+                            path,
+                            line,
+                            column,
+                        }));
+
+                        return true;
+                    }
+
+                    return false;
+                }
+
+                let raw_for_cache = raw_path.clone();
+                let root_for_cache = workspace_root.clone();
+
+                cx.spawn(async move |weak, cx| {
+                    let resolved = cx
+                        .background_executor()
+                        .spawn(async move {
+                            resolve_existing_file(&raw_path, workspace_root.as_deref())
+                        })
+                        .await;
+
+                    let _ = weak.update(cx, |this, cx| {
+                        this.insert_cached_link_path(
+                            raw_for_cache,
+                            root_for_cache,
+                            resolved.clone(),
+                        );
+
+                        if let Some(path) = resolved {
+                            cx.emit(TerminalPaneEvent::OpenLink(LinkTarget::WorkspaceFile {
+                                path,
+                                line,
+                                column,
+                            }));
+                        }
+                    });
+                })
+                .detach();
+
+                true
+            }
+        }
     }
 
     fn handle_drop_paths(
@@ -1795,14 +2740,12 @@ impl Render for TerminalPane {
             .sync_font_and_theme(&self.config, &self.theme, window)
             .height_px;
 
+        if self.controller.find.open && self.controller.find.dirty {
+            self.schedule_find_refresh(true, cx);
+        }
+
         let (mode, catalog, live_rows, has_active_command, active_block_has_command, list_ops) = {
             let blocks = self.session.block_snapshot();
-
-            if self.controller.find.dirty {
-                let reader = self.session.block_reader();
-
-                self.controller.refresh_find(&blocks, reader, &frame);
-            }
 
             let mode = resolve_viewport_mode(
                 frame.alt_screen,

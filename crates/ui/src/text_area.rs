@@ -48,7 +48,9 @@ pub enum TextAreaKey {
 pub enum TextAreaEvent {
     InterceptedKey(TextAreaKey),
     CursorMoved(usize),
-    PasteIntercepted(ClipboardItem),
+    /// Holds the intercepted `ClipboardItem` in a single-owner UI slot so subscribers can
+    /// move large clipboard payloads (e.g. multi-MB images) off-thread without cloning.
+    PasteIntercepted(Rc<RefCell<Option<ClipboardItem>>>),
     SecondarySubmit(SharedString),
     UpAtEmpty,
     UpAtTop,
@@ -125,7 +127,6 @@ pub struct TextAreaView {
     pending_scroll_cursor_into_view: bool,
     context_menu_position: Option<Point<Pixels>>,
     context_menu_epoch: u64,
-    context_menu_can_paste: bool,
 }
 
 impl EventEmitter<TextInputEvent> for TextAreaView {}
@@ -165,7 +166,6 @@ impl TextAreaView {
             pending_scroll_cursor_into_view: false,
             context_menu_position: None,
             context_menu_epoch: 0,
-            context_menu_can_paste: false,
         }
     }
 
@@ -829,16 +829,6 @@ impl EditableTextView for TextAreaView {
         TextAreaView::index_for_mouse_position(self, position)
     }
 
-    fn before_open_context_menu(&mut self, cx: &Context<Self>) {
-        self.context_menu_can_paste = !self.disabled
-            && cx.read_from_clipboard().is_some_and(|item| {
-                self.paste_interceptor
-                    .as_ref()
-                    .is_some_and(|predicate| predicate(&item))
-                    || item.text().is_some_and(|text| !text.is_empty())
-            });
-    }
-
     fn paste_from_clipboard_impl(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.disabled {
             return;
@@ -853,7 +843,9 @@ impl EditableTextView for TextAreaView {
             .as_ref()
             .is_some_and(|predicate| predicate(&item))
         {
-            cx.emit(TextAreaEvent::PasteIntercepted(item));
+            cx.emit(TextAreaEvent::PasteIntercepted(Rc::new(RefCell::new(
+                Some(item),
+            ))));
 
             return;
         }
@@ -1329,7 +1321,7 @@ impl Render for TextAreaView {
                 self.context_menu_epoch,
                 !self.disabled && has_selection,
                 has_selection,
-                !self.disabled && self.context_menu_can_paste,
+                !self.disabled,
                 has_content,
                 cx,
             ));

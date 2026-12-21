@@ -25,6 +25,8 @@ use nmd_ui::{
     IconName, PopoverMenu, PromptCaretIndicator, ResizableSplit, TextInputEvent, TextInputView,
     Theme, ToastTone, UiSize, UiTone, tooltip_text,
 };
+#[cfg(target_os = "windows")]
+use nmd_ui::{SystemFontCatalogStore, system_font_catalog_snapshot};
 
 use super::settings_helpers::OverlayToastExt;
 use super::{INSET_MARGIN, ShellOverlayState};
@@ -32,6 +34,8 @@ use crate::app_runtime::{AppRuntime, now_ms};
 use crate::app_state::{
     ActiveSurface, AppState, TerminalRuntimeState, TopbarSlice, display_chat_title,
 };
+#[cfg(target_os = "windows")]
+use crate::app_state::{PlatformFontDefaults, WINDOWS_CAPTION_FONT_CANDIDATES};
 use crate::shortcuts::{
     ACTION_NAV_BACK, ACTION_NAV_FORWARD, ACTION_NAV_QUICK_SEARCH, ACTION_NAV_TOGGLE_RIGHT_SIDEBAR,
     ACTION_NAV_TOGGLE_SIDEBAR, ACTION_TERMINAL_TOGGLE_DRAWER, tooltip_for_action,
@@ -414,7 +418,7 @@ impl TopbarView {
         &self,
         chat_id: &ChatId,
         cx: &App,
-    ) -> Result<(AppRuntime, ChatExportMetadata, PathBuf)> {
+    ) -> Result<(AppRuntime, ChatExportMetadata, Option<String>)> {
         let store = self.store.read(cx);
 
         let chat = store
@@ -441,12 +445,9 @@ impl TopbarView {
             exported_at_ms: now_ms(),
         };
 
-        let default_dir = resolve_export_directory(
-            workspace.map(|ws| ws.root_path.as_str()),
-            meta.cwd.as_deref(),
-        );
+        let workspace_root = workspace.map(|ws| ws.root_path.clone());
 
-        Ok((store.runtime().clone(), meta, default_dir))
+        Ok((store.runtime().clone(), meta, workspace_root))
     }
 
     fn copy_chat_markdown(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
@@ -462,41 +463,42 @@ impl TopbarView {
             }
         };
 
-        let chat_id = chat_id.clone();
+        let load_fut = bridge.load_full_transcript(chat_id, cx);
         let overlays = self.overlays.downgrade();
 
-        cx.spawn(
-            async move |_this, cx| match bridge.load_full_transcript(&chat_id).await {
-                Ok(items) => {
-                    let markdown = format_chat_as_markdown(&meta, &items);
+        cx.spawn(async move |_this, cx| match load_fut.await {
+            Ok(items) => {
+                let markdown = cx
+                    .background_executor()
+                    .spawn(async move { format_chat_as_markdown(&meta, &items) })
+                    .await;
 
-                    cx.update(|cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(markdown));
-                    });
+                cx.update(|cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(markdown));
+                });
 
-                    let _ = overlays.update(cx, |overlays, cx| {
-                        let title = tr!(cx, "chat.copied_markdown_toast");
+                let _ = overlays.update(cx, |overlays, cx| {
+                    let title = tr!(cx, "chat.copied_markdown_toast");
 
-                        overlays.push_toast(ToastTone::Success, title, None, cx);
-                    });
-                }
-                Err(err) => {
-                    let _ = overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            tr!(cx, "chat.export_failed"),
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    });
-                }
-            },
-        )
+                    overlays.push_toast(ToastTone::Success, title, None, cx);
+                });
+            }
+            Err(err) => {
+                let _ = overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(
+                        ToastTone::Error,
+                        tr!(cx, "chat.export_failed"),
+                        Some(SharedString::from(err.to_string())),
+                        cx,
+                    );
+                });
+            }
+        })
         .detach();
     }
 
     fn export_chat_markdown(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
-        let (bridge, meta, default_dir) =
+        let (bridge, meta, workspace_root) =
             match self.prepare_chat_markdown_export_context(chat_id, cx) {
                 Ok(bundle) => bundle,
                 Err(err) => {
@@ -510,11 +512,11 @@ impl TopbarView {
             };
 
         let suggested_name = sanitize_export_filename(&meta.title);
-        let chat_id = chat_id.clone();
+        let load_fut = bridge.load_full_transcript(chat_id, cx);
         let overlays = self.overlays.downgrade();
 
         cx.spawn(async move |_this, cx| {
-            let items = match bridge.load_full_transcript(&chat_id).await {
+            let items = match load_fut.await {
                 Ok(items) => items,
                 Err(err) => {
                     let _ = overlays.update(cx, |overlays, cx| {
@@ -530,7 +532,17 @@ impl TopbarView {
                 }
             };
 
-            let markdown = format_chat_as_markdown(&meta, &items);
+            let (markdown, default_dir) = cx
+                .background_executor()
+                .spawn(async move {
+                    let default_dir =
+                        resolve_export_directory(workspace_root.as_deref(), meta.cwd.as_deref());
+
+                    let markdown = format_chat_as_markdown(&meta, &items);
+
+                    (markdown, default_dir)
+                })
+                .await;
 
             let path_rx =
                 cx.update(|cx| cx.prompt_for_new_path(&default_dir, Some(&suggested_name)));
@@ -1329,6 +1341,26 @@ impl TopbarRightCluster {
             let is_window_active = window.is_window_active();
             let windows_caption_font = resolve_windows_caption_font(cx);
 
+            let platform_font_sub = cx.observe_global::<PlatformFontDefaults>(|this, cx| {
+                let next_font = resolve_windows_caption_font(cx);
+
+                if this.windows_caption_font != next_font {
+                    this.windows_caption_font = next_font;
+
+                    cx.notify();
+                }
+            });
+
+            let font_sub = cx.observe_global::<SystemFontCatalogStore>(|this, cx| {
+                let next_font = resolve_windows_caption_font(cx);
+
+                if this.windows_caption_font != next_font {
+                    this.windows_caption_font = next_font;
+
+                    cx.notify();
+                }
+            });
+
             let bounds_sub = cx.observe_window_bounds(window, |this, window, cx| {
                 let next_maximized = window.is_maximized();
                 let next_fullscreen = window.is_fullscreen();
@@ -1351,6 +1383,8 @@ impl TopbarRightCluster {
                 }
             });
 
+            subscriptions.push(platform_font_sub);
+            subscriptions.push(font_sub);
             subscriptions.push(bounds_sub);
             subscriptions.push(activation_sub);
 
@@ -1723,9 +1757,6 @@ impl Render for TopbarRightCluster {
 }
 
 #[cfg(target_os = "windows")]
-const WINDOWS_CAPTION_FONT_CANDIDATES: &[&str] = &["Segoe Fluent Icons", "Segoe MDL2 Assets"];
-
-#[cfg(target_os = "windows")]
 #[derive(Clone, Copy)]
 enum WindowsCaptionButtonKind {
     Minimize,
@@ -1783,16 +1814,21 @@ impl WindowsCaptionButtonKind {
 
 #[cfg(target_os = "windows")]
 fn resolve_windows_caption_font(cx: &App) -> Option<&'static str> {
-    let available = cx.text_system().all_font_names();
+    if let Some(defaults) = cx
+        .try_global::<PlatformFontDefaults>()
+        .filter(|d| d.resolved)
+    {
+        return defaults.windows_caption_font;
+    }
+
+    let (Some(catalog), _) = system_font_catalog_snapshot(cx) else {
+        return None;
+    };
 
     WINDOWS_CAPTION_FONT_CANDIDATES
         .iter()
         .copied()
-        .find(|candidate| {
-            available
-                .iter()
-                .any(|installed| installed.eq_ignore_ascii_case(candidate))
-        })
+        .find(|candidate| catalog.contains_case_insensitive(candidate))
 }
 
 fn resolve_export_directory(workspace_root: Option<&str>, cwd: Option<&str>) -> PathBuf {

@@ -380,7 +380,7 @@ impl AppearanceSettingsPanel {
             dark_theme_options.push(SelectOption::new(label).leading_split_color(dark_l, dark_r));
         };
 
-        for builtin in &builtins {
+        for builtin in builtins {
             let label = match builtin.id.as_str() {
                 "ocean" => tr!(cx, "settings.preset_ocean"),
                 "grove" => tr!(cx, "settings.preset_grove"),

@@ -2,10 +2,13 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
+use std::ptr;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::SharedString;
 use nmd_ui::AnimatedDisclosureSet;
+use rustc_hash::FxHashMap;
 
 use crate::grouper::{PreparedRow, WorkStep};
 use crate::markdown::{
@@ -146,8 +149,418 @@ fn find_exact_ranges(haystack: &str, needle: &str) -> Vec<Range<usize>> {
     ranges
 }
 
-/// Scans all loaded `PreparedRow`s in render order to produce per-row match ordinals matching
-/// `SelectableTextElement` paint order.
+/// Precomputed per-segment highlight byte ranges for a single transcript row.
+///
+/// Built off the UI thread by [`compute_find_index`] so `SelectionRenderContext` performs O(1)
+/// lookups during `render()` without per-frame `to_lowercase()` or substring scans.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowFindHighlights {
+    entries: Vec<(SharedString, Arc<[Range<usize>]>)>,
+}
+
+impl RowFindHighlights {
+    pub fn ranges_for_text(&self, text: &str) -> Option<&[Range<usize>]> {
+        let text_ptr = text.as_ptr();
+        let text_len = text.len();
+
+        for (cached, ranges) in &self.entries {
+            if cached.len() == text_len && ptr::eq(cached.as_ptr(), text_ptr) {
+                return Some(ranges);
+            }
+        }
+
+        for (cached, ranges) in &self.entries {
+            if cached.as_ref() == text {
+                return Some(ranges);
+            }
+        }
+
+        None
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// Output of an off-thread transcript find index pass.
+#[derive(Clone, Debug, Default)]
+pub struct ChatFindIndexResult {
+    pub matches: Vec<ChatFindMatch>,
+    pub row_highlights: FxHashMap<SharedString, Arc<RowFindHighlights>>,
+}
+
+/// Lightweight `Send` text handle extracted from a `PreparedRow` segment for off-thread find.
+pub(crate) struct FindSegmentInput {
+    text: SharedString,
+    collapsed_preview: Option<SharedString>,
+    expand_code_block: Option<SharedString>,
+    expand_work_group: Option<SharedString>,
+}
+
+/// Lightweight `Send` row snapshot holding zero-copy `SharedString` handles for off-thread find.
+pub(crate) struct FindRowInput {
+    row_index: usize,
+    row_key: SharedString,
+    segments: Vec<FindSegmentInput>,
+}
+
+/// Captures `Send` `SharedString` segment handles from loaded `PreparedRow`s on the UI thread in
+/// render order without copying text buffers or performing any case-folding/substring searches.
+pub(crate) fn extract_find_row_inputs(
+    rows: &[Rc<PreparedRow>],
+    expanded_code_blocks: &HashSet<SharedString>,
+    expanded_work_groups: &AnimatedDisclosureSet,
+) -> Vec<FindRowInput> {
+    let mut out = Vec::with_capacity(rows.len());
+
+    for (row_index, row) in rows.iter().enumerate() {
+        let mut segments = Vec::new();
+
+        match row.as_ref() {
+            PreparedRow::UserMessage(user) => {
+                if !user.text.is_empty() {
+                    segments.push(FindSegmentInput {
+                        text: user.text.clone(),
+                        collapsed_preview: None,
+                        expand_code_block: None,
+                        expand_work_group: None,
+                    });
+                }
+            }
+            PreparedRow::AssistantMarkdown(assistant) => {
+                for (block_idx, block) in assistant.blocks.iter().enumerate() {
+                    collect_markdown_block_inputs(
+                        &mut segments,
+                        &assistant.key,
+                        block_idx,
+                        block,
+                        expanded_code_blocks,
+                    );
+                }
+            }
+            PreparedRow::Notice(notice) => {
+                if !notice.message.is_empty() {
+                    segments.push(FindSegmentInput {
+                        text: notice.message.clone(),
+                        collapsed_preview: None,
+                        expand_code_block: None,
+                        expand_work_group: None,
+                    });
+                }
+            }
+            PreparedRow::QuestionAnswer(qa) => {
+                for entry in &qa.entries {
+                    if !entry.question.is_empty() {
+                        segments.push(FindSegmentInput {
+                            text: SharedString::from(entry.question.clone()),
+                            collapsed_preview: None,
+                            expand_code_block: None,
+                            expand_work_group: None,
+                        });
+                    }
+
+                    if !entry.answer.is_empty() {
+                        segments.push(FindSegmentInput {
+                            text: SharedString::from(entry.answer.clone()),
+                            collapsed_preview: None,
+                            expand_code_block: None,
+                            expand_work_group: None,
+                        });
+                    }
+                }
+            }
+            PreparedRow::WorkGroup(work) => {
+                let is_open = expanded_work_groups.is_open(&work.key);
+                let expand_key = (!is_open).then(|| work.key.clone());
+
+                for group in &work.semantic_groups {
+                    for step in &group.steps {
+                        if let WorkStep::Thought { text, .. } = step
+                            && !text.is_empty()
+                        {
+                            segments.push(FindSegmentInput {
+                                text: text.clone(),
+                                collapsed_preview: None,
+                                expand_code_block: None,
+                                expand_work_group: expand_key.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        if !segments.is_empty() {
+            out.push(FindRowInput {
+                row_index,
+                row_key: row.key().clone(),
+                segments,
+            });
+        }
+    }
+
+    out
+}
+
+fn collect_markdown_block_inputs(
+    out: &mut Vec<FindSegmentInput>,
+    row_key: &SharedString,
+    block_idx: usize,
+    block: &MarkdownBlock,
+    expanded_code_blocks: &HashSet<SharedString>,
+) {
+    match block {
+        MarkdownBlock::Heading { spans, .. } | MarkdownBlock::Paragraph(spans) => {
+            if !spans.text.is_empty() {
+                out.push(FindSegmentInput {
+                    text: spans.text.clone(),
+                    collapsed_preview: None,
+                    expand_code_block: None,
+                    expand_work_group: None,
+                });
+            }
+        }
+        MarkdownBlock::CodeBlock {
+            code,
+            collapsed_preview,
+            line_count,
+            is_closed,
+            ..
+        } => {
+            if code.is_empty() {
+                return;
+            }
+
+            let block_key = SharedString::from(format!("{row_key}-code-{block_idx}"));
+            let is_expanded = expanded_code_blocks.contains(&block_key);
+
+            let is_collapsed =
+                *is_closed && !is_expanded && *line_count > INITIAL_VISIBLE_CODE_LINES;
+
+            if is_collapsed {
+                out.push(FindSegmentInput {
+                    text: code.clone(),
+                    collapsed_preview: Some(
+                        collapsed_preview.clone().unwrap_or_else(|| code.clone()),
+                    ),
+                    expand_code_block: Some(block_key),
+                    expand_work_group: None,
+                });
+            } else if !*is_closed && *line_count > INITIAL_VISIBLE_CODE_LINES {
+                out.push(FindSegmentInput {
+                    text: code.clone(),
+                    collapsed_preview: collapsed_preview.clone(),
+                    expand_code_block: None,
+                    expand_work_group: None,
+                });
+            } else {
+                out.push(FindSegmentInput {
+                    text: code.clone(),
+                    collapsed_preview: None,
+                    expand_code_block: None,
+                    expand_work_group: None,
+                });
+            }
+        }
+        MarkdownBlock::MathBlock { latex, .. } => {
+            if !latex.is_empty() {
+                out.push(FindSegmentInput {
+                    text: latex.clone(),
+                    collapsed_preview: None,
+                    expand_code_block: None,
+                    expand_work_group: None,
+                });
+            }
+        }
+        MarkdownBlock::List { items, .. } => {
+            for (item_idx, item) in items.iter().enumerate() {
+                if !item.spans.is_empty() {
+                    out.push(FindSegmentInput {
+                        text: item.spans.text.clone(),
+                        collapsed_preview: None,
+                        expand_code_block: None,
+                        expand_work_group: None,
+                    });
+                }
+
+                for (child_idx, child) in item.children.iter().enumerate() {
+                    collect_markdown_block_inputs(
+                        out,
+                        row_key,
+                        list_item_child_block_idx(block_idx, item_idx, child_idx),
+                        child,
+                        expanded_code_blocks,
+                    );
+                }
+            }
+        }
+        MarkdownBlock::BlockQuote(children) => {
+            for (child_idx, child) in children.iter().enumerate() {
+                collect_markdown_block_inputs(
+                    out,
+                    row_key,
+                    blockquote_child_block_idx(block_idx, child_idx),
+                    child,
+                    expanded_code_blocks,
+                );
+            }
+        }
+        MarkdownBlock::Table { headers, rows, .. } => {
+            let table_key = SharedString::from(format!("{row_key}-table-{block_idx}"));
+            let is_expanded = expanded_code_blocks.contains(&table_key);
+
+            for header in headers {
+                if !header.text.is_empty() {
+                    out.push(FindSegmentInput {
+                        text: header.text.clone(),
+                        collapsed_preview: None,
+                        expand_code_block: None,
+                        expand_work_group: None,
+                    });
+                }
+            }
+
+            for (row_idx, row_cells) in rows.iter().enumerate() {
+                let expand_key = (!is_expanded && row_idx >= INITIAL_VISIBLE_TABLE_ROWS)
+                    .then(|| table_key.clone());
+
+                for cell in row_cells {
+                    if !cell.text.is_empty() {
+                        out.push(FindSegmentInput {
+                            text: cell.text.clone(),
+                            collapsed_preview: None,
+                            expand_code_block: expand_key.clone(),
+                            expand_work_group: None,
+                        });
+                    }
+                }
+            }
+        }
+        MarkdownBlock::Footnotes(items) => {
+            for (item_idx, item) in items.iter().enumerate() {
+                for (child_idx, child) in item.blocks.iter().enumerate() {
+                    collect_markdown_block_inputs(
+                        out,
+                        row_key,
+                        footnote_child_block_idx(block_idx, item_idx, child_idx),
+                        child,
+                        expanded_code_blocks,
+                    );
+                }
+            }
+        }
+        MarkdownBlock::Image { .. } | MarkdownBlock::ThematicBreak => {}
+    }
+}
+
+/// Computes all `ChatFindMatch` entries and per-row highlight byte ranges off the main thread.
+pub(crate) fn compute_find_index(
+    inputs: Vec<FindRowInput>,
+    query: &str,
+    query_lower: &str,
+    case_sensitive: bool,
+) -> ChatFindIndexResult {
+    if query.is_empty() {
+        return ChatFindIndexResult::default();
+    }
+
+    let needle = FindNeedle::new(
+        query,
+        (!case_sensitive).then_some(query_lower),
+        case_sensitive,
+    );
+
+    let mut matches = Vec::new();
+    let mut row_highlights: FxHashMap<SharedString, Arc<RowFindHighlights>> = FxHashMap::default();
+
+    for row in inputs {
+        let mut ordinal = 0usize;
+        let mut entries: Vec<(SharedString, Arc<[Range<usize>]>)> = Vec::new();
+
+        for seg in row.segments {
+            if let Some(preview) = seg.collapsed_preview {
+                let preview_ranges = find_substring_ranges_with_needle(preview.as_ref(), needle);
+
+                if !preview_ranges.is_empty()
+                    && !entries.iter().any(|(existing, _)| existing == &preview)
+                {
+                    entries.push((preview, Arc::from(preview_ranges.clone())));
+                }
+
+                if let Some(block_key) = seg.expand_code_block {
+                    let preview_hits = preview_ranges.len();
+
+                    let full_hits =
+                        find_substring_ranges_with_needle(seg.text.as_ref(), needle).len();
+
+                    for idx in 0..full_hits {
+                        let expand_code_block = (idx >= preview_hits).then(|| block_key.clone());
+
+                        matches.push(ChatFindMatch {
+                            row_index: row.row_index,
+                            row_key: row.row_key.clone(),
+                            ordinal_in_row: ordinal,
+                            expand_code_block,
+                            expand_work_group: None,
+                        });
+
+                        ordinal += 1;
+                    }
+                } else {
+                    let full_hits =
+                        find_substring_ranges_with_needle(seg.text.as_ref(), needle).len();
+
+                    for _ in 0..full_hits {
+                        matches.push(ChatFindMatch {
+                            row_index: row.row_index,
+                            row_key: row.row_key.clone(),
+                            ordinal_in_row: ordinal,
+                            expand_code_block: None,
+                            expand_work_group: seg.expand_work_group.clone(),
+                        });
+
+                        ordinal += 1;
+                    }
+                }
+            } else {
+                let ranges = find_substring_ranges_with_needle(seg.text.as_ref(), needle);
+
+                if !ranges.is_empty() {
+                    let hit_count = ranges.len();
+
+                    if !entries.iter().any(|(existing, _)| existing == &seg.text) {
+                        entries.push((seg.text, Arc::from(ranges)));
+                    }
+
+                    for _ in 0..hit_count {
+                        matches.push(ChatFindMatch {
+                            row_index: row.row_index,
+                            row_key: row.row_key.clone(),
+                            ordinal_in_row: ordinal,
+                            expand_code_block: seg.expand_code_block.clone(),
+                            expand_work_group: seg.expand_work_group.clone(),
+                        });
+
+                        ordinal += 1;
+                    }
+                }
+            }
+        }
+
+        if !entries.is_empty() {
+            row_highlights.insert(row.row_key, Arc::new(RowFindHighlights { entries }));
+        }
+    }
+
+    ChatFindIndexResult {
+        matches,
+        row_highlights,
+    }
+}
+
+#[cfg(test)]
 pub fn collect_row_find_matches(
     rows: &[Rc<PreparedRow>],
     expanded_code_blocks: &HashSet<SharedString>,
@@ -158,305 +571,20 @@ pub fn collect_row_find_matches(
         return Vec::new();
     }
 
-    let mut matches = Vec::new();
+    let owned_lower;
 
-    for (row_index, row) in rows.iter().enumerate() {
-        let mut ordinal = 0usize;
+    let query_lower = match needle.lowered {
+        Some(pre) => pre,
+        None => {
+            owned_lower = needle.raw.to_lowercase();
 
-        match row.as_ref() {
-            PreparedRow::UserMessage(user) => {
-                push_text_matches(
-                    &mut matches,
-                    row_index,
-                    &user.key,
-                    &mut ordinal,
-                    user.text.as_ref(),
-                    needle,
-                    None,
-                    None,
-                );
-            }
-            PreparedRow::AssistantMarkdown(assistant) => {
-                for (block_idx, block) in assistant.blocks.iter().enumerate() {
-                    scan_markdown_block(
-                        &mut matches,
-                        row_index,
-                        &assistant.key,
-                        &mut ordinal,
-                        block_idx,
-                        block,
-                        expanded_code_blocks,
-                        needle,
-                    );
-                }
-            }
-            PreparedRow::Notice(notice) => {
-                push_text_matches(
-                    &mut matches,
-                    row_index,
-                    &notice.key,
-                    &mut ordinal,
-                    notice.message.as_ref(),
-                    needle,
-                    None,
-                    None,
-                );
-            }
-            PreparedRow::QuestionAnswer(qa) => {
-                for entry in &qa.entries {
-                    push_text_matches(
-                        &mut matches,
-                        row_index,
-                        &qa.key,
-                        &mut ordinal,
-                        &entry.question,
-                        needle,
-                        None,
-                        None,
-                    );
-
-                    push_text_matches(
-                        &mut matches,
-                        row_index,
-                        &qa.key,
-                        &mut ordinal,
-                        &entry.answer,
-                        needle,
-                        None,
-                        None,
-                    );
-                }
-            }
-            PreparedRow::WorkGroup(work) => {
-                let is_open = expanded_work_groups.is_open(&work.key);
-                let expand_key = (!is_open).then(|| work.key.clone());
-
-                for group in &work.semantic_groups {
-                    for step in &group.steps {
-                        if let WorkStep::Thought { text, .. } = step {
-                            push_text_matches(
-                                &mut matches,
-                                row_index,
-                                &work.key,
-                                &mut ordinal,
-                                text.as_ref(),
-                                needle,
-                                None,
-                                expand_key.clone(),
-                            );
-                        }
-                    }
-                }
-            }
-            _ => {}
+            owned_lower.as_str()
         }
-    }
+    };
 
-    matches
-}
+    let inputs = extract_find_row_inputs(rows, expanded_code_blocks, expanded_work_groups);
 
-#[allow(clippy::too_many_arguments)]
-fn scan_markdown_block(
-    matches: &mut Vec<ChatFindMatch>,
-    row_index: usize,
-    row_key: &SharedString,
-    ordinal: &mut usize,
-    block_idx: usize,
-    block: &MarkdownBlock,
-    expanded_code_blocks: &HashSet<SharedString>,
-    needle: FindNeedle<'_>,
-) {
-    match block {
-        MarkdownBlock::Heading { spans, .. } | MarkdownBlock::Paragraph(spans) => {
-            push_text_matches(
-                matches,
-                row_index,
-                row_key,
-                ordinal,
-                spans.text.as_ref(),
-                needle,
-                None,
-                None,
-            );
-        }
-        MarkdownBlock::CodeBlock {
-            code,
-            collapsed_preview,
-            line_count,
-            is_closed,
-            ..
-        } => {
-            let block_key = SharedString::from(format!("{row_key}-code-{block_idx}"));
-            let is_expanded = expanded_code_blocks.contains(&block_key);
-
-            let is_collapsed =
-                *is_closed && !is_expanded && *line_count > INITIAL_VISIBLE_CODE_LINES;
-
-            if is_collapsed {
-                let preview = collapsed_preview.as_deref().unwrap_or(code.as_ref());
-                let preview_hits = find_substring_ranges_with_needle(preview, needle).len();
-                let full_hits = find_substring_ranges_with_needle(code.as_ref(), needle).len();
-
-                for idx in 0..full_hits {
-                    let expand_code_block = (idx >= preview_hits).then(|| block_key.clone());
-
-                    matches.push(ChatFindMatch {
-                        row_index,
-                        row_key: row_key.clone(),
-                        ordinal_in_row: *ordinal,
-                        expand_code_block,
-                        expand_work_group: None,
-                    });
-
-                    *ordinal += 1;
-                }
-            } else {
-                push_text_matches(
-                    matches,
-                    row_index,
-                    row_key,
-                    ordinal,
-                    code.as_ref(),
-                    needle,
-                    None,
-                    None,
-                );
-            }
-        }
-        MarkdownBlock::MathBlock { latex, .. } => {
-            push_text_matches(
-                matches,
-                row_index,
-                row_key,
-                ordinal,
-                latex.as_ref(),
-                needle,
-                None,
-                None,
-            );
-        }
-        MarkdownBlock::List { items, .. } => {
-            for (item_idx, item) in items.iter().enumerate() {
-                if !item.spans.is_empty() {
-                    push_text_matches(
-                        matches,
-                        row_index,
-                        row_key,
-                        ordinal,
-                        item.spans.text.as_ref(),
-                        needle,
-                        None,
-                        None,
-                    );
-                }
-
-                for (child_idx, child) in item.children.iter().enumerate() {
-                    scan_markdown_block(
-                        matches,
-                        row_index,
-                        row_key,
-                        ordinal,
-                        list_item_child_block_idx(block_idx, item_idx, child_idx),
-                        child,
-                        expanded_code_blocks,
-                        needle,
-                    );
-                }
-            }
-        }
-        MarkdownBlock::BlockQuote(children) => {
-            for (child_idx, child) in children.iter().enumerate() {
-                scan_markdown_block(
-                    matches,
-                    row_index,
-                    row_key,
-                    ordinal,
-                    blockquote_child_block_idx(block_idx, child_idx),
-                    child,
-                    expanded_code_blocks,
-                    needle,
-                );
-            }
-        }
-        MarkdownBlock::Table { headers, rows, .. } => {
-            let table_key = SharedString::from(format!("{row_key}-table-{block_idx}"));
-            let is_expanded = expanded_code_blocks.contains(&table_key);
-
-            for header in headers {
-                push_text_matches(
-                    matches,
-                    row_index,
-                    row_key,
-                    ordinal,
-                    header.text.as_ref(),
-                    needle,
-                    None,
-                    None,
-                );
-            }
-
-            for (row_idx, row_cells) in rows.iter().enumerate() {
-                let expand_key = (!is_expanded && row_idx >= INITIAL_VISIBLE_TABLE_ROWS)
-                    .then(|| table_key.clone());
-
-                for cell in row_cells {
-                    push_text_matches(
-                        matches,
-                        row_index,
-                        row_key,
-                        ordinal,
-                        cell.text.as_ref(),
-                        needle,
-                        expand_key.clone(),
-                        None,
-                    );
-                }
-            }
-        }
-        MarkdownBlock::Footnotes(items) => {
-            for (item_idx, item) in items.iter().enumerate() {
-                for (child_idx, child) in item.blocks.iter().enumerate() {
-                    scan_markdown_block(
-                        matches,
-                        row_index,
-                        row_key,
-                        ordinal,
-                        footnote_child_block_idx(block_idx, item_idx, child_idx),
-                        child,
-                        expanded_code_blocks,
-                        needle,
-                    );
-                }
-            }
-        }
-        MarkdownBlock::Image { .. } | MarkdownBlock::ThematicBreak => {}
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn push_text_matches(
-    matches: &mut Vec<ChatFindMatch>,
-    row_index: usize,
-    row_key: &SharedString,
-    ordinal: &mut usize,
-    text: &str,
-    needle: FindNeedle<'_>,
-    expand_code_block: Option<SharedString>,
-    expand_work_group: Option<SharedString>,
-) {
-    let hit_count = find_substring_ranges_with_needle(text, needle).len();
-
-    for _ in 0..hit_count {
-        matches.push(ChatFindMatch {
-            row_index,
-            row_key: row_key.clone(),
-            ordinal_in_row: *ordinal,
-            expand_code_block: expand_code_block.clone(),
-            expand_work_group: expand_work_group.clone(),
-        });
-
-        *ordinal += 1;
-    }
+    compute_find_index(inputs, needle.raw, query_lower, needle.case_sensitive).matches
 }
 
 #[cfg(test)]
@@ -489,28 +617,97 @@ mod tests {
     fn scans_display_math_block_and_inline_math_for_find_matches() {
         let blocks = parse_markdown_blocks("Inline $E = mc^2$.\n\n$$\nE = mc^2 + p\n$$", false);
 
-        let mut matches = Vec::new();
-        let mut ordinal = 0usize;
+        let mut segments = Vec::new();
 
         let row_key = SharedString::new_static("row-math");
-        let needle = FindNeedle::new("mc^2", Some("mc^2"), false);
         let expanded = HashSet::new();
 
         for (idx, block) in blocks.iter().enumerate() {
-            scan_markdown_block(
-                &mut matches,
-                0,
-                &row_key,
-                &mut ordinal,
-                idx,
-                block,
-                &expanded,
-                needle,
-            );
+            collect_markdown_block_inputs(&mut segments, &row_key, idx, block, &expanded);
         }
 
-        assert_eq!(matches.len(), 2);
-        assert_eq!(matches[0].ordinal_in_row, 0);
-        assert_eq!(matches[1].ordinal_in_row, 1);
+        let result = compute_find_index(
+            vec![FindRowInput {
+                row_index: 0,
+                row_key,
+                segments,
+            }],
+            "mc^2",
+            "mc^2",
+            false,
+        );
+
+        assert_eq!(result.matches.len(), 2);
+        assert_eq!(result.matches[0].ordinal_in_row, 0);
+        assert_eq!(result.matches[1].ordinal_in_row, 1);
+    }
+
+    #[test]
+    fn compute_find_index_builds_precomputed_row_highlights_matching_sync_scan() {
+        use crate::grouper::TranscriptGrouper;
+        use nmd_base::id::TranscriptItemId;
+        use nmd_protocol::chat::{AssistantMessageItem, TranscriptItem, UserMessageItem};
+
+        let items = vec![
+            TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from("u-find"),
+                turn: 1,
+                text: "Search TestFlight here".to_string(),
+                attachments: Vec::new(),
+                references: None,
+                created_at_ms: 1_000,
+            })),
+            TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                id: TranscriptItemId::from("a-find"),
+                turn: 1,
+                text: "No hits in this reply.".to_string(),
+                images: None,
+                streaming: false,
+                created_at_ms: 1_100,
+            })),
+            TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                id: TranscriptItemId::from("a-find-2"),
+                turn: 2,
+                text: "Another test paragraph with TEST twice.".to_string(),
+                images: None,
+                streaming: false,
+                created_at_ms: 1_200,
+            })),
+        ];
+
+        let mut grouper = TranscriptGrouper::new();
+
+        let _ = grouper.reconcile(&items, &[], false);
+
+        let expanded_code = HashSet::new();
+        let expanded_work = AnimatedDisclosureSet::new();
+        let needle = FindNeedle::new("test", Some("test"), false);
+
+        let expected =
+            collect_row_find_matches(grouper.rows(), &expanded_code, &expanded_work, needle);
+
+        let inputs = extract_find_row_inputs(grouper.rows(), &expanded_code, &expanded_work);
+        let result = compute_find_index(inputs, "test", "test", false);
+
+        assert_eq!(result.matches, expected);
+        assert_eq!(result.row_highlights.len(), 2);
+
+        let non_matching_key = grouper.rows()[1].key();
+
+        assert!(!result.row_highlights.contains_key(non_matching_key));
+
+        let user_key = grouper.rows()[0].key();
+
+        let user_hl = result
+            .row_highlights
+            .get(user_key)
+            .expect("user row highlights");
+
+        let expected_range = 7..11;
+
+        assert_eq!(
+            user_hl.ranges_for_text("Search TestFlight here"),
+            Some(&[expected_range][..])
+        );
     }
 }

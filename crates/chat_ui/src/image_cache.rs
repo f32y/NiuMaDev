@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
-use std::{env, fs};
+use std::{env, fs, mem};
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE as BASE64_URL_SAFE};
@@ -31,7 +31,7 @@ use image::{DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader};
 use nmd_base::id::BlobId;
 use nmd_base::path::{
     is_windows_drive_path, parse_file_uri_to_local_path, percent_decode_bytes,
-    strip_windows_drive_leading_slash,
+    starts_with_ignore_ascii_case, strip_windows_drive_leading_slash,
 };
 use nmd_base::utils::looks_like_svg;
 use nmd_i18n::tr;
@@ -40,7 +40,9 @@ use nmd_ui::{ActiveTheme, DotPulseSpinner, Icon, IconName, tooltip_text};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use crate::cache_util::{BoundedGpuCache, FNV_OFFSET_BASIS, GpuCacheEntry, TwoGenCache, fnv_mix};
+use crate::cache_util::{
+    BoundedGpuCache, ContentDigest, FNV_OFFSET_BASIS, GpuCacheEntry, TwoGenCache, fnv_mix,
+};
 
 pub const MAX_IMAGE_CACHE_ENTRIES: usize = 64;
 pub const MAX_IMAGE_CACHE_BYTES: usize = 32 * 1024 * 1024;
@@ -57,7 +59,7 @@ pub const INLINE_MAX_EDGE_PX: u32 = 1440;
 pub const FULL_LIGHTBOX_MAX_EDGE_PX: u32 = 4096;
 
 /// Identifies the origin of an image displayed in the chat transcript or lightbox.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug)]
 pub enum ImageSourceRef {
     Blob {
         blob_id: BlobId,
@@ -69,10 +71,69 @@ pub enum ImageSourceRef {
     },
     DataUri {
         uri: SharedString,
+        digest: ContentDigest,
     },
     RemoteUrl {
         url: SharedString,
     },
+}
+
+impl PartialEq for ImageSourceRef {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Blob {
+                    blob_id: a_id,
+                    media_type: a_mt,
+                    byte_length: a_len,
+                },
+                Self::Blob {
+                    blob_id: b_id,
+                    media_type: b_mt,
+                    byte_length: b_len,
+                },
+            ) => a_id == b_id && a_mt == b_mt && a_len == b_len,
+            (Self::LocalFile { path: a }, Self::LocalFile { path: b }) => a == b,
+            (
+                Self::DataUri {
+                    uri: a_uri,
+                    digest: a_digest,
+                },
+                Self::DataUri {
+                    uri: b_uri,
+                    digest: b_digest,
+                },
+            ) => a_digest == b_digest && a_uri.len() == b_uri.len(),
+            (Self::RemoteUrl { url: a }, Self::RemoteUrl { url: b }) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for ImageSourceRef {}
+
+impl Hash for ImageSourceRef {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        mem::discriminant(self).hash(state);
+
+        match self {
+            Self::Blob {
+                blob_id,
+                media_type,
+                byte_length,
+            } => {
+                blob_id.hash(state);
+                media_type.hash(state);
+                byte_length.hash(state);
+            }
+            Self::LocalFile { path } => path.hash(state),
+            Self::DataUri { uri, digest } => {
+                digest.hash(state);
+                uri.len().hash(state);
+            }
+            Self::RemoteUrl { url } => url.hash(state),
+        }
+    }
 }
 
 impl ImageSourceRef {
@@ -82,6 +143,19 @@ impl ImageSourceRef {
             media_type: SharedString::from(blob.media_type.clone()),
             byte_length: blob.byte_length,
         }
+    }
+
+    pub fn data_uri(uri: impl Into<SharedString>) -> Self {
+        let uri = uri.into();
+        let digest = ContentDigest::of_str(uri.as_ref());
+
+        Self::DataUri { uri, digest }
+    }
+
+    pub(crate) fn data_uri_with_digest(uri: SharedString, digest: Option<ContentDigest>) -> Self {
+        let digest = digest.unwrap_or_else(|| ContentDigest::of_str(uri.as_ref()));
+
+        Self::DataUri { uri, digest }
     }
 
     pub fn display_label(&self) -> SharedString {
@@ -500,6 +574,14 @@ impl Drop for ImageInFlightBatchGuard {
 }
 
 fn compute_image_dimension_key(source: &ImageSourceRef) -> ImageDimensionKey {
+    if let ImageSourceRef::DataUri { uri, digest } = source {
+        return ImageDimensionKey {
+            sip_hash: digest.sip_hash,
+            fnv_hash: digest.fnv_hash,
+            len: uri.len(),
+        };
+    }
+
     let mut sip = DefaultHasher::new();
 
     source.hash(&mut sip);
@@ -507,7 +589,7 @@ fn compute_image_dimension_key(source: &ImageSourceRef) -> ImageDimensionKey {
     let (tag, raw): (u8, &[u8]) = match source {
         ImageSourceRef::Blob { blob_id, .. } => (1, blob_id.as_str().as_bytes()),
         ImageSourceRef::LocalFile { path } => (2, path.as_bytes()),
-        ImageSourceRef::DataUri { uri } => (3, uri.as_bytes()),
+        ImageSourceRef::DataUri { .. } => unreachable!("handled above"),
         ImageSourceRef::RemoteUrl { url } => (4, url.as_bytes()),
     };
 
@@ -1000,7 +1082,7 @@ pub fn suggested_image_filename(item: &ImageGalleryItem) -> String {
 
     let ext = match &item.source {
         ImageSourceRef::Blob { media_type, .. } => extension_from_media_type(media_type),
-        ImageSourceRef::DataUri { uri } => uri
+        ImageSourceRef::DataUri { uri, .. } => uri
             .strip_prefix("data:")
             .and_then(|rest| rest.split([';', ',']).next())
             .map(extension_from_media_type)
@@ -1061,19 +1143,23 @@ pub(crate) fn spawn_copy_image_to_clipboard<T: 'static>(
     .detach();
 }
 
-/// Opens the native Save-As dialog, loads raw image bytes off the UI thread, writes them to the
-/// chosen path, and reports the saved filename (or `Ok(None)` if cancelled).
+/// Resolves the default Save-As directory off the UI thread, opens the native Save-As dialog,
+/// loads raw image bytes off the UI thread, writes them to the chosen path, and reports the saved
+/// filename (or `Ok(None)` if cancelled).
 pub(crate) fn spawn_save_image_with_prompt<T: 'static>(
-    default_dir: PathBuf,
+    resolve_dir: impl FnOnce() -> PathBuf + Send + 'static,
     suggested_name: String,
     load_bytes: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static,
     on_done: impl FnOnce(&mut T, Result<Option<SharedString>, String>, &mut Context<T>) + 'static,
     cx: &mut Context<T>,
 ) {
     let bg = cx.background_executor().clone();
-    let path_rx = cx.prompt_for_new_path(&default_dir, Some(&suggested_name));
 
     cx.spawn(async move |this, cx| {
+        let default_dir = bg.spawn(async move { resolve_dir() }).await;
+
+        let path_rx = cx.update(|cx| cx.prompt_for_new_path(&default_dir, Some(&suggested_name)));
+
         let Ok(prompt_result) = path_rx.await else {
             return;
         };
@@ -1198,11 +1284,49 @@ pub fn classify_markdown_image_src(
     raw_src: &str,
     workspace_root: Option<&str>,
 ) -> Option<MarkdownImageTarget> {
-    classify_markdown_image_src_with_home(raw_src, workspace_root, None)
+    classify_markdown_image_src_with_home_prehashed(raw_src, None, None, workspace_root, None)
 }
 
+/// Zero-copy / pre-digested variant used by Markdown rendering so multi-MB `data:image/...` URIs
+/// share their `SharedString` buffer and parse-time `ContentDigest` without per-frame allocation
+/// or hashing.
+pub(crate) fn classify_markdown_image_shared(
+    raw_src: &SharedString,
+    precomputed_digest: Option<ContentDigest>,
+    workspace_root: Option<&str>,
+) -> Option<MarkdownImageTarget> {
+    classify_markdown_image_src_with_home_prehashed(
+        raw_src.as_ref(),
+        Some(raw_src),
+        precomputed_digest,
+        workspace_root,
+        None,
+    )
+}
+
+#[cfg(test)]
 fn classify_markdown_image_src_with_home(
     raw_src: &str,
+    workspace_root: Option<&str>,
+    home_dir: Option<&str>,
+) -> Option<MarkdownImageTarget> {
+    classify_markdown_image_src_with_home_prehashed(raw_src, None, None, workspace_root, home_dir)
+}
+
+fn shared_trimmed(raw_src: &str, shared: Option<&SharedString>, trimmed: &str) -> SharedString {
+    if let Some(shared) = shared
+        && trimmed.len() == raw_src.len()
+    {
+        return shared.clone();
+    }
+
+    SharedString::from(trimmed.to_string())
+}
+
+fn classify_markdown_image_src_with_home_prehashed(
+    raw_src: &str,
+    shared: Option<&SharedString>,
+    precomputed_digest: Option<ContentDigest>,
     workspace_root: Option<&str>,
     home_dir: Option<&str>,
 ) -> Option<MarkdownImageTarget> {
@@ -1212,21 +1336,24 @@ fn classify_markdown_image_src_with_home(
         return None;
     }
 
-    let lower = trimmed.to_ascii_lowercase();
-
-    if lower.starts_with("http://") || lower.starts_with("https://") {
-        return Some(MarkdownImageTarget::ExternalUrl(SharedString::from(
-            trimmed.to_string(),
+    if starts_with_ignore_ascii_case(trimmed, "http://")
+        || starts_with_ignore_ascii_case(trimmed, "https://")
+    {
+        return Some(MarkdownImageTarget::ExternalUrl(shared_trimmed(
+            raw_src, shared, trimmed,
         )));
     }
 
-    if lower.starts_with("data:image/") {
-        return Some(MarkdownImageTarget::Local(ImageSourceRef::DataUri {
-            uri: SharedString::from(trimmed.to_string()),
-        }));
+    if starts_with_ignore_ascii_case(trimmed, "data:image/") {
+        let uri = shared_trimmed(raw_src, shared, trimmed);
+        let digest = precomputed_digest.filter(|_| trimmed.len() == raw_src.len());
+
+        return Some(MarkdownImageTarget::Local(
+            ImageSourceRef::data_uri_with_digest(uri, digest),
+        ));
     }
 
-    if lower.starts_with("file://") {
+    if starts_with_ignore_ascii_case(trimmed, "file://") {
         let file_path = parse_file_uri_to_local_path(strip_query_and_fragment(trimmed))?;
 
         if is_blocked_network_or_device_path(&file_path) {
@@ -1413,7 +1540,7 @@ fn load_raw_image_bytes(
     source: &ImageSourceRef,
     loader: Option<&ImageByteLoader>,
 ) -> Result<LoadedImageBytes, String> {
-    if let ImageSourceRef::DataUri { uri } = source {
+    if let ImageSourceRef::DataUri { uri, .. } = source {
         return decode_data_uri(uri);
     }
 
@@ -2771,9 +2898,7 @@ mod tests {
         );
 
         let data_svg = ImageGalleryItem::from_source(
-            ImageSourceRef::DataUri {
-                uri: SharedString::from("data:image/svg+xml;base64,PHN2Zy8+"),
-            },
+            ImageSourceRef::data_uri("data:image/svg+xml;base64,PHN2Zy8+"),
             None,
         );
 

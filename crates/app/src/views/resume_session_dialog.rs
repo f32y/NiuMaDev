@@ -9,7 +9,7 @@ use nmd_base::id::{ChatId, WorkspaceId};
 use nmd_chat_ui::{
     ProviderLogo, chat_lifecycle_badge_label, chat_lifecycle_badge_tone, chat_lifecycle_sort_rank,
 };
-use nmd_i18n::tr;
+use nmd_i18n::{ResolvedLocale, UiLocale, tr};
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_ui::{ActiveTheme, Badge, PickerList, TextInputEvent, TextInputView, Theme};
 
@@ -26,11 +26,20 @@ use crate::app_state::{AppState, display_chat_title, format_relative_time};
 struct ResumeSessionRow {
     chat_id: ChatId,
     title: String,
+    title_lower: String,
     provider_name: String,
+    provider_name_lower: String,
     provider_logo: Option<ProviderLogo>,
     lifecycle: ChatLifecycle,
     is_active: bool,
     updated_at_ms: u64,
+}
+
+struct FilteredResumeCache {
+    entries_rev: u64,
+    locale: ResolvedLocale,
+    query: String,
+    indices: Vec<usize>,
 }
 
 pub(crate) struct ResumeSessionDialog {
@@ -40,6 +49,8 @@ pub(crate) struct ResumeSessionDialog {
     scroll_handle: ScrollHandle,
     workspace_id: Option<WorkspaceId>,
     entries: Vec<ResumeSessionRow>,
+    entries_rev: u64,
+    filtered_cache: Option<FilteredResumeCache>,
     query: String,
     selected_index: usize,
     was_open: bool,
@@ -127,6 +138,8 @@ impl ResumeSessionDialog {
             scroll_handle: ScrollHandle::new(),
             workspace_id: None,
             entries: Vec::new(),
+            entries_rev: 0,
+            filtered_cache: None,
             query: String::new(),
             selected_index: 0,
             was_open: false,
@@ -156,6 +169,9 @@ impl ResumeSessionDialog {
     fn reload_entries(&mut self, cx: &mut Context<Self>) {
         let Some(workspace_id) = self.workspace_id.clone() else {
             self.entries.clear();
+
+            self.entries_rev = self.entries_rev.wrapping_add(1);
+            self.filtered_cache = None;
 
             return;
         };
@@ -187,11 +203,15 @@ impl ResumeSessionDialog {
 
                         let is_active = active_chat_id.as_ref() == Some(&record.chat_id);
                         let title = display_chat_title(record.effective_title(), cx).to_string();
+                        let title_lower = title.to_ascii_lowercase();
+                        let provider_name_lower = provider_name.to_ascii_lowercase();
 
                         ResumeSessionRow {
                             chat_id: record.chat_id,
                             title,
+                            title_lower,
                             provider_name,
+                            provider_name_lower,
                             provider_logo,
                             lifecycle: record.lifecycle,
                             is_active,
@@ -207,6 +227,8 @@ impl ResumeSessionDialog {
                 });
 
                 this.entries = rows;
+                this.entries_rev = this.entries_rev.wrapping_add(1);
+                this.filtered_cache = None;
 
                 if this.selected_index >= this.entries.len() {
                     this.selected_index = 0;
@@ -218,7 +240,7 @@ impl ResumeSessionDialog {
         .detach();
     }
 
-    fn filtered_entries(&self, cx: &App) -> Vec<&ResumeSessionRow> {
+    fn compute_filtered_indices(&self, cx: &App) -> Vec<usize> {
         let terms: Vec<String> = self
             .query
             .split_whitespace()
@@ -226,23 +248,68 @@ impl ResumeSessionDialog {
             .collect();
 
         if terms.is_empty() {
-            return self.entries.iter().collect();
+            return (0..self.entries.len()).collect();
         }
+
+        // Precompute the 4 possible lifecycle status badge strings once per query change.
+        let active_lower =
+            chat_lifecycle_badge_label(ChatLifecycle::Open, true, cx).to_ascii_lowercase();
+
+        let open_lower =
+            chat_lifecycle_badge_label(ChatLifecycle::Open, false, cx).to_ascii_lowercase();
+
+        let closed_lower =
+            chat_lifecycle_badge_label(ChatLifecycle::Closed, false, cx).to_ascii_lowercase();
+
+        let archived_lower =
+            chat_lifecycle_badge_label(ChatLifecycle::Archived, false, cx).to_ascii_lowercase();
 
         self.entries
             .iter()
-            .filter(|entry| {
-                let title = entry.title.to_ascii_lowercase();
-                let provider = entry.provider_name.to_ascii_lowercase();
-
-                let status = chat_lifecycle_badge_label(entry.lifecycle, entry.is_active, cx)
-                    .to_ascii_lowercase();
+            .enumerate()
+            .filter(|(_, entry)| {
+                let status = match (entry.lifecycle, entry.is_active) {
+                    (_, true) => active_lower.as_str(),
+                    (ChatLifecycle::Open, false) => open_lower.as_str(),
+                    (ChatLifecycle::Closed, false) => closed_lower.as_str(),
+                    (ChatLifecycle::Archived, false) => archived_lower.as_str(),
+                };
 
                 terms.iter().all(|term| {
-                    title.contains(term) || provider.contains(term) || status.contains(term)
+                    entry.title_lower.contains(term)
+                        || entry.provider_name_lower.contains(term)
+                        || status.contains(term)
                 })
             })
+            .map(|(idx, _)| idx)
             .collect()
+    }
+
+    fn ensure_filtered_indices(&mut self, cx: &App) -> &[usize] {
+        let locale = cx.global::<UiLocale>().0;
+
+        let valid = self.filtered_cache.as_ref().is_some_and(|cache| {
+            cache.entries_rev == self.entries_rev
+                && cache.locale == locale
+                && cache.query == self.query
+        });
+
+        if !valid {
+            let indices = self.compute_filtered_indices(cx);
+
+            self.filtered_cache = Some(FilteredResumeCache {
+                entries_rev: self.entries_rev,
+                locale,
+                query: self.query.clone(),
+                indices,
+            });
+        }
+
+        &self
+            .filtered_cache
+            .as_ref()
+            .expect("filtered cache populated above")
+            .indices
     }
 
     #[cfg(test)]
@@ -266,13 +333,28 @@ impl ResumeSessionDialog {
 
     #[cfg(test)]
     pub(crate) fn match_count(&self, cx: &App) -> usize {
-        self.filtered_entries(cx).len()
+        let locale = cx.global::<UiLocale>().0;
+
+        if let Some(cache) = &self.filtered_cache
+            && cache.entries_rev == self.entries_rev
+            && cache.locale == locale
+            && cache.query == self.query
+        {
+            return cache.indices.len();
+        }
+
+        self.compute_filtered_indices(cx).len()
     }
 
     pub(crate) fn activate_selected(&mut self, cx: &mut Context<Self>) {
-        let filtered = self.filtered_entries(cx);
+        let selected_index = self.selected_index;
 
-        let Some(entry) = filtered.get(self.selected_index) else {
+        let entry_idx = self
+            .ensure_filtered_indices(cx)
+            .get(selected_index)
+            .copied();
+
+        let Some(entry) = entry_idx.and_then(|idx| self.entries.get(idx)) else {
             return;
         };
 
@@ -307,19 +389,34 @@ impl ResumeSessionDialog {
     }
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let count = self.filtered_entries(cx).len();
+        let count = self.ensure_filtered_indices(cx).len();
 
-        self.selected_index = wrap_selection_index(self.selected_index, count, delta);
+        let next = wrap_selection_index(self.selected_index, count, delta);
 
-        cx.notify();
+        if next != self.selected_index {
+            self.selected_index = next;
+
+            cx.notify();
+        }
     }
 }
 
 impl Render for ResumeSessionDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let filtered = self.filtered_entries(cx);
-        let selected_index = self.selected_index.min(filtered.len().saturating_sub(1));
+
+        self.ensure_filtered_indices(cx);
+
+        let filtered_indices = &self
+            .filtered_cache
+            .as_ref()
+            .expect("filtered cache populated above")
+            .indices;
+
+        let selected_index = self
+            .selected_index
+            .min(filtered_indices.len().saturating_sub(1));
+
         let overlays_close = self.overlays.clone();
         let hover_bg = theme.bg_control_hover;
         let current_ms = now_ms();
@@ -342,7 +439,7 @@ impl Render for ResumeSessionDialog {
 
         let mut list = div().flex().flex_col().gap(px(2.0)).pb(px(4.0));
 
-        if filtered.is_empty() {
+        if filtered_indices.is_empty() {
             list = list.child(picker_empty_state(
                 tr!(cx, "resume.empty"),
                 px(160.0),
@@ -350,7 +447,8 @@ impl Render for ResumeSessionDialog {
                 theme,
             ));
         } else {
-            for (index, entry) in filtered.iter().enumerate() {
+            for (index, &entry_idx) in filtered_indices.iter().enumerate() {
+                let entry = &self.entries[entry_idx];
                 let is_selected = index == selected_index;
                 let chat_id = entry.chat_id.clone();
                 let status_label = chat_lifecycle_badge_label(entry.lifecycle, entry.is_active, cx);

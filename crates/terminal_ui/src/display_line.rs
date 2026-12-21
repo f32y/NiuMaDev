@@ -1,6 +1,6 @@
 use std::hash::{Hash, Hasher};
 use std::mem::size_of;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     Font, FontStyle, FontWeight, Hsla, Pixels, ShapedLine, ShapedRun, SharedString,
@@ -59,9 +59,9 @@ pub struct DecorationSpan {
     pub overline_color: Rgb,
 }
 
-/// Render-ready immutable terminal row.
+/// Render-ready immutable terminal row (`Send + Sync` so frozen rows can be built off-thread).
 #[derive(Clone)]
-pub struct DisplayLine(Rc<DisplayLineData>);
+pub struct DisplayLine(Arc<DisplayLineData>);
 
 struct DisplayLineData {
     text: SharedString,
@@ -348,7 +348,7 @@ pub fn build_display_line(
 
     let text_hash = hash_display_line(&text, &runs);
 
-    DisplayLine(Rc::new(DisplayLineData {
+    DisplayLine(Arc::new(DisplayLineData {
         text: text.into(),
         text_hash,
         has_visible_text,

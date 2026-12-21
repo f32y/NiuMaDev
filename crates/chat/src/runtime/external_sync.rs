@@ -111,7 +111,7 @@ impl ChatRuntime {
                     env_overrides,
                     unset_env,
                     mcp_servers: Vec::new(),
-                    mcp_bridge_binary: self.mcp_bridge_binary.clone(),
+                    mcp_bridge_binary: self.resolved_mcp_bridge_binary(),
                     debug_log_path,
                     discovered_models: Vec::new(),
                 }),

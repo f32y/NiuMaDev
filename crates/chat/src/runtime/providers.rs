@@ -115,6 +115,89 @@ impl ChatRuntime {
         Ok(saved)
     }
 
+    /// Saves multiple provider configurations in a single database write pass, updating
+    /// runtime caches and emitting `HostEvent::ProvidersChanged` once at the end.
+    pub async fn save_providers_batch(
+        &self,
+        submitted: &[ProviderConfig],
+    ) -> Result<Vec<ProviderConfig>, ChatError> {
+        if submitted.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let now = now_ms();
+        let submitted_owned = submitted.to_vec();
+        let cipher = Arc::clone(&self.cipher);
+
+        let outcomes = self
+            .db
+            .write(move |db| {
+                let existing = db.read().list_providers()?;
+
+                let mut existing_by_id: BTreeMap<ProviderId, ProviderConfig> = existing
+                    .into_iter()
+                    .map(|entry| (entry.id.clone(), entry))
+                    .collect();
+
+                let mut results = Vec::with_capacity(submitted_owned.len());
+
+                for item in &submitted_owned {
+                    let previous = existing_by_id.remove(&item.id);
+                    let saved = db.save_provider_with_secrets(item, &cipher, now)?;
+
+                    let runtime_changed = previous
+                        .as_ref()
+                        .is_none_or(|prev| !is_provider_runtime_equal(prev, &saved.sanitized))
+                        || saved.secrets_changed;
+
+                    results.push((previous, saved.sanitized, saved.redacted, runtime_changed));
+                }
+
+                Ok(results)
+            })
+            .await?;
+
+        let mut redacted_all = Vec::with_capacity(outcomes.len());
+        let mut invalidated_pool_ids = Vec::new();
+        let mut invalidated_quota_ids = Vec::new();
+
+        for (previous, sanitized, redacted, runtime_changed) in outcomes {
+            self.invalidate_thought_level_memory_on_provider_update(
+                &sanitized.id,
+                previous.as_ref().and_then(|prev| prev.models.as_ref()),
+                sanitized.models.as_ref(),
+            );
+
+            self.sync_provider_mcp_auto_allow(&sanitized);
+
+            if runtime_changed {
+                invalidated_pool_ids.push(sanitized.id.clone());
+
+                if redacted.enabled && is_subscription_quota_provider(&redacted) {
+                    invalidated_quota_ids.push(sanitized.id);
+                }
+            }
+
+            redacted_all.push(redacted);
+        }
+
+        if let Ok(all) = self.list_providers().await {
+            self.quota_service.sync_providers(all);
+        }
+
+        for id in invalidated_quota_ids {
+            self.quota_service.invalidate_provider(id);
+        }
+
+        for id in invalidated_pool_ids {
+            self.invalidate_provider_pools(Some(&id)).await;
+        }
+
+        self.host_events.emit(HostEvent::ProvidersChanged);
+
+        Ok(redacted_all)
+    }
+
     pub async fn delete_provider(&self, provider_id: &ProviderId) -> Result<bool, ChatError> {
         let pid = provider_id.clone();
 
@@ -509,7 +592,7 @@ impl ChatRuntime {
                 env_overrides: effective_env.overrides,
                 unset_env: effective_env.unset_env,
                 mcp_servers: Vec::new(),
-                mcp_bridge_binary: self.mcp_bridge_binary.clone(),
+                mcp_bridge_binary: self.resolved_mcp_bridge_binary(),
                 debug_log_path,
                 discovered_models: Vec::new(),
             })

@@ -8,15 +8,19 @@ use std::cmp::Reverse;
 use std::rc::Rc;
 use std::time::Duration;
 
-use chrono::Local;
+use chrono::{Local, NaiveDate};
 use gpui::{
-    Anchor, AnyElement, Bounds, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, anchored, canvas, deferred, div, point, px, relative,
+    Anchor, AnyElement, App, Bounds, Context, Entity, FontWeight, Hsla, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, anchored, canvas, deferred,
+    div, point, px, relative,
 };
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::token_usage::{TokenUsageStatus, format_compact_token_count};
+use nmd_protocol::token_usage::{
+    TokenUsageAgentBreakdown, TokenUsageModelBreakdown, TokenUsageStatus,
+    format_compact_token_count,
+};
 use nmd_ui::{
     ActiveTheme, AnimatedPresence, Icon, IconName, OVERLAY_PRIORITY_POPOVER, OverlayMotion,
     Spinner, Theme, overlay_surface_transition, tooltip_text,
@@ -26,18 +30,36 @@ use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
 use crate::views::token_stats_helpers::{
     format_agent_display_name, format_integer_tokens, format_usd_cost, get_today_day_entry,
-    today_local_date_key,
 };
 
 const POPOVER_WIDTH_PX: f32 = 296.0;
 const POPOVER_MAX_BODY_HEIGHT_PX: f32 = 384.0;
 const HOVER_CLOSE_DELAY: Duration = Duration::from_millis(120);
 
+struct CachedTodayPopoverData {
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_tokens: u64,
+    other_tokens: u64,
+    total_tokens: u64,
+    total_cost: f64,
+    sorted_agents: Vec<TokenUsageAgentBreakdown>,
+    top_models: Vec<TokenUsageModelBreakdown>,
+}
+
+struct PopoverTodayCache {
+    revision: u64,
+    anchor_date: NaiveDate,
+    today_key: SharedString,
+    today: Option<CachedTodayPopoverData>,
+}
+
 pub(super) struct SidebarTokenUsageButton {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     last_revision: u64,
     last_label: String,
+    popover_cache: Option<PopoverTodayCache>,
     trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     popover_presence: AnimatedPresence<Bounds<Pixels>>,
     close_task: Option<Task<()>>,
@@ -84,6 +106,7 @@ impl SidebarTokenUsageButton {
             overlays,
             last_revision: initial_rev,
             last_label: initial_label,
+            popover_cache: None,
             trigger_bounds: Rc::new(Cell::new(None)),
             popover_presence: AnimatedPresence::closed(),
             close_task: None,
@@ -145,15 +168,82 @@ impl SidebarTokenUsageButton {
         });
     }
 
-    fn render_popover_body(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn ensure_popover_cache(&mut self, cx: &App) -> &PopoverTodayCache {
+        let state = self.store.read(cx);
+        let rev = state.token_usage_revision();
+        let anchor_date = Local::now().date_naive();
+
+        let is_valid = self
+            .popover_cache
+            .as_ref()
+            .is_some_and(|cache| cache.revision == rev && cache.anchor_date == anchor_date);
+
+        if !is_valid {
+            let snapshot = state.token_usage();
+            let today_key = SharedString::from(anchor_date.format("%Y-%m-%d").to_string());
+
+            let today = get_today_day_entry(snapshot, anchor_date)
+                .filter(|entry| entry.total_tokens > 0)
+                .map(|entry| {
+                    let cache_tokens = entry
+                        .cache_read_tokens
+                        .saturating_add(entry.cache_creation_tokens);
+
+                    let known_parts = entry
+                        .input_tokens
+                        .saturating_add(entry.output_tokens)
+                        .saturating_add(cache_tokens);
+
+                    let other_tokens = entry.total_tokens.saturating_sub(known_parts);
+
+                    let mut sorted_agents = entry.agents.clone();
+
+                    sorted_agents.sort_by_key(|agent| Reverse(agent.total_tokens));
+
+                    let mut top_models = entry.model_breakdowns.clone();
+
+                    top_models.sort_by_key(|model| Reverse(model.total_tokens));
+                    top_models.truncate(4);
+
+                    CachedTodayPopoverData {
+                        input_tokens: entry.input_tokens,
+                        output_tokens: entry.output_tokens,
+                        cache_tokens,
+                        other_tokens,
+                        total_tokens: entry.total_tokens,
+                        total_cost: entry.total_cost,
+                        sorted_agents,
+                        top_models,
+                    }
+                });
+
+            self.popover_cache = Some(PopoverTodayCache {
+                revision: rev,
+                anchor_date,
+                today_key,
+                today,
+            });
+        }
+
+        self.popover_cache
+            .as_ref()
+            .expect("popover cache populated above")
+    }
+
+    fn render_popover_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.ensure_popover_cache(cx);
+
+        let cache = self
+            .popover_cache
+            .as_ref()
+            .expect("popover cache populated above");
+
         let theme = cx.theme();
         let state = self.store.read(cx);
         let snapshot = state.token_usage();
         let has_snapshot_data = snapshot.updated_at_ms.is_some();
         let is_fetching = state.is_refreshing_token_usage();
-        let anchor_date = Local::now().date_naive();
-        let today_key = today_local_date_key();
-        let today_entry = get_today_day_entry(snapshot, anchor_date);
+        let today_key = cache.today_key.clone();
 
         let mut header_status = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
 
@@ -221,17 +311,9 @@ impl SidebarTokenUsageButton {
             .px(px(12.0))
             .py(px(10.0));
 
-        if let Some(today) = today_entry.filter(|entry| entry.total_tokens > 0) {
-            let cache_tokens = today
-                .cache_read_tokens
-                .saturating_add(today.cache_creation_tokens);
-
-            let known_parts = today
-                .input_tokens
-                .saturating_add(today.output_tokens)
-                .saturating_add(cache_tokens);
-
-            let other_tokens = today.total_tokens.saturating_sub(known_parts);
+        if let Some(today) = &cache.today {
+            let cache_tokens = today.cache_tokens;
+            let other_tokens = today.other_tokens;
             let total_f = today.total_tokens as f32;
 
             body = body.child(
@@ -365,11 +447,7 @@ impl SidebarTokenUsageButton {
                     .child(legend),
             );
 
-            let mut sorted_agents = today.agents.clone();
-
-            sorted_agents.sort_by_key(|entry| Reverse(entry.total_tokens));
-
-            if !sorted_agents.is_empty() {
+            if !today.sorted_agents.is_empty() {
                 let mut agents_box = div()
                     .flex()
                     .flex_col()
@@ -385,7 +463,7 @@ impl SidebarTokenUsageButton {
                             .child(tr!(cx, "token_usage.by_agent_title")),
                     );
 
-                for entry in sorted_agents {
+                for entry in &today.sorted_agents {
                     let logo = ProviderLogo::from_icon_key(&entry.agent);
 
                     agents_box = agents_box.child(
@@ -426,12 +504,7 @@ impl SidebarTokenUsageButton {
                 body = body.child(agents_box);
             }
 
-            let mut sorted_models = today.model_breakdowns.clone();
-
-            sorted_models.sort_by_key(|model| Reverse(model.total_tokens));
-            sorted_models.truncate(4);
-
-            if !sorted_models.is_empty() {
+            if !today.top_models.is_empty() {
                 let mut models_box = div()
                     .flex()
                     .flex_col()
@@ -447,7 +520,7 @@ impl SidebarTokenUsageButton {
                             .child(tr!(cx, "token_usage.by_model_title")),
                     );
 
-                for model in sorted_models {
+                for model in &today.top_models {
                     models_box = models_box.child(
                         div()
                             .flex()
@@ -460,7 +533,7 @@ impl SidebarTokenUsageButton {
                                     .min_w_0()
                                     .truncate()
                                     .text_color(theme.fg_muted)
-                                    .child(model.model_name),
+                                    .child(model.model_name.clone()),
                             )
                             .child(
                                 div()

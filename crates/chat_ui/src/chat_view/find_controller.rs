@@ -2,23 +2,34 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, Focusable, IntoElement, KeyDownEvent,
-    ListOffset, OperatingSystem, Pixels, SharedString, Subscription, Window, px,
+    ListOffset, OperatingSystem, Pixels, SharedString, Subscription, Task, Window, px,
 };
 use nmd_i18n::{tr, translate_in_app};
 use nmd_ui::{ActiveTheme, FindBar, TextInputEvent, TextInputView};
+use rustc_hash::FxHashMap;
 
 use super::{ChatView, ChatViewEvent};
-use crate::chat_find::{ChatFindMatch, FindNeedle, collect_row_find_matches};
+use crate::chat_find::{
+    ChatFindMatch, RowFindHighlights, compute_find_index, extract_find_row_inputs,
+};
 use crate::selection::FindHighlightSpec;
 
 const MAX_PREFILL_SELECTION_CHARS: usize = 120;
 const FIND_BAR_TOP_CLEARANCE_PX: f32 = 56.0;
 const FIND_BAR_BOTTOM_CLEARANCE_PX: f32 = 32.0;
 const STREAM_REINDEX_THROTTLE: Duration = Duration::from_millis(180);
+
+#[derive(Clone, Copy, Debug)]
+enum FindPostAction {
+    PreserveAnchor,
+    ActivateFirst,
+    JumpToNewlyPrepended { prev_match_count: usize },
+}
 
 pub(super) struct ChatFindState {
     pub open: bool,
@@ -28,8 +39,12 @@ pub(super) struct ChatFindState {
     pub query_lower: String,
     pub case_sensitive: bool,
     pub matches: Vec<ChatFindMatch>,
+    pub row_highlights: FxHashMap<SharedString, Arc<RowFindHighlights>>,
     pub active_index: Option<usize>,
     pub indexed_generation: u64,
+    pub in_flight_generation: Option<u64>,
+    pub search_seq: u64,
+    pub search_task: Option<Task<()>>,
     pub last_stream_index_at: Option<Instant>,
     pub pending_center: bool,
     pub earlier_match_count: usize,
@@ -48,8 +63,12 @@ impl Default for ChatFindState {
             query_lower: String::new(),
             case_sensitive: false,
             matches: Vec::new(),
+            row_highlights: FxHashMap::default(),
             active_index: None,
             indexed_generation: u64::MAX,
+            in_flight_generation: None,
+            search_seq: 0,
+            search_task: None,
             last_stream_index_at: None,
             pending_center: false,
             earlier_match_count: 0,
@@ -57,14 +76,6 @@ impl Default for ChatFindState {
             pending_jump_earlier_after_prepend: false,
             active_rect: Rc::new(Cell::new(None)),
         }
-    }
-}
-
-impl ChatFindState {
-    fn needle(&self) -> FindNeedle<'_> {
-        let lowered = (!self.case_sensitive).then_some(self.query_lower.as_str());
-
-        FindNeedle::new(&self.query, lowered, self.case_sensitive)
     }
 }
 
@@ -132,6 +143,9 @@ impl ChatView {
         self.find.pending_center = false;
         self.find.loading_earlier_match = false;
         self.find.pending_jump_earlier_after_prepend = false;
+        self.find.search_seq = self.find.search_seq.wrapping_add(1);
+        self.find.in_flight_generation = None;
+        self.find.search_task = None;
 
         self.find.active_rect.set(None);
 
@@ -171,7 +185,7 @@ impl ChatView {
     }
 
     pub fn find_next(&mut self, cx: &mut Context<Self>) {
-        self.sync_find_index_if_stale(true);
+        self.schedule_find_index_if_stale(true, cx);
 
         let count = self.find.matches.len();
 
@@ -188,7 +202,7 @@ impl ChatView {
     }
 
     pub fn find_prev(&mut self, cx: &mut Context<Self>) {
-        self.sync_find_index_if_stale(true);
+        self.schedule_find_index_if_stale(true, cx);
 
         let count = self.find.matches.len();
 
@@ -257,16 +271,15 @@ impl ChatView {
         if loaded {
             let prev_len = self.find.matches.len();
 
-            self.rebuild_find_matches(false, cx);
+            let action = if should_jump {
+                FindPostAction::JumpToNewlyPrepended {
+                    prev_match_count: prev_len,
+                }
+            } else {
+                FindPostAction::PreserveAnchor
+            };
 
-            if should_jump && !self.find.matches.is_empty() {
-                let added = self.find.matches.len().saturating_sub(prev_len);
-
-                let target_idx = if added > 0 { added - 1 } else { 0 };
-
-                self.activate_find_match(target_idx, cx);
-            }
-
+            self.schedule_find_index(action, None, cx);
             self.emit_find_query_changed(cx);
         }
 
@@ -287,63 +300,52 @@ impl ChatView {
         self.find.pending_center = false;
     }
 
-    pub(super) fn sync_find_index_if_stale(&mut self, force: bool) {
+    pub(super) fn schedule_find_index_if_stale(&mut self, force: bool, cx: &mut Context<Self>) {
         if !self.find.open || self.find.indexed_generation == self.rows_generation {
             return;
         }
 
-        if !force
+        if self.find.query.is_empty() {
+            self.find.matches.clear();
+            self.find.row_highlights.clear();
+
+            self.find.active_index = None;
+            self.find.indexed_generation = self.rows_generation;
+            self.find.in_flight_generation = None;
+            self.find.search_task = None;
+
+            return;
+        }
+
+        if !force && self.find.in_flight_generation == Some(self.rows_generation) {
+            return;
+        }
+
+        let delay = if !force
             && self.is_turn_active()
             && let Some(last) = self.find.last_stream_index_at
-            && last.elapsed() < STREAM_REINDEX_THROTTLE
         {
-            return;
-        }
+            STREAM_REINDEX_THROTTLE
+                .checked_sub(last.elapsed())
+                .filter(|d| !d.is_zero())
+        } else {
+            None
+        };
 
-        let prev_anchor = self
-            .find
-            .active_index
-            .and_then(|idx| self.find.matches.get(idx))
-            .map(|m| (m.row_key.clone(), m.ordinal_in_row));
-
-        let needle = self.find.needle();
-
-        self.find.matches = collect_row_find_matches(
-            self.grouper.rows(),
-            &self.expanded_code_blocks,
-            &self.expanded_work_groups,
-            needle,
-        );
-
-        self.find.indexed_generation = self.rows_generation;
-
-        self.find.last_stream_index_at = self.is_turn_active().then(Instant::now);
-
-        if self.find.matches.is_empty() {
-            self.find.active_index = None;
-
-            return;
-        }
-
-        self.find.active_index = prev_anchor
-            .and_then(|(key, ordinal)| {
-                self.find
-                    .matches
-                    .iter()
-                    .position(|m| m.row_key == key && m.ordinal_in_row == ordinal)
-            })
-            .or(Some(0));
+        self.schedule_find_index(FindPostAction::PreserveAnchor, delay, cx);
     }
 
     pub(super) fn find_highlight_for_row(
         &self,
         row_index: usize,
+        row_key: &SharedString,
         cx: &App,
-    ) -> Option<FindHighlightSpec<'_>> {
+    ) -> Option<FindHighlightSpec> {
         if !self.find.open || self.find.query.is_empty() {
             return None;
         }
 
+        let row_highlights = self.find.row_highlights.get(row_key).cloned()?;
         let theme = cx.theme();
 
         let active_ordinal_in_row = self
@@ -353,7 +355,7 @@ impl ChatView {
             .and_then(|m| (m.row_index == row_index).then_some(m.ordinal_in_row));
 
         Some(FindHighlightSpec {
-            needle: self.find.needle(),
+            row_highlights,
             active_ordinal_in_row,
             match_bg: theme.warn.opacity(0.24),
             active_match_bg: theme.warn.opacity(0.56),
@@ -525,36 +527,121 @@ impl ChatView {
     }
 
     fn rebuild_find_matches(&mut self, scroll_to_first: bool, cx: &mut Context<Self>) {
-        let needle = self.find.needle();
+        if self.find.query.is_empty() {
+            self.find.search_seq = self.find.search_seq.wrapping_add(1);
+            self.find.in_flight_generation = None;
+            self.find.search_task = None;
 
-        self.find.matches = collect_row_find_matches(
-            self.grouper.rows(),
-            &self.expanded_code_blocks,
-            &self.expanded_work_groups,
-            needle,
-        );
+            self.find.matches.clear();
+            self.find.row_highlights.clear();
 
-        self.find.indexed_generation = self.rows_generation;
-        self.find.last_stream_index_at = None;
-
-        if self.find.matches.is_empty() {
             self.find.active_index = None;
             self.find.pending_center = false;
+            self.find.indexed_generation = self.rows_generation;
+            self.find.last_stream_index_at = None;
 
             return;
         }
 
-        if scroll_to_first {
-            self.activate_find_match(0, cx);
+        let action = if scroll_to_first {
+            FindPostAction::ActivateFirst
         } else {
-            let clamped = self
-                .find
-                .active_index
-                .unwrap_or(0)
-                .min(self.find.matches.len().saturating_sub(1));
+            FindPostAction::PreserveAnchor
+        };
 
-            self.find.active_index = Some(clamped);
-        }
+        self.find.last_stream_index_at = None;
+
+        self.schedule_find_index(action, None, cx);
+    }
+
+    fn schedule_find_index(
+        &mut self,
+        post_action: FindPostAction,
+        delay: Option<Duration>,
+        cx: &mut Context<Self>,
+    ) {
+        self.find.search_seq = self.find.search_seq.wrapping_add(1);
+
+        let seq = self.find.search_seq;
+        let target_gen = self.rows_generation;
+        let query = self.find.query.clone();
+        let query_lower = self.find.query_lower.clone();
+        let case_sensitive = self.find.case_sensitive;
+
+        let inputs = extract_find_row_inputs(
+            self.grouper.rows(),
+            &self.expanded_code_blocks,
+            &self.expanded_work_groups,
+        );
+
+        self.find.in_flight_generation = Some(target_gen);
+
+        self.find.search_task = Some(cx.spawn(async move |this, cx| {
+            if let Some(wait) = delay {
+                cx.background_executor().timer(wait).await;
+            }
+
+            let result = cx
+                .background_executor()
+                .spawn(
+                    async move { compute_find_index(inputs, &query, &query_lower, case_sensitive) },
+                )
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                if !this.find.open || this.find.search_seq != seq {
+                    return;
+                }
+
+                this.find.search_task = None;
+                this.find.in_flight_generation = None;
+                this.find.indexed_generation = target_gen;
+                this.find.last_stream_index_at = this.is_turn_active().then(Instant::now);
+
+                let prev_anchor = this
+                    .find
+                    .active_index
+                    .and_then(|idx| this.find.matches.get(idx))
+                    .map(|m| (m.row_key.clone(), m.ordinal_in_row));
+
+                this.find.matches = result.matches;
+                this.find.row_highlights = result.row_highlights;
+
+                if this.find.matches.is_empty() {
+                    this.find.active_index = None;
+                    this.find.pending_center = false;
+
+                    cx.notify();
+
+                    return;
+                }
+
+                match post_action {
+                    FindPostAction::ActivateFirst => {
+                        this.activate_find_match(0, cx);
+                    }
+                    FindPostAction::JumpToNewlyPrepended { prev_match_count } => {
+                        let added = this.find.matches.len().saturating_sub(prev_match_count);
+
+                        let target_idx = if added > 0 { added - 1 } else { 0 };
+
+                        this.activate_find_match(target_idx, cx);
+                    }
+                    FindPostAction::PreserveAnchor => {
+                        this.find.active_index = prev_anchor
+                            .and_then(|(key, ordinal)| {
+                                this.find
+                                    .matches
+                                    .iter()
+                                    .position(|m| m.row_key == key && m.ordinal_in_row == ordinal)
+                            })
+                            .or(Some(0));
+
+                        cx.notify();
+                    }
+                }
+            });
+        }));
     }
 
     fn activate_find_match(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -583,7 +670,7 @@ impl ChatView {
         if expanded_any {
             self.rows_generation = self.rows_generation.wrapping_add(1);
 
-            self.sync_find_index_if_stale(true);
+            self.schedule_find_index(FindPostAction::PreserveAnchor, None, cx);
         }
 
         self.pinned_jump_turn = None;

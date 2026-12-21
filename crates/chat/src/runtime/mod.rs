@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::env;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use nmd_base::FieldPatch;
@@ -45,6 +45,7 @@ use nmd_storage::secret_cipher::SecretCipher;
 use parking_lot::Mutex;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{OnceCell, broadcast, watch};
+use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 use uuid::Uuid;
 
@@ -55,10 +56,11 @@ use crate::agent_client::{
     BoxFuture, ClaudeUsageProbeData, PermissionDecision, QuestionDecision, UrlDecision,
     normalize_chat_title,
 };
-use crate::builtin_mcp::BuiltinMcpServer;
+use crate::builtin_mcp::{BuiltinMcpServer, discover_mcp_bridge_binary};
 use crate::client_factory::{
     provider_auto_allow_mcp_in_auto_mode, resolve_provider_debug_log_path,
 };
+use crate::diff_builder::ensure_items_diffs_precomputed;
 use crate::error::ChatError;
 use crate::host_events::{HostEvent, HostEventBus, spawn_chat_event_observer};
 use crate::mcp_approvals::McpApprovalStore;
@@ -93,6 +95,7 @@ pub struct ChatRuntimeConfig {
     pub coalesce_ms: u64,
     pub client_identity: ClientIdentity,
     pub mcp_bridge_binary: Option<String>,
+    pub discover_mcp_bridge_binary: bool,
     pub debug_log_dir: Option<PathBuf>,
     pub client_factory: Option<Arc<dyn AgentClientFactory>>,
     pub thought_level_memory: Option<Arc<Mutex<ModelThoughtLevelMemory>>>,
@@ -110,6 +113,7 @@ impl ChatRuntimeConfig {
             coalesce_ms: DEFAULT_COALESCE_MS,
             client_identity: ClientIdentity::default(),
             mcp_bridge_binary: None,
+            discover_mcp_bridge_binary: false,
             debug_log_dir: None,
             client_factory: None,
             thought_level_memory: None,
@@ -170,6 +174,7 @@ pub struct ChatRuntime {
     next_lifecycle_epoch: AtomicU64,
     thought_level_memory: Arc<Mutex<ModelThoughtLevelMemory>>,
     mcp_approvals: Arc<Mutex<McpApprovalStore>>,
+    mcp_approvals_rx: watch::Receiver<Arc<[McpServerApproval]>>,
     needs_mcp_approvals_hydrate: AtomicBool,
     needs_external_sync_hydrate: AtomicBool,
     host_events: HostEventBus,
@@ -182,7 +187,8 @@ pub struct ChatRuntime {
     git_branch: GitBranchReader,
     coalesce_ms: AtomicU64,
     external_sync_monitoring_enabled: AtomicBool,
-    mcp_bridge_binary: Option<String>,
+    mcp_bridge_binary: OnceLock<Option<String>>,
+    discover_mcp_bridge_binary: bool,
     debug_log_dir: Option<PathBuf>,
 }
 
@@ -212,6 +218,8 @@ impl ChatRuntime {
             None => (Arc::new(Mutex::new(McpApprovalStore::default())), true),
         };
 
+        let mcp_approvals_rx = mcp_approvals.lock().subscribe();
+
         let (external_sync_monitoring_enabled, needs_external_sync_hydrate) =
             match config.initial_external_sync_monitoring_enabled {
                 Some(enabled) => (enabled, false),
@@ -220,6 +228,12 @@ impl ChatRuntime {
 
         let (quota_service, quota_actor_runner) = ProviderQuotaService::channel();
         let (token_usage_service, token_usage_actor_runner) = TokenUsageService::channel();
+
+        let mcp_bridge_binary = OnceLock::new();
+
+        if let Some(binary) = config.mcp_bridge_binary {
+            let _ = mcp_bridge_binary.set(Some(binary));
+        }
 
         Arc::new(Self {
             db: config.db,
@@ -233,6 +247,7 @@ impl ChatRuntime {
             next_lifecycle_epoch: AtomicU64::new(1),
             thought_level_memory,
             mcp_approvals,
+            mcp_approvals_rx,
             needs_mcp_approvals_hydrate: AtomicBool::new(needs_mcp_approvals_hydrate),
             needs_external_sync_hydrate: AtomicBool::new(needs_external_sync_hydrate),
             host_events: HostEventBus::new(),
@@ -245,7 +260,8 @@ impl ChatRuntime {
             git_branch: GitBranchReader::new(),
             coalesce_ms: AtomicU64::new(config.coalesce_ms),
             external_sync_monitoring_enabled: AtomicBool::new(external_sync_monitoring_enabled),
-            mcp_bridge_binary: config.mcp_bridge_binary,
+            mcp_bridge_binary,
+            discover_mcp_bridge_binary: config.discover_mcp_bridge_binary,
             debug_log_dir: config.debug_log_dir,
         })
     }
@@ -266,7 +282,14 @@ impl ChatRuntime {
             && let Ok((loaded_mcp, loaded_sync)) = self
                 .db
                 .read(move |db| {
-                    let mcp = hydrate_mcp.then(|| McpApprovalStore::load_from_db(db));
+                    let mcp = hydrate_mcp.then(|| match db.get_mcp_approvals() {
+                        Ok(persisted) => persisted,
+                        Err(error) => {
+                            tracing::warn!(%error, "failed to load persisted mcp_approvals; starting empty");
+
+                            PersistedMcpApprovals::default()
+                        }
+                    });
 
                     let sync = hydrate_sync.then(|| {
                         db.get_preferences()
@@ -277,8 +300,8 @@ impl ChatRuntime {
                 })
                 .await
         {
-            if let Some(store) = loaded_mcp {
-                *self.mcp_approvals.lock() = store;
+            if let Some(persisted) = loaded_mcp {
+                self.mcp_approvals.lock().replace_with_persisted(persisted);
             }
 
             if let Some(enabled) = loaded_sync {
@@ -295,6 +318,15 @@ impl ChatRuntime {
                 active.set_tokio_handle(Some(handle.clone()));
                 self.ensure_chat_event_observer(&active, Some(handle.clone()));
             }
+        }
+
+        if self.discover_mcp_bridge_binary && self.mcp_bridge_binary.get().is_none() {
+            let discovered = spawn_blocking(discover_mcp_bridge_binary)
+                .await
+                .ok()
+                .flatten();
+
+            let _ = self.mcp_bridge_binary.set(discovered);
         }
 
         let _ = self.ensure_mcp_server().await?;
@@ -339,6 +371,10 @@ impl ChatRuntime {
         if let Some(server) = self.mcp_server.get() {
             server.revoke_chat(chat_id);
         }
+    }
+
+    pub(super) fn resolved_mcp_bridge_binary(&self) -> Option<String> {
+        self.mcp_bridge_binary.get().and_then(Clone::clone)
     }
 
     pub fn stream_coalesce_ms(&self) -> u64 {
@@ -509,8 +545,18 @@ impl ChatRuntime {
         &self.thought_level_memory
     }
 
+    /// Lock-free snapshot of currently always-allowed MCP servers.
+    pub fn always_allowed_mcp_servers(&self) -> Arc<[McpServerApproval]> {
+        Arc::clone(&*self.mcp_approvals_rx.borrow())
+    }
+
+    /// Lock-free subscription to always-allowed MCP server approval updates.
+    pub fn subscribe_mcp_approvals(&self) -> watch::Receiver<Arc<[McpServerApproval]>> {
+        self.mcp_approvals_rx.clone()
+    }
+
     pub fn list_always_allowed_mcp_servers(&self) -> Vec<McpServerApproval> {
-        self.mcp_approvals.lock().list_approvals()
+        self.always_allowed_mcp_servers().to_vec()
     }
 
     pub async fn revoke_mcp_server_approval(&self, server_name: &str) -> Result<bool, ChatError> {
@@ -999,7 +1045,13 @@ impl ChatRuntime {
 
         Ok(self
             .db
-            .read(move |db| db.get_transcript_tail(&chat_id, page_size))
+            .read(move |db| {
+                let mut page = db.get_transcript_tail(&chat_id, page_size)?;
+
+                ensure_items_diffs_precomputed(&mut page.items);
+
+                Ok(page)
+            })
             .await?)
     }
 
@@ -1013,7 +1065,13 @@ impl ChatRuntime {
 
         Ok(self
             .db
-            .read(move |db| db.get_transcript_page_before(&chat_id, before_seq, page_size))
+            .read(move |db| {
+                let mut page = db.get_transcript_page_before(&chat_id, before_seq, page_size)?;
+
+                ensure_items_diffs_precomputed(&mut page.items);
+
+                Ok(page)
+            })
             .await?)
     }
 
@@ -1048,12 +1106,14 @@ impl ChatRuntime {
         let snapshot = self
             .db
             .read(move |db| {
-                Ok(load_dormant_subagent_snapshot(
-                    &chat_id_read,
-                    &sub_id_read,
-                    limit,
-                    db,
-                ))
+                let mut snapshot =
+                    load_dormant_subagent_snapshot(&chat_id_read, &sub_id_read, limit, db);
+
+                if let Some(ref mut view) = snapshot {
+                    ensure_items_diffs_precomputed(&mut view.view.items);
+                }
+
+                Ok(snapshot)
             })
             .await
             .ok()
@@ -1088,14 +1148,20 @@ impl ChatRuntime {
                     return Ok(None);
                 };
 
-                Ok(load_dormant_subagent_page(
+                let mut page = load_dormant_subagent_page(
                     &chat_id_read,
                     &sub_id_read,
                     &summary,
                     before_index,
                     page_size,
                     db,
-                ))
+                );
+
+                if let Some(ref mut snapshot) = page {
+                    ensure_items_diffs_precomputed(&mut snapshot.items);
+                }
+
+                Ok(page)
             })
             .await
             .ok()

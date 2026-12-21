@@ -74,6 +74,7 @@ pub(crate) struct SideChatPane {
     last_settings_revision: u64,
     window_handle: AnyWindowHandle,
     window_visible: bool,
+    attach_task: Option<Task<()>>,
     patch_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -333,6 +334,7 @@ impl SideChatPane {
             last_settings_revision,
             window_handle: init.window_handle,
             window_visible: init.window_visible,
+            attach_task: None,
             patch_task: None,
             _subscriptions: vec![
                 chat_sub,
@@ -432,21 +434,10 @@ impl SideChatPane {
     fn load_prompt_history(&mut self, cx: &mut Context<Self>) {
         let bridge = self.store.read(cx).runtime().clone();
         let chat_id = self.entry.chat_id.clone();
-
-        if let Some(prompts) =
-            bridge.recent_user_prompts_if_active(&chat_id, MAX_PROMPT_HISTORY_ENTRIES)
-        {
-            self.prompt_history.hydrate_loaded_entries(prompts);
-            self.sync_history_navigation_capture(cx);
-
-            return;
-        }
+        let load_fut = bridge.load_recent_user_prompts(&chat_id, MAX_PROMPT_HISTORY_ENTRIES, cx);
 
         cx.spawn(async move |this, cx| {
-            let Ok(prompts) = bridge
-                .load_recent_user_prompts(&chat_id, MAX_PROMPT_HISTORY_ENTRIES)
-                .await
-            else {
+            let Ok(prompts) = load_fut.await else {
                 return;
             };
 
@@ -764,19 +755,31 @@ impl SideChatPane {
                 request_id,
                 decision,
             } => {
-                let _ = runtime.respond_permission(&chat_id, request_id, decision.clone());
+                runtime.respond_permission(
+                    chat_id,
+                    request_id.clone(),
+                    decision.clone(),
+                    cx,
+                    |_, _| {},
+                );
             }
             PromptCardsPanelEvent::RespondQuestion {
                 request_id,
                 decision,
             } => {
-                let _ = runtime.respond_question(&chat_id, request_id, decision.clone());
+                runtime.respond_question(
+                    chat_id,
+                    request_id.clone(),
+                    decision.clone(),
+                    cx,
+                    |_, _| {},
+                );
             }
             PromptCardsPanelEvent::RespondUrl {
                 request_id,
                 decision,
             } => {
-                let _ = runtime.respond_url(&chat_id, request_id, *decision);
+                runtime.respond_url(chat_id, request_id.clone(), *decision, cx, |_, _| {});
             }
             PromptCardsPanelEvent::InvalidUrl { title, detail } => {
                 self.overlays
@@ -794,36 +797,16 @@ impl SideChatPane {
     fn attach_stream(&mut self, cx: &mut Context<Self>) {
         let bridge = self.store.read(cx).runtime().clone();
         let chat_id = self.entry.chat_id.clone();
+        let attach_fut = bridge.attach_chat(&chat_id, DEFAULT_HISTORY_TAIL_SIZE, cx);
 
-        if let Some(AttachedChat::Live {
-            snapshot,
-            patches_rx,
-        }) = bridge.attach_chat_if_active(&chat_id, DEFAULT_HISTORY_TAIL_SIZE)
-        {
-            self.chat_view.update(cx, |view, cx| {
-                view.apply_snapshot(snapshot, cx);
-            });
-
-            self.attached_live = true;
-            self.patch_task = Some(self.spawn_patch_pump(patches_rx, cx));
-
-            self.sync_slots_from_chat_view(cx);
-
-            return;
-        }
-
-        let attach_bridge = bridge.clone();
-        let attach_id = chat_id.clone();
-
-        cx.spawn(async move |this, cx| {
-            let attached = attach_bridge
-                .attach_chat(&attach_id, DEFAULT_HISTORY_TAIL_SIZE)
-                .await;
+        self.attach_task = Some(cx.spawn(async move |this, cx| {
+            let attached = attach_fut.await;
 
             let _ = this.update(cx, |this, cx| {
                 if let Ok(AttachedChat::Live {
                     snapshot,
                     patches_rx,
+                    preparsed_markdown,
                 }) = attached
                 {
                     let existing_has_content = {
@@ -837,7 +820,7 @@ impl SideChatPane {
 
                     if !(existing_has_content && incoming_is_empty) {
                         this.chat_view.update(cx, |view, cx| {
-                            view.apply_snapshot(snapshot, cx);
+                            view.apply_snapshot_with_preparsed(snapshot, preparsed_markdown, cx);
                         });
                     }
 
@@ -847,8 +830,7 @@ impl SideChatPane {
                     this.sync_slots_from_chat_view(cx);
                 }
             });
-        })
-        .detach();
+        }));
     }
 
     fn spawn_patch_pump(
@@ -906,21 +888,21 @@ impl SideChatPane {
     fn recover_stream(&mut self, cx: &mut Context<Self>) {
         let bridge: AppRuntime = self.store.read(cx).runtime().clone();
         let chat_id = self.entry.chat_id.clone();
+        let attach_fut = bridge.attach_chat(&chat_id, DEFAULT_HISTORY_TAIL_SIZE, cx);
 
-        cx.spawn(async move |this, cx| {
+        self.attach_task = Some(cx.spawn(async move |this, cx| {
             let Ok(AttachedChat::Live {
                 snapshot,
                 patches_rx,
-            }) = bridge
-                .attach_chat(&chat_id, DEFAULT_HISTORY_TAIL_SIZE)
-                .await
+                preparsed_markdown,
+            }) = attach_fut.await
             else {
                 return;
             };
 
             let _ = this.update(cx, |this, cx| {
                 this.chat_view.update(cx, |view, cx| {
-                    view.apply_snapshot(snapshot, cx);
+                    view.apply_snapshot_with_preparsed(snapshot, preparsed_markdown, cx);
                 });
 
                 this.attached_live = true;
@@ -928,8 +910,7 @@ impl SideChatPane {
 
                 this.sync_slots_from_chat_view(cx);
             });
-        })
-        .detach();
+        }));
     }
 
     fn sync_slots_from_chat_view(&mut self, cx: &mut Context<Self>) {

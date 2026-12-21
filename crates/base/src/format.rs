@@ -139,6 +139,51 @@ pub fn collapse_whitespace(text: &str) -> String {
     output.trim_end().to_string()
 }
 
+/// Collapses contiguous Unicode whitespace runs into single ASCII spaces, trims both ends,
+/// and stops after collecting at most `max_chars` Unicode scalar values.
+///
+/// Matches `truncate_chars_plain(&collapse_whitespace(text), max_chars)` while avoiding
+/// full-string scans and allocations on multi-megabyte inputs.
+pub fn collapse_whitespace_truncated(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+
+    let mut output = String::with_capacity(text.len().min(max_chars.saturating_mul(4).min(256)));
+    let mut last_was_space = true;
+    let mut char_count = 0usize;
+
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            if !last_was_space {
+                if char_count >= max_chars {
+                    break;
+                }
+
+                output.push(' ');
+
+                char_count += 1;
+                last_was_space = true;
+            }
+        } else {
+            if char_count >= max_chars {
+                break;
+            }
+
+            output.push(ch);
+
+            char_count += 1;
+            last_was_space = false;
+        }
+    }
+
+    while output.ends_with(' ') {
+        output.pop();
+    }
+
+    output
+}
+
 /// Core Unicode-scalar truncation helper returning the slice prefix up to `max_chars`
 /// (`None` if `text` already fits within `max_chars`).
 fn char_prefix_if_exceeds(text: &str, max_chars: usize) -> Option<&str> {
@@ -222,5 +267,26 @@ mod tests {
 
         assert_eq!(truncate_chars("hello", 10), "hello");
         assert_eq!(truncate_chars("hello world", 5), "hello…");
+    }
+
+    #[test]
+    fn collapse_whitespace_truncated_matches_unbounded_composition() {
+        let cases = [
+            "   hello    world   from   rust  ",
+            "  \n\t  ",
+            "你好\n\n  世界   测试",
+            "a b c d e f",
+            "   leading_only",
+        ];
+
+        for text in cases {
+            for limit in [0, 1, 2, 5, 6, 7, 12, 64] {
+                assert_eq!(
+                    collapse_whitespace_truncated(text, limit),
+                    truncate_chars_plain(&collapse_whitespace(text), limit),
+                    "mismatch for text={text:?}, limit={limit}"
+                );
+            }
+        }
     }
 }

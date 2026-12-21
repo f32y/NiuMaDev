@@ -28,10 +28,59 @@ pub type BackgroundTaskCopyHandler = Rc<dyn Fn(SharedString, &mut Window, &mut A
 
 const MAX_INLINE_OUTPUT_LINES: usize = 160;
 
+/// Pre-sliced inline output preserving full copy text while avoiding per-frame line counting
+/// and tail truncation on large background task logs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreformattedInlineOutput {
+    pub full: SharedString,
+    pub tail: SharedString,
+    pub omitted_lines: usize,
+}
+
+impl PreformattedInlineOutput {
+    pub fn from_text(full: SharedString) -> Self {
+        let (tail, omitted_lines) = split_inline_output_tail(&full);
+
+        Self {
+            full,
+            tail,
+            omitted_lines,
+        }
+    }
+
+    pub fn display_text(&self, cx: &App) -> SharedString {
+        if self.omitted_lines == 0 {
+            return self.full.clone();
+        }
+
+        let prefix = tr!(
+            cx,
+            "background_task.earlier_lines_omitted",
+            count = self.omitted_lines
+        );
+
+        let mut out = String::with_capacity(prefix.len() + 1 + self.tail.len());
+
+        out.push_str(&prefix);
+        out.push('\n');
+        out.push_str(&self.tail);
+
+        SharedString::from(out)
+    }
+
+    pub fn estimated_bytes(&self) -> usize {
+        if self.omitted_lines == 0 {
+            self.full.len()
+        } else {
+            self.full.len() + self.tail.len()
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BackgroundTaskOutputState {
     Loading,
-    Loaded(SharedString),
+    Loaded(PreformattedInlineOutput),
 }
 
 pub struct BackgroundTaskCardRenderContext<'a> {
@@ -418,33 +467,38 @@ fn render_inline_terminal_box(
 
     let output_state = ctx.output_states.get(&entry.task_id);
 
-    let resolved_output: Option<SharedString> = match output_state {
-        Some(BackgroundTaskOutputState::Loaded(text)) if !text.trim().is_empty() => {
-            Some(text.clone())
-        }
+    let preformatted_loaded: Option<&PreformattedInlineOutput> = match output_state {
+        Some(BackgroundTaskOutputState::Loaded(pre)) if !pre.full.trim().is_empty() => Some(pre),
         _ => None,
-    }
-    .or_else(|| {
+    };
+
+    let fallback_output: Option<SharedString> = if preformatted_loaded.is_some() {
+        None
+    } else {
         entry
             .output_preview
             .as_ref()
             .filter(|s| !s.trim().is_empty())
             .cloned()
-    })
-    .or_else(|| {
-        entry
-            .error
-            .as_ref()
-            .filter(|s| !s.trim().is_empty())
-            .cloned()
-    })
-    .or_else(|| {
-        entry
-            .detail
-            .as_ref()
-            .filter(|s| !s.trim().is_empty())
-            .cloned()
-    });
+            .or_else(|| {
+                entry
+                    .error
+                    .as_ref()
+                    .filter(|s| !s.trim().is_empty())
+                    .cloned()
+            })
+            .or_else(|| {
+                entry
+                    .detail
+                    .as_ref()
+                    .filter(|s| !s.trim().is_empty())
+                    .cloned()
+            })
+    };
+
+    let copy_output: Option<SharedString> = preformatted_loaded
+        .map(|pre| pre.full.clone())
+        .or_else(|| fallback_output.clone());
 
     let is_loading = matches!(output_state, Some(BackgroundTaskOutputState::Loading));
 
@@ -485,7 +539,7 @@ fn render_inline_terminal_box(
     let mut prompt_bar_right = div().flex().items_center().gap(px(4.0)).flex_shrink_0();
 
     if let Some(on_copy) = ctx.on_copy_text.as_ref().map(Rc::clone) {
-        let copy_payload = resolved_output
+        let copy_payload = copy_output
             .clone()
             .or_else(|| command_text.map(|c| SharedString::from(c.to_string())));
 
@@ -576,9 +630,13 @@ fn render_inline_terminal_box(
         );
     }
 
-    let output_body: AnyElement = if let Some(text) = resolved_output {
-        let display = truncate_inline_output(&text, cx);
-
+    let output_body: AnyElement = if let Some(display) = preformatted_loaded
+        .map(|pre| pre.display_text(cx))
+        .or_else(|| {
+            fallback_output
+                .as_ref()
+                .map(|text| truncate_inline_output(text, cx))
+        }) {
         ScrollArea::keyed(SharedString::from(format!("{entry_key}-out-scroll")))
             .max_h(px(240.0))
             .px(px(10.0))
@@ -651,24 +709,28 @@ fn compact_display_cwd(raw: &str) -> String {
     }
 }
 
-fn truncate_inline_output(text: &SharedString, cx: &App) -> SharedString {
+fn split_inline_output_tail(text: &SharedString) -> (SharedString, usize) {
     let total_lines = text.lines().count();
 
     if total_lines <= MAX_INLINE_OUTPUT_LINES {
-        return text.clone();
+        return (text.clone(), 0);
     }
 
     let omitted = total_lines - MAX_INLINE_OUTPUT_LINES;
-    let prefix = tr!(cx, "background_task.earlier_lines_omitted", count = omitted);
 
-    let mut out = String::with_capacity(prefix.len() + 1 + text.len().min(8192));
+    let mut out = String::with_capacity(text.len().min(8192));
 
-    out.push_str(&prefix);
+    for (idx, line) in text.lines().skip(omitted).enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
 
-    for line in text.lines().skip(omitted) {
-        out.push('\n');
         out.push_str(line);
     }
 
-    SharedString::from(out)
+    (SharedString::from(out), omitted)
+}
+
+fn truncate_inline_output(text: &SharedString, cx: &App) -> SharedString {
+    PreformattedInlineOutput::from_text(text.clone()).display_text(cx)
 }

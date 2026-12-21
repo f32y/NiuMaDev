@@ -20,6 +20,7 @@ use super::rows::{
 use super::{CachedRow, PrevRowsByKey, reuse_or_build};
 use crate::diff_stats::{compute_tool_diff_summary, short_display_path};
 use crate::image_cache::is_previewable_image_path;
+use crate::work_group::{format_command_output_display, format_tool_input_display};
 
 const IMAGE_VIEW_TOOL_NAMES: &[&str] = &[
     "view_image",
@@ -33,6 +34,7 @@ const IMAGE_VIEW_TOOL_NAMES: &[&str] = &[
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_or_reuse_work_group(
     slice: &[TranscriptItem],
+    versions: Option<&[u64]>,
     turn: u32,
     next_item_ts: Option<u64>,
     is_active_tail: bool,
@@ -67,44 +69,51 @@ pub(super) fn build_or_reuse_work_group(
     active_plan_step.hash(&mut hasher);
     slice.len().hash(&mut hasher);
 
-    for item in slice {
-        match item {
-            TranscriptItem::Thought(thought) => {
-                1u8.hash(&mut hasher);
-                thought.id.hash(&mut hasher);
-                thought.text.hash(&mut hasher);
-                thought.streaming.hash(&mut hasher);
-                thought.created_at_ms.hash(&mut hasher);
-            }
-            TranscriptItem::ToolCall(tool) => {
-                2u8.hash(&mut hasher);
-                tool.id.hash(&mut hasher);
-                tool.title.hash(&mut hasher);
-                tool.name.hash(&mut hasher);
-                tool.tool_kind.hash(&mut hasher);
+    if let Some(vers) = versions {
+        1u8.hash(&mut hasher);
+        vers.hash(&mut hasher);
+    } else {
+        0u8.hash(&mut hasher);
 
-                if let Some(images) = &tool.images {
-                    images.len().hash(&mut hasher);
+        for item in slice {
+            match item {
+                TranscriptItem::Thought(thought) => {
+                    1u8.hash(&mut hasher);
+                    thought.id.hash(&mut hasher);
+                    thought.text.hash(&mut hasher);
+                    thought.streaming.hash(&mut hasher);
+                    thought.created_at_ms.hash(&mut hasher);
+                }
+                TranscriptItem::ToolCall(tool) => {
+                    2u8.hash(&mut hasher);
+                    tool.id.hash(&mut hasher);
+                    tool.title.hash(&mut hasher);
+                    tool.name.hash(&mut hasher);
+                    tool.tool_kind.hash(&mut hasher);
 
-                    for blob in images {
-                        blob.blob_id.hash(&mut hasher);
+                    if let Some(images) = &tool.images {
+                        images.len().hash(&mut hasher);
+
+                        for blob in images {
+                            blob.blob_id.hash(&mut hasher);
+                        }
                     }
+
+                    tool.status.hash(&mut hasher);
+                    tool.exit_code.hash(&mut hasher);
+                    tool.input_text.hash(&mut hasher);
+                    tool.output_text.hash(&mut hasher);
+                    tool.locations.len().hash(&mut hasher);
+
+                    for loc in &tool.locations {
+                        loc.path.hash(&mut hasher);
+                    }
+
+                    tool.diffs.as_ref().map_or(0, Vec::len).hash(&mut hasher);
+                    tool.created_at_ms.hash(&mut hasher);
                 }
-
-                tool.status.hash(&mut hasher);
-                tool.exit_code.hash(&mut hasher);
-                tool.input_text.hash(&mut hasher);
-                tool.output_text.hash(&mut hasher);
-                tool.locations.len().hash(&mut hasher);
-
-                for loc in &tool.locations {
-                    loc.path.hash(&mut hasher);
-                }
-
-                tool.diffs.as_ref().map_or(0, Vec::len).hash(&mut hasher);
-                tool.created_at_ms.hash(&mut hasher);
+                _ => {}
             }
-            _ => {}
         }
     }
 
@@ -364,6 +373,9 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
         .filter(|text| !text.trim().is_empty())
         .map(|text| SharedString::from(text.clone()));
 
+    let tool_input_display = tool_input.as_ref().map(format_tool_input_display);
+    let tool_output_display = tool_output.as_ref().map(format_command_output_display);
+
     match tool.tool_kind {
         ToolCallKind::Execute => {
             out.push(WorkStep::Command {
@@ -372,7 +384,9 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
                 status: tool.status,
                 exit_code: tool.exit_code,
                 input: tool_input,
+                input_display: tool_input_display,
                 output: tool_output,
+                output_display: tool_output_display,
                 images: tool_images,
             });
         }
@@ -384,7 +398,9 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
                     label: SharedString::from(compact_tool_label(tool)),
                     status: tool.status,
                     input: tool_input,
+                    input_display: tool_input_display,
                     output: tool_output,
+                    output_display: tool_output_display,
                     images: tool_images,
                     local_image_paths: Vec::new(),
                 });
@@ -414,7 +430,9 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
                 label: SharedString::from(compact_tool_label(tool)),
                 status: tool.status,
                 input: tool_input,
+                input_display: tool_input_display,
                 output: tool_output,
+                output_display: tool_output_display,
                 images: tool_images,
                 local_image_paths,
             });

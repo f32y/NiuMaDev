@@ -751,6 +751,7 @@ fn render_subagent_preview_body(
             local_media_epoch: 0,
             auto_load_external_images: false,
             message_image_gallery: None,
+            resolved_markdown_images: None,
             expanded_code_blocks: ctx.expanded_code_blocks,
             markdown_view_toggles: ctx.markdown_view_toggles,
             selection: None,

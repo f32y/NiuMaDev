@@ -84,20 +84,9 @@ impl Drop for LogGuard {
 /// Failures are reported to stderr and return `None` without aborting application startup.
 pub fn init_logging(data_dir: &Path) -> Option<LogGuard> {
     let logs_dir = logs_dir_for(data_dir);
+    let log_path = logs_dir.join(ACTIVE_LOG_FILE_NAME);
 
-    let (log_path, file) = match rotate_and_open_log_file(&logs_dir, MAX_LOG_FILES) {
-        Ok(opened) => opened,
-        Err(err) => {
-            eprintln!(
-                "NiuMaDev: failed to open log file in {}: {err}",
-                logs_dir.display()
-            );
-
-            return None;
-        }
-    };
-
-    let (writer, thread) = match BackgroundLogWriter::spawn(file) {
+    let (writer, thread) = match BackgroundLogWriter::spawn_for_dir(logs_dir, MAX_LOG_FILES) {
         Ok(pair) => pair,
         Err(err) => {
             eprintln!("NiuMaDev: failed to spawn log writer thread: {err}");
@@ -315,7 +304,20 @@ struct BackgroundLogWriter {
 }
 
 impl BackgroundLogWriter {
+    #[cfg(test)]
     fn spawn(file: File) -> io::Result<(Self, JoinHandle<()>)> {
+        Self::spawn_with_init(move || Ok(file))
+    }
+
+    fn spawn_for_dir(logs_dir: PathBuf, max_files: usize) -> io::Result<(Self, JoinHandle<()>)> {
+        Self::spawn_with_init(move || {
+            rotate_and_open_log_file(&logs_dir, max_files).map(|(_path, file)| file)
+        })
+    }
+
+    fn spawn_with_init(
+        open_file: impl FnOnce() -> io::Result<File> + Send + 'static,
+    ) -> io::Result<(Self, JoinHandle<()>)> {
         let (tx, rx) = mpsc::sync_channel::<LogCommand>(WRITER_CHANNEL_CAPACITY);
         let dropped = Arc::new(AtomicUsize::new(0));
         let worker_dropped = Arc::clone(&dropped);
@@ -323,7 +325,14 @@ impl BackgroundLogWriter {
         let handle = thread::Builder::new()
             .name(LOG_WRITER_THREAD_NAME.to_string())
             .spawn(move || {
-                let mut writer = BufWriter::new(file);
+                let mut writer = match open_file() {
+                    Ok(file) => Some(BufWriter::new(file)),
+                    Err(err) => {
+                        eprintln!("NiuMaDev: failed to open log file: {err}");
+
+                        None
+                    }
+                };
 
                 loop {
                     let first = match rx.recv() {
@@ -331,7 +340,7 @@ impl BackgroundLogWriter {
                         Err(RecvError) => break,
                     };
 
-                    if !handle_log_command(first, &mut writer, &worker_dropped) {
+                    if !handle_log_command(first, writer.as_mut(), &worker_dropped) {
                         break;
                     }
 
@@ -342,7 +351,7 @@ impl BackgroundLogWriter {
                     loop {
                         match rx.try_recv() {
                             Ok(cmd) => {
-                                if !handle_log_command(cmd, &mut writer, &worker_dropped) {
+                                if !handle_log_command(cmd, writer.as_mut(), &worker_dropped) {
                                     should_stop = true;
 
                                     break;
@@ -357,18 +366,22 @@ impl BackgroundLogWriter {
                         }
                     }
 
-                    flush_dropped_notice(&mut writer, &worker_dropped);
+                    if let Some(writer) = writer.as_mut() {
+                        flush_dropped_notice(writer, &worker_dropped);
 
-                    let _ = writer.flush();
+                        let _ = writer.flush();
+                    }
 
                     if should_stop {
                         break;
                     }
                 }
 
-                flush_dropped_notice(&mut writer, &worker_dropped);
+                if let Some(writer) = writer.as_mut() {
+                    flush_dropped_notice(writer, &worker_dropped);
 
-                let _ = writer.flush();
+                    let _ = writer.flush();
+                }
             })?;
 
         Ok((Self { tx, dropped }, handle))
@@ -399,21 +412,26 @@ impl BackgroundLogWriter {
 
 fn handle_log_command(
     cmd: LogCommand,
-    writer: &mut BufWriter<File>,
+    writer: Option<&mut BufWriter<File>>,
     dropped: &AtomicUsize,
 ) -> bool {
     match cmd {
         LogCommand::Write(bytes) => {
-            flush_dropped_notice(writer, dropped);
+            if let Some(writer) = writer {
+                flush_dropped_notice(writer, dropped);
 
-            let _ = writer.write_all(&bytes);
+                let _ = writer.write_all(&bytes);
+            }
 
             true
         }
         LogCommand::Flush(ack) => {
-            flush_dropped_notice(writer, dropped);
+            if let Some(writer) = writer {
+                flush_dropped_notice(writer, dropped);
 
-            let _ = writer.flush();
+                let _ = writer.flush();
+            }
+
             let _ = ack.send(());
 
             true
@@ -682,5 +700,35 @@ mod tests {
         let text = String::from_utf8(raw).expect("valid utf-8 log output");
 
         assert!(text.contains("No localised string for en-US trailing"));
+    }
+
+    #[test]
+    fn background_writer_spawn_for_dir_rotates_and_flushes_off_main_thread() {
+        let dir = tempdir().expect("temp dir");
+        let logs_dir = logs_dir_for(dir.path());
+
+        fs::create_dir_all(&logs_dir).expect("create logs dir");
+        fs::write(logs_dir.join(ACTIVE_LOG_FILE_NAME), "previous launch").expect("seed prior log");
+
+        let (writer, thread) = BackgroundLogWriter::spawn_for_dir(logs_dir.clone(), MAX_LOG_FILES)
+            .expect("spawn dir writer");
+
+        writer.send_bytes(b"fresh launch line\n".to_vec());
+
+        let guard = LogGuard {
+            writer: Some(writer),
+            thread: Some(thread),
+        };
+
+        drop(guard);
+
+        assert_eq!(
+            fs::read_to_string(logs_dir.join(prev_log_file_name(1))).expect("read rotated prev1"),
+            "previous launch"
+        );
+        assert_eq!(
+            fs::read_to_string(logs_dir.join(ACTIVE_LOG_FILE_NAME)).expect("read fresh log"),
+            "fresh launch line\n"
+        );
     }
 }

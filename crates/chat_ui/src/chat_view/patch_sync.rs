@@ -21,8 +21,8 @@ use super::{
     now_ms,
 };
 use crate::background_task_card::BackgroundTaskOutputState;
-use crate::grouper::{GrouperUpdate, PendingStatusInput, PreparedRow};
-use crate::minimap::{derive_loaded_minimap_turns, merge_outline_with_loaded_turns};
+use crate::grouper::{GrouperUpdate, PendingStatusInput, PreparedRow, PreparsedTranscriptMarkdown};
+use crate::minimap::{derive_loaded_minimap_turns_cached, merge_outline_with_loaded_turns};
 use crate::stream_fade::StreamFadeItemState;
 use crate::utils::sync_elapsed_ticker;
 
@@ -47,8 +47,12 @@ impl ChatView {
             return;
         }
 
-        let loaded =
-            derive_loaded_minimap_turns(self.grouper.rows(), &self.items, self.cursor.start_index);
+        let loaded = derive_loaded_minimap_turns_cached(
+            self.grouper.rows(),
+            &self.items,
+            self.cursor.start_index,
+            &mut self.minimap_preview_cache,
+        );
 
         let merged = merge_outline_with_loaded_turns(
             &self.outline_entries,
@@ -534,16 +538,79 @@ impl ChatView {
         );
     }
 
+    fn alloc_item_version(&mut self) -> u64 {
+        let ver = self.next_item_version;
+
+        self.next_item_version = self.next_item_version.wrapping_add(1).max(1);
+
+        ver
+    }
+
+    fn rebuild_item_tracking(&mut self) {
+        self.item_bytes.clear();
+        self.item_bytes.reserve(self.items.len());
+        self.item_versions.clear();
+        self.item_versions.reserve(self.items.len());
+
+        let mut total = 0usize;
+
+        for item in &self.items {
+            let bytes = item.estimated_bytes();
+
+            total = total.saturating_add(bytes);
+
+            self.item_bytes.push(bytes);
+
+            let ver = self.next_item_version;
+
+            self.next_item_version = self.next_item_version.wrapping_add(1).max(1);
+
+            self.item_versions.push(ver);
+        }
+
+        self.cached_items_bytes = total;
+    }
+
+    fn refresh_item_bytes_and_version_at(&mut self, idx: usize) {
+        if let Some(item) = self.items.get(idx) {
+            let next_bytes = item.estimated_bytes();
+
+            if let Some(slot) = self.item_bytes.get_mut(idx) {
+                self.cached_items_bytes = self
+                    .cached_items_bytes
+                    .saturating_sub(*slot)
+                    .saturating_add(next_bytes);
+
+                *slot = next_bytes;
+            }
+
+            let next_ver = self.alloc_item_version();
+
+            if let Some(ver_slot) = self.item_versions.get_mut(idx) {
+                *ver_slot = next_ver;
+            }
+        }
+    }
+
     pub(super) fn reconcile_rows(&mut self) -> GrouperUpdate {
+        self.reconcile_rows_with_preparsed(None)
+    }
+
+    pub(super) fn reconcile_rows_with_preparsed(
+        &mut self,
+        preparsed: Option<&mut PreparsedTranscriptMarkdown>,
+    ) -> GrouperUpdate {
         self.reconcile_count.set(self.reconcile_count.get() + 1);
 
         let fast_tail_only = mem::take(&mut self.tail_streaming_delta_only);
 
-        if fast_tail_only {
+        if fast_tail_only && preparsed.is_none() {
+            let tail_version = self.item_versions.last().copied();
+
             let fast_update = match self.items.last() {
-                Some(TranscriptItem::AssistantMessage(msg)) => {
-                    self.grouper.try_fast_update_streaming_assistant(msg)
-                }
+                Some(TranscriptItem::AssistantMessage(msg)) => self
+                    .grouper
+                    .try_fast_update_streaming_assistant(msg, tail_version),
                 Some(TranscriptItem::Thought(thought)) => {
                     self.grouper.try_fast_update_streaming_thought(thought)
                 }
@@ -561,8 +628,10 @@ impl ChatView {
 
         let pending_status = self.active_pending_status();
 
-        let update = self.grouper.reconcile_with_context(
+        let update = self.grouper.reconcile_with_versions_and_preparsed(
             &self.items,
+            Some(&self.item_versions),
+            preparsed,
             &self.pending_user_messages,
             pending_status.as_ref(),
             &self.slots.plan,
@@ -591,6 +660,17 @@ impl ChatView {
 
     /// Replaces the pane's transcript and slot state from a fresh `ChatSnapshot`.
     pub fn apply_snapshot(&mut self, snapshot: ChatSnapshot, cx: &mut Context<Self>) {
+        self.apply_snapshot_with_preparsed(snapshot, PreparsedTranscriptMarkdown::default(), cx);
+    }
+
+    /// Replaces the pane's transcript and slot state using markdown blocks pre-parsed off the UI
+    /// thread so opening or switching chats avoids main-thread markdown parsing bursts.
+    pub fn apply_snapshot_with_preparsed(
+        &mut self,
+        snapshot: ChatSnapshot,
+        mut preparsed: PreparsedTranscriptMarkdown,
+        cx: &mut Context<Self>,
+    ) {
         let prev_phase = self.slots.phase;
         let prev_title = self.slots.title.clone();
         let prev_metrics = self.slots.turn_metrics.clone();
@@ -598,6 +678,9 @@ impl ChatView {
         self.cursor = snapshot.cursor;
         self.items = snapshot.items;
         self.slots = snapshot.slots;
+
+        self.rebuild_item_tracking();
+        self.minimap_preview_cache.clear();
 
         self.bump_local_media_epoch();
 
@@ -678,7 +761,8 @@ impl ChatView {
             self.optimistic_turn_started_at_ms = None;
         }
 
-        let update = self.reconcile_rows();
+        let preparsed_opt = (!preparsed.is_empty()).then_some(&mut preparsed);
+        let update = self.reconcile_rows_with_preparsed(preparsed_opt);
 
         self.apply_list_update(update, true);
 
@@ -777,6 +861,7 @@ impl ChatView {
                 match op {
                     ViewOp::AppendText { item_id, delta } => {
                         let mut appended_stream = false;
+                        let mut mutated_idx: Option<usize> = None;
 
                         let last_idx = self.items.len().checked_sub(1);
 
@@ -793,6 +878,7 @@ impl ChatView {
 
                                     summary.items_changed = true;
                                     appended_stream = true;
+                                    mutated_idx = Some(idx);
 
                                     if Some(idx) == last_idx && msg.streaming {
                                         touched_tail_streaming = true;
@@ -814,6 +900,7 @@ impl ChatView {
 
                                     summary.items_changed = true;
                                     appended_stream = true;
+                                    mutated_idx = Some(idx);
 
                                     if Some(idx) == last_idx && thought.streaming {
                                         touched_tail_streaming = true;
@@ -827,6 +914,10 @@ impl ChatView {
                             }
                         }
 
+                        if let Some(idx) = mutated_idx {
+                            self.refresh_item_bytes_and_version_at(idx);
+                        }
+
                         if appended_stream {
                             self.mark_item_streaming(item_id, fade_now, fade_duration_ms, true);
                         }
@@ -835,12 +926,14 @@ impl ChatView {
                         batch_tail_streaming_only = false;
 
                         let mut changed_stream_state = false;
+                        let mut mutated_idx: Option<usize> = None;
 
-                        if let Some(item) = self
+                        if let Some((idx, item)) = self
                             .items
                             .iter_mut()
+                            .enumerate()
                             .rev()
-                            .find(|candidate| candidate.id() == item_id)
+                            .find(|(_, candidate)| candidate.id() == item_id)
                         {
                             match item {
                                 TranscriptItem::AssistantMessage(msg)
@@ -849,6 +942,7 @@ impl ChatView {
                                     msg.streaming = *streaming;
                                     summary.items_changed = true;
                                     changed_stream_state = true;
+                                    mutated_idx = Some(idx);
 
                                     if !*streaming {
                                         minimap_turns_dirty = true;
@@ -860,9 +954,14 @@ impl ChatView {
                                     thought.streaming = *streaming;
                                     summary.items_changed = true;
                                     changed_stream_state = true;
+                                    mutated_idx = Some(idx);
                                 }
                                 _ => {}
                             }
+                        }
+
+                        if let Some(idx) = mutated_idx {
+                            self.refresh_item_bytes_and_version_at(idx);
                         }
 
                         if changed_stream_state {
@@ -973,13 +1072,55 @@ impl ChatView {
                                 }
                             }
 
+                            let touches_turn_message = self.items[local_start..local_end]
+                                .iter()
+                                .chain(items.iter())
+                                .any(|item| {
+                                    matches!(
+                                        item,
+                                        TranscriptItem::UserMessage(_)
+                                            | TranscriptItem::AssistantMessage(_)
+                                    )
+                                });
+
+                            let shifts_later_user_row = self.items[local_end..]
+                                .iter()
+                                .any(|item| matches!(item, TranscriptItem::UserMessage(_)));
+
+                            let removed_bytes: usize =
+                                self.item_bytes[local_start..local_end].iter().sum();
+
+                            let new_bytes: Vec<usize> =
+                                items.iter().map(TranscriptItem::estimated_bytes).collect();
+
+                            let added_bytes: usize = new_bytes.iter().sum();
+
+                            let mut new_versions = Vec::with_capacity(items.len());
+
+                            for _ in 0..items.len() {
+                                new_versions.push(self.alloc_item_version());
+                            }
+
                             self.items
                                 .splice(local_start..local_end, items.iter().cloned());
+
+                            self.item_bytes.splice(local_start..local_end, new_bytes);
+
+                            self.item_versions
+                                .splice(local_start..local_end, new_versions);
+
+                            self.cached_items_bytes = self
+                                .cached_items_bytes
+                                .saturating_sub(removed_bytes)
+                                .saturating_add(added_bytes);
 
                             self.cursor.end_index = self.cursor.start_index + self.items.len();
                             self.cursor.total_items = self.cursor.end_index;
                             summary.items_changed = true;
-                            minimap_turns_dirty = true;
+
+                            if touches_turn_message || shifts_later_user_row {
+                                minimap_turns_dirty = true;
+                            }
                         } else if items.is_empty()
                             && from_index.saturating_add(*delete_count) >= self.cursor.start_index
                         {
@@ -988,7 +1129,14 @@ impl ChatView {
                                 .saturating_sub(self.cursor.start_index)
                                 .min(self.items.len());
 
+                            let removed_bytes: usize = self.item_bytes[0..overlap].iter().sum();
+
                             self.items.drain(0..overlap);
+                            self.item_bytes.drain(0..overlap);
+                            self.item_versions.drain(0..overlap);
+
+                            self.cached_items_bytes =
+                                self.cached_items_bytes.saturating_sub(removed_bytes);
 
                             self.cursor.start_index = *from_index;
                             self.cursor.end_index = self.cursor.start_index + self.items.len();
@@ -1494,6 +1642,24 @@ impl ChatView {
         total_items: usize,
         cx: &mut Context<Self>,
     ) {
+        self.prepend_history_page_with_preparsed(
+            older_items,
+            new_start_index,
+            total_items,
+            PreparsedTranscriptMarkdown::default(),
+            cx,
+        );
+    }
+
+    /// Prepends an older SQLite transcript page using markdown blocks pre-parsed off the UI thread.
+    pub fn prepend_history_page_with_preparsed(
+        &mut self,
+        older_items: Vec<TranscriptItem>,
+        new_start_index: usize,
+        total_items: usize,
+        mut preparsed: PreparsedTranscriptMarkdown,
+        cx: &mut Context<Self>,
+    ) {
         self.loading_older_history = false;
 
         if older_items.is_empty() || new_start_index >= self.cursor.start_index {
@@ -1507,6 +1673,26 @@ impl ChatView {
         // Freeze scroll anchor before prepending rows so the viewport never jumps upward.
         self.list_state.freeze_scroll_position();
 
+        let mut merged_bytes = Vec::with_capacity(older_items.len() + self.item_bytes.len());
+        let mut merged_versions = Vec::with_capacity(older_items.len() + self.item_versions.len());
+        let mut added_bytes = 0usize;
+
+        for item in &older_items {
+            let bytes = item.estimated_bytes();
+
+            added_bytes = added_bytes.saturating_add(bytes);
+
+            merged_bytes.push(bytes);
+            merged_versions.push(self.alloc_item_version());
+        }
+
+        merged_bytes.append(&mut self.item_bytes);
+        merged_versions.append(&mut self.item_versions);
+
+        self.item_bytes = merged_bytes;
+        self.item_versions = merged_versions;
+        self.cached_items_bytes = self.cached_items_bytes.saturating_add(added_bytes);
+
         let mut merged = Vec::with_capacity(older_items.len() + self.items.len());
 
         merged.extend(older_items);
@@ -1516,7 +1702,8 @@ impl ChatView {
         self.cursor.start_index = new_start_index;
         self.cursor.total_items = total_items.max(self.cursor.start_index + self.items.len());
 
-        let update = self.reconcile_rows();
+        let preparsed_opt = (!preparsed.is_empty()).then_some(&mut preparsed);
+        let update = self.reconcile_rows_with_preparsed(preparsed_opt);
 
         self.apply_list_update(update, false);
         self.reconcile_selection_after_rows_changed();

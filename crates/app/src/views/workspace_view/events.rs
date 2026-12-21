@@ -184,10 +184,11 @@ impl WorkspaceView {
                 let prompt_text = format!("Proceed with {}", title.as_ref());
                 let bridge = self.store.read(cx).runtime().clone();
 
-                let _ = bridge.set_artifact_status(
+                bridge.set_artifact_status(
                     &target_chat,
                     target_artifact.as_ref(),
                     ArtifactStatus::Approved,
+                    cx,
                 );
 
                 self.submit_prompt_for_active_chat(
@@ -254,28 +255,27 @@ impl WorkspaceView {
                     return;
                 };
 
-                cx.spawn(async move |_this, cx| {
-                    match bridge
-                        .load_history_page(&target_chat, before, HISTORY_PAGE_SIZE)
-                        .await
-                    {
-                        Ok(page) => {
-                            let start_index = page.cursor_start_index();
+                let load_fut =
+                    bridge.load_history_page(&target_chat, before, HISTORY_PAGE_SIZE, cx);
 
-                            let _ = pane_weak.update(cx, |pane, cx| {
-                                pane.prepend_history_page(
-                                    page.items,
-                                    start_index,
-                                    page.total_items,
-                                    cx,
-                                );
-                            });
-                        }
-                        Err(_) => {
-                            let _ = pane_weak.update(cx, |pane, cx| {
-                                pane.mark_history_load_failed(cx);
-                            });
-                        }
+                cx.spawn(async move |_this, cx| match load_fut.await {
+                    Ok(prepared) => {
+                        let start_index = prepared.page.cursor_start_index();
+
+                        let _ = pane_weak.update(cx, |pane, cx| {
+                            pane.prepend_history_page_with_preparsed(
+                                prepared.page.items,
+                                start_index,
+                                prepared.page.total_items,
+                                prepared.preparsed_markdown,
+                                cx,
+                            );
+                        });
+                    }
+                    Err(_) => {
+                        let _ = pane_weak.update(cx, |pane, cx| {
+                            pane.mark_history_load_failed(cx);
+                        });
                     }
                 })
                 .detach();
@@ -373,23 +373,31 @@ impl WorkspaceView {
                             return Ok(None);
                         };
 
-                        let page = bridge
-                            .load_history_through_seq(&target_chat, before, target_seq as usize)
-                            .await?;
+                        let load_fut = cx.update(|cx| {
+                            bridge.load_history_through_seq(
+                                &target_chat,
+                                before,
+                                target_seq as usize,
+                                cx,
+                            )
+                        });
 
-                        Ok::<_, anyhow::Error>(Some(page))
+                        let prepared = load_fut.await?;
+
+                        Ok::<_, anyhow::Error>(Some(prepared))
                     }
                     .await;
 
                     match result {
-                        Ok(Some(page)) => {
-                            let start_index = page.cursor_start_index();
+                        Ok(Some(prepared)) => {
+                            let start_index = prepared.page.cursor_start_index();
 
                             let _ = pane_weak.update(cx, |pane, cx| {
-                                pane.prepend_history_page(
-                                    page.items,
+                                pane.prepend_history_page_with_preparsed(
+                                    prepared.page.items,
                                     start_index,
-                                    page.total_items,
+                                    prepared.page.total_items,
+                                    prepared.preparsed_markdown,
                                     cx,
                                 );
 
@@ -708,10 +716,11 @@ impl WorkspaceView {
                 let target_item_id = item_id.clone();
                 let pane_weak = pane.downgrade();
 
+                let load_fut =
+                    bridge.load_history_through_seq(&target_chat, before_index, target_seq, cx);
+
                 self.minimap_jump_task = Some(cx.spawn(async move |this, cx| {
-                    let result = bridge
-                        .load_history_through_seq(&target_chat, before_index, target_seq)
-                        .await;
+                    let result = load_fut.await;
 
                     let _ = this.update(cx, |this, cx| {
                         this.minimap.update(cx, |minimap, cx| {
@@ -719,14 +728,15 @@ impl WorkspaceView {
                         });
                     });
 
-                    if let Ok(page) = result {
-                        let start_index = page.cursor_start_index();
+                    if let Ok(prepared) = result {
+                        let start_index = prepared.page.cursor_start_index();
 
                         let _ = pane_weak.update(cx, |pane, cx| {
-                            pane.prepend_history_page(
-                                page.items,
+                            pane.prepend_history_page_with_preparsed(
+                                prepared.page.items,
                                 start_index,
-                                page.total_items,
+                                prepared.page.total_items,
+                                prepared.preparsed_markdown,
                                 cx,
                             );
 
@@ -970,12 +980,12 @@ impl WorkspaceView {
             }
             ComposerEvent::PauseQueue => {
                 if let Some(chat_id) = &self.active_chat_id {
-                    self.store.read(cx).runtime().pause_queue(chat_id);
+                    self.store.read(cx).runtime().pause_queue(chat_id, cx);
                 }
             }
             ComposerEvent::ClearQueue => {
                 if let Some(chat_id) = &self.active_chat_id {
-                    self.store.read(cx).runtime().clear_queue(chat_id);
+                    self.store.read(cx).runtime().clear_queue(chat_id, cx);
                 }
             }
             ComposerEvent::SetQueuedPromptEditing {
@@ -983,20 +993,26 @@ impl WorkspaceView {
                 item_id,
                 editing,
             } => {
-                let target_chat_id = chat_id.as_ref().or(self.active_chat_id.as_ref());
+                let target_chat_id = chat_id.clone().or_else(|| self.active_chat_id.clone());
 
-                if let Some(target_chat_id) = target_chat_id
-                    && let Err(err) = self.store.read(cx).runtime().set_queued_prompt_editing(
+                if let Some(target_chat_id) = target_chat_id {
+                    let bridge = self.store.read(cx).runtime().clone();
+                    let overlays = self.overlays.downgrade();
+
+                    bridge.set_queued_prompt_editing(
                         target_chat_id,
-                        item_id,
+                        item_id.clone(),
                         *editing,
                         cx,
-                    )
-                {
-                    self.overlays.toast_err(
-                        "Failed to update queued message state",
-                        Some(SharedString::from(err.to_string())),
-                        cx,
+                        move |result, async_cx| {
+                            if let Err(err) = result {
+                                overlays.toast_err_async(
+                                    "Failed to update queued message state",
+                                    Some(SharedString::from(err)),
+                                    async_cx,
+                                );
+                            }
+                        },
                     );
                 }
             }
@@ -1006,20 +1022,26 @@ impl WorkspaceView {
                 attachments,
                 references,
             } => {
-                if let Some(chat_id) = &self.active_chat_id
-                    && let Err(err) = self.store.read(cx).runtime().update_queued_prompt(
+                if let Some(chat_id) = self.active_chat_id.clone() {
+                    let bridge = self.store.read(cx).runtime().clone();
+                    let overlays = self.overlays.downgrade();
+
+                    bridge.update_queued_prompt(
                         chat_id,
-                        item_id,
+                        item_id.clone(),
                         text.clone(),
                         attachments.clone(),
                         references.clone(),
                         cx,
-                    )
-                {
-                    self.overlays.toast_err(
-                        "Failed to save queued message",
-                        Some(SharedString::from(err.to_string())),
-                        cx,
+                        move |result, async_cx| {
+                            if let Err(err) = result {
+                                overlays.toast_err_async(
+                                    "Failed to save queued message",
+                                    Some(SharedString::from(err)),
+                                    async_cx,
+                                );
+                            }
+                        },
                     );
                 }
             }
@@ -1028,7 +1050,7 @@ impl WorkspaceView {
                     self.store
                         .read(cx)
                         .runtime()
-                        .move_queued_prompt(chat_id, item_id, *delta);
+                        .move_queued_prompt(chat_id, item_id, *delta, cx);
                 }
             }
             ComposerEvent::SteerQueuedPrompt(item_id) => {
@@ -1055,14 +1077,19 @@ impl WorkspaceView {
                 );
             }
             ComposerEvent::ResumeQueue => {
-                if let Some(chat_id) = &self.active_chat_id
-                    && let Err(err) = self.store.read(cx).runtime().resume_queue(chat_id, cx)
-                {
-                    self.overlays.toast_err(
-                        "Failed to resume queue",
-                        Some(SharedString::from(err.to_string())),
-                        cx,
-                    );
+                if let Some(chat_id) = self.active_chat_id.clone() {
+                    let bridge = self.store.read(cx).runtime().clone();
+                    let overlays = self.overlays.downgrade();
+
+                    bridge.resume_queue(chat_id, cx, move |result, async_cx| {
+                        if let Err(err) = result {
+                            overlays.toast_err_async(
+                                "Failed to resume queue",
+                                Some(SharedString::from(err)),
+                                async_cx,
+                            );
+                        }
+                    });
                 }
             }
             ComposerEvent::RespondPermission {

@@ -35,8 +35,108 @@ use self::row_builders::{
     build_or_reuse_subagent_group, build_or_reuse_turn_interrupted, build_or_reuse_user_row,
 };
 use self::work_group::build_or_reuse_work_group;
+use crate::cache_util::ContentDigest;
 use crate::diff_stats::compute_tool_diff_summary;
 use crate::markdown::{MarkdownBlock, find_stable_markdown_split, parse_markdown_blocks};
+
+/// Pre-parsed markdown blocks computed off the main thread for settled `AssistantMessage`
+/// and `Subagent` preview entries in a snapshot or history page.
+#[derive(Clone, Debug, Default)]
+pub struct PreparsedTranscriptMarkdown {
+    assistant_blocks: FxHashMap<TranscriptItemId, (usize, ContentDigest, Vec<MarkdownBlock>)>,
+    subagent_previews: FxHashMap<TranscriptItemId, (usize, ContentDigest, Vec<MarkdownBlock>)>,
+}
+
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    assert_send_sync::<PreparsedTranscriptMarkdown>();
+};
+
+impl PreparsedTranscriptMarkdown {
+    pub fn is_empty(&self) -> bool {
+        self.assistant_blocks.is_empty() && self.subagent_previews.is_empty()
+    }
+
+    pub(super) fn take_assistant_blocks(
+        &mut self,
+        item_id: &TranscriptItemId,
+        text: &str,
+    ) -> Option<Vec<MarkdownBlock>> {
+        let matches = self
+            .assistant_blocks
+            .get(item_id)
+            .is_some_and(|(len, digest, _)| {
+                *len == text.len() && *digest == ContentDigest::of_str(text)
+            });
+
+        if matches {
+            self.assistant_blocks
+                .remove(item_id)
+                .map(|(_, _, blocks)| blocks)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn take_subagent_preview(
+        &mut self,
+        item_id: &TranscriptItemId,
+        trimmed_text: &str,
+    ) -> Option<Vec<MarkdownBlock>> {
+        let matches = self
+            .subagent_previews
+            .get(item_id)
+            .is_some_and(|(len, digest, _)| {
+                *len == trimmed_text.len() && *digest == ContentDigest::of_str(trimmed_text)
+            });
+
+        if matches {
+            self.subagent_previews
+                .remove(item_id)
+                .map(|(_, _, blocks)| blocks)
+        } else {
+            None
+        }
+    }
+}
+
+/// Parses settled `AssistantMessage` and `Subagent` preview markdown blocks off the UI thread
+/// so `ChatView::apply_snapshot_with_preparsed` and `prepend_history_page_with_preparsed` avoid
+/// main-thread `pulldown_cmark` bursts when opening chats or paginating history.
+pub fn preparse_transcript_markdown(items: &[TranscriptItem]) -> PreparsedTranscriptMarkdown {
+    let mut out = PreparsedTranscriptMarkdown::default();
+
+    for item in items {
+        match item {
+            TranscriptItem::AssistantMessage(msg) if !msg.streaming && !msg.text.is_empty() => {
+                let digest = ContentDigest::of_str(&msg.text);
+                let blocks = parse_markdown_blocks(&msg.text, false);
+
+                out.assistant_blocks
+                    .insert(msg.id.clone(), (msg.text.len(), digest, blocks));
+            }
+            TranscriptItem::Subagent(sub) => {
+                if let Some(trimmed) = sub
+                    .summary
+                    .last_message
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                {
+                    let digest = ContentDigest::of_str(trimmed);
+                    let blocks = parse_markdown_blocks(trimmed, false);
+
+                    out.subagent_previews
+                        .insert(sub.id.clone(), (trimmed.len(), digest, blocks));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    out
+}
 
 pub(super) struct CachedRow {
     key: SharedString,
@@ -153,6 +253,7 @@ impl TranscriptGrouper {
     pub(crate) fn try_fast_update_streaming_assistant(
         &mut self,
         msg: &AssistantMessageItem,
+        item_version: Option<u64>,
     ) -> Option<GrouperUpdate> {
         if !msg.streaming {
             return None;
@@ -185,7 +286,7 @@ impl TranscriptGrouper {
         }
 
         let key = self.cached[target_idx].key.clone();
-        let fp = fingerprint_assistant_message(msg);
+        let fp = fingerprint_assistant_message(msg, item_version);
 
         if self.cached[target_idx].fingerprint == fp {
             return Some(GrouperUpdate::NoChange);
@@ -326,6 +427,32 @@ impl TranscriptGrouper {
         turn_active: bool,
         fork_info: Option<&ForkBannerInfo>,
     ) -> GrouperUpdate {
+        self.reconcile_with_versions_and_preparsed(
+            items,
+            None,
+            None,
+            pending_users,
+            pending_status,
+            plan,
+            turn_active,
+            fork_info,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reconcile_with_versions_and_preparsed(
+        &mut self,
+        items: &[TranscriptItem],
+        item_versions: Option<&[u64]>,
+        mut preparsed: Option<&mut PreparsedTranscriptMarkdown>,
+        pending_users: &[UserMessageItem],
+        pending_status: Option<&PendingStatusInput>,
+        plan: &[PlanStep],
+        turn_active: bool,
+        fork_info: Option<&ForkBannerInfo>,
+    ) -> GrouperUpdate {
+        let versions = item_versions.filter(|vers| vers.len() == items.len());
+
         let mut prev_by_key: PrevRowsByKey =
             FxHashMap::with_capacity_and_hasher(self.cached.len(), Default::default());
 
@@ -426,18 +553,24 @@ impl TranscriptGrouper {
         let mut index = 0usize;
         let mut current_turn: Option<u32> = None;
         let mut turn_copy_parts: Vec<&str> = Vec::new();
+        let mut turn_copy_versions: Vec<u64> = Vec::new();
         let mut turn_diffs: Vec<&ToolDiff> = Vec::new();
+        let mut turn_diff_versions: Vec<(u64, usize)> = Vec::new();
         let mut turn_diff_indices: FxHashMap<&str, usize> = FxHashMap::default();
         let mut turn_last_ts: u64 = 0;
         let mut turn_has_streaming = false;
         let mut turn_footer_emitted = false;
         let mut active_stream_item_id: Option<TranscriptItemId> = None;
 
+        let use_versions = versions.is_some();
+
         let flush_turn_footer = |next_cached: &mut Vec<CachedRow>,
                                  prev_by_key: &PrevRowsByKey,
                                  turn: u32,
                                  copy_parts: &mut Vec<&str>,
+                                 copy_versions: &mut Vec<u64>,
                                  diffs: &mut Vec<&ToolDiff>,
+                                 diff_versions: &mut Vec<(u64, usize)>,
                                  diff_indices: &mut FxHashMap<&str, usize>,
                                  ended_at_ms: u64,
                                  duration_ms: Option<u64>,
@@ -455,14 +588,22 @@ impl TranscriptGrouper {
             duration_ms.hash(&mut hasher);
             outcome.hash(&mut hasher);
 
-            for part in copy_parts.iter() {
-                part.hash(&mut hasher);
-            }
+            if use_versions {
+                1u8.hash(&mut hasher);
+                copy_versions.hash(&mut hasher);
+                diff_versions.hash(&mut hasher);
+            } else {
+                0u8.hash(&mut hasher);
 
-            diffs.len().hash(&mut hasher);
+                for part in copy_parts.iter() {
+                    part.hash(&mut hasher);
+                }
 
-            for diff in diffs.iter() {
-                hash_tool_diff_identity(diff, &mut hasher);
+                diffs.len().hash(&mut hasher);
+
+                for diff in diffs.iter() {
+                    hash_tool_diff_identity(diff, &mut hasher);
+                }
             }
 
             let fp = hasher.finish();
@@ -495,7 +636,9 @@ impl TranscriptGrouper {
             });
 
             copy_parts.clear();
+            copy_versions.clear();
             diffs.clear();
+            diff_versions.clear();
             diff_indices.clear();
 
             next_cached.push(cached);
@@ -514,7 +657,9 @@ impl TranscriptGrouper {
                         &prev_by_key,
                         prev_turn,
                         &mut turn_copy_parts,
+                        &mut turn_copy_versions,
                         &mut turn_diffs,
+                        &mut turn_diff_versions,
                         &mut turn_diff_indices,
                         turn_last_ts,
                         None,
@@ -526,7 +671,9 @@ impl TranscriptGrouper {
                     }
                 } else {
                     turn_copy_parts.clear();
+                    turn_copy_versions.clear();
                     turn_diffs.clear();
+                    turn_diff_versions.clear();
                     turn_diff_indices.clear();
                 }
 
@@ -543,13 +690,16 @@ impl TranscriptGrouper {
 
             match item {
                 TranscriptItem::UserMessage(user) => {
-                    let cached = build_or_reuse_user_row(user, &prev_by_key);
+                    let cached =
+                        build_or_reuse_user_row(user, versions.map(|v| v[index]), &prev_by_key);
 
                     next_cached.push(cached);
 
                     index += 1;
                 }
                 TranscriptItem::AssistantMessage(msg) => {
+                    let item_version = versions.map(|v| v[index]);
+
                     if msg.streaming {
                         turn_has_streaming = true;
                         active_stream_item_id = Some(msg.id.clone());
@@ -557,12 +707,21 @@ impl TranscriptGrouper {
 
                     if !msg.text.is_empty() {
                         turn_copy_parts.push(msg.text.as_str());
+
+                        if let Some(ver) = item_version {
+                            turn_copy_versions.push(ver);
+                        }
                     }
 
                     let has_images = msg.images.as_ref().is_some_and(|imgs| !imgs.is_empty());
 
                     if !msg.text.is_empty() || msg.streaming || has_images {
-                        let cached = self.build_or_reuse_assistant_row(msg, &prev_by_key);
+                        let cached = self.build_or_reuse_assistant_row(
+                            msg,
+                            item_version,
+                            preparsed.as_deref_mut(),
+                            &prev_by_key,
+                        );
 
                         next_cached.push(cached);
                     }
@@ -623,7 +782,7 @@ impl TranscriptGrouper {
                             (0, 0, &[][..])
                         };
 
-                    for entry in slice {
+                    for (offset, entry) in slice.iter().enumerate() {
                         match entry {
                             TranscriptItem::Thought(thought) if thought.streaming => {
                                 turn_has_streaming = true;
@@ -637,16 +796,27 @@ impl TranscriptGrouper {
                                 }
 
                                 if let Some(diffs) = &tool.diffs {
-                                    for diff in diffs {
+                                    let entry_version =
+                                        versions.map(|v| v[start + offset]).unwrap_or(0);
+
+                                    for (diff_idx, diff) in diffs.iter().enumerate() {
                                         let path_key = diff.path.as_str();
 
                                         if let Some(&pos) = turn_diff_indices.get(path_key) {
                                             turn_diffs[pos] = diff;
+
+                                            if use_versions {
+                                                turn_diff_versions[pos] = (entry_version, diff_idx);
+                                            }
                                         } else {
                                             let pos = turn_diffs.len();
 
                                             turn_diff_indices.insert(path_key, pos);
                                             turn_diffs.push(diff);
+
+                                            if use_versions {
+                                                turn_diff_versions.push((entry_version, diff_idx));
+                                            }
                                         }
                                     }
                                 }
@@ -676,6 +846,7 @@ impl TranscriptGrouper {
 
                     let cached = build_or_reuse_work_group(
                         slice,
+                        versions.map(|v| &v[start..index]),
                         item_turn,
                         next_item_ts,
                         is_active_tail,
@@ -691,12 +862,20 @@ impl TranscriptGrouper {
                     next_cached.push(cached);
                 }
                 TranscriptItem::Notice(notice) => {
-                    next_cached.push(build_or_reuse_notice(notice, &prev_by_key));
+                    next_cached.push(build_or_reuse_notice(
+                        notice,
+                        versions.map(|v| v[index]),
+                        &prev_by_key,
+                    ));
 
                     index += 1;
                 }
                 TranscriptItem::QuestionAnswer(qa) => {
-                    next_cached.push(build_or_reuse_question_answer(qa, &prev_by_key));
+                    next_cached.push(build_or_reuse_question_answer(
+                        qa,
+                        versions.map(|v| v[index]),
+                        &prev_by_key,
+                    ));
 
                     index += 1;
                 }
@@ -719,8 +898,10 @@ impl TranscriptGrouper {
 
                     next_cached.push(build_or_reuse_subagent_group(
                         &items[start..index],
+                        versions.map(|v| &v[start..index]),
                         &anchor_id,
                         turn,
+                        preparsed.as_deref_mut(),
                         &prev_by_key,
                     ));
                 }
@@ -742,6 +923,7 @@ impl TranscriptGrouper {
 
                     next_cached.push(build_or_reuse_background_group(
                         &items[start..index],
+                        versions.map(|v| &v[start..index]),
                         &anchor_id,
                         &group_id,
                         turn,
@@ -749,7 +931,11 @@ impl TranscriptGrouper {
                     ));
                 }
                 TranscriptItem::Artifact(artifact) => {
-                    next_cached.push(build_or_reuse_artifact_row(artifact, &prev_by_key));
+                    next_cached.push(build_or_reuse_artifact_row(
+                        artifact,
+                        versions.map(|v| v[index]),
+                        &prev_by_key,
+                    ));
 
                     index += 1;
                 }
@@ -767,7 +953,9 @@ impl TranscriptGrouper {
                         &prev_by_key,
                         status.turn,
                         &mut turn_copy_parts,
+                        &mut turn_copy_versions,
                         &mut turn_diffs,
+                        &mut turn_diff_versions,
                         &mut turn_diff_indices,
                         status.ended_at_ms,
                         Some(status.duration_ms),
@@ -816,7 +1004,9 @@ impl TranscriptGrouper {
                 &prev_by_key,
                 last_turn,
                 &mut turn_copy_parts,
+                &mut turn_copy_versions,
                 &mut turn_diffs,
+                &mut turn_diff_versions,
                 &mut turn_diff_indices,
                 turn_last_ts,
                 None,
@@ -837,7 +1027,7 @@ impl TranscriptGrouper {
         }
 
         for pending in pending_users {
-            next_cached.push(build_or_reuse_user_row(pending, &prev_by_key));
+            next_cached.push(build_or_reuse_user_row(pending, None, &prev_by_key));
         }
 
         // Splice the live checklist card above the trailing active work group or trailing
@@ -911,10 +1101,12 @@ impl TranscriptGrouper {
     fn build_or_reuse_assistant_row(
         &mut self,
         msg: &AssistantMessageItem,
+        item_version: Option<u64>,
+        preparsed: Option<&mut PreparsedTranscriptMarkdown>,
         prev_by_key: &PrevRowsByKey,
     ) -> CachedRow {
         let key = SharedString::from(format!("assistant-{}", msg.id.as_str()));
-        let fp = fingerprint_assistant_message(msg);
+        let fp = fingerprint_assistant_message(msg, item_version);
 
         reuse_or_build(key, fp, prev_by_key, |key| {
             let (blocks, stable_block_count) = if msg.streaming {
@@ -947,10 +1139,11 @@ impl TranscriptGrouper {
                         self.stream_cache = None;
                     }
 
-                    parse_markdown_blocks(&msg.text, false)
-                        .into_iter()
-                        .map(Rc::new)
-                        .collect()
+                    let blocks = preparsed
+                        .and_then(|cache| cache.take_assistant_blocks(&msg.id, &msg.text))
+                        .unwrap_or_else(|| parse_markdown_blocks(&msg.text, false));
+
+                    blocks.into_iter().map(Rc::new).collect()
                 };
 
                 let count = parsed.len();
@@ -1043,9 +1236,18 @@ impl TranscriptGrouper {
     }
 }
 
-fn fingerprint_assistant_message(msg: &AssistantMessageItem) -> u64 {
+fn fingerprint_assistant_message(msg: &AssistantMessageItem, version: Option<u64>) -> u64 {
     let mut hasher = DefaultHasher::new();
 
+    if let Some(ver) = version {
+        1u8.hash(&mut hasher);
+        msg.id.hash(&mut hasher);
+        ver.hash(&mut hasher);
+
+        return hasher.finish();
+    }
+
+    0u8.hash(&mut hasher);
     msg.id.hash(&mut hasher);
     msg.text.hash(&mut hasher);
     msg.streaming.hash(&mut hasher);
@@ -1167,5 +1369,81 @@ mod tests {
         thought.streaming = false;
 
         assert_eq!(grouper.try_fast_update_streaming_thought(&thought), None);
+    }
+
+    #[test]
+    fn versioned_reconcile_and_preparsed_markdown_preserve_untouched_rows() {
+        use std::rc::Rc;
+
+        use nmd_protocol::chat::AssistantMessageItem;
+
+        use super::preparse_transcript_markdown;
+
+        let mut items = vec![
+            TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from("u-1"),
+                turn: 1,
+                text: "First question".to_string(),
+                attachments: Vec::new(),
+                references: None,
+                created_at_ms: 1_000,
+            })),
+            TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                id: TranscriptItemId::from("a-1"),
+                turn: 1,
+                text: "# Heading\n\nSettled **markdown** reply.".to_string(),
+                images: None,
+                streaming: false,
+                created_at_ms: 1_100,
+            })),
+        ];
+
+        let mut preparsed = preparse_transcript_markdown(&items);
+        let mut versions = vec![10u64, 20u64];
+        let mut grouper = TranscriptGrouper::new();
+
+        let _ = grouper.reconcile_with_versions_and_preparsed(
+            &items,
+            Some(&versions),
+            Some(&mut preparsed),
+            &[],
+            None,
+            &[],
+            false,
+            None,
+        );
+
+        assert!(
+            preparsed.is_empty(),
+            "preparsed assistant markdown entry should be consumed by grouper"
+        );
+
+        let first_user_row = Rc::clone(&grouper.rows()[0]);
+        let first_assistant_row = Rc::clone(&grouper.rows()[1]);
+
+        items.push(TranscriptItem::UserMessage(Box::new(UserMessageItem {
+            id: TranscriptItemId::from("u-2"),
+            turn: 2,
+            text: "Follow up".to_string(),
+            attachments: Vec::new(),
+            references: None,
+            created_at_ms: 2_000,
+        })));
+
+        versions.push(30u64);
+
+        let _ = grouper.reconcile_with_versions_and_preparsed(
+            &items,
+            Some(&versions),
+            None,
+            &[],
+            None,
+            &[],
+            false,
+            None,
+        );
+
+        assert!(Rc::ptr_eq(&first_user_row, &grouper.rows()[0]));
+        assert!(Rc::ptr_eq(&first_assistant_row, &grouper.rows()[1]));
     }
 }

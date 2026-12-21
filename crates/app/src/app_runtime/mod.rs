@@ -20,12 +20,11 @@ use std::time::Duration;
 use std::{fs, result};
 
 use anyhow::{Context as _, Result};
-use gpui::{App, AsyncApp, BackgroundExecutor};
+use gpui::{App, AsyncApp, BackgroundExecutor, Global};
 use gpui_tokio::Tokio;
 use nmd_base::FieldPatch;
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{ChatId, DeviceId, ProviderId, TerminalId, ThemeId, WorkspaceId};
-use nmd_chat::builtin_mcp::discover_mcp_bridge_binary;
 use nmd_chat::error::ChatError;
 #[cfg(test)]
 use nmd_chat::external_sessions::ExternalScanRootsOverride;
@@ -40,13 +39,15 @@ use nmd_chat::workspace::{
     WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceFileSearchResult, read_git_branch_for_dir,
     sort_mcp_servers,
 };
-use nmd_chat::{DEFAULT_COALESCE_MS, SubagentStreamHandle};
+use nmd_chat::{DEFAULT_COALESCE_MS, SubagentStreamHandle, ensure_items_diffs_precomputed};
 use nmd_chat_ui::{
     ImageByteLoader, ImageSourceRef, LoadedImageBytes, MAX_LOCAL_IMAGE_FILE_BYTES,
-    MAX_REMOTE_IMAGE_FILE_BYTES, detect_media_type_from_bytes_and_path,
-    is_blocked_network_or_device_path, local_file_stamp_from_metadata,
+    MAX_REMOTE_IMAGE_FILE_BYTES, PreparsedTranscriptMarkdown,
+    detect_media_type_from_bytes_and_path, is_blocked_network_or_device_path,
+    local_file_stamp_from_metadata, preparse_transcript_markdown,
 };
 use nmd_platform::dirs;
+use nmd_platform::memory::{MemorySnapshot, read_process_memory};
 use nmd_platform::path::expand_leading_tilde;
 use nmd_protocol::chat::{
     BlobRef, ChatConfigOption, ChatPatch, ChatSnapshot, ConversationOutline, FileReference,
@@ -125,13 +126,27 @@ pub enum AttachedChat {
     Live {
         snapshot: ChatSnapshot,
         patches_rx: broadcast::Receiver<ChatPatch>,
+        preparsed_markdown: PreparsedTranscriptMarkdown,
     },
+}
+
+/// Result of asynchronously recovering a lagged or gapped chat stream off the UI thread.
+pub enum RecoveredChatStream {
+    Patches(Vec<ChatPatch>),
+    Snapshot(Box<AttachedChat>),
+}
+
+/// Paginated history batch with markdown blocks pre-parsed off the UI thread.
+pub struct PreparedHistoryPage {
+    pub page: TranscriptPage,
+    pub preparsed_markdown: PreparsedTranscriptMarkdown,
 }
 
 /// Attached live or dormant read-only subagent stream held by `SubagentSheet`.
 pub struct OpenedSubagent {
     pub snapshot: SubagentViewSnapshot,
     pub handle: SubagentStreamHandle,
+    pub preparsed_markdown: PreparsedTranscriptMarkdown,
 }
 
 /// Initial persisted desktop state hydrated synchronously on startup before the first frame.
@@ -155,13 +170,15 @@ struct StartupDbHydration {
     purge: TemporaryWorkspacePurge,
 }
 
-/// Combined SQLite, blob store, and terminal diagnostics shown in Settings -> Diagnostics.
+/// Combined SQLite, blob store, terminal, and process memory diagnostics shown in
+/// Settings -> Diagnostics.
 #[derive(Clone, Debug)]
 pub struct StorageDiagnosticsSnapshot {
     pub db: StorageStats,
     pub blobs: BlobStoreStats,
     pub active_terminal_ptys: usize,
     pub terminal_blocks_bytes: usize,
+    pub memory: Option<MemorySnapshot>,
 }
 
 /// Result of probing an MCP server's executable path or HTTP/SSE endpoint reachability.
@@ -431,6 +448,16 @@ fn run_startup_db_hydration(
 }
 
 /// Shared handle to persisted storage and the lazily started async `ChatRuntime`.
+/// Process-wide GPUI global holding the single long-lived `AppRuntime` instance so macOS
+/// `on_reopen` reuses the open SQLite database and cipher key without re-running Keychain I/O.
+#[derive(Default)]
+pub struct GlobalAppRuntime {
+    pub runtime: Option<AppRuntime>,
+    pub opening: bool,
+}
+
+impl Global for GlobalAppRuntime {}
+
 #[derive(Clone)]
 pub struct AppRuntime {
     inner: Arc<AppRuntimeInner>,
@@ -605,7 +632,7 @@ impl AppRuntime {
         config.client_identity = ClientIdentity::new(APP_NAME, APP_VERSION);
         config.client_factory = client_factory;
         config.coalesce_ms = DEFAULT_COALESCE_MS;
-        config.mcp_bridge_binary = discover_mcp_bridge_binary();
+        config.discover_mcp_bridge_binary = true;
         config.debug_log_dir = data_dir.as_ref().map(|dir| dir.join("logs"));
         config.initial_mcp_approvals = Some(startup.persisted_mcp_approvals);
         config.initial_external_sync_monitoring_enabled = Some(monitor_external_sync);
@@ -720,20 +747,37 @@ impl AppRuntime {
         async move { task.await.map_err(|err| err.to_string())? }
     }
 
-    pub fn cancel_remote_pairing(&self) {
-        if let Some(host) = self.remote_host() {
-            host.cancel_pairing();
+    pub fn cancel_remote_pairing(&self, cx: &App) -> impl Future<Output = ()> + 'static + use<> {
+        let host = self.remote_host();
+
+        let task = Tokio::spawn(cx, async move {
+            if let Some(host) = host {
+                host.cancel_pairing();
+            }
+        });
+
+        async move {
+            let _ = task.await;
         }
     }
 
-    pub async fn revoke_remote_device(&self, device_id: &DeviceId) -> Result<bool, String> {
-        let host = self
-            .remote_host()
-            .ok_or_else(|| "Remote host is still starting".to_string())?;
+    pub fn revoke_remote_device(
+        &self,
+        device_id: &DeviceId,
+        cx: &App,
+    ) -> impl Future<Output = Result<bool, String>> + 'static + use<> {
+        let host = self.remote_host();
+        let device_id = device_id.clone();
 
-        host.revoke_device(device_id)
-            .await
-            .map_err(|err| err.to_string())
+        let task = Tokio::spawn(cx, async move {
+            let host = host.ok_or_else(|| "Remote host is still starting".to_string())?;
+
+            host.revoke_device(&device_id)
+                .await
+                .map_err(|err| err.to_string())
+        });
+
+        async move { task.await.map_err(|err| err.to_string())? }
     }
 
     #[cfg(test)]
@@ -946,6 +990,15 @@ impl AppRuntime {
             .background_executor
             .set(cx.background_executor().clone());
 
+        if self.inner.runtime_services_ready.load(Ordering::Acquire) {
+            cx.spawn(async move |cx| {
+                on_finished(Ok(()), cx);
+            })
+            .detach();
+
+            return;
+        }
+
         self.start_search_index_backfill(cx);
 
         let bridge = self.clone();
@@ -1014,9 +1067,9 @@ impl AppRuntime {
             .context("startup hydration state was already consumed")
     }
 
-    /// Asynchronously re-hydrates persisted state after flushing pending writes (used by tests).
-    #[cfg(test)]
-    pub async fn rehydrate_state_for_test(&self) -> Result<HydratedShellState> {
+    /// Asynchronously re-hydrates persisted shell state after flushing pending writes without
+    /// re-opening SQLite or re-reading OS keyring secrets (used by macOS `on_reopen` and tests).
+    pub async fn rehydrate_shell_state(&self) -> Result<HydratedShellState> {
         let _ = self.inner.db.flush().await;
 
         let cipher = Arc::clone(&self.inner.cipher);
@@ -1027,9 +1080,19 @@ impl AppRuntime {
             .read(move |db| hydrate_shell_state_from_db(db, &cipher))
             .await?;
 
-        state.custom_themes = self.inner.themes.list_custom_themes();
+        let inner = Arc::clone(&self.inner);
+
+        state.custom_themes = self
+            .run_on_bg(move || inner.themes.list_custom_themes())
+            .await;
 
         Ok(state)
+    }
+
+    /// Asynchronously re-hydrates persisted state after flushing pending writes (used by tests).
+    #[cfg(test)]
+    pub async fn rehydrate_state_for_test(&self) -> Result<HydratedShellState> {
+        self.rehydrate_shell_state().await
     }
 
     /// Re-populates the cached startup hydration snapshot after tests seed SQLite directly before
@@ -1089,14 +1152,24 @@ impl AppRuntime {
 
         let db = self.inner.db.read(|db| db.get_storage_stats()).await?;
         let blobs_store = Arc::clone(&self.inner.blobs);
-        let blobs = self.run_on_bg(move || blobs_store.get_stats()).await;
-        let (active_terminal_ptys, terminal_blocks_bytes) = self.terminal_diagnostics();
+        let runtime = self.clone();
+
+        let (blobs, active_terminal_ptys, terminal_blocks_bytes, memory) = self
+            .run_on_bg(move || {
+                let blobs = blobs_store.get_stats();
+                let (active_terminal_ptys, terminal_blocks_bytes) = runtime.terminal_diagnostics();
+                let memory = read_process_memory();
+
+                (blobs, active_terminal_ptys, terminal_blocks_bytes, memory)
+            })
+            .await;
 
         Ok(StorageDiagnosticsSnapshot {
             db,
             blobs,
             active_terminal_ptys,
             terminal_blocks_bytes,
+            memory,
         })
     }
 
@@ -1409,143 +1482,183 @@ impl AppRuntime {
         });
     }
 
-    pub async fn load_full_transcript(&self, chat_id: &ChatId) -> Result<Vec<TranscriptItem>> {
-        if let Some(snapshot) = self.inner.chat_runtime.chat_snapshot(chat_id, None) {
-            return Ok(snapshot.items);
-        }
-
-        let _ = self.inner.db.flush().await;
-
+    pub fn load_full_transcript(
+        &self,
+        chat_id: &ChatId,
+        cx: &App,
+    ) -> impl Future<Output = Result<Vec<TranscriptItem>>> + 'static + use<> {
+        let runtime = Arc::clone(&self.inner.chat_runtime);
+        let db = self.inner.db.clone();
         let chat_id = chat_id.clone();
 
-        let slice = self
-            .inner
-            .db
-            .read(move |db| db.get_transcript_slice(&chat_id, &TranscriptSliceFilter::default()))
-            .await?;
+        let task = Tokio::spawn(cx, async move {
+            if let Some(snapshot) = runtime.chat_snapshot(&chat_id, None) {
+                return Ok(snapshot.items);
+            }
 
-        Ok(slice.items)
+            let _ = db.flush().await;
+
+            let slice = db
+                .read(move |db| {
+                    db.get_transcript_slice(&chat_id, &TranscriptSliceFilter::default())
+                })
+                .await?;
+
+            Ok(slice.items)
+        });
+
+        async move { task.await.context("load full transcript task failed")? }
     }
 
-    pub async fn load_history_page(
+    pub fn load_history_page(
         &self,
         chat_id: &ChatId,
         before_seq: usize,
         page_size: usize,
-    ) -> Result<TranscriptPage> {
-        Ok(self
-            .inner
-            .chat_runtime
-            .load_history_page_before(chat_id, before_seq as i64, page_size)
-            .await?)
-    }
-
-    pub async fn outline(&self, chat_id: &ChatId) -> Result<ConversationOutline> {
-        Ok(self.inner.chat_runtime.outline(chat_id).await?)
-    }
-
-    pub fn recent_user_prompts_if_active(
-        &self,
-        chat_id: &ChatId,
-        limit: usize,
-    ) -> Option<Vec<String>> {
-        self.inner
-            .chat_runtime
-            .recent_user_prompts_if_active(chat_id, limit)
-    }
-
-    pub async fn load_recent_user_prompts(
-        &self,
-        chat_id: &ChatId,
-        limit: usize,
-    ) -> Result<Vec<String>> {
-        if let Some(prompts) = self.recent_user_prompts_if_active(chat_id, limit) {
-            return Ok(prompts);
-        }
-
+        cx: &App,
+    ) -> impl Future<Output = Result<PreparedHistoryPage>> + 'static + use<> {
+        let runtime = Arc::clone(&self.inner.chat_runtime);
         let chat_id = chat_id.clone();
 
-        Ok(self
-            .inner
-            .db
-            .read(move |db| db.get_recent_user_prompts(&chat_id, limit))
-            .await?)
+        let task = Tokio::spawn(cx, async move {
+            let page = runtime
+                .load_history_page_before(&chat_id, before_seq as i64, page_size)
+                .await?;
+
+            let preparsed_markdown = preparse_transcript_markdown(&page.items);
+
+            Ok(PreparedHistoryPage {
+                page,
+                preparsed_markdown,
+            })
+        });
+
+        async move { task.await.context("load history page task failed")? }
     }
 
-    /// Loads all history pages from `before_seq` back through `target_seq` in one batched result.
-    pub async fn load_history_through_seq(
+    pub fn outline(
+        &self,
+        chat_id: &ChatId,
+        cx: &App,
+    ) -> impl Future<Output = Result<ConversationOutline>> + 'static + use<> {
+        let runtime = Arc::clone(&self.inner.chat_runtime);
+        let chat_id = chat_id.clone();
+
+        let task = Tokio::spawn(cx, async move { Ok(runtime.outline(&chat_id).await?) });
+
+        async move { task.await.context("outline task failed")? }
+    }
+
+    pub fn load_recent_user_prompts(
+        &self,
+        chat_id: &ChatId,
+        limit: usize,
+        cx: &App,
+    ) -> impl Future<Output = Result<Vec<String>>> + 'static + use<> {
+        let runtime = Arc::clone(&self.inner.chat_runtime);
+        let db = self.inner.db.clone();
+        let chat_id = chat_id.clone();
+
+        let task = Tokio::spawn(cx, async move {
+            if let Some(prompts) = runtime.recent_user_prompts_if_active(&chat_id, limit) {
+                return Ok(prompts);
+            }
+
+            Ok(db
+                .read(move |db| db.get_recent_user_prompts(&chat_id, limit))
+                .await?)
+        });
+
+        async move { task.await.context("load recent user prompts task failed")? }
+    }
+
+    /// Loads all history pages from `before_seq` back through `target_seq` in one batched result,
+    /// upgrading legacy diffs and pre-parsing markdown blocks off the UI thread.
+    pub fn load_history_through_seq(
         &self,
         chat_id: &ChatId,
         before_seq: usize,
         target_seq: usize,
-    ) -> Result<TranscriptPage> {
+        cx: &App,
+    ) -> impl Future<Output = Result<PreparedHistoryPage>> + 'static + use<> {
+        let db = self.inner.db.clone();
         let chat_id = chat_id.clone();
 
-        let page = self
-            .inner
-            .db
-            .read(move |db| {
-                let mut pages: Vec<TranscriptPage> = Vec::new();
-                let mut cursor = before_seq as i64;
-                let mut total_items = before_seq;
+        let task = Tokio::spawn(cx, async move {
+            let page = db
+                .read(move |db| {
+                    let mut pages: Vec<TranscriptPage> = Vec::new();
+                    let mut cursor = before_seq as i64;
+                    let mut total_items = before_seq;
 
-                while cursor > target_seq as i64 {
-                    let page =
-                        db.get_transcript_page_before(&chat_id, cursor, HISTORY_PAGE_SIZE)?;
+                    while cursor > target_seq as i64 {
+                        let page =
+                            db.get_transcript_page_before(&chat_id, cursor, HISTORY_PAGE_SIZE)?;
 
-                    total_items = total_items.max(page.total_items);
+                        total_items = total_items.max(page.total_items);
 
-                    let Some(oldest_seq) = page.first_seq else {
-                        break;
-                    };
+                        let Some(oldest_seq) = page.first_seq else {
+                            break;
+                        };
 
-                    if page.items.is_empty() || oldest_seq >= cursor {
-                        break;
+                        if page.items.is_empty() || oldest_seq >= cursor {
+                            break;
+                        }
+
+                        cursor = oldest_seq;
+
+                        let reached_start = !page.has_more_before;
+
+                        pages.push(page);
+
+                        if reached_start {
+                            break;
+                        }
                     }
 
-                    cursor = oldest_seq;
-
-                    let reached_start = !page.has_more_before;
-
-                    pages.push(page);
-
-                    if reached_start {
-                        break;
+                    if pages.is_empty() {
+                        return Ok(TranscriptPage {
+                            first_seq: None,
+                            last_seq: None,
+                            has_more_before: false,
+                            total_items,
+                            items: Vec::new(),
+                        });
                     }
-                }
 
-                if pages.is_empty() {
-                    return Ok(TranscriptPage {
-                        first_seq: None,
-                        last_seq: None,
-                        has_more_before: false,
+                    let total_len: usize = pages.iter().map(|page| page.items.len()).sum();
+                    let first_seq = pages.last().and_then(|oldest| oldest.first_seq);
+                    let last_seq = pages.first().and_then(|newest| newest.last_seq);
+
+                    let has_more_before = pages.last().is_some_and(|oldest| oldest.has_more_before);
+
+                    let mut combined = Vec::with_capacity(total_len);
+
+                    for mut page in pages.into_iter().rev() {
+                        combined.append(&mut page.items);
+                    }
+
+                    ensure_items_diffs_precomputed(&mut combined);
+
+                    Ok(TranscriptPage {
+                        first_seq,
+                        last_seq,
+                        has_more_before,
                         total_items,
-                        items: Vec::new(),
-                    });
-                }
-
-                let total_len: usize = pages.iter().map(|page| page.items.len()).sum();
-                let first_seq = pages.last().and_then(|oldest| oldest.first_seq);
-                let last_seq = pages.first().and_then(|newest| newest.last_seq);
-                let has_more_before = pages.last().is_some_and(|oldest| oldest.has_more_before);
-
-                let mut combined = Vec::with_capacity(total_len);
-
-                for mut page in pages.into_iter().rev() {
-                    combined.append(&mut page.items);
-                }
-
-                Ok(TranscriptPage {
-                    first_seq,
-                    last_seq,
-                    has_more_before,
-                    total_items,
-                    items: combined,
+                        items: combined,
+                    })
                 })
-            })
-            .await?;
+                .await?;
 
-        Ok(page)
+            let preparsed_markdown = preparse_transcript_markdown(&page.items);
+
+            Ok(PreparedHistoryPage {
+                page,
+                preparsed_markdown,
+            })
+        });
+
+        async move { task.await.context("load history through seq task failed")? }
     }
 }
 

@@ -457,116 +457,107 @@ impl OnboardingDialog {
             .unwrap_or(0)
             .saturating_add(1);
 
-        // 1. Create any newly enabled ACP preset providers first so at least one provider is
-        //    enabled before disabling uninstalled built-in providers.
-        let mut pending_preset_saves = Vec::new();
+        // 1. Collect newly enabled ACP preset providers and any existing provider enabled-flag
+        //    changes into a single batch save so all DB writes and AppState updates run once.
+        let mut batch_configs = Vec::new();
+        let mut new_preset_row_ids: Vec<(String, ProviderId)> = Vec::new();
 
-        for row in &mut self.rows {
-            if row.enabled && row.existing_provider_id.is_none() {
-                let Some(preset_id) = row.acp_preset_id else {
-                    continue;
-                };
+        {
+            let store_ref = self.store.read(cx);
+            let existing_providers = store_ref.providers();
 
-                // Deduplicate against store in case a matching ACP preset was added concurrently.
-                let already_present =
-                    self.store
-                        .read(cx)
-                        .providers()
-                        .iter()
-                        .find_map(|entry| match &entry.options {
-                            ProviderOptions::Acp(opts)
-                                if opts.preset.as_deref() == Some(preset_id) =>
-                            {
-                                Some(entry.id.clone())
-                            }
-                            _ => None,
-                        });
+            for row in &mut self.rows {
+                if row.enabled && row.existing_provider_id.is_none() {
+                    let Some(preset_id) = row.acp_preset_id else {
+                        continue;
+                    };
 
-                if let Some(existing_id) = already_present {
-                    row.existing_provider_id = Some(existing_id);
-
-                    continue;
-                }
-
-                if let Some(config) = build_acp_preset_provider_config(preset_id, next_sort_order) {
-                    next_sort_order = next_sort_order.saturating_add(1);
-
-                    let task = self
-                        .store
-                        .update(cx, |store, cx| store.save_provider(config, cx));
-
-                    pending_preset_saves.push((row.key.clone(), task));
-                }
-            }
-        }
-
-        let store = self.store.clone();
-        let selected_default_key = self.selected_default_key.clone();
-
-        cx.spawn(async move |this, cx| {
-            for (row_key, task) in pending_preset_saves {
-                if let Ok(saved) = task.await {
-                    let _ = this.update(cx, |this, _cx| {
-                        if let Some(row) = this.rows.iter_mut().find(|r| r.key == row_key) {
-                            row.existing_provider_id = Some(saved.id);
+                    // Deduplicate against store in case a matching ACP preset was added concurrently.
+                    let already_present = existing_providers.iter().find_map(|entry| match &entry
+                        .options
+                    {
+                        ProviderOptions::Acp(opts) if opts.preset.as_deref() == Some(preset_id) => {
+                            Some(entry.id.clone())
                         }
-                    });
-                }
-            }
-
-            let rows_snapshot = this
-                .read_with(cx, |this, _cx| {
-                    this.rows
-                        .iter()
-                        .map(|r| {
-                            (
-                                r.key.clone(),
-                                r.enabled,
-                                r.existing_provider_id.clone(),
-                                r.detect_state.clone(),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-
-            // 2. Enable all checked existing providers.
-            for (_key, enabled, provider_id, _) in &rows_snapshot {
-                if *enabled && let Some(provider_id) = provider_id {
-                    let task = store.update(cx, |store, cx| {
-                        store.set_provider_enabled(provider_id, true, cx)
+                        _ => None,
                     });
 
-                    let _ = task.await;
-                }
-            }
+                    if let Some(existing_id) = already_present {
+                        row.existing_provider_id = Some(existing_id);
 
-            // 3. Disable unchecked existing providers only when at least one provider remains enabled.
-            if any_enabled {
-                for (_key, enabled, provider_id, _) in &rows_snapshot {
-                    if !*enabled && let Some(provider_id) = provider_id {
-                        let task = store.update(cx, |store, cx| {
-                            store.set_provider_enabled(provider_id, false, cx)
-                        });
+                        continue;
+                    }
 
-                        let _ = task.await;
+                    if let Some(config) =
+                        build_acp_preset_provider_config(preset_id, next_sort_order)
+                    {
+                        next_sort_order = next_sort_order.saturating_add(1);
+
+                        new_preset_row_ids.push((row.key.clone(), config.id.clone()));
+                        batch_configs.push(config);
                     }
                 }
             }
 
-            // 4. Persist selected default provider.
-            if let Some(default_key) = &selected_default_key
-                && let Some(default_id) = rows_snapshot
-                    .iter()
-                    .find(|(key, enabled, _, _)| key == default_key && *enabled)
-                    .and_then(|(_, _, id, _)| id.clone())
-            {
-                store.update(cx, |store, cx| {
-                    let _ = store.set_default_provider_id(default_id, cx);
+            // 2. Include existing providers whose enabled state changed. Disable unchecked
+            //    providers only when at least one provider remains enabled.
+            for row in &self.rows {
+                let Some(provider_id) = row.existing_provider_id.as_ref() else {
+                    continue;
+                };
+
+                if !row.enabled && !any_enabled {
+                    continue;
+                }
+
+                if let Some(existing) = store_ref.provider_by_id(provider_id)
+                    && existing.enabled != row.enabled
+                {
+                    let mut updated = existing.clone();
+
+                    updated.enabled = row.enabled;
+
+                    batch_configs.push(updated);
+                }
+            }
+        }
+
+        // 3. Resolve target default provider ID across both existing and newly created rows.
+        let default_provider_id = self.selected_default_key.as_ref().and_then(|default_key| {
+            self.rows
+                .iter()
+                .find(|row| &row.key == default_key && row.enabled)
+                .and_then(|row| {
+                    row.existing_provider_id.clone().or_else(|| {
+                        new_preset_row_ids
+                            .iter()
+                            .find(|(key, _)| key == &row.key)
+                            .map(|(_, id)| id.clone())
+                    })
+                })
+        });
+
+        let batch_task = self.store.update(cx, |store, cx| {
+            store.apply_provider_batch(batch_configs, default_provider_id, cx)
+        });
+
+        cx.spawn(async move |this, cx| {
+            if let Ok(saved_batch) = batch_task.await {
+                let saved_ids: HashSet<ProviderId> =
+                    saved_batch.into_iter().map(|entry| entry.id).collect();
+
+                let _ = this.update(cx, |this, _cx| {
+                    for (row_key, preset_provider_id) in new_preset_row_ids {
+                        if saved_ids.contains(&preset_provider_id)
+                            && let Some(row) = this.rows.iter_mut().find(|r| r.key == row_key)
+                        {
+                            row.existing_provider_id = Some(preset_provider_id);
+                        }
+                    }
                 });
             }
 
-            // 5. Silently kick off concurrent background model list discovery for every enabled
+            // 4. Silently kick off concurrent background model list discovery for every enabled
             //    runnable Harness whose model cache is still empty.
             let _ = this.update(cx, |this, cx| {
                 let targets: Vec<ProviderId> = this

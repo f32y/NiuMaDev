@@ -43,6 +43,17 @@ impl SearchMatchIndex {
     }
 }
 
+/// Builds a row-indexed [`SearchMatchIndex`] from a flat search match list (safe to run off-thread).
+pub fn build_search_match_index(matches: &[SearchMatch]) -> SearchMatchIndex {
+    let mut index = SearchMatchIndex::default();
+
+    for (match_idx, item) in matches.iter().enumerate() {
+        index.insert(item.location, item.start_col, item.end_col, match_idx);
+    }
+
+    index
+}
+
 const EDGE_AUTOSCROLL_MARGIN_PX: f32 = 24.0;
 
 /// Guard classification for a `KeyDownEvent` before encoding to the PTY.
@@ -198,6 +209,74 @@ impl PaneController {
     #[cfg(test)]
     pub fn pressed_key_count(&self) -> usize {
         self.pressed_keys.len()
+    }
+
+    /// Starts a single-click character or block selection without acquiring any `SelectionSurface`.
+    pub fn start_simple_selection(&mut self, point: SelectionPoint, alt_held: bool) {
+        let mode = if alt_held {
+            SelectionMode::Block
+        } else {
+            SelectionMode::Char
+        };
+
+        let range = SelectionRange::new(point, point, mode);
+
+        self.drag = SelectionDragState {
+            active: true,
+            mode,
+            anchor: range.anchor,
+            anchor_range: range,
+            last_point: Some(point),
+        };
+
+        self.selection = None;
+    }
+
+    /// Initializes a Word or Line selection immediately before off-thread expansion completes.
+    pub fn start_pending_expanded_selection(&mut self, point: SelectionPoint, mode: SelectionMode) {
+        let range = SelectionRange::new(point, point, mode);
+
+        self.drag = SelectionDragState {
+            active: true,
+            mode,
+            anchor: range.anchor,
+            anchor_range: range,
+            last_point: Some(point),
+        };
+
+        self.selection = Some(range);
+    }
+
+    /// Applies an off-thread expanded Word/Line anchor range if it still matches the current selection mode.
+    pub fn apply_expanded_selection_start(&mut self, range: SelectionRange) {
+        if self.drag.mode != range.mode {
+            return;
+        }
+
+        self.drag.anchor = range.anchor;
+        self.drag.anchor_range = range;
+        self.selection = Some(range);
+    }
+
+    /// Applies an off-thread expanded Word/Line drag focus range.
+    pub fn apply_expanded_selection_drag(
+        &mut self,
+        point: SelectionPoint,
+        focus_expanded: SelectionRange,
+    ) {
+        if !self.drag.active || self.drag.mode != focus_expanded.mode {
+            return;
+        }
+
+        let anchor_range = self.drag.anchor_range;
+
+        let range = if point >= self.drag.anchor {
+            SelectionRange::new(anchor_range.anchor, focus_expanded.focus, self.drag.mode)
+        } else {
+            SelectionRange::new(anchor_range.focus, focus_expanded.anchor, self.drag.mode)
+        };
+
+        self.selection = Some(range);
     }
 
     /// Starts a pointer selection: 1 click = Char (or Alt = Block), 2 = Word, 3+ = Logical Line.
@@ -477,6 +556,35 @@ impl PaneController {
         }
     }
 
+    /// Applies precomputed search matches and their row index (computed off the UI thread) to the
+    /// find bar state, preserving the previously active match when still present.
+    pub fn apply_find_results(
+        &mut self,
+        matches: Vec<SearchMatch>,
+        match_index: Arc<SearchMatchIndex>,
+    ) {
+        if !self.find.open {
+            return;
+        }
+
+        let prev_active = self.find.active_match();
+
+        self.find.matches = matches;
+        self.find.match_index = match_index;
+        self.find.dirty = false;
+
+        if self.find.matches.is_empty() {
+            self.find.active_index = None;
+        } else if let Some(prev) = prev_active
+            && let Some(pos) = self.find.matches.iter().position(|item| *item == prev)
+        {
+            self.find.active_index = Some(pos);
+        } else {
+            // Focus the bottom-most (most recent) match first.
+            self.find.active_index = Some(self.find.matches.len() - 1);
+        }
+    }
+
     /// Re-runs the cached cross-block + live viewport search when the find bar is open.
     pub fn refresh_find(
         &mut self,
@@ -499,31 +607,13 @@ impl PaneController {
             return;
         }
 
-        let prev_active = self.find.active_match();
-
-        self.find.matches =
+        let matches =
             self.search_cache
                 .search(&self.find.query, self.find.options, blocks, reader, frame);
 
-        let mut index = SearchMatchIndex::default();
+        let index = Arc::new(build_search_match_index(&matches));
 
-        for (match_idx, item) in self.find.matches.iter().enumerate() {
-            index.insert(item.location, item.start_col, item.end_col, match_idx);
-        }
-
-        self.find.match_index = Arc::new(index);
-        self.find.dirty = false;
-
-        if self.find.matches.is_empty() {
-            self.find.active_index = None;
-        } else if let Some(prev) = prev_active
-            && let Some(pos) = self.find.matches.iter().position(|item| *item == prev)
-        {
-            self.find.active_index = Some(pos);
-        } else {
-            // Focus the bottom-most (most recent) match first.
-            self.find.active_index = Some(self.find.matches.len() - 1);
-        }
+        self.apply_find_results(matches, index);
     }
 
     pub fn find_next(&mut self) -> Option<SearchMatch> {

@@ -5,8 +5,8 @@ use gpui::{
     TextAlign, TextRun, Window, fill, point, px, quad, size, transparent_black,
 };
 use nmd_terminal::{
-    BlockHandle, BlockPlacement, BlockReader, CursorShape, CursorSnapshot, IncompletePlacement,
-    SelectionRange, SnapshotPlacement, SnapshotRow, UnderlineStyle, compute_run_geometry,
+    BlockPlacement, CursorShape, CursorSnapshot, IncompletePlacement, SelectionRange,
+    SnapshotPlacement, SnapshotRow, UnderlineStyle, compute_run_geometry,
 };
 
 use crate::block_list::BlockChrome;
@@ -546,14 +546,14 @@ pub fn paint_virtual_placeholders_for_row(
     });
 }
 
-/// Paints Kitty graphics stored inside a frozen command block for the visible row slice.
+/// Paints cached Kitty graphics stored inside a frozen command block for the visible row slice,
+/// recording any visible cache misses in `missing_image_ids` without blocking the paint pass.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_frozen_block_images(
     block_id: u64,
-    handle: BlockHandle,
     placements: &[BlockPlacement],
-    reader: &BlockReader,
     frozen_cache: &mut FrozenImageCache,
+    missing_image_ids: &mut Vec<u32>,
     origin_x: f32,
     block_content_top: f32,
     cell_w: f32,
@@ -575,14 +575,16 @@ pub fn paint_frozen_block_images(
             let dest_y = block_content_top + placement.screen_row as f32 * cell_h;
             let dest_h = placement.grid_rows.max(1) as f32 * cell_h;
 
-            // Cull offscreen frozen images before decoding or touching the texture cache.
+            // Cull offscreen frozen images before touching the texture cache or scheduling decode.
             if dest_y + dest_h <= vp_top || dest_y >= vp_bottom {
                 continue;
             }
 
-            let Some(generation) =
-                frozen_cache.load_via_reader(block_id, handle, placement.image_id, reader)
-            else {
+            let Some(generation) = frozen_cache.get(block_id, placement.image_id) else {
+                if !missing_image_ids.contains(&placement.image_id) {
+                    missing_image_ids.push(placement.image_id);
+                }
+
                 continue;
             };
 

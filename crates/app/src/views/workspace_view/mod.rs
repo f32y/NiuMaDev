@@ -64,7 +64,9 @@ use super::terminal_panes::{
 };
 use super::topbar_view::TopbarView;
 use super::{INSET_MARGIN, ShellOverlayState, TerminalControlCommand};
-use crate::app_runtime::{AppRuntime, AttachedChat, DEFAULT_HISTORY_TAIL_SIZE};
+use crate::app_runtime::{
+    AppRuntime, AttachedChat, DEFAULT_HISTORY_TAIL_SIZE, RecoveredChatStream,
+};
 use crate::app_state::{
     ActiveContentSlice, ActiveSurface, AppState, ChatSummary, RIGHT_PANEL_DEFAULT_WIDTH,
     RIGHT_PANEL_MAX_WIDTH, RIGHT_PANEL_MIN_WIDTH, TerminalSummary,
@@ -82,6 +84,7 @@ struct CachedChatEntry {
     pane: Entity<ChatView>,
     attached_live: bool,
     _pane_sub: Subscription,
+    _attach_task: Option<Task<()>>,
     _patch_task: Option<Task<()>>,
 }
 
@@ -1726,22 +1729,23 @@ impl WorkspaceView {
                         let target_turn = jump.turn;
                         let pane_weak = pane.downgrade();
 
+                        let load_fut = bridge.load_history_through_seq(
+                            &target_chat,
+                            before_index,
+                            target_seq_usize,
+                            cx,
+                        );
+
                         self.minimap_jump_task = Some(cx.spawn(async move |_this, cx| {
-                            if let Ok(page) = bridge
-                                .load_history_through_seq(
-                                    &target_chat,
-                                    before_index,
-                                    target_seq_usize,
-                                )
-                                .await
-                            {
-                                let start_index = page.cursor_start_index();
+                            if let Ok(prepared) = load_fut.await {
+                                let start_index = prepared.page.cursor_start_index();
 
                                 let _ = pane_weak.update(cx, |pane, cx| {
-                                    pane.prepend_history_page(
-                                        page.items,
+                                    pane.prepend_history_page_with_preparsed(
+                                        prepared.page.items,
                                         start_index,
-                                        page.total_items,
+                                        prepared.page.total_items,
+                                        prepared.preparsed_markdown,
                                         cx,
                                     );
 
@@ -2272,60 +2276,13 @@ impl WorkspaceView {
             (pane, sub)
         };
 
-        if let Some(AttachedChat::Live {
-            snapshot,
-            patches_rx,
-        }) = bridge.attach_chat_if_active(&chat_id, DEFAULT_HISTORY_TAIL_SIZE)
-        {
-            let has_unloaded_history = snapshot.cursor.start_index > 0;
-            let title = snapshot.slots.title.clone();
-
-            pane.update(cx, |pane, cx| {
-                pane.apply_snapshot(snapshot, cx);
-            });
-
-            let patch_task = self.spawn_patch_pump(chat_id.clone(), pane.clone(), patches_rx, cx);
-
-            if has_unloaded_history {
-                self.spawn_outline_load(bridge.clone(), chat_id.clone(), pane.downgrade(), cx);
-            }
-
-            let snapshot_activity_at_ms = pane.read(cx).latest_activity_at_ms();
-
-            self.cached_views.insert(
-                chat_id.clone(),
-                CachedChatEntry {
-                    pane,
-                    attached_live: true,
-                    _pane_sub: pane_sub,
-                    _patch_task: Some(patch_task),
-                },
-            );
-
-            self.sync_attached_chat_metadata(&chat_id, Some(title), snapshot_activity_at_ms, cx);
-
-            return;
-        }
-
         let pane_weak = pane.downgrade();
-
-        self.cached_views.insert(
-            chat_id.clone(),
-            CachedChatEntry {
-                pane,
-                attached_live: false,
-                _pane_sub: pane_sub,
-                _patch_task: None,
-            },
-        );
-
         let attach_bridge = bridge.clone();
         let attach_chat_id = chat_id.clone();
+        let attach_fut = bridge.attach_chat(&chat_id, DEFAULT_HISTORY_TAIL_SIZE, cx);
 
-        cx.spawn(async move |this, cx| {
-            let attached = attach_bridge
-                .attach_chat(&attach_chat_id, DEFAULT_HISTORY_TAIL_SIZE)
-                .await;
+        let attach_task = cx.spawn(async move |this, cx| {
+            let attached = attach_fut.await;
 
             let _ = this.update(cx, |this, cx| {
                 let Some(pane) = pane_weak.upgrade() else {
@@ -2345,6 +2302,7 @@ impl WorkspaceView {
                     Ok(AttachedChat::Live {
                         snapshot,
                         patches_rx,
+                        preparsed_markdown,
                     }) => {
                         let has_unloaded_history = snapshot.cursor.start_index > 0;
                         let title = snapshot.slots.title.clone();
@@ -2360,7 +2318,11 @@ impl WorkspaceView {
 
                         if !(existing_has_content && incoming_is_empty) {
                             pane.update(cx, |pane, cx| {
-                                pane.apply_snapshot(snapshot, cx);
+                                pane.apply_snapshot_with_preparsed(
+                                    snapshot,
+                                    preparsed_markdown,
+                                    cx,
+                                );
                             });
                         }
 
@@ -2403,8 +2365,18 @@ impl WorkspaceView {
                     }
                 }
             });
-        })
-        .detach();
+        });
+
+        self.cached_views.insert(
+            chat_id,
+            CachedChatEntry {
+                pane,
+                attached_live: false,
+                _pane_sub: pane_sub,
+                _attach_task: Some(attach_task),
+                _patch_task: None,
+            },
+        );
     }
 
     fn spawn_outline_load(
@@ -2414,8 +2386,10 @@ impl WorkspaceView {
         pane_weak: gpui::WeakEntity<ChatView>,
         cx: &mut Context<Self>,
     ) {
+        let outline_fut = bridge.outline(&chat_id, cx);
+
         cx.spawn(async move |_this, cx| {
-            if let Ok(outline) = bridge.outline(&chat_id).await {
+            if let Ok(outline) = outline_fut.await {
                 let _ = pane_weak.update(cx, |pane, cx| {
                     pane.set_outline_entries(outline.entries, cx);
                 });
@@ -2506,75 +2480,63 @@ impl WorkspaceView {
         let pane = entry.pane.clone();
         let revision = pane.read(cx).cursor().revision;
         let bridge = self.store.read(cx).runtime().clone();
-
-        if let Some(missed) = bridge.patches_since(chat_id, revision)
-            && !missed.is_empty()
-        {
-            pane.update(cx, |pane, cx| {
-                pane.apply_patches_batch(&missed, cx);
-            });
-
-            return;
-        }
-
-        if let Some(AttachedChat::Live {
-            snapshot,
-            patches_rx,
-        }) = bridge.attach_chat_if_active(chat_id, DEFAULT_HISTORY_TAIL_SIZE)
-        {
-            pane.update(cx, |pane, cx| {
-                pane.apply_snapshot(snapshot, cx);
-            });
-
-            let task = self.spawn_patch_pump(chat_id.clone(), pane, patches_rx, cx);
-
-            if let Some(entry) = self.cached_views.get_mut(chat_id) {
-                entry.attached_live = true;
-                entry._patch_task = Some(task);
-            }
-
-            return;
-        }
-
         let target_chat_id = chat_id.clone();
         let pane_weak = pane.downgrade();
 
-        cx.spawn(async move |this, cx| {
-            if let Ok(AttachedChat::Live {
-                snapshot,
-                patches_rx,
-            }) = bridge
-                .attach_chat(&target_chat_id, DEFAULT_HISTORY_TAIL_SIZE)
-                .await
-            {
-                let _ = this.update(cx, |this, cx| {
-                    let Some(pane) = pane_weak.upgrade() else {
-                        return;
-                    };
+        let recover_fut =
+            bridge.recover_chat_stream(&target_chat_id, revision, DEFAULT_HISTORY_TAIL_SIZE, cx);
 
-                    let still_matches = this
-                        .cached_views
-                        .get(&target_chat_id)
-                        .is_some_and(|entry| entry.pane == pane);
+        let recover_task = cx.spawn(async move |this, cx| {
+            let Ok(recovered) = recover_fut.await else {
+                return;
+            };
 
-                    if !still_matches {
-                        return;
+            let _ = this.update(cx, |this, cx| {
+                let Some(pane) = pane_weak.upgrade() else {
+                    return;
+                };
+
+                let still_matches = this
+                    .cached_views
+                    .get(&target_chat_id)
+                    .is_some_and(|entry| entry.pane == pane);
+
+                if !still_matches {
+                    return;
+                }
+
+                match recovered {
+                    RecoveredChatStream::Patches(missed) => {
+                        pane.update(cx, |pane, cx| {
+                            pane.apply_patches_batch(&missed, cx);
+                        });
                     }
+                    RecoveredChatStream::Snapshot(attached) => {
+                        let AttachedChat::Live {
+                            snapshot,
+                            patches_rx,
+                            preparsed_markdown,
+                        } = *attached;
 
-                    pane.update(cx, |pane, cx| {
-                        pane.apply_snapshot(snapshot, cx);
-                    });
+                        pane.update(cx, |pane, cx| {
+                            pane.apply_snapshot_with_preparsed(snapshot, preparsed_markdown, cx);
+                        });
 
-                    let task = this.spawn_patch_pump(target_chat_id.clone(), pane, patches_rx, cx);
+                        let task =
+                            this.spawn_patch_pump(target_chat_id.clone(), pane, patches_rx, cx);
 
-                    if let Some(entry) = this.cached_views.get_mut(&target_chat_id) {
-                        entry.attached_live = true;
-                        entry._patch_task = Some(task);
+                        if let Some(entry) = this.cached_views.get_mut(&target_chat_id) {
+                            entry.attached_live = true;
+                            entry._patch_task = Some(task);
+                        }
                     }
-                });
-            }
-        })
-        .detach();
+                }
+            });
+        });
+
+        if let Some(entry) = self.cached_views.get_mut(chat_id) {
+            entry._attach_task = Some(recover_task);
+        }
     }
 
     fn resolve_diff_path(&self, raw_path: &str) -> PathBuf {

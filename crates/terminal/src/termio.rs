@@ -24,7 +24,7 @@ use crate::frame::{FrameStore, PublishedFrame};
 use crate::ghostty::{
     BlockHandle, BlockPlacement, ClipboardKind, CursorShape, GhosttyTerminal, ImageDelta, KeyInput,
     LiveScrollbackMode, MouseEventInput, OptionAsAlt, ProgressReport, TerminalModes,
-    TerminalPalette, encode_focus, mode,
+    TerminalPalette, encode_focus, format_shell_command_for_input, mode,
 };
 use crate::osc133::{CommandCapture, CommandStart, PromptSniffer, SnifferMark};
 #[cfg(windows)]
@@ -80,6 +80,7 @@ pub(crate) enum TermioCmd {
         from_clipboard: bool,
         allow_unsafe: bool,
     },
+    PasteCommand(String),
     Resize(PtySize),
     ScrollDelta(isize),
     ScrollTo(u64),
@@ -1036,6 +1037,15 @@ impl<P: AsyncPty> Termio<P> {
                     if !encoded.is_empty() {
                         self.record_user_input(&encoded);
                         writes.push(Cow::Owned(encoded));
+                    }
+                }
+                TermioCmd::PasteCommand(command) => {
+                    let bracketed = self.ghostty.mode(mode::BRACKETED_PASTE);
+                    let formatted = format_shell_command_for_input(&command, bracketed);
+
+                    if !formatted.is_empty() {
+                        self.record_user_input(&formatted);
+                        writes.push(Cow::Owned(formatted));
                     }
                 }
                 TermioCmd::Resize(size) => {

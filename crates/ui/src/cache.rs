@@ -39,6 +39,10 @@ where
         self.current.len() + self.previous.len()
     }
 
+    pub fn contains_key(&self, key: &K) -> bool {
+        self.current.contains_key(key) || self.previous.contains_key(key)
+    }
+
     pub fn values(&self) -> impl Iterator<Item = &V> {
         self.current.values().chain(self.previous.values())
     }

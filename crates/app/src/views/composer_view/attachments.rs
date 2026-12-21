@@ -203,7 +203,7 @@ impl ComposerView {
         cx.notify();
     }
 
-    pub(super) fn handle_clipboard_media(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) {
+    pub(super) fn handle_clipboard_media(&mut self, item: ClipboardItem, cx: &mut Context<Self>) {
         match classify_clipboard_item(item) {
             ClipboardMediaAction::Paths(paths) => self.attach_paths(paths, cx),
             ClipboardMediaAction::Image(clipboard_img) => {

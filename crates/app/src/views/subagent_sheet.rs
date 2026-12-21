@@ -455,9 +455,10 @@ impl SubagentSheet {
         }
 
         let view_snapshot = opened.snapshot.view;
+        let preparsed_markdown = opened.preparsed_markdown;
 
         self.chat_view.update(cx, |view, cx| {
-            view.apply_snapshot(view_snapshot, cx);
+            view.apply_snapshot_with_preparsed(view_snapshot, preparsed_markdown, cx);
         });
 
         let receiver = opened.handle.take_receiver();
@@ -694,12 +695,13 @@ impl SubagentSheet {
                 }
 
                 match page_snapshot {
-                    Some(snapshot) => {
+                    Some((snapshot, preparsed_markdown)) => {
                         let _ = chat_view_weak.update(async_cx, |view, cx| {
-                            view.prepend_history_page(
+                            view.prepend_history_page_with_preparsed(
                                 snapshot.items,
                                 snapshot.cursor.start_index,
                                 snapshot.cursor.total_items,
+                                preparsed_markdown,
                                 cx,
                             );
                         });

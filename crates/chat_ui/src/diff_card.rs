@@ -235,9 +235,31 @@ pub(crate) fn render_diff_quick_actions(
             tr!(cx, "chat.copy_patch"),
             theme,
             move |_event, window, cx| {
-                let patch = SharedString::from(file_for_copy.to_unified_patch());
+                const ASYNC_PATCH_LINE_THRESHOLD: usize = 256;
 
-                on_copy(patch, window, cx);
+                if file_for_copy.lines.len() <= ASYNC_PATCH_LINE_THRESHOLD {
+                    let patch = SharedString::from(file_for_copy.to_unified_patch());
+
+                    on_copy(patch, window, cx);
+                } else {
+                    let file_bg = file_for_copy.clone();
+                    let on_copy_cb = Rc::clone(&on_copy);
+
+                    window
+                        .spawn(cx, async move |cx| {
+                            let patch = cx
+                                .background_executor()
+                                .spawn(
+                                    async move { SharedString::from(file_bg.to_unified_patch()) },
+                                )
+                                .await;
+
+                            let _ = cx.update(|window, cx| {
+                                on_copy_cb(patch, window, cx);
+                            });
+                        })
+                        .detach();
+                }
             },
         ));
     }

@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::mem;
 use std::ops::Range;
 use std::panic::Location;
 use std::rc::Rc;
@@ -10,11 +11,11 @@ use gpui::{
     Pixels, ScrollEvent, SharedString, Style, Styled, TextRun, Window, fill, list, px, relative,
 };
 use nmd_terminal::{
-    BlockEntry, BlockReader, BlockSnapshot, LiveScrollbackSnapshot, PaneController, PtySize,
+    BlockEntry, BlockHandle, BlockSnapshot, LiveScrollbackSnapshot, PaneController, PtySize,
     PublishedFrame, Rgb, SearchMatchIndex, SearchMatchLocation, SelectionRange, TerminalSession,
 };
 use nmd_ui::TwoGenCache;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::block_list::{
     BlockChrome, ITEM_PAD_ROWS, block_item_px, frozen_item_accent, visible_rows,
@@ -34,14 +35,32 @@ use crate::viewport::{
     bottom_slack, terminal_font, used_live_rows,
 };
 
-const FROZEN_ROW_CACHE_GENERATION_LIMIT: usize = 256;
+const FROZEN_ROW_CACHE_GENERATION_LIMIT: usize = 384;
+const FROZEN_ROW_OVERSCAN: usize = 32;
+const FROZEN_ROW_PREFETCH_MARGIN: usize = 16;
 const LIVE_SCROLLBACK_ROW_CACHE_GENERATION_LIMIT: usize = 256;
 const LIVE_SCROLLBACK_OVERSCAN: usize = 256;
 const LIVE_SCROLLBACK_REFETCH_MARGIN: usize = 64;
 
-type FrozenRowCacheKey = (u64, u64, usize, Rgb, Rgb);
+pub(crate) type FrozenRowCacheKey = (u64, u64, usize, Rgb, Rgb);
 
 type LiveScrollbackRowCacheKey = (u64, usize, u64, Rgb, Rgb);
+
+/// Off-thread frozen-block row read + `DisplayLine` build request queued on paint miss.
+#[derive(Clone, Debug)]
+pub(crate) struct FrozenRowFetchRequest {
+    pub handle: BlockHandle,
+    pub row_range: Range<usize>,
+    pub default_fg: Rgb,
+    pub default_bg: Rgb,
+}
+
+/// Off-thread frozen-block Kitty image decode request queued on paint miss.
+#[derive(Clone, Debug)]
+pub(crate) struct FrozenImageFetchRequest {
+    pub handle: BlockHandle,
+    pub image_ids: Vec<u32>,
+}
 
 /// Bounded two-generation cache of immutable frozen-block `DisplayLine`s so scrolling,
 /// hovering, and selecting in frozen blocks avoid repeated `BlockRef::read_row` + shaping prep.
@@ -60,6 +79,10 @@ impl Default for FrozenRowCache {
 impl FrozenRowCache {
     pub fn get(&mut self, key: FrozenRowCacheKey) -> Option<DisplayLine> {
         self.cache.get_promoted(key).cloned()
+    }
+
+    pub fn contains_key(&self, key: &FrozenRowCacheKey) -> bool {
+        self.cache.contains_key(key)
     }
 
     pub fn insert(&mut self, key: FrozenRowCacheKey, line: DisplayLine) {
@@ -124,6 +147,12 @@ pub struct TerminalRenderState {
     pub shaped_cache: ShapedLineCache,
     pub frozen_images: FrozenImageCache,
     pub frozen_rows: FrozenRowCache,
+    pub frozen_block_cols: FxHashMap<(u64, u64), u16>,
+    pub frozen_fetch_epoch: u64,
+    pub in_flight_frozen_rows: FxHashMap<(u64, u64, Rgb, Rgb), Range<usize>>,
+    pub in_flight_frozen_images: FxHashSet<(u64, u64, u32)>,
+    pub pending_frozen_row_fetches: Vec<FrozenRowFetchRequest>,
+    pub pending_frozen_image_fetches: Vec<FrozenImageFetchRequest>,
     pub live_scrollback_rows: LiveScrollbackRowCache,
     pub last_live_scrollback_request: Option<(Range<usize>, u64)>,
     pub hit_map: FrozenHitMap,
@@ -139,6 +168,12 @@ impl TerminalRenderState {
             shaped_cache: ShapedLineCache::default(),
             frozen_images: FrozenImageCache::new(release),
             frozen_rows: FrozenRowCache::default(),
+            frozen_block_cols: FxHashMap::default(),
+            frozen_fetch_epoch: 0,
+            in_flight_frozen_rows: FxHashMap::default(),
+            in_flight_frozen_images: FxHashSet::default(),
+            pending_frozen_row_fetches: Vec::new(),
+            pending_frozen_image_fetches: Vec::new(),
             live_scrollback_rows: LiveScrollbackRowCache::default(),
             last_live_scrollback_request: None,
             hit_map: FrozenHitMap::default(),
@@ -151,6 +186,12 @@ impl TerminalRenderState {
     pub fn invalidate_theme(&mut self) {
         self.frame_cache.invalidate_theme();
         self.frozen_rows.clear();
+        self.frozen_block_cols.clear();
+
+        self.frozen_fetch_epoch = self.frozen_fetch_epoch.wrapping_add(1);
+
+        self.in_flight_frozen_rows.clear();
+        self.pending_frozen_row_fetches.clear();
         self.live_scrollback_rows.clear();
     }
 
@@ -450,7 +491,6 @@ struct BlockListFrameSnapshot {
     live_rows: usize,
     live_scrollback_rows: usize,
     has_active_command: bool,
-    block_reader: BlockReader,
 }
 
 /// Command-block list canvas backed by GPUI's `ListState` (`FollowMode::Tail`).
@@ -470,7 +510,6 @@ impl BlockListElement {
         live_rows: usize,
         has_active_command: bool,
     ) -> Self {
-        let block_reader = input.session.block_reader().clone();
         let live_scrollback_rows = input.frame.live_scrollback_rows();
 
         let snapshot = Rc::new(BlockListFrameSnapshot {
@@ -478,7 +517,6 @@ impl BlockListElement {
             live_rows,
             live_scrollback_rows,
             has_active_command,
-            block_reader,
         });
 
         let item_input = Rc::clone(&input);
@@ -614,8 +652,29 @@ impl Element for BlockListElement {
             });
         }
 
-        // 2. Paint masked list items.
+        // 2. Paint masked list items (strictly non-blocking on frozen caches).
         self.list_element.paint(window, cx);
+
+        // Flush any frozen row/image cache misses collected during paint onto a deferred
+        // background fetch pass so `paint()` itself never acquires `BlockRef` or decodes pixels.
+        let (row_reqs, img_reqs) = {
+            let mut state = self.input.render_state.borrow_mut();
+
+            (
+                mem::take(&mut state.pending_frozen_row_fetches),
+                mem::take(&mut state.pending_frozen_image_fetches),
+            )
+        };
+
+        if !row_reqs.is_empty() || !img_reqs.is_empty() {
+            let pane_weak = self.input.pane.downgrade();
+
+            cx.defer(move |cx| {
+                let _ = pane_weak.update(cx, |pane, cx| {
+                    pane.dispatch_frozen_fetches(row_reqs, img_reqs, cx);
+                });
+            });
+        }
 
         // 3. Paint full-width 4px status accent bars and cached top-right block headers outside list clip.
         {
@@ -845,11 +904,13 @@ impl Element for BlockListItemElement {
             let default_fg = self.input.frame.colors.fg;
             let default_bg = self.input.frame.colors.bg;
 
-            // Serve visible immutable frozen rows from cache; acquire the BlockRef lazily only on miss.
+            // Paint is strictly non-blocking: serve visible immutable frozen rows from cache,
+            // leaving misses as canvas background placeholders while queueing an off-thread
+            // overscan fetch (`±32` rows) via `cx.defer` after the list paints.
             let mut built_rows: Vec<(usize, DisplayLine)> =
                 Vec::with_capacity(prepaint.visible_row_range.len());
 
-            let mut acquired = None;
+            let mut any_visible_miss = false;
 
             for local_row in prepaint.visible_row_range.clone() {
                 let cache_key = (
@@ -862,41 +923,79 @@ impl Element for BlockListItemElement {
 
                 if let Some(cached) = state_ref.frozen_rows.get(cache_key) {
                     built_rows.push((local_row, cached));
-
-                    continue;
-                }
-
-                if acquired.is_none() {
-                    let Some(block_ref) = self.snapshot.block_reader.acquire(entry.handle) else {
-                        return;
-                    };
-
-                    let palette = self.snapshot.block_reader.palette();
-                    let block_cols = block_ref.cols();
-
-                    acquired = Some((block_ref, palette, block_cols));
-                }
-
-                if let Some((block_ref, palette, block_cols)) = &acquired
-                    && let Ok(Some(snapshot_row)) = block_ref.read_row(local_row, palette)
-                {
-                    let display = build_display_line(
-                        &snapshot_row,
-                        *block_cols,
-                        default_fg,
-                        default_bg,
-                        None,
-                        (default_bg, default_fg),
-                    );
-
-                    state_ref.frozen_rows.insert(cache_key, display.clone());
-                    built_rows.push((local_row, display));
+                } else {
+                    any_visible_miss = true;
                 }
             }
 
-            let paint_cols = acquired.as_ref().map_or(cols, |(_, _, c)| *c);
+            let vis_start = prepaint.visible_row_range.start.min(entry.rows);
+            let vis_end = prepaint.visible_row_range.end.min(entry.rows);
 
-            drop(acquired);
+            let needs_overscan_prefetch = !any_visible_miss
+                && vis_start < vis_end
+                && ((vis_start > 0 && {
+                    let probe = vis_start.saturating_sub(FROZEN_ROW_PREFETCH_MARGIN);
+
+                    !state_ref.frozen_rows.contains_key(&(
+                        block_id,
+                        block_generation,
+                        probe,
+                        default_fg,
+                        default_bg,
+                    ))
+                }) || (vis_end < entry.rows && {
+                    let probe = vis_end
+                        .saturating_add(FROZEN_ROW_PREFETCH_MARGIN)
+                        .min(entry.rows)
+                        .saturating_sub(1);
+
+                    !state_ref.frozen_rows.contains_key(&(
+                        block_id,
+                        block_generation,
+                        probe,
+                        default_fg,
+                        default_bg,
+                    ))
+                }));
+
+            if (any_visible_miss || needs_overscan_prefetch) && vis_start < vis_end {
+                let desired_start = vis_start.saturating_sub(FROZEN_ROW_OVERSCAN);
+                let desired_end = vis_end.saturating_add(FROZEN_ROW_OVERSCAN).min(entry.rows);
+                let flight_key = (block_id, block_generation, default_fg, default_bg);
+
+                let already_covered = state_ref
+                    .in_flight_frozen_rows
+                    .get(&flight_key)
+                    .is_some_and(|active| {
+                        active.start <= desired_start && active.end >= desired_end
+                    });
+
+                if !already_covered {
+                    let merged = match state_ref.in_flight_frozen_rows.get(&flight_key) {
+                        Some(existing) => {
+                            existing.start.min(desired_start)..existing.end.max(desired_end)
+                        }
+                        None => desired_start..desired_end,
+                    };
+
+                    state_ref.in_flight_frozen_rows.insert(flight_key, merged);
+
+                    state_ref
+                        .pending_frozen_row_fetches
+                        .push(FrozenRowFetchRequest {
+                            handle: entry.handle,
+                            row_range: desired_start..desired_end,
+                            default_fg,
+                            default_bg,
+                        });
+                }
+            }
+
+            let paint_cols = state_ref
+                .frozen_block_cols
+                .get(&(block_id, block_generation))
+                .copied()
+                .unwrap_or(cols);
 
             for (local_row, line) in &built_rows {
                 let row_matches =
@@ -947,12 +1046,13 @@ impl Element for BlockListItemElement {
             }
 
             if !entry.placements.is_empty() {
+                let mut missing_image_ids = Vec::new();
+
                 paint_frozen_block_images(
-                    entry.handle.id(),
-                    entry.handle,
+                    block_id,
                     &entry.placements,
-                    &self.snapshot.block_reader,
                     &mut state_ref.frozen_images,
+                    &mut missing_image_ids,
                     origin_x,
                     prepaint.content_top,
                     cell.width_px,
@@ -960,6 +1060,21 @@ impl Element for BlockListItemElement {
                     viewport_bounds,
                     window,
                 );
+
+                missing_image_ids.retain(|&image_id| {
+                    state_ref
+                        .in_flight_frozen_images
+                        .insert((block_id, block_generation, image_id))
+                });
+
+                if !missing_image_ids.is_empty() {
+                    state_ref
+                        .pending_frozen_image_fetches
+                        .push(FrozenImageFetchRequest {
+                            handle: entry.handle,
+                            image_ids: missing_image_ids,
+                        });
+                }
             }
         }
     }

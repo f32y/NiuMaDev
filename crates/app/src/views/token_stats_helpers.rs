@@ -206,11 +206,6 @@ pub(crate) fn format_session_timestamp(iso: Option<&str>, locale: ResolvedLocale
     raw.to_string()
 }
 
-/// Returns today's local `YYYY-MM-DD` date key.
-pub(crate) fn today_local_date_key() -> String {
-    Local::now().date_naive().format("%Y-%m-%d").to_string()
-}
-
 /// Returns the daily entry matching `anchor_date` (or today in local time) if present.
 pub(crate) fn get_today_day_entry(
     snapshot: &TokenUsageSnapshot,

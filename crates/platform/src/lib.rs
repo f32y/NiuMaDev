@@ -6,6 +6,7 @@ pub use self::process::{ProcessTracker, configure_no_window};
 
 pub mod blocking;
 pub mod dirs;
+pub mod fonts;
 pub mod fs;
 pub mod ipc;
 pub mod locale;

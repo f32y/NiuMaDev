@@ -430,13 +430,15 @@ impl FeedView {
             let bridge = self.store.read(cx).runtime().clone();
             let target_chat = chat.chat_id.clone();
 
-            Some(Rc::new(move |_window: &mut Window, _cx: &mut App| {
-                let _ = bridge.respond_permission(
-                    &target_chat,
-                    &req_id,
+            Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
+                bridge.respond_permission(
+                    target_chat.clone(),
+                    req_id.clone(),
                     PermissionDecision::Selected {
                         option_id: opt_id.clone(),
                     },
+                    cx,
+                    |_, _| {},
                 );
             }) as FeedCardAction)
         } else if chat.activity.plan_artifact_awaiting_review {
@@ -458,7 +460,7 @@ impl FeedView {
                 let target_chat = chat.chat_id.clone();
                 let opt_id = chat.activity.pending_deny_option_id.clone();
 
-                Some(Rc::new(move |_window: &mut Window, _cx: &mut App| {
+                Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
                     let decision = match &opt_id {
                         Some(id) => PermissionDecision::Selected {
                             option_id: id.clone(),
@@ -466,7 +468,13 @@ impl FeedView {
                         None => PermissionDecision::Cancelled,
                     };
 
-                    let _ = bridge.respond_permission(&target_chat, &req_id, decision);
+                    bridge.respond_permission(
+                        target_chat.clone(),
+                        req_id.clone(),
+                        decision,
+                        cx,
+                        |_, _| {},
+                    );
                 }) as FeedCardAction)
             } else {
                 None

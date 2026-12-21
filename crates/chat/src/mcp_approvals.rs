@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use nmd_base::format::{collapse_whitespace, truncate_chars_bounded};
 use nmd_protocol::chat::{
@@ -8,6 +9,7 @@ use nmd_protocol::chat::{
 use nmd_storage::DbRead;
 use nmd_storage::mcp::{McpServerApproval, PersistedMcpApprovals, normalize_mcp_server_key};
 use serde_json::{Map, Value};
+use tokio::sync::watch;
 use tracing::warn;
 
 const ACP_MCP_WRAPPER_TOOLS: &[&str] = &[
@@ -307,9 +309,24 @@ pub fn inject_client_mcp_permission_options(
 }
 
 /// Process-wide in-memory mirror of persisted "Always allow" MCP server approvals.
-#[derive(Clone, Debug, Default)]
+///
+/// Publishes immutable `Arc<[McpServerApproval]>` snapshots over a `tokio::sync::watch`
+/// channel on every mutation so UI views read and subscribe lock-free.
+#[derive(Debug)]
 pub struct McpApprovalStore {
     always_allowed: BTreeMap<String, McpServerApproval>,
+    snapshot_tx: watch::Sender<Arc<[McpServerApproval]>>,
+}
+
+impl Default for McpApprovalStore {
+    fn default() -> Self {
+        let (snapshot_tx, _) = watch::channel(Arc::from([]));
+
+        Self {
+            always_allowed: BTreeMap::new(),
+            snapshot_tx,
+        }
+    }
 }
 
 impl McpApprovalStore {
@@ -320,9 +337,19 @@ impl McpApprovalStore {
     pub fn from_persisted(persisted: PersistedMcpApprovals) -> Self {
         let mut store = Self::new();
 
+        store.replace_with_persisted(persisted);
+
+        store
+    }
+
+    /// Replaces the in-memory approvals from persisted records while preserving existing
+    /// `watch` subscribers and publishing the refreshed snapshot.
+    pub fn replace_with_persisted(&mut self, persisted: PersistedMcpApprovals) {
+        self.always_allowed.clear();
+
         for entry in persisted.always_allowed_servers {
             if let Some(key) = normalize_mcp_server_key(&entry.server_name) {
-                store.always_allowed.insert(
+                self.always_allowed.insert(
                     key,
                     McpServerApproval {
                         server_name: entry.server_name.trim().to_string(),
@@ -332,9 +359,10 @@ impl McpApprovalStore {
             }
         }
 
-        store
+        self.publish_snapshot();
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn load_from_db(db: DbRead<'_>) -> Self {
         match db.get_mcp_approvals() {
             Ok(persisted) => Self::from_persisted(persisted),
@@ -344,6 +372,16 @@ impl McpApprovalStore {
                 Self::new()
             }
         }
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<Arc<[McpServerApproval]>> {
+        self.snapshot_tx.subscribe()
+    }
+
+    fn publish_snapshot(&self) {
+        let next: Arc<[McpServerApproval]> = self.list_approvals().into();
+
+        self.snapshot_tx.send_replace(next);
     }
 
     pub fn is_always_allowed(&self, server_name: &str) -> bool {
@@ -364,14 +402,21 @@ impl McpApprovalStore {
         };
 
         self.always_allowed.insert(key, record.clone());
+        self.publish_snapshot();
 
         Some(record)
     }
 
     pub fn revoke_always_allow(&mut self, server_name: &str) -> bool {
-        normalize_mcp_server_key(server_name)
+        let removed = normalize_mcp_server_key(server_name)
             .and_then(|key| self.always_allowed.remove(&key))
-            .is_some()
+            .is_some();
+
+        if removed {
+            self.publish_snapshot();
+        }
+
+        removed
     }
 
     pub fn clear_all(&mut self) -> bool {
@@ -380,6 +425,7 @@ impl McpApprovalStore {
         }
 
         self.always_allowed.clear();
+        self.publish_snapshot();
 
         true
     }
@@ -968,5 +1014,35 @@ mod tests {
 
         assert_eq!(empty.title, "fastsh/run");
         assert_eq!(empty.input_text, None);
+    }
+
+    #[test]
+    fn approval_store_watch_channel_tracks_hydrate_grant_revoke_and_clear() {
+        let mut store = McpApprovalStore::new();
+
+        let rx = store.subscribe();
+
+        assert!(rx.borrow().is_empty());
+
+        store.replace_with_persisted(PersistedMcpApprovals {
+            always_allowed_servers: vec![McpServerApproval {
+                server_name: "fastsh".to_string(),
+                approved_at_ms: 100,
+            }],
+        });
+
+        assert_eq!(rx.borrow().len(), 1);
+        assert_eq!(rx.borrow()[0].server_name, "fastsh");
+
+        store.grant_always_allow("renderdoc", 200);
+
+        assert_eq!(rx.borrow().len(), 2);
+
+        assert!(store.revoke_always_allow("fastsh"));
+        assert_eq!(rx.borrow().len(), 1);
+        assert_eq!(rx.borrow()[0].server_name, "renderdoc");
+
+        assert!(store.clear_all());
+        assert!(rx.borrow().is_empty());
     }
 }

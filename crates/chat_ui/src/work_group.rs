@@ -490,7 +490,9 @@ fn render_work_step(
             status,
             exit_code,
             input,
+            input_display,
             output,
+            output_display,
             images,
         } => {
             let is_open = ctx.expanded_steps.is_open(id);
@@ -605,8 +607,10 @@ fn render_work_step(
                     body = body.child(render_tool_io_box(
                         id,
                         input.as_ref(),
+                        input_display.as_ref(),
                         tr!(cx, "chat.command_label"),
                         output.as_ref(),
+                        output_display.as_ref(),
                         images.is_empty(),
                         typo,
                         ctx,
@@ -901,7 +905,9 @@ fn render_work_step(
             label,
             status,
             input,
+            input_display,
             output,
+            output_display,
             images,
             local_image_paths,
         } => {
@@ -1018,8 +1024,10 @@ fn render_work_step(
                     body = body.child(render_tool_io_box(
                         id,
                         input.as_ref(),
+                        input_display.as_ref(),
                         tr!(cx, "chat.input_label"),
                         output.as_ref(),
+                        output_display.as_ref(),
                         false,
                         typo,
                         ctx,
@@ -1159,8 +1167,10 @@ fn render_selectable_mono_text(
 fn render_tool_io_box(
     id: &SharedString,
     input: Option<&SharedString>,
+    input_display: Option<&SharedString>,
     input_label: SharedString,
     output: Option<&SharedString>,
+    output_display: Option<&SharedString>,
     show_no_output_placeholder: bool,
     typo: WorkGroupTypography,
     ctx: &WorkGroupRenderContext<'_>,
@@ -1193,7 +1203,10 @@ fn render_tool_io_box(
         .overflow_hidden();
 
     if let Some(input_text) = input {
-        let display_input = format_tool_input_display(input_text);
+        let display_input = input_display
+            .cloned()
+            .unwrap_or_else(|| format_tool_input_display(input_text));
+
         let input_el = render_selectable_mono_text(display_input, ctx);
 
         let copy_btn = render_io_copy_button(
@@ -1239,7 +1252,10 @@ fn render_tool_io_box(
     }
 
     if let Some(output_text) = output {
-        let display_output = format_command_output_display(output_text);
+        let display_output = output_display
+            .cloned()
+            .unwrap_or_else(|| format_command_output_display(output_text));
+
         let output_el = render_selectable_mono_text(display_output, ctx);
 
         let copy_btn = render_io_copy_button(

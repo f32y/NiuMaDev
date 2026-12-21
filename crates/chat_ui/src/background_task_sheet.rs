@@ -61,6 +61,8 @@ pub struct BackgroundTaskSheet {
     task: BackgroundTask,
     lines: Rc<[LogLine]>,
     last_snapshot_sig: Option<(usize, usize, usize, bool)>,
+    flatten_seq: u64,
+    flatten_task: Option<Task<()>>,
     last_polled_elapsed_secs: u64,
     truncated: bool,
     command_expanded: bool,
@@ -134,6 +136,8 @@ impl BackgroundTaskSheet {
             task,
             lines: Rc::from([]),
             last_snapshot_sig: None,
+            flatten_seq: 0,
+            flatten_task: None,
             last_polled_elapsed_secs: 0,
             truncated: false,
             command_expanded: false,
@@ -210,6 +214,8 @@ impl BackgroundTaskSheet {
         self.task = task;
         self.lines = Rc::from([]);
         self.last_snapshot_sig = None;
+        self.flatten_seq = self.flatten_seq.wrapping_add(1);
+        self.flatten_task = None;
         self.last_polled_elapsed_secs = 0;
         self.truncated = false;
         self.command_expanded = false;
@@ -271,12 +277,42 @@ impl BackgroundTaskSheet {
             return;
         }
 
-        let next_lines = flatten_output_lines(&snapshot);
+        self.flatten_seq = self.flatten_seq.wrapping_add(1);
+
+        let seq = self.flatten_seq;
+        let target_id = self.task.task_id.clone();
+        let truncated = snapshot.truncated;
+
+        self.flatten_task = Some(cx.spawn(async move |this, cx| {
+            let next_lines = cx
+                .background_executor()
+                .spawn(async move { flatten_output_lines(&snapshot) })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                if this.flatten_seq != seq || this.task.task_id != target_id {
+                    return;
+                }
+
+                this.flatten_task = None;
+
+                this.apply_flattened_output(sig, truncated, next_lines, cx);
+            });
+        }));
+    }
+
+    fn apply_flattened_output(
+        &mut self,
+        sig: (usize, usize, usize, bool),
+        truncated: bool,
+        next_lines: Vec<LogLine>,
+        cx: &mut Context<Self>,
+    ) {
         let prev_len = self.lines.len();
         let next_len = next_lines.len();
 
         let same_tail = prev_len == next_len
-            && self.truncated == snapshot.truncated
+            && self.truncated == truncated
             && self
                 .lines
                 .last()
@@ -292,7 +328,7 @@ impl BackgroundTaskSheet {
         let was_following = self.list_state.is_following_tail() || prev_len == 0;
 
         self.lines = Rc::from(next_lines);
-        self.truncated = snapshot.truncated;
+        self.truncated = truncated;
 
         if next_len >= prev_len {
             self.list_state

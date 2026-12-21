@@ -85,7 +85,7 @@ use self::settings_dialog::SettingsDialog;
 use self::settings_helpers::OverlayToastExt;
 use self::sidebar_view::{SidebarEvent, SidebarView};
 use self::topbar_view::{TopbarEvent, TopbarLeftCluster, TopbarRightCluster, TopbarView};
-use crate::app_runtime::AppRuntime;
+use crate::app_runtime::{AppRuntime, HydratedShellState};
 use crate::app_state::{
     ActiveSurface, AppState, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
     ShellLayoutSlice, TerminalSummary, display_chat_title, is_chat_busy,
@@ -145,6 +145,7 @@ pub struct MainView {
 
 impl MainView {
     /// Creates the root view with a caller-supplied `AppRuntime` (used by isolated tests).
+    #[cfg(test)]
     pub fn new_with_bridge(
         started_at: Instant,
         bridge: AppRuntime,
@@ -156,10 +157,53 @@ impl MainView {
         Self::new_with_bridge_and_updater_config(started_at, bridge, updater_config, window, cx)
     }
 
+    /// Creates the root view with a pre-hydrated shell state produced off the UI thread.
+    pub fn new_with_hydrated_bridge(
+        started_at: Instant,
+        bridge: AppRuntime,
+        hydrated: HydratedShellState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let updater_config = UpdaterRuntimeConfig::for_app(bridge.data_dir());
+
+        Self::new_with_hydrated_bridge_and_updater_config(
+            started_at,
+            bridge,
+            hydrated,
+            updater_config,
+            window,
+            cx,
+        )
+    }
+
     /// Creates the root view with a caller-supplied `AppRuntime` and `UpdaterRuntimeConfig`.
+    #[cfg(test)]
     pub fn new_with_bridge_and_updater_config(
         started_at: Instant,
         bridge: AppRuntime,
+        updater_config: UpdaterRuntimeConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let hydrated = bridge
+            .hydrate_initial_state()
+            .expect("initial SQLite shell state should hydrate");
+
+        Self::new_with_hydrated_bridge_and_updater_config(
+            started_at,
+            bridge,
+            hydrated,
+            updater_config,
+            window,
+            cx,
+        )
+    }
+
+    fn new_with_hydrated_bridge_and_updater_config(
+        started_at: Instant,
+        bridge: AppRuntime,
+        hydrated: HydratedShellState,
         updater_config: UpdaterRuntimeConfig,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -168,10 +212,6 @@ impl MainView {
         let initial_visible = window.is_visible();
         let initial_active = window.is_window_active();
         let initial_refresh_interval = window.refresh_interval(cx);
-
-        let hydrated = bridge
-            .hydrate_initial_state()
-            .expect("initial SQLite shell state should hydrate");
 
         let store = cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, appearance, cx));
 

@@ -579,6 +579,7 @@ fn render_question_prompt_markdown(
         local_media_epoch: 0,
         auto_load_external_images: false,
         message_image_gallery: None,
+        resolved_markdown_images: None,
         expanded_code_blocks: &draft.expanded_code_blocks,
         markdown_view_toggles: None,
         selection: None,

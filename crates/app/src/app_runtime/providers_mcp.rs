@@ -57,24 +57,42 @@ impl AppRuntime {
         });
     }
 
-    pub fn list_always_allowed_mcp_servers(&self) -> Vec<McpServerApproval> {
-        self.inner.chat_runtime.list_always_allowed_mcp_servers()
+    /// Lock-free snapshot of currently always-allowed MCP servers.
+    pub fn always_allowed_mcp_servers(&self) -> Arc<[McpServerApproval]> {
+        self.inner.chat_runtime.always_allowed_mcp_servers()
     }
 
-    pub async fn revoke_mcp_server_approval(&self, server_name: &str) -> Result<bool> {
-        Ok(self
-            .inner
-            .chat_runtime
-            .revoke_mcp_server_approval(server_name)
-            .await?)
+    /// Lock-free subscription to always-allowed MCP server approval updates.
+    pub fn subscribe_mcp_approvals(&self) -> watch::Receiver<Arc<[McpServerApproval]>> {
+        self.inner.chat_runtime.subscribe_mcp_approvals()
     }
 
-    pub async fn clear_all_mcp_server_approvals(&self) -> Result<bool> {
-        Ok(self
-            .inner
-            .chat_runtime
-            .clear_all_mcp_server_approvals()
-            .await?)
+    pub fn revoke_mcp_server_approval(
+        &self,
+        server_name: &str,
+        cx: &App,
+    ) -> impl Future<Output = Result<bool>> + 'static + use<> {
+        let runtime = Arc::clone(&self.inner.chat_runtime);
+        let server_name = server_name.to_string();
+
+        let task = Tokio::spawn(cx, async move {
+            Ok(runtime.revoke_mcp_server_approval(&server_name).await?)
+        });
+
+        async move { task.await.context("revoke MCP approval task failed")? }
+    }
+
+    pub fn clear_all_mcp_server_approvals(
+        &self,
+        cx: &App,
+    ) -> impl Future<Output = Result<bool>> + 'static + use<> {
+        let runtime = Arc::clone(&self.inner.chat_runtime);
+
+        let task = Tokio::spawn(cx, async move {
+            Ok(runtime.clear_all_mcp_server_approvals().await?)
+        });
+
+        async move { task.await.context("clear MCP approvals task failed")? }
     }
 
     pub fn discover_external_mcp(
@@ -157,6 +175,27 @@ impl AppRuntime {
             let saved = task
                 .await
                 .map_err(|err| anyhow!("Save provider task failed: {err}"))??;
+
+            Ok(saved)
+        }
+    }
+
+    pub fn save_providers_batch(
+        &self,
+        submitted: Vec<ProviderConfig>,
+        cx: &App,
+    ) -> impl Future<Output = Result<Vec<ProviderConfig>>> + 'static + use<> {
+        let runtime = Arc::clone(&self.inner.chat_runtime);
+
+        let task = Tokio::spawn(
+            cx,
+            async move { runtime.save_providers_batch(&submitted).await },
+        );
+
+        async move {
+            let saved = task
+                .await
+                .map_err(|err| anyhow!("Batch save providers task failed: {err}"))??;
 
             Ok(saved)
         }

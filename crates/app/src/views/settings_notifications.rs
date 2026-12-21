@@ -128,6 +128,7 @@ pub(crate) struct NotificationsSettingsPanel {
     overlays: Entity<ShellOverlayState>,
     focus_handle: FocusHandle,
     local_timezone: String,
+    local_timezone_loaded: bool,
     remote_status: Option<RemoteHostStatus>,
     last_settings_revision: u64,
     time_slots: [QuietTimeSlotState; 2],
@@ -222,7 +223,8 @@ impl NotificationsSettingsPanel {
             store,
             overlays,
             focus_handle: cx.focus_handle(),
-            local_timezone: resolve_local_timezone(),
+            local_timezone: String::new(),
+            local_timezone_loaded: false,
             remote_status: None,
             last_settings_revision,
             time_slots,
@@ -236,6 +238,31 @@ impl NotificationsSettingsPanel {
 
         self.sync_time_inputs_from_store(cx);
         self.refresh_remote_status(cx);
+        self.ensure_local_timezone_loaded(cx);
+    }
+
+    fn ensure_local_timezone_loaded(&mut self, cx: &mut Context<Self>) {
+        if self.local_timezone_loaded {
+            return;
+        }
+
+        self.local_timezone_loaded = true;
+
+        cx.spawn(async move |this, cx| {
+            let tz = cx
+                .background_executor()
+                .spawn(async move { resolve_local_timezone() })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                if this.local_timezone != tz {
+                    this.local_timezone = tz;
+
+                    this.notify_if_active(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn flush_pending_saves(&mut self, cx: &mut Context<Self>) {

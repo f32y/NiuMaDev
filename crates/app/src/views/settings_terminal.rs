@@ -16,7 +16,9 @@ use nmd_protocol::terminal::{
     TERMINAL_COLOR_SCHEME_FOLLOW_APP, TERMINAL_PROFILE_NAME_MAX_LEN, TerminalPreferencesPatch,
     TerminalProfile, TerminalProfileIcon, TerminalProfileSource, TerminalPromptPosition,
 };
-use nmd_terminal::{detect_terminal_profiles, format_args, parse_args, resolve_default_shell};
+use nmd_terminal::{
+    detect_terminal_profiles, format_args, parse_args, resolve_effective_default_profile,
+};
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_terminal_ui::terminal_theme::list_all_terminal_color_schemes;
 use nmd_ui::{
@@ -379,10 +381,23 @@ impl TerminalSettingsPanel {
     }
 
     fn create_new_profile(&mut self, cx: &mut Context<Self>) {
+        let default_command = {
+            let store = self.store.read(cx);
+            let merged = store.merged_terminal_profiles();
+
+            resolve_effective_default_profile(
+                &merged,
+                store.preferences().terminal.default_profile_id.as_ref(),
+            )
+            .map(|p| p.command.clone())
+            .filter(|cmd| !cmd.trim().is_empty())
+            .unwrap_or_default()
+        };
+
         let new_profile = TerminalProfile {
             id: TerminalProfileId::from(format!("custom-{}", Uuid::new_v4())),
             name: tr!(cx, "terminal_settings.new_profile").to_string(),
-            command: resolve_default_shell(),
+            command: default_command,
             args: Vec::new(),
             starting_directory: None,
             env: BTreeMap::new(),

@@ -113,8 +113,11 @@ pub enum MarkdownBlock {
     Image {
         alt: SharedString,
         src: SharedString,
+        src_digest: Option<ContentDigest>,
         dark_src: Option<SharedString>,
+        dark_src_digest: Option<ContentDigest>,
         light_src: Option<SharedString>,
+        light_src_digest: Option<ContentDigest>,
         href: Option<SharedString>,
         authored_width_px: Option<u32>,
         authored_height_px: Option<u32>,
@@ -740,6 +743,7 @@ mod tests {
                 href: None,
                 authored_width_px: Some(420),
                 authored_height_px: Some(240),
+                ..
             } if alt.as_ref() == "Architecture & Flow"
                 && src.as_ref() == "./arch.png"
                 && dark_src.as_deref() == Some("./arch-dark.png")

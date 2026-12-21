@@ -10,7 +10,7 @@ pub use crate::block_list::{
 pub use crate::blocks::{BlockEntry, BlockMeta, BlockSnapshot};
 pub use crate::controller::{
     AutoScrollDir, FindState, KeyGuardDecision, PaneController, SearchMatchIndex,
-    SelectionDragState, WheelOutcome,
+    SelectionDragState, WheelOutcome, build_search_match_index,
 };
 pub use crate::format::{
     find_terminal_profile, format_terminal_context_for_agent, resolve_terminal_display_title,
@@ -30,7 +30,10 @@ pub use crate::ghostty::{
     TerminalPalette, UnderlineStyle, VtError, VtResult, compute_run_geometry, encode_focus,
     encode_paste, format_shell_command_for_input, is_paste_safe,
 };
-pub use crate::links::{LinkTarget, ResolvedLink, RowLinkInput, RowSegment, resolve_link};
+pub use crate::links::{
+    LinkCandidate, LinkTarget, ResolvedLink, RowLinkInput, RowSegment, parse_link_candidate,
+    resolve_existing_file, resolve_link,
+};
 pub use crate::osc133::{
     CommandCapture, CommandStart, PromptRegion, PromptSniffer, SnifferMark, render_command_echo,
 };

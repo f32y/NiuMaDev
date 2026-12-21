@@ -25,6 +25,7 @@ mod window;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::env;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -127,13 +128,11 @@ fn main() -> ExitCode {
         );
     }
 
-    cleanup_startup_update(Some(&data_dir.join("updates")));
-
     if let Some(action) = argv_action {
         enqueue_cli_action(action);
     }
 
-    run_application(started_at);
+    run_application(started_at, data_dir);
 
     ExitCode::SUCCESS
 }
@@ -159,7 +158,7 @@ fn run_inline_mcp_stdio_bridge(endpoint_url: String, bearer_token: String) -> Ex
 }
 
 /// Boots the GPUI desktop event loop, Tokio executor bridge, and main window.
-fn run_application(started_at: Instant) {
+fn run_application(started_at: Instant, data_dir: PathBuf) {
     // Set the Windows AppUserModelID before GPUI creates any window so taskbar grouping and
     // native Toast notifications share the NiuMaDev identity and embedded icon.
     notifications::init_os_notifications();
@@ -202,10 +201,19 @@ fn run_application(started_at: Instant) {
         notifications::warm_os_notification_identity(cx);
         ipc::spawn_ipc_server(cx);
         nmd_ui::init(cx, WindowAppearance::Light);
+        app_state::probe_platform_default_fonts_async(cx);
         nmd_i18n::UiLocale::init(cx, detect_os_system_locale());
         app_state::sync_ui_labels(cx);
         menus::register_app_actions(cx);
         shortcuts::apply_keybindings(&BTreeMap::new(), cx);
+
+        let updates_dir = data_dir.join("updates");
+
+        cx.background_executor()
+            .spawn(async move {
+                cleanup_startup_update(Some(&updates_dir));
+            })
+            .detach();
 
         cx.set_smooth_wheel_scrolling(true);
 

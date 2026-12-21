@@ -617,19 +617,25 @@ impl ChatView {
 
         self.update_drag_focus(pos, cx);
 
-        let text = self.selected_text();
-
-        if self
-            .selection
-            .as_ref()
-            .is_some_and(|sel| !sel.is_collapsed())
-            && !text.trim().is_empty()
+        if let Some(selection) = self.selection.as_ref()
+            && !selection.is_collapsed()
         {
-            self.selection_menu_open = true;
+            let (selected_text, _, _) = self.resolve_selection_snapshot(selection);
 
-            self.clear_selection_context_menu();
+            if !selected_text.trim().is_empty() {
+                self.selection_menu_open = true;
 
-            window.focus(&self.focus_handle, cx);
+                self.clear_selection_context_menu();
+
+                window.focus(&self.focus_handle, cx);
+            } else {
+                self.selection = None;
+                self.selection_menu_open = false;
+
+                self.clear_selection_context_menu();
+
+                cx.emit(ChatViewEvent::FocusComposer);
+            }
         } else {
             self.selection = None;
             self.selection_menu_open = false;
@@ -849,12 +855,9 @@ impl ChatView {
             && key.eq_ignore_ascii_case("c")
             && !event.keystroke.modifiers.alt
             && !event.keystroke.modifiers.shift
-            && self
-                .selection
-                .as_ref()
-                .is_some_and(|sel| !sel.is_collapsed())
+            && let Some(selection) = self.selection.as_ref().filter(|sel| !sel.is_collapsed())
         {
-            let text = self.selected_text();
+            let (text, _, _) = self.resolve_selection_snapshot(selection);
 
             if !text.is_empty() {
                 cx.stop_propagation();
@@ -863,7 +866,7 @@ impl ChatView {
 
                 self.clear_selection_context_menu();
 
-                cx.emit(ChatViewEvent::CopyText(SharedString::from(text)));
+                cx.emit(ChatViewEvent::CopyText(text));
                 cx.notify();
             }
         }

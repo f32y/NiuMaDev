@@ -3,15 +3,15 @@
 use std::env;
 use std::time::Instant;
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use gpui::{
-    App, AppContext, Bounds, Pixels, Task, TitlebarOptions, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowHandle, WindowOptions, point, px, size,
+    App, AppContext, BorrowAppContext, Bounds, Pixels, Task, TitlebarOptions, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
 use nmd_ui::Theme;
 use serde::{Deserialize, Serialize};
 
-use crate::app_runtime::AppRuntime;
+use crate::app_runtime::{AppRuntime, GlobalAppRuntime, HydratedShellState};
 use crate::views::MainView;
 
 pub const DEFAULT_WINDOW_WIDTH: f32 = 1180.0;
@@ -155,20 +155,91 @@ pub fn main_window_options_with_saved_bounds(
     }
 }
 
-/// Opens the primary application window, restoring persisted geometry and constructing the root view.
+/// Opens the primary application window without blocking the main thread on Keychain/SQLite
+/// initialization. Reuses the running `GlobalAppRuntime` on macOS `on_reopen`.
 pub fn open_main_window(started_at: Instant, cx: &mut App) -> Task<Result<WindowHandle<MainView>>> {
-    let bridge = AppRuntime::open_default().unwrap_or_else(|_| {
-        let fallback = env::temp_dir().join("niumadev-fallback");
+    if !cx.has_global::<GlobalAppRuntime>() {
+        cx.set_global(GlobalAppRuntime::default());
+    }
 
-        AppRuntime::open_in_memory(&fallback).expect("in-memory fallback storage should open")
+    let existing_runtime = cx.update_global::<GlobalAppRuntime, _>(|global, _cx| {
+        if global.opening {
+            return Err(anyhow!("main window is already opening"));
+        }
+
+        global.opening = true;
+
+        Ok(global.runtime.clone())
     });
 
-    let saved_bounds = bridge.load_saved_window_bounds();
-    let options = main_window_options_with_saved_bounds(saved_bounds, cx);
+    let existing_runtime = match existing_runtime {
+        Ok(existing) => existing,
+        Err(err) => return Task::ready(Err(err)),
+    };
 
-    cx.open_window(options, move |window, cx| {
-        Theme::init(cx, window.appearance());
+    cx.spawn(async move |cx| {
+        let opened: Result<(
+            AppRuntime,
+            HydratedShellState,
+            Option<PersistedWindowBounds>,
+        )> = if let Some(bridge) = existing_runtime {
+            match bridge.rehydrate_shell_state().await {
+                Ok(hydrated) => {
+                    let bounds = hydrated.persisted_app_state.desktop_ui.window_bounds;
 
-        cx.new(|cx| MainView::new_with_bridge(started_at, bridge, window, cx))
+                    Ok((bridge, hydrated, bounds))
+                }
+                Err(err) => Err(err),
+            }
+        } else {
+            let bridge = cx
+                .background_executor()
+                .spawn(async move {
+                    AppRuntime::open_default().unwrap_or_else(|_| {
+                        let fallback = env::temp_dir().join("niumadev-fallback");
+
+                        AppRuntime::open_in_memory(&fallback)
+                            .expect("in-memory fallback storage should open")
+                    })
+                })
+                .await;
+
+            let saved_bounds = bridge.load_saved_window_bounds();
+
+            match bridge.hydrate_initial_state() {
+                Ok(hydrated) => Ok((bridge, hydrated, saved_bounds)),
+                Err(err) => Err(err),
+            }
+        };
+
+        let (bridge, hydrated, saved_bounds) = match opened {
+            Ok(tuple) => tuple,
+            Err(err) => {
+                cx.update_global::<GlobalAppRuntime, _>(|global, _cx| {
+                    global.opening = false;
+                });
+
+                return Err(err);
+            }
+        };
+
+        let open_task = cx.update(|cx| {
+            cx.update_global::<GlobalAppRuntime, _>(|global, _cx| {
+                global.runtime = Some(bridge.clone());
+                global.opening = false;
+            });
+
+            let options = main_window_options_with_saved_bounds(saved_bounds, cx);
+
+            cx.open_window(options, move |window, cx| {
+                Theme::init(cx, window.appearance());
+
+                cx.new(|cx| {
+                    MainView::new_with_hydrated_bridge(started_at, bridge, hydrated, window, cx)
+                })
+            })
+        });
+
+        open_task.await
     })
 }

@@ -19,7 +19,7 @@ use nmd_protocol::terminal::{
 use nmd_protocol::theme::ThemeAppearance;
 use nmd_terminal_ui::resolve_terminal_color_scheme;
 use nmd_terminal_ui::terminal_theme::{
-    builtin_terminal_color_schemes, create_custom_terminal_color_scheme,
+    TerminalColorSchemeImport, builtin_terminal_color_schemes, create_custom_terminal_color_scheme,
     export_terminal_color_scheme_to_json, list_all_terminal_color_schemes,
     parse_terminal_color_scheme_import,
 };
@@ -217,6 +217,7 @@ pub(crate) struct TerminalAppearanceSection {
     import_open: bool,
     import_input: Entity<TextAreaView>,
     import_error: Option<SharedString>,
+    import_parse_seq: u64,
     editor: Option<SchemeEditorState>,
     _subscriptions: Vec<Subscription>,
 }
@@ -332,6 +333,7 @@ impl TerminalAppearanceSection {
             import_open: false,
             import_input,
             import_error: None,
+            import_parse_seq: 0,
             editor: None,
             _subscriptions: vec![store_sub, font_sub, theme_sub, locale_sub],
         }
@@ -663,13 +665,42 @@ impl TerminalAppearanceSection {
 
     fn apply_import_text(
         &mut self,
-        raw: &str,
-        fallback_name: Option<&str>,
+        raw: String,
+        fallback_name: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        match parse_terminal_color_scheme_import(raw, fallback_name, || {
-            format!("imported-{}", Uuid::new_v4())
-        }) {
+        self.import_parse_seq = self.import_parse_seq.wrapping_add(1);
+
+        let seq = self.import_parse_seq;
+
+        cx.spawn(async move |this, cx| {
+            let parsed = cx
+                .background_executor()
+                .spawn(async move {
+                    parse_terminal_color_scheme_import(&raw, fallback_name.as_deref(), || {
+                        format!("imported-{}", Uuid::new_v4())
+                    })
+                    .map_err(|err| err.to_string())
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                if this.import_parse_seq != seq {
+                    return;
+                }
+
+                this.finish_import_schemes(parsed, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn finish_import_schemes(
+        &mut self,
+        parsed: Result<TerminalColorSchemeImport, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match parsed {
             Ok(imported) => {
                 let count = imported.schemes.len();
 
@@ -731,14 +762,14 @@ impl TerminalAppearanceSection {
                 cx.notify();
             }
             Err(err) => {
-                self.import_error = Some(SharedString::from(err.to_string()));
+                self.import_error = Some(SharedString::from(err));
 
                 cx.notify();
             }
         }
     }
 
-    fn pick_import_file(&self, cx: &mut Context<Self>) {
+    fn pick_import_file(&mut self, cx: &mut Context<Self>) {
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -746,6 +777,10 @@ impl TerminalAppearanceSection {
             prompt: Some(tr!(cx, "terminal_appearance.import_scheme")),
             file_types: Vec::new(),
         });
+
+        self.import_parse_seq = self.import_parse_seq.wrapping_add(1);
+
+        let seq = self.import_parse_seq;
 
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else {
@@ -761,18 +796,24 @@ impl TerminalAppearanceSection {
                 .and_then(|s| s.to_str())
                 .map(str::to_string);
 
-            let read_res = cx
+            let parsed = cx
                 .background_executor()
-                .spawn(async move { fs::read_to_string(&path) })
+                .spawn(async move {
+                    let content = fs::read_to_string(&path).map_err(|err| err.to_string())?;
+
+                    parse_terminal_color_scheme_import(&content, fallback.as_deref(), || {
+                        format!("imported-{}", Uuid::new_v4())
+                    })
+                    .map_err(|err| err.to_string())
+                })
                 .await;
 
-            let _ = this.update(cx, |this, cx| match read_res {
-                Ok(content) => this.apply_import_text(&content, fallback.as_deref(), cx),
-                Err(err) => {
-                    this.import_error = Some(SharedString::from(err.to_string()));
-
-                    cx.notify();
+            let _ = this.update(cx, |this, cx| {
+                if this.import_parse_seq != seq {
+                    return;
                 }
+
+                this.finish_import_schemes(parsed, cx);
             });
         })
         .detach();
@@ -1173,7 +1214,7 @@ impl TerminalAppearanceSection {
                                     |this, _ev, _window, cx| {
                                         let text = this.import_input.read(cx).text().to_string();
 
-                                        this.apply_import_text(&text, None, cx);
+                                        this.apply_import_text(text, None, cx);
                                     },
                                 )),
                             ),

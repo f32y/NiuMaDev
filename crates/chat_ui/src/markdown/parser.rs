@@ -6,6 +6,7 @@ use std::mem;
 use std::ops::Range;
 
 use gpui::SharedString;
+use nmd_base::path::starts_with_ignore_ascii_case;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use super::{
@@ -13,6 +14,12 @@ use super::{
     ListItemBlock, MarkdownBlock, StyledSpans, TableAlignment,
 };
 use crate::cache_util::ContentDigest;
+
+fn data_uri_digest_if_applicable(src: &str) -> Option<ContentDigest> {
+    let trimmed = src.trim();
+
+    starts_with_ignore_ascii_case(trimmed, "data:image/").then(|| ContentDigest::of_str(trimmed))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MathBlockKind {
@@ -157,11 +164,12 @@ pub fn parse_markdown_blocks(source: &str, streaming: bool) -> Vec<MarkdownBlock
                     });
                 } else {
                     let line_count = count_code_lines(code);
+                    let streaming_tail = build_streaming_code_tail_preview(code, line_count);
 
                     blocks.push(MarkdownBlock::CodeBlock {
                         language,
                         code: SharedString::from(code.to_string()),
-                        collapsed_preview: None,
+                        collapsed_preview: streaming_tail,
                         line_count,
                         is_closed: false,
                         content_digest: ContentDigest::ZERO,
@@ -2053,13 +2061,14 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
             }
             ContainerFrame::CodeBlock { language, code } => {
                 let line_count = count_code_lines(&code);
+                let streaming_tail = build_streaming_code_tail_preview(&code, line_count);
 
                 push_block(
                     &mut stack,
                     MarkdownBlock::CodeBlock {
                         language,
                         code: SharedString::from(code),
-                        collapsed_preview: None,
+                        collapsed_preview: streaming_tail,
                         line_count,
                         is_closed: false,
                         content_digest: ContentDigest::ZERO,
@@ -2234,11 +2243,26 @@ fn emit_parsed_image(stack: &mut Vec<ContainerFrame>, spec: ParsedImageSpec) {
         }
     }
 
+    let src_digest = data_uri_digest_if_applicable(&spec.src);
+
+    let dark_src_digest = spec
+        .dark_src
+        .as_deref()
+        .and_then(data_uri_digest_if_applicable);
+
+    let light_src_digest = spec
+        .light_src
+        .as_deref()
+        .and_then(data_uri_digest_if_applicable);
+
     let block = MarkdownBlock::Image {
         alt: spec.alt,
         src: spec.src,
+        src_digest,
         dark_src: spec.dark_src,
+        dark_src_digest,
         light_src: spec.light_src,
+        light_src_digest,
         href: spec.href,
         authored_width_px: spec.authored_width_px,
         authored_height_px: spec.authored_height_px,

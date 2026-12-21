@@ -102,9 +102,19 @@ pub fn resolve_default_ui_font_family(installed: &[String]) -> SharedString {
     resolve_candidate_font_family(DEFAULT_UI_FONT_CANDIDATES, installed)
 }
 
+/// Resolves the best available default UI font using a custom case-insensitive presence check.
+pub fn resolve_default_ui_font_family_with(has_font: impl Fn(&str) -> bool) -> SharedString {
+    resolve_candidate_font_family_with(DEFAULT_UI_FONT_CANDIDATES, has_font)
+}
+
 /// Resolves the best available default monospace font from installed system fonts.
 pub fn resolve_default_mono_font_family(installed: &[String]) -> SharedString {
     resolve_candidate_font_family(DEFAULT_MONO_FONT_CANDIDATES, installed)
+}
+
+/// Resolves the best available default monospace font using a custom case-insensitive check.
+pub fn resolve_default_mono_font_family_with(has_font: impl Fn(&str) -> bool) -> SharedString {
+    resolve_candidate_font_family_with(DEFAULT_MONO_FONT_CANDIDATES, has_font)
 }
 
 /// Returns the user-facing display name for a resolved default UI font family.
@@ -120,15 +130,23 @@ fn resolve_candidate_font_family(
     candidates: &[&'static str],
     installed: &[String],
 ) -> SharedString {
+    resolve_candidate_font_family_with(candidates, |candidate| {
+        installed
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(candidate))
+    })
+}
+
+fn resolve_candidate_font_family_with(
+    candidates: &[&'static str],
+    has_font: impl Fn(&str) -> bool,
+) -> SharedString {
     for &candidate in candidates {
         if candidate.starts_with('.') {
             return SharedString::new_static(candidate);
         }
 
-        if installed
-            .iter()
-            .any(|name| name.eq_ignore_ascii_case(candidate))
-        {
+        if has_font(candidate) {
             return SharedString::new_static(candidate);
         }
     }

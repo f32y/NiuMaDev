@@ -1,6 +1,8 @@
+use std::cell::{Cell, RefCell};
+
 use crate::blocks::BlockSnapshot;
 use crate::frame::PublishedFrame;
-use crate::ghostty::{BlockReader, CellWide, SnapshotRow};
+use crate::ghostty::{BlockReader, BlockRef, CellWide, RawPalette, SnapshotRow};
 
 /// One line coordinate in a unified selection space (frozen blocks followed by live rows).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -206,6 +208,29 @@ pub trait SelectionSurface {
     fn line_count(&self) -> usize;
 
     fn line(&self, index: usize) -> Option<SelectionLine>;
+
+    /// Begins a scoped batch read so implementations may reuse block handles across
+    /// sequential `line()` calls without pinning handles past the operation.
+    fn begin_batch(&self) {}
+
+    /// Ends a scoped batch read and releases any temporarily held block handles.
+    fn end_batch(&self) {}
+}
+
+struct SurfaceBatchGuard<'a, S: SelectionSurface + ?Sized>(&'a S);
+
+impl<'a, S: SelectionSurface + ?Sized> SurfaceBatchGuard<'a, S> {
+    fn new(surface: &'a S) -> Self {
+        surface.begin_batch();
+
+        Self(surface)
+    }
+}
+
+impl<S: SelectionSurface + ?Sized> Drop for SurfaceBatchGuard<'_, S> {
+    fn drop(&mut self) {
+        self.0.end_batch();
+    }
 }
 
 impl SelectionSurface for PublishedFrame {
@@ -221,12 +246,17 @@ impl SelectionSurface for PublishedFrame {
 }
 
 /// Unified surface spanning every frozen block in `BlockSnapshot` followed by the
-/// live `PublishedFrame`, reading frozen rows lock-free via `BlockReader`.
+/// live `PublishedFrame`, reading frozen rows lock-free via `BlockReader` while acquiring
+/// each frozen block's `BlockRef` at most once across sequential row reads.
 pub struct UnifiedSurface<'a> {
     blocks: &'a BlockSnapshot,
     reader: &'a BlockReader,
     frame: &'a PublishedFrame,
+    block_ends: Vec<usize>,
     frozen_total_rows: usize,
+    palette: RawPalette,
+    batch_depth: Cell<usize>,
+    cached_block: RefCell<Option<(usize, BlockRef)>>,
 }
 
 impl<'a> UnifiedSurface<'a> {
@@ -235,13 +265,26 @@ impl<'a> UnifiedSurface<'a> {
         reader: &'a BlockReader,
         frame: &'a PublishedFrame,
     ) -> Self {
-        let frozen_total_rows = blocks.entries().iter().map(|entry| entry.rows).sum();
+        let entries = blocks.entries();
+
+        let mut block_ends = Vec::with_capacity(entries.len());
+        let mut acc = 0usize;
+
+        for entry in entries {
+            acc += entry.rows;
+
+            block_ends.push(acc);
+        }
 
         Self {
             blocks,
             reader,
             frame,
-            frozen_total_rows,
+            block_ends,
+            frozen_total_rows: acc,
+            palette: reader.palette(),
+            batch_depth: Cell::new(0),
+            cached_block: RefCell::new(None),
         }
     }
 
@@ -255,6 +298,20 @@ impl SelectionSurface for UnifiedSurface<'_> {
         self.frozen_total_rows + self.frame.live_block_row_count()
     }
 
+    fn begin_batch(&self) {
+        self.batch_depth.set(self.batch_depth.get() + 1);
+    }
+
+    fn end_batch(&self) {
+        let next = self.batch_depth.get().saturating_sub(1);
+
+        self.batch_depth.set(next);
+
+        if next == 0 {
+            *self.cached_block.borrow_mut() = None;
+        }
+    }
+
     fn line(&self, index: usize) -> Option<SelectionLine> {
         if index >= self.frozen_total_rows {
             let local_row = index - self.frozen_total_rows;
@@ -263,32 +320,59 @@ impl SelectionSurface for UnifiedSurface<'_> {
             return Some(SelectionLine::from_snapshot_row(row, self.frame.cols));
         }
 
-        let mut offset = 0usize;
+        let block_idx = self.block_ends.partition_point(|&end| end <= index);
+        let entry = self.blocks.entries().get(block_idx)?;
 
-        for entry in self.blocks.entries() {
-            let next_offset = offset + entry.rows;
+        let block_start = block_idx
+            .checked_sub(1)
+            .and_then(|prev| self.block_ends.get(prev).copied())
+            .unwrap_or(0);
 
-            if index < next_offset {
-                let local_row = index - offset;
-                let block_ref = self.reader.acquire(entry.handle)?;
-                let palette = self.reader.palette();
-                let snapshot = block_ref.read_row(local_row, &palette).ok().flatten()?;
+        let local_row = index - block_start;
 
-                return Some(SelectionLine::from_snapshot_row(
-                    &snapshot,
-                    block_ref.cols(),
-                ));
-            }
+        if self.batch_depth.get() == 0 {
+            let block_ref = self.reader.acquire(entry.handle)?;
 
-            offset = next_offset;
+            let snapshot = block_ref
+                .read_row(local_row, &self.palette)
+                .ok()
+                .flatten()?;
+
+            return Some(SelectionLine::from_snapshot_row(
+                &snapshot,
+                block_ref.cols(),
+            ));
         }
 
-        None
+        let mut cached = self.cached_block.borrow_mut();
+
+        if cached.as_ref().is_none_or(|(idx, _)| *idx != block_idx) {
+            // Release any previously held BlockRef before acquiring the next block.
+            *cached = None;
+
+            let block_ref = self.reader.acquire(entry.handle)?;
+
+            *cached = Some((block_idx, block_ref));
+        }
+
+        let (_, block_ref) = cached.as_ref()?;
+
+        let snapshot = block_ref
+            .read_row(local_row, &self.palette)
+            .ok()
+            .flatten()?;
+
+        Some(SelectionLine::from_snapshot_row(
+            &snapshot,
+            block_ref.cols(),
+        ))
     }
 }
 
 /// Expands a double-click point to the surrounding word token on its row.
 pub fn expand_word(surface: &impl SelectionSurface, point: SelectionPoint) -> SelectionRange {
+    let _batch = SurfaceBatchGuard::new(surface);
+
     let Some(line) = surface.line(point.line) else {
         return SelectionRange::new(point, point, SelectionMode::Word);
     };
@@ -323,6 +407,7 @@ pub fn expand_logical_line(
     surface: &impl SelectionSurface,
     point: SelectionPoint,
 ) -> SelectionRange {
+    let _batch = SurfaceBatchGuard::new(surface);
     let total = surface.line_count();
 
     if total == 0 || point.line >= total {
@@ -371,6 +456,7 @@ pub fn expand_logical_line(
 /// Extracts plain text for `range`, rejoining soft-wrapped rows for linear
 /// selections and slicing exact columns for rectangular `Block` selections.
 pub fn extract_selected_text(surface: &impl SelectionSurface, range: SelectionRange) -> String {
+    let _batch = SurfaceBatchGuard::new(surface);
     let total = surface.line_count();
 
     if total == 0 {
