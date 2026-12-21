@@ -42,7 +42,7 @@ Follow these rules when adding features or modifying code in the Rust + GPUI wor
 Before writing a new helper (parsing, formatting, path/env/process handling, timestamps, icons), search existing shared modules first and reuse or extract common logic:
 
 - **`crates/base`**: `format` (`format_byte_size`, `format_iec_bytes`, `format_compact_tokens`, duration/truncation helpers), `time::now_ms`, `path`, `utils`.
-- **`crates/platform`**: `login_env` (`LoginShellEnv::resolve_async`, `resolve_executable`, `prepare_command_with_windows_shim`, case-aware `set_env_key` / `remove_env_key`), `process` (`KillOnCloseJob`, `configure_no_window`, process group signals), `path`, `timezone::resolve_local_timezone`, `locale`.
+- **`crates/platform`**: `login_env` (`LoginShellEnv::resolve_async`, `resolve_executable`, `prepare_command_with_windows_shim`, case-aware `set_env_key` / `remove_env_key`), `process` (`KillOnCloseJob`, `configure_no_window`, process group signals), `path`, `timezone::resolve_local_timezone`, `locale`, `fonts::probe_installed_font_families`.
 - **`crates/chat/src/utils.rs`**: shared JSON helpers such as `extract_str_any` and `parse_embedded_json_object` (shared across CLI probes like `antigravity` and `ccusage`).
 - **`crates/chat_core`**: shared transcript/composer logic (prompt history extraction, focus labels, assistant preview truncation) reused across `ChatView`, `ComposerView`, and `SideChatPane`.
 - **`crates/chat_ui`**: `format_exact_timestamp`, `ProviderIcon`, `ProviderLogo::from_icon_key`.
@@ -59,3 +59,22 @@ If two modules need the same non-trivial helper (e.g. tolerantly extracting JSON
   - Reusing `markdown_view_toggles` + `on_toggle_markdown_view` avoids parallel callback propagation, preserves targeted `ListState` row remeasurement (`remeasure_row_by_prefix`), and automatically extends to secondary hosts such as `SubagentCard`.
 - **Keep empty-case render paths allocation-free**
   - When computing optional derived collections during `render()` (such as a message-wide `Rc<[ImageGalleryItem]>` gallery), return `None` when empty so common rows without that feature perform zero heap allocations.
+
+---
+
+## 5. Never Run Blocking or Expensive Non-UI Work on the Main Thread
+
+GPUI's main thread and **Foreground Executor** (`cx.spawn(...)`) share the UI event loop. Keep every synchronous handler, `render()` / `paint()` pass, and foreground future strictly lightweight:
+
+- **Never poll Tokio, I/O, or heavy CPU futures directly on GPUI's Foreground Executor**
+  - Any `async` work calling into `ChatRuntime`, SQLite, network, filesystem, process spawning, or heavy parsing must run via `Tokio::spawn(cx, ...)` (for Tokio-bound work) or `cx.background_executor().spawn(...)` (for pure CPU or blocking OS probes), awaiting only the lightweight handle on `cx.spawn(...)`.
+  - Never call `Tokio::handle(cx).enter()` on the foreground executor to drive Tokio futures inline; spawn onto Tokio and return a `'static` future (`+ use<>`).
+- **Keep `render()`, `paint()`, and interactive handlers strictly I/O-free and non-blocking**
+  - Never run filesystem probes (`Path::exists`, `is_file`, `metadata`, directory scans), Windows Registry queries, OS clipboard reads on hover/right-click menu open, full system font enumeration (`all_font_names`), or native FFI handle acquisition/destruction (`BlockReader::acquire` / `drop(BlockRef)`) on the main thread.
+  - On cache miss during `render()` or `paint()` (e.g. frozen terminal rows/images, link path probing, image decoding), paint a placeholder and queue an async background fetch via `cx.defer(...)` -> `cx.background_executor().spawn(...)` with generation/epoch cancellation guards.
+- **Offload heavy CPU work and precompute derived display data off-thread**
+  - Move image decoding/swizzling (RGBA->BGRA, Kitty graphics, PNG/JPEG decode), diff computation, Markdown/JSON/color-scheme parsing, full-transcript and cross-block search indexing, and large text extraction (>64 rows or across frozen blocks) onto background executors or dedicated actors (`Termio`).
+  - Precompute lowercase search fields, formatted tool/output previews, QR matrices, and O(1) content digests (e.g. `ContentDigest` for `data:` URIs) once off-thread or in revision-keyed caches instead of recomputing or cloning on every `render()`.
+- **Keep cold startup and `on_reopen` non-blocking**
+  - Run database initialization, log rotation, timezone resolution, update cleanup, and external binary discovery off the main thread; use targeted OS probes (`nmd_platform::fonts::probe_installed_font_families`) for startup font defaults and defer full system font catalog scans (`ensure_system_fonts_loaded`) until Settings opens.
+  - Reuse the existing runtime (`GlobalAppRuntime`) on macOS `on_reopen` instead of re-opening storage synchronously on the main thread.
