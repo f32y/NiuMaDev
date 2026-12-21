@@ -7,7 +7,7 @@
 <p align="center">A native, GPU-accelerated multi-agent desktop workbench and terminal.</p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0-red" alt="License: MITNC-1.0"></a>
   <a href="#windows"><img src="https://img.shields.io/badge/platform-Windows-0078D4" alt="Platform: Windows"></a>
   <a href="#macos"><img src="https://img.shields.io/badge/platform-macOS%20Apple%20silicon-333333?logo=apple&amp;logoColor=white" alt="Platform: macOS Apple silicon"></a>
   <a href="mobile/ios/README.md"><img src="https://img.shields.io/badge/companion-iOS-000000?logo=apple&amp;logoColor=white" alt="Companion: iOS"></a>
@@ -88,6 +88,6 @@ This configures the `pre-commit`, `commit-msg`, and `pre-push` hooks defined in 
 
 ## License
 
-Licensed under the [MIT License](LICENSE).
+Licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE).
 
 App icon is created by [@KujouAika](https://github.com/KujouAika).

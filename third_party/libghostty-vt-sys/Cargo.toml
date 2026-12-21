@@ -2,7 +2,7 @@
 name = "libghostty-vt-sys"
 edition.workspace = true
 version = "0.1.0"
-license.workspace = true
+license = "MIT"
 publish.workspace = true
 links = "ghostty-vt"
 build = "build.rs"
