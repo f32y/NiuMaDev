@@ -656,6 +656,8 @@ impl ChatView {
         if let Some(code_key) = &target.expand_code_block
             && self.expanded_code_blocks.insert(code_key.clone())
         {
+            self.remeasure_row_by_prefix(code_key);
+
             expanded_any = true;
         }
 

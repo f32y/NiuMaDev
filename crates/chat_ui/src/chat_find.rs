@@ -15,6 +15,7 @@ use crate::markdown::{
     INITIAL_VISIBLE_CODE_LINES, INITIAL_VISIBLE_TABLE_ROWS, MarkdownBlock,
     blockquote_child_block_idx, footnote_child_block_idx, list_item_child_block_idx,
 };
+use crate::user_bubble::user_bubble_expand_key;
 
 /// Single in-conversation search hit anchored to a `PreparedRow` and its render-order match ordinal.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -220,10 +221,15 @@ pub(crate) fn extract_find_row_inputs(
         match row.as_ref() {
             PreparedRow::UserMessage(user) => {
                 if !user.text.is_empty() {
+                    let expand_key = user_bubble_expand_key(user.key.as_ref());
+
+                    let expand_code_block =
+                        (!expanded_code_blocks.contains(&expand_key)).then_some(expand_key);
+
                     segments.push(FindSegmentInput {
                         text: user.text.clone(),
                         collapsed_preview: None,
-                        expand_code_block: None,
+                        expand_code_block,
                         expand_work_group: None,
                     });
                 }

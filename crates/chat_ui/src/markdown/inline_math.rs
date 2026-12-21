@@ -24,8 +24,8 @@ use crate::diff_body::build_code_text_runs;
 use crate::highlight::HighlightRun;
 use crate::math::RenderedMath;
 use crate::selection::{
-    InlineMathLayout, InlineMathLayoutLine, InlineMathLayoutPiece, InlineMathSelectionBinding,
-    RegisteredTextSegment, SegmentLayout, TextSegmentId,
+    InlineMathLayout, InlineMathLayoutLine, InlineMathLayoutPiece, RegisteredTextSegment,
+    SegmentLayout, TextSegmentId, TextSelectionBinding,
 };
 
 const INLINE_MATH_PAD_X_PX: f32 = 1.5;
@@ -36,7 +36,7 @@ pub(super) struct InlineMathTextElement {
     highlights: Vec<(Range<usize>, HighlightStyle)>,
     links: Vec<(Range<usize>, SharedString)>,
     resolved_maths: Vec<(Range<usize>, RenderedMath)>,
-    selection: Option<InlineMathSelectionBinding>,
+    selection: Option<TextSelectionBinding>,
 }
 
 impl InlineMathTextElement {
@@ -45,7 +45,7 @@ impl InlineMathTextElement {
         highlights: Vec<(Range<usize>, HighlightStyle)>,
         links: Vec<(Range<usize>, SharedString)>,
         resolved_maths: Vec<(Range<usize>, RenderedMath)>,
-        selection: Option<InlineMathSelectionBinding>,
+        selection: Option<TextSelectionBinding>,
     ) -> Self {
         Self {
             text,
@@ -318,6 +318,7 @@ impl Element for InlineMathTextElement {
                 layout: SegmentLayout::InlineMath(math_layout),
                 text: mem::take(&mut self.text),
                 bounds,
+                clipped: false,
                 links: mem::take(&mut self.links),
                 code_language: None,
                 min_fade_alpha: None,

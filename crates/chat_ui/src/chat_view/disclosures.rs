@@ -337,6 +337,17 @@ impl ChatView {
     }
 
     pub(super) fn remeasure_row_by_prefix(&self, derived_key: &str) {
+        if let Some(base_key) = derived_key.strip_suffix("-user-expand")
+            && let Some(&pos) = self.cached_row_index_by_key.get(base_key)
+        {
+            self.list_state.remeasure_items(Range {
+                start: pos,
+                end: pos + 1,
+            });
+
+            return;
+        }
+
         if let Some(pos) = self.grouper.rows().iter().position(|row| {
             let row_key = row.key().as_ref();
 

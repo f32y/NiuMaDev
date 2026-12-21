@@ -1061,7 +1061,7 @@ fn render_selectable_spans(
 
             let selection = ctx
                 .selection
-                .map(|sel| sel.allocate_inline_math_binding(spans.text.as_ref()));
+                .map(|sel| sel.allocate_text_binding(spans.text.as_ref()));
 
             return InlineMathTextElement::new(
                 spans.text.clone(),

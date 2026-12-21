@@ -39,7 +39,7 @@ use crate::plan_card::{render_plan_card, render_standalone_plan_chip};
 use crate::selection::SelectionRenderContext;
 use crate::stream_fade::StreamFadeLookup;
 use crate::subagent_card::{SubagentCardRenderContext, render_subagent_group_row};
-use crate::user_bubble::{UserBubbleRenderContext, render_user_bubble};
+use crate::user_bubble::{UserBubbleRenderContext, render_user_bubble, user_bubble_expand_key};
 use crate::work_group::{WorkGroupRenderContext, render_work_group};
 
 impl ChatView {
@@ -157,13 +157,19 @@ impl ChatView {
                     }) as Rc<dyn Fn(bool, &mut Window, &mut App)>
                 });
 
+                let user_expand_key = user_bubble_expand_key(user.key.as_ref());
+
                 let user_ctx = UserBubbleRenderContext {
                     now_ms: frame_now_ms,
                     show_actions,
+                    is_expanded: self.expanded_code_blocks.contains(&user_expand_key),
+                    animate_transitions: self.window_visible && !cx.reduce_motion(),
+                    frame_interval: fade_frame_interval,
                     selection: Some(&sel_ctx),
                     on_hover,
                     on_copy: Some(Rc::clone(&cbs.on_copy_text)),
                     on_rewind,
+                    on_toggle_expand: Some(Rc::clone(&cbs.on_toggle_code_expand)),
                     on_open_image: Some(Rc::clone(&cbs.on_open_image)),
                     on_image_context_menu: Some(Rc::clone(&cbs.on_image_context_menu)),
                 };

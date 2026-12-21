@@ -10,9 +10,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, Corners, CursorStyle, Element, ElementId, GlobalElementId, HighlightStyle, Hitbox,
-    HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, Point, ShapedLine, SharedString,
-    Size, StyledText, TextLayout, Window, fill, point, px,
+    App, Bounds, ContentMask, Corners, CursorStyle, Element, ElementId, GlobalElementId,
+    HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, Point,
+    ShapedLine, SharedString, Size, StyledText, TextLayout, Window, fill, point, px,
 };
 use nmd_base::path::{
     parse_file_uri_to_local_path, starts_with_ignore_ascii_case, strip_windows_drive_leading_slash,
@@ -390,6 +390,7 @@ pub struct RegisteredTextSegment {
     pub layout: SegmentLayout,
     pub text: SharedString,
     pub bounds: Bounds<Pixels>,
+    pub clipped: bool,
     pub links: Vec<(Range<usize>, SharedString)>,
     pub code_language: Option<SharedString>,
     pub min_fade_alpha: Option<f32>,
@@ -623,7 +624,19 @@ impl SelectionRegistry {
             if let Some(range) =
                 selection.range_for_segment(seg.row_index, seg.id.segment_index, seg.text.len())
             {
-                rects.extend(seg.layout.compute_range_rects(seg.text.as_ref(), range));
+                let seg_rects = seg.layout.compute_range_rects(seg.text.as_ref(), range);
+
+                if seg.clipped {
+                    for rect in seg_rects {
+                        let clipped = rect.intersect(&seg.bounds);
+
+                        if clipped.size.width > px(0.0) && clipped.size.height > px(0.0) {
+                            rects.push(clipped);
+                        }
+                    }
+                } else {
+                    rects.extend(seg_rects);
+                }
             }
         }
 
@@ -647,14 +660,57 @@ pub(crate) struct FindPaintConfig {
     pub(crate) active_rect_out: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
-/// Allocated per-segment selection/find state handed to `InlineMathTextElement`.
-pub(crate) struct InlineMathSelectionBinding {
+/// Allocated per-segment selection/find state handed to custom text elements
+/// (`InlineMathTextElement`, `CollapsibleUserTextElement`).
+pub(crate) struct TextSelectionBinding {
     pub(crate) segment_id: TextSegmentId,
     pub(crate) row_index: usize,
     pub(crate) selection_range: Option<Range<usize>>,
     pub(crate) selection_bg: Hsla,
     pub(crate) find_paint: Option<FindPaintConfig>,
     pub(crate) registry: Rc<RefCell<SelectionRegistry>>,
+}
+
+impl TextSelectionBinding {
+    /// Materializes a `SelectableTextElement` for `display_text` (which may be a byte-identical
+    /// prefix of the full message when collapsed) with an optional vertical clip height.
+    pub(crate) fn into_selectable_text(
+        self,
+        display_text: SharedString,
+        max_visible_height: Option<Pixels>,
+    ) -> SelectableTextElement {
+        let max_len = display_text.len();
+
+        let selection_range = self.selection_range.and_then(|range| {
+            let start = range.start.min(max_len);
+            let end = range.end.min(max_len);
+
+            (start < end).then_some(start..end)
+        });
+
+        let find_paint = self.find_paint.and_then(|mut cfg| {
+            cfg.ranges.retain(|(range, _)| range.end <= max_len);
+
+            (!cfg.ranges.is_empty()).then_some(cfg)
+        });
+
+        SelectableTextElement {
+            styled_text: StyledText::new(display_text.clone()),
+            base_highlights: None,
+            stream_fade: None,
+            min_fade_alpha: None,
+            segment_id: self.segment_id,
+            row_index: self.row_index,
+            text: display_text,
+            links: Vec::new(),
+            code_language: None,
+            selection_range,
+            selection_bg: self.selection_bg,
+            find_paint,
+            max_visible_height,
+            registry: self.registry,
+        }
+    }
 }
 
 /// Per-row context threaded through row renderers to allocate monotonic segment indices and
@@ -769,9 +825,9 @@ impl<'a> SelectionRenderContext<'a> {
         (is_selected, has_find_match, is_active_find)
     }
 
-    /// Allocates a monotonic segment index and projects active selection/find state onto an
-    /// `InlineMathTextElement` without duplicating `SelectionRenderContext` bookkeeping.
-    pub(crate) fn allocate_inline_math_binding(&self, text: &str) -> InlineMathSelectionBinding {
+    /// Allocates a monotonic segment index and projects active selection/find state onto a
+    /// custom text element without duplicating `SelectionRenderContext` bookkeeping.
+    pub(crate) fn allocate_text_binding(&self, text: &str) -> TextSelectionBinding {
         let segment_index = self.next_segment.get();
 
         self.next_segment.set(segment_index + 1);
@@ -782,7 +838,7 @@ impl<'a> SelectionRenderContext<'a> {
 
         let find_paint = self.collect_find_paint(text);
 
-        InlineMathSelectionBinding {
+        TextSelectionBinding {
             segment_id: TextSegmentId {
                 row_key: self.row_key.clone(),
                 segment_index,
@@ -832,6 +888,7 @@ impl<'a> SelectionRenderContext<'a> {
             selection_range,
             selection_bg: self.selection_bg,
             find_paint,
+            max_visible_height: None,
             registry: Rc::clone(&self.registry),
         }
     }
@@ -936,6 +993,7 @@ impl<'a> SelectionRenderContext<'a> {
             selection_range,
             selection_bg: self.selection_bg,
             find_paint,
+            max_visible_height: None,
             registry: Rc::clone(&self.registry),
         }
     }
@@ -976,6 +1034,7 @@ pub struct SelectableTextElement {
     selection_range: Option<Range<usize>>,
     selection_bg: Hsla,
     find_paint: Option<FindPaintConfig>,
+    max_visible_height: Option<Pixels>,
     registry: Rc<RefCell<SelectionRegistry>>,
 }
 
@@ -984,6 +1043,7 @@ pub struct SelectableTextPrepaint {
     link_hitboxes: Vec<Hitbox>,
     find_rects: Vec<(Bounds<Pixels>, Hsla)>,
     selection_rects: Vec<Bounds<Pixels>>,
+    clip_bounds: Option<Bounds<Pixels>>,
 }
 
 impl Element for SelectableTextElement {
@@ -1066,13 +1126,33 @@ impl Element for SelectableTextElement {
 
         let layout = self.styled_text.layout().clone();
 
-        let text_hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let (visible_bounds, clipped) = match self.max_visible_height {
+            Some(max_h) if bounds.size.height > max_h => (
+                Bounds::new(bounds.origin, Size::new(bounds.size.width, max_h)),
+                true,
+            ),
+            _ => (bounds, false),
+        };
+
+        let text_hitbox = window.insert_hitbox(visible_bounds, HitboxBehavior::Normal);
 
         let mut link_hitboxes = Vec::new();
 
         if !self.links.is_empty() {
             for (range, _) in &self.links {
                 for rect in compute_range_rects(&layout, self.text.as_ref(), range.clone()) {
+                    let rect = if clipped {
+                        let c = rect.intersect(&visible_bounds);
+
+                        if c.size.width <= px(0.0) || c.size.height <= px(0.0) {
+                            continue;
+                        }
+
+                        c
+                    } else {
+                        rect
+                    };
+
                     link_hitboxes.push(window.insert_hitbox(rect, HitboxBehavior::Normal));
                 }
             }
@@ -1084,17 +1164,33 @@ impl Element for SelectableTextElement {
             for (range, is_active) in &cfg.ranges {
                 let rects = compute_range_rects(&layout, self.text.as_ref(), range.clone());
 
-                if *is_active && let Some(first_rect) = rects.first() {
-                    cfg.active_rect_out.set(Some(*first_rect));
-                }
-
                 let color = if *is_active {
                     cfg.active_match_bg
                 } else {
                     cfg.match_bg
                 };
 
+                let mut active_recorded = false;
+
                 for rect in rects {
+                    let rect = if clipped {
+                        let c = rect.intersect(&visible_bounds);
+
+                        if c.size.width <= px(0.0) || c.size.height <= px(0.0) {
+                            continue;
+                        }
+
+                        c
+                    } else {
+                        rect
+                    };
+
+                    if *is_active && !active_recorded {
+                        cfg.active_rect_out.set(Some(rect));
+
+                        active_recorded = true;
+                    }
+
                     find_rects.push((rect, color));
                 }
             }
@@ -1103,7 +1199,19 @@ impl Element for SelectableTextElement {
         let selection_rects = self
             .selection_range
             .as_ref()
-            .map(|range| compute_range_rects(&layout, self.text.as_ref(), range.clone()))
+            .map(|range| {
+                let mut rects = compute_range_rects(&layout, self.text.as_ref(), range.clone());
+
+                if clipped {
+                    rects.retain_mut(|rect| {
+                        *rect = rect.intersect(&visible_bounds);
+
+                        rect.size.width > px(0.0) && rect.size.height > px(0.0)
+                    });
+                }
+
+                rects
+            })
             .unwrap_or_default();
 
         self.registry.borrow_mut().push(RegisteredTextSegment {
@@ -1114,7 +1222,8 @@ impl Element for SelectableTextElement {
             row_index: self.row_index,
             layout: SegmentLayout::Text(layout),
             text: mem::take(&mut self.text),
-            bounds,
+            bounds: visible_bounds,
+            clipped,
             links: mem::take(&mut self.links),
             code_language: self.code_language.take(),
             min_fade_alpha: self.min_fade_alpha,
@@ -1125,6 +1234,7 @@ impl Element for SelectableTextElement {
             link_hitboxes,
             find_rects,
             selection_rects,
+            clip_bounds: clipped.then_some(visible_bounds),
         }
     }
 
@@ -1144,18 +1254,29 @@ impl Element for SelectableTextElement {
             window.set_cursor_style(CursorStyle::PointingHand, link_hitbox);
         }
 
-        let layout = self.styled_text.layout();
-        let _ = layout.paint_background(window, cx);
+        let paint_inner = |window: &mut Window, cx: &mut App| {
+            let layout = self.styled_text.layout();
+            let _ = layout.paint_background(window, cx);
 
-        for (rect, color) in &prepaint.find_rects {
-            window.paint_quad(fill(*rect, *color).corner_radii(Corners::all(px(3.0))));
+            for (rect, color) in &prepaint.find_rects {
+                window.paint_quad(fill(*rect, *color).corner_radii(Corners::all(px(3.0))));
+            }
+
+            for rect in &prepaint.selection_rects {
+                window
+                    .paint_quad(fill(*rect, self.selection_bg).corner_radii(Corners::all(px(3.0))));
+            }
+
+            let _ = layout.paint_foreground(window, cx);
+        };
+
+        if let Some(clip) = prepaint.clip_bounds {
+            window.with_content_mask(Some(ContentMask::new(clip)), |window| {
+                paint_inner(window, cx);
+            });
+        } else {
+            paint_inner(window, cx);
         }
-
-        for rect in &prepaint.selection_rects {
-            window.paint_quad(fill(*rect, self.selection_bg).corner_radii(Corners::all(px(3.0))));
-        }
-
-        let _ = layout.paint_foreground(window, cx);
     }
 }
 

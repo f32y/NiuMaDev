@@ -511,7 +511,34 @@ impl ChatView {
             });
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
+        let mut last_typography = {
+            let t = cx.theme();
+
+            (
+                t.typography.body_font_size.to_bits(),
+                t.typography.body_line_height.to_bits(),
+                t.prose_font_family.clone(),
+            )
+        };
+
+        let theme_sub = cx.observe_global::<Theme>(move |this, cx| {
+            let t = cx.theme();
+
+            let next_typography = (
+                t.typography.body_font_size.to_bits(),
+                t.typography.body_line_height.to_bits(),
+                t.prose_font_family.clone(),
+            );
+
+            if last_typography != next_typography {
+                last_typography = next_typography;
+
+                this.list_state.remeasure();
+            }
+
+            cx.notify();
+        });
+
         let diff_theme_sub = cx.observe_global::<DiffThemeColors>(|_this, cx| cx.notify());
 
         let release_sub = cx.on_release(|_this, cx| {

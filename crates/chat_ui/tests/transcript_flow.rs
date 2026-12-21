@@ -7790,3 +7790,604 @@ fn lightbox_save_image_writes_bytes_and_emits_save_success(cx: &mut TestAppConte
 
     let _ = fs::remove_dir_all(&save_dir);
 }
+
+#[gpui::test]
+fn user_bubble_clamps_wrapped_single_paragraph_without_newlines_and_toggles_expand(
+    cx: &mut TestAppContext,
+) {
+    init_chat_ui_test(cx);
+
+    let chat_id = ChatId::from("chat-user-bubble-clamp");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiuMaDev",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let seven_lines = (1..=7)
+        .map(|i| format!("Line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let eight_lines = (1..=8)
+        .map(|i| format!("Line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    // Zero newline characters: must wrap across ~12+ visual lines inside the 75% bubble width.
+    let single_long_paragraph = "word_segment ".repeat(110).trim().to_string();
+
+    assert!(!single_long_paragraph.contains('\n'));
+
+    let items = vec![
+        TranscriptItem::UserMessage(Box::new(UserMessageItem {
+            id: "u-seven".into(),
+            turn: 1,
+            text: seven_lines,
+            attachments: Vec::new(),
+            references: None,
+            created_at_ms: 1_750_000_000_000,
+        })),
+        TranscriptItem::UserMessage(Box::new(UserMessageItem {
+            id: "u-eight".into(),
+            turn: 2,
+            text: eight_lines,
+            attachments: Vec::new(),
+            references: None,
+            created_at_ms: 1_750_000_001_000,
+        })),
+        TranscriptItem::UserMessage(Box::new(UserMessageItem {
+            id: "u-wrap".into(),
+            turn: 3,
+            text: single_long_paragraph,
+            attachments: Vec::new(),
+            references: None,
+            created_at_ms: 1_750_000_002_000,
+        })),
+    ];
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: items.len(),
+                    total_items: items.len(),
+                },
+                items,
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "User Bubble Clamp".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    // Initial settled render must schedule zero idle animation frames.
+    visual_cx.run_until_parked();
+
+    let initial_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        initial_frames, 0,
+        "initial collapsed user bubbles must not request idle animation frames"
+    );
+
+    // 1. Exactly 7 lines: must NOT collapse and must NOT render an expand button.
+    let seven_bubble = visual_cx
+        .debug_bounds("user-bubble:user-u-seven")
+        .expect("7-line user bubble must render");
+
+    assert!(
+        visual_cx
+            .debug_bounds("user-bubble-expand:user-u-seven")
+            .is_none(),
+        "7-line user bubble must not show Show more button"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("user-bubble-collapse:user-u-seven")
+            .is_none(),
+        "7-line user bubble must not show Collapse button"
+    );
+
+    // 2. 8 newline-separated lines: must collapse to 7 lines + bottom Show more button.
+    let eight_collapsed_bubble = visual_cx
+        .debug_bounds("user-bubble:user-u-eight")
+        .expect("8-line user bubble must render");
+
+    let eight_expand_btn = visual_cx
+        .debug_bounds("user-bubble-expand:user-u-eight")
+        .expect("8-line user bubble must render Show more button");
+
+    assert!(
+        eight_expand_btn.bottom() <= eight_collapsed_bubble.bottom()
+            && eight_expand_btn.top() >= eight_collapsed_bubble.top(),
+        "Show more button ({eight_expand_btn:?}) must sit inside 8-line bubble ({eight_collapsed_bubble:?})"
+    );
+
+    // 3. Single continuous paragraph with ZERO newlines: must auto-detect >7 wrapped lines.
+    let wrap_collapsed_bubble = visual_cx
+        .debug_bounds("user-bubble:user-u-wrap")
+        .expect("wrapped single-paragraph user bubble must render");
+
+    let wrap_expand_btn = visual_cx
+        .debug_bounds("user-bubble-expand:user-u-wrap")
+        .expect(
+            "single-paragraph user bubble exceeding 7 wrapped lines must show Show more button",
+        );
+
+    assert!(
+        (f32::from(wrap_collapsed_bubble.size.height)
+            - f32::from(eight_collapsed_bubble.size.height))
+        .abs()
+            <= 2.0,
+        "collapsed 7-line height must match regardless of whether overflow came from wrapping ({:?}) or newlines ({:?})",
+        wrap_collapsed_bubble.size.height,
+        eight_collapsed_bubble.size.height
+    );
+    assert!(
+        wrap_collapsed_bubble.size.height > seven_bubble.size.height,
+        "collapsed bubble includes bottom toggle bar height above plain 7-line bubble"
+    );
+
+    // 4. Clicking Show more animates smoothly on a critically damped spring and switches button to Collapse.
+    visual_cx.simulate_click(wrap_expand_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        pane.read_with(visual_cx, |p, _| p.selected_text().is_empty()),
+        "clicking Show more must not start a phantom text selection"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("user-bubble-expand:user-u-wrap")
+            .is_none(),
+        "Show more button must be replaced by Collapse after expanding"
+    );
+
+    // Mid-flight (~45ms): spring schedules animation frames and height lies strictly between collapsed and full.
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(45));
+
+    let mid_expand_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        mid_expand_frames > 0,
+        "expanding user bubble must schedule animation frames while transitioning"
+    );
+
+    let wrap_mid_expand_bubble = visual_cx
+        .debug_bounds("user-bubble:user-u-wrap")
+        .expect("mid-expand user bubble bounds");
+
+    // Settle expand spring (~300ms total): reaches full expanded height and stops scheduling frames.
+    for _ in 0..8 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(45));
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+    }
+
+    let idle_after_expand = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    assert_eq!(
+        idle_after_expand, 0,
+        "settled expanded user bubble must schedule zero idle animation frames"
+    );
+
+    let wrap_expanded_bubble = visual_cx
+        .debug_bounds("user-bubble:user-u-wrap")
+        .expect("expanded user bubble bounds");
+
+    let wrap_collapse_btn = visual_cx
+        .debug_bounds("user-bubble-collapse:user-u-wrap")
+        .expect("expanded user bubble must switch button to Collapse");
+
+    assert!(
+        wrap_mid_expand_bubble.size.height > wrap_collapsed_bubble.size.height
+            && wrap_mid_expand_bubble.size.height < wrap_expanded_bubble.size.height,
+        "mid-expand height ({:?}) must interpolate smoothly between collapsed ({:?}) and expanded ({:?})",
+        wrap_mid_expand_bubble.size.height,
+        wrap_collapsed_bubble.size.height,
+        wrap_expanded_bubble.size.height
+    );
+    assert!(
+        f32::from(wrap_expanded_bubble.size.height - wrap_collapsed_bubble.size.height) > 60.0,
+        "expanding wrapped bubble must substantially increase height: collapsed={:?}, expanded={:?}",
+        wrap_collapsed_bubble.size.height,
+        wrap_expanded_bubble.size.height
+    );
+
+    // 5. Clicking Collapse animates smoothly back to the exact 7-line collapsed height and stops ticking.
+    visual_cx.simulate_click(wrap_collapse_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(35));
+
+    let mid_collapse_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        mid_collapse_frames > 0,
+        "collapsing user bubble must schedule animation frames while transitioning"
+    );
+
+    let wrap_mid_collapse_bubble = visual_cx
+        .debug_bounds("user-bubble:user-u-wrap")
+        .expect("mid-collapse user bubble bounds");
+
+    for _ in 0..8 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(45));
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+    }
+
+    let idle_after_collapse = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    assert_eq!(
+        idle_after_collapse, 0,
+        "settled re-collapsed user bubble must schedule zero idle animation frames"
+    );
+
+    let wrap_recollapsed_bubble = visual_cx
+        .debug_bounds("user-bubble:user-u-wrap")
+        .expect("re-collapsed user bubble bounds");
+
+    assert!(
+        wrap_mid_collapse_bubble.size.height < wrap_expanded_bubble.size.height
+            && wrap_mid_collapse_bubble.size.height > wrap_recollapsed_bubble.size.height,
+        "mid-collapse height ({:?}) must interpolate smoothly between expanded ({:?}) and collapsed ({:?})",
+        wrap_mid_collapse_bubble.size.height,
+        wrap_expanded_bubble.size.height,
+        wrap_recollapsed_bubble.size.height
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("user-bubble-expand:user-u-wrap")
+            .is_some(),
+        "re-collapsed bubble must restore Show more button"
+    );
+    assert!(
+        (f32::from(wrap_recollapsed_bubble.size.height)
+            - f32::from(wrap_collapsed_bubble.size.height))
+        .abs()
+            <= 1.0,
+        "re-collapsed height ({:?}) must match original collapsed height ({:?})",
+        wrap_recollapsed_bubble.size.height,
+        wrap_collapsed_bubble.size.height
+    );
+}
+
+#[gpui::test]
+fn user_bubble_recomputes_visual_line_clamp_when_width_changes(cx: &mut TestAppContext) {
+    init_chat_ui_test(cx);
+
+    let chat_id = ChatId::from("chat-user-bubble-resize");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(chat_id.clone(), "NiuMaDev", ChatWidthPreference::Full, cx)
+    });
+
+    // Build a single-paragraph prompt (~5-6 lines wide at 1200px Full, >7 lines at Comfortable).
+    let responsive_paragraph = "responsive_token_value ".repeat(26).trim().to_string();
+
+    assert!(!responsive_paragraph.contains('\n'));
+
+    let items = vec![TranscriptItem::UserMessage(Box::new(UserMessageItem {
+        id: "u-responsive".into(),
+        turn: 1,
+        text: responsive_paragraph,
+        attachments: Vec::new(),
+        references: None,
+        created_at_ms: 1_750_000_000_000,
+    }))];
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: items.len(),
+                    total_items: items.len(),
+                },
+                items,
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "Responsive Clamp".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    // Resize wide enough that the paragraph fits in <= 7 wrapped visual lines.
+    visual_cx.simulate_resize(gpui::size(px(1400.0), px(720.0)));
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("user-bubble:user-u-responsive")
+            .is_some(),
+        "responsive bubble must render at wide viewport"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("user-bubble-expand:user-u-responsive")
+            .is_none(),
+        "wide viewport wrapping <= 7 lines must not show Show more"
+    );
+
+    // Narrow the viewport so the exact same text wraps past 7 visual lines.
+    visual_cx.simulate_resize(gpui::size(px(560.0), px(720.0)));
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("user-bubble-expand:user-u-responsive")
+            .is_some(),
+        "narrow viewport wrapping > 7 lines must automatically collapse and show Show more"
+    );
+
+    // Widen back so it fits in <= 7 lines again: button must disappear automatically.
+    visual_cx.simulate_resize(gpui::size(px(1400.0), px(720.0)));
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("user-bubble-expand:user-u-responsive")
+            .is_none(),
+        "widening back to <= 7 lines must hide Show more automatically"
+    );
+}
+
+#[gpui::test]
+fn user_bubble_collapsed_clips_selection_bounds_and_auto_expands_on_find(cx: &mut TestAppContext) {
+    use nmd_i18n::{ResolvedLocale, translate_for};
+
+    init_chat_ui_test(cx);
+
+    // Verify exact zh-CN and en toggle labels.
+    assert_eq!(
+        translate_for(ResolvedLocale::ZhCn, "chat.show_more").as_ref(),
+        "显示更多"
+    );
+    assert_eq!(
+        translate_for(ResolvedLocale::ZhCn, "chat.collapse_content").as_ref(),
+        "收起内容"
+    );
+    assert_eq!(
+        translate_for(ResolvedLocale::En, "chat.show_more").as_ref(),
+        "Show more"
+    );
+    assert_eq!(
+        translate_for(ResolvedLocale::En, "chat.collapse_content").as_ref(),
+        "Show less"
+    );
+
+    let chat_id = ChatId::from("chat-user-bubble-find");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiuMaDev",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let mut lines: Vec<String> = (1..=14).map(|i| format!("User line number {i}")).collect();
+
+    lines[12] = "User line 13 HIDDEN_NEEDLE_LINE_13".to_string();
+
+    let items = vec![TranscriptItem::UserMessage(Box::new(UserMessageItem {
+        id: "u-find".into(),
+        turn: 1,
+        text: lines.join("\n"),
+        attachments: Vec::new(),
+        references: None,
+        created_at_ms: 1_750_000_000_000,
+    }))];
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: items.len(),
+                    total_items: items.len(),
+                },
+                items,
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "User Bubble Find".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+    visual_cx.run_until_parked();
+
+    let collapsed_bubble = visual_cx
+        .debug_bounds("user-bubble:user-u-find")
+        .expect("collapsed user bubble bounds");
+
+    let expand_btn = visual_cx
+        .debug_bounds("user-bubble-expand:user-u-find")
+        .expect("14-line user bubble must start collapsed");
+
+    let seg_bounds = pane
+        .read_with(visual_cx, |p, _| p.segment_bounds(0, 0))
+        .expect("collapsed user text segment must register visible bounds");
+
+    assert!(
+        seg_bounds.bottom() <= expand_btn.top(),
+        "collapsed text selection bounds ({seg_bounds:?}) must stay strictly above Show more button ({expand_btn:?})"
+    );
+
+    // Searching for hidden line 13 must match and auto-expand the user bubble.
+    pane.update_in(visual_cx, |pane, window, cx| {
+        pane.open_find(window, cx);
+        pane.set_find_query("HIDDEN_NEEDLE_LINE_13", cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    for _ in 0..8 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(45));
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+    }
+
+    assert_eq!(
+        pane.read_with(visual_cx, |p, _| p.find_match_count()),
+        1,
+        "Find must locate hidden match inside collapsed user bubble"
+    );
+
+    let expanded_bubble = visual_cx
+        .debug_bounds("user-bubble:user-u-find")
+        .expect("auto-expanded user bubble bounds");
+
+    assert!(
+        visual_cx
+            .debug_bounds("user-bubble-collapse:user-u-find")
+            .is_some(),
+        "activating Find match in collapsed user bubble must auto-expand it"
+    );
+    assert!(
+        f32::from(expanded_bubble.size.height - collapsed_bubble.size.height) > 100.0,
+        "auto-expanded 14-line bubble ({:?}) must be much taller than collapsed 7-line bubble ({:?})",
+        expanded_bubble.size.height,
+        collapsed_bubble.size.height
+    );
+}
+
+#[gpui::test]
+fn user_bubble_expand_snaps_immediately_under_reduce_motion(cx: &mut TestAppContext) {
+    init_chat_ui_test(cx);
+
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+    });
+
+    let chat_id = ChatId::from("chat-user-bubble-reduce-motion");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiuMaDev",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let long_text = (1..=14)
+        .map(|i| format!("Reduce motion line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let items = vec![TranscriptItem::UserMessage(Box::new(UserMessageItem {
+        id: "u-rm".into(),
+        turn: 1,
+        text: long_text,
+        attachments: Vec::new(),
+        references: None,
+        created_at_ms: 1_750_000_000_000,
+    }))];
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: items.len(),
+                    total_items: items.len(),
+                },
+                items,
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "Reduce Motion".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let collapsed_bubble = visual_cx
+        .debug_bounds("user-bubble:user-u-rm")
+        .expect("collapsed bubble bounds");
+
+    let expand_btn = visual_cx
+        .debug_bounds("user-bubble-expand:user-u-rm")
+        .expect("expand button bounds");
+
+    visual_cx.simulate_click(expand_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    // Under reduce_motion, expanding must reach full height immediately with zero animation frames.
+    let pending_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    assert_eq!(
+        pending_frames, 0,
+        "reduce_motion must skip animation frames when expanding user bubble"
+    );
+
+    let expanded_bubble = visual_cx
+        .debug_bounds("user-bubble:user-u-rm")
+        .expect("immediately expanded bubble bounds");
+
+    assert!(
+        f32::from(expanded_bubble.size.height - collapsed_bubble.size.height) > 100.0,
+        "reduce_motion must snap straight to full expanded height: collapsed={:?}, expanded={:?}",
+        collapsed_bubble.size.height,
+        expanded_bubble.size.height
+    );
+}
