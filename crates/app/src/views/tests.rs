@@ -116,7 +116,10 @@ use crate::shortcuts::{
     format_shortcut_for_os, keystroke_to_shortcut_spec, normalize_shortcut_spec,
     resolve_shortcut_for_os, shortcut_display_label,
 };
-use crate::update::{AppUpdateStatus, UpdateErrorKind, UpdaterController, UpdaterRuntimeConfig};
+use crate::update::{
+    AppUpdateStatus, PRE_DOWNLOAD_REFRESH_MAX_AGE, UpdateErrorKind, UpdaterController,
+    UpdaterRuntimeConfig,
+};
 use crate::views::MainView;
 use crate::views::composer_view::{
     ComposerEvent, ComposerSessionState, compute_composer_height_with_prompt_state,
@@ -14848,6 +14851,159 @@ fn spawn_mock_update_feed_server(
         .expect("mock update server URL")
 }
 
+struct DynamicMockUpdateFeedState {
+    manifest_version: Option<String>,
+    releases: BTreeMap<String, Vec<u8>>,
+    manifest_requests: usize,
+    download_requests: Vec<String>,
+}
+
+fn spawn_dynamic_mock_update_feed_server(
+    initial_version: &str,
+    releases: Vec<(&str, Vec<u8>)>,
+    cx: &mut VisualTestContext,
+) -> (String, Arc<Mutex<DynamicMockUpdateFeedState>>) {
+    let release_map = releases
+        .into_iter()
+        .map(|(version, bytes)| (version.to_string(), bytes))
+        .collect::<BTreeMap<_, _>>();
+
+    let state = Arc::new(Mutex::new(DynamicMockUpdateFeedState {
+        manifest_version: Some(initial_version.to_string()),
+        releases: release_map,
+        manifest_requests: 0,
+        download_requests: Vec::new(),
+    }));
+
+    let server_state = Arc::clone(&state);
+    let (tx, rx) = std_mpsc::channel::<String>();
+
+    cx.update(|_w, app| {
+        Tokio::spawn(app, async move {
+            let listener = TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind dynamic mock update server");
+
+            let addr = listener.local_addr().expect("local addr");
+            let base_url = format!("http://{addr}");
+
+            let _ = tx.send(base_url.clone());
+
+            for _ in 0..64 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+
+                let base_url = base_url.clone();
+                let server_state = Arc::clone(&server_state);
+
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+
+                    let Ok(read) = stream.read(&mut buf).await else {
+                        return;
+                    };
+
+                    let req = String::from_utf8_lossy(&buf[..read]);
+
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("/");
+
+                    if path == "/v3/stable.json" || path == "/v3/nightly.json" {
+                        let manifest_body = {
+                            let mut guard = server_state.lock();
+
+                            guard.manifest_requests += 1;
+
+                            guard.manifest_version.clone().map(|version| {
+                                let payload = guard
+                                    .releases
+                                    .get(&version)
+                                    .cloned()
+                                    .unwrap_or_else(|| build_mock_update_zip(b"placeholder"));
+
+                                let sha256 = hex::encode(Sha256::digest(&payload));
+
+                                format!(
+                                    r#"{{
+                                        "version": "{version}",
+                                        "tag": "v{version}",
+                                        "releaseDate": "2026-05-01T12:00:00Z",
+                                        "releaseNotes": "Release {version}",
+                                        "targets": {{
+                                            "windows-x86_64": {{
+                                                "url": "{base_url}/NiuMaDev-{version}.zip",
+                                                "sha256": "{sha256}",
+                                                "size": {}
+                                            }}
+                                        }}
+                                    }}"#,
+                                    payload.len()
+                                )
+                            })
+                        };
+
+                        if let Some(body) = manifest_body {
+                            let header = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            );
+
+                            let _ = stream.write_all(header.as_bytes()).await;
+                            let _ = stream.write_all(body.as_bytes()).await;
+                        } else {
+                            let _ = stream
+                                .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                .await;
+                        }
+                    } else if let Some(version) = path
+                        .strip_prefix("/NiuMaDev-")
+                        .and_then(|rest| rest.strip_suffix(".zip"))
+                    {
+                        let payload = {
+                            let mut guard = server_state.lock();
+
+                            guard.download_requests.push(path.to_string());
+
+                            guard.releases.get(version).cloned()
+                        };
+
+                        if let Some(payload) = payload {
+                            let header = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                payload.len()
+                            );
+
+                            let _ = stream.write_all(header.as_bytes()).await;
+                            let _ = stream.write_all(&payload).await;
+                        } else {
+                            let _ = stream
+                                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                .await;
+                        }
+                    } else {
+                        let _ = stream
+                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                    }
+
+                    let _ = stream.shutdown().await;
+                });
+            }
+        })
+        .detach();
+    });
+
+    let base_url = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("dynamic mock update server URL");
+
+    (base_url, state)
+}
+
 #[gpui::test]
 async fn settings_about_copies_system_info_and_persists_update_preferences(
     cx: &mut TestAppContext,
@@ -15373,6 +15529,556 @@ async fn settings_about_always_shows_check_updates_button_across_states(cx: &mut
     visual_cx.run_until_parked();
 
     assert!(visual_cx.debug_bounds("about-check-updates").is_some());
+}
+
+#[gpui::test]
+async fn updater_silent_background_refresh_updates_available_and_downloaded_states(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let install_dir = temp_dir.path().join("install");
+    let updates_dir = temp_dir.path().join("updates");
+    let workspace_dir = temp_dir.path().join("workspace");
+
+    fs::create_dir_all(&install_dir).expect("create install dir");
+    fs::create_dir_all(&workspace_dir).expect("create workspace dir");
+
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        let placeholder_config = UpdaterRuntimeConfig {
+            feed_base_url: "http://127.0.0.1:1".to_string(),
+            current_version: "3.0.0-alpha.0".to_string(),
+            target_key: "windows-x86_64".to_string(),
+            updates_dir: updates_dir.clone(),
+            install_dir: Some(install_dir.clone()),
+            use_sparkle: false,
+            auto_schedule: false,
+            quit_on_install: false,
+            install_hook: None,
+        };
+
+        MainView::new_with_bridge_and_updater_config(
+            Instant::now(),
+            bridge,
+            placeholder_config,
+            window,
+            cx,
+        )
+    });
+
+    visual_cx.run_until_parked();
+
+    let (feed_base_url, server_state) = spawn_dynamic_mock_update_feed_server(
+        "3.0.1",
+        vec![
+            ("3.0.1", build_mock_update_zip(b"exe-3-0-1")),
+            ("3.0.2", build_mock_update_zip(b"exe-3-0-2")),
+            ("3.0.3", build_mock_update_zip(b"exe-3-0-3")),
+        ],
+        visual_cx,
+    );
+
+    let (store, updater) = view.read_with(visual_cx, |main_view, _| {
+        (main_view.state().clone(), main_view.updater().clone())
+    });
+
+    let config = UpdaterRuntimeConfig {
+        feed_base_url,
+        current_version: "3.0.0-alpha.0".to_string(),
+        target_key: "windows-x86_64".to_string(),
+        updates_dir,
+        install_dir: Some(install_dir),
+        use_sparkle: false,
+        auto_schedule: false,
+        quit_on_install: false,
+        install_hook: None,
+    };
+
+    updater.update(visual_cx, |controller, cx| {
+        *controller = UpdaterController::new_with_config(store.clone(), config, cx);
+
+        controller.check_for_updates(true, cx);
+    });
+
+    pump_until(visual_cx, |visual_cx| {
+        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
+    })
+    .await;
+
+    assert_eq!(
+        updater.read_with(visual_cx, |c, _| {
+            c.state().release.as_ref().map(|r| r.version.clone())
+        }),
+        Some("3.0.1".to_string())
+    );
+
+    // Dismiss the 3.0.1 floating card; silent refresh failures must preserve Available state
+    // without entering Error, changing checked_at_ms, or waking observers.
+    updater.update(visual_cx, |controller, cx| {
+        controller.dismiss_floating_card(cx);
+    });
+
+    assert!(!updater.read_with(visual_cx, |c, _| c.should_show_floating_card()));
+
+    let checked_before_error = updater.read_with(visual_cx, |c, _| c.state().checked_at_ms);
+    let notify_count = Arc::new(AtomicUsize::new(0));
+    let notify_counter = Arc::clone(&notify_count);
+
+    let _observer = visual_cx.update(|_w, cx| {
+        cx.observe(&updater, move |_entity, _cx| {
+            notify_counter.fetch_add(1, Ordering::SeqCst);
+        })
+    });
+
+    server_state.lock().manifest_version = None;
+
+    assert!(updater.read_with(visual_cx, |c, _| c.can_run_background_check_for_test()));
+
+    updater.update(visual_cx, |controller, cx| {
+        controller.trigger_background_check_for_test(cx);
+    });
+
+    pump_until(visual_cx, |_visual_cx| {
+        server_state.lock().manifest_requests >= 2
+    })
+    .await;
+
+    pump_until(visual_cx, |visual_cx| {
+        updater.read_with(visual_cx, |c, _| c.can_run_background_check_for_test())
+    })
+    .await;
+
+    assert_eq!(
+        updater.read_with(visual_cx, |c, _| c.state().status),
+        AppUpdateStatus::Available
+    );
+    assert_eq!(
+        updater.read_with(visual_cx, |c, _| {
+            c.state().release.as_ref().map(|r| r.version.clone())
+        }),
+        Some("3.0.1".to_string())
+    );
+    assert_eq!(
+        updater.read_with(visual_cx, |c, _| c.state().checked_at_ms),
+        checked_before_error
+    );
+    assert_eq!(notify_count.load(Ordering::SeqCst), 0);
+
+    // Publishing 3.0.2 updates the cached release in-place and re-shows the floating card.
+    server_state.lock().manifest_version = Some("3.0.2".to_string());
+
+    updater.update(visual_cx, |controller, cx| {
+        controller.trigger_background_check_for_test(cx);
+    });
+
+    // Silent refresh must not flash status back to Checking while the request is in flight.
+    assert_eq!(
+        updater.read_with(visual_cx, |c, _| c.state().status),
+        AppUpdateStatus::Available
+    );
+
+    pump_until(visual_cx, |visual_cx| {
+        updater.read_with(visual_cx, |c, _| {
+            c.state()
+                .release
+                .as_ref()
+                .is_some_and(|r| r.version == "3.0.2")
+        })
+    })
+    .await;
+
+    assert_eq!(
+        updater.read_with(visual_cx, |c, _| c.state().status),
+        AppUpdateStatus::Available
+    );
+    assert!(updater.read_with(visual_cx, |c, _| c.should_show_floating_card()));
+
+    // A subsequent silent refresh returning the same 3.0.2 release must emit zero redraws.
+    let notifies_before_noop = notify_count.load(Ordering::SeqCst);
+    let requests_before_noop = server_state.lock().manifest_requests;
+
+    updater.update(visual_cx, |controller, cx| {
+        controller.trigger_background_check_for_test(cx);
+    });
+
+    pump_until(visual_cx, |_visual_cx| {
+        server_state.lock().manifest_requests > requests_before_noop
+    })
+    .await;
+
+    pump_until(visual_cx, |visual_cx| {
+        updater.read_with(visual_cx, |c, _| c.can_run_background_check_for_test())
+    })
+    .await;
+
+    assert_eq!(notify_count.load(Ordering::SeqCst), notifies_before_noop);
+
+    // Download 3.0.2 to reach Downloaded state.
+    updater.update(visual_cx, |controller, cx| {
+        controller.download_update(cx);
+    });
+
+    pump_until(visual_cx, |visual_cx| {
+        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Downloaded
+    })
+    .await;
+
+    let archive_302 = updater
+        .read_with(visual_cx, |c, _| c.downloaded_archive_path_for_test())
+        .expect("downloaded 3.0.2 archive path");
+
+    assert!(archive_302.is_file());
+
+    // While waiting_for_idle is armed for a busy chat, background refresh must be suppressed.
+    let chat_id = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(workspace_dir.display().to_string(), Some("Demo".into()), cx)
+            .expect("add workspace");
+
+        let chat = store
+            .create_chat(Some(ws.id), None, None, cx)
+            .expect("create chat");
+
+        store.update_chat_phase(&chat.chat_id, ChatPhase::Prompting, cx);
+
+        chat.chat_id
+    });
+
+    updater.update(visual_cx, |controller, cx| {
+        controller.schedule_install_when_idle(cx);
+    });
+
+    assert!(updater.read_with(visual_cx, |c, _| c.waiting_for_idle()));
+    assert!(!updater.read_with(visual_cx, |c, _| c.can_run_background_check_for_test()));
+
+    // Once waiting_for_idle is cancelled, a newer 3.0.3 release supersedes the downloaded 3.0.2
+    // package and deletes the stale archive asynchronously.
+    updater.update(visual_cx, |controller, cx| {
+        controller.cancel_waiting_for_idle(cx);
+    });
+
+    store.update(visual_cx, |store, cx| {
+        store.update_chat_phase(&chat_id, ChatPhase::Idle, cx);
+    });
+
+    assert!(updater.read_with(visual_cx, |c, _| c.can_run_background_check_for_test()));
+
+    server_state.lock().manifest_version = Some("3.0.3".to_string());
+
+    updater.update(visual_cx, |controller, cx| {
+        controller.trigger_background_check_for_test(cx);
+    });
+
+    pump_until(visual_cx, |visual_cx| {
+        updater.read_with(visual_cx, |c, _| {
+            c.state().status == AppUpdateStatus::Available
+                && c.state()
+                    .release
+                    .as_ref()
+                    .is_some_and(|r| r.version == "3.0.3")
+        })
+    })
+    .await;
+
+    assert!(
+        updater
+            .read_with(visual_cx, |c, _| c.downloaded_archive_path_for_test())
+            .is_none()
+    );
+
+    pump_until(visual_cx, |_visual_cx| !archive_302.exists()).await;
+
+    assert!(!archive_302.exists());
+}
+
+#[gpui::test]
+async fn updater_download_refreshes_stale_manifest_and_skips_when_fresh(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let install_dir = temp_dir.path().join("install");
+    let updates_dir = temp_dir.path().join("updates");
+
+    fs::create_dir_all(&install_dir).expect("create install dir");
+
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        let placeholder_config = UpdaterRuntimeConfig {
+            feed_base_url: "http://127.0.0.1:1".to_string(),
+            current_version: "3.0.0-alpha.0".to_string(),
+            target_key: "windows-x86_64".to_string(),
+            updates_dir: updates_dir.clone(),
+            install_dir: Some(install_dir.clone()),
+            use_sparkle: false,
+            auto_schedule: false,
+            quit_on_install: false,
+            install_hook: None,
+        };
+
+        MainView::new_with_bridge_and_updater_config(
+            Instant::now(),
+            bridge,
+            placeholder_config,
+            window,
+            cx,
+        )
+    });
+
+    visual_cx.run_until_parked();
+
+    let (feed_base_url, server_state) = spawn_dynamic_mock_update_feed_server(
+        "3.0.1",
+        vec![
+            ("3.0.1", build_mock_update_zip(b"exe-3-0-1")),
+            ("3.0.2", build_mock_update_zip(b"exe-3-0-2")),
+        ],
+        visual_cx,
+    );
+
+    let (store, updater) = view.read_with(visual_cx, |main_view, _| {
+        (main_view.state().clone(), main_view.updater().clone())
+    });
+
+    let config = UpdaterRuntimeConfig {
+        feed_base_url: feed_base_url.clone(),
+        current_version: "3.0.0-alpha.0".to_string(),
+        target_key: "windows-x86_64".to_string(),
+        updates_dir: updates_dir.clone(),
+        install_dir: Some(install_dir.clone()),
+        use_sparkle: false,
+        auto_schedule: false,
+        quit_on_install: false,
+        install_hook: None,
+    };
+
+    // Case 1: Fresh manifest (< 5 min) skips redundant manifest re-fetch before download.
+    updater.update(visual_cx, |controller, cx| {
+        *controller = UpdaterController::new_with_config(store.clone(), config.clone(), cx);
+
+        controller.check_for_updates(true, cx);
+    });
+
+    pump_until(visual_cx, |visual_cx| {
+        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
+    })
+    .await;
+
+    assert_eq!(server_state.lock().manifest_requests, 1);
+
+    server_state.lock().manifest_version = Some("3.0.2".to_string());
+
+    updater.update(visual_cx, |controller, cx| {
+        controller.download_update(cx);
+    });
+
+    pump_until(visual_cx, |visual_cx| {
+        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Downloaded
+    })
+    .await;
+
+    assert_eq!(server_state.lock().manifest_requests, 1);
+    assert_eq!(
+        updater.read_with(visual_cx, |c, _| {
+            c.state().release.as_ref().map(|r| r.version.clone())
+        }),
+        Some("3.0.1".to_string())
+    );
+    assert_eq!(
+        server_state.lock().download_requests,
+        vec!["/NiuMaDev-3.0.1.zip".to_string()]
+    );
+
+    // Case 2: Stale manifest (>= 5 min) refreshes first and downloads the newer 3.0.2 directly.
+    {
+        let mut guard = server_state.lock();
+
+        guard.manifest_version = Some("3.0.1".to_string());
+
+        guard.download_requests.clear();
+    }
+
+    updater.update(visual_cx, |controller, cx| {
+        *controller = UpdaterController::new_with_config(store.clone(), config, cx);
+
+        controller.check_for_updates(true, cx);
+    });
+
+    pump_until(visual_cx, |visual_cx| {
+        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
+    })
+    .await;
+
+    server_state.lock().manifest_version = Some("3.0.2".to_string());
+
+    let stale_ms = now_ms()
+        .saturating_sub(u64::try_from(PRE_DOWNLOAD_REFRESH_MAX_AGE.as_millis()).unwrap_or(0))
+        .saturating_sub(1_000);
+
+    updater.update(visual_cx, |controller, cx| {
+        controller.set_checked_at_ms_for_test(Some(stale_ms));
+        controller.download_update(cx);
+    });
+
+    pump_until(visual_cx, |visual_cx| {
+        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Downloaded
+    })
+    .await;
+
+    assert_eq!(server_state.lock().manifest_requests, 3);
+    assert_eq!(
+        updater.read_with(visual_cx, |c, _| {
+            c.state().release.as_ref().map(|r| r.version.clone())
+        }),
+        Some("3.0.2".to_string())
+    );
+    assert_eq!(
+        server_state.lock().download_requests,
+        vec!["/NiuMaDev-3.0.2.zip".to_string()]
+    );
+}
+
+#[gpui::test]
+async fn updater_download_precheck_falls_back_on_error_and_stops_on_retracted_release(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let install_dir = temp_dir.path().join("install");
+    let updates_dir = temp_dir.path().join("updates");
+
+    fs::create_dir_all(&install_dir).expect("create install dir");
+
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        let placeholder_config = UpdaterRuntimeConfig {
+            feed_base_url: "http://127.0.0.1:1".to_string(),
+            current_version: "3.0.0-alpha.0".to_string(),
+            target_key: "windows-x86_64".to_string(),
+            updates_dir: updates_dir.clone(),
+            install_dir: Some(install_dir.clone()),
+            use_sparkle: false,
+            auto_schedule: false,
+            quit_on_install: false,
+            install_hook: None,
+        };
+
+        MainView::new_with_bridge_and_updater_config(
+            Instant::now(),
+            bridge,
+            placeholder_config,
+            window,
+            cx,
+        )
+    });
+
+    visual_cx.run_until_parked();
+
+    let (feed_base_url, server_state) = spawn_dynamic_mock_update_feed_server(
+        "3.0.1",
+        vec![("3.0.1", build_mock_update_zip(b"exe-3-0-1"))],
+        visual_cx,
+    );
+
+    let (store, updater) = view.read_with(visual_cx, |main_view, _| {
+        (main_view.state().clone(), main_view.updater().clone())
+    });
+
+    let config = UpdaterRuntimeConfig {
+        feed_base_url,
+        current_version: "3.0.0-alpha.0".to_string(),
+        target_key: "windows-x86_64".to_string(),
+        updates_dir,
+        install_dir: Some(install_dir),
+        use_sparkle: false,
+        auto_schedule: false,
+        quit_on_install: false,
+        install_hook: None,
+    };
+
+    let stale_ms = now_ms()
+        .saturating_sub(u64::try_from(PRE_DOWNLOAD_REFRESH_MAX_AGE.as_millis()).unwrap_or(0))
+        .saturating_sub(1_000);
+
+    // Case 1: Pre-download manifest check fails with HTTP 500 -> falls back to cached 3.0.1.
+    updater.update(visual_cx, |controller, cx| {
+        *controller = UpdaterController::new_with_config(store.clone(), config.clone(), cx);
+
+        controller.check_for_updates(true, cx);
+    });
+
+    pump_until(visual_cx, |visual_cx| {
+        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
+    })
+    .await;
+
+    server_state.lock().manifest_version = None;
+
+    updater.update(visual_cx, |controller, cx| {
+        controller.set_checked_at_ms_for_test(Some(stale_ms));
+        controller.download_update(cx);
+    });
+
+    pump_until(visual_cx, |visual_cx| {
+        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Downloaded
+    })
+    .await;
+
+    assert_eq!(
+        updater.read_with(visual_cx, |c, _| {
+            c.state().release.as_ref().map(|r| r.version.clone())
+        }),
+        Some("3.0.1".to_string())
+    );
+    assert_eq!(
+        server_state.lock().download_requests,
+        vec!["/NiuMaDev-3.0.1.zip".to_string()]
+    );
+
+    // Case 2: Pre-download manifest check finds feed reverted to current version (UpToDate) ->
+    // aborts download and transitions cleanly to UpToDate.
+    {
+        let mut guard = server_state.lock();
+
+        guard.manifest_version = Some("3.0.1".to_string());
+
+        guard.download_requests.clear();
+    }
+
+    updater.update(visual_cx, |controller, cx| {
+        *controller = UpdaterController::new_with_config(store.clone(), config, cx);
+
+        controller.check_for_updates(true, cx);
+    });
+
+    pump_until(visual_cx, |visual_cx| {
+        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
+    })
+    .await;
+
+    server_state.lock().manifest_version = Some("3.0.0-alpha.0".to_string());
+
+    updater.update(visual_cx, |controller, cx| {
+        controller.set_checked_at_ms_for_test(Some(stale_ms));
+        controller.download_update(cx);
+    });
+
+    pump_until(visual_cx, |visual_cx| {
+        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::UpToDate
+    })
+    .await;
+
+    assert!(
+        updater
+            .read_with(visual_cx, |c, _| c.state().release.clone())
+            .is_none()
+    );
+    assert!(server_state.lock().download_requests.is_empty());
 }
 
 #[gpui::test]
