@@ -48,6 +48,7 @@ pub(crate) struct ResumeSessionDialog {
     search_input: Entity<TextInputView>,
     scroll_handle: ScrollHandle,
     workspace_id: Option<WorkspaceId>,
+    source_chat_id: Option<ChatId>,
     entries: Vec<ResumeSessionRow>,
     entries_rev: u64,
     filtered_cache: Option<FilteredResumeCache>,
@@ -116,10 +117,16 @@ impl ResumeSessionDialog {
             let state = overlays.read(cx);
             let is_open = state.is_resume_session_open();
             let next_workspace = state.resume_session_workspace_id().cloned();
+            let next_source_chat = state.resume_session_source_chat_id().cloned();
 
-            if this.was_open != is_open || (is_open && this.workspace_id != next_workspace) {
+            if this.was_open != is_open
+                || (is_open
+                    && (this.workspace_id != next_workspace
+                        || this.source_chat_id != next_source_chat))
+            {
                 this.was_open = is_open;
                 this.workspace_id = next_workspace;
+                this.source_chat_id = next_source_chat;
 
                 if is_open {
                     this.reload_entries(cx);
@@ -137,6 +144,7 @@ impl ResumeSessionDialog {
             search_input,
             scroll_handle: ScrollHandle::new(),
             workspace_id: None,
+            source_chat_id: None,
             entries: Vec::new(),
             entries_rev: 0,
             filtered_cache: None,
@@ -150,16 +158,25 @@ impl ResumeSessionDialog {
     pub fn open_and_focus(
         &mut self,
         workspace_id: WorkspaceId,
+        source_chat_id: Option<ChatId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let already_loaded_for_target = self.was_open
+            && self.workspace_id.as_ref() == Some(&workspace_id)
+            && self.source_chat_id == source_chat_id;
+
+        self.was_open = true;
         self.workspace_id = Some(workspace_id);
+        self.source_chat_id = source_chat_id;
 
         self.query.clear();
 
         self.selected_index = 0;
 
-        self.reload_entries(cx);
+        if !already_loaded_for_target {
+            self.reload_entries(cx);
+        }
 
         reset_and_focus_search_input(&self.search_input, window, cx);
 
@@ -364,9 +381,11 @@ impl ResumeSessionDialog {
     }
 
     fn activate_chat(&self, chat_id: &ChatId, cx: &mut Context<Self>) {
-        let task = self
-            .store
-            .update(cx, |store, cx| store.reopen_chat_from_history(chat_id, cx));
+        let replace_chat_id = self.source_chat_id.clone();
+
+        let task = self.store.update(cx, |store, cx| {
+            store.reopen_chat_from_history_replacing_empty(chat_id, replace_chat_id.as_ref(), cx)
+        });
 
         cx.spawn(async move |this, cx| {
             let result = task.await;

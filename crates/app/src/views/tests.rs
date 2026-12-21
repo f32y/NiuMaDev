@@ -12703,6 +12703,16 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
         store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
         Some(after_empty_reset_id.clone())
     );
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| {
+            s.chats()
+                .iter()
+                .map(|c| c.chat_id.clone())
+                .collect::<Vec<_>>()
+        }),
+        vec![second_chat.chat_id.clone(), after_empty_reset_id.clone()],
+        "/resume from an empty tab must replace that tab in place without creating an extra tab"
+    );
 
     // 6. `/fork` branches the active conversation into a new tab.
     let count_before_fork = store.read_with(visual_cx, |s, _| s.chats().len());
@@ -12729,6 +12739,319 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
         store.read_with(visual_cx, |s, _| s.chats().len()),
         count_before_fork + 1
     );
+}
+
+#[gpui::test]
+async fn resume_command_replaces_empty_tab_in_place_and_keeps_non_empty_tab(
+    cx: &mut TestAppContext,
+) {
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let project_dir = TempDir::new().expect("project dir");
+    let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
+
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
+
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let ws = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(
+                project_dir.path().to_string_lossy().to_string(),
+                Some("ResumeInPlace".to_string()),
+                cx,
+            )
+            .expect("add workspace")
+    });
+
+    // Seed two closed historical conversations in SQLite.
+    let closed_first = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Saved Middle Target".to_string()),
+                cx,
+            )
+            .expect("create first historical chat")
+    });
+
+    let closed_second = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Second Saved History".to_string()),
+                cx,
+            )
+            .expect("create second historical chat")
+    });
+
+    for (idx, chat) in [&closed_first, &closed_second].iter().enumerate() {
+        let chat_id = chat.chat_id.clone();
+
+        store.update(visual_cx, |store, _| {
+            store.ensure_chat_persisted(&chat_id);
+        });
+
+        bridge
+            .seed_transcript_for_test(
+                &chat_id,
+                vec![TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                    id: TranscriptItemId::from(format!("u-hist-{idx}")),
+                    turn: 1,
+                    text: format!("Historical message {idx}"),
+                    attachments: Vec::new(),
+                    references: None,
+                    created_at_ms: now_ms(),
+                }))],
+            )
+            .await
+            .expect("seed historical transcript");
+
+        store.update(visual_cx, |store, cx| {
+            store
+                .close_chat_tab(&chat_id, cx)
+                .expect("close historical chat");
+        });
+    }
+
+    // Create 3 open tabs: [tab_top, empty_mid, tab_bottom].
+    let tab_bottom = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Bottom Open Chat".to_string()),
+                cx,
+            )
+            .expect("create bottom tab")
+    });
+
+    store.update(visual_cx, |store, _| {
+        store.ensure_chat_persisted(&tab_bottom.chat_id);
+    });
+
+    let empty_mid = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(Some(ws.id.clone()), None, None, cx)
+            .expect("create middle empty tab")
+    });
+
+    let tab_top = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Top Open Chat".to_string()),
+                cx,
+            )
+            .expect("create top tab")
+    });
+
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&empty_mid.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| {
+            s.chats()
+                .iter()
+                .map(|c| c.chat_id.clone())
+                .collect::<Vec<_>>()
+        }),
+        vec![
+            tab_top.chat_id.clone(),
+            empty_mid.chat_id.clone(),
+            tab_bottom.chat_id.clone(),
+        ]
+    );
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    let resume_dialog = view.read_with(visual_cx, |v, _| v.resume_session_dialog().clone());
+
+    // 1. `/resume` in empty middle tab replaces `empty_mid` at exact index 1 and deletes it from DB.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("/resume", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    resume_dialog.update_in(visual_cx, |dialog, window, cx| {
+        dialog.set_query_for_test("Saved Middle Target", window, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            resume_dialog.read_with(vcx, |d, cx| d.match_count(cx) == 1)
+        })
+        .await,
+        "resume dialog must list Saved Middle Target"
+    );
+
+    resume_dialog.update(visual_cx, |dialog, cx| {
+        dialog.activate_selected(cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| s.active_chat_id().cloned())
+                == Some(closed_first.chat_id.clone())
+        })
+        .await,
+        "activating Saved Middle Target must open it"
+    );
+
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| {
+            s.chats()
+                .iter()
+                .map(|c| c.chat_id.clone())
+                .collect::<Vec<_>>()
+        }),
+        vec![
+            tab_top.chat_id.clone(),
+            closed_first.chat_id.clone(),
+            tab_bottom.chat_id.clone(),
+        ],
+        "resumed chat must occupy the exact tab slot of the replaced empty chat"
+    );
+
+    let history_after_replace = bridge
+        .list_workspace_chat_history(&ws.id)
+        .await
+        .expect("workspace history after in-place resume");
+
+    assert!(
+        !history_after_replace
+            .iter()
+            .any(|record| record.chat_id == empty_mid.chat_id),
+        "replaced empty chat must not remain as a stray history entry in SQLite"
+    );
+
+    // 2. `/resume` from a non-empty chat (`closed_first`, which has persisted transcript items)
+    //    must open `closed_second` in a NEW tab without closing `closed_first`.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("/resume", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    resume_dialog.update_in(visual_cx, |dialog, window, cx| {
+        dialog.set_query_for_test("Second Saved History", window, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            resume_dialog.read_with(vcx, |d, cx| d.match_count(cx) == 1)
+        })
+        .await,
+        "resume dialog must list Second Saved History"
+    );
+
+    resume_dialog.update(visual_cx, |dialog, cx| {
+        dialog.activate_selected(cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| s.active_chat_id().cloned())
+                == Some(closed_second.chat_id.clone())
+        })
+        .await,
+        "activating Second Saved History must open it"
+    );
+
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.chats().len()),
+        4,
+        "/resume from a non-empty chat must open a new tab instead of replacing the current tab"
+    );
+    assert!(
+        store.read_with(visual_cx, |s, _| s.has_open_chat(&closed_first.chat_id)),
+        "non-empty source chat must remain open"
+    );
+
+    // 3. `/resume` from a fresh empty tab targeting an ALREADY-OPEN chat switches to it
+    //    and discards the empty tab instead of leaving it behind.
+    let empty_for_existing = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(Some(ws.id.clone()), None, None, cx)
+            .expect("create empty tab for already-open target")
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(store.read_with(visual_cx, |s, _| s.chats().len()), 5);
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("/resume", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    resume_dialog.update_in(visual_cx, |dialog, window, cx| {
+        dialog.set_query_for_test("Bottom Open Chat", window, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            resume_dialog.read_with(vcx, |d, cx| d.match_count(cx) == 1)
+        })
+        .await,
+        "resume dialog must list Bottom Open Chat"
+    );
+
+    resume_dialog.update(visual_cx, |dialog, cx| {
+        dialog.activate_selected(cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
+                s.active_chat_id().cloned() == Some(tab_bottom.chat_id.clone())
+                    && !s.has_open_chat(&empty_for_existing.chat_id)
+            })
+        })
+        .await,
+        "resuming an already-open chat from an empty tab must switch to it and discard the empty tab"
+    );
+
+    assert_eq!(store.read_with(visual_cx, |s, _| s.chats().len()), 4);
+
+    // 4. Selecting the empty tab itself in `/resume` must keep it open and active.
+    let empty_self = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(Some(ws.id.clone()), None, None, cx)
+            .expect("create empty tab for self-select")
+    });
+
+    let self_task = store.update(visual_cx, |store, cx| {
+        store.reopen_chat_from_history_replacing_empty(
+            &empty_self.chat_id,
+            Some(&empty_self.chat_id),
+            cx,
+        )
+    });
+
+    self_task.await.expect("self resume succeeds");
+
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
+        Some(empty_self.chat_id.clone())
+    );
+    assert!(store.read_with(visual_cx, |s, _| s.has_open_chat(&empty_self.chat_id)));
 }
 
 #[gpui::test]

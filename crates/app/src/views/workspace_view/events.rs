@@ -1257,9 +1257,14 @@ impl WorkspaceView {
                     .map(|ws| ws.id.clone())
                     .or_else(|| self.store.read(cx).active_workspace_id().cloned());
 
+                let source_chat_id = self
+                    .active_chat_id
+                    .clone()
+                    .or_else(|| self.store.read(cx).active_chat_id().cloned());
+
                 if let Some(workspace_id) = workspace_id {
                     self.overlays.update(cx, |overlays, cx| {
-                        overlays.open_resume_session(workspace_id, cx);
+                        overlays.open_resume_session(workspace_id, source_chat_id, cx);
                     });
                 }
             }

@@ -92,7 +92,10 @@ pub(crate) enum TerminalControlCommand {
 pub(super) enum ActiveDialog {
     AddWorkspace,
     QuickSearch,
-    ResumeSession(WorkspaceId),
+    ResumeSession {
+        workspace_id: WorkspaceId,
+        source_chat_id: Option<ChatId>,
+    },
     ProjectHistory(WorkspaceId),
     Settings,
     Onboarding(OnboardingMode),
@@ -115,7 +118,7 @@ impl ActiveDialog {
         match self {
             Self::AddWorkspace => ActiveDialogKind::AddWorkspace,
             Self::QuickSearch => ActiveDialogKind::QuickSearch,
-            Self::ResumeSession(_) => ActiveDialogKind::ResumeSession,
+            Self::ResumeSession { .. } => ActiveDialogKind::ResumeSession,
             Self::ProjectHistory(_) => ActiveDialogKind::ProjectHistory,
             Self::Settings => ActiveDialogKind::Settings,
             Self::Onboarding(_) => ActiveDialogKind::Onboarding,
@@ -197,7 +200,14 @@ impl ShellOverlayState {
 
     pub fn resume_session_workspace_id(&self) -> Option<&WorkspaceId> {
         match self.current_dialog() {
-            Some(ActiveDialog::ResumeSession(ws_id)) => Some(ws_id),
+            Some(ActiveDialog::ResumeSession { workspace_id, .. }) => Some(workspace_id),
+            _ => None,
+        }
+    }
+
+    pub fn resume_session_source_chat_id(&self) -> Option<&ChatId> {
+        match self.current_dialog() {
+            Some(ActiveDialog::ResumeSession { source_chat_id, .. }) => source_chat_id.as_ref(),
             _ => None,
         }
     }
@@ -387,8 +397,20 @@ impl ShellOverlayState {
         self.open_dialog(ActiveDialog::QuickSearch, true, cx);
     }
 
-    pub fn open_resume_session(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {
-        self.open_dialog(ActiveDialog::ResumeSession(workspace_id), true, cx);
+    pub fn open_resume_session(
+        &mut self,
+        workspace_id: WorkspaceId,
+        source_chat_id: Option<ChatId>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_dialog(
+            ActiveDialog::ResumeSession {
+                workspace_id,
+                source_chat_id,
+            },
+            true,
+            cx,
+        );
     }
 
     pub fn open_project_history(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {

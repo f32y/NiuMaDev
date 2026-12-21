@@ -166,9 +166,13 @@ impl ShellOverlayHostView {
                             this.quick_search
                                 .update(cx, |d, cx| d.reset_and_focus(window, cx));
                         }
-                        ActiveDialog::ResumeSession(ws_id) => {
-                            this.resume_session
-                                .update(cx, |d, cx| d.open_and_focus(ws_id, window, cx));
+                        ActiveDialog::ResumeSession {
+                            workspace_id,
+                            source_chat_id,
+                        } => {
+                            this.resume_session.update(cx, |d, cx| {
+                                d.open_and_focus(workspace_id, source_chat_id, window, cx);
+                            });
                         }
                         ActiveDialog::ProjectHistory(ws_id) => {
                             this.project_history

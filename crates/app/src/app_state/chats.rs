@@ -384,6 +384,15 @@ impl AppState {
     }
 
     pub fn resume_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
+        self.resume_chat_inner(chat_id, false, cx);
+    }
+
+    fn resume_chat_inner(
+        &mut self,
+        chat_id: &ChatId,
+        persist_tab_order: bool,
+        cx: &mut Context<Self>,
+    ) {
         let mut found = None;
 
         if let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) {
@@ -461,6 +470,7 @@ impl AppState {
             active_workspace_id: FieldPatch::Set(workspace_id),
             active_chat_id: FieldPatch::Set(chat_id.clone()),
             active_terminal_id: FieldPatch::Clear,
+            workspace_tab_order: persist_tab_order.then(|| self.workspace_tab_order.clone()),
             ..DesktopUiStatePatch::default()
         });
 
@@ -486,11 +496,6 @@ impl AppState {
         let old_unpersisted_tab_order =
             (!old_chat.persisted).then_some(old_chat.created_at_ms as i64);
 
-        let has_bound_drawer = self
-            .terminals
-            .iter()
-            .any(|term| term.drawer_chat_id() == Some(chat_id));
-
         let record = self.runtime.reset_local_chat(
             chat_id,
             old_chat.workspace_id,
@@ -514,22 +519,7 @@ impl AppState {
         }
 
         // Preserve any bound bottom terminal drawer across `/new` and `/clear` resets.
-        // Materialize the new chat first when rebinding a persisted terminal drawer FK.
-        if has_bound_drawer {
-            self.ensure_chat_persisted(&summary.chat_id);
-            self.runtime.rebind_chat_drawer(chat_id, &summary.chat_id);
-        }
-
-        for term in &mut self.terminals {
-            if let TerminalPlacement::ChatDrawer {
-                chat_id: bound_id, ..
-            } = &mut term.placement
-                && bound_id == chat_id
-            {
-                *bound_id = summary.chat_id.clone();
-                term.updated_at_ms = now_ms();
-            }
-        }
+        self.rebind_or_destroy_chat_drawers(chat_id, &summary.chat_id);
 
         self.replace_workspace_tab_key(
             &summary.workspace_id,
@@ -778,17 +768,65 @@ impl AppState {
         chat_id: &ChatId,
         cx: &mut Context<Self>,
     ) -> Task<Result<ChatSummary>> {
+        self.reopen_chat_from_history_replacing_empty(chat_id, None, cx)
+    }
+
+    /// Reopens a saved conversation from history, replacing `replace_empty_chat_id` in place
+    /// inside the tab bar when that source tab is an empty chat in the same workspace.
+    pub fn reopen_chat_from_history_replacing_empty(
+        &mut self,
+        chat_id: &ChatId,
+        replace_empty_chat_id: Option<&ChatId>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<ChatSummary>> {
         if let Some(existing) = self
             .chats
             .iter()
             .find(|chat| &chat.chat_id == chat_id)
             .cloned()
         {
-            if existing.hibernated {
-                self.resume_chat(chat_id, cx);
-            } else {
-                self.select_chat(chat_id, cx);
+            let candidate_replace = replace_empty_chat_id
+                .filter(|src| {
+                    self.can_replace_empty_chat(src, &existing.chat_id, &existing.workspace_id)
+                })
+                .cloned();
+
+            if let Some(source_id) = candidate_replace {
+                if !self.is_chat_persisted(&source_id) {
+                    self.activate_existing_chat_discarding_empty(&existing, Some(&source_id), cx);
+
+                    return Task::ready(Ok(existing));
+                }
+
+                let bridge = self.runtime.clone();
+                let target_id = existing.chat_id.clone();
+
+                return cx.spawn(async move |this, cx| {
+                    let db_is_empty = bridge
+                        .is_chat_empty_in_db(&source_id)
+                        .await
+                        .unwrap_or(false);
+
+                    this.update(cx, |this, cx| {
+                        let target = this
+                            .chats
+                            .iter()
+                            .find(|chat| chat.chat_id == target_id)
+                            .cloned()
+                            .context("conversation not found")?;
+
+                        let discard_id = db_is_empty.then_some(&source_id).filter(|src| {
+                            this.can_replace_empty_chat(src, &target.chat_id, &target.workspace_id)
+                        });
+
+                        this.activate_existing_chat_discarding_empty(&target, discard_id, cx);
+
+                        Ok(target)
+                    })?
+                });
             }
+
+            self.activate_existing_chat_discarding_empty(&existing, None, cx);
 
             return Task::ready(Ok(existing));
         }
@@ -796,37 +834,238 @@ impl AppState {
         let bridge = self.runtime.clone();
         let chat_id = chat_id.clone();
 
-        cx.spawn(async move |this, cx| {
-            let record = bridge
-                .reopen_chat_tab(&chat_id)
-                .await?
-                .context("conversation not found")?;
+        let replace_source = replace_empty_chat_id
+            .filter(|src| *src != &chat_id && self.has_open_chat(src))
+            .cloned();
 
-            this.update(cx, |this, cx| Ok(this.apply_reopened_chat(record, cx)))?
+        let replace_source_persisted = replace_source
+            .as_ref()
+            .is_some_and(|src| self.is_chat_persisted(src));
+
+        cx.spawn(async move |this, cx| {
+            let db_empty_check = replace_source.as_ref().filter(|_| replace_source_persisted);
+
+            let (record, db_checked_empty) = bridge
+                .reopen_chat_tab_with_empty_check(&chat_id, db_empty_check)
+                .await?;
+
+            let record = record.context("conversation not found")?;
+
+            let source_empty_in_db = if replace_source_persisted {
+                db_checked_empty
+            } else {
+                replace_source.is_some()
+            };
+
+            this.update(cx, |this, cx| {
+                let replace_id = replace_source.as_ref().filter(|src| {
+                    source_empty_in_db
+                        && this.can_replace_empty_chat(src, &record.chat_id, &record.workspace_id)
+                });
+
+                Ok(this.apply_reopened_chat(record, replace_id, cx))
+            })?
         })
     }
 
-    fn apply_reopened_chat(&mut self, record: ChatRecord, cx: &mut Context<Self>) -> ChatSummary {
-        if let Some(existing) = self
+    fn can_replace_empty_chat(
+        &self,
+        source_chat_id: &ChatId,
+        target_chat_id: &ChatId,
+        target_workspace_id: &WorkspaceId,
+    ) -> bool {
+        if source_chat_id == target_chat_id {
+            return false;
+        }
+
+        let Some(source) = self
             .chats
             .iter()
-            .find(|chat| chat.chat_id == record.chat_id)
-            .cloned()
+            .find(|chat| &chat.chat_id == source_chat_id)
+        else {
+            return false;
+        };
+
+        if &source.workspace_id != target_workspace_id
+            || source.has_content()
+            || source.phase.is_working()
         {
+            return false;
+        }
+
+        if self.runtime.chat_has_live_items(source_chat_id) {
+            return false;
+        }
+
+        if self
+            .drafts
+            .get(source_chat_id)
+            .is_some_and(|draft| !draft.is_empty())
+        {
+            return false;
+        }
+
+        if self
+            .right_panels
+            .get(source_chat_id)
+            .is_some_and(|panel| !panel.side_chats.is_empty())
+        {
+            return false;
+        }
+
+        true
+    }
+
+    /// Cleans up runtime, SQLite, terminal drawers, and auxiliary shell maps for an empty chat
+    /// that is being replaced or retired by `target_chat_id` without emitting notifications yet.
+    fn retire_replaced_empty_chat(
+        &mut self,
+        source_chat_id: &ChatId,
+        target_chat_id: &ChatId,
+        source_persisted: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.rebind_or_destroy_chat_drawers(source_chat_id, target_chat_id);
+
+        if source_persisted {
+            self.runtime.delete_chat_record(source_chat_id, cx);
+        } else {
+            self.runtime.discard_unpersisted_chat(source_chat_id, cx);
+        }
+
+        self.drafts.remove(source_chat_id);
+        self.pending_warm_chats.remove(source_chat_id);
+        self.external_sync_statuses.remove(source_chat_id);
+        self.background_views.remove(source_chat_id);
+        self.right_panels.remove(source_chat_id);
+
+        self.nav_history
+            .replace_chat(source_chat_id, target_chat_id);
+    }
+
+    /// Activates an already-open chat (resuming it if hibernated) and optionally retires an empty
+    /// source tab in a single `persist_desktop_ui` + `notify_changed` cycle.
+    fn activate_existing_chat_discarding_empty(
+        &mut self,
+        existing: &ChatSummary,
+        discard_empty_chat_id: Option<&ChatId>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source_id) = discard_empty_chat_id else {
             if existing.hibernated {
                 self.resume_chat(&existing.chat_id, cx);
             } else {
                 self.select_chat(&existing.chat_id, cx);
             }
 
+            return;
+        };
+
+        let source_meta = self
+            .chats
+            .iter()
+            .find(|chat| &chat.chat_id == source_id)
+            .map(|chat| (chat.workspace_id.clone(), chat.persisted));
+
+        if let Some((source_ws, source_persisted)) = source_meta {
+            self.retire_replaced_empty_chat(source_id, &existing.chat_id, source_persisted, cx);
+            self.chats.retain(|chat| &chat.chat_id != source_id);
+            self.sync_workspace_tab_order_for(&source_ws);
+            self.align_workspace_chats_with_tab_order(&source_ws);
+        }
+
+        if existing.hibernated {
+            self.resume_chat_inner(&existing.chat_id, true, cx);
+
+            return;
+        }
+
+        self.active_workspace_id = Some(existing.workspace_id.clone());
+        self.active_chat_id = Some(existing.chat_id.clone());
+        self.active_terminal_id = None;
+        self.active_surface = ActiveSurface::Workspace;
+        self.last_evicted_chat_id = self.background_views.touch(existing.chat_id.clone());
+
+        if let Some(chat) = self
+            .chats
+            .iter_mut()
+            .find(|c| c.chat_id == existing.chat_id)
+        {
+            chat.activity.has_unread = false;
+        }
+
+        #[cfg(not(test))]
+        dismiss_os_notification(&existing.chat_id);
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: FieldPatch::Set(existing.workspace_id.clone()),
+            active_chat_id: FieldPatch::Set(existing.chat_id.clone()),
+            active_terminal_id: FieldPatch::Clear,
+            workspace_tab_order: Some(self.workspace_tab_order.clone()),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_changed(StateChange::CHATS_CATALOG.union(StateChange::FEED), cx);
+    }
+
+    fn apply_reopened_chat(
+        &mut self,
+        record: ChatRecord,
+        replace_empty_chat_id: Option<&ChatId>,
+        cx: &mut Context<Self>,
+    ) -> ChatSummary {
+        if let Some(existing) = self
+            .chats
+            .iter()
+            .find(|chat| chat.chat_id == record.chat_id)
+            .cloned()
+        {
+            let discard_id = replace_empty_chat_id.filter(|src| {
+                self.can_replace_empty_chat(src, &existing.chat_id, &existing.workspace_id)
+            });
+
+            self.activate_existing_chat_discarding_empty(&existing, discard_id, cx);
+
             return existing;
         }
 
         let summary = ChatSummary::from(record);
 
-        self.chats.insert(0, summary.clone());
-        self.uncollapse_workspace(&summary.workspace_id);
-        self.prepend_workspace_tab_key(&summary.workspace_id, chat_tab_order_key(&summary.chat_id));
+        let replaced_in_place = if let Some(source_id) = replace_empty_chat_id
+            && let Some(pos) = self
+                .chats
+                .iter()
+                .position(|chat| &chat.chat_id == source_id)
+        {
+            let source_persisted = self.chats[pos].persisted;
+
+            self.retire_replaced_empty_chat(source_id, &summary.chat_id, source_persisted, cx);
+
+            self.chats[pos] = summary.clone();
+
+            self.uncollapse_workspace(&summary.workspace_id);
+
+            self.replace_workspace_tab_key(
+                &summary.workspace_id,
+                &chat_tab_order_key(source_id),
+                chat_tab_order_key(&summary.chat_id),
+            );
+
+            self.sync_workspace_tab_order_for(&summary.workspace_id);
+            self.align_workspace_chats_with_tab_order(&summary.workspace_id);
+
+            true
+        } else {
+            self.chats.insert(0, summary.clone());
+            self.uncollapse_workspace(&summary.workspace_id);
+
+            self.prepend_workspace_tab_key(
+                &summary.workspace_id,
+                chat_tab_order_key(&summary.chat_id),
+            );
+
+            false
+        };
 
         self.active_workspace_id = Some(summary.workspace_id.clone());
         self.active_chat_id = Some(summary.chat_id.clone());
@@ -834,7 +1073,9 @@ impl AppState {
         self.active_surface = ActiveSurface::Workspace;
         self.last_evicted_chat_id = self.background_views.touch(summary.chat_id.clone());
 
-        self.nav_history.push(self.current_nav_target());
+        if !replaced_in_place {
+            self.nav_history.push(self.current_nav_target());
+        }
 
         self.persist_desktop_ui(DesktopUiStatePatch {
             active_workspace_id: FieldPatch::Set(summary.workspace_id.clone()),
@@ -1041,14 +1282,7 @@ impl AppState {
         self.notify_changed(StateChange::CHATS_CATALOG.union(StateChange::FEED), cx);
     }
 
-    pub(super) fn remove_open_chat_from_shell(&mut self, chat_id: &ChatId) {
-        let workspace_id = self
-            .chats
-            .iter()
-            .find(|chat| &chat.chat_id == chat_id)
-            .map(|chat| chat.workspace_id.clone());
-
-        // Destroy any bound terminal drawer when a chat tab is closed, archived, or deleted.
+    fn destroy_chat_drawers(&mut self, chat_id: &ChatId) {
         let drawer_ids: Vec<TerminalId> = self
             .terminals
             .iter()
@@ -1065,6 +1299,54 @@ impl AppState {
 
             self.terminals.retain(|term| term.id != drawer_id);
         }
+    }
+
+    fn rebind_or_destroy_chat_drawers(&mut self, from_chat_id: &ChatId, to_chat_id: &ChatId) {
+        let has_source_drawer = self
+            .terminals
+            .iter()
+            .any(|term| term.drawer_chat_id() == Some(from_chat_id));
+
+        if !has_source_drawer {
+            return;
+        }
+
+        let target_has_drawer = self
+            .terminals
+            .iter()
+            .any(|term| term.drawer_chat_id() == Some(to_chat_id));
+
+        if target_has_drawer {
+            self.destroy_chat_drawers(from_chat_id);
+
+            return;
+        }
+
+        // Materialize the destination chat first when rebinding a persisted terminal drawer FK.
+        self.ensure_chat_persisted(to_chat_id);
+        self.runtime.rebind_chat_drawer(from_chat_id, to_chat_id);
+
+        for term in &mut self.terminals {
+            if let TerminalPlacement::ChatDrawer {
+                chat_id: bound_id, ..
+            } = &mut term.placement
+                && bound_id == from_chat_id
+            {
+                *bound_id = to_chat_id.clone();
+                term.updated_at_ms = now_ms();
+            }
+        }
+    }
+
+    pub(super) fn remove_open_chat_from_shell(&mut self, chat_id: &ChatId) {
+        let workspace_id = self
+            .chats
+            .iter()
+            .find(|chat| &chat.chat_id == chat_id)
+            .map(|chat| chat.workspace_id.clone());
+
+        // Destroy any bound terminal drawer when a chat tab is closed, archived, or deleted.
+        self.destroy_chat_drawers(chat_id);
 
         self.chats.retain(|chat| &chat.chat_id != chat_id);
         self.drafts.remove(chat_id);

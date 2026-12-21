@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::path::Path;
+use std::result;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
@@ -27,9 +28,9 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::provider::DiscoveredProviderModel;
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
-use nmd_storage::CoalesceKey;
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::{ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch};
+use nmd_storage::{CoalesceKey, DbRead, StorageError};
 use parking_lot::Mutex;
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::{debug, warn};
@@ -660,10 +661,37 @@ impl AppRuntime {
         });
     }
 
-    pub async fn reopen_chat_tab(&self, chat_id: &ChatId) -> Result<Option<ChatRecord>> {
+    pub fn chat_has_live_items(&self, chat_id: &ChatId) -> bool {
+        self.chat_runtime()
+            .and_then(|rt| rt.get_active_chat(chat_id))
+            .is_some_and(|active| active.transcript_item_count() > 0)
+    }
+
+    /// Returns `true` when `chat_id` has no persisted transcript items and no persisted side
+    /// chats in SQLite, making it safe to replace in place when resuming a saved session.
+    pub async fn is_chat_empty_in_db(&self, chat_id: &ChatId) -> Result<bool> {
+        let _ = self.inner.db.flush().await;
+
+        let chat_id = chat_id.clone();
+
+        Ok(self
+            .inner
+            .db
+            .read(move |db| is_chat_empty_in_db_read(db, &chat_id))
+            .await?)
+    }
+
+    /// Reopens `chat_id` in SQLite and, in the same flushed database round-trip, optionally checks
+    /// whether `check_empty_chat_id` has zero persisted transcript items and zero side chats.
+    pub async fn reopen_chat_tab_with_empty_check(
+        &self,
+        chat_id: &ChatId,
+        check_empty_chat_id: Option<&ChatId>,
+    ) -> Result<(Option<ChatRecord>, bool)> {
         let _ = self.inner.db.flush().await;
 
         let chat_id_write = chat_id.clone();
+        let empty_check_id = check_empty_chat_id.cloned();
 
         let patch = ChatRecordPatch {
             lifecycle: Some(ChatLifecycle::Open),
@@ -673,10 +701,19 @@ impl AppRuntime {
             ..ChatRecordPatch::default()
         };
 
-        let updated = self
+        let (updated, source_empty) = self
             .inner
             .db
-            .write(move |db| db.update_chat(&chat_id_write, &patch))
+            .write(move |db| {
+                let source_empty = match empty_check_id.as_ref() {
+                    Some(src) => is_chat_empty_in_db_read(db.read(), src)?,
+                    None => false,
+                };
+
+                let updated = db.update_chat(&chat_id_write, &patch)?;
+
+                Ok((updated, source_empty))
+            })
             .await?;
 
         if updated.is_some() {
@@ -688,7 +725,7 @@ impl AppRuntime {
                 });
         }
 
-        Ok(updated)
+        Ok((updated, source_empty))
     }
 
     pub fn hibernate_chat(&self, chat_id: &ChatId, cx: &mut App) {
@@ -1765,4 +1802,27 @@ impl AppRuntime {
             on_result,
         );
     }
+}
+
+fn is_chat_empty_in_db_read(
+    db: DbRead<'_>,
+    chat_id: &ChatId,
+) -> result::Result<bool, StorageError> {
+    let has_items = db
+        .get_transcript_tail(chat_id, 1)
+        .map(|tail| tail.total_items > 0)
+        .unwrap_or(false);
+
+    if has_items {
+        return Ok(false);
+    }
+
+    let side_chats = db.list_chats(&ChatListFilter {
+        workspace_id: None,
+        include_archived: true,
+        chat_kind: Some(ChatKind::Side),
+        parent_chat_id: Some(chat_id.clone()),
+    })?;
+
+    Ok(side_chats.is_empty())
 }
