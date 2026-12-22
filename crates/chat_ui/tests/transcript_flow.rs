@@ -8391,3 +8391,538 @@ fn user_bubble_expand_snaps_immediately_under_reduce_motion(cx: &mut TestAppCont
         expanded_bubble.size.height
     );
 }
+
+#[gpui::test]
+fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{MouseButton, MouseDownEvent, MouseExitEvent, MouseUpEvent};
+    use nmd_chat_ui::TABLE_RESIZE_MIN_COL_WIDTH;
+
+    init_chat_ui_test(cx);
+
+    let chat_id = ChatId::from("chat-table-col-resize");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiuMaDev",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let md = concat!(
+        "| # | Feature Description | Implementation Notes |\n",
+        "| ---: | --- | --- |\n",
+        "| 1 | Interactive column resizing lets readers widen long descriptions or narrow short columns on demand without reflow jitter | Keeps horizontal scroll synergy active |\n",
+        "| 2 | Double clicking any column boundary quickly restores default automatic column sizing | Preserves text selection isolation |"
+    );
+
+    let items = vec![assistant_item("a-resize", 1, md, false, 1_000)];
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: items.len(),
+                    total_items: items.len(),
+                },
+                items,
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "Table Resize".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    const TABLE_KEY: &str = "assistant-a-resize-table-0";
+    const COL0_KEY: &str = "assistant-a-resize-table-0-col-0";
+    const COL1_KEY: &str = "assistant-a-resize-table-0-col-1";
+    const COL2_KEY: &str = "assistant-a-resize-table-0-col-2";
+    const SCROLL_KEY: &str = "assistant-a-resize-table-0-scroll";
+
+    let col0_initial = visual_cx
+        .debug_bounds(COL0_KEY)
+        .expect("col 0 initial bounds");
+
+    let col1_initial = visual_cx
+        .debug_bounds(COL1_KEY)
+        .expect("col 1 initial bounds");
+
+    let table_card_initial = visual_cx
+        .debug_bounds(TABLE_KEY)
+        .expect("table card initial bounds");
+
+    // 1. Drag divider 1 from the body row region (below the header) rightward by +260px.
+    let body_divider_y = col1_initial.bottom() + px(18.0);
+    let drag_start = point(col1_initial.right(), body_divider_y);
+    let drag_mid = point(col1_initial.right() + px(130.0), body_divider_y);
+    let drag_end = point(col1_initial.right() + px(260.0), body_divider_y);
+
+    visual_cx.simulate_mouse_move(drag_start, None, Modifiers::none());
+    visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_move(drag_mid, Some(MouseButton::Left), Modifiers::none());
+    visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
+    visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let col0_after_widen = visual_cx
+        .debug_bounds(COL0_KEY)
+        .expect("col 0 bounds after widen");
+
+    let col1_after_widen = visual_cx
+        .debug_bounds(COL1_KEY)
+        .expect("col 1 bounds after widen");
+
+    let col2_after_widen = visual_cx
+        .debug_bounds(COL2_KEY)
+        .expect("col 2 bounds after widen");
+
+    let scroll_after_widen = visual_cx
+        .debug_bounds(SCROLL_KEY)
+        .expect("table scroll bounds after widen");
+
+    assert!(
+        (f32::from(col1_after_widen.size.width) - (f32::from(col1_initial.size.width) + 260.0))
+            .abs()
+            <= 2.0,
+        "dragging divider 1 by +260px must widen col 1 1:1 with zero initial jump (initial={}, after={})",
+        f32::from(col1_initial.size.width),
+        f32::from(col1_after_widen.size.width)
+    );
+    assert!(
+        (f32::from(col0_after_widen.size.width) - f32::from(col0_initial.size.width)).abs() <= 1.0,
+        "column to the left of dragged divider must not drift (initial={}, after={})",
+        f32::from(col0_initial.size.width),
+        f32::from(col0_after_widen.size.width)
+    );
+    assert!(
+        f32::from(col2_after_widen.right()) > f32::from(scroll_after_widen.right()) + 100.0,
+        "widening column past container width must overflow HorizontalScrollArea (col2_right={} vs viewport_right={})",
+        f32::from(col2_after_widen.right()),
+        f32::from(scroll_after_widen.right())
+    );
+    assert!(
+        pane.read_with(visual_cx, |p, _| p.selected_text().is_empty()),
+        "dragging table column divider must never trigger ChatView text selection"
+    );
+
+    // Clicking the horizontal scrollbar track scrolls the widened table right, then back left.
+    let track_right = point(
+        scroll_after_widen.right() - px(16.0),
+        scroll_after_widen.bottom() - px(6.0),
+    );
+
+    visual_cx.simulate_mouse_down(track_right, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(track_right, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let col1_scrolled_right = visual_cx
+        .debug_bounds(COL1_KEY)
+        .expect("col 1 bounds while scrolled right");
+
+    assert!(
+        f32::from(col1_scrolled_right.origin.x) < f32::from(col1_after_widen.origin.x) - 40.0,
+        "clicking horizontal scrollbar track must scroll widened table right (before={}, after={})",
+        f32::from(col1_after_widen.origin.x),
+        f32::from(col1_scrolled_right.origin.x)
+    );
+
+    let track_left = point(
+        scroll_after_widen.left() + px(16.0),
+        scroll_after_widen.bottom() - px(6.0),
+    );
+
+    visual_cx.simulate_mouse_down(track_left, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(track_left, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    // 2. Drag divider 1 far left to verify the 48px minimum column width clamp and row remeasure.
+    let col1_before_narrow = visual_cx
+        .debug_bounds(COL1_KEY)
+        .expect("col 1 bounds before narrow");
+
+    let narrow_start = point(col1_before_narrow.right(), col1_before_narrow.center().y);
+
+    let narrow_end = point(
+        col1_before_narrow.right() - px(700.0),
+        col1_before_narrow.center().y,
+    );
+
+    visual_cx.simulate_mouse_down(narrow_start, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_move(narrow_end, Some(MouseButton::Left), Modifiers::none());
+    visual_cx.simulate_mouse_up(narrow_end, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let col1_narrow = visual_cx
+        .debug_bounds(COL1_KEY)
+        .expect("col 1 bounds after narrow");
+
+    let table_card_narrow = visual_cx
+        .debug_bounds(TABLE_KEY)
+        .expect("table card bounds after narrow");
+
+    assert!(
+        (f32::from(col1_narrow.size.width) - TABLE_RESIZE_MIN_COL_WIDTH).abs() <= 1.0,
+        "narrowing col 1 must clamp cleanly at {}px, got {}",
+        TABLE_RESIZE_MIN_COL_WIDTH,
+        f32::from(col1_narrow.size.width)
+    );
+    assert!(
+        f32::from(table_card_narrow.size.height) > f32::from(table_card_initial.size.height) + 20.0,
+        "narrowing a prose column must remeasure table row taller for wrapped lines (initial={}, narrow={})",
+        f32::from(table_card_initial.size.height),
+        f32::from(table_card_narrow.size.height)
+    );
+    assert!(
+        pane.read_with(visual_cx, |p, _| p.selected_text().is_empty()),
+        "narrowing table column must not trigger text selection"
+    );
+
+    // 3. Double-clicking divider 1 (at a visible Y even when the tall wrapped header scrolled
+    // above the viewport) resets the table back to default automatic column widths without
+    // triggering ChatView's double-click word selection.
+    let visible_reset_y = col1_narrow
+        .center()
+        .y
+        .max(px(40.0))
+        .min(table_card_narrow.bottom() - px(24.0));
+
+    let reset_pos = point(col1_narrow.right(), visible_reset_y);
+
+    visual_cx.simulate_event(MouseDownEvent {
+        button: MouseButton::Left,
+        position: reset_pos,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+        first_mouse: false,
+    });
+
+    visual_cx.simulate_event(MouseUpEvent {
+        button: MouseButton::Left,
+        position: reset_pos,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+    });
+
+    visual_cx.run_until_parked();
+
+    let col1_reset = visual_cx
+        .debug_bounds(COL1_KEY)
+        .expect("col 1 bounds after double-click reset");
+
+    assert!(
+        (f32::from(col1_reset.size.width) - f32::from(col1_initial.size.width)).abs() <= 2.0,
+        "double-clicking the only resized column divider must restore default auto width (initial={}, reset={})",
+        f32::from(col1_initial.size.width),
+        f32::from(col1_reset.size.width)
+    );
+    assert!(
+        pane.read_with(visual_cx, |p, _| p.selected_text().is_empty()),
+        "double-clicking a table column divider must never trigger word selection"
+    );
+
+    // 4. Releasing mouse outside the window (MouseMove with pressed_button = None) ends drag cleanly,
+    // and settled hover/exit incurs zero idle redraws.
+    let stray_start = point(col1_reset.right(), col1_reset.center().y);
+
+    visual_cx.simulate_mouse_down(stray_start, MouseButton::Left, Modifiers::none());
+
+    visual_cx.simulate_mouse_move(
+        point(stray_start.x + px(40.0), stray_start.y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+
+    visual_cx.simulate_mouse_move(
+        point(stray_start.x + px(120.0), stray_start.y),
+        None,
+        Modifiers::none(),
+    );
+
+    visual_cx.simulate_mouse_move(
+        point(stray_start.x + px(220.0), stray_start.y),
+        None,
+        Modifiers::none(),
+    );
+
+    visual_cx.simulate_event(MouseExitEvent {
+        position: point(px(-10.0), px(-10.0)),
+        pressed_button: None,
+        modifiers: Modifiers::none(),
+    });
+
+    visual_cx.run_until_parked();
+
+    let col1_after_released_move = visual_cx
+        .debug_bounds(COL1_KEY)
+        .expect("col 1 bounds after released move");
+
+    assert!(
+        (f32::from(col1_after_released_move.size.width)
+            - (f32::from(col1_reset.size.width) + 40.0))
+            .abs()
+            <= 2.0,
+        "MouseMove with released left button must end drag instead of continuing to resize (expected ~{}, got {})",
+        f32::from(col1_reset.size.width) + 40.0,
+        f32::from(col1_after_released_move.size.width)
+    );
+
+    let settled_renders = pane.read_with(visual_cx, |p, _| p.render_count());
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        pane.read_with(visual_cx, |p, _| p.render_count()),
+        settled_renders,
+        "settled table after column resize and mouse exit must incur zero idle redraws"
+    );
+}
+
+#[gpui::test]
+fn markdown_table_column_resize_persists_across_virtualized_scroll_and_single_col_reset(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
+
+    init_chat_ui_test(cx);
+
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+    });
+
+    let chat_id = ChatId::from("chat-table-resize-scroll-persist");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiuMaDev",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let table_md = concat!(
+        "| ID | Summary | Details |\n",
+        "| ---: | --- | --- |\n",
+        "| 1 | Short summary column | Extra details column for scroll persistence check |"
+    );
+
+    let mut items = vec![assistant_item("a-top-table", 1, table_md, false, 1_000)];
+
+    for idx in 2..=36u32 {
+        let body = format!(
+            "Turn {idx} filler paragraph line 1.\n\nTurn {idx} filler paragraph line 2 with enough vertical height to push turn 1 well outside the virtualized list overdraw."
+        );
+
+        items.push(assistant_item(
+            &format!("a-fill-{idx}"),
+            idx,
+            &body,
+            false,
+            1_000 + u64::from(idx) * 10,
+        ));
+    }
+
+    let total_items = items.len();
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: total_items,
+                    total_items,
+                },
+                items,
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "Table Scroll Persistence".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+
+        pane.scroll_to_top(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    const TABLE_KEY: &str = "assistant-a-top-table-table-0";
+    const COL0_KEY: &str = "assistant-a-top-table-table-0-col-0";
+    const COL1_KEY: &str = "assistant-a-top-table-table-0-col-1";
+
+    let col0_initial = visual_cx
+        .debug_bounds(COL0_KEY)
+        .expect("top table col 0 must be mounted");
+
+    let col1_initial = visual_cx
+        .debug_bounds(COL1_KEY)
+        .expect("top table col 1 must be mounted");
+
+    // Resize both column 0 (+60px) and column 1 (+80px).
+    let d0_start = point(col0_initial.right(), col0_initial.center().y);
+    let d0_end = point(col0_initial.right() + px(60.0), col0_initial.center().y);
+
+    visual_cx.simulate_mouse_down(d0_start, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_move(d0_end, Some(MouseButton::Left), Modifiers::none());
+    visual_cx.simulate_mouse_up(d0_end, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let col1_mid = visual_cx
+        .debug_bounds(COL1_KEY)
+        .expect("col 1 bounds after resizing col 0");
+
+    let d1_start = point(col1_mid.right(), col1_mid.center().y);
+    let d1_end = point(col1_mid.right() + px(80.0), col1_mid.center().y);
+
+    visual_cx.simulate_mouse_down(d1_start, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_move(d1_end, Some(MouseButton::Left), Modifiers::none());
+    visual_cx.simulate_mouse_up(d1_end, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let col0_resized = visual_cx
+        .debug_bounds(COL0_KEY)
+        .expect("col 0 resized bounds");
+
+    let col1_resized = visual_cx
+        .debug_bounds(COL1_KEY)
+        .expect("col 1 resized bounds");
+
+    assert!(
+        (f32::from(col0_resized.size.width) - (f32::from(col0_initial.size.width) + 60.0)).abs()
+            <= 2.0
+    );
+    assert!(
+        (f32::from(col1_resized.size.width) - (f32::from(col1_mid.size.width) + 80.0)).abs() <= 2.0
+    );
+
+    // Scroll all the way to the bottom so turn 1 is evicted from the virtualized list viewport.
+    pane.update(visual_cx, |pane, cx| {
+        pane.scroll_to_bottom(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds(TABLE_KEY).is_none(),
+        "top table must be evicted from virtualized list when scrolled to bottom"
+    );
+
+    // Scroll back to the top and confirm both resized column widths survived eviction.
+    pane.update(visual_cx, |pane, cx| {
+        pane.scroll_to_top(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let col0_returned = visual_cx
+        .debug_bounds(COL0_KEY)
+        .expect("col 0 bounds after scrolling back to top");
+
+    let col1_returned = visual_cx
+        .debug_bounds(COL1_KEY)
+        .expect("col 1 bounds after scrolling back to top");
+
+    assert!(
+        (f32::from(col0_returned.size.width) - f32::from(col0_resized.size.width)).abs() <= 1.0,
+        "col 0 custom width must persist across virtualized scroll eviction"
+    );
+    assert!(
+        (f32::from(col1_returned.size.width) - f32::from(col1_resized.size.width)).abs() <= 1.0,
+        "col 1 custom width must persist across virtualized scroll eviction"
+    );
+
+    // Double-click divider 1 only: col 1 resets while col 0 keeps its custom width.
+    let reset_d1 = point(col1_returned.right(), col1_returned.center().y);
+
+    visual_cx.simulate_event(MouseDownEvent {
+        button: MouseButton::Left,
+        position: reset_d1,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+        first_mouse: false,
+    });
+
+    visual_cx.simulate_event(MouseUpEvent {
+        button: MouseButton::Left,
+        position: reset_d1,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+    });
+
+    visual_cx.run_until_parked();
+
+    let col0_after_d1_reset = visual_cx
+        .debug_bounds(COL0_KEY)
+        .expect("col 0 after resetting col 1");
+
+    let col1_after_d1_reset = visual_cx
+        .debug_bounds(COL1_KEY)
+        .expect("col 1 after resetting col 1");
+
+    assert!(
+        (f32::from(col0_after_d1_reset.size.width) - f32::from(col0_resized.size.width)).abs()
+            <= 1.0,
+        "resetting col 1 must keep col 0's customized width"
+    );
+    assert!(
+        f32::from(col1_after_d1_reset.size.width) < f32::from(col1_resized.size.width) - 50.0,
+        "resetting col 1 must shrink it back to its default estimated width (resized={}, reset={})",
+        f32::from(col1_resized.size.width),
+        f32::from(col1_after_d1_reset.size.width)
+    );
+
+    // Double-click divider 0 (the last remaining customized column): entire table restores auto-flex.
+    let reset_d0 = point(col0_after_d1_reset.right(), col0_after_d1_reset.center().y);
+
+    visual_cx.simulate_event(MouseDownEvent {
+        button: MouseButton::Left,
+        position: reset_d0,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+        first_mouse: false,
+    });
+
+    visual_cx.simulate_event(MouseUpEvent {
+        button: MouseButton::Left,
+        position: reset_d0,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+    });
+
+    visual_cx.run_until_parked();
+
+    let col0_final = visual_cx
+        .debug_bounds(COL0_KEY)
+        .expect("col 0 after resetting all columns");
+
+    let col1_final = visual_cx
+        .debug_bounds(COL1_KEY)
+        .expect("col 1 after resetting all columns");
+
+    assert!(
+        (f32::from(col0_final.size.width) - f32::from(col0_initial.size.width)).abs() <= 2.0,
+        "resetting last customized column must restore col 0 auto width (initial={}, final={})",
+        f32::from(col0_initial.size.width),
+        f32::from(col0_final.size.width)
+    );
+    assert!(
+        (f32::from(col1_final.size.width) - f32::from(col1_initial.size.width)).abs() <= 2.0,
+        "resetting last customized column must restore col 1 auto-flex width (initial={}, final={})",
+        f32::from(col1_initial.size.width),
+        f32::from(col1_final.size.width)
+    );
+}

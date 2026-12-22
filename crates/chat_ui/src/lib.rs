@@ -68,7 +68,8 @@ pub use crate::input_history::{
 };
 pub use crate::lightbox::{ImageLightboxEvent, ImageLightboxView, LightboxPayload};
 pub use crate::markdown::{
-    MarkdownBlock, MarkdownPendingRequests, MarkdownRenderContext, parse_markdown_blocks,
+    MarkdownBlock, MarkdownPendingRequests, MarkdownRenderContext, TABLE_RESIZE_MAX_COL_WIDTH,
+    TABLE_RESIZE_MIN_COL_WIDTH, TableColResizeHandler, TableColWidths, parse_markdown_blocks,
     render_markdown_blocks,
 };
 pub use crate::markdown_export::{

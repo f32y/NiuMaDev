@@ -212,6 +212,8 @@ impl ChatView {
                     resolved_markdown_images,
                     expanded_code_blocks: &self.expanded_code_blocks,
                     markdown_view_toggles: Some(&self.markdown_view_toggles),
+                    table_col_widths: (!self.table_col_widths.is_empty())
+                        .then_some(&self.table_col_widths),
                     selection: Some(&sel_ctx),
                     stream_fade: fade_lookup
                         .and_then(|lookup| lookup.binding_for(&assistant.item_id)),
@@ -219,6 +221,7 @@ impl ChatView {
                     on_copy_code: Some(Rc::clone(&cbs.on_copy_text)),
                     on_toggle_code_expand: Some(Rc::clone(&cbs.on_toggle_code_expand)),
                     on_toggle_markdown_view: Some(Rc::clone(&cbs.on_toggle_markdown_view)),
+                    on_resize_table_columns: Some(Rc::clone(&cbs.on_resize_table_columns)),
                     on_open_image: Some(Rc::clone(&cbs.on_open_image)),
                     on_image_context_menu: Some(Rc::clone(&cbs.on_image_context_menu)),
                     on_open_mermaid: Some(Rc::clone(&cbs.on_open_mermaid)),
@@ -354,6 +357,8 @@ impl ChatView {
                     expanded_cards: &self.expanded_subagent_cards,
                     expanded_code_blocks: &self.expanded_code_blocks,
                     markdown_view_toggles: Some(&self.markdown_view_toggles),
+                    table_col_widths: (!self.table_col_widths.is_empty())
+                        .then_some(&self.table_col_widths),
                     on_toggle_group: Some(Rc::clone(&cbs.on_toggle_subagent_group)),
                     on_toggle_card: Some(Rc::clone(&cbs.on_toggle_subagent_card)),
                     on_open_subagent: Some(Rc::clone(&cbs.on_open_subagent)),
@@ -361,6 +366,7 @@ impl ChatView {
                     on_copy_code: Some(Rc::clone(&cbs.on_copy_text)),
                     on_toggle_code_expand: Some(Rc::clone(&cbs.on_toggle_code_expand)),
                     on_toggle_markdown_view: Some(Rc::clone(&cbs.on_toggle_markdown_view)),
+                    on_resize_table_columns: Some(Rc::clone(&cbs.on_resize_table_columns)),
                     on_open_url: Some(Rc::clone(&cbs.on_open_url)),
                 };
 

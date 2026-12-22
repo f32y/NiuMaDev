@@ -2,6 +2,9 @@
 
 pub use self::parser::{find_stable_markdown_split, parse_markdown_blocks};
 pub use self::render::{MarkdownPendingRequests, MarkdownRenderContext, render_markdown_blocks};
+pub use self::table::{
+    TABLE_RESIZE_MAX_COL_WIDTH, TABLE_RESIZE_MIN_COL_WIDTH, TableColResizeHandler, TableColWidths,
+};
 
 pub(crate) use self::parser::build_streaming_code_tail_preview;
 pub(crate) use self::render::{collect_message_image_gallery, render_markdown_block_iter};
@@ -9,6 +12,7 @@ pub(crate) use self::render::{collect_message_image_gallery, render_markdown_blo
 mod inline_math;
 mod parser;
 mod render;
+mod table;
 
 use std::ops::Range;
 

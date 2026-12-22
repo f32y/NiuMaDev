@@ -16,10 +16,14 @@ use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, Icon, IconName, ScrollArea, ShimmerText,
     SurfaceRim, Theme, render_rotating_chevron, tooltip_text,
 };
+use rustc_hash::FxHashMap;
 
 use crate::agent_status::{AgentStatusIcon, AgentVisualStatus, resolve_agent_visual_status};
 use crate::grouper::{SubagentEntry, SubagentGroupRow, format_elapsed_duration};
-use crate::markdown::{MarkdownPendingRequests, MarkdownRenderContext, render_markdown_blocks};
+use crate::markdown::{
+    MarkdownPendingRequests, MarkdownRenderContext, TableColResizeHandler, TableColWidths,
+    render_markdown_blocks,
+};
 
 const MAX_PREVIEW_HEIGHT_PX: f32 = 220.0;
 const MIN_SETTLED_DURATION_MS: u64 = 100;
@@ -38,6 +42,7 @@ pub struct SubagentCardRenderContext<'a> {
     pub expanded_cards: &'a AnimatedDisclosureSet,
     pub expanded_code_blocks: &'a HashSet<SharedString>,
     pub markdown_view_toggles: Option<&'a HashSet<SharedString>>,
+    pub table_col_widths: Option<&'a FxHashMap<SharedString, TableColWidths>>,
     pub on_toggle_group: Option<SubagentToggleHandler>,
     pub on_toggle_card: Option<SubagentToggleHandler>,
     pub on_open_subagent: Option<SubagentActionHandler>,
@@ -45,6 +50,7 @@ pub struct SubagentCardRenderContext<'a> {
     pub on_copy_code: Option<SubagentTextHandler>,
     pub on_toggle_code_expand: Option<SubagentToggleHandler>,
     pub on_toggle_markdown_view: Option<SubagentToggleHandler>,
+    pub on_resize_table_columns: Option<TableColResizeHandler>,
     pub on_open_url: Option<SubagentTextHandler>,
 }
 
@@ -754,12 +760,14 @@ fn render_subagent_preview_body(
             resolved_markdown_images: None,
             expanded_code_blocks: ctx.expanded_code_blocks,
             markdown_view_toggles: ctx.markdown_view_toggles,
+            table_col_widths: ctx.table_col_widths,
             selection: None,
             stream_fade: None,
             stable_block_count: blocks.len(),
             on_copy_code: ctx.on_copy_code.as_ref().map(Rc::clone),
             on_toggle_code_expand: ctx.on_toggle_code_expand.as_ref().map(Rc::clone),
             on_toggle_markdown_view: ctx.on_toggle_markdown_view.as_ref().map(Rc::clone),
+            on_resize_table_columns: ctx.on_resize_table_columns.as_ref().map(Rc::clone),
             on_open_image: None,
             on_image_context_menu: None,
             on_open_mermaid: None,

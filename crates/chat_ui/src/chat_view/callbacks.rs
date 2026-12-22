@@ -7,6 +7,7 @@ use nmd_base::id::{BackgroundTaskId, SubagentId};
 
 use super::{ChatView, ChatViewEvent};
 use crate::image_cache::{ImageContextMenuHandler, ImageOpenHandler};
+use crate::markdown::TableColResizeHandler;
 use crate::mermaid::MermaidLightboxRequest;
 
 type SharedStringHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
@@ -34,6 +35,7 @@ pub(super) struct ChatRowCallbacks {
     pub(super) on_reveal_file: SharedStringHandler,
     pub(super) on_toggle_code_expand: SharedStringHandler,
     pub(super) on_toggle_markdown_view: SharedStringHandler,
+    pub(super) on_resize_table_columns: TableColResizeHandler,
     pub(super) on_toggle_plan_chip: SharedStringHandler,
     pub(super) on_toggle_work_group: SharedStringHandler,
     pub(super) on_toggle_semantic_group: SharedStringHandler,
@@ -111,6 +113,16 @@ impl ChatRowCallbacks {
             })
         };
 
+        let on_resize_table_columns: TableColResizeHandler = {
+            let weak = weak.clone();
+
+            Rc::new(move |table_key, next_widths, _window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.set_table_col_widths(table_key, next_widths, cx);
+                });
+            })
+        };
+
         Self {
             on_copy_text: cb_update(&weak, |_this, text, cx| {
                 cx.emit(ChatViewEvent::CopyText(text));
@@ -124,6 +136,7 @@ impl ChatRowCallbacks {
             on_reveal_file: cb_emit(&weak, ChatViewEvent::RevealFile),
             on_toggle_code_expand: cb_update(&weak, ChatView::toggle_code_block),
             on_toggle_markdown_view: cb_update(&weak, ChatView::toggle_markdown_view),
+            on_resize_table_columns,
             on_toggle_plan_chip: cb_update(&weak, ChatView::toggle_plan_chip),
             on_toggle_work_group: cb_update(&weak, ChatView::toggle_work_group),
             on_toggle_semantic_group: cb_update(&weak, ChatView::toggle_semantic_group),

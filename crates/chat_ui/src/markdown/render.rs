@@ -19,9 +19,8 @@ use nmd_ui::{
 use rustc_hash::FxHashMap;
 
 use super::inline_math::InlineMathTextElement;
-use super::parser::{
-    TABLE_COL_MIN_WIDTH, build_collapsed_code_preview, build_streaming_code_tail_preview,
-};
+use super::parser::{build_collapsed_code_preview, build_streaming_code_tail_preview};
+use super::table::{ResizableMarkdownTable, TableColResizeHandler, TableColWidths};
 use super::{
     FootnoteItem, INITIAL_VISIBLE_CODE_LINES, INITIAL_VISIBLE_TABLE_ROWS, InlineSpanKind,
     MarkdownBlock, StyledSpans, TableAlignment, blockquote_child_block_idx,
@@ -54,12 +53,14 @@ pub struct MarkdownRenderContext<'a> {
     pub(crate) resolved_markdown_images: Option<&'a FxHashMap<usize, ResolvedMarkdownImage>>,
     pub expanded_code_blocks: &'a HashSet<SharedString>,
     pub markdown_view_toggles: Option<&'a HashSet<SharedString>>,
+    pub table_col_widths: Option<&'a FxHashMap<SharedString, TableColWidths>>,
     pub selection: Option<&'a SelectionRenderContext<'a>>,
     pub stream_fade: Option<StreamFadeBinding<'a>>,
     pub stable_block_count: usize,
     pub on_copy_code: Option<CodeBlockActionHandler>,
     pub on_toggle_code_expand: Option<CodeBlockActionHandler>,
     pub on_toggle_markdown_view: Option<CodeBlockActionHandler>,
+    pub on_resize_table_columns: Option<TableColResizeHandler>,
     pub on_open_image: Option<ImageOpenHandler>,
     pub on_image_context_menu: Option<ImageContextMenuHandler>,
     pub on_open_mermaid: Option<MermaidOpenHandler>,
@@ -2587,52 +2588,6 @@ fn render_code_body_section(
     CodeBodySection { body, footer }
 }
 
-const TABLE_COMPACT_COL_THRESHOLD: f32 = 76.0;
-
-#[derive(Clone, Copy)]
-struct TableCellLayout {
-    any_wide_col: bool,
-    cell_px: f32,
-    font_size: f32,
-    bold: bool,
-}
-
-fn build_table_cell(
-    col_idx: usize,
-    min_w: f32,
-    align: TableAlignment,
-    layout: TableCellLayout,
-    theme: &Theme,
-) -> gpui::Div {
-    let mut cell_el = div()
-        .flex()
-        .flex_col()
-        .px(px(layout.cell_px))
-        .py(px(7.0))
-        .text_size(px(layout.font_size))
-        .text_color(theme.fg_primary);
-
-    if layout.bold {
-        cell_el = cell_el.font_weight(FontWeight::SEMIBOLD);
-    }
-
-    if layout.any_wide_col && min_w <= TABLE_COMPACT_COL_THRESHOLD {
-        cell_el = cell_el.flex_shrink_0().w(px(min_w));
-    } else {
-        cell_el = cell_el.flex_1().min_w(px(min_w));
-    }
-
-    if col_idx > 0 {
-        cell_el = cell_el.border_l_1().border_color(theme.border_subtle);
-    }
-
-    match align {
-        TableAlignment::Left => cell_el.items_start().text_left(),
-        TableAlignment::Center => cell_el.items_center().text_center(),
-        TableAlignment::Right => cell_el.items_end().text_right(),
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn render_table(
     alignments: &[TableAlignment],
@@ -2646,19 +2601,6 @@ fn render_table(
     pending_math: &mut Vec<MathRenderRequest>,
     cx: &App,
 ) -> AnyElement {
-    let col_count = col_min_widths_bits.len().max(headers.len());
-
-    let cell_px = if col_count >= 5 { 8.0 } else { 10.0 };
-
-    let total_min_w: f32 = col_min_widths_bits
-        .iter()
-        .map(|&bits| f32::from_bits(bits))
-        .sum();
-
-    let any_wide_col = col_min_widths_bits
-        .iter()
-        .any(|&bits| f32::from_bits(bits) > TABLE_COMPACT_COL_THRESHOLD);
-
     let table_id = SharedString::from(format!("{}-table-scroll-{block_idx}", ctx.row_key));
     let table_key = SharedString::from(format!("{}-table-{block_idx}", ctx.row_key));
     let debug_id = table_key.clone();
@@ -2676,74 +2618,27 @@ fn render_table(
         rows
     };
 
-    let header_layout = TableCellLayout {
-        any_wide_col,
-        cell_px,
-        font_size: 12.5,
-        bold: true,
-    };
+    let mut header_cells = Vec::with_capacity(headers.len());
 
-    let body_layout = TableCellLayout {
-        any_wide_col,
-        cell_px,
-        font_size: 13.0,
-        bold: false,
-    };
-
-    let mut inner = div().flex().flex_col().w_full().min_w(px(total_min_w));
-
-    if !headers.is_empty() {
-        let mut header_row = div()
-            .flex()
-            .w_full()
-            .bg(theme.bg_code)
-            .border_b_1()
-            .border_color(theme.border_subtle);
-
-        for (col_idx, cell) in headers.iter().enumerate() {
-            let align = alignments.get(col_idx).copied().unwrap_or_default();
-
-            let min_w = col_min_widths_bits
-                .get(col_idx)
-                .map_or(TABLE_COL_MIN_WIDTH, |&bits| f32::from_bits(bits));
-
-            let cell_el = build_table_cell(col_idx, min_w, align, header_layout, theme);
-
-            header_row = header_row.child(cell_el.child(render_selectable_spans(
-                cell,
-                12.5,
-                theme.fg_primary,
-                fade,
-                ctx,
-                theme,
-                pending_math,
-            )));
-        }
-
-        inner = inner.child(header_row);
+    for cell in headers {
+        header_cells.push(render_selectable_spans(
+            cell,
+            12.5,
+            theme.fg_primary,
+            fade,
+            ctx,
+            theme,
+            pending_math,
+        ));
     }
 
-    for (row_idx, row) in visible_rows.iter().enumerate() {
-        let mut row_el = div().flex().w_full();
+    let mut body_rows = Vec::with_capacity(visible_rows.len());
 
-        if row_idx > 0 {
-            row_el = row_el.border_t_1().border_color(theme.border_subtle);
-        }
+    for row in visible_rows {
+        let mut cells = Vec::with_capacity(row.len());
 
-        if row_idx % 2 == 1 {
-            row_el = row_el.bg(theme.bg_control.opacity(0.35));
-        }
-
-        for (col_idx, cell) in row.iter().enumerate() {
-            let align = alignments.get(col_idx).copied().unwrap_or_default();
-
-            let min_w = col_min_widths_bits
-                .get(col_idx)
-                .map_or(TABLE_COL_MIN_WIDTH, |&bits| f32::from_bits(bits));
-
-            let cell_el = build_table_cell(col_idx, min_w, align, body_layout, theme);
-
-            row_el = row_el.child(cell_el.child(render_selectable_spans(
+        for cell in row {
+            cells.push(render_selectable_spans(
                 cell,
                 13.0,
                 theme.fg_primary,
@@ -2751,19 +2646,27 @@ fn render_table(
                 ctx,
                 theme,
                 pending_math,
-            )));
+            ));
         }
 
-        inner = inner.child(row_el);
+        body_rows.push(cells);
     }
 
-    let scroll_el = HorizontalScrollArea::new(table_id)
-        .debug_selector({
-            let id = table_key.clone();
+    let host_widths = ctx
+        .table_col_widths
+        .and_then(|map| map.get(&table_key))
+        .cloned();
 
-            move || format!("{id}-scroll")
-        })
-        .child(inner);
+    let table_el = ResizableMarkdownTable::new(
+        table_id,
+        table_key.clone(),
+        alignments,
+        col_min_widths_bits,
+        header_cells,
+        body_rows,
+        host_widths,
+        ctx.on_resize_table_columns.as_ref().map(Rc::clone),
+    );
 
     let mut card = div()
         .debug_selector(move || debug_id.to_string())
@@ -2775,7 +2678,7 @@ fn render_table(
         .border_color(theme.border_subtle)
         .bg(theme.bg_panel)
         .overflow_hidden()
-        .child(scroll_el);
+        .child(table_el);
 
     if hidden_rows > 0 || (is_expanded && rows.len() > INITIAL_VISIBLE_TABLE_ROWS) {
         let toggle_label = if hidden_rows > 0 {

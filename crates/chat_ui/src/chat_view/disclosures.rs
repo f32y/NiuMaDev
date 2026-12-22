@@ -11,6 +11,7 @@ use super::{ChatView, ChatViewEvent};
 use crate::background_task_card::{BackgroundTaskOutputState, PreformattedInlineOutput};
 use crate::diff_summary::INITIAL_VISIBLE_DIFF_FILES;
 use crate::grouper::{GrouperUpdate, PreparedRow};
+use crate::markdown::TableColWidths;
 
 impl ChatView {
     pub(super) fn toggle_disclosure_entry(
@@ -304,6 +305,38 @@ impl ChatView {
         self.toggle_key_set(block_key, |this| &mut this.markdown_view_toggles, cx);
     }
 
+    pub(super) fn set_table_col_widths(
+        &mut self,
+        table_key: SharedString,
+        next: Option<TableColWidths>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.table_col_widths.get(&table_key) == next.as_ref() {
+            return;
+        }
+
+        if self.is_turn_active() {
+            self.list_state.pause_following_tail();
+        }
+
+        match next {
+            Some(widths) => {
+                self.table_col_widths.insert(table_key.clone(), widths);
+            }
+            None => {
+                self.table_col_widths.remove(&table_key);
+            }
+        }
+
+        self.selection_menu_open = false;
+        self.popup_menu = None;
+        self.rows_generation = self.rows_generation.wrapping_add(1);
+
+        self.remeasure_row_by_prefix(&table_key);
+
+        cx.notify();
+    }
+
     pub(super) fn apply_list_update(&self, update: GrouperUpdate, force_reset: bool) {
         if force_reset {
             self.list_state.reset(self.grouper.len());
@@ -338,6 +371,17 @@ impl ChatView {
 
     pub(super) fn remeasure_row_by_prefix(&self, derived_key: &str) {
         if let Some(base_key) = derived_key.strip_suffix("-user-expand")
+            && let Some(&pos) = self.cached_row_index_by_key.get(base_key)
+        {
+            self.list_state.remeasure_items(Range {
+                start: pos,
+                end: pos + 1,
+            });
+
+            return;
+        }
+
+        if let Some((base_key, _)) = derived_key.rsplit_once("-table-")
             && let Some(&pos) = self.cached_row_index_by_key.get(base_key)
         {
             self.list_state.remeasure_items(Range {

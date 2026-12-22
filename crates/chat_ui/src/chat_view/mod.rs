@@ -52,6 +52,7 @@ use crate::image_cache::{
     resolve_local_image_gallery_item, spawn_copy_image_to_clipboard, spawn_save_image_with_prompt,
     suggested_image_filename,
 };
+use crate::markdown::TableColWidths;
 use crate::math::{dispatch_math_requests, flush_pending_math_gpu_drops};
 use crate::mermaid::{
     MermaidLightboxRequest, dispatch_mermaid_requests, flush_pending_mermaid_gpu_drops,
@@ -265,6 +266,7 @@ pub struct ChatView {
     expanded_diff_bodies: HashSet<SharedString>,
     expanded_code_blocks: HashSet<SharedString>,
     markdown_view_toggles: HashSet<SharedString>,
+    table_col_widths: FxHashMap<SharedString, TableColWidths>,
     stream_fade_items: HashMap<TranscriptItemId, StreamFadeItemState>,
     stream_fade_states: Rc<RefCell<StreamFadeStateStore>>,
     hovered_message_row: Option<(SharedString, MessageActionTarget)>,
@@ -597,6 +599,7 @@ impl ChatView {
             expanded_diff_bodies: HashSet::new(),
             expanded_code_blocks: HashSet::new(),
             markdown_view_toggles: HashSet::new(),
+            table_col_widths: FxHashMap::default(),
             local_media_epoch: 1,
             auto_load_external_images: false,
             stream_fade_items: HashMap::new(),
