@@ -17,6 +17,7 @@ pub mod model_discovery;
 pub mod provider_ops;
 pub mod quota;
 pub mod runtime;
+pub mod shared_mcp;
 pub mod thought_level_memory;
 pub mod usage;
 pub mod workspace;

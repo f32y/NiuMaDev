@@ -2,27 +2,29 @@
 //! live executable/endpoint verification, auto-discovery, and JSON config import.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
+    AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, Window, div, px,
 };
 use nmd_base::id::{McpServerId, WorkspaceId};
 use nmd_chat::provider_ops::{format_shell_args, parse_shell_args};
+use nmd_chat::shared_mcp::{SharedMcpStatus, SharedMcpStatusKind};
 use nmd_chat::workspace::{
     DiscoveredExternalMcp, ExternalMcpSource, McpImportConflictStrategy, ParsedMcpImport,
     parse_mcp_config_json,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_storage::mcp::{
-    McpKeyValueEntry, McpServerApproval, McpServerConfig, McpServerScope, McpServerTransport,
-    McpTransportConfig, normalize_mcp_server_key,
+    McpKeyValueEntry, McpManagedLaunch, McpServerApproval, McpServerConfig, McpServerScope,
+    McpServerTransport, McpSharedIdleShutdown, McpTransportConfig, normalize_mcp_server_key,
 };
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, OVERLAY_PRIORITY_DIALOG,
     Select, SelectAlign, SelectOption, SettingGroup, SettingRow, Spinner, TextAreaView,
-    TextInputEvent, TextInputView, Theme, ToggleSwitch, UiSize, UiTone,
+    TextInputEvent, TextInputView, Theme, ToggleSwitch, UiSize, UiTone, tooltip_text,
 };
 
 use super::ShellOverlayState;
@@ -44,6 +46,7 @@ enum McpScopeFilter {
 enum OpenMcpSelect {
     EditorWorkspace,
     ImportScope,
+    IdleShutdown,
 }
 
 enum McpVerifyState {
@@ -63,11 +66,14 @@ pub(crate) struct McpSettingsPanel {
     editor_scope: McpServerScope,
     editor_workspace_id: Option<WorkspaceId>,
     editor_transport: McpServerTransport,
+    editor_share_via_http: bool,
+    editor_managed_launch: bool,
     editor_name_input: Entity<TextInputView>,
     editor_command_input: Entity<TextInputView>,
     editor_args_input: Entity<TextInputView>,
     editor_url_input: Entity<TextInputView>,
     editor_kv_input: Entity<TextAreaView>,
+    editor_launch_env_input: Entity<TextAreaView>,
     editor_error: Option<SharedString>,
     import_open: bool,
     import_workspace_id: Option<WorkspaceId>,
@@ -77,7 +83,9 @@ pub(crate) struct McpSettingsPanel {
     import_parse_seq: u64,
     discovered: Vec<DiscoveredExternalMcp>,
     always_allowed: Arc<[McpServerApproval]>,
+    shared_statuses: Arc<[SharedMcpStatus]>,
     _approvals_task: Task<()>,
+    _shared_statuses_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -112,6 +120,13 @@ impl McpSettingsPanel {
             TextAreaView::new(cx)
                 .min_lines(3)
                 .max_lines(6)
+                .placeholder("KEY=value")
+        });
+
+        let editor_launch_env_input = cx.new(|cx| {
+            TextAreaView::new(cx)
+                .min_lines(2)
+                .max_lines(5)
                 .placeholder("KEY=value")
         });
 
@@ -163,12 +178,14 @@ impl McpSettingsPanel {
         subscriptions.push(cx.observe_global::<Theme>(|_this, cx| cx.notify()));
         subscriptions.push(cx.observe_global::<UiLocale>(|_this, cx| cx.notify()));
 
-        let (always_allowed, mut approvals_rx) = {
+        let (always_allowed, mut approvals_rx, shared_statuses, mut shared_statuses_rx) = {
             let runtime = store.read(cx).runtime();
 
             (
                 runtime.always_allowed_mcp_servers(),
                 runtime.subscribe_mcp_approvals(),
+                runtime.shared_mcp_statuses(),
+                runtime.subscribe_shared_mcp_statuses(),
             )
         };
 
@@ -198,6 +215,32 @@ impl McpSettingsPanel {
             }
         });
 
+        let shared_statuses_task = cx.spawn(async move |this, cx| {
+            while shared_statuses_rx.changed().await.is_ok() {
+                let next = Arc::clone(&*shared_statuses_rx.borrow_and_update());
+
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        let changed = this.shared_statuses.as_ref() != next.as_ref();
+
+                        if changed {
+                            this.shared_statuses = next;
+
+                            if this.overlays.read(cx).is_settings_section_active(
+                                super::settings_dialog::SettingsSection::Mcp,
+                            ) {
+                                cx.notify();
+                            }
+                        }
+                    })
+                    .is_ok();
+
+                if !keep_going {
+                    break;
+                }
+            }
+        });
+
         Self {
             store,
             overlays,
@@ -210,11 +253,14 @@ impl McpSettingsPanel {
             editor_scope: McpServerScope::Global,
             editor_workspace_id: None,
             editor_transport: McpServerTransport::Stdio,
+            editor_share_via_http: false,
+            editor_managed_launch: false,
             editor_name_input,
             editor_command_input,
             editor_args_input,
             editor_url_input,
             editor_kv_input,
+            editor_launch_env_input,
             editor_error: None,
             import_open: false,
             import_workspace_id: None,
@@ -224,17 +270,36 @@ impl McpSettingsPanel {
             import_parse_seq: 0,
             discovered: Vec::new(),
             always_allowed,
+            shared_statuses,
             _approvals_task: approvals_task,
+            _shared_statuses_task: shared_statuses_task,
             _subscriptions: subscriptions,
         }
     }
 
     pub fn on_activated(&mut self, cx: &mut Context<Self>) {
-        let latest = self.store.read(cx).runtime().always_allowed_mcp_servers();
+        let (latest_approvals, latest_statuses) = {
+            let runtime = self.store.read(cx).runtime();
 
-        if self.always_allowed.as_ref() != latest.as_ref() {
-            self.always_allowed = latest;
+            (
+                runtime.always_allowed_mcp_servers(),
+                runtime.shared_mcp_statuses(),
+            )
+        };
 
+        let mut changed = false;
+
+        if self.always_allowed.as_ref() != latest_approvals.as_ref() {
+            self.always_allowed = latest_approvals;
+            changed = true;
+        }
+
+        if self.shared_statuses.as_ref() != latest_statuses.as_ref() {
+            self.shared_statuses = latest_statuses;
+            changed = true;
+        }
+
+        if changed {
             cx.notify();
         }
 
@@ -315,7 +380,7 @@ impl McpSettingsPanel {
         self.editor_open = true;
         self.editor_error = None;
 
-        let (name, cmd, args, url, kv) = if let Some(server) = server {
+        let (name, cmd, args, url, kv, launch_env) = if let Some(server) = server {
             self.editing_id = Some(server.id.clone());
             self.editor_enabled = server.enabled;
             self.editor_scope = server.scope;
@@ -328,21 +393,55 @@ impl McpSettingsPanel {
             self.editor_transport = server.transport.kind();
 
             match &server.transport {
-                McpTransportConfig::Stdio { command, args, env } => (
-                    server.name.clone(),
-                    command.clone(),
-                    format_shell_args(args),
-                    String::new(),
-                    format_kv_lines(env, '='),
-                ),
-                McpTransportConfig::Http { url, headers }
-                | McpTransportConfig::Sse { url, headers } => (
-                    server.name.clone(),
-                    String::new(),
-                    String::new(),
-                    url.clone(),
-                    format_kv_lines(headers, ':'),
-                ),
+                McpTransportConfig::Stdio {
+                    command,
+                    args,
+                    env,
+                    share_via_http,
+                } => {
+                    self.editor_share_via_http = *share_via_http;
+                    self.editor_managed_launch = false;
+
+                    (
+                        server.name.clone(),
+                        command.clone(),
+                        format_shell_args(args),
+                        String::new(),
+                        format_kv_lines(env, '='),
+                        String::new(),
+                    )
+                }
+                McpTransportConfig::Http {
+                    url,
+                    headers,
+                    launch,
+                }
+                | McpTransportConfig::Sse {
+                    url,
+                    headers,
+                    launch,
+                } => {
+                    self.editor_share_via_http = false;
+                    self.editor_managed_launch = launch.is_some();
+
+                    let (launch_cmd, launch_args, launch_env_str) = match launch {
+                        Some(l) => (
+                            l.command.clone(),
+                            format_shell_args(&l.args),
+                            format_kv_lines(&l.env, '='),
+                        ),
+                        None => (String::new(), String::new(), String::new()),
+                    };
+
+                    (
+                        server.name.clone(),
+                        launch_cmd,
+                        launch_args,
+                        url.clone(),
+                        format_kv_lines(headers, ':'),
+                        launch_env_str,
+                    )
+                }
             }
         } else {
             let (scope, default_ws) = match &self.scope_filter {
@@ -360,8 +459,11 @@ impl McpSettingsPanel {
             self.editor_scope = scope;
             self.editor_workspace_id = default_ws;
             self.editor_transport = McpServerTransport::Stdio;
+            self.editor_share_via_http = false;
+            self.editor_managed_launch = false;
 
             (
+                String::new(),
                 String::new(),
                 String::new(),
                 String::new(),
@@ -385,6 +487,9 @@ impl McpSettingsPanel {
         self.editor_kv_input
             .update(cx, |i, cx| i.set_text_and_emit(kv, None, cx));
 
+        self.editor_launch_env_input
+            .update(cx, |i, cx| i.set_text_and_emit(launch_env, None, cx));
+
         let focus_handle = self.editor_name_input.read(cx).focus_handle(cx);
 
         window.focus(&focus_handle, cx);
@@ -395,6 +500,18 @@ impl McpSettingsPanel {
     fn save_editor(&mut self, cx: &mut Context<Self>) {
         let name = self.editor_name_input.read(cx).text().trim().to_string();
 
+        let build_managed_launch = |cx: &Context<Self>| -> Option<McpManagedLaunch> {
+            if !self.editor_managed_launch {
+                return None;
+            }
+
+            let command = self.editor_command_input.read(cx).text().trim().to_string();
+            let args = parse_shell_args(self.editor_args_input.read(cx).text());
+            let env = parse_kv_lines(self.editor_launch_env_input.read(cx).text(), false);
+
+            Some(McpManagedLaunch { command, args, env })
+        };
+
         let transport = match self.editor_transport {
             McpServerTransport::Stdio => {
                 let command = self.editor_command_input.read(cx).text().trim().to_string();
@@ -402,19 +519,34 @@ impl McpSettingsPanel {
                 let args = parse_shell_args(self.editor_args_input.read(cx).text());
                 let env = parse_kv_lines(self.editor_kv_input.read(cx).text(), false);
 
-                McpTransportConfig::Stdio { command, args, env }
+                McpTransportConfig::Stdio {
+                    command,
+                    args,
+                    env,
+                    share_via_http: self.editor_share_via_http,
+                }
             }
             McpServerTransport::Http => {
                 let url = self.editor_url_input.read(cx).text().trim().to_string();
                 let headers = parse_kv_lines(self.editor_kv_input.read(cx).text(), true);
+                let launch = build_managed_launch(cx);
 
-                McpTransportConfig::Http { url, headers }
+                McpTransportConfig::Http {
+                    url,
+                    headers,
+                    launch,
+                }
             }
             McpServerTransport::Sse => {
                 let url = self.editor_url_input.read(cx).text().trim().to_string();
                 let headers = parse_kv_lines(self.editor_kv_input.read(cx).text(), true);
+                let launch = build_managed_launch(cx);
 
-                McpTransportConfig::Sse { url, headers }
+                McpTransportConfig::Sse {
+                    url,
+                    headers,
+                    launch,
+                }
             }
         };
 
@@ -486,6 +618,106 @@ impl McpSettingsPanel {
         });
 
         cx.notify();
+    }
+
+    fn resolve_server_cwd(&self, server: &McpServerConfig, cx: &Context<Self>) -> Option<PathBuf> {
+        if server.scope != McpServerScope::Workspace {
+            return None;
+        }
+
+        let ws_id = server.workspace_id.as_ref()?;
+
+        self.store
+            .read(cx)
+            .workspaces()
+            .iter()
+            .find(|ws| &ws.id == ws_id)
+            .map(|ws| PathBuf::from(&ws.root_path))
+    }
+
+    fn start_or_restart_shared_server(
+        &mut self,
+        server: McpServerConfig,
+        restart: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let cwd = self.resolve_server_cwd(&server, cx);
+        let name = server.name.clone();
+        let runtime = self.store.read(cx).runtime().clone();
+
+        if restart {
+            let fut = runtime.restart_shared_mcp_server(server, cwd, cx);
+
+            cx.spawn(async move |this, cx| {
+                let res = fut.await;
+
+                let _ = this.update(cx, |this, cx| match res {
+                    Ok(_) => {
+                        let title = tr!(cx, "mcp.started_toast", name = name.as_str());
+
+                        this.overlays.toast_ok(title, None, cx);
+                    }
+                    Err(err) => {
+                        let title = tr!(cx, "mcp.start_failed_toast", name = name.as_str());
+
+                        this.overlays.toast_err(
+                            title,
+                            Some(SharedString::from(err.to_string())),
+                            cx,
+                        );
+                    }
+                });
+            })
+            .detach();
+        } else {
+            let fut = runtime.start_shared_mcp_server(server, cwd, cx);
+
+            cx.spawn(async move |this, cx| {
+                let res = fut.await;
+
+                let _ = this.update(cx, |this, cx| match res {
+                    Ok(_) => {
+                        let title = tr!(cx, "mcp.started_toast", name = name.as_str());
+
+                        this.overlays.toast_ok(title, None, cx);
+                    }
+                    Err(err) => {
+                        let title = tr!(cx, "mcp.start_failed_toast", name = name.as_str());
+
+                        this.overlays.toast_err(
+                            title,
+                            Some(SharedString::from(err.to_string())),
+                            cx,
+                        );
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn stop_shared_server(
+        &mut self,
+        server_id: McpServerId,
+        server_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let fut = self
+            .store
+            .read(cx)
+            .runtime()
+            .stop_shared_mcp_server(server_id, cx);
+
+        cx.spawn(async move |this, cx| {
+            fut.await;
+
+            let _ = this.update(cx, |this, cx| {
+                let title = tr!(cx, "mcp.stopped_toast", name = server_name.as_str());
+
+                this.overlays.toast_info(title, None, cx);
+            });
+        })
+        .detach();
     }
 
     fn apply_import(
@@ -711,6 +943,25 @@ impl McpSettingsPanel {
                             .description(tr!(cx, "mcp.field_env_desc"))
                             .stacked()
                             .control(self.editor_kv_input.clone()),
+                    )
+                    .row(
+                        SettingRow::new(tr!(cx, "mcp.field_share_via_http"))
+                            .description(tr!(cx, "mcp.field_share_via_http_desc"))
+                            .control(
+                                ToggleSwitch::new(
+                                    "mcp-editor-share-http",
+                                    self.editor_share_via_http,
+                                )
+                                .on_toggle(cx.listener(
+                                    |this, &checked: &bool, _window, cx| {
+                                        if this.editor_share_via_http != checked {
+                                            this.editor_share_via_http = checked;
+
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
+                            ),
                     );
             }
             McpServerTransport::Http | McpServerTransport::Sse => {
@@ -725,7 +976,47 @@ impl McpSettingsPanel {
                             .description(tr!(cx, "mcp.field_headers_desc"))
                             .stacked()
                             .control(self.editor_kv_input.clone()),
+                    )
+                    .row(
+                        SettingRow::new(tr!(cx, "mcp.field_managed_launch"))
+                            .description(tr!(cx, "mcp.field_managed_launch_desc"))
+                            .control(
+                                ToggleSwitch::new(
+                                    "mcp-editor-managed-launch",
+                                    self.editor_managed_launch,
+                                )
+                                .on_toggle(cx.listener(
+                                    |this, &checked: &bool, _window, cx| {
+                                        if this.editor_managed_launch != checked {
+                                            this.editor_managed_launch = checked;
+
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
+                            ),
                     );
+
+                if self.editor_managed_launch {
+                    group = group
+                        .row(
+                            SettingRow::new(tr!(cx, "mcp.field_launch_command")).control(
+                                div().w(px(280.0)).child(self.editor_command_input.clone()),
+                            ),
+                        )
+                        .row(
+                            SettingRow::new(tr!(cx, "mcp.field_launch_args"))
+                                .description(tr!(cx, "mcp.field_args_desc"))
+                                .stacked()
+                                .control(self.editor_args_input.clone()),
+                        )
+                        .row(
+                            SettingRow::new(tr!(cx, "mcp.field_launch_env"))
+                                .description(tr!(cx, "mcp.field_env_desc"))
+                                .stacked()
+                                .control(self.editor_launch_env_input.clone()),
+                        );
+                }
             }
         }
 
@@ -1119,13 +1410,18 @@ impl Render for McpSettingsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
 
-        let (servers, workspaces) = {
+        let (servers, workspaces, idle_shutdown) = {
             let store = self.store.read(cx);
 
-            (store.mcp_servers().to_vec(), store.workspaces().to_vec())
+            (
+                store.mcp_servers().to_vec(),
+                store.workspaces().to_vec(),
+                store.preferences().mcp_shared_idle_shutdown,
+            )
         };
 
         let always_allowed = Arc::clone(&self.always_allowed);
+        let shared_statuses = Arc::clone(&self.shared_statuses);
 
         let global_count = servers
             .iter()
@@ -1220,7 +1516,60 @@ impl Render for McpSettingsPanel {
                     ),
             );
 
-        let mut col = div().flex().flex_col().gap(px(14.0)).child(header);
+        let idle_options: Vec<SelectOption> = McpSharedIdleShutdown::ALL
+            .iter()
+            .map(|policy| SelectOption::new(idle_shutdown_label(*policy, cx)))
+            .collect();
+
+        let selected_idle_idx = McpSharedIdleShutdown::ALL
+            .iter()
+            .position(|policy| *policy == idle_shutdown)
+            .unwrap_or(1);
+
+        let idle_group = SettingGroup::new().row(
+            SettingRow::new(tr!(cx, "mcp.idle_shutdown_label"))
+                .description(tr!(cx, "mcp.idle_shutdown_desc"))
+                .control(
+                    Select::new(
+                        "mcp-idle-shutdown-select",
+                        idle_options,
+                        selected_idle_idx,
+                        self.open_select == Some(OpenMcpSelect::IdleShutdown),
+                    )
+                    .align(SelectAlign::Right)
+                    .min_width(px(150.0))
+                    .priority(MCP_SELECT_PRIORITY)
+                    .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
+                        let next = open.then_some(OpenMcpSelect::IdleShutdown);
+
+                        if this.open_select != next {
+                            this.open_select = next;
+
+                            cx.notify();
+                        }
+                    }))
+                    .on_select(cx.listener(
+                        |this, &idx: &usize, _window, cx| {
+                            this.open_select = None;
+
+                            if let Some(&policy) = McpSharedIdleShutdown::ALL.get(idx) {
+                                this.store.update(cx, |store, cx| {
+                                    store.set_mcp_shared_idle_shutdown(policy, cx);
+                                });
+                            }
+
+                            cx.notify();
+                        },
+                    )),
+                ),
+        );
+
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(header)
+            .child(idle_group);
 
         if self.editor_open {
             col = col.child(self.render_editor_card(cx));
@@ -1290,16 +1639,50 @@ impl Render for McpSettingsPanel {
                     .unwrap_or_else(|| tr!(cx, "mcp.scope_workspace").to_string()),
             };
 
+            let is_managed_or_shared = server.transport.is_managed_or_shared();
+
+            let runtime_status = shared_statuses
+                .iter()
+                .find(|entry| entry.server_id == server_id);
+
             let summary = match &server.transport {
-                McpTransportConfig::Stdio { command, args, .. } => {
-                    if args.is_empty() {
+                McpTransportConfig::Stdio {
+                    command,
+                    args,
+                    share_via_http,
+                    ..
+                } => {
+                    let cmd_summary = if args.is_empty() {
                         command.clone()
                     } else {
                         format!("{command} {}", args.join(" "))
+                    };
+
+                    if *share_via_http
+                        && let Some(url) = runtime_status.and_then(|st| st.endpoint_url.as_deref())
+                    {
+                        format!("{url} · {cmd_summary}")
+                    } else {
+                        cmd_summary
                     }
                 }
-                McpTransportConfig::Http { url, .. } | McpTransportConfig::Sse { url, .. } => {
-                    url.clone()
+                McpTransportConfig::Http { url, launch, .. }
+                | McpTransportConfig::Sse { url, launch, .. } => {
+                    let display_url = runtime_status
+                        .and_then(|st| st.endpoint_url.as_deref())
+                        .unwrap_or(url.as_str());
+
+                    if let Some(l) = launch {
+                        let launch_cmd = if l.args.is_empty() {
+                            l.command.clone()
+                        } else {
+                            format!("{} {}", l.command, l.args.join(" "))
+                        };
+
+                        format!("{display_url} · {launch_cmd}")
+                    } else {
+                        display_url.to_string()
+                    }
                 }
             };
 
@@ -1323,6 +1706,52 @@ impl Render for McpSettingsPanel {
                 )
                 .child(Badge::new(transport_label).tone(UiTone::Neutral))
                 .child(Badge::new(scope_label).tone(UiTone::Accent));
+
+            if is_managed_or_shared {
+                let mode_badge = match &server.transport {
+                    McpTransportConfig::Stdio {
+                        share_via_http: true,
+                        ..
+                    } => tr!(cx, "mcp.badge_shared_http"),
+                    _ => tr!(cx, "mcp.badge_hosted"),
+                };
+
+                title_row = title_row.child(Badge::new(mode_badge).tone(UiTone::Accent));
+
+                match runtime_status.map(|st| st.state) {
+                    Some(SharedMcpStatusKind::Starting) => {
+                        title_row = title_row
+                            .child(Spinner::new().size(px(12.0)).color(theme.accent))
+                            .child(
+                                Badge::new(tr!(cx, "mcp.runtime_starting")).tone(UiTone::Neutral),
+                            );
+                    }
+                    Some(SharedMcpStatusKind::Running) => {
+                        let count = runtime_status.map_or(0, |st| st.active_sessions);
+
+                        let label = if count > 0 {
+                            tr!(cx, "mcp.runtime_running_sessions", count = count)
+                        } else {
+                            tr!(cx, "mcp.runtime_running")
+                        };
+
+                        title_row = title_row.child(Badge::new(label).tone(UiTone::Ok));
+                    }
+                    Some(SharedMcpStatusKind::ExternalRunning) => {
+                        title_row = title_row
+                            .child(Badge::new(tr!(cx, "mcp.runtime_external")).tone(UiTone::Ok));
+                    }
+                    Some(SharedMcpStatusKind::Failed) => {
+                        title_row = title_row
+                            .child(Badge::new(tr!(cx, "mcp.runtime_failed")).tone(UiTone::Danger));
+                    }
+                    Some(SharedMcpStatusKind::Stopped) | None => {
+                        title_row = title_row.child(
+                            Badge::new(tr!(cx, "mcp.runtime_stopped")).tone(UiTone::Neutral),
+                        );
+                    }
+                }
+            }
 
             if is_always_allowed {
                 title_row =
@@ -1361,7 +1790,18 @@ impl Render for McpSettingsPanel {
                         .child(summary),
                 );
 
-            if let Some(outcome) = verify_outcome
+            if let Some(st) = runtime_status
+                && st.state == SharedMcpStatusKind::Failed
+                && let Some(ref detail) = st.detail
+            {
+                left = left.child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(theme.danger)
+                        .truncate()
+                        .child(detail.clone()),
+                );
+            } else if let Some(outcome) = verify_outcome
                 && !outcome.ok
             {
                 left = left.child(
@@ -1375,16 +1815,69 @@ impl Render for McpSettingsPanel {
 
             let server_for_verify = server.clone();
             let server_for_edit = server.clone();
+            let server_for_start = server.clone();
+            let server_for_restart = server.clone();
+            let id_for_stop = server_id.clone();
+            let name_for_stop = server.name.clone();
             let id_for_toggle = server_id.clone();
             let id_for_delete = server_id;
             let name_for_delete = server.name.clone();
             let store_toggle = self.store.clone();
 
-            let right = div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .flex_shrink_0()
+            let mut right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+
+            if is_managed_or_shared {
+                match runtime_status.map(|st| st.state) {
+                    Some(SharedMcpStatusKind::Running | SharedMcpStatusKind::ExternalRunning) => {
+                        right = right
+                            .child(
+                                IconButton::new(("mcp-shared-restart", idx), IconName::RefreshCw)
+                                    .size(UiSize::Xs)
+                                    .ghost()
+                                    .tooltip(tooltip_text(tr!(cx, "mcp.action_restart")))
+                                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                                        this.start_or_restart_shared_server(
+                                            server_for_restart.clone(),
+                                            true,
+                                            cx,
+                                        );
+                                    })),
+                            )
+                            .child(
+                                IconButton::new(("mcp-shared-stop", idx), IconName::Square)
+                                    .size(UiSize::Xs)
+                                    .ghost()
+                                    .tooltip(tooltip_text(tr!(cx, "mcp.action_stop")))
+                                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                                        this.stop_shared_server(
+                                            id_for_stop.clone(),
+                                            name_for_stop.clone(),
+                                            cx,
+                                        );
+                                    })),
+                            );
+                    }
+                    Some(SharedMcpStatusKind::Starting) => {}
+                    Some(SharedMcpStatusKind::Stopped | SharedMcpStatusKind::Failed) | None => {
+                        right = right.child(
+                            IconButton::new(("mcp-shared-start", idx), IconName::Play)
+                                .size(UiSize::Xs)
+                                .ghost()
+                                .disabled(!server.enabled)
+                                .tooltip(tooltip_text(tr!(cx, "mcp.action_start")))
+                                .on_click(cx.listener(move |this, _event, _window, cx| {
+                                    this.start_or_restart_shared_server(
+                                        server_for_start.clone(),
+                                        false,
+                                        cx,
+                                    );
+                                })),
+                        );
+                    }
+                }
+            }
+
+            let right = right
                 .child(
                     Button::new(("mcp-verify", idx), tr!(cx, "mcp.verify"))
                         .size(UiSize::Xs)
@@ -1446,6 +1939,15 @@ impl Render for McpSettingsPanel {
 
         col.child(list_group)
             .child(self.render_always_allowed_section(&always_allowed, cx))
+    }
+}
+
+fn idle_shutdown_label(policy: McpSharedIdleShutdown, cx: &App) -> SharedString {
+    match policy {
+        McpSharedIdleShutdown::Immediate => tr!(cx, "mcp.idle_shutdown_immediate"),
+        McpSharedIdleShutdown::FiveMinutes => tr!(cx, "mcp.idle_shutdown_5m"),
+        McpSharedIdleShutdown::TenMinutes => tr!(cx, "mcp.idle_shutdown_10m"),
+        McpSharedIdleShutdown::Never => tr!(cx, "mcp.idle_shutdown_never"),
     }
 }
 

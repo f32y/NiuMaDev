@@ -385,7 +385,9 @@ pub fn compute_dsh_mcp_fingerprint(servers: &[McpServerConfig]) -> String {
 
     for server in enabled {
         match &server.transport {
-            McpTransportConfig::Stdio { command, args, env } => {
+            McpTransportConfig::Stdio {
+                command, args, env, ..
+            } => {
                 hasher.update(b"stdio\0");
                 hasher.update(server.name.as_bytes());
                 hasher.update(b"\0");
@@ -408,7 +410,7 @@ pub fn compute_dsh_mcp_fingerprint(servers: &[McpServerConfig]) -> String {
 
                 hasher.update(b"\x1e");
             }
-            McpTransportConfig::Http { url, headers } => {
+            McpTransportConfig::Http { url, headers, .. } => {
                 hasher.update(b"http\0");
                 hasher.update(server.name.as_bytes());
                 hasher.update(b"\0");
@@ -696,7 +698,9 @@ pub fn build_dsh_patch_spec_with_custom_endpoint(
         }
 
         match &server.transport {
-            McpTransportConfig::Stdio { command, args, env } => {
+            McpTransportConfig::Stdio {
+                command, args, env, ..
+            } => {
                 let server_name = normalize_dsh_server_name(&server.name, &mut used_names, idx);
 
                 insert_lines.push(format!(
@@ -737,7 +741,7 @@ pub fn build_dsh_patch_spec_with_custom_endpoint(
                     }
                 }
             }
-            McpTransportConfig::Http { url, headers } => {
+            McpTransportConfig::Http { url, headers, .. } => {
                 let server_name = normalize_dsh_server_name(&server.name, &mut used_names, idx);
 
                 insert_lines.push(format!(

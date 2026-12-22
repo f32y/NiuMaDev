@@ -14,6 +14,7 @@ use nmd_protocol::state::{
 use nmd_protocol::terminal::{TerminalPreferences, TerminalPreferencesPatch};
 use serde::{Deserialize, Serialize};
 
+use crate::mcp::McpSharedIdleShutdown;
 use crate::provider::DEFAULT_PROVIDER_ID;
 use crate::theme::{DEFAULT_THEME_ID, DiffPalettePreference};
 
@@ -203,6 +204,8 @@ pub struct AppPreferences {
     #[serde(default)]
     pub quota_display_mode: QuotaDisplayMode,
     #[serde(default)]
+    pub mcp_shared_idle_shutdown: McpSharedIdleShutdown,
+    #[serde(default)]
     pub terminal: TerminalPreferences,
 }
 
@@ -250,6 +253,7 @@ pub fn create_default_preferences() -> AppPreferences {
         update_channel: UpdateChannel::Stable,
         keybindings: BTreeMap::new(),
         quota_display_mode: QuotaDisplayMode::Remaining,
+        mcp_shared_idle_shutdown: McpSharedIdleShutdown::FiveMinutes,
         terminal: TerminalPreferences::default(),
     }
 }
@@ -341,6 +345,8 @@ pub struct AppPreferencesPatch {
     pub keybindings: Option<BTreeMap<String, Option<String>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_display_mode: Option<QuotaDisplayMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_shared_idle_shutdown: Option<McpSharedIdleShutdown>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<TerminalPreferencesPatch>,
 }
@@ -499,6 +505,10 @@ impl AppPreferences {
 
         if let Some(quota_display_mode) = patch.quota_display_mode {
             self.quota_display_mode = quota_display_mode;
+        }
+
+        if let Some(mcp_shared_idle_shutdown) = patch.mcp_shared_idle_shutdown {
+            self.mcp_shared_idle_shutdown = mcp_shared_idle_shutdown;
         }
 
         if let Some(terminal) = patch.terminal {
@@ -700,6 +710,44 @@ mod tests {
         assert_eq!(
             legacy.notify_mobile_push_quiet_hours,
             MobilePushQuietHours::default()
+        );
+    }
+
+    #[test]
+    fn mcp_shared_idle_shutdown_defaults_five_minutes_patches_and_loads_legacy_json() {
+        use crate::mcp::McpSharedIdleShutdown;
+
+        let mut prefs = AppPreferences::default();
+
+        assert_eq!(
+            prefs.mcp_shared_idle_shutdown,
+            McpSharedIdleShutdown::FiveMinutes
+        );
+
+        prefs.apply_patch(AppPreferencesPatch {
+            mcp_shared_idle_shutdown: Some(McpSharedIdleShutdown::Immediate),
+            ..AppPreferencesPatch::default()
+        });
+
+        assert_eq!(
+            prefs.mcp_shared_idle_shutdown,
+            McpSharedIdleShutdown::Immediate
+        );
+
+        let mut legacy_json =
+            serde_json::to_value(AppPreferences::default()).expect("serialize default preferences");
+
+        legacy_json
+            .as_object_mut()
+            .expect("preferences object")
+            .remove("mcpSharedIdleShutdown");
+
+        let legacy: AppPreferences =
+            serde_json::from_value(legacy_json).expect("deserialize legacy preferences");
+
+        assert_eq!(
+            legacy.mcp_shared_idle_shutdown,
+            McpSharedIdleShutdown::FiveMinutes
         );
     }
 }

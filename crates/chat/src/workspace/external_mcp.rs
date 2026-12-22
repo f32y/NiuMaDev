@@ -107,6 +107,36 @@ pub fn validate_mcp_http_url(raw_url: &str) -> Result<String, ChatError> {
     Ok(trimmed.to_string())
 }
 
+/// Extracts `host:port` suitable for TCP dialing from a validated `http://` or `https://` URL.
+pub fn extract_http_host_port(url: &str) -> Option<String> {
+    let (default_port, rest) = if let Some(after) = url.strip_prefix("https://") {
+        (443_u16, after)
+    } else {
+        let after = url.strip_prefix("http://")?;
+
+        (80_u16, after)
+    };
+
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host_port = authority.rsplit('@').next()?;
+
+    if host_port.is_empty() {
+        return None;
+    }
+
+    if host_port.starts_with('[') {
+        if host_port.contains("]:") {
+            Some(host_port.to_string())
+        } else {
+            Some(format!("{host_port}:{default_port}"))
+        }
+    } else if host_port.contains(':') {
+        Some(host_port.to_string())
+    } else {
+        Some(format!("{host_port}:{default_port}"))
+    }
+}
+
 pub fn sort_mcp_servers(servers: &[McpServerConfig]) -> Vec<McpServerConfig> {
     let mut out = servers.to_vec();
 
@@ -348,6 +378,7 @@ pub fn parse_codex_mcp_toml(
                     command,
                     args,
                     env: normalize_mcp_key_value_entries(&env),
+                    share_via_http: false,
                 },
                 updated_at_ms: now_ms,
             });
@@ -368,6 +399,7 @@ pub fn parse_codex_mcp_toml(
                         transport: McpTransportConfig::Http {
                             url: valid_url,
                             headers: normalize_mcp_key_value_entries(&headers),
+                            launch: None,
                         },
                         updated_at_ms: now_ms,
                     });
@@ -659,6 +691,7 @@ fn push_parsed_json_server(
                 command: command.to_string(),
                 args,
                 env,
+                share_via_http: false,
             }
         }
         McpServerTransport::Http | McpServerTransport::Sse => {
@@ -683,11 +716,13 @@ fn push_parsed_json_server(
                 McpTransportConfig::Sse {
                     url: valid_url,
                     headers,
+                    launch: None,
                 }
             } else {
                 McpTransportConfig::Http {
                     url: valid_url,
                     headers,
+                    launch: None,
                 }
             }
         }
@@ -830,7 +865,9 @@ Authorization = \"Bearer secret\"
         assert_eq!(parsed.servers.len(), 2);
 
         match &parsed.servers[0].transport {
-            McpTransportConfig::Stdio { command, args, env } => {
+            McpTransportConfig::Stdio {
+                command, args, env, ..
+            } => {
                 assert_eq!(command, "npx");
                 assert_eq!(
                     args,
@@ -846,7 +883,7 @@ Authorization = \"Bearer secret\"
         assert!(!parsed.servers[1].enabled);
 
         match &parsed.servers[1].transport {
-            McpTransportConfig::Http { url, headers } => {
+            McpTransportConfig::Http { url, headers, .. } => {
                 assert_eq!(url, "https://mcp.example.com/rpc");
                 assert_eq!(headers.len(), 1);
                 assert_eq!(headers[0].name, "Authorization");

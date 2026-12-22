@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,17 +15,21 @@ use nmd_chat::provider_ops::{
     OnboardingHarnessCandidate, detect_onboarding_harnesses as run_detect_onboarding_harnesses,
 };
 use nmd_chat::runtime::default_builtin_providers;
+use nmd_chat::shared_mcp::SharedMcpStatus;
 use nmd_chat::usage::RefreshTokenUsageOptions;
 use nmd_chat::workspace::{
     DiscoveredExternalMcp, McpImportConflictStrategy, McpImportReport, ParsedMcpImport,
-    discover_external_mcp_configs, import_mcp_servers_into_db, validate_mcp_http_url,
+    discover_external_mcp_configs, extract_http_host_port, import_mcp_servers_into_db,
+    validate_mcp_http_url,
 };
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_platform::path::resolve_home_dir;
 use nmd_protocol::provider::{ModelDiscoveryOutcome, ProviderStatusSnapshot, ProviderStatusState};
 use nmd_protocol::quota::ProviderQuotaSnapshot;
 use nmd_protocol::token_usage::TokenUsageSnapshot;
-use nmd_storage::mcp::{McpServerApproval, McpServerConfig, McpTransportConfig};
+use nmd_storage::mcp::{
+    McpManagedLaunch, McpServerApproval, McpServerConfig, McpSharedIdleShutdown, McpTransportConfig,
+};
 use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
 use nmd_storage::records::WorkspaceConfig;
 use tokio::net::TcpStream;
@@ -39,6 +43,10 @@ use super::{
 
 impl AppRuntime {
     pub fn upsert_mcp_server(&self, server: &McpServerConfig) {
+        self.inner
+            .chat_runtime
+            .invalidate_shared_mcp_server(&server.id);
+
         let server = server.clone();
         let cipher = Arc::clone(&self.inner.cipher);
 
@@ -48,6 +56,10 @@ impl AppRuntime {
     }
 
     pub fn delete_mcp_server(&self, server_id: &McpServerId) {
+        self.inner
+            .chat_runtime
+            .invalidate_shared_mcp_server(server_id);
+
         let server_id = server_id.clone();
 
         self.inner.db.write_detached(move |db| {
@@ -55,6 +67,66 @@ impl AppRuntime {
 
             Ok(())
         });
+    }
+
+    /// Lock-free snapshot of runtime status for managed/shared MCP servers.
+    pub fn shared_mcp_statuses(&self) -> Arc<[SharedMcpStatus]> {
+        self.inner.chat_runtime.shared_mcp_statuses()
+    }
+
+    /// Lock-free subscription to managed/shared MCP server status updates.
+    pub fn subscribe_shared_mcp_statuses(&self) -> watch::Receiver<Arc<[SharedMcpStatus]>> {
+        self.inner.chat_runtime.subscribe_shared_mcp_statuses()
+    }
+
+    pub fn set_mcp_shared_idle_shutdown(&self, policy: McpSharedIdleShutdown) {
+        self.inner.chat_runtime.set_mcp_shared_idle_shutdown(policy);
+    }
+
+    pub fn start_shared_mcp_server(
+        &self,
+        server: McpServerConfig,
+        cwd: Option<PathBuf>,
+        cx: &App,
+    ) -> impl Future<Output = Result<SharedMcpStatus>> + 'static + use<> {
+        let runtime = Arc::clone(&self.inner.chat_runtime);
+
+        let task = Tokio::spawn(cx, async move {
+            Ok(runtime.start_shared_mcp_server(server, cwd).await?)
+        });
+
+        async move { task.await.context("start shared MCP task failed")? }
+    }
+
+    pub fn stop_shared_mcp_server(
+        &self,
+        server_id: McpServerId,
+        cx: &App,
+    ) -> impl Future<Output = ()> + 'static + use<> {
+        let runtime = Arc::clone(&self.inner.chat_runtime);
+
+        let task = Tokio::spawn(cx, async move {
+            runtime.stop_shared_mcp_server(&server_id).await;
+        });
+
+        async move {
+            let _ = task.await;
+        }
+    }
+
+    pub fn restart_shared_mcp_server(
+        &self,
+        server: McpServerConfig,
+        cwd: Option<PathBuf>,
+        cx: &App,
+    ) -> impl Future<Output = Result<SharedMcpStatus>> + 'static + use<> {
+        let runtime = Arc::clone(&self.inner.chat_runtime);
+
+        let task = Tokio::spawn(cx, async move {
+            Ok(runtime.restart_shared_mcp_server(server, cwd).await?)
+        });
+
+        async move { task.await.context("restart shared MCP task failed")? }
     }
 
     /// Lock-free snapshot of currently always-allowed MCP servers.
@@ -125,11 +197,21 @@ impl AppRuntime {
     ) -> Result<McpImportReport> {
         let cipher = Arc::clone(&self.inner.cipher);
 
-        Ok(self
+        let report = self
             .inner
             .db
             .try_write(move |db| import_mcp_servers_into_db(db, &cipher, incoming, strategy))
-            .await?)
+            .await?;
+
+        if report.updated_count > 0 {
+            for srv in &report.servers {
+                self.inner
+                    .chat_runtime
+                    .invalidate_shared_mcp_server(&srv.id);
+            }
+        }
+
+        Ok(report)
     }
 
     /// Probes an MCP server's executable path or HTTP/SSE socket reachability off the UI thread.
@@ -143,8 +225,13 @@ impl AppRuntime {
             McpTransportConfig::Stdio { command, .. } => {
                 spawn_bg(cx, move || probe_mcp_stdio(&command), on_result);
             }
-            McpTransportConfig::Http { url, .. } | McpTransportConfig::Sse { url, .. } => {
-                let tokio_task = Tokio::spawn(cx, async move { probe_mcp_http(&url).await });
+            McpTransportConfig::Http { url, launch, .. }
+            | McpTransportConfig::Sse { url, launch, .. } => {
+                let tokio_task =
+                    Tokio::spawn(
+                        cx,
+                        async move { probe_mcp_http(&url, launch.as_ref()).await },
+                    );
 
                 cx.spawn(async move |cx| {
                     let outcome = match tokio_task.await {
@@ -595,7 +682,7 @@ fn probe_mcp_stdio(command: &str) -> McpVerifyOutcome {
     }
 }
 
-async fn probe_mcp_http(url: &str) -> McpVerifyOutcome {
+async fn probe_mcp_http(url: &str, launch: Option<&McpManagedLaunch>) -> McpVerifyOutcome {
     let started = Instant::now();
 
     let valid = match validate_mcp_http_url(url) {
@@ -608,6 +695,17 @@ async fn probe_mcp_http(url: &str) -> McpVerifyOutcome {
             };
         }
     };
+
+    if valid.contains("${PORT}") {
+        return match launch {
+            Some(cfg) => probe_mcp_stdio(&cfg.command),
+            None => McpVerifyOutcome {
+                ok: false,
+                detail: "Dynamic ${PORT} URL requires enabling managed process launch".to_string(),
+                latency_ms: started.elapsed().as_millis() as u64,
+            },
+        };
+    }
 
     let Some(addr) = extract_http_host_port(&valid) else {
         return McpVerifyOutcome {
@@ -623,44 +721,27 @@ async fn probe_mcp_http(url: &str) -> McpVerifyOutcome {
             detail: format!("Connected to {addr}"),
             latency_ms: started.elapsed().as_millis() as u64,
         },
-        Ok(Err(err)) => McpVerifyOutcome {
-            ok: false,
-            detail: format!("Connection failed ({addr}): {err}"),
-            latency_ms: started.elapsed().as_millis() as u64,
-        },
-        Err(_) => McpVerifyOutcome {
-            ok: false,
-            detail: format!("Connection timed out ({addr})"),
-            latency_ms: started.elapsed().as_millis() as u64,
-        },
-    }
-}
+        Ok(Err(err)) => {
+            if let Some(cfg) = launch {
+                return probe_mcp_stdio(&cfg.command);
+            }
 
-fn extract_http_host_port(url: &str) -> Option<String> {
-    let (default_port, rest) = if let Some(after) = url.strip_prefix("https://") {
-        (443_u16, after)
-    } else {
-        let after = url.strip_prefix("http://")?;
-
-        (80_u16, after)
-    };
-
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host_port = authority.rsplit('@').next()?;
-
-    if host_port.is_empty() {
-        return None;
-    }
-
-    if host_port.starts_with('[') {
-        if host_port.contains("]:") {
-            Some(host_port.to_string())
-        } else {
-            Some(format!("{host_port}:{default_port}"))
+            McpVerifyOutcome {
+                ok: false,
+                detail: format!("Connection failed ({addr}): {err}"),
+                latency_ms: started.elapsed().as_millis() as u64,
+            }
         }
-    } else if host_port.contains(':') {
-        Some(host_port.to_string())
-    } else {
-        Some(format!("{host_port}:{default_port}"))
+        Err(_) => {
+            if let Some(cfg) = launch {
+                return probe_mcp_stdio(&cfg.command);
+            }
+
+            McpVerifyOutcome {
+                ok: false,
+                detail: format!("Connection timed out ({addr})"),
+                latency_ms: started.elapsed().as_millis() as u64,
+            }
+        }
     }
 }

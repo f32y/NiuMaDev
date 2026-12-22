@@ -20,7 +20,9 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use nmd_base::FieldPatch;
-use nmd_base::id::{BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, WorkspaceId};
+use nmd_base::id::{
+    BackgroundTaskId, ChatId, ExternalChatId, McpServerId, ProviderId, SubagentId, WorkspaceId,
+};
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_platform::path::resolve_home_dir;
 use nmd_platform::timezone::resolve_local_timezone;
@@ -36,7 +38,9 @@ use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
-use nmd_storage::mcp::{McpServerApproval, McpServerConfig, PersistedMcpApprovals};
+use nmd_storage::mcp::{
+    McpServerApproval, McpServerConfig, McpSharedIdleShutdown, PersistedMcpApprovals,
+};
 use nmd_storage::provider::{ProviderConfig, ProviderModelSettings};
 use nmd_storage::records::{
     ChatListFilter, ChatRecord, ChatRecordPatch, TranscriptPage, WorkspaceConfig,
@@ -70,6 +74,7 @@ use crate::quota::{
     ProviderQuotaService, QuotaActorRunner, QuotaProbeBackend, QuotaServiceConfig,
     ResolvedQuotaProbeEnv,
 };
+use crate::shared_mcp::{SharedMcpActorRunner, SharedMcpService, SharedMcpStatus};
 use crate::subagent_coordinator::{
     SubagentStreamHandle, load_dormant_subagent_page, load_dormant_subagent_snapshot,
 };
@@ -101,6 +106,7 @@ pub struct ChatRuntimeConfig {
     pub thought_level_memory: Option<Arc<Mutex<ModelThoughtLevelMemory>>>,
     pub initial_mcp_approvals: Option<PersistedMcpApprovals>,
     pub initial_external_sync_monitoring_enabled: Option<bool>,
+    pub initial_mcp_shared_idle_shutdown: Option<McpSharedIdleShutdown>,
 }
 
 impl ChatRuntimeConfig {
@@ -119,6 +125,7 @@ impl ChatRuntimeConfig {
             thought_level_memory: None,
             initial_mcp_approvals: None,
             initial_external_sync_monitoring_enabled: None,
+            initial_mcp_shared_idle_shutdown: None,
         }
     }
 }
@@ -177,11 +184,14 @@ pub struct ChatRuntime {
     mcp_approvals_rx: watch::Receiver<Arc<[McpServerApproval]>>,
     needs_mcp_approvals_hydrate: AtomicBool,
     needs_external_sync_hydrate: AtomicBool,
+    needs_mcp_idle_hydrate: AtomicBool,
     host_events: HostEventBus,
     quota_service: ProviderQuotaService,
     quota_actor_runner: Mutex<Option<QuotaActorRunner>>,
     token_usage_service: TokenUsageService,
     token_usage_actor_runner: Mutex<Option<TokenUsageActorRunner>>,
+    shared_mcp_service: SharedMcpService,
+    shared_mcp_actor_runner: Mutex<Option<SharedMcpActorRunner>>,
     tokio_handle: Mutex<Option<TokioHandle>>,
     file_index: WorkspaceFileIndex,
     git_branch: GitBranchReader,
@@ -226,8 +236,17 @@ impl ChatRuntime {
                 None => (false, true),
             };
 
+        let (initial_mcp_idle_shutdown, needs_mcp_idle_hydrate) =
+            match config.initial_mcp_shared_idle_shutdown {
+                Some(policy) => (policy, false),
+                None => (McpSharedIdleShutdown::default(), true),
+            };
+
         let (quota_service, quota_actor_runner) = ProviderQuotaService::channel();
         let (token_usage_service, token_usage_actor_runner) = TokenUsageService::channel();
+
+        let (shared_mcp_service, shared_mcp_actor_runner) =
+            SharedMcpService::channel(initial_mcp_idle_shutdown);
 
         let mcp_bridge_binary = OnceLock::new();
 
@@ -250,11 +269,14 @@ impl ChatRuntime {
             mcp_approvals_rx,
             needs_mcp_approvals_hydrate: AtomicBool::new(needs_mcp_approvals_hydrate),
             needs_external_sync_hydrate: AtomicBool::new(needs_external_sync_hydrate),
+            needs_mcp_idle_hydrate: AtomicBool::new(needs_mcp_idle_hydrate),
             host_events: HostEventBus::new(),
             quota_service,
             quota_actor_runner: Mutex::new(Some(quota_actor_runner)),
             token_usage_service,
             token_usage_actor_runner: Mutex::new(Some(token_usage_actor_runner)),
+            shared_mcp_service,
+            shared_mcp_actor_runner: Mutex::new(Some(shared_mcp_actor_runner)),
             tokio_handle: Mutex::new(TokioHandle::try_current().ok()),
             file_index: WorkspaceFileIndex::default(),
             git_branch: GitBranchReader::new(),
@@ -278,8 +300,10 @@ impl ChatRuntime {
             .needs_external_sync_hydrate
             .swap(false, Ordering::AcqRel);
 
-        if (hydrate_mcp || hydrate_sync)
-            && let Ok((loaded_mcp, loaded_sync)) = self
+        let hydrate_mcp_idle = self.needs_mcp_idle_hydrate.swap(false, Ordering::AcqRel);
+
+        if (hydrate_mcp || hydrate_sync || hydrate_mcp_idle)
+            && let Ok((loaded_mcp, loaded_sync, loaded_mcp_idle)) = self
                 .db
                 .read(move |db| {
                     let mcp = hydrate_mcp.then(|| match db.get_mcp_approvals() {
@@ -291,12 +315,24 @@ impl ChatRuntime {
                         }
                     });
 
+                    let prefs = (hydrate_sync || hydrate_mcp_idle)
+                        .then(|| db.get_preferences().ok())
+                        .flatten();
+
                     let sync = hydrate_sync.then(|| {
-                        db.get_preferences()
-                            .is_ok_and(|prefs| prefs.monitor_external_session_changes)
+                        prefs
+                            .as_ref()
+                            .is_some_and(|p| p.monitor_external_session_changes)
                     });
 
-                    Ok((mcp, sync))
+                    let mcp_idle = hydrate_mcp_idle.then(|| {
+                        prefs
+                            .as_ref()
+                            .map(|p| p.mcp_shared_idle_shutdown)
+                            .unwrap_or_default()
+                    });
+
+                    Ok((mcp, sync, mcp_idle))
                 })
                 .await
         {
@@ -306,6 +342,10 @@ impl ChatRuntime {
 
             if let Some(enabled) = loaded_sync {
                 self.set_external_sync_monitoring_enabled(enabled);
+            }
+
+            if let Some(policy) = loaded_mcp_idle {
+                self.set_mcp_shared_idle_shutdown(policy);
             }
         }
 
@@ -347,6 +387,8 @@ impl ChatRuntime {
             tokio::spawn(runner.run(backend, TokenUsageServiceConfig::default()));
         }
 
+        self.ensure_shared_mcp_actor_started();
+
         Ok(())
     }
 
@@ -367,10 +409,18 @@ impl ChatRuntime {
         Ok(Arc::clone(server))
     }
 
+    pub(super) fn ensure_shared_mcp_actor_started(&self) {
+        if let Some(runner) = self.shared_mcp_actor_runner.lock().take() {
+            tokio::spawn(runner.run());
+        }
+    }
+
     fn revoke_mcp_chat(&self, chat_id: &ChatId) {
         if let Some(server) = self.mcp_server.get() {
             server.revoke_chat(chat_id);
         }
+
+        self.shared_mcp_service.release_chat(chat_id);
     }
 
     pub(super) fn resolved_mcp_bridge_binary(&self) -> Option<String> {
@@ -548,6 +598,48 @@ impl ChatRuntime {
     /// Lock-free snapshot of currently always-allowed MCP servers.
     pub fn always_allowed_mcp_servers(&self) -> Arc<[McpServerApproval]> {
         Arc::clone(&*self.mcp_approvals_rx.borrow())
+    }
+
+    /// Lock-free snapshot of runtime status for managed/shared MCP servers.
+    pub fn shared_mcp_statuses(&self) -> Arc<[SharedMcpStatus]> {
+        self.shared_mcp_service.statuses()
+    }
+
+    /// Lock-free subscription to managed/shared MCP server status updates.
+    pub fn subscribe_shared_mcp_statuses(&self) -> watch::Receiver<Arc<[SharedMcpStatus]>> {
+        self.shared_mcp_service.subscribe()
+    }
+
+    pub async fn start_shared_mcp_server(
+        &self,
+        server: McpServerConfig,
+        cwd: Option<PathBuf>,
+    ) -> Result<SharedMcpStatus, ChatError> {
+        self.ensure_shared_mcp_actor_started();
+
+        self.shared_mcp_service.start_server(server, cwd).await
+    }
+
+    pub async fn stop_shared_mcp_server(&self, server_id: &McpServerId) {
+        self.shared_mcp_service.stop_server(server_id).await;
+    }
+
+    pub async fn restart_shared_mcp_server(
+        &self,
+        server: McpServerConfig,
+        cwd: Option<PathBuf>,
+    ) -> Result<SharedMcpStatus, ChatError> {
+        self.ensure_shared_mcp_actor_started();
+
+        self.shared_mcp_service.restart_server(server, cwd).await
+    }
+
+    pub fn invalidate_shared_mcp_server(&self, server_id: &McpServerId) {
+        self.shared_mcp_service.invalidate_server(server_id);
+    }
+
+    pub fn set_mcp_shared_idle_shutdown(&self, policy: McpSharedIdleShutdown) {
+        self.shared_mcp_service.set_idle_shutdown(policy);
     }
 
     /// Lock-free subscription to always-allowed MCP server approval updates.
@@ -1481,6 +1573,7 @@ impl ChatRuntime {
         }
 
         self.client_factory.shutdown().await;
+        self.shared_mcp_service.shutdown().await;
 
         if let Some(mcp_server) = self.mcp_server.get() {
             mcp_server.shutdown().await;
@@ -1850,6 +1943,89 @@ mod tests {
         runtime.finish_hibernate_chat(&chat_id, epoch2).await;
 
         assert!(runtime.chat_lifecycle_states.lock().is_empty());
+
+        runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn prepare_chat_mcp_servers_skips_failed_shared_mcp_and_records_failure() {
+        use nmd_storage::mcp::{McpServerScope, McpTransportConfig};
+        use tempfile::TempDir;
+
+        use crate::builtin_mcp::HTML_RENDER_MCP_SERVER_NAME;
+        use crate::shared_mcp::SharedMcpStatusKind;
+
+        let dir = TempDir::new().expect("temp dir");
+        let db = Database::open_in_memory().expect("in-memory sqlite");
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+
+        let html_renders =
+            Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
+
+        let runtime = ChatRuntime::start(ChatRuntimeConfig::new(db, blobs, html_renders))
+            .await
+            .expect("start runtime");
+
+        let provider = default_builtin_providers()
+            .into_iter()
+            .next()
+            .expect("builtin provider");
+
+        let broken_shared = McpServerConfig {
+            id: McpServerId::from("broken-shared"),
+            name: "broken_mcp".to_string(),
+            scope: McpServerScope::Global,
+            workspace_id: None,
+            enabled: true,
+            updated_at_ms: 1,
+            transport: McpTransportConfig::Stdio {
+                command: "nonexistent-shared-mcp-binary-99999".to_string(),
+                args: Vec::new(),
+                env: Vec::new(),
+                share_via_http: true,
+            },
+        };
+
+        let healthy_plain = McpServerConfig {
+            id: McpServerId::from("plain-stdio"),
+            name: "plain_mcp".to_string(),
+            scope: McpServerScope::Global,
+            workspace_id: None,
+            enabled: true,
+            updated_at_ms: 2,
+            transport: McpTransportConfig::Stdio {
+                command: "node".to_string(),
+                args: vec!["ok.js".to_string()],
+                env: Vec::new(),
+                share_via_http: false,
+            },
+        };
+
+        let merged = runtime
+            .prepare_chat_mcp_servers(
+                &provider,
+                &ChatId::from("chat-skip-failed"),
+                dir.path().to_string_lossy().as_ref(),
+                &[],
+                false,
+                vec![broken_shared, healthy_plain],
+            )
+            .await
+            .expect("failed shared MCP must not block session preparation");
+
+        assert!(merged.iter().any(|s| s.name == HTML_RENDER_MCP_SERVER_NAME));
+        assert!(merged.iter().any(|s| s.name == "plain_mcp"));
+        assert!(!merged.iter().any(|s| s.name == "broken_mcp"));
+
+        let status = runtime
+            .shared_mcp_statuses()
+            .iter()
+            .find(|st| st.server_id.as_str() == "broken-shared")
+            .cloned()
+            .expect("failed status recorded");
+
+        assert_eq!(status.state, SharedMcpStatusKind::Failed);
+        assert!(status.detail.as_deref().is_some_and(|d| !d.is_empty()));
 
         runtime.shutdown().await;
     }

@@ -623,6 +623,12 @@ impl AppRuntime {
             .preferences
             .monitor_external_session_changes;
 
+        let mcp_shared_idle_shutdown = startup
+            .state
+            .persisted_app_state
+            .preferences
+            .mcp_shared_idle_shutdown;
+
         let startup_purge_needs_blob_prune = !startup.purge.chat_ids.is_empty();
 
         let mut config =
@@ -636,6 +642,7 @@ impl AppRuntime {
         config.debug_log_dir = data_dir.as_ref().map(|dir| dir.join("logs"));
         config.initial_mcp_approvals = Some(startup.persisted_mcp_approvals);
         config.initial_external_sync_monitoring_enabled = Some(monitor_external_sync);
+        config.initial_mcp_shared_idle_shutdown = Some(mcp_shared_idle_shutdown);
 
         let chat_runtime = ChatRuntime::new(config);
 

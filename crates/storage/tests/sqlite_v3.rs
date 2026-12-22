@@ -18,7 +18,9 @@ use nmd_protocol::provider::{DiscoveredProviderModel, ProviderKind};
 use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushKind};
 use nmd_protocol::trust::{RepoScriptFileDigest, WorkspaceTrustPolicy};
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle, ExternalChatSource};
-use nmd_storage::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
+use nmd_storage::mcp::{
+    McpKeyValueEntry, McpManagedLaunch, McpServerConfig, McpServerScope, McpTransportConfig,
+};
 use nmd_storage::preferences::{LocalePreference, ThemePreference, create_default_preferences};
 use nmd_storage::provider::{
     ClaudeProviderOptions, CodexProviderOptions, ModelThoughtLevelSpec, ModelThoughtLevelsPolicy,
@@ -312,6 +314,14 @@ fn mcp_servers_encrypt_headers_and_env_at_rest_and_enforce_constraints() {
                 name: "Authorization".to_string(),
                 value: "Bearer super-secret-token".to_string(),
             }],
+            launch: Some(McpManagedLaunch {
+                command: "uvx".to_string(),
+                args: vec!["ida-mcp".to_string(), "http".to_string()],
+                env: vec![McpKeyValueEntry {
+                    name: "IDA_TOKEN".to_string(),
+                    value: "launch-secret-value".to_string(),
+                }],
+            }),
         },
     };
 
@@ -349,6 +359,7 @@ fn mcp_servers_encrypt_headers_and_env_at_rest_and_enforce_constraints() {
                     command: "node".to_string(),
                     args: vec![],
                     env: vec![],
+                    share_via_http: false,
                 },
             };
 
@@ -378,7 +389,9 @@ fn mcp_servers_encrypt_headers_and_env_at_rest_and_enforce_constraints() {
             .unwrap();
 
         assert!(!raw_config.contains("super-secret-token"));
+        assert!(!raw_config.contains("launch-secret-value"));
         assert!(raw_config.contains("Authorization"));
+        assert!(raw_config.contains("IDA_TOKEN"));
     }
 
     // Deleting server cascades mcp_secrets.

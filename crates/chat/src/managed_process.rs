@@ -4,7 +4,7 @@ use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
 use std::thread;
@@ -293,6 +293,15 @@ impl ManagedProcess {
 
     pub fn recent_stderr(&self) -> Vec<String> {
         self.stderr_buffer.lock().recent_lines()
+    }
+
+    /// Non-blocking check returning the child's exit status if it has already terminated.
+    pub fn try_exit_status(&self) -> Option<ExitStatus> {
+        let mut guard = self.child.lock();
+
+        guard
+            .as_mut()
+            .and_then(|child| child.try_wait().ok().flatten())
     }
 
     /// Gracefully terminates the child process tree, escalating to forced kill after `grace`.

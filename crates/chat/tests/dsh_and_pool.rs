@@ -1595,6 +1595,7 @@ fn dsh_patch_yaml_and_http_ws_primitives() {
                     name: "Authorization".to_string(),
                     value: "Bearer super-secret-value".to_string(),
                 }],
+                launch: None,
             },
             updated_at_ms: 1,
         },
@@ -1611,6 +1612,7 @@ fn dsh_patch_yaml_and_http_ws_primitives() {
                     name: "API_TOKEN".to_string(),
                     value: "raw-stdio-secret".to_string(),
                 }],
+                share_via_http: false,
             },
             updated_at_ms: 1,
         },
@@ -2430,6 +2432,7 @@ async fn dsh_forwards_mcp_servers_to_pool_and_isolates_by_fingerprint() {
                 name: "DOCS_KEY".to_string(),
                 value: "secret-docs-token".to_string(),
             }],
+            share_via_http: false,
         },
         updated_at_ms: 1,
     };
@@ -2501,7 +2504,7 @@ async fn dsh_forwards_mcp_servers_to_pool_and_isolates_by_fingerprint() {
                 return None;
             }
 
-            let McpTransportConfig::Http { url, headers } = &srv.transport else {
+            let McpTransportConfig::Http { url, headers, .. } = &srv.transport else {
                 return None;
             };
 
@@ -2538,6 +2541,7 @@ async fn dsh_forwards_mcp_servers_to_pool_and_isolates_by_fingerprint() {
         transport: McpTransportConfig::Http {
             url: "http://127.0.0.1:19999/mcp".to_string(),
             headers: Vec::new(),
+            launch: None,
         },
         updated_at_ms: 2,
     };

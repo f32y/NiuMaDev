@@ -47,7 +47,7 @@ use crate::agent_client::{
     ProcessOwnership, PromptOutcome, PromptStopReason, PromptSubmission, QuestionDecision,
     SubagentDelta, UrlDecision, sanitize_additional_dirs,
 };
-use crate::builtin_mcp::{MCP_BRIDGE_TOKEN_ENV, is_loopback_http_url};
+use crate::builtin_mcp::{HTML_RENDER_MCP_SERVER_NAME, MCP_BRIDGE_TOKEN_ENV, is_loopback_http_url};
 use crate::client_factory::ClientIdentity;
 use crate::drivers::driver_for_kind;
 use crate::error::ChatError;
@@ -642,70 +642,86 @@ impl AcpClient {
             (state.negotiated.mcp_http, state.negotiated.mcp_sse)
         };
 
-        let mut mapped = Vec::new();
+        map_mcp_servers_with_caps(
+            servers,
+            supports_http,
+            supports_sse,
+            self.mcp_bridge_binary.as_deref(),
+        )
+    }
+}
 
-        for server in servers {
-            if !server.enabled {
-                continue;
+fn map_mcp_servers_with_caps(
+    servers: &[McpServerConfig],
+    supports_http: bool,
+    supports_sse: bool,
+    mcp_bridge_binary: Option<&str>,
+) -> Vec<acp::McpServer> {
+    let mut mapped = Vec::new();
+
+    for server in servers {
+        if !server.enabled {
+            continue;
+        }
+
+        match &server.transport {
+            McpTransportConfig::Stdio {
+                command, args, env, ..
+            } => {
+                let env_vars = env
+                    .iter()
+                    .map(|entry| acp::EnvVariable::new(entry.name.clone(), entry.value.clone()))
+                    .collect();
+
+                mapped.push(acp::McpServer::Stdio(
+                    acp::McpServerStdio::new(server.name.clone(), PathBuf::from(command))
+                        .args(args.clone())
+                        .env(env_vars),
+                ));
             }
-
-            match &server.transport {
-                McpTransportConfig::Stdio { command, args, env } => {
-                    let env_vars = env
+            McpTransportConfig::Http { url, headers, .. } => {
+                if supports_http {
+                    let acp_headers = headers
                         .iter()
-                        .map(|entry| acp::EnvVariable::new(entry.name.clone(), entry.value.clone()))
+                        .map(|entry| acp::HttpHeader::new(entry.name.clone(), entry.value.clone()))
                         .collect();
 
+                    mapped.push(acp::McpServer::Http(
+                        acp::McpServerHttp::new(server.name.clone(), url.clone())
+                            .headers(acp_headers),
+                    ));
+                } else if server.id.as_str() == HTML_RENDER_MCP_SERVER_NAME
+                    && server.name == HTML_RENDER_MCP_SERVER_NAME
+                    && let Some(bridge) = mcp_bridge_binary
+                    && is_loopback_http_url(url)
+                    && let Some(token) = extract_bearer_token(headers)
+                {
+                    // Only the built-in `niumadev_ui` server uses the stdio bridge fallback.
+                    // User/shared HTTP MCP servers are omitted for agents lacking HTTP support.
                     mapped.push(acp::McpServer::Stdio(
-                        acp::McpServerStdio::new(server.name.clone(), PathBuf::from(command))
-                            .args(args.clone())
-                            .env(env_vars),
+                        acp::McpServerStdio::new(server.name.clone(), PathBuf::from(bridge))
+                            .args(vec!["--url".to_string(), url.clone()])
+                            .env(vec![acp::EnvVariable::new(MCP_BRIDGE_TOKEN_ENV, token)]),
                     ));
                 }
-                McpTransportConfig::Http { url, headers } => {
-                    if supports_http {
-                        let acp_headers = headers
-                            .iter()
-                            .map(|entry| {
-                                acp::HttpHeader::new(entry.name.clone(), entry.value.clone())
-                            })
-                            .collect();
+            }
+            McpTransportConfig::Sse { url, headers, .. } => {
+                if supports_sse {
+                    let acp_headers = headers
+                        .iter()
+                        .map(|entry| acp::HttpHeader::new(entry.name.clone(), entry.value.clone()))
+                        .collect();
 
-                        mapped.push(acp::McpServer::Http(
-                            acp::McpServerHttp::new(server.name.clone(), url.clone())
-                                .headers(acp_headers),
-                        ));
-                    } else if let Some(bridge) = &self.mcp_bridge_binary
-                        && is_loopback_http_url(url)
-                        && let Some(token) = extract_bearer_token(headers)
-                    {
-                        mapped.push(acp::McpServer::Stdio(
-                            acp::McpServerStdio::new(server.name.clone(), PathBuf::from(bridge))
-                                .args(vec!["--url".to_string(), url.clone()])
-                                .env(vec![acp::EnvVariable::new(MCP_BRIDGE_TOKEN_ENV, token)]),
-                        ));
-                    }
-                }
-                McpTransportConfig::Sse { url, headers } => {
-                    if supports_sse {
-                        let acp_headers = headers
-                            .iter()
-                            .map(|entry| {
-                                acp::HttpHeader::new(entry.name.clone(), entry.value.clone())
-                            })
-                            .collect();
-
-                        mapped.push(acp::McpServer::Sse(
-                            acp::McpServerSse::new(server.name.clone(), url.clone())
-                                .headers(acp_headers),
-                        ));
-                    }
+                    mapped.push(acp::McpServer::Sse(
+                        acp::McpServerSse::new(server.name.clone(), url.clone())
+                            .headers(acp_headers),
+                    ));
                 }
             }
         }
-
-        mapped
     }
+
+    mapped
 }
 
 impl AgentClient for AcpClient {
@@ -1516,5 +1532,64 @@ mod tests {
                 ..
             } if subagent_id.as_str() == "oc-child-1" && text == "Checking files"
         ));
+    }
+
+    #[test]
+    fn acp_omits_non_builtin_http_mcp_when_agent_lacks_http_support() {
+        use nmd_base::id::McpServerId;
+        use nmd_storage::mcp::McpServerScope;
+
+        let servers = vec![
+            McpServerConfig {
+                id: McpServerId::from(HTML_RENDER_MCP_SERVER_NAME),
+                name: HTML_RENDER_MCP_SERVER_NAME.to_string(),
+                scope: McpServerScope::Global,
+                workspace_id: None,
+                enabled: true,
+                updated_at_ms: 0,
+                transport: McpTransportConfig::Http {
+                    url: "http://127.0.0.1:4100/mcp".to_string(),
+                    headers: vec![McpKeyValueEntry {
+                        name: "Authorization".to_string(),
+                        value: "Bearer builtin-token".to_string(),
+                    }],
+                    launch: None,
+                },
+            },
+            McpServerConfig {
+                id: McpServerId::from("shared-stdio-1"),
+                name: "ida".to_string(),
+                scope: McpServerScope::Global,
+                workspace_id: None,
+                enabled: true,
+                updated_at_ms: 1,
+                transport: McpTransportConfig::Http {
+                    url: "http://127.0.0.1:8737/mcp/shared-stdio-1".to_string(),
+                    headers: vec![McpKeyValueEntry {
+                        name: "Authorization".to_string(),
+                        value: "Bearer shared-token".to_string(),
+                    }],
+                    launch: None,
+                },
+            },
+        ];
+
+        // Agent without HTTP MCP support receives ONLY the bridged built-in `niumadev_ui`.
+        let without_http = map_mcp_servers_with_caps(&servers, false, false, Some("/bin/bridge"));
+
+        assert_eq!(without_http.len(), 1);
+        assert!(matches!(
+            &without_http[0],
+            acp::McpServer::Stdio(stdio) if stdio.name == HTML_RENDER_MCP_SERVER_NAME
+        ));
+
+        // Agent with HTTP MCP support receives both as native HTTP MCP servers.
+        let with_http = map_mcp_servers_with_caps(&servers, true, false, Some("/bin/bridge"));
+
+        assert_eq!(with_http.len(), 2);
+        assert!(
+            matches!(&with_http[0], acp::McpServer::Http(h) if h.name == HTML_RENDER_MCP_SERVER_NAME)
+        );
+        assert!(matches!(&with_http[1], acp::McpServer::Http(h) if h.name == "ida"));
     }
 }

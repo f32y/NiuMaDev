@@ -2725,6 +2725,7 @@ async fn codex_thread_start_nests_mcp_servers_inside_config() {
             command: "node".to_string(),
             args: vec!["docs.js".to_string()],
             env: Vec::new(),
+            share_via_http: false,
         },
         updated_at_ms: 1,
     }];

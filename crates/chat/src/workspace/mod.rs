@@ -1,8 +1,8 @@
 pub use external_mcp::{
     DiscoveredExternalMcp, ExternalMcpSource, McpImportConflictStrategy, McpImportReport,
-    ParsedMcpImport, discover_external_mcp_configs, import_mcp_servers_into_db,
-    normalize_mcp_key_value_entries, parse_codex_mcp_toml, parse_mcp_config_json,
-    resolve_effective_mcp_servers, sort_mcp_servers, validate_mcp_http_url,
+    ParsedMcpImport, discover_external_mcp_configs, extract_http_host_port,
+    import_mcp_servers_into_db, normalize_mcp_key_value_entries, parse_codex_mcp_toml,
+    parse_mcp_config_json, resolve_effective_mcp_servers, sort_mcp_servers, validate_mcp_http_url,
 };
 pub use file_index::{
     DEFAULT_CACHE_TTL, DEFAULT_MAX_CACHED_WORKSPACES, DEFAULT_MAX_INDEX_ENTRIES,

@@ -85,6 +85,7 @@ impl BuiltinMcpEndpoint {
                     name: "Authorization".to_string(),
                     value: format!("Bearer {}", self.token),
                 }],
+                launch: None,
             },
         }
     }
@@ -999,7 +1000,7 @@ fn read_allowed_html_file(raw_path: &str, grant: &BuiltinMcpGrant) -> Result<Str
     fs::read_to_string(&canonical).map_err(|error| format!("Failed to read HTML file: {error}"))
 }
 
-fn build_json_response(status: StatusCode, payload: &Value) -> Response<Full<Bytes>> {
+pub(crate) fn build_json_response(status: StatusCode, payload: &Value) -> Response<Full<Bytes>> {
     let body = serde_json::to_vec(payload).unwrap_or_default();
 
     let mut response = Response::new(Full::new(Bytes::from(body)));
@@ -1023,7 +1024,10 @@ fn build_json_response(status: StatusCode, payload: &Value) -> Response<Full<Byt
     response
 }
 
-fn build_empty_response(status: StatusCode, allow: Option<&'static str>) -> Response<Full<Bytes>> {
+pub(crate) fn build_empty_response(
+    status: StatusCode,
+    allow: Option<&'static str>,
+) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::new(Bytes::new()));
 
     *response.status_mut() = status;
@@ -1039,7 +1043,7 @@ fn build_empty_response(status: StatusCode, allow: Option<&'static str>) -> Resp
     response
 }
 
-fn json_rpc_result(id: Value, result: Value) -> Value {
+pub(crate) fn json_rpc_result(id: Value, result: Value) -> Value {
     json!({
         "jsonrpc": "2.0",
         "id": id,
@@ -1047,7 +1051,7 @@ fn json_rpc_result(id: Value, result: Value) -> Value {
     })
 }
 
-fn json_rpc_error(id: Value, code: i32, message: &str) -> Value {
+pub(crate) fn json_rpc_error(id: Value, code: i32, message: &str) -> Value {
     json!({
         "jsonrpc": "2.0",
         "id": id,
@@ -1058,7 +1062,7 @@ fn json_rpc_error(id: Value, code: i32, message: &str) -> Value {
     })
 }
 
-fn generate_bearer_token() -> Result<String, ChatError> {
+pub(crate) fn generate_bearer_token() -> Result<String, ChatError> {
     let mut bytes = [0u8; 32];
 
     getrandom::fill(&mut bytes)
@@ -1067,7 +1071,7 @@ fn generate_bearer_token() -> Result<String, ChatError> {
     Ok(hex::encode(bytes))
 }
 
-fn parse_bearer_header(value: &str) -> Option<&str> {
+pub(crate) fn parse_bearer_header(value: &str) -> Option<&str> {
     let (scheme, token) = value.trim().split_once(' ')?;
 
     if !scheme.eq_ignore_ascii_case("bearer") {
@@ -1083,7 +1087,7 @@ fn parse_bearer_header(value: &str) -> Option<&str> {
     }
 }
 
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     if left.len() != right.len() {
         return false;
     }
@@ -1097,7 +1101,7 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     diff == 0
 }
 
-fn is_allowed_host(headers: &HeaderMap, listening_port: u16) -> bool {
+pub(crate) fn is_allowed_host(headers: &HeaderMap, listening_port: u16) -> bool {
     let Some(host) = headers.get(HOST).and_then(|val| val.to_str().ok()) else {
         return false;
     };

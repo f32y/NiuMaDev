@@ -87,14 +87,47 @@ impl ChatRuntime {
         allow_html_file_read: bool,
         user_servers: Vec<McpServerConfig>,
     ) -> Result<Vec<McpServerConfig>, ChatError> {
-        let has_builtin_collision = user_servers.iter().any(|srv| {
+        let mut resolved_user_servers = Vec::with_capacity(user_servers.len());
+
+        let cwd_path = (!cwd.trim().is_empty()).then(|| PathBuf::from(cwd));
+
+        for server in user_servers {
+            if !server.enabled {
+                continue;
+            }
+
+            if server.transport.is_managed_or_shared() {
+                self.ensure_shared_mcp_actor_started();
+
+                match self
+                    .shared_mcp_service
+                    .ensure_for_chat(chat_id.clone(), server.clone(), cwd_path.clone())
+                    .await
+                {
+                    Ok(resolved) => resolved_user_servers.push(resolved),
+                    Err(error) => {
+                        tracing::warn!(
+                            chat_id = chat_id.as_str(),
+                            server_id = server.id.as_str(),
+                            server_name = %server.name,
+                            %error,
+                            "failed to start shared/managed MCP server; skipping for this session"
+                        );
+                    }
+                }
+            } else {
+                resolved_user_servers.push(server);
+            }
+        }
+
+        let has_builtin_collision = resolved_user_servers.iter().any(|srv| {
             srv.name
                 .trim()
                 .eq_ignore_ascii_case(HTML_RENDER_MCP_SERVER_NAME)
         });
 
         if has_builtin_collision {
-            return Ok(user_servers);
+            return Ok(resolved_user_servers);
         }
 
         let mcp_server = self.ensure_mcp_server().await?;
@@ -121,10 +154,10 @@ impl ChatRuntime {
             mcp_server.issue_grant(grant)?
         };
 
-        let mut merged = Vec::with_capacity(user_servers.len() + 1);
+        let mut merged = Vec::with_capacity(resolved_user_servers.len() + 1);
 
         merged.push(endpoint.to_http_server_config());
-        merged.extend(user_servers);
+        merged.extend(resolved_user_servers);
 
         Ok(merged)
     }

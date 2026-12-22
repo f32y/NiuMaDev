@@ -342,7 +342,7 @@ pub fn build_claude_mcp_config_json(servers: &[McpServerConfig]) -> Option<Strin
         }
 
         let entry = match &server.transport {
-            McpTransportConfig::Http { url, headers } => {
+            McpTransportConfig::Http { url, headers, .. } => {
                 let mut obj = Map::new();
 
                 obj.insert("type".to_string(), Value::String("http".to_string()));
@@ -360,7 +360,7 @@ pub fn build_claude_mcp_config_json(servers: &[McpServerConfig]) -> Option<Strin
 
                 Value::Object(obj)
             }
-            McpTransportConfig::Sse { url, headers } => {
+            McpTransportConfig::Sse { url, headers, .. } => {
                 let mut obj = Map::new();
 
                 obj.insert("type".to_string(), Value::String("sse".to_string()));
@@ -378,7 +378,9 @@ pub fn build_claude_mcp_config_json(servers: &[McpServerConfig]) -> Option<Strin
 
                 Value::Object(obj)
             }
-            McpTransportConfig::Stdio { command, args, env } => {
+            McpTransportConfig::Stdio {
+                command, args, env, ..
+            } => {
                 let mut obj = Map::new();
 
                 obj.insert("type".to_string(), Value::String("stdio".to_string()));

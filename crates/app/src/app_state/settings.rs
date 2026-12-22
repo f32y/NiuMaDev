@@ -23,7 +23,9 @@ use nmd_protocol::state::{
 };
 use nmd_protocol::theme::ThemeAppearance;
 use nmd_protocol::token_usage::TokenUsageSnapshot;
-use nmd_storage::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
+use nmd_storage::mcp::{
+    McpManagedLaunch, McpServerConfig, McpServerScope, McpSharedIdleShutdown, McpTransportConfig,
+};
 use nmd_storage::preferences::{
     AppPreferencesPatch, BusySubmitBehavior, FontAntialiasing, LocalePreference, SendShortcut,
     StatusBarItemConfig, StatusBarItemId, ThemePreference, clamp_chat_font_size,
@@ -557,6 +559,11 @@ impl AppState {
         self.notify_changed(StateChange::SETTINGS, cx);
     }
 
+    pref_setter!(pub fn set_mcp_shared_idle_shutdown(policy: McpSharedIdleShutdown) -> mcp_shared_idle_shutdown, after: |this: &mut Self, _: &mut Context<Self>| {
+        this.runtime
+            .set_mcp_shared_idle_shutdown(this.preferences.mcp_shared_idle_shutdown);
+    });
+
     pub fn save_mcp_server(
         &mut self,
         mut server: McpServerConfig,
@@ -576,8 +583,37 @@ impl AppState {
             bail!("workspace scope requires selecting a workspace");
         }
 
+        let normalize_launch =
+            |launch: Option<McpManagedLaunch>| -> Result<Option<McpManagedLaunch>> {
+                let Some(launch) = launch else {
+                    return Ok(None);
+                };
+
+                let trimmed_cmd = launch.command.trim().to_string();
+
+                if trimmed_cmd.is_empty() {
+                    bail!("Managed HTTP/SSE MCP server requires a launch command");
+                }
+
+                Ok(Some(McpManagedLaunch {
+                    command: trimmed_cmd,
+                    args: launch
+                        .args
+                        .into_iter()
+                        .map(|arg| arg.trim().to_string())
+                        .filter(|arg| !arg.is_empty())
+                        .collect(),
+                    env: normalize_mcp_key_value_entries(&launch.env),
+                }))
+            };
+
         server.transport = match server.transport {
-            McpTransportConfig::Stdio { command, args, env } => {
+            McpTransportConfig::Stdio {
+                command,
+                args,
+                env,
+                share_via_http,
+            } => {
                 let trimmed_cmd = command.trim().to_string();
 
                 if trimmed_cmd.is_empty() {
@@ -592,15 +628,26 @@ impl AppState {
                         .filter(|arg| !arg.is_empty())
                         .collect(),
                     env: normalize_mcp_key_value_entries(&env),
+                    share_via_http,
                 }
             }
-            McpTransportConfig::Http { url, headers } => McpTransportConfig::Http {
+            McpTransportConfig::Http {
+                url,
+                headers,
+                launch,
+            } => McpTransportConfig::Http {
                 url: validate_mcp_http_url(&url).map_err(|err| anyhow!(err.user_message()))?,
                 headers: normalize_mcp_key_value_entries(&headers),
+                launch: normalize_launch(launch)?,
             },
-            McpTransportConfig::Sse { url, headers } => McpTransportConfig::Sse {
+            McpTransportConfig::Sse {
+                url,
+                headers,
+                launch,
+            } => McpTransportConfig::Sse {
                 url: validate_mcp_http_url(&url).map_err(|err| anyhow!(err.user_message()))?,
                 headers: normalize_mcp_key_value_entries(&headers),
+                launch: normalize_launch(launch)?,
             },
         };
 

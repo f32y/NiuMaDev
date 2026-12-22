@@ -62,7 +62,9 @@ use nmd_protocol::terminal::{
 use nmd_protocol::trust::{WorkspaceTrustPolicy, WorkspaceTrustPrepareResult};
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
 use nmd_storage::Database;
-use nmd_storage::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
+use nmd_storage::mcp::{
+    McpManagedLaunch, McpServerConfig, McpServerScope, McpSharedIdleShutdown, McpTransportConfig,
+};
 use nmd_storage::preferences::{
     BusySubmitBehavior, DEFAULT_STATUS_BAR_ITEMS, FontAntialiasing, LocalePreference,
     StatusBarItemConfig, StatusBarItemId, ThemePreference,
@@ -9584,6 +9586,7 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
                         command: "npx".to_string(),
                         args: vec!["-y".to_string(), "mcp-fs".to_string()],
                         env: Vec::new(),
+                        share_via_http: false,
                     },
                 },
                 cx,
@@ -9655,6 +9658,69 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
     });
 
     assert_eq!(store.read_with(visual_cx, |s, _| s.mcp_servers().len()), 1);
+
+    // 3b. Shared Stdio-to-HTTP, hosted external HTTP, and shared idle shutdown preference persistence.
+    let saved_hosted = store.update(visual_cx, |store, cx| {
+        store.set_mcp_shared_idle_shutdown(McpSharedIdleShutdown::TenMinutes, cx);
+
+        store
+            .save_mcp_server(
+                McpServerConfig {
+                    id: McpServerId::from(String::new()),
+                    name: "ida-hosted".to_string(),
+                    scope: McpServerScope::Global,
+                    workspace_id: None,
+                    enabled: true,
+                    updated_at_ms: now_ms(),
+                    transport: McpTransportConfig::Http {
+                        url: "http://127.0.0.1:8737/mcp".to_string(),
+                        headers: Vec::new(),
+                        launch: Some(McpManagedLaunch {
+                            command: "uvx".to_string(),
+                            args: vec![
+                                "ida-mcp".to_string(),
+                                "http".to_string(),
+                                "--host".to_string(),
+                                "127.0.0.1".to_string(),
+                                "--port".to_string(),
+                                "8737".to_string(),
+                            ],
+                            env: Vec::new(),
+                        }),
+                    },
+                },
+                cx,
+            )
+            .expect("save hosted http mcp")
+    });
+
+    let rehydrated = bridge
+        .rehydrate_state_for_test()
+        .await
+        .expect("rehydrate hosted mcp and prefs");
+
+    assert_eq!(
+        rehydrated
+            .persisted_app_state
+            .preferences
+            .mcp_shared_idle_shutdown,
+        McpSharedIdleShutdown::TenMinutes
+    );
+    assert!(rehydrated.mcp_servers.iter().any(|srv| {
+        srv.id == saved_hosted.id
+            && matches!(
+                &srv.transport,
+                McpTransportConfig::Http {
+                    url,
+                    launch: Some(launch),
+                    ..
+                } if url == "http://127.0.0.1:8737/mcp" && launch.command == "uvx"
+            )
+    }));
+
+    store.update(visual_cx, |store, cx| {
+        let _ = store.delete_mcp_server(&saved_hosted.id, cx);
+    });
 
     // 4. Diagnostics section: storage stats and orphan blob pruning.
     let _orphan = bridge

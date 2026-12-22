@@ -280,7 +280,7 @@ pub fn map_mcp_servers_to_codex_config(servers: &[McpServerConfig]) -> Option<Va
         }
 
         let entry = match &server.transport {
-            McpTransportConfig::Http { url, headers } => {
+            McpTransportConfig::Http { url, headers, .. } => {
                 let mut obj = Map::new();
 
                 obj.insert("url".to_string(), Value::String(url.clone()));
@@ -297,7 +297,9 @@ pub fn map_mcp_servers_to_codex_config(servers: &[McpServerConfig]) -> Option<Va
 
                 Value::Object(obj)
             }
-            McpTransportConfig::Stdio { command, args, env } => {
+            McpTransportConfig::Stdio {
+                command, args, env, ..
+            } => {
                 let mut obj = Map::new();
 
                 obj.insert("command".to_string(), Value::String(command.clone()));

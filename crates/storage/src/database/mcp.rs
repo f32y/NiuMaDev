@@ -7,11 +7,23 @@ use tracing::warn;
 
 use super::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
 use crate::error::StorageError;
-use crate::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
+use crate::mcp::{
+    McpKeyValueEntry, McpManagedLaunch, McpServerConfig, McpServerScope, McpTransportConfig,
+};
 use crate::secret_cipher::{SecretCipher, mcp_secret_aad};
 
 const ENTRY_KIND_ENV: &str = "env";
 const ENTRY_KIND_HEADER: &str = "header";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredMcpManagedLaunch {
+    command: String,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    env_keys: Vec<String>,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "transport", rename_all = "lowercase")]
@@ -23,18 +35,24 @@ enum StoredMcpSkeleton {
         args: Vec<String>,
         #[serde(default)]
         env_keys: Vec<String>,
+        #[serde(default)]
+        share_via_http: bool,
     },
     #[serde(rename_all = "camelCase")]
     Http {
         url: String,
         #[serde(default)]
         header_keys: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launch: Option<StoredMcpManagedLaunch>,
     },
     #[serde(rename_all = "camelCase")]
     Sse {
         url: String,
         #[serde(default)]
         header_keys: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launch: Option<StoredMcpManagedLaunch>,
     },
 }
 
@@ -48,17 +66,42 @@ struct RawMcpServerRow {
     updated_at_ms: i64,
 }
 
+fn split_launch_for_storage<'a>(
+    launch: &'a Option<McpManagedLaunch>,
+    secrets: &mut Vec<(&'static str, &'a str, &'a str)>,
+) -> Option<StoredMcpManagedLaunch> {
+    let launch = launch.as_ref()?;
+
+    let mut env_keys = Vec::with_capacity(launch.env.len());
+
+    for entry in &launch.env {
+        env_keys.push(entry.name.clone());
+        secrets.push((ENTRY_KIND_ENV, entry.name.as_str(), entry.value.as_str()));
+    }
+
+    Some(StoredMcpManagedLaunch {
+        command: launch.command.clone(),
+        args: launch.args.clone(),
+        env_keys,
+    })
+}
+
 fn split_transport_for_storage(
     transport: &McpTransportConfig,
-) -> (StoredMcpSkeleton, &'static str, Vec<(&str, &str)>) {
+) -> (StoredMcpSkeleton, Vec<(&'static str, &str, &str)>) {
     match transport {
-        McpTransportConfig::Stdio { command, args, env } => {
+        McpTransportConfig::Stdio {
+            command,
+            args,
+            env,
+            share_via_http,
+        } => {
             let mut keys = Vec::with_capacity(env.len());
             let mut secrets = Vec::with_capacity(env.len());
 
             for entry in env {
                 keys.push(entry.name.clone());
-                secrets.push((entry.name.as_str(), entry.value.as_str()));
+                secrets.push((ENTRY_KIND_ENV, entry.name.as_str(), entry.value.as_str()));
             }
 
             (
@@ -66,44 +109,60 @@ fn split_transport_for_storage(
                     command: command.clone(),
                     args: args.clone(),
                     env_keys: keys,
+                    share_via_http: *share_via_http,
                 },
-                ENTRY_KIND_ENV,
                 secrets,
             )
         }
-        McpTransportConfig::Http { url, headers } => {
+        McpTransportConfig::Http {
+            url,
+            headers,
+            launch,
+        } => {
             let mut keys = Vec::with_capacity(headers.len());
-            let mut secrets = Vec::with_capacity(headers.len());
+
+            let mut secrets =
+                Vec::with_capacity(headers.len() + launch.as_ref().map_or(0, |l| l.env.len()));
 
             for entry in headers {
                 keys.push(entry.name.clone());
-                secrets.push((entry.name.as_str(), entry.value.as_str()));
+                secrets.push((ENTRY_KIND_HEADER, entry.name.as_str(), entry.value.as_str()));
             }
+
+            let stored_launch = split_launch_for_storage(launch, &mut secrets);
 
             (
                 StoredMcpSkeleton::Http {
                     url: url.clone(),
                     header_keys: keys,
+                    launch: stored_launch,
                 },
-                ENTRY_KIND_HEADER,
                 secrets,
             )
         }
-        McpTransportConfig::Sse { url, headers } => {
+        McpTransportConfig::Sse {
+            url,
+            headers,
+            launch,
+        } => {
             let mut keys = Vec::with_capacity(headers.len());
-            let mut secrets = Vec::with_capacity(headers.len());
+
+            let mut secrets =
+                Vec::with_capacity(headers.len() + launch.as_ref().map_or(0, |l| l.env.len()));
 
             for entry in headers {
                 keys.push(entry.name.clone());
-                secrets.push((entry.name.as_str(), entry.value.as_str()));
+                secrets.push((ENTRY_KIND_HEADER, entry.name.as_str(), entry.value.as_str()));
             }
+
+            let stored_launch = split_launch_for_storage(launch, &mut secrets);
 
             (
                 StoredMcpSkeleton::Sse {
                     url: url.clone(),
                     header_keys: keys,
+                    launch: stored_launch,
                 },
-                ENTRY_KIND_HEADER,
                 secrets,
             )
         }
@@ -176,12 +235,18 @@ fn assemble_mcp_server(
             command,
             args,
             env_keys,
+            share_via_http,
         } => McpTransportConfig::Stdio {
             command,
             args,
             env: decrypt_entries(&raw.id, ENTRY_KIND_ENV, env_keys, encrypted_map, cipher),
+            share_via_http,
         },
-        StoredMcpSkeleton::Http { url, header_keys } => McpTransportConfig::Http {
+        StoredMcpSkeleton::Http {
+            url,
+            header_keys,
+            launch,
+        } => McpTransportConfig::Http {
             url,
             headers: decrypt_entries(
                 &raw.id,
@@ -190,8 +255,17 @@ fn assemble_mcp_server(
                 encrypted_map,
                 cipher,
             ),
+            launch: launch.map(|l| McpManagedLaunch {
+                command: l.command,
+                args: l.args,
+                env: decrypt_entries(&raw.id, ENTRY_KIND_ENV, l.env_keys, encrypted_map, cipher),
+            }),
         },
-        StoredMcpSkeleton::Sse { url, header_keys } => McpTransportConfig::Sse {
+        StoredMcpSkeleton::Sse {
+            url,
+            header_keys,
+            launch,
+        } => McpTransportConfig::Sse {
             url,
             headers: decrypt_entries(
                 &raw.id,
@@ -200,6 +274,11 @@ fn assemble_mcp_server(
                 encrypted_map,
                 cipher,
             ),
+            launch: launch.map(|l| McpManagedLaunch {
+                command: l.command,
+                args: l.args,
+                env: decrypt_entries(&raw.id, ENTRY_KIND_ENV, l.env_keys, encrypted_map, cipher),
+            }),
         },
     };
 
@@ -290,16 +369,16 @@ impl DbWrite<'_> {
         server: &McpServerConfig,
         cipher: &SecretCipher,
     ) -> Result<(), StorageError> {
-        let (skeleton, entry_kind, entries) = split_transport_for_storage(&server.transport);
+        let (skeleton, entries) = split_transport_for_storage(&server.transport);
         let config_json = serde_json::to_string(&skeleton)?;
 
         let mut encrypted_rows = Vec::with_capacity(entries.len());
 
-        for (name, value) in entries {
+        for (entry_kind, name, value) in entries {
             let aad = mcp_secret_aad(server.id.as_str(), entry_kind, name);
             let ciphertext = cipher.encrypt_with_aad(value, aad.as_bytes())?;
 
-            encrypted_rows.push((name.to_string(), ciphertext));
+            encrypted_rows.push((entry_kind, name.to_string(), ciphertext));
         }
 
         let updated_at = u64_to_i64(server.updated_at_ms);
@@ -343,10 +422,10 @@ impl DbWrite<'_> {
                        updated_at_ms = excluded.updated_at_ms",
                 )?;
 
-                for (entry_name, ciphertext) in &encrypted_rows {
+                for (entry_kind, entry_name, ciphertext) in &encrypted_rows {
                     insert_secret.execute(params![
                         server.id.as_str(),
-                        entry_kind,
+                        *entry_kind,
                         entry_name,
                         ciphertext,
                         updated_at,

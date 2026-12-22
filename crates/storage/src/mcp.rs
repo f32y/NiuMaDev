@@ -1,5 +1,36 @@
+use std::time::Duration;
+
 use nmd_base::id::{McpServerId, WorkspaceId};
 use serde::{Deserialize, Serialize};
+
+/// Idle delay before NiuMaDev stops a shared/managed MCP server after all sessions using it close.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpSharedIdleShutdown {
+    Immediate,
+    #[default]
+    FiveMinutes,
+    TenMinutes,
+    Never,
+}
+
+impl McpSharedIdleShutdown {
+    pub const ALL: &[Self] = &[
+        Self::Immediate,
+        Self::FiveMinutes,
+        Self::TenMinutes,
+        Self::Never,
+    ];
+
+    pub fn duration(self) -> Option<Duration> {
+        match self {
+            Self::Immediate => Some(Duration::ZERO),
+            Self::FiveMinutes => Some(Duration::from_secs(5 * 60)),
+            Self::TenMinutes => Some(Duration::from_secs(10 * 60)),
+            Self::Never => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -42,25 +73,45 @@ pub struct McpKeyValueEntry {
     pub value: String,
 }
 
+/// Optional external process launch spec supervised by NiuMaDev for a shared HTTP/SSE MCP server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpManagedLaunch {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: Vec<McpKeyValueEntry>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "transport", rename_all = "lowercase")]
 pub enum McpTransportConfig {
+    #[serde(rename_all = "camelCase")]
     Stdio {
         command: String,
         #[serde(default)]
         args: Vec<String>,
         #[serde(default)]
         env: Vec<McpKeyValueEntry>,
+        #[serde(default)]
+        share_via_http: bool,
     },
+    #[serde(rename_all = "camelCase")]
     Http {
         url: String,
         #[serde(default)]
         headers: Vec<McpKeyValueEntry>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launch: Option<McpManagedLaunch>,
     },
+    #[serde(rename_all = "camelCase")]
     Sse {
         url: String,
         #[serde(default)]
         headers: Vec<McpKeyValueEntry>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launch: Option<McpManagedLaunch>,
     },
 }
 
@@ -70,6 +121,13 @@ impl McpTransportConfig {
             Self::Stdio { .. } => McpServerTransport::Stdio,
             Self::Http { .. } => McpServerTransport::Http,
             Self::Sse { .. } => McpServerTransport::Sse,
+        }
+    }
+
+    pub fn is_managed_or_shared(&self) -> bool {
+        match self {
+            Self::Stdio { share_via_http, .. } => *share_via_http,
+            Self::Http { launch, .. } | Self::Sse { launch, .. } => launch.is_some(),
         }
     }
 }

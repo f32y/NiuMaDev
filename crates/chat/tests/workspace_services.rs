@@ -596,7 +596,9 @@ enabled = true
         s.name == "fs_tools"
             && matches!(
                 &s.transport,
-                McpTransportConfig::Stdio { command, args, env }
+                McpTransportConfig::Stdio {
+                    command, args, env, ..
+                }
                     if command == "node" && args.len() == 2 && env.len() == 1
             )
     }));
@@ -604,7 +606,7 @@ enabled = true
         s.name == "remote-http"
             && matches!(
                 &s.transport,
-                McpTransportConfig::Http { url, headers }
+                McpTransportConfig::Http { url, headers, .. }
                     if url == "https://codex-mcp.example.com/v1" && headers.len() == 1
             )
     }));
