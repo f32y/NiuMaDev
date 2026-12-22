@@ -109,6 +109,7 @@ impl SideChatPane {
         };
 
         let image_loader = bridge.image_byte_loader(cx);
+        let html_loader = bridge.html_document_loader();
         let chat_id = init.entry.chat_id.clone();
         let chat_host = ChatTranscriptHost::new(cx);
 
@@ -122,6 +123,7 @@ impl SideChatPane {
 
             view.set_workspace_root(init.workspace_root);
             view.set_image_loader(image_loader);
+            view.set_html_loader(html_loader);
             view.set_render_window(Some(init.window_handle));
             view.set_display_refresh_interval(init.display_refresh_interval);
             view.set_frame_rate_limit(init.frame_rate_limit, cx);

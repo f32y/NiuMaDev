@@ -28,7 +28,8 @@ use nmd_chat::provider_ops::{
 };
 use nmd_chat_ui::{
     BackgroundTaskSheet, ChatTranscriptHost, ChatView, ExternalSyncBannerHandlers, ForkBannerInfo,
-    MinimapView, RunningItemsTrayEvent, RunningItemsTrayView, render_external_sync_banner,
+    MinimapView, RunningItemsTrayEvent, RunningItemsTrayView, release_owner_html_previews,
+    render_external_sync_banner,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ChatPatch, ChatPhase, RewoundPromptDraft, SlashCommand, ViewSlots};
@@ -2119,31 +2120,45 @@ impl WorkspaceView {
     }
 
     fn prune_cached_views(&mut self, cx: &mut Context<Self>) {
-        let store = self.store.read(cx);
-        let bg_lru = store.background_views();
-        let chats = store.chats();
+        let mut evicted_view_owners = Vec::new();
 
-        self.cached_views.retain(|chat_id, _| {
-            let still_open = chats
-                .iter()
-                .find(|chat| &chat.chat_id == chat_id)
-                .is_some_and(|chat| !chat.hibernated);
-
-            still_open && bg_lru.contains(chat_id)
-        });
-
-        self.chat_states.retain(|chat_id, _| {
-            chats
-                .iter()
-                .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
-        });
-
-        if let Some((sheet_chat_id, _, _)) = &self.subagent_sheet
-            && !chats
-                .iter()
-                .any(|chat| &chat.chat_id == sheet_chat_id && !chat.hibernated)
         {
-            self.subagent_sheet = None;
+            let store = self.store.read(cx);
+            let bg_lru = store.background_views();
+            let chats = store.chats();
+
+            self.cached_views.retain(|chat_id, entry| {
+                let still_open = chats
+                    .iter()
+                    .find(|chat| &chat.chat_id == chat_id)
+                    .is_some_and(|chat| !chat.hibernated);
+
+                let keep = still_open && bg_lru.contains(chat_id);
+
+                if !keep {
+                    evicted_view_owners.push(entry.pane.entity_id());
+                }
+
+                keep
+            });
+
+            self.chat_states.retain(|chat_id, _| {
+                chats
+                    .iter()
+                    .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
+            });
+
+            if let Some((sheet_chat_id, _, _)) = &self.subagent_sheet
+                && !chats
+                    .iter()
+                    .any(|chat| &chat.chat_id == sheet_chat_id && !chat.hibernated)
+            {
+                self.subagent_sheet = None;
+            }
+        }
+
+        for owner_id in evicted_view_owners {
+            release_owner_html_previews(owner_id, cx);
         }
     }
 
@@ -2255,6 +2270,7 @@ impl WorkspaceView {
             (existing.pane, existing._pane_sub)
         } else {
             let image_loader = bridge.image_byte_loader(cx);
+            let html_loader = bridge.html_document_loader();
 
             let pane = cx.new(|cx| {
                 let mut view = ChatView::new(chat_id.clone(), workspace_name, chat_width, cx);
@@ -2263,6 +2279,7 @@ impl WorkspaceView {
                 view.set_workspace_root(workspace_root.clone());
                 view.set_fork_info(fork_info.clone(), cx);
                 view.set_image_loader(image_loader);
+                view.set_html_loader(html_loader);
                 view.set_render_window(Some(window_handle));
                 view.set_display_refresh_interval(display_refresh_interval);
                 view.set_frame_rate_limit(frame_rate_limit, cx);

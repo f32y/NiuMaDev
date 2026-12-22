@@ -41,8 +41,8 @@ use nmd_chat::workspace::{
 };
 use nmd_chat::{DEFAULT_COALESCE_MS, SubagentStreamHandle, ensure_items_diffs_precomputed};
 use nmd_chat_ui::{
-    ImageByteLoader, ImageSourceRef, LoadedImageBytes, MAX_LOCAL_IMAGE_FILE_BYTES,
-    MAX_REMOTE_IMAGE_FILE_BYTES, PreparsedTranscriptMarkdown,
+    HtmlDocumentLoader, ImageByteLoader, ImageSourceRef, LoadedImageBytes,
+    MAX_LOCAL_IMAGE_FILE_BYTES, MAX_REMOTE_IMAGE_FILE_BYTES, PreparsedTranscriptMarkdown,
     detect_media_type_from_bytes_and_path, is_blocked_network_or_device_path,
     local_file_stamp_from_metadata, preparse_transcript_markdown,
 };
@@ -838,6 +838,17 @@ impl AppRuntime {
             ImageSourceRef::DataUri { .. } => {
                 Err("Data URIs are decoded directly by the image cache".to_string())
             }
+        })
+    }
+
+    pub fn html_document_loader(&self) -> HtmlDocumentLoader {
+        let html_renders = Arc::clone(self.inner.chat_runtime.html_renders());
+
+        Arc::new(move |render_id| {
+            html_renders
+                .get(render_id)
+                .map(|stored| stored.html)
+                .ok_or_else(|| format!("HTML render {} not found", render_id.as_str()))
         })
     }
 

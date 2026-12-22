@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use gpui::{Context, SharedString};
+use gpui::{Context, SharedString, Window};
 use nmd_base::id::BackgroundTaskId;
 use nmd_ui::AnimatedDisclosureSet;
 
@@ -11,6 +11,10 @@ use super::{ChatView, ChatViewEvent};
 use crate::background_task_card::{BackgroundTaskOutputState, PreformattedInlineOutput};
 use crate::diff_summary::INITIAL_VISIBLE_DIFF_FILES;
 use crate::grouper::{GrouperUpdate, PreparedRow};
+use crate::html_frame::{
+    HtmlFramePhase, HtmlPreviewAction, close_html_preview, open_html_preview, peek_html_frame,
+    reload_html_preview,
+};
 use crate::markdown::TableColWidths;
 
 impl ChatView {
@@ -305,6 +309,105 @@ impl ChatView {
         self.toggle_key_set(block_key, |this| &mut this.markdown_view_toggles, cx);
     }
 
+    /// Handles manual Open / Close / Reload actions for both built-in `html_render` cards and
+    /// Markdown ```` ```html ```` fenced code blocks.
+    pub(super) fn handle_html_preview_action(
+        &mut self,
+        action: HtmlPreviewAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_pending_drag(cx);
+
+        let owner_id = cx.entity_id();
+
+        match action {
+            HtmlPreviewAction::Open { key, source } => {
+                // Guard against duplicate clicks while the preview is already loading or mounted;
+                // still allow Retry clicks when the existing frame is `Failed` or `Unavailable`.
+                if self.markdown_view_toggles.contains(&key)
+                    && let Some(existing) = peek_html_frame(owner_id, &key, cx)
+                    && matches!(
+                        existing.phase,
+                        HtmlFramePhase::Loading | HtmlFramePhase::Ready(_)
+                    )
+                {
+                    return;
+                }
+
+                if self.is_turn_active() {
+                    self.list_state.pause_following_tail();
+                }
+
+                self.markdown_view_toggles.insert(key.clone());
+
+                self.rows_generation = self.rows_generation.wrapping_add(1);
+
+                self.remeasure_row_by_prefix(&key);
+
+                open_html_preview(
+                    owner_id,
+                    self.chat_id.clone(),
+                    key,
+                    source,
+                    self.html_loader.clone(),
+                    cx.weak_entity(),
+                    window.window_handle(),
+                    cx,
+                );
+
+                cx.notify();
+            }
+            HtmlPreviewAction::Close { key } => {
+                let removed_toggle = self.markdown_view_toggles.remove(&key);
+                let removed_frame = close_html_preview(owner_id, &key, cx);
+
+                if !removed_toggle && !removed_frame {
+                    return;
+                }
+
+                if self.is_turn_active() {
+                    self.list_state.pause_following_tail();
+                }
+
+                self.rows_generation = self.rows_generation.wrapping_add(1);
+
+                self.remeasure_row_by_prefix(&key);
+
+                cx.notify();
+            }
+            HtmlPreviewAction::Reload { key } => {
+                reload_html_preview(owner_id, &key, cx);
+            }
+        }
+    }
+
+    pub(crate) fn remeasure_html_preview_row(
+        &mut self,
+        instance_key: &SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        self.rows_generation = self.rows_generation.wrapping_add(1);
+
+        self.remeasure_row_by_prefix(instance_key.as_ref());
+
+        cx.notify();
+    }
+
+    pub(crate) fn on_html_preview_evicted(
+        &mut self,
+        instance_key: &SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        if self.markdown_view_toggles.remove(instance_key) {
+            self.rows_generation = self.rows_generation.wrapping_add(1);
+
+            self.remeasure_row_by_prefix(instance_key.as_ref());
+
+            cx.notify();
+        }
+    }
+
     pub(super) fn set_table_col_widths(
         &mut self,
         table_key: SharedString,
@@ -382,6 +485,19 @@ impl ChatView {
         }
 
         if let Some((base_key, _)) = derived_key.rsplit_once("-table-")
+            && let Some(&pos) = self.cached_row_index_by_key.get(base_key)
+        {
+            self.list_state.remeasure_items(Range {
+                start: pos,
+                end: pos + 1,
+            });
+
+            return;
+        }
+
+        if let Some((base_key, _)) = derived_key
+            .rsplit_once("-md-html-")
+            .or_else(|| derived_key.rsplit_once("-html-"))
             && let Some(&pos) = self.cached_row_index_by_key.get(base_key)
         {
             self.list_state.remeasure_items(Range {

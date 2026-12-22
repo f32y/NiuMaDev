@@ -6,6 +6,7 @@ use gpui::{App, Context, SharedString, WeakEntity, Window};
 use nmd_base::id::{BackgroundTaskId, SubagentId};
 
 use super::{ChatView, ChatViewEvent};
+use crate::html_frame::HtmlPreviewActionHandler;
 use crate::image_cache::{ImageContextMenuHandler, ImageOpenHandler};
 use crate::markdown::TableColResizeHandler;
 use crate::mermaid::MermaidLightboxRequest;
@@ -30,6 +31,7 @@ pub(super) struct ChatRowCallbacks {
     pub(super) on_open_image: ImageOpenHandler,
     pub(super) on_image_context_menu: ImageContextMenuHandler,
     pub(super) on_open_mermaid: MermaidOpenHandler,
+    pub(super) on_html_preview_action: HtmlPreviewActionHandler,
     pub(super) on_open_url: SharedStringHandler,
     pub(super) on_open_file: SharedStringHandler,
     pub(super) on_reveal_file: SharedStringHandler,
@@ -123,6 +125,16 @@ impl ChatRowCallbacks {
             })
         };
 
+        let on_html_preview_action: HtmlPreviewActionHandler = {
+            let weak = weak.clone();
+
+            Rc::new(move |action, window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.handle_html_preview_action(action, window, cx);
+                });
+            })
+        };
+
         Self {
             on_copy_text: cb_update(&weak, |_this, text, cx| {
                 cx.emit(ChatViewEvent::CopyText(text));
@@ -131,6 +143,7 @@ impl ChatRowCallbacks {
             on_open_image: cb_emit(&weak, ChatViewEvent::OpenImageLightbox),
             on_image_context_menu,
             on_open_mermaid: cb_emit(&weak, ChatViewEvent::OpenMermaidLightbox),
+            on_html_preview_action,
             on_open_url: cb_emit(&weak, ChatViewEvent::OpenUrl),
             on_open_file: cb_emit(&weak, ChatViewEvent::OpenFile),
             on_reveal_file: cb_emit(&weak, ChatViewEvent::RevealFile),

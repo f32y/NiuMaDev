@@ -8,7 +8,9 @@ use nmd_base::format::{collapse_whitespace, truncate_chars_plain};
 use nmd_base::path::short_display_path as protocol_short_display_path;
 use nmd_chat_core::{extract_focus_label, extract_thought_headline, is_internal_progress_tool};
 use nmd_protocol::chat::{
-    PlanStep, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome,
+    HtmlRenderRef, PlanStep, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus,
+    TranscriptItem, TurnOutcome, extract_html_render_ref_from_tool_output,
+    is_builtin_html_render_tool_name,
 };
 use nmd_ui::FileIconId;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -99,6 +101,16 @@ pub(super) fn build_or_reuse_work_group(
                         }
                     }
 
+                    if let Some(render) = &tool.html_render {
+                        1u8.hash(&mut hasher);
+                        render.render_id.hash(&mut hasher);
+                        render.title.hash(&mut hasher);
+                        render.height.hash(&mut hasher);
+                        render.byte_length.hash(&mut hasher);
+                    } else {
+                        0u8.hash(&mut hasher);
+                    }
+
                     tool.status.hash(&mut hasher);
                     tool.exit_code.hash(&mut hasher);
                     tool.input_text.hash(&mut hasher);
@@ -147,6 +159,7 @@ pub(super) fn build_or_reuse_work_group(
 
         let semantic_groups = build_semantic_groups(key, slice);
         let viewed_images = collect_work_group_viewed_images(&semantic_groups);
+        let html_renders = collect_work_group_html_renders(slice);
 
         PreparedRow::WorkGroup(WorkGroupRow {
             key: key.clone(),
@@ -159,6 +172,7 @@ pub(super) fn build_or_reuse_work_group(
             focus_label,
             semantic_groups,
             viewed_images,
+            html_renders,
             plan_completed,
             plan_total,
             plan_steps: plan_steps.to_vec(),
@@ -567,6 +581,45 @@ fn collect_work_group_viewed_images(groups: &[SemanticWorkGroup]) -> Vec<WorkGro
                 }
                 WorkStep::Thought { .. } | WorkStep::Edit { .. } => {}
             }
+        }
+    }
+
+    out
+}
+
+fn collect_work_group_html_renders(slice: &[TranscriptItem]) -> Vec<HtmlRenderRef> {
+    let mut out: Vec<HtmlRenderRef> = Vec::new();
+
+    for item in slice {
+        let TranscriptItem::ToolCall(tool) = item else {
+            continue;
+        };
+
+        if matches!(
+            tool.status,
+            ToolCallStatus::Failed | ToolCallStatus::Cancelled
+        ) {
+            continue;
+        }
+
+        let resolved = tool.html_render.clone().or_else(|| {
+            if tool.status == ToolCallStatus::Completed
+                && is_builtin_html_render_tool_name(&tool.name)
+            {
+                tool.output_text
+                    .as_deref()
+                    .and_then(extract_html_render_ref_from_tool_output)
+            } else {
+                None
+            }
+        });
+
+        if let Some(render) = resolved
+            && !out
+                .iter()
+                .any(|existing| existing.render_id == render.render_id)
+        {
+            out.push(render);
         }
     }
 

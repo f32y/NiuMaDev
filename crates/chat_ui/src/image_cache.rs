@@ -30,8 +30,8 @@ use image::imageops::{FilterType, resize};
 use image::{DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader};
 use nmd_base::id::BlobId;
 use nmd_base::path::{
-    is_windows_drive_path, parse_file_uri_to_local_path, percent_decode_bytes,
-    starts_with_ignore_ascii_case, strip_windows_drive_leading_slash,
+    is_network_or_device_path, is_windows_drive_path, parse_file_uri_to_local_path,
+    percent_decode_bytes, starts_with_ignore_ascii_case, strip_windows_drive_leading_slash,
 };
 use nmd_base::utils::looks_like_svg;
 use nmd_i18n::tr;
@@ -306,9 +306,7 @@ fn probe_local_file_stamp_str(path: &str) -> Option<LocalFileStamp> {
 /// (`\\?\`, `\\.\`) so Markdown images cannot trigger implicit SMB/NTLM network connections or
 /// device reads.
 pub fn is_blocked_network_or_device_path(raw: &str) -> bool {
-    let trimmed = raw.trim();
-
-    trimmed.starts_with("\\\\") || trimmed.starts_with("//")
+    is_network_or_device_path(raw)
 }
 
 /// Payload emitted when the user clicks an image in the transcript to open the lightbox.

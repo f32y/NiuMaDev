@@ -227,6 +227,8 @@ impl ChatView {
                     on_open_mermaid: Some(Rc::clone(&cbs.on_open_mermaid)),
                     on_open_url: Some(Rc::clone(&cbs.on_open_url)),
                     on_open_file: Some(Rc::clone(&cbs.on_open_file)),
+                    html_preview_owner: Some(entity.entity_id()),
+                    on_html_preview_action: Some(Rc::clone(&cbs.on_html_preview_action)),
                 };
 
                 let mut body = div().flex().flex_col().gap(px(8.0)).w_full().py(px(4.0));
@@ -293,6 +295,7 @@ impl ChatView {
             PreparedRow::WorkGroup(work) => {
                 let wg_ctx = WorkGroupRenderContext {
                     now_ms: frame_now_ms,
+                    owner_id: Some(entity.entity_id()),
                     workspace_root: self.workspace_root.as_deref(),
                     local_media_epoch: self.local_media_epoch,
                     expanded_groups: &self.expanded_work_groups,
@@ -300,6 +303,7 @@ impl ChatView {
                     semantic_groups: &self.semantic_groups,
                     expanded_steps: &self.expanded_tool_steps,
                     expanded_diff_bodies: &self.expanded_diff_bodies,
+                    markdown_view_toggles: Some(&self.markdown_view_toggles),
                     selection: Some(&sel_ctx),
                     stream_fade: fade_lookup,
                     on_toggle_group: Some(Rc::clone(&cbs.on_toggle_work_group)),
@@ -312,6 +316,7 @@ impl ChatView {
                     on_reveal_file: Some(Rc::clone(&cbs.on_reveal_file)),
                     on_open_image: Some(Rc::clone(&cbs.on_open_image)),
                     on_image_context_menu: Some(Rc::clone(&cbs.on_image_context_menu)),
+                    on_html_preview_action: Some(Rc::clone(&cbs.on_html_preview_action)),
                 };
 
                 render_work_group(work, &wg_ctx, pending_highlights, pending_images, cx)

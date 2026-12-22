@@ -83,6 +83,7 @@ impl WorkspaceView {
 
         let bridge = self.store.read(cx).runtime().clone();
         let image_loader = Some(bridge.image_byte_loader(cx));
+        let html_loader = Some(bridge.html_document_loader());
         let chat_width = self.last_slice.chat_width;
         let frame_rate_limit = self.last_slice.frame_rate_limit;
         let auto_load_external_images = self.last_slice.auto_load_external_images;
@@ -98,6 +99,7 @@ impl WorkspaceView {
                     workspace_name,
                     workspace_root,
                     image_loader,
+                    html_loader,
                     chat_width,
                     frame_rate_limit,
                     auto_load_external_images,

@@ -599,6 +599,9 @@ fn render_question_prompt_markdown(
             }
         })),
         on_open_file: None,
+        // Inline native WebViews are disabled inside modal prompt cards.
+        html_preview_owner: None,
+        on_html_preview_action: None,
     };
 
     render_markdown_blocks(blocks, &md_ctx, &mut pending, cx)

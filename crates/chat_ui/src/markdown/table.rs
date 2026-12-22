@@ -904,6 +904,9 @@ mod tests {
                     on_open_mermaid: None,
                     on_open_url: None,
                     on_open_file: None,
+                    // Inline native WebViews are disabled inside table-cell markdown.
+                    html_preview_owner: None,
+                    on_html_preview_action: None,
                 };
 
                 div().w(px(560.0)).child(render_markdown_blocks(

@@ -1,10 +1,13 @@
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use std::{env, fs};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use bytes::Bytes;
 use http::header::{ALLOW, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HOST, ORIGIN};
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
@@ -13,12 +16,18 @@ use hyper::body::{Body as HttpBody, Incoming};
 use hyper::server::conn::http1::Builder as Http1ServerBuilder;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use nmd_base::id::{ChatId, McpServerId};
+use nmd_base::id::{ChatId, HtmlRenderId, McpServerId};
+use nmd_base::path::{
+    is_network_or_device_path, is_windows_drive_path, starts_with_ignore_ascii_case,
+    strip_ascii_prefix,
+};
 use nmd_protocol::chat::{
     HTML_RENDER_DEFAULT_HEIGHT, HTML_RENDER_MAX_HEIGHT, HTML_RENDER_MAX_TITLE_LENGTH,
-    HTML_RENDER_MIN_HEIGHT, HtmlRenderRef, clamp_html_render_height,
+    HTML_RENDER_MIN_HEIGHT, HTML_RENDER_TOOL_DESCRIPTION, HtmlRenderRef, clamp_html_render_height,
+    find_viewport_height_unit, inject_html_render_bootstrap,
 };
-use nmd_storage::html_render_store::HtmlRenderStore;
+use nmd_storage::blob_store::{MAX_IMAGE_BLOB_BYTES, sniff_image_media_type};
+use nmd_storage::html_render_store::{HTML_RENDER_MAX_ASSEMBLED_BYTES, HtmlRenderStore};
 use nmd_storage::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
 use parking_lot::Mutex;
 use reqwest::Client as HttpClient;
@@ -34,7 +43,7 @@ use rmcp::{ErrorData as McpError, ServiceExt};
 use serde_json::{Map, Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, spawn_blocking};
 use tokio::time::timeout;
 use url::Url;
 
@@ -53,8 +62,8 @@ const MCP_PATH: &str = "/mcp";
 const DEFAULT_MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
 const HTTP_IO_TIMEOUT: Duration = Duration::from_secs(10);
-
-const HTML_RENDER_TOOL_DESCRIPTION: &str = "Render a self-contained HTML page (chart, diagram, comparison table, report, interactive widget, or UI mockup) inline in the conversation stream. Pass either inline `html` (preferred, <= 512 KiB) or `path` (absolute `.html` file inside the workspace or temp directory when not in read-only mode). Do not duplicate or restate the full visual in your text reply.";
+const MAX_RENDERS_PER_SESSION: usize = 100;
+const MAX_LOCAL_IMAGES_PER_PAGE: usize = 32;
 
 #[derive(Clone, Debug)]
 pub struct BuiltinMcpGrant {
@@ -95,6 +104,7 @@ struct GrantStore {
     grants_by_token: HashMap<String, BuiltinMcpGrant>,
     tokens_by_chat: HashMap<ChatId, HashSet<String>>,
     shared_tokens_by_scope: HashMap<String, String>,
+    renders_by_chat: HashMap<ChatId, HashSet<HtmlRenderId>>,
     disposed: bool,
 }
 
@@ -104,6 +114,7 @@ impl GrantStore {
             grants_by_token: HashMap::new(),
             tokens_by_chat: HashMap::new(),
             shared_tokens_by_scope: HashMap::new(),
+            renders_by_chat: HashMap::new(),
             disposed: false,
         }
     }
@@ -160,6 +171,21 @@ impl GrantStore {
                 self.grants_by_token.remove(&token);
             }
         }
+
+        self.renders_by_chat.remove(chat_id);
+    }
+
+    fn is_render_quota_reached(&self, chat_id: &ChatId) -> bool {
+        self.renders_by_chat
+            .get(chat_id)
+            .is_some_and(|renders| renders.len() >= MAX_RENDERS_PER_SESSION)
+    }
+
+    fn record_render(&mut self, chat_id: &ChatId, render_id: HtmlRenderId) {
+        self.renders_by_chat
+            .entry(chat_id.clone())
+            .or_default()
+            .insert(render_id);
     }
 
     fn authenticate(&self, bearer_token: &str) -> Option<BuiltinMcpGrant> {
@@ -180,6 +206,7 @@ impl GrantStore {
         self.grants_by_token.clear();
         self.tokens_by_chat.clear();
         self.shared_tokens_by_scope.clear();
+        self.renders_by_chat.clear();
     }
 }
 
@@ -748,7 +775,7 @@ async fn handle_http_request(
         let mut replies = Vec::new();
 
         for item in batch {
-            if let Some(reply) = dispatch_json_rpc(&item, &grant, &html_renders) {
+            if let Some(reply) = dispatch_json_rpc(&item, &grant, &grants, &html_renders).await {
                 replies.push(reply);
             }
         }
@@ -760,16 +787,17 @@ async fn handle_http_request(
         };
     }
 
-    match dispatch_json_rpc(&body_json, &grant, &html_renders) {
+    match dispatch_json_rpc(&body_json, &grant, &grants, &html_renders).await {
         Some(reply) => build_json_response(StatusCode::OK, &reply),
         None => build_empty_response(StatusCode::ACCEPTED, None),
     }
 }
 
-fn dispatch_json_rpc(
+async fn dispatch_json_rpc(
     raw: &Value,
     grant: &BuiltinMcpGrant,
-    html_renders: &HtmlRenderStore,
+    grants: &Arc<Mutex<GrantStore>>,
+    html_renders: &Arc<HtmlRenderStore>,
 ) -> Option<Value> {
     let Some(obj) = raw.as_object() else {
         return Some(json_rpc_error(Value::Null, -32600, "Invalid Request"));
@@ -817,7 +845,7 @@ fn dispatch_json_rpc(
 
             Some(json_rpc_result(req_id, json!({ "tools": [tool] })))
         }
-        "tools/call" => Some(handle_tools_call(req_id, params, grant, html_renders)),
+        "tools/call" => Some(handle_tools_call(req_id, params, grant, grants, html_renders).await),
         other => Some(json_rpc_error(
             req_id,
             -32601,
@@ -826,11 +854,12 @@ fn dispatch_json_rpc(
     }
 }
 
-fn handle_tools_call(
+async fn handle_tools_call(
     req_id: Value,
     params: Option<&Value>,
     grant: &BuiltinMcpGrant,
-    html_renders: &HtmlRenderStore,
+    grants: &Arc<Mutex<GrantStore>>,
+    html_renders: &Arc<HtmlRenderStore>,
 ) -> Value {
     let Some(params_obj) = params.and_then(Value::as_object) else {
         return json_rpc_error(req_id, -32602, "Invalid tools/call parameters");
@@ -857,8 +886,30 @@ fn handle_tools_call(
         .cloned()
         .unwrap_or_else(Map::new);
 
-    match execute_html_render(&args, grant, html_renders) {
+    if grants.lock().is_render_quota_reached(&grant.chat_id) {
+        let result = CallToolResult::error(vec![ContentBlock::text(format!(
+            "Session HTML render limit ({MAX_RENDERS_PER_SESSION}) reached."
+        ))]);
+
+        return json_rpc_result(req_id, serde_json::to_value(result).unwrap_or(Value::Null));
+    }
+
+    let blocking_grant = grant.clone();
+    let blocking_store = Arc::clone(html_renders);
+
+    // Offload synchronous filesystem canonicalization, local image reads, Base64 inlining, and
+    // atomic disk writes so Tokio's async HTTP workers never block.
+    let render_result =
+        spawn_blocking(move || execute_html_render(&args, &blocking_grant, &blocking_store))
+            .await
+            .unwrap_or_else(|_| Err("HTML render worker task failed.".to_string()));
+
+    match render_result {
         Ok(render_ref) => {
+            grants
+                .lock()
+                .record_render(&grant.chat_id, render_ref.render_id.clone());
+
             let summary = json!({
                 "htmlRender": render_ref,
                 "message": "Rendered inline in the conversation stream. Do not repeat or restate what the visual already shows."
@@ -880,6 +931,17 @@ fn execute_html_render(
     args: &Map<String, Value>,
     grant: &BuiltinMcpGrant,
     html_renders: &HtmlRenderStore,
+) -> Result<HtmlRenderRef, String> {
+    let extra_roots = [env::temp_dir()];
+
+    execute_html_render_with_extra_roots(args, grant, html_renders, &extra_roots)
+}
+
+fn execute_html_render_with_extra_roots(
+    args: &Map<String, Value>,
+    grant: &BuiltinMcpGrant,
+    html_renders: &HtmlRenderStore,
+    extra_roots: &[PathBuf],
 ) -> Result<HtmlRenderRef, String> {
     let raw_title = args
         .get("title")
@@ -906,6 +968,8 @@ fn execute_html_render(
     let inline_html = args.get("html").and_then(Value::as_str);
     let file_path = args.get("path").and_then(Value::as_str);
 
+    let allowed_roots = resolve_canonical_roots(&grant.workspace_roots, extra_roots);
+
     let html_source = match (inline_html, file_path) {
         (Some(_), Some(_)) => {
             return Err("Provide either `html` or `path`, not both.".to_string());
@@ -914,8 +978,10 @@ fn execute_html_render(
             return Err("Provide either inline `html` or a `.html` file `path`.".to_string());
         }
         (Some(raw_html), None) => {
-            if raw_html.trim().is_empty() {
-                return Err("`html` cannot be empty.".to_string());
+            if raw_html.trim().is_empty() || raw_html.contains('\0') {
+                return Err(
+                    "HTML input must be non-empty UTF-8 text without NUL bytes.".to_string()
+                );
             }
 
             if raw_html.len() > HTML_RENDER_MAX_SOURCE_BYTES {
@@ -927,11 +993,21 @@ fn execute_html_render(
 
             raw_html.to_string()
         }
-        (None, Some(raw_path)) => read_allowed_html_file(raw_path, grant)?,
+        (None, Some(raw_path)) => read_allowed_html_file(raw_path, grant, &allowed_roots)?,
     };
 
+    if let Some(forbidden_unit) = find_viewport_height_unit(&html_source) {
+        return Err(format!(
+            "Viewport height unit \"{forbidden_unit}\" is not allowed because the inline frame auto-sizes to its content. Use content height or fixed pixel heights instead."
+        ));
+    }
+
+    // Inject bootstrap before inlining local images so `<head>` scanning skips large base64 data.
+    let bootstrapped = inject_html_render_bootstrap(&html_source);
+    let assembled = inline_local_raster_images(&bootstrapped, &allowed_roots)?;
+
     let put_result = html_renders
-        .put(&html_source)
+        .put(&assembled)
         .map_err(|error| error.to_string())?;
 
     Ok(HtmlRenderRef {
@@ -942,62 +1018,549 @@ fn execute_html_render(
     })
 }
 
-fn read_allowed_html_file(raw_path: &str, grant: &BuiltinMcpGrant) -> Result<String, String> {
+fn resolve_canonical_roots(workspace_roots: &[PathBuf], extra_roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut canonical = Vec::with_capacity(workspace_roots.len() + extra_roots.len());
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for root in workspace_roots.iter().chain(extra_roots.iter()) {
+        let raw = root.to_string_lossy();
+
+        if raw.trim().is_empty() || is_network_or_device_path(raw.as_ref()) {
+            continue;
+        }
+
+        if let Ok(resolved) = fs::canonicalize(root) {
+            let key = if cfg!(windows) {
+                resolved.to_string_lossy().to_lowercase()
+            } else {
+                resolved.to_string_lossy().into_owned()
+            };
+
+            if seen.insert(key) {
+                canonical.push(resolved);
+            }
+        }
+    }
+
+    canonical
+}
+
+fn open_contained_regular_file(
+    raw_path: &str,
+    allowed_roots: &[PathBuf],
+    max_bytes: usize,
+    not_allowed_msg: &str,
+) -> Result<(Vec<u8>, PathBuf), String> {
+    let trimmed = raw_path.trim();
+
+    if trimmed.is_empty() || is_network_or_device_path(trimmed) {
+        return Err(not_allowed_msg.to_string());
+    }
+
+    let candidate = Path::new(trimmed);
+
+    if !candidate.is_absolute() {
+        return Err(not_allowed_msg.to_string());
+    }
+
+    let initial_meta = fs::symlink_metadata(candidate).map_err(|_| not_allowed_msg.to_string())?;
+
+    if initial_meta.file_type().is_symlink() || !initial_meta.is_file() {
+        return Err(not_allowed_msg.to_string());
+    }
+
+    let canonical = fs::canonicalize(candidate).map_err(|_| not_allowed_msg.to_string())?;
+
+    if !allowed_roots.iter().any(|root| canonical.starts_with(root)) {
+        return Err(not_allowed_msg.to_string());
+    }
+
+    let mut open_opts = fs::OpenOptions::new();
+
+    open_opts.read(true);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        open_opts.custom_flags(libc::O_NOFOLLOW);
+    }
+
+    let file = open_opts
+        .open(&canonical)
+        .map_err(|_| not_allowed_msg.to_string())?;
+
+    let opened_meta = file.metadata().map_err(|_| not_allowed_msg.to_string())?;
+
+    if !opened_meta.is_file() || opened_meta.len() == 0 {
+        return Err(not_allowed_msg.to_string());
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+
+        // Reject hard links (`nlink != 1`) and verify post-open identity to defeat symlink swaps.
+        if opened_meta.nlink() != 1 {
+            return Err(not_allowed_msg.to_string());
+        }
+
+        let current_meta =
+            fs::symlink_metadata(&canonical).map_err(|_| not_allowed_msg.to_string())?;
+
+        if current_meta.file_type().is_symlink()
+            || current_meta.dev() != opened_meta.dev()
+            || current_meta.ino() != opened_meta.ino()
+        {
+            return Err(not_allowed_msg.to_string());
+        }
+    }
+
+    if opened_meta.len() as usize > max_bytes {
+        return Err(format!(
+            "File exceeds the {} KiB size limit.",
+            max_bytes / 1024
+        ));
+    }
+
+    let mut bytes = Vec::with_capacity((opened_meta.len() as usize).min(max_bytes + 1));
+
+    file.take((max_bytes + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| not_allowed_msg.to_string())?;
+
+    if bytes.len() > max_bytes {
+        return Err(format!(
+            "File exceeds the {} KiB size limit.",
+            max_bytes / 1024
+        ));
+    }
+
+    Ok((bytes, canonical))
+}
+
+fn read_allowed_html_file(
+    raw_path: &str,
+    grant: &BuiltinMcpGrant,
+    allowed_roots: &[PathBuf],
+) -> Result<String, String> {
     if !grant.allow_file_read {
         return Err("Reading local HTML files is disabled in read-only mode.".to_string());
     }
 
-    let candidate = Path::new(raw_path);
+    let unreadable_msg = "Pass a readable absolute .html file inside the workspace or temp directory starting with <!doctype html> or <html>, or pass inline html instead.";
 
-    if !candidate.is_absolute() {
-        return Err("`path` must be an absolute path to a `.html` file.".to_string());
+    let is_html_ext = |path: &Path| {
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
+    };
+
+    if !is_html_ext(Path::new(raw_path.trim())) {
+        return Err(unreadable_msg.to_string());
     }
 
-    let extension = candidate
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(str::to_ascii_lowercase);
+    let (bytes, canonical) = open_contained_regular_file(
+        raw_path,
+        allowed_roots,
+        HTML_RENDER_MAX_SOURCE_BYTES,
+        unreadable_msg,
+    )?;
 
-    if !matches!(extension.as_deref(), Some("html" | "htm")) {
-        return Err("`path` must reference a `.html` or `.htm` file.".to_string());
+    if !is_html_ext(&canonical) || bytes.contains(&0) {
+        return Err(unreadable_msg.to_string());
     }
 
-    let canonical = fs::canonicalize(candidate)
-        .map_err(|_| "HTML file path could not be resolved.".to_string())?;
+    let html = String::from_utf8(bytes).map_err(|_| unreadable_msg.to_string())?;
 
-    let mut allowed_roots: Vec<PathBuf> = grant
-        .workspace_roots
-        .iter()
-        .filter_map(|root| fs::canonicalize(root).ok())
-        .collect();
-
-    if let Ok(temp_root) = fs::canonicalize(env::temp_dir()) {
-        allowed_roots.push(temp_root);
+    if !starts_like_html_document(&html) {
+        return Err(unreadable_msg.to_string());
     }
 
-    let within_allowed = allowed_roots.iter().any(|root| canonical.starts_with(root));
+    Ok(html)
+}
 
-    if !within_allowed {
-        return Err(
-            "HTML file path must reside inside an active workspace or temp directory.".to_string(),
-        );
+fn starts_like_html_document(html: &str) -> bool {
+    let trimmed = html.trim_start();
+
+    if let Some(rest) = strip_ascii_prefix(trimmed, "<!doctype") {
+        let after_ws = rest.trim_start();
+
+        return strip_ascii_prefix(after_ws, "html").is_some_and(|tail| {
+            tail.as_bytes()
+                .first()
+                .is_some_and(|&b| b.is_ascii_whitespace() || b == b'>')
+        });
     }
 
-    let metadata =
-        fs::metadata(&canonical).map_err(|_| "Unable to read HTML file metadata.".to_string())?;
+    strip_ascii_prefix(trimmed, "<html").is_some_and(|tail| {
+        tail.as_bytes()
+            .first()
+            .is_some_and(|&b| b.is_ascii_whitespace() || b == b'>')
+    })
+}
 
-    if !metadata.is_file() {
-        return Err("`path` must refer to a regular file.".to_string());
+struct LocalImageMatch {
+    start: usize,
+    end: usize,
+    path: String,
+}
+
+fn inline_local_raster_images(html: &str, allowed_roots: &[PathBuf]) -> Result<String, String> {
+    let references = find_local_image_matches(html);
+
+    if references.is_empty() {
+        return Ok(html.to_string());
     }
 
-    if metadata.len() as usize > HTML_RENDER_MAX_SOURCE_BYTES {
+    let mut unique_paths: Vec<&str> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+
+    for reference in &references {
+        if seen.insert(reference.path.as_str()) {
+            unique_paths.push(reference.path.as_str());
+        }
+    }
+
+    if unique_paths.len() > MAX_LOCAL_IMAGES_PER_PAGE {
         return Err(format!(
-            "HTML file exceeds the {} KiB size limit.",
-            HTML_RENDER_MAX_SOURCE_BYTES / 1024
+            "HTML references too many local images (limit {MAX_LOCAL_IMAGES_PER_PAGE})."
         ));
     }
 
-    fs::read_to_string(&canonical).map_err(|error| format!("Failed to read HTML file: {error}"))
+    let mut data_uri_by_path: HashMap<&str, String> = HashMap::with_capacity(unique_paths.len());
+    let mut missing: Vec<&str> = Vec::new();
+
+    for image_path in unique_paths {
+        let not_allowed = format!("Local image could not be read: {image_path}");
+
+        match open_contained_regular_file(
+            image_path,
+            allowed_roots,
+            MAX_IMAGE_BLOB_BYTES,
+            &not_allowed,
+        ) {
+            Ok((bytes, _)) => {
+                let Some(mime) = sniff_image_media_type(&bytes) else {
+                    missing.push(image_path);
+
+                    continue;
+                };
+
+                if !matches!(
+                    mime,
+                    "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+                ) {
+                    missing.push(image_path);
+
+                    continue;
+                }
+
+                let encoded = BASE64_STANDARD.encode(&bytes);
+                let data_uri = format!("data:{mime};base64,{encoded}");
+
+                data_uri_by_path.insert(image_path, data_uri);
+            }
+            Err(err) if err.contains("size limit") => {
+                return Err(err);
+            }
+            Err(_) => {
+                missing.push(image_path);
+            }
+        }
+    }
+
+    if !missing.is_empty() {
+        return Err(format!(
+            "These local images could not be read or are not valid PNG/JPEG/WebP/GIF files inside the workspace: {}",
+            missing.join(", ")
+        ));
+    }
+
+    let mut assembled_bytes = html.len();
+    let mut out = String::with_capacity(html.len());
+    let mut cursor = 0usize;
+
+    for reference in &references {
+        let Some(data_uri) = data_uri_by_path.get(reference.path.as_str()) else {
+            continue;
+        };
+
+        let original_len = reference.end.saturating_sub(reference.start);
+
+        assembled_bytes = assembled_bytes
+            .saturating_add(data_uri.len())
+            .saturating_sub(original_len);
+
+        if assembled_bytes > HTML_RENDER_MAX_ASSEMBLED_BYTES {
+            return Err(format!(
+                "Assembled HTML with inlined images exceeds the {} MiB limit.",
+                HTML_RENDER_MAX_ASSEMBLED_BYTES / (1024 * 1024)
+            ));
+        }
+
+        out.push_str(&html[cursor..reference.start]);
+        out.push_str(data_uri);
+
+        cursor = reference.end;
+    }
+
+    out.push_str(&html[cursor..]);
+
+    Ok(out)
+}
+
+/// Scans markup tags, `<style>`, and `<script>` blocks (skipping HTML comments and plain text
+/// nodes) for quoted absolute local image paths or CSS `url(/path/to/img.png)` references.
+fn find_local_image_matches(html: &str) -> Vec<LocalImageMatch> {
+    let bytes = html.as_bytes();
+
+    let mut matches = Vec::new();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let Some(rel) = bytes[i..].iter().position(|&b| b == b'<') else {
+            break;
+        };
+
+        let pos = i + rel;
+
+        // Skip HTML comments completely.
+        if bytes[pos..].starts_with(b"<!--") {
+            if let Some(end_rel) = bytes[pos + 4..].windows(3).position(|w| w == b"-->") {
+                i = pos + 4 + end_rel + 3;
+            } else {
+                break;
+            }
+
+            continue;
+        }
+
+        // Find end of opening tag, respecting quotes.
+        let mut tag_end = pos + 1;
+
+        while tag_end < bytes.len() {
+            match bytes[tag_end] {
+                b'>' => break,
+                b'"' | b'\'' => {
+                    let quote = bytes[tag_end];
+
+                    tag_end += 1;
+
+                    while tag_end < bytes.len() && bytes[tag_end] != quote {
+                        tag_end += 1;
+                    }
+
+                    if tag_end < bytes.len() {
+                        tag_end += 1;
+                    }
+                }
+                _ => tag_end += 1,
+            }
+        }
+
+        let after_tag = (tag_end + 1).min(bytes.len());
+
+        // Scan attributes inside this opening tag (decode HTML entities).
+        if bytes.get(pos + 1).is_some_and(u8::is_ascii_alphabetic) {
+            let mut name_end = pos + 2;
+
+            while name_end < tag_end
+                && (bytes[name_end].is_ascii_alphanumeric()
+                    || matches!(bytes[name_end], b'-' | b':'))
+            {
+                name_end += 1;
+            }
+
+            let tag_name = &html[pos + 1..name_end];
+
+            scan_local_image_refs_in_slice(html, name_end, tag_end, true, &mut matches);
+
+            if tag_name.eq_ignore_ascii_case("script") || tag_name.eq_ignore_ascii_case("style") {
+                let close_tag = format!("</{}", tag_name.to_ascii_lowercase());
+
+                let content_end =
+                    find_ascii_case_insensitive(html, after_tag, &close_tag).unwrap_or(bytes.len());
+
+                scan_local_image_refs_in_slice(html, after_tag, content_end, false, &mut matches);
+
+                i = bytes[content_end..]
+                    .iter()
+                    .position(|&b| b == b'>')
+                    .map_or(bytes.len(), |r| content_end + r + 1);
+
+                continue;
+            }
+        }
+
+        i = after_tag;
+    }
+
+    matches
+}
+
+fn scan_local_image_refs_in_slice(
+    html: &str,
+    range_start: usize,
+    range_end: usize,
+    decode_html_entities: bool,
+    out: &mut Vec<LocalImageMatch>,
+) {
+    const MAX_PATH_BYTES: usize = 2048;
+
+    let bytes = html.as_bytes();
+
+    let mut i = range_start;
+
+    while i < range_end {
+        let b = bytes[i];
+
+        if matches!(b, b'"' | b'\'' | b'`') {
+            let quote = b;
+            let content_start = i + 1;
+
+            let mut end = content_start;
+
+            while end < range_end
+                && bytes[end] != quote
+                && !matches!(bytes[end], b'\r' | b'\n')
+                && end - content_start <= MAX_PATH_BYTES
+            {
+                end += 1;
+            }
+
+            if end < range_end && bytes[end] == quote {
+                if let Some(normalized) =
+                    normalize_local_image_candidate(&html[content_start..end], decode_html_entities)
+                {
+                    out.push(LocalImageMatch {
+                        start: content_start,
+                        end,
+                        path: normalized,
+                    });
+                }
+
+                i = end + 1;
+
+                continue;
+            }
+        } else if (b == b'u' || b == b'U')
+            && range_end - i >= 5
+            && starts_with_ignore_ascii_case(&html[i..range_end], "url(")
+        {
+            let mut content_start = i + 4;
+
+            while content_start < range_end && bytes[content_start].is_ascii_whitespace() {
+                content_start += 1;
+            }
+
+            if content_start < range_end && !matches!(bytes[content_start], b'"' | b'\'' | b'`') {
+                let mut end = content_start;
+
+                while end < range_end
+                    && !bytes[end].is_ascii_whitespace()
+                    && !matches!(bytes[end], b')' | b'"' | b'\'' | b'`' | b'(')
+                    && end - content_start <= MAX_PATH_BYTES
+                {
+                    end += 1;
+                }
+
+                let mut close = end;
+
+                while close < range_end && bytes[close].is_ascii_whitespace() {
+                    close += 1;
+                }
+
+                if close < range_end && bytes[close] == b')' {
+                    if let Some(normalized) = normalize_local_image_candidate(
+                        &html[content_start..end],
+                        decode_html_entities,
+                    ) {
+                        out.push(LocalImageMatch {
+                            start: content_start,
+                            end,
+                            path: normalized,
+                        });
+                    }
+
+                    i = close + 1;
+
+                    continue;
+                }
+            }
+        }
+
+        i += 1;
+    }
+}
+
+fn normalize_local_image_candidate(raw: &str, decode_html_entities: bool) -> Option<String> {
+    if raw.len() < 6 || raw.len() > 2048 {
+        return None;
+    }
+
+    let is_abs_prefix = (raw.starts_with('/') && !raw.starts_with("//"))
+        || (raw.len() >= 3 && is_windows_drive_path(raw));
+
+    if !is_abs_prefix {
+        return None;
+    }
+
+    let decoded = if decode_html_entities {
+        decode_basic_html_attr(raw)
+    } else {
+        raw.to_string()
+    };
+
+    let normalized = unescape_windows_literal(&decoded);
+
+    if is_network_or_device_path(&normalized) || !has_local_raster_image_ext(&normalized) {
+        return None;
+    }
+
+    Some(normalized)
+}
+
+fn has_local_raster_image_ext(path: &str) -> bool {
+    let Some((_, ext)) = path.rsplit_once('.') else {
+        return false;
+    };
+
+    ext.eq_ignore_ascii_case("png")
+        || ext.eq_ignore_ascii_case("jpg")
+        || ext.eq_ignore_ascii_case("jpeg")
+        || ext.eq_ignore_ascii_case("gif")
+        || ext.eq_ignore_ascii_case("webp")
+}
+
+fn unescape_windows_literal(raw: &str) -> String {
+    if is_windows_drive_path(raw) {
+        raw.replace("\\\\", "\\")
+    } else {
+        raw.to_string()
+    }
+}
+
+fn decode_basic_html_attr(raw: &str) -> String {
+    raw.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+}
+
+fn find_ascii_case_insensitive(haystack: &str, from: usize, needle_lower: &str) -> Option<usize> {
+    let hay = haystack.as_bytes();
+    let needle = needle_lower.as_bytes();
+
+    if needle.is_empty() || from + needle.len() > hay.len() {
+        return None;
+    }
+
+    hay[from..]
+        .windows(needle.len())
+        .position(|w| w.eq_ignore_ascii_case(needle))
+        .map(|rel| from + rel)
 }
 
 pub(crate) fn build_json_response(status: StatusCode, payload: &Value) -> Response<Full<Bytes>> {
@@ -1218,5 +1781,139 @@ mod tests {
 
         assert!(is_loopback_http_url("http://127.0.0.1:4321/mcp"));
         assert!(!is_loopback_http_url("https://mcp.example.com/mcp"));
+    }
+
+    #[test]
+    fn html_render_injects_bootstrap_rejects_vh_and_inlines_workspace_png() {
+        // Minimal valid 1x1 transparent PNG.
+        const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+
+        let dir = TempDir::new().expect("temp dir");
+        let workspace = dir.path().join("ws");
+        let renders_dir = dir.path().join("renders");
+        let outside = dir.path().join("outside");
+
+        fs::create_dir_all(&workspace).expect("create ws");
+        fs::create_dir_all(&outside).expect("create outside");
+
+        let store = HtmlRenderStore::open(&renders_dir).expect("open store");
+
+        let png_bytes = BASE64_STANDARD.decode(PNG_B64).expect("decode png");
+
+        let img_path = workspace.join("chart.png");
+
+        fs::write(&img_path, &png_bytes).expect("write png");
+
+        let outside_img = outside.join("secret.png");
+
+        fs::write(&outside_img, &png_bytes).expect("write outside png");
+
+        let fake_img = workspace.join("fake.png");
+
+        fs::write(&fake_img, b"not a real png").expect("write fake png");
+
+        let grant = BuiltinMcpGrant {
+            chat_id: ChatId::from("chat-sec-1"),
+            workspace_roots: vec![workspace.clone()],
+            allow_file_read: true,
+        };
+
+        // 1. Viewport height units must be rejected.
+        let mut vh_args = Map::new();
+
+        vh_args.insert("title".to_string(), json!("Bad Height"));
+
+        vh_args.insert(
+            "html".to_string(),
+            json!("<style>body { min-height: 100vh; }</style><p>hi</p>"),
+        );
+
+        let err = execute_html_render(&vh_args, &grant, &store).unwrap_err();
+
+        assert!(err.contains("100vh"), "unexpected error: {err}");
+
+        // 2. Valid workspace PNG is inlined as data URI; commented paths are ignored.
+        let img_str = img_path.to_string_lossy().to_string();
+        let outside_str = outside_img.to_string_lossy().to_string();
+
+        let mut ok_args = Map::new();
+
+        ok_args.insert("title".to_string(), json!("With Image"));
+
+        ok_args.insert(
+            "html".to_string(),
+            json!(format!(
+                "<!doctype html><html><head></head><body><!-- <img src=\"{outside_str}\"> --><img src=\"{img_str}\" alt=\"Chart\"></body></html>"
+            )),
+        );
+
+        let rendered = execute_html_render(&ok_args, &grant, &store).expect("render with image");
+        let stored = store.get(&rendered.render_id).expect("stored html");
+
+        assert!(stored.html.contains(r#"<style id="nmd-theme">"#));
+        assert!(stored.html.contains("data:image/png;base64,"));
+        assert!(!stored.html.contains(&img_str));
+
+        // 3. Outside-workspace image in active markup must be rejected when not in extra roots.
+        let mut outside_args = Map::new();
+
+        outside_args.insert("title".to_string(), json!("Outside Image"));
+
+        outside_args.insert(
+            "html".to_string(),
+            json!(format!(
+                "<html><body><img src=\"{outside_str}\"></body></html>"
+            )),
+        );
+
+        assert!(execute_html_render_with_extra_roots(&outside_args, &grant, &store, &[]).is_err());
+
+        // 4. Non-image bytes masquerading as .png must be rejected.
+        let mut fake_args = Map::new();
+
+        fake_args.insert("title".to_string(), json!("Fake Image"));
+
+        fake_args.insert(
+            "html".to_string(),
+            json!(format!(
+                "<html><body><img src=\"{}\"></body></html>",
+                fake_img.to_string_lossy()
+            )),
+        );
+
+        assert!(execute_html_render(&fake_args, &grant, &store).is_err());
+
+        // 5. HTML file lacking <!doctype html> / <html> prefix must be rejected.
+        let bad_file = workspace.join("fragment.html");
+
+        fs::write(&bad_file, "<div>fragment only</div>").expect("write fragment");
+
+        let mut file_args = Map::new();
+
+        file_args.insert("title".to_string(), json!("Fragment File"));
+
+        file_args.insert(
+            "path".to_string(),
+            json!(bad_file.to_string_lossy().to_string()),
+        );
+
+        assert!(execute_html_render(&file_args, &grant, &store).is_err());
+
+        // 6. Session quota resets on revoke_chat.
+        let mut store_grants = GrantStore::new();
+
+        let chat_id = ChatId::from("chat-quota");
+
+        for i in 0..MAX_RENDERS_PER_SESSION {
+            assert!(!store_grants.is_render_quota_reached(&chat_id));
+
+            store_grants.record_render(&chat_id, HtmlRenderId::from(format!("{i:064x}")));
+        }
+
+        assert!(store_grants.is_render_quota_reached(&chat_id));
+
+        store_grants.revoke_chat(&chat_id);
+
+        assert!(!store_grants.is_render_quota_reached(&chat_id));
     }
 }

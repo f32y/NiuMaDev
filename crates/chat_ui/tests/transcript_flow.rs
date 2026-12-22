@@ -6,24 +6,27 @@ use gpui::{
     Entity, Modifiers, ScrollDelta, ScrollEvent, ScrollSource, SharedString, TestAppContext,
     TouchPhase, VisualTestContext, WindowAppearance, point, px,
 };
-use nmd_base::id::{ChatId, ToolCallId, TranscriptItemId};
+use nmd_base::id::{ChatId, HtmlRenderId, ToolCallId, TranscriptItemId};
 use nmd_chat_ui::{
     ChatView, ChatViewEvent, DIFF_CACHE_CAPACITY, DiffLineKind, ForkBannerInfo, GrouperUpdate,
     INITIAL_VISIBLE_DIFF_LINES, MAX_HIGHLIGHT_BLOCK_BYTES, MAX_HIGHLIGHT_CACHE_BYTES,
     MAX_HIGHLIGHT_CACHE_ENTRIES, MAX_HIGHLIGHT_LINE_BYTES, MarkdownBlock, MessageActionTarget,
-    PreparedRow, TranscriptGrouper, WorkGroupRow, WorkStep, clear_diff_cache,
-    clear_diff_shaped_line_cache, clear_highlight_cache, compute_tool_diff_summary,
-    diff_cache_stats, diff_shaped_line_cache_len, format_exact_timestamp, highlight_cache_stats,
-    highlight_code_blocking, is_highlight_engine_loaded, parse_markdown_blocks,
-    peek_or_queue_code_highlight, resolve_syntax_theme,
+    PreparedRow, TranscriptGrouper, WorkGroupRow, WorkStep, active_html_webview_count,
+    clear_diff_cache, clear_diff_shaped_line_cache, clear_highlight_cache,
+    compute_tool_diff_summary, configure_html_webview_host, diff_cache_stats,
+    diff_shaped_line_cache_len, format_exact_timestamp, highlight_cache_stats,
+    highlight_code_blocking, is_highlight_engine_loaded, is_html_webview_runtime_alive,
+    parse_markdown_blocks, peek_or_queue_code_highlight, release_chat_html_previews,
+    resolve_syntax_theme,
 };
 use nmd_i18n::ResolvedLocale;
 use nmd_protocol::chat::{
-    AssistantMessageItem, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics, NoticeItem,
-    NoticeKind, NoticeLevel, PlanStep, PlanStepStatus, QuestionAnswerItem, QuestionAnswerOutcome,
-    QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, ThoughtItem, ToolCallItem, ToolCallKind,
-    ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation, TranscriptItem, TurnOutcome,
-    TurnStatusItem, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
+    AssistantMessageItem, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics, HtmlRenderRef,
+    NoticeItem, NoticeKind, NoticeLevel, PlanStep, PlanStepStatus, QuestionAnswerItem,
+    QuestionAnswerOutcome, QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, ThoughtItem,
+    ToolCallItem, ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation,
+    TranscriptItem, TurnOutcome, TurnStatusItem, UserMessageItem, ViewCursor, ViewOp,
+    ViewSlotPatch, ViewSlots,
 };
 use nmd_protocol::state::ChatWidthPreference;
 use nmd_ui::{CollapsibleMotion, Theme};
@@ -9129,4 +9132,267 @@ async fn drag_selection_snaps_to_nearest_char_boundary_while_links_and_double_cl
         visual_cx.debug_bounds("transcript-link-menu").is_some(),
         "clicking right half of link end in inline-math paragraph must open LinkMenu"
     );
+}
+
+fn html_tool_item(
+    id: &str,
+    turn: u32,
+    status: ToolCallStatus,
+    name: &str,
+    html_render: Option<HtmlRenderRef>,
+    output_text: Option<String>,
+    ts: u64,
+) -> TranscriptItem {
+    TranscriptItem::ToolCall(Box::new(ToolCallItem {
+        id: TranscriptItemId::from(id),
+        turn,
+        tool_call_id: ToolCallId::from(format!("tc-{id}")),
+        name: name.to_string(),
+        title: name.to_string(),
+        tool_kind: ToolCallKind::Other,
+        status,
+        locations: Vec::new(),
+        diffs: None,
+        images: None,
+        html_render,
+        input_text: None,
+        output_text,
+        exit_code: Some(0),
+        created_at_ms: ts,
+    }))
+}
+
+#[test]
+fn work_group_extracts_and_deduplicates_html_renders_from_completed_tools_only() {
+    let id_a = HtmlRenderId::from("a".repeat(64));
+    let id_b = HtmlRenderId::from("b".repeat(64));
+    let id_failed = HtmlRenderId::from("f".repeat(64));
+
+    let completed_explicit = html_tool_item(
+        "t1",
+        1,
+        ToolCallStatus::Completed,
+        "html_render",
+        Some(HtmlRenderRef {
+            render_id: id_a.clone(),
+            title: "Revenue Chart".to_string(),
+            height: 360,
+            byte_length: 2048,
+        }),
+        None,
+        1000,
+    );
+
+    let completed_duplicate = html_tool_item(
+        "t2",
+        1,
+        ToolCallStatus::Completed,
+        "html_render",
+        Some(HtmlRenderRef {
+            render_id: id_a.clone(),
+            title: "Duplicate".to_string(),
+            height: 360,
+            byte_length: 2048,
+        }),
+        None,
+        1100,
+    );
+
+    let completed_json_fallback = html_tool_item(
+        "t3",
+        1,
+        ToolCallStatus::Completed,
+        "mcp__niumadev_ui__html_render",
+        None,
+        Some(format!(
+            r#"{{"htmlRender":{{"renderId":"{}","title":"Fallback Card","height":420,"byteLength":4096}}}}"#,
+            id_b.as_str()
+        )),
+        1200,
+    );
+
+    let failed_render = html_tool_item(
+        "t4",
+        1,
+        ToolCallStatus::Failed,
+        "html_render",
+        Some(HtmlRenderRef {
+            render_id: id_failed,
+            title: "Should Ignore".to_string(),
+            height: 300,
+            byte_length: 100,
+        }),
+        None,
+        1300,
+    );
+
+    let mut grouper = TranscriptGrouper::new();
+
+    grouper.reconcile(
+        &[
+            user_item("u1", 1, "Render charts", 900),
+            completed_explicit,
+            completed_duplicate,
+            completed_json_fallback,
+            failed_render,
+        ],
+        &[],
+        false,
+    );
+
+    let wg = grouper
+        .rows()
+        .iter()
+        .find_map(|row| match row.as_ref() {
+            PreparedRow::WorkGroup(wg) => Some(wg),
+            _ => None,
+        })
+        .expect("work group row");
+
+    assert_eq!(wg.html_renders.len(), 2);
+    assert_eq!(wg.html_renders[0].render_id, id_a);
+    assert_eq!(wg.html_renders[0].title, "Revenue Chart");
+    assert_eq!(wg.html_renders[1].render_id, id_b);
+    assert_eq!(wg.html_renders[1].title, "Fallback Card");
+    assert_eq!(wg.html_renders[1].height, 420);
+}
+
+#[gpui::test]
+async fn html_previews_do_not_load_webview_until_manual_click_and_release_on_close(
+    cx: &mut TestAppContext,
+) {
+    let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-html-manual", "NiuMaDev");
+
+    // Configuring startup host hooks must never initialize the WebView runtime.
+    visual_cx.update(|_window, cx| {
+        configure_html_webview_host(Some(Duration::from_secs(60)), None, cx);
+
+        assert_eq!(active_html_webview_count(cx), 0);
+        assert!(!is_html_webview_runtime_alive(cx));
+    });
+
+    const RENDER_ID_HEX: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+
+    const TOOL_PREVIEW_SELECTOR: &str =
+        "work-1-t1-html-dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd-preview";
+
+    let render_id = HtmlRenderId::from(RENDER_ID_HEX);
+
+    let items = vec![
+        user_item("u1", 1, "Show me a dashboard and an HTML snippet", 1000),
+        html_tool_item(
+            "t1",
+            1,
+            ToolCallStatus::Completed,
+            "html_render",
+            Some(HtmlRenderRef {
+                render_id: render_id.clone(),
+                title: "KPI Dashboard".to_string(),
+                height: 360,
+                byte_length: 1024,
+            }),
+            None,
+            1100,
+        ),
+        assistant_item(
+            "a1",
+            1,
+            "Here is an inline HTML snippet:\n\n```html\n<div class=\"card\">Hello</div>\n```",
+            false,
+            1300,
+        ),
+    ];
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.set_html_loader(Arc::new(move |id| {
+            if id == &render_id {
+                Ok("<!doctype html><html><body><h1>KPI</h1></body></html>".to_string())
+            } else {
+                Err("missing".to_string())
+            }
+        }));
+
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: items.len(),
+                    total_items: items.len(),
+                },
+                items,
+                slots: ViewSlots {
+                    phase: ChatPhase::Idle,
+                    title: "HTML Manual Preview".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    // 1. Default state: zero WebView instances and zero runtime initialization.
+    visual_cx.update(|_window, cx| {
+        assert_eq!(
+            active_html_webview_count(cx),
+            0,
+            "HTML frames must not auto-load before manual user click"
+        );
+        assert!(
+            !is_html_webview_runtime_alive(cx),
+            "WebView runtime must stay unloaded until manually requested"
+        );
+    });
+
+    // 2. Both trigger surfaces render their manual preview controls.
+    let md_preview_tab_bounds = visual_cx
+        .debug_bounds("assistant-a1-md-html-preview-tab-1")
+        .expect("closed ```html block must show manual Preview tab");
+
+    assert!(
+        visual_cx.debug_bounds(TOOL_PREVIEW_SELECTOR).is_some(),
+        "tool html_render card must render manual Preview button"
+    );
+
+    // 3. Clicking the manual Preview tab opens one managed preview slot.
+    visual_cx.simulate_click(md_preview_tab_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    visual_cx.update(|_window, cx| {
+        assert_eq!(
+            active_html_webview_count(cx),
+            1,
+            "manual Preview click must register the markdown HTML preview frame"
+        );
+    });
+
+    // Re-query bounds after the assistant row remeasured, then click the tool html_render Preview button.
+    let tool_preview_btn_bounds = visual_cx
+        .debug_bounds(TOOL_PREVIEW_SELECTOR)
+        .expect("tool html_render Preview button stays visible after markdown preview expands");
+
+    visual_cx.simulate_click(tool_preview_btn_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    visual_cx.update(|_window, cx| {
+        assert_eq!(
+            active_html_webview_count(cx),
+            2,
+            "manual Preview click on tool card must register the second preview frame"
+        );
+    });
+
+    // 4. Closing the chat tab immediately tears down all previews belonging to that chat.
+    visual_cx.update(|_window, cx| {
+        release_chat_html_previews(&chat_id, cx);
+
+        assert_eq!(
+            active_html_webview_count(cx),
+            0,
+            "closing the chat tab must immediately release its HTML previews"
+        );
+    });
 }

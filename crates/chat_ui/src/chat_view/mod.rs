@@ -45,6 +45,7 @@ use crate::background_task_card::BackgroundTaskOutputState;
 use crate::diff_theme::DiffThemeColors;
 use crate::grouper::{ForkBannerInfo, PreparedRow, TranscriptGrouper, WorkStep};
 use crate::highlight::dispatch_highlight_requests;
+use crate::html_frame::{HtmlDocumentLoader, release_owner_html_previews, sync_html_webview_theme};
 use crate::image_cache::{
     ImageActionNotice, ImageByteLoader, ImageContextMenuRequest, ImageGalleryItem,
     ImageLightboxRequest, ImageSourceRef, default_image_save_dir, dispatch_image_requests,
@@ -228,6 +229,7 @@ pub struct ChatView {
     workspace_name: SharedString,
     workspace_root: Option<SharedString>,
     image_loader: Option<ImageByteLoader>,
+    html_loader: Option<HtmlDocumentLoader>,
     local_media_epoch: u64,
     auto_load_external_images: bool,
     focus_handle: FocusHandle,
@@ -538,12 +540,17 @@ impl ChatView {
                 this.list_state.remeasure();
             }
 
+            sync_html_webview_theme(cx);
+
             cx.notify();
         });
 
         let diff_theme_sub = cx.observe_global::<DiffThemeColors>(|_this, cx| cx.notify());
 
-        let release_sub = cx.on_release(|_this, cx| {
+        let owner_id = cx.entity_id();
+
+        let release_sub = cx.on_release(move |_this, cx| {
+            release_owner_html_previews(owner_id, cx);
             flush_pending_image_gpu_drops(cx);
             flush_pending_mermaid_gpu_drops(cx);
             flush_pending_math_gpu_drops(cx);
@@ -563,6 +570,7 @@ impl ChatView {
             workspace_name: workspace_name.into(),
             workspace_root: None,
             image_loader: None,
+            html_loader: None,
             focus_handle,
             list_state,
             grouper: TranscriptGrouper::new(),
@@ -840,6 +848,10 @@ impl ChatView {
 
     pub fn set_image_loader(&mut self, loader: ImageByteLoader) {
         self.image_loader = Some(loader);
+    }
+
+    pub fn set_html_loader(&mut self, loader: HtmlDocumentLoader) {
+        self.html_loader = Some(loader);
     }
 
     pub fn set_auto_load_external_images(&mut self, enabled: bool, cx: &mut Context<Self>) {

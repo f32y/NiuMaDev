@@ -1,0 +1,1661 @@
+//! Single-owner UI-thread lifecycle manager for lazy inline HTML WebViews.
+//!
+//! Guarantees:
+//! 1. **Zero startup load**: the underlying platform WebView runtime is not prepared or created
+//!    until the user clicks Preview on an HTML frame.
+//! 2. **Bounded concurrency**: at most `MAX_ACTIVE_HTML_WEBVIEWS` live WebView instances stay
+//!    mounted at once; opening another evicts the least-recently-used preview cleanly.
+//! 3. **Immediate tab teardown + global idle grace period**: closing/hibernating/evicting a tab
+//!    immediately destroys that tab's WebView instances; once active previews across all tabs drop
+//!    to zero, a single grace timer (default 60s) fires to shut down the WebView runtime/process.
+
+use std::collections::VecDeque;
+use std::mem;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures::StreamExt as _;
+use futures::channel::mpsc;
+use gpui::{
+    AnyWindowHandle, App, BorrowAppContext, EntityId, Global, Hsla, NativeView, Rgba, SharedString,
+    Task, WeakEntity,
+};
+use nmd_base::id::{ChatId, HtmlRenderId};
+use nmd_base::time::now_ms;
+use nmd_protocol::chat::{
+    HTML_RENDER_DEFAULT_HEIGHT, HTML_RENDER_MAX_HEIGHT, HtmlBridgeImageItem, HtmlBridgeMessage,
+    HtmlRenderAppearance, HtmlRenderHeightDecision, HtmlRenderHeightGovernor, HtmlRenderRef,
+    HtmlRenderTheme, clamp_html_render_height, html_render_theme_fragment,
+    html_render_theme_update_script, html_render_url, inject_html_render_bootstrap,
+};
+use nmd_ui::{ActiveTheme, Theme};
+use rustc_hash::FxHashMap;
+use sha2::{Digest as _, Sha256};
+
+use super::backend::{
+    HtmlDocumentRegistry, PlatformWebViewBackend, PlatformWebViewInstance, PlatformWebViewRuntime,
+    WebViewCreateError, WebViewCreateParams,
+};
+use crate::cache_util::{FNV_OFFSET_BASIS, composite_rgba, fnv_mix, opaque_base, rgba_hex};
+use crate::chat_view::{ChatView, ChatViewEvent};
+use crate::image_cache::{ImageGalleryItem, ImageLightboxRequest, ImageSourceRef};
+
+/// Default idle grace window after the last active HTML preview closes before tearing down the
+/// shared WebView engine/process.
+pub const DEFAULT_HTML_WEBVIEW_IDLE_GRACE: Duration = Duration::from_secs(60);
+
+/// Maximum number of concurrently live inline HTML WebView instances across all tabs.
+pub const MAX_ACTIVE_HTML_WEBVIEWS: usize = 6;
+
+const MAX_CACHED_HTML_HEIGHTS: usize = 64;
+const MAX_MARKDOWN_HTML_BYTES: usize = 512 * 1024;
+const LINK_OPEN_COOLDOWN: Duration = Duration::from_secs(2);
+
+const LIGHT_CHART_PALETTE: [&str; 5] = ["#0d9488", "#d97706", "#9333ea", "#e11d48", "#65a30d"];
+const DARK_CHART_PALETTE: [&str; 5] = ["#2dd4bf", "#fbbf24", "#c084fc", "#fb7185", "#a3e635"];
+
+const DEFAULT_SANS_FALLBACK: &str = r#"-apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif"#;
+
+const DEFAULT_MONO_FALLBACK: &str =
+    r#""SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace"#;
+
+#[cfg(target_os = "macos")]
+pub(crate) type ActiveWebViewBackend = super::macos::MacWebViewBackend;
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) type ActiveWebViewBackend = super::unsupported::UnsupportedWebViewBackend;
+
+/// Blocking disk loader injected by `AppRuntime` (invoked exclusively on GPUI's background
+/// executor, never on the UI thread).
+pub type HtmlDocumentLoader = Arc<dyn Fn(&HtmlRenderId) -> Result<String, String> + Send + Sync>;
+
+/// Optional app-supplied hook called when a `NativeView` is created so host-level shortcut actions
+/// can be reserved ahead of focused WebViews.
+pub type NativeViewReserveHook = Rc<dyn Fn(&NativeView)>;
+
+/// Origin of an inline HTML preview card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HtmlFrameSource {
+    ToolRender(HtmlRenderRef),
+    MarkdownCode {
+        title: SharedString,
+        code: SharedString,
+        initial_height: u32,
+    },
+}
+
+impl HtmlFrameSource {
+    pub fn initial_height(&self) -> u32 {
+        match self {
+            Self::ToolRender(render) => clamp_html_render_height(render.height),
+            Self::MarkdownCode { initial_height, .. } => clamp_html_render_height(*initial_height),
+        }
+    }
+
+    pub fn known_render_id(&self) -> Option<&HtmlRenderId> {
+        match self {
+            Self::ToolRender(render) => Some(&render.render_id),
+            Self::MarkdownCode { .. } => None,
+        }
+    }
+}
+
+/// Unique key identifying one preview slot inside a specific `ChatView` instance.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct HtmlFrameKey {
+    pub(crate) owner_id: EntityId,
+    pub(crate) instance_key: SharedString,
+}
+
+/// Read-only render snapshot peeked by `ChatView` during `render()` without mutating manager state.
+#[derive(Clone)]
+pub enum HtmlFramePhase {
+    Loading,
+    Ready(NativeView),
+    Unavailable(SharedString),
+    Failed(SharedString),
+}
+
+#[derive(Clone)]
+pub struct HtmlFrameSnapshot {
+    pub phase: HtmlFramePhase,
+    pub height_px: f32,
+    pub raw_html: Option<SharedString>,
+    pub render_id: Option<HtmlRenderId>,
+}
+
+/// Snapshot of GPUI `Theme` converted into CSS custom properties + opaque backing color.
+#[derive(Clone, Debug)]
+pub struct HtmlThemeSnapshot {
+    pub fingerprint: u64,
+    pub background: Hsla,
+    pub theme: HtmlRenderTheme,
+}
+
+impl HtmlThemeSnapshot {
+    pub fn from_theme(theme: &Theme) -> Self {
+        let dark = theme.is_dark();
+        let canvas_base = opaque_base(theme.bg_canvas, dark);
+        let panel_base = composite_rgba(Rgba::from(theme.bg_panel), canvas_base);
+        let sidebar_base = composite_rgba(Rgba::from(theme.bg_frame), canvas_base);
+        let elevated_base = composite_rgba(Rgba::from(theme.bg_control), canvas_base);
+        let code_base = composite_rgba(Rgba::from(theme.bg_code), canvas_base);
+        let fg_primary = composite_rgba(Rgba::from(theme.fg_primary), canvas_base);
+        let fg_muted = composite_rgba(Rgba::from(theme.fg_muted), canvas_base);
+        let border_subtle = composite_rgba(Rgba::from(theme.border_subtle), canvas_base);
+        let border_strong = composite_rgba(Rgba::from(theme.border_strong), canvas_base);
+        let accent = composite_rgba(Rgba::from(theme.accent), canvas_base);
+        let accent_fg = composite_rgba(Rgba::from(theme.accent_fg), accent);
+        let danger = composite_rgba(Rgba::from(theme.danger), canvas_base);
+        let warn = composite_rgba(Rgba::from(theme.warn), canvas_base);
+        let ok = composite_rgba(Rgba::from(theme.ok), canvas_base);
+
+        let bg_app_hex = rgba_hex(canvas_base);
+        let bg_panel_hex = rgba_hex(panel_base);
+        let bg_sidebar_hex = rgba_hex(sidebar_base);
+        let bg_elevated_hex = rgba_hex(elevated_base);
+        let code_bg_hex = rgba_hex(code_base);
+        let fg_primary_hex = rgba_hex(fg_primary);
+        let fg_muted_hex = rgba_hex(fg_muted);
+        let border_subtle_hex = rgba_hex(border_subtle);
+        let border_strong_hex = rgba_hex(border_strong);
+        let accent_hex = rgba_hex(accent);
+        let accent_fg_hex = rgba_hex(accent_fg);
+        let danger_hex = rgba_hex(danger);
+        let warn_hex = rgba_hex(warn);
+        let ok_hex = rgba_hex(ok);
+
+        let palette = if dark {
+            DARK_CHART_PALETTE
+        } else {
+            LIGHT_CHART_PALETTE
+        };
+
+        let sans_font = build_font_stack(theme.ui_font_family.as_ref(), DEFAULT_SANS_FALLBACK);
+        let mono_font = build_font_stack(theme.mono_font_family.as_ref(), DEFAULT_MONO_FALLBACK);
+
+        let variables = vec![
+            ("--background".to_string(), bg_app_hex.clone()),
+            ("--foreground".to_string(), fg_primary_hex.clone()),
+            ("--card".to_string(), bg_panel_hex.clone()),
+            ("--card-foreground".to_string(), fg_primary_hex.clone()),
+            ("--popover".to_string(), bg_panel_hex.clone()),
+            ("--popover-foreground".to_string(), fg_primary_hex.clone()),
+            ("--secondary".to_string(), bg_sidebar_hex.clone()),
+            ("--secondary-foreground".to_string(), fg_primary_hex.clone()),
+            ("--muted".to_string(), bg_elevated_hex.clone()),
+            ("--muted-foreground".to_string(), fg_muted_hex.clone()),
+            ("--border".to_string(), border_subtle_hex.clone()),
+            ("--input".to_string(), border_strong_hex.clone()),
+            ("--ring".to_string(), accent_hex.clone()),
+            ("--primary".to_string(), accent_hex.clone()),
+            ("--primary-foreground".to_string(), accent_fg_hex.clone()),
+            ("--accent".to_string(), accent_hex.clone()),
+            ("--accent-foreground".to_string(), accent_fg_hex),
+            ("--destructive".to_string(), danger_hex),
+            ("--warning".to_string(), warn_hex),
+            ("--success".to_string(), ok_hex),
+            ("--code-background".to_string(), code_bg_hex),
+            ("--bg-app".to_string(), bg_app_hex),
+            ("--bg-sidebar".to_string(), bg_sidebar_hex),
+            ("--bg-panel".to_string(), bg_panel_hex),
+            ("--bg-elevated".to_string(), bg_elevated_hex),
+            ("--border-subtle".to_string(), border_subtle_hex),
+            ("--border-strong".to_string(), border_strong_hex),
+            ("--fg-primary".to_string(), fg_primary_hex),
+            ("--fg-muted".to_string(), fg_muted_hex),
+            ("--chart-1".to_string(), accent_hex),
+            ("--chart-2".to_string(), palette[0].to_string()),
+            ("--chart-3".to_string(), palette[1].to_string()),
+            ("--chart-4".to_string(), palette[2].to_string()),
+            ("--chart-5".to_string(), palette[3].to_string()),
+            ("--chart-6".to_string(), palette[4].to_string()),
+            ("--radius".to_string(), "0.5rem".to_string()),
+            ("--font-sans".to_string(), sans_font),
+            ("--font-mono".to_string(), mono_font),
+        ];
+
+        let mut fingerprint = FNV_OFFSET_BASIS;
+
+        fnv_mix(&mut fingerprint, &[u8::from(dark)]);
+
+        for (key, value) in &variables {
+            fnv_mix(&mut fingerprint, key.as_bytes());
+            fnv_mix(&mut fingerprint, value.as_bytes());
+        }
+
+        Self {
+            fingerprint,
+            background: Hsla::from(canvas_base),
+            theme: HtmlRenderTheme {
+                appearance: if dark {
+                    HtmlRenderAppearance::Dark
+                } else {
+                    HtmlRenderAppearance::Light
+                },
+                variables,
+            },
+        }
+    }
+}
+
+fn build_font_stack(primary: &str, fallback: &str) -> String {
+    let trimmed = primary.trim();
+
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("system") {
+        return fallback.to_string();
+    }
+
+    let safe = trimmed.replace(['"', ';', '{', '}', '<', '>', '\\'], "");
+
+    if safe.is_empty() {
+        fallback.to_string()
+    } else {
+        format!("\"{safe}\", {fallback}")
+    }
+}
+
+struct PreparedHtmlPayload {
+    render_id: HtmlRenderId,
+    raw_html: SharedString,
+    bootstrapped_html: Arc<str>,
+}
+
+fn prepare_html_payload_off_thread(
+    source: &HtmlFrameSource,
+    loader: Option<&HtmlDocumentLoader>,
+) -> Result<PreparedHtmlPayload, String> {
+    match source {
+        HtmlFrameSource::ToolRender(render) => {
+            let loader = loader
+                .ok_or_else(|| "HTML render storage loader is not configured.".to_string())?;
+
+            let stored_html = loader(&render.render_id)?;
+
+            if stored_html.trim().is_empty() {
+                return Err("Stored HTML render is empty.".to_string());
+            }
+
+            let bootstrapped_html: Arc<str> = Arc::from(inject_html_render_bootstrap(&stored_html));
+
+            Ok(PreparedHtmlPayload {
+                render_id: render.render_id.clone(),
+                raw_html: SharedString::from(stored_html),
+                bootstrapped_html,
+            })
+        }
+        HtmlFrameSource::MarkdownCode { code, .. } => {
+            if code.trim().is_empty() {
+                return Err("HTML code block is empty.".to_string());
+            }
+
+            if code.len() > MAX_MARKDOWN_HTML_BYTES {
+                return Err(format!(
+                    "HTML code block exceeds the {} KiB preview limit.",
+                    MAX_MARKDOWN_HTML_BYTES / 1024
+                ));
+            }
+
+            let bootstrapped_string = inject_html_render_bootstrap(code.as_ref());
+
+            let mut hasher = Sha256::new();
+
+            hasher.update(bootstrapped_string.as_bytes());
+
+            let render_id = HtmlRenderId::from(hex::encode(hasher.finalize()));
+
+            Ok(PreparedHtmlPayload {
+                render_id,
+                raw_html: code.clone(),
+                bootstrapped_html: Arc::from(bootstrapped_string),
+            })
+        }
+    }
+}
+
+enum ManagedPhase<R: PlatformWebViewRuntime> {
+    Loading,
+    Ready(R::Instance),
+    Unavailable(SharedString),
+    Failed(SharedString),
+}
+
+struct ManagedHtmlFrame<R: PlatformWebViewRuntime> {
+    chat_id: ChatId,
+    owner_id: EntityId,
+    instance_key: SharedString,
+    chat_view: WeakEntity<ChatView>,
+    request_gen: u64,
+    phase: ManagedPhase<R>,
+    render_id: Option<HtmlRenderId>,
+    registered_doc_id: Option<HtmlRenderId>,
+    raw_html: Option<SharedString>,
+    height_px: u32,
+    governor: HtmlRenderHeightGovernor,
+    pending_deferred_height: Option<f64>,
+    last_link_open_at: Option<Instant>,
+    last_used_seq: u64,
+    _load_task: Option<Task<()>>,
+    _bridge_task: Option<Task<()>>,
+    _height_defer_task: Option<Task<()>>,
+}
+
+impl<R: PlatformWebViewRuntime> ManagedHtmlFrame<R> {
+    fn snapshot(&self) -> HtmlFrameSnapshot {
+        let phase = match &self.phase {
+            ManagedPhase::Loading => HtmlFramePhase::Loading,
+            ManagedPhase::Ready(instance) => match instance.native_view() {
+                Some(nv) => HtmlFramePhase::Ready(nv),
+                None => HtmlFramePhase::Failed(SharedString::new_static(
+                    "Native WebView surface unavailable.",
+                )),
+            },
+            ManagedPhase::Unavailable(msg) => HtmlFramePhase::Unavailable(msg.clone()),
+            ManagedPhase::Failed(msg) => HtmlFramePhase::Failed(msg.clone()),
+        };
+
+        HtmlFrameSnapshot {
+            phase,
+            height_px: self.height_px as f32,
+            raw_html: self.raw_html.clone(),
+            render_id: self.render_id.clone(),
+        }
+    }
+
+    fn teardown(&mut self, documents: &HtmlDocumentRegistry) {
+        self._load_task = None;
+        self._bridge_task = None;
+        self._height_defer_task = None;
+
+        if let ManagedPhase::Ready(mut instance) =
+            mem::replace(&mut self.phase, ManagedPhase::Loading)
+        {
+            instance.destroy();
+        }
+
+        if let Some(doc_id) = self.registered_doc_id.take() {
+            documents.release(&doc_id);
+        }
+    }
+}
+
+/// Core lifecycle manager parameterized on `PlatformWebViewBackend` so both production backends
+/// and deterministic unit-test mocks execute the exact same state machine.
+pub(crate) struct HtmlWebViewManagerCore<B: PlatformWebViewBackend> {
+    runtime: Option<B::Runtime>,
+    documents: Rc<HtmlDocumentRegistry>,
+    frames: FxHashMap<HtmlFrameKey, ManagedHtmlFrame<B::Runtime>>,
+    cached_heights: FxHashMap<HtmlRenderId, u32>,
+    cached_height_order: VecDeque<HtmlRenderId>,
+    idle_grace: Duration,
+    max_active_views: usize,
+    next_request_gen: u64,
+    next_lru_seq: u64,
+    teardown_generation: u64,
+    idle_teardown_task: Option<Task<()>>,
+    last_theme_fingerprint: Option<u64>,
+    reserve_hook: Option<NativeViewReserveHook>,
+}
+
+impl<B: PlatformWebViewBackend> HtmlWebViewManagerCore<B> {
+    pub(crate) fn new(idle_grace: Duration, max_active_views: usize) -> Self {
+        Self {
+            runtime: None,
+            documents: Rc::new(HtmlDocumentRegistry::new()),
+            frames: FxHashMap::default(),
+            cached_heights: FxHashMap::default(),
+            cached_height_order: VecDeque::new(),
+            idle_grace,
+            max_active_views: max_active_views.max(1),
+            next_request_gen: 1,
+            next_lru_seq: 1,
+            teardown_generation: 0,
+            idle_teardown_task: None,
+            last_theme_fingerprint: None,
+            reserve_hook: None,
+        }
+    }
+
+    pub(crate) fn set_reserve_hook(&mut self, hook: NativeViewReserveHook) {
+        self.reserve_hook = Some(hook);
+    }
+
+    pub(crate) fn active_count(&self) -> usize {
+        self.frames.len()
+    }
+
+    pub(crate) fn is_runtime_alive(&self) -> bool {
+        self.runtime.is_some()
+    }
+
+    pub(crate) fn peek(
+        &self,
+        owner_id: EntityId,
+        instance_key: &SharedString,
+    ) -> Option<HtmlFrameSnapshot> {
+        let key = HtmlFrameKey {
+            owner_id,
+            instance_key: instance_key.clone(),
+        };
+
+        self.frames.get(&key).map(ManagedHtmlFrame::snapshot)
+    }
+
+    pub(crate) fn peek_cached_height(&self, render_id: &HtmlRenderId) -> Option<u32> {
+        self.cached_heights.get(render_id).copied()
+    }
+
+    fn remember_height(&mut self, render_id: &HtmlRenderId, height: u32) {
+        let clamped = clamp_html_render_height(height);
+
+        self.cached_heights.insert(render_id.clone(), clamped);
+        self.cached_height_order.retain(|id| id != render_id);
+        self.cached_height_order.push_back(render_id.clone());
+
+        while self.cached_height_order.len() > MAX_CACHED_HTML_HEIGHTS {
+            if let Some(oldest) = self.cached_height_order.pop_front() {
+                self.cached_heights.remove(&oldest);
+            }
+        }
+    }
+
+    fn cancel_idle_teardown(&mut self) {
+        self.teardown_generation = self.teardown_generation.wrapping_add(1);
+        self.idle_teardown_task = None;
+    }
+
+    fn evict_lru_if_needed(&mut self) -> Vec<(WeakEntity<ChatView>, SharedString)> {
+        let mut evicted_notifications = Vec::new();
+
+        while self.frames.len() >= self.max_active_views {
+            let Some(oldest_key) = self
+                .frames
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used_seq)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+
+            if let Some(mut evicted) = self.frames.remove(&oldest_key) {
+                let evicted_key = evicted.instance_key.clone();
+                let chat_view = evicted.chat_view.clone();
+
+                evicted.teardown(&self.documents);
+                evicted_notifications.push((chat_view, evicted_key));
+            }
+        }
+
+        evicted_notifications
+    }
+
+    fn close_key(&mut self, key: &HtmlFrameKey) -> bool {
+        if let Some(mut frame) = self.frames.remove(key) {
+            frame.teardown(&self.documents);
+
+            true
+        } else {
+            false
+        }
+    }
+
+    fn release_matching(
+        &mut self,
+        mut predicate: impl FnMut(&ManagedHtmlFrame<B::Runtime>) -> bool,
+    ) -> bool {
+        let keys_to_remove: Vec<HtmlFrameKey> = self
+            .frames
+            .iter()
+            .filter(|(_, v)| predicate(v))
+            .map(|(k, _)| k.clone())
+            .collect();
+
+        if keys_to_remove.is_empty() {
+            return false;
+        }
+
+        for key in keys_to_remove {
+            if let Some(mut frame) = self.frames.remove(&key) {
+                frame.teardown(&self.documents);
+            }
+        }
+
+        true
+    }
+
+    fn sync_theme(&mut self, cx: &mut App) {
+        if self.frames.is_empty() {
+            return;
+        }
+
+        let snapshot = HtmlThemeSnapshot::from_theme(cx.theme());
+
+        if self.last_theme_fingerprint == Some(snapshot.fingerprint) {
+            return;
+        }
+
+        self.last_theme_fingerprint = Some(snapshot.fingerprint);
+
+        let update_script = html_render_theme_update_script(&snapshot.theme);
+
+        for frame in self.frames.values() {
+            if let ManagedPhase::Ready(instance) = &frame.phase {
+                instance.set_background(snapshot.background, cx);
+                instance.eval_script(&update_script);
+            }
+        }
+    }
+
+    fn reload_key(&mut self, key: &HtmlFrameKey, cx: &App) {
+        let Some(frame) = self.frames.get_mut(key) else {
+            return;
+        };
+
+        let Some(render_id) = frame.render_id.clone() else {
+            return;
+        };
+
+        let theme_snapshot = HtmlThemeSnapshot::from_theme(cx.theme());
+
+        let reload_url = format!(
+            "{}{}",
+            html_render_url(render_id.as_str()),
+            html_render_theme_fragment(&theme_snapshot.theme, true),
+        );
+
+        frame.governor = HtmlRenderHeightGovernor::new();
+        frame.pending_deferred_height = None;
+        frame._height_defer_task = None;
+
+        if let ManagedPhase::Ready(instance) = &frame.phase {
+            instance.reload(&reload_url);
+        }
+    }
+
+    fn complete_idle_teardown(&mut self, expected_gen: u64) {
+        if self.teardown_generation != expected_gen || !self.frames.is_empty() {
+            return;
+        }
+
+        self.idle_teardown_task = None;
+
+        if let Some(mut runtime) = self.runtime.take() {
+            runtime.shutdown();
+        }
+    }
+}
+
+/// Process-wide GPUI global hosting the lazy HTML WebView lifecycle manager.
+///
+/// Deferred past app startup: `cx.try_global::<GlobalHtmlWebViewManager>()` stays `None` until the
+/// user manually clicks Preview on an HTML frame.
+struct GlobalHtmlWebViewManager {
+    core: HtmlWebViewManagerCore<ActiveWebViewBackend>,
+}
+
+impl Global for GlobalHtmlWebViewManager {}
+
+impl GlobalHtmlWebViewManager {
+    fn ensure(cx: &mut App) -> &mut Self {
+        if !cx.has_global::<Self>() {
+            let idle_grace = cx
+                .try_global::<HtmlWebViewConfig>()
+                .map_or(DEFAULT_HTML_WEBVIEW_IDLE_GRACE, |cfg| cfg.idle_grace);
+
+            let reserve_hook = cx
+                .try_global::<HtmlWebViewConfig>()
+                .and_then(|cfg| cfg.reserve_hook.clone());
+
+            let mut core = HtmlWebViewManagerCore::new(idle_grace, MAX_ACTIVE_HTML_WEBVIEWS);
+
+            if let Some(hook) = reserve_hook {
+                core.set_reserve_hook(hook);
+            }
+
+            cx.set_global(Self { core });
+        }
+
+        cx.global_mut::<Self>()
+    }
+}
+
+/// Lightweight startup configuration stored without loading or initializing any WebView runtime.
+struct HtmlWebViewConfig {
+    idle_grace: Duration,
+    reserve_hook: Option<NativeViewReserveHook>,
+}
+
+impl Global for HtmlWebViewConfig {}
+
+/// Registers an optional app-level hook that calls `NativeView::reserve_action::<A>()` on every
+/// created HTML WebView so host shortcuts keep priority while a WebView has keyboard focus.
+///
+/// Calling this never loads or initializes any WebView library.
+pub fn configure_html_webview_host(
+    idle_grace: Option<Duration>,
+    reserve_hook: Option<NativeViewReserveHook>,
+    cx: &mut App,
+) {
+    let grace = idle_grace.unwrap_or(DEFAULT_HTML_WEBVIEW_IDLE_GRACE);
+
+    cx.set_global(HtmlWebViewConfig {
+        idle_grace: grace,
+        reserve_hook: reserve_hook.clone(),
+    });
+
+    if cx.has_global::<GlobalHtmlWebViewManager>() {
+        let mgr = cx.global_mut::<GlobalHtmlWebViewManager>();
+
+        mgr.core.idle_grace = grace;
+
+        if let Some(hook) = reserve_hook {
+            mgr.core.set_reserve_hook(hook);
+        }
+    }
+}
+
+/// Read-only peek safe during `ChatView::render()`. Returns `None` if no preview is active.
+pub fn peek_html_frame(
+    owner_id: EntityId,
+    instance_key: &SharedString,
+    cx: &App,
+) -> Option<HtmlFrameSnapshot> {
+    cx.try_global::<GlobalHtmlWebViewManager>()
+        .and_then(|mgr| mgr.core.peek(owner_id, instance_key))
+}
+
+/// Read-only LRU height lookup safe during `ChatView::render()`.
+pub fn peek_cached_html_height(render_id: &HtmlRenderId, cx: &App) -> Option<u32> {
+    cx.try_global::<GlobalHtmlWebViewManager>()
+        .and_then(|mgr| mgr.core.peek_cached_height(render_id))
+}
+
+/// Returns how many inline HTML preview frames are currently open across all tabs.
+pub fn active_html_webview_count(cx: &App) -> usize {
+    cx.try_global::<GlobalHtmlWebViewManager>()
+        .map_or(0, |mgr| mgr.core.active_count())
+}
+
+/// Returns whether the underlying platform WebView runtime/process pool is currently alive.
+pub fn is_html_webview_runtime_alive(cx: &App) -> bool {
+    cx.try_global::<GlobalHtmlWebViewManager>()
+        .is_some_and(|mgr| mgr.core.is_runtime_alive())
+}
+
+/// Opens (or reloads if failed) a single inline HTML preview frame on manual user click.
+#[allow(clippy::too_many_arguments)]
+pub fn open_html_preview(
+    owner_id: EntityId,
+    chat_id: ChatId,
+    instance_key: SharedString,
+    source: HtmlFrameSource,
+    loader: Option<HtmlDocumentLoader>,
+    chat_view: WeakEntity<ChatView>,
+    window_handle: AnyWindowHandle,
+    cx: &mut App,
+) {
+    let key = HtmlFrameKey {
+        owner_id,
+        instance_key: instance_key.clone(),
+    };
+
+    let (request_gen, initial_height, evicted) = {
+        let mgr = GlobalHtmlWebViewManager::ensure(cx);
+
+        mgr.core.cancel_idle_teardown();
+
+        if mgr.core.frames.contains_key(&key) {
+            mgr.core.close_key(&key);
+        }
+
+        let evicted = mgr.core.evict_lru_if_needed();
+
+        let request_gen = mgr.core.next_request_gen;
+
+        mgr.core.next_request_gen = mgr.core.next_request_gen.wrapping_add(1);
+
+        let lru_seq = mgr.core.next_lru_seq;
+
+        mgr.core.next_lru_seq = mgr.core.next_lru_seq.wrapping_add(1);
+
+        let initial_height = source
+            .known_render_id()
+            .and_then(|id| mgr.core.peek_cached_height(id))
+            .unwrap_or_else(|| source.initial_height());
+
+        let initial_raw_html = match &source {
+            HtmlFrameSource::MarkdownCode { code, .. } => Some(code.clone()),
+            HtmlFrameSource::ToolRender(_) => None,
+        };
+
+        let entry = ManagedHtmlFrame {
+            chat_id,
+            owner_id,
+            instance_key: instance_key.clone(),
+            chat_view: chat_view.clone(),
+            request_gen,
+            phase: ManagedPhase::Loading,
+            render_id: source.known_render_id().cloned(),
+            registered_doc_id: None,
+            raw_html: initial_raw_html,
+            height_px: initial_height,
+            governor: HtmlRenderHeightGovernor::new(),
+            pending_deferred_height: None,
+            last_link_open_at: None,
+            last_used_seq: lru_seq,
+            _load_task: None,
+            _bridge_task: None,
+            _height_defer_task: None,
+        };
+
+        mgr.core.frames.insert(key.clone(), entry);
+
+        (request_gen, initial_height, evicted)
+    };
+
+    for (evicted_view, evicted_key) in evicted {
+        cx.defer(move |cx| {
+            let _ = evicted_view.update(cx, |view, cx| {
+                view.on_html_preview_evicted(&evicted_key, cx);
+            });
+        });
+    }
+
+    let _ = initial_height;
+
+    let bg_task = cx.background_executor().spawn(async move {
+        let prepared = prepare_html_payload_off_thread(&source, loader.as_ref());
+        let backend_ready = ActiveWebViewBackend::prepare_off_thread();
+
+        (prepared, backend_ready)
+    });
+
+    let task_key = key.clone();
+
+    let load_task = cx.spawn(async move |cx| {
+        let (prepared, backend_ready) = bg_task.await;
+
+        cx.update(|cx| {
+            finish_open_html_preview(
+                task_key,
+                request_gen,
+                prepared,
+                backend_ready,
+                window_handle,
+                cx,
+            );
+        });
+    });
+
+    if cx.has_global::<GlobalHtmlWebViewManager>()
+        && let Some(entry) = cx
+            .global_mut::<GlobalHtmlWebViewManager>()
+            .core
+            .frames
+            .get_mut(&key)
+        && entry.request_gen == request_gen
+    {
+        entry._load_task = Some(load_task);
+    }
+}
+
+fn finish_open_html_preview(
+    key: HtmlFrameKey,
+    request_gen: u64,
+    prepared: Result<PreparedHtmlPayload, String>,
+    backend_ready: Result<(), WebViewCreateError>,
+    window_handle: AnyWindowHandle,
+    cx: &mut App,
+) {
+    if !cx.has_global::<GlobalHtmlWebViewManager>() {
+        return;
+    }
+
+    let (chat_view, instance_key, current_height) = {
+        let mgr = cx.global_mut::<GlobalHtmlWebViewManager>();
+
+        let Some(entry) = mgr.core.frames.get_mut(&key) else {
+            return;
+        };
+
+        if entry.request_gen != request_gen {
+            return;
+        }
+
+        entry._load_task = None;
+
+        (
+            entry.chat_view.clone(),
+            entry.instance_key.clone(),
+            entry.height_px,
+        )
+    };
+
+    let payload = match prepared {
+        Ok(payload) => payload,
+        Err(error_msg) => {
+            let mgr = cx.global_mut::<GlobalHtmlWebViewManager>();
+
+            if let Some(entry) = mgr.core.frames.get_mut(&key)
+                && entry.request_gen == request_gen
+            {
+                entry.phase = ManagedPhase::Failed(SharedString::from(error_msg));
+            }
+
+            notify_chat_view_row(&chat_view, &instance_key, cx);
+
+            return;
+        }
+    };
+
+    let raw_shared = payload.raw_html;
+
+    if let Err(err) = backend_ready {
+        let mgr = cx.global_mut::<GlobalHtmlWebViewManager>();
+
+        if let Some(entry) = mgr.core.frames.get_mut(&key)
+            && entry.request_gen == request_gen
+        {
+            entry.render_id = Some(payload.render_id);
+            entry.raw_html = Some(raw_shared);
+
+            entry.phase = match err {
+                WebViewCreateError::Unavailable(msg) => ManagedPhase::Unavailable(msg),
+                WebViewCreateError::Failed(msg) => ManagedPhase::Failed(msg),
+            };
+        }
+
+        notify_chat_view_row(&chat_view, &instance_key, cx);
+
+        return;
+    }
+
+    let theme_snapshot = HtmlThemeSnapshot::from_theme(cx.theme());
+
+    let (documents, reserve_hook, render_id, initial_url, bridge_tx, bridge_rx) = {
+        let mgr = cx.global_mut::<GlobalHtmlWebViewManager>();
+
+        if mgr.core.runtime.is_none() {
+            match ActiveWebViewBackend::init_runtime() {
+                Ok(runtime) => {
+                    mgr.core.runtime = Some(runtime);
+                }
+                Err(err) => {
+                    if let Some(entry) = mgr.core.frames.get_mut(&key)
+                        && entry.request_gen == request_gen
+                    {
+                        entry.render_id = Some(payload.render_id);
+                        entry.raw_html = Some(raw_shared);
+
+                        entry.phase = match err {
+                            WebViewCreateError::Unavailable(msg) => ManagedPhase::Unavailable(msg),
+                            WebViewCreateError::Failed(msg) => ManagedPhase::Failed(msg),
+                        };
+                    }
+
+                    notify_chat_view_row(&chat_view, &instance_key, cx);
+
+                    return;
+                }
+            }
+        }
+
+        mgr.core.last_theme_fingerprint = Some(theme_snapshot.fingerprint);
+
+        let render_id = payload.render_id;
+
+        mgr.core
+            .documents
+            .acquire(render_id.clone(), payload.bootstrapped_html);
+
+        let cached_height = mgr.core.peek_cached_height(&render_id);
+
+        if let Some(entry) = mgr.core.frames.get_mut(&key)
+            && entry.request_gen == request_gen
+        {
+            entry.render_id = Some(render_id.clone());
+            entry.registered_doc_id = Some(render_id.clone());
+            entry.raw_html = Some(raw_shared);
+
+            if let Some(h) = cached_height {
+                entry.height_px = h;
+            }
+        }
+
+        let initial_url = format!(
+            "{}{}",
+            html_render_url(render_id.as_str()),
+            html_render_theme_fragment(&theme_snapshot.theme, true),
+        );
+
+        let (bridge_tx, bridge_rx) = mpsc::unbounded();
+
+        (
+            Rc::clone(&mgr.core.documents),
+            mgr.core.reserve_hook.clone(),
+            render_id,
+            initial_url,
+            bridge_tx,
+            bridge_rx,
+        )
+    };
+
+    let allow_internal_scroll = current_height >= HTML_RENDER_MAX_HEIGHT;
+
+    let create_params = WebViewCreateParams {
+        render_id,
+        initial_url,
+        background: theme_snapshot.background,
+        allow_internal_scroll,
+        bridge_tx,
+        documents,
+    };
+
+    let created = window_handle.update(cx, |_, window, cx| {
+        cx.update_global::<GlobalHtmlWebViewManager, _>(|mgr, cx| {
+            let Some(runtime) = mgr.core.runtime.as_mut() else {
+                return Err(WebViewCreateError::Failed(SharedString::new_static(
+                    "WebView runtime shut down before creation completed.",
+                )));
+            };
+
+            runtime.create_instance(create_params, window, cx)
+        })
+    });
+
+    let instance_result = match created {
+        Ok(res) => res,
+        Err(_) => Err(WebViewCreateError::Failed(SharedString::new_static(
+            "Target window closed before HTML preview finished loading.",
+        ))),
+    };
+
+    match instance_result {
+        Ok(mut instance) => {
+            if let Some(hook) = &reserve_hook
+                && let Some(nv) = instance.native_view()
+            {
+                hook(&nv);
+            }
+
+            let still_active = {
+                let mgr = cx.global_mut::<GlobalHtmlWebViewManager>();
+
+                if let Some(entry) = mgr.core.frames.get_mut(&key)
+                    && entry.request_gen == request_gen
+                {
+                    entry.phase = ManagedPhase::Ready(instance);
+
+                    true
+                } else {
+                    instance.destroy();
+
+                    false
+                }
+            };
+
+            if still_active {
+                let bridge_task = spawn_bridge_listener(key.clone(), request_gen, bridge_rx, cx);
+
+                if let Some(entry) = cx
+                    .global_mut::<GlobalHtmlWebViewManager>()
+                    .core
+                    .frames
+                    .get_mut(&key)
+                    && entry.request_gen == request_gen
+                {
+                    entry._bridge_task = Some(bridge_task);
+                }
+            }
+        }
+        Err(err) => {
+            let mgr = cx.global_mut::<GlobalHtmlWebViewManager>();
+
+            if let Some(entry) = mgr.core.frames.get_mut(&key)
+                && entry.request_gen == request_gen
+            {
+                if let Some(doc_id) = entry.registered_doc_id.take() {
+                    mgr.core.documents.release(&doc_id);
+                }
+
+                entry.phase = match err {
+                    WebViewCreateError::Unavailable(msg) => ManagedPhase::Unavailable(msg),
+                    WebViewCreateError::Failed(msg) => ManagedPhase::Failed(msg),
+                };
+            }
+        }
+    }
+
+    notify_chat_view_row(&chat_view, &instance_key, cx);
+}
+
+fn spawn_bridge_listener(
+    key: HtmlFrameKey,
+    request_gen: u64,
+    mut rx: mpsc::UnboundedReceiver<HtmlBridgeMessage>,
+    cx: &mut App,
+) -> Task<()> {
+    cx.spawn(async move |cx| {
+        while let Some(msg) = rx.next().await {
+            let keep_going = cx.update(|cx| handle_bridge_message(&key, request_gen, msg, cx));
+
+            if !keep_going {
+                break;
+            }
+        }
+    })
+}
+
+fn handle_bridge_message(
+    key: &HtmlFrameKey,
+    request_gen: u64,
+    msg: HtmlBridgeMessage,
+    cx: &mut App,
+) -> bool {
+    if !cx.has_global::<GlobalHtmlWebViewManager>() {
+        return false;
+    }
+
+    match msg {
+        HtmlBridgeMessage::SizeChanged { height } => {
+            apply_reported_height(key, request_gen, height, cx)
+        }
+        HtmlBridgeMessage::OpenLink { url } => {
+            let chat_view = {
+                let mgr = cx.global_mut::<GlobalHtmlWebViewManager>();
+
+                let Some(entry) = mgr.core.frames.get_mut(key) else {
+                    return false;
+                };
+
+                if entry.request_gen != request_gen {
+                    return false;
+                }
+
+                let now = Instant::now();
+
+                if entry
+                    .last_link_open_at
+                    .is_some_and(|prev| now.saturating_duration_since(prev) < LINK_OPEN_COOLDOWN)
+                {
+                    return true;
+                }
+
+                entry.last_link_open_at = Some(now);
+
+                entry.chat_view.clone()
+            };
+
+            let _ = chat_view.update(cx, |_, cx| {
+                cx.emit(ChatViewEvent::OpenUrl(SharedString::from(url)));
+            });
+
+            true
+        }
+        HtmlBridgeMessage::OpenImage { images, index } => {
+            let chat_view = {
+                let mgr = cx.global::<GlobalHtmlWebViewManager>();
+
+                let Some(entry) = mgr.core.frames.get(key) else {
+                    return false;
+                };
+
+                if entry.request_gen != request_gen {
+                    return false;
+                }
+
+                entry.chat_view.clone()
+            };
+
+            let gallery = bridge_images_to_gallery(&images);
+
+            if !gallery.is_empty() {
+                let initial_index = index.min(gallery.len().saturating_sub(1));
+
+                let _ = chat_view.update(cx, |_, cx| {
+                    cx.emit(ChatViewEvent::OpenImageLightbox(ImageLightboxRequest {
+                        images: gallery,
+                        initial_index,
+                    }));
+                });
+            }
+
+            true
+        }
+    }
+}
+
+fn bridge_images_to_gallery(images: &[HtmlBridgeImageItem]) -> Vec<ImageGalleryItem> {
+    images
+        .iter()
+        .map(|entry| ImageGalleryItem {
+            source: ImageSourceRef::data_uri(entry.src.clone()),
+            label: SharedString::from(entry.name.clone()),
+            alt: None,
+            authored_width_px: None,
+            authored_height_px: None,
+        })
+        .collect()
+}
+
+fn apply_reported_height(
+    key: &HtmlFrameKey,
+    request_gen: u64,
+    reported_height: f64,
+    cx: &mut App,
+) -> bool {
+    let now = now_ms();
+
+    let (decision, chat_view, instance_key) = {
+        let mgr = cx.global_mut::<GlobalHtmlWebViewManager>();
+
+        let Some(entry) = mgr.core.frames.get_mut(key) else {
+            return false;
+        };
+
+        if entry.request_gen != request_gen {
+            return false;
+        }
+
+        entry.pending_deferred_height = Some(reported_height);
+
+        let decision = entry.governor.decide(reported_height, now);
+        let chat_view = entry.chat_view.clone();
+        let instance_key = entry.instance_key.clone();
+
+        match decision {
+            HtmlRenderHeightDecision::Apply(applied) => {
+                entry.pending_deferred_height = None;
+                entry._height_defer_task = None;
+                entry.height_px = applied;
+
+                if let ManagedPhase::Ready(instance) = &entry.phase {
+                    instance.set_allow_internal_scroll(applied >= HTML_RENDER_MAX_HEIGHT);
+                }
+
+                if let Some(render_id) = entry.render_id.clone() {
+                    mgr.core.remember_height(&render_id, applied);
+                }
+            }
+            HtmlRenderHeightDecision::Defer { .. } | HtmlRenderHeightDecision::Ignore => {}
+        }
+
+        (decision, chat_view, instance_key)
+    };
+
+    match decision {
+        HtmlRenderHeightDecision::Apply(_) => {
+            notify_chat_view_row(&chat_view, &instance_key, cx);
+        }
+        HtmlRenderHeightDecision::Defer { retry_in_ms } => {
+            let defer_key = key.clone();
+            let delay = Duration::from_millis(retry_in_ms);
+
+            let task = cx.spawn(async move |cx| {
+                cx.background_executor().timer(delay).await;
+
+                cx.update(|cx| {
+                    if !cx.has_global::<GlobalHtmlWebViewManager>() {
+                        return;
+                    }
+
+                    let pending = cx
+                        .global::<GlobalHtmlWebViewManager>()
+                        .core
+                        .frames
+                        .get(&defer_key)
+                        .filter(|entry| entry.request_gen == request_gen)
+                        .and_then(|entry| entry.pending_deferred_height);
+
+                    if let Some(height) = pending {
+                        apply_reported_height(&defer_key, request_gen, height, cx);
+                    }
+                });
+            });
+
+            if let Some(entry) = cx
+                .global_mut::<GlobalHtmlWebViewManager>()
+                .core
+                .frames
+                .get_mut(key)
+                && entry.request_gen == request_gen
+            {
+                entry._height_defer_task = Some(task);
+            }
+        }
+        HtmlRenderHeightDecision::Ignore => {}
+    }
+
+    true
+}
+
+fn notify_chat_view_row(
+    chat_view: &WeakEntity<ChatView>,
+    instance_key: &SharedString,
+    cx: &mut App,
+) {
+    let key = instance_key.clone();
+    let weak = chat_view.clone();
+
+    cx.defer(move |cx| {
+        let _ = weak.update(cx, |view, cx| {
+            view.remeasure_html_preview_row(&key, cx);
+        });
+    });
+}
+
+/// Reloads an active HTML preview frame in place using the current host theme.
+pub fn reload_html_preview(owner_id: EntityId, instance_key: &SharedString, cx: &mut App) {
+    if !cx.has_global::<GlobalHtmlWebViewManager>() {
+        return;
+    }
+
+    let key = HtmlFrameKey {
+        owner_id,
+        instance_key: instance_key.clone(),
+    };
+
+    cx.update_global::<GlobalHtmlWebViewManager, _>(|mgr, cx| {
+        mgr.core.reload_key(&key, cx);
+    });
+}
+
+/// Immediately closes one preview instance and arms the global idle grace teardown timer if no
+/// active previews remain anywhere.
+pub fn close_html_preview(owner_id: EntityId, instance_key: &SharedString, cx: &mut App) -> bool {
+    if !cx.has_global::<GlobalHtmlWebViewManager>() {
+        return false;
+    }
+
+    let key = HtmlFrameKey {
+        owner_id,
+        instance_key: instance_key.clone(),
+    };
+
+    let removed = cx
+        .global_mut::<GlobalHtmlWebViewManager>()
+        .core
+        .close_key(&key);
+
+    if removed {
+        schedule_global_idle_teardown_if_empty(cx);
+    }
+
+    removed
+}
+
+/// Immediately destroys all preview instances owned by one `ChatView` entity (e.g. on `on_release`).
+pub fn release_owner_html_previews(owner_id: EntityId, cx: &mut App) {
+    if !cx.has_global::<GlobalHtmlWebViewManager>() {
+        return;
+    }
+
+    let removed = cx
+        .global_mut::<GlobalHtmlWebViewManager>()
+        .core
+        .release_matching(|entry| entry.owner_id == owner_id);
+
+    if removed {
+        schedule_global_idle_teardown_if_empty(cx);
+    }
+}
+
+/// Immediately destroys all preview instances belonging to `chat_id` (e.g. when closing,
+/// hibernating, or LRU-evicting a chat tab) and arms the idle grace timer when zero previews remain.
+pub fn release_chat_html_previews(chat_id: &ChatId, cx: &mut App) {
+    if !cx.has_global::<GlobalHtmlWebViewManager>() {
+        return;
+    }
+
+    let removed = cx
+        .global_mut::<GlobalHtmlWebViewManager>()
+        .core
+        .release_matching(|entry| &entry.chat_id == chat_id);
+
+    if removed {
+        schedule_global_idle_teardown_if_empty(cx);
+    }
+}
+
+/// Pushes updated theme CSS custom properties into all currently active WebViews in place.
+/// Zero-cost no-op when no previews are open.
+pub fn sync_html_webview_theme(cx: &mut App) {
+    if !cx.has_global::<GlobalHtmlWebViewManager>() {
+        return;
+    }
+
+    if cx
+        .global::<GlobalHtmlWebViewManager>()
+        .core
+        .frames
+        .is_empty()
+    {
+        return;
+    }
+
+    cx.update_global::<GlobalHtmlWebViewManager, _>(|mgr, cx| {
+        mgr.core.sync_theme(cx);
+    });
+}
+
+fn schedule_global_idle_teardown_if_empty(cx: &mut App) {
+    if !cx.has_global::<GlobalHtmlWebViewManager>() {
+        return;
+    }
+
+    let (should_schedule, grace, expected_gen) = {
+        let mgr = cx.global_mut::<GlobalHtmlWebViewManager>();
+
+        if !mgr.core.frames.is_empty() || mgr.core.runtime.is_none() {
+            return;
+        }
+
+        mgr.core.teardown_generation = mgr.core.teardown_generation.wrapping_add(1);
+
+        (true, mgr.core.idle_grace, mgr.core.teardown_generation)
+    };
+
+    if !should_schedule {
+        return;
+    }
+
+    let timer_task = cx.spawn(async move |cx| {
+        if !grace.is_zero() {
+            cx.background_executor().timer(grace).await;
+        }
+
+        cx.update(|cx| {
+            if cx.has_global::<GlobalHtmlWebViewManager>() {
+                cx.global_mut::<GlobalHtmlWebViewManager>()
+                    .core
+                    .complete_idle_teardown(expected_gen);
+            }
+        });
+    });
+
+    cx.global_mut::<GlobalHtmlWebViewManager>()
+        .core
+        .idle_teardown_task = Some(timer_task);
+}
+
+/// Returns true when a Markdown fenced code block language identifies an HTML document/snippet.
+pub fn is_html_language(language: Option<&SharedString>) -> bool {
+    language.is_some_and(|lang| {
+        let trimmed = lang.trim();
+
+        trimmed.eq_ignore_ascii_case("html") || trimmed.eq_ignore_ascii_case("htm")
+    })
+}
+
+/// Default initial height for previewed Markdown ```` ```html ```` fenced code blocks.
+pub const MARKDOWN_HTML_INITIAL_HEIGHT: u32 = HTML_RENDER_DEFAULT_HEIGHT;
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use gpui::{AppContext, TestAppContext, Window, WindowAppearance};
+    use nmd_ui::Theme;
+
+    use super::*;
+
+    static MOCK_INIT_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static MOCK_SHUTDOWN_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static MOCK_DESTROY_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static MOCK_EVAL_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static MOCK_RELOAD_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    fn reset_mock_counters() {
+        MOCK_INIT_CALLS.store(0, Ordering::SeqCst);
+        MOCK_SHUTDOWN_CALLS.store(0, Ordering::SeqCst);
+        MOCK_DESTROY_CALLS.store(0, Ordering::SeqCst);
+        MOCK_EVAL_CALLS.store(0, Ordering::SeqCst);
+        MOCK_RELOAD_CALLS.store(0, Ordering::SeqCst);
+    }
+
+    struct MockBackend;
+
+    struct MockRuntime;
+
+    struct MockInstance {
+        destroyed: bool,
+    }
+
+    impl PlatformWebViewBackend for MockBackend {
+        type Runtime = MockRuntime;
+
+        fn prepare_off_thread() -> Result<(), WebViewCreateError> {
+            Ok(())
+        }
+
+        fn init_runtime() -> Result<Self::Runtime, WebViewCreateError> {
+            MOCK_INIT_CALLS.fetch_add(1, Ordering::SeqCst);
+
+            Ok(MockRuntime)
+        }
+    }
+
+    impl PlatformWebViewRuntime for MockRuntime {
+        type Instance = MockInstance;
+
+        fn create_instance(
+            &mut self,
+            _params: WebViewCreateParams,
+            _window: &mut Window,
+            _cx: &mut App,
+        ) -> Result<Self::Instance, WebViewCreateError> {
+            Ok(MockInstance { destroyed: false })
+        }
+
+        fn shutdown(&mut self) {
+            MOCK_SHUTDOWN_CALLS.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    impl PlatformWebViewInstance for MockInstance {
+        fn native_view(&self) -> Option<NativeView> {
+            None
+        }
+
+        fn set_background(&self, _color: Hsla, _cx: &mut App) {}
+
+        fn set_allow_internal_scroll(&self, _allow: bool) {}
+
+        fn eval_script(&self, _script: &str) {
+            MOCK_EVAL_CALLS.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn reload(&self, _url: &str) {
+            MOCK_RELOAD_CALLS.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn destroy(&mut self) {
+            if !self.destroyed {
+                self.destroyed = true;
+
+                MOCK_DESTROY_CALLS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    fn insert_mock_frame(
+        mgr: &mut HtmlWebViewManagerCore<MockBackend>,
+        owner_id: EntityId,
+        chat_id: &str,
+        instance_key: &str,
+        render_id_hex: &str,
+    ) -> HtmlFrameKey {
+        mgr.cancel_idle_teardown();
+
+        let _ = mgr.evict_lru_if_needed();
+
+        if mgr.runtime.is_none() {
+            mgr.runtime = Some(MockBackend::init_runtime().expect("init mock runtime"));
+        }
+
+        let seq = mgr.next_lru_seq;
+
+        mgr.next_lru_seq += 1;
+
+        let render_id = HtmlRenderId::from(render_id_hex);
+
+        mgr.documents
+            .acquire(render_id.clone(), Arc::from("<html><body>ok</body></html>"));
+
+        let key = HtmlFrameKey {
+            owner_id,
+            instance_key: SharedString::from(instance_key.to_string()),
+        };
+
+        mgr.frames.insert(
+            key.clone(),
+            ManagedHtmlFrame {
+                chat_id: ChatId::from(chat_id),
+                owner_id,
+                instance_key: SharedString::from(instance_key.to_string()),
+                chat_view: WeakEntity::new_invalid(),
+                request_gen: seq,
+                phase: ManagedPhase::Ready(MockInstance { destroyed: false }),
+                render_id: Some(render_id.clone()),
+                registered_doc_id: Some(render_id),
+                raw_html: Some(SharedString::new_static("<html><body>ok</body></html>")),
+                height_px: HTML_RENDER_DEFAULT_HEIGHT,
+                governor: HtmlRenderHeightGovernor::new(),
+                pending_deferred_height: None,
+                last_link_open_at: None,
+                last_used_seq: seq,
+                _load_task: None,
+                _bridge_task: None,
+                _height_defer_task: None,
+            },
+        );
+
+        key
+    }
+
+    #[gpui::test]
+    fn lazy_runtime_tab_teardown_grace_period_and_lru_eviction(cx: &mut TestAppContext) {
+        reset_mock_counters();
+
+        cx.update(|cx| {
+            Theme::init(cx, WindowAppearance::Light);
+
+            let owner_a = cx.new(|_| ()).entity_id();
+            let owner_b = cx.new(|_| ()).entity_id();
+
+            let mut mgr = HtmlWebViewManagerCore::<MockBackend>::new(Duration::from_secs(60), 2);
+
+            // 1. Zero WebView runtime loaded before any preview opens.
+            assert!(!mgr.is_runtime_alive());
+            assert_eq!(mgr.active_count(), 0);
+            assert_eq!(MOCK_INIT_CALLS.load(Ordering::SeqCst), 0);
+
+            // Theme sync when 0 previews active must be a zero-cost no-op.
+            mgr.sync_theme(cx);
+
+            assert_eq!(MOCK_EVAL_CALLS.load(Ordering::SeqCst), 0);
+            assert!(!mgr.is_runtime_alive());
+
+            // 2. Manual preview lazily initializes runtime once.
+            let id1 = "a".repeat(64);
+            let id2 = "b".repeat(64);
+            let id3 = "c".repeat(64);
+
+            let key1 = insert_mock_frame(&mut mgr, owner_a, "chat-a", "row-1-html", &id1);
+
+            assert!(mgr.is_runtime_alive());
+            assert_eq!(mgr.active_count(), 1);
+            assert_eq!(mgr.documents.len(), 1);
+            assert_eq!(MOCK_INIT_CALLS.load(Ordering::SeqCst), 1);
+
+            let _key2 = insert_mock_frame(&mut mgr, owner_b, "chat-b", "row-2-html", &id2);
+
+            assert_eq!(mgr.active_count(), 2);
+            assert_eq!(MOCK_INIT_CALLS.load(Ordering::SeqCst), 1);
+
+            // Theme sync pushes script to both live views.
+            mgr.sync_theme(cx);
+
+            assert_eq!(MOCK_EVAL_CALLS.load(Ordering::SeqCst), 2);
+
+            // Reload invokes backend reload.
+            mgr.reload_key(&key1, cx);
+
+            assert_eq!(MOCK_RELOAD_CALLS.load(Ordering::SeqCst), 1);
+
+            // 3. Opening a 3rd preview with max=2 evicts LRU (`key1`).
+            let _key3 = insert_mock_frame(&mut mgr, owner_b, "chat-b", "row-3-html", &id3);
+
+            assert_eq!(mgr.active_count(), 2);
+            assert_eq!(MOCK_DESTROY_CALLS.load(Ordering::SeqCst), 1);
+            assert!(
+                mgr.peek(owner_a, &SharedString::new_static("row-1-html"))
+                    .is_none()
+            );
+
+            // 4. Closing chat-b immediately destroys all of chat-b's views and releases docs,
+            // while keeping the runtime warm until grace timer expires.
+            assert!(mgr.release_matching(|entry| entry.chat_id == ChatId::from("chat-b")));
+            assert_eq!(mgr.active_count(), 0);
+            assert_eq!(mgr.documents.len(), 0);
+            assert_eq!(MOCK_DESTROY_CALLS.load(Ordering::SeqCst), 3);
+            assert!(mgr.is_runtime_alive());
+            assert_eq!(MOCK_SHUTDOWN_CALLS.load(Ordering::SeqCst), 0);
+
+            // Simulate grace timer arming.
+            mgr.teardown_generation += 1;
+
+            let gen_before_reopen = mgr.teardown_generation;
+
+            // Re-opening a preview during grace window cancels teardown and reuses the runtime.
+            let _key4 = insert_mock_frame(&mut mgr, owner_a, "chat-a", "row-4-html", &id1);
+
+            mgr.complete_idle_teardown(gen_before_reopen);
+
+            assert!(mgr.is_runtime_alive());
+            assert_eq!(MOCK_SHUTDOWN_CALLS.load(Ordering::SeqCst), 0);
+            assert_eq!(MOCK_INIT_CALLS.load(Ordering::SeqCst), 1);
+
+            // Closing last tab and letting grace period expire destroys the WebView runtime.
+            assert!(mgr.release_matching(|entry| entry.chat_id == ChatId::from("chat-a")));
+            assert_eq!(mgr.active_count(), 0);
+
+            mgr.teardown_generation += 1;
+
+            let final_gen = mgr.teardown_generation;
+
+            mgr.complete_idle_teardown(final_gen);
+
+            assert!(!mgr.is_runtime_alive());
+            assert_eq!(MOCK_SHUTDOWN_CALLS.load(Ordering::SeqCst), 1);
+        });
+    }
+
+    #[test]
+    fn recognizes_html_markdown_fences_and_prepares_payloads() {
+        assert!(is_html_language(Some(&SharedString::new_static("html"))));
+        assert!(is_html_language(Some(&SharedString::new_static(" HTML "))));
+        assert!(is_html_language(Some(&SharedString::new_static("htm"))));
+        assert!(!is_html_language(Some(&SharedString::new_static("xml"))));
+        assert!(!is_html_language(None));
+
+        let prepared = prepare_html_payload_off_thread(
+            &HtmlFrameSource::MarkdownCode {
+                title: SharedString::new_static("HTML"),
+                code: SharedString::new_static("<div>Hello</div>"),
+                initial_height: MARKDOWN_HTML_INITIAL_HEIGHT,
+            },
+            None,
+        )
+        .expect("prepare markdown html");
+
+        assert!(
+            prepared
+                .bootstrapped_html
+                .contains(r#"<style id="nmd-theme">"#)
+        );
+        assert!(prepared.bootstrapped_html.contains("<div>Hello</div>"));
+        assert_eq!(prepared.render_id.as_str().len(), 64);
+    }
+}

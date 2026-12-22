@@ -1712,6 +1712,8 @@ impl AppState {
             .retain(|term| &term.workspace_id != workspace_id);
 
         for (chat_id, persisted) in &deleted_chats {
+            nmd_chat_ui::release_chat_html_previews(chat_id, cx);
+
             if !persisted {
                 self.runtime.discard_unpersisted_chat(chat_id, cx);
             } else {

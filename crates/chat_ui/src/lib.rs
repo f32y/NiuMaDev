@@ -56,6 +56,15 @@ pub use crate::highlight::{
     highlight_cache_stats, highlight_code_blocking, is_highlight_engine_loaded,
     peek_or_queue_code_highlight, resolve_syntax_theme,
 };
+pub use crate::html_frame::{
+    DEFAULT_HTML_WEBVIEW_IDLE_GRACE, HtmlDocumentLoader, HtmlFramePhase, HtmlFrameSnapshot,
+    HtmlFrameSource, HtmlPreviewAction, HtmlPreviewActionHandler, HtmlThemeSnapshot,
+    MARKDOWN_HTML_INITIAL_HEIGHT, MAX_ACTIVE_HTML_WEBVIEWS, NativeViewReserveHook,
+    active_html_webview_count, close_html_preview, configure_html_webview_host, is_html_language,
+    is_html_webview_runtime_alive, open_html_preview, peek_cached_html_height, peek_html_frame,
+    release_chat_html_previews, release_owner_html_previews, reload_html_preview,
+    sync_html_webview_theme, tool_html_render_toggle_key,
+};
 pub use crate::image_cache::{
     ImageActionNotice, ImageByteLoader, ImageContextMenuRequest, ImageGalleryItem,
     ImageLightboxRequest, ImageSourceRef, LoadedImageBytes, LocalFileStamp,
@@ -152,6 +161,7 @@ mod external_sync_banner;
 mod feed_card;
 mod grouper;
 mod highlight;
+mod html_frame;
 mod image_cache;
 mod input_history;
 mod lightbox;

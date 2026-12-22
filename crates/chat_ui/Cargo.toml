@@ -15,7 +15,9 @@ workspace = true
 [dependencies]
 base64.workspace = true
 chrono.workspace = true
+futures.workspace = true
 gpui.workspace = true
+hex.workspace = true
 image.workspace = true
 katex-native.workspace = true
 merman.workspace = true
@@ -29,9 +31,14 @@ pulldown-cmark.workspace = true
 resvg.workspace = true
 rustc-hash.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 smallvec.workspace = true
 syntect.workspace = true
 two-face.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+objc2.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

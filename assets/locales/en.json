@@ -997,6 +997,18 @@
     "expand": "Expand diagram",
     "fallback_notice": "Could not render Mermaid diagram; showing source instead."
   },
+  "html_preview": {
+    "preview_btn": "Preview",
+    "hide_btn": "Hide",
+    "code_tab": "Code",
+    "preview_tab": "Preview",
+    "reload": "Reload preview",
+    "copy_source": "Copy HTML source",
+    "loading": "Loading HTML preview...",
+    "unavailable_title": "Inline HTML preview unavailable",
+    "failed_title": "Could not load HTML preview",
+    "retry": "Retry"
+  },
   "math": {
     "title": "LaTeX",
     "formula_tab": "Formula",

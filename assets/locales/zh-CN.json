@@ -997,6 +997,18 @@
     "expand": "放大查看",
     "fallback_notice": "无法渲染该 Mermaid 图表，已切换为源码显示。"
   },
+  "html_preview": {
+    "preview_btn": "预览",
+    "hide_btn": "收起",
+    "code_tab": "源码",
+    "preview_tab": "预览",
+    "reload": "重新加载",
+    "copy_source": "复制 HTML 源码",
+    "loading": "正在加载 HTML 预览...",
+    "unavailable_title": "暂不支持内嵌 HTML 预览",
+    "failed_title": "无法加载 HTML 预览",
+    "retry": "重试"
+  },
   "math": {
     "title": "LaTeX",
     "formula_tab": "公式",

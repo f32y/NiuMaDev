@@ -27,6 +27,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{App, AssetSource, Result, SharedString, WindowAppearance, frame_stats};
@@ -206,6 +207,13 @@ fn run_application(started_at: Instant, data_dir: PathBuf) {
         app_state::sync_ui_labels(cx);
         menus::register_app_actions(cx);
         shortcuts::apply_keybindings(&BTreeMap::new(), cx);
+
+        // Stores lightweight shortcut reservation hook only; never loads WebKit/WebView2 at startup.
+        nmd_chat_ui::configure_html_webview_host(
+            None,
+            Some(Rc::new(shortcuts::reserve_html_webview_actions)),
+            cx,
+        );
 
         let updates_dir = data_dir.join("updates");
 

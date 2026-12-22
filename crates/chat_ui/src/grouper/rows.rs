@@ -7,8 +7,8 @@ use gpui::SharedString;
 use nmd_base::id::{BackgroundTaskId, ChatId, TranscriptItemId};
 use nmd_protocol::chat::{
     ArtifactKind, ArtifactStatus, BackgroundTaskKind, BackgroundTaskStatus, BlobRef, FileReference,
-    NoticeKind, NoticeLevel, PlanStep, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
-    SubagentSummary, ToolCallKind, ToolCallStatus, TurnOutcome,
+    HtmlRenderRef, NoticeKind, NoticeLevel, PlanStep, QuestionAnswerOutcome,
+    QuestionAnswerReceiptEntry, SubagentSummary, ToolCallKind, ToolCallStatus, TurnOutcome,
 };
 use nmd_ui::FileIconId;
 
@@ -122,6 +122,7 @@ pub struct WorkGroupRow {
     pub focus_label: SharedString,
     pub semantic_groups: Vec<SemanticWorkGroup>,
     pub viewed_images: Vec<WorkGroupViewedImage>,
+    pub html_renders: Vec<HtmlRenderRef>,
     pub plan_completed: usize,
     pub plan_total: usize,
     pub plan_steps: Vec<PlanStep>,

@@ -6,10 +6,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ObjectFit, ParentElement, SharedString, StatefulInteractiveElement,
-    StrikethroughStyle, Styled, StyledImage, StyledText, UnderlineStyle, Window, div, img, px,
-    transparent_black,
+    AnyElement, App, ClickEvent, EntityId, FontStyle, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, SharedString,
+    StatefulInteractiveElement, StrikethroughStyle, Styled, StyledImage, StyledText,
+    UnderlineStyle, Window, div, img, px, transparent_black,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::BlobRef;
@@ -29,6 +29,10 @@ use super::{
 use crate::cache_util::ContentDigest;
 use crate::diff_stats::short_display_path;
 use crate::highlight::{HighlightRequest, peek_or_queue_code_highlight_with_digest};
+use crate::html_frame::{
+    HtmlFramePhase, HtmlFrameSource, HtmlPreviewAction, HtmlPreviewActionHandler,
+    MARKDOWN_HTML_INITIAL_HEIGHT, is_html_language, peek_html_frame, render_html_preview_body,
+};
 use crate::image_cache::{
     ImageContextMenuHandler, ImageDecodeRequest, ImageGalleryItem, ImageOpenHandler,
     ImageSourceRef, InlineImageRenderOpts, MarkdownImageTarget, classify_markdown_image_shared,
@@ -66,6 +70,15 @@ pub struct MarkdownRenderContext<'a> {
     pub on_open_mermaid: Option<MermaidOpenHandler>,
     pub on_open_url: Option<CodeBlockActionHandler>,
     pub on_open_file: Option<CodeBlockActionHandler>,
+    /// Owning `ChatView` entity ID used to look up active inline HTML WebView snapshots.
+    /// Left `None` in constrained secondary hosts (`SubagentCard`, `QuestionCard`, table cells)
+    /// where embedding native OS WebViews inside nested scroll areas is unsupported.
+    pub html_preview_owner: Option<EntityId>,
+    /// Dedicated lifecycle handler (`Open` / `Close` / `Reload` with `HtmlFrameSource`).
+    /// Kept separate from `on_toggle_markdown_view` because HTML previews require payload metadata
+    /// and reload actions beyond a boolean toggle, while still reusing `markdown_view_toggles` and
+    /// `remeasure_row_by_prefix` for state storage and targeted row invalidation.
+    pub on_html_preview_action: Option<HtmlPreviewActionHandler>,
 }
 
 impl MarkdownRenderContext<'_> {
@@ -210,6 +223,24 @@ fn render_markdown_block(
                     ctx,
                     theme,
                     pending,
+                    cx,
+                )
+            } else if *is_closed
+                && is_html_language(language.as_ref())
+                && ctx.on_html_preview_action.is_some()
+            {
+                render_html_code_block(
+                    language.as_ref(),
+                    code,
+                    collapsed_preview.as_ref(),
+                    *content_digest,
+                    *collapsed_digest,
+                    *line_count,
+                    block_idx,
+                    fade,
+                    ctx,
+                    theme,
+                    pending.highlights,
                     cx,
                 )
             } else {
@@ -1401,6 +1432,274 @@ fn render_code_block(
     card.into_any_element()
 }
 
+/// Renders a closed Markdown ```` ```html ```` code block that defaults to syntax-highlighted
+/// source code (zero WebView loaded) with a manual `Code | Preview` toggle pill.
+#[allow(clippy::too_many_arguments)]
+fn render_html_code_block(
+    language: Option<&SharedString>,
+    code: &SharedString,
+    collapsed_preview: Option<&SharedString>,
+    content_digest: ContentDigest,
+    collapsed_digest: Option<ContentDigest>,
+    line_count: usize,
+    block_idx: usize,
+    fade: Option<StreamFadeBinding<'_>>,
+    ctx: &MarkdownRenderContext<'_>,
+    theme: &Theme,
+    pending_highlights: &mut Vec<HighlightRequest>,
+    cx: &App,
+) -> AnyElement {
+    let preview_key = SharedString::from(format!("{}-md-html-{block_idx}", ctx.row_key));
+    let code_key = code_block_key(ctx.row_key, block_idx);
+    let show_preview = ctx.has_view_toggle(&preview_key);
+    let hover_bg = theme.bg_control_hover;
+
+    let lang_label = language
+        .cloned()
+        .unwrap_or_else(|| SharedString::new_static("html"));
+
+    let code_tab = render_mode_tab_pill(
+        SharedString::from(format!("{preview_key}-tab-code")),
+        format!("{}-md-html-code-tab-{block_idx}", ctx.row_key),
+        tr!(cx, "html_preview.code_tab"),
+        !show_preview,
+        show_preview
+            .then_some(ctx.on_html_preview_action.as_ref())
+            .flatten()
+            .map(|cb| {
+                let cb = Rc::clone(cb);
+                let key = preview_key.clone();
+
+                Rc::new(move |window: &mut Window, cx: &mut App| {
+                    cb(HtmlPreviewAction::Close { key: key.clone() }, window, cx);
+                }) as ModeTabActivateHandler
+            }),
+        theme,
+    );
+
+    let preview_tab = render_mode_tab_pill(
+        SharedString::from(format!("{preview_key}-tab-preview")),
+        format!("{}-md-html-preview-tab-{block_idx}", ctx.row_key),
+        tr!(cx, "html_preview.preview_tab"),
+        show_preview,
+        (!show_preview)
+            .then_some(ctx.on_html_preview_action.as_ref())
+            .flatten()
+            .map(|cb| {
+                let cb = Rc::clone(cb);
+                let key = preview_key.clone();
+
+                let source = HtmlFrameSource::MarkdownCode {
+                    title: lang_label.clone(),
+                    code: code.clone(),
+                    initial_height: MARKDOWN_HTML_INITIAL_HEIGHT,
+                };
+
+                Rc::new(move |window: &mut Window, cx: &mut App| {
+                    cb(
+                        HtmlPreviewAction::Open {
+                            key: key.clone(),
+                            source: source.clone(),
+                        },
+                        window,
+                        cx,
+                    );
+                }) as ModeTabActivateHandler
+            }),
+        theme,
+    );
+
+    let mode_tabs = div()
+        .flex()
+        .items_center()
+        .gap(px(2.0))
+        .p(px(2.0))
+        .rounded(px(7.0))
+        .bg(theme.bg_canvas)
+        .border_1()
+        .border_color(theme.border_subtle)
+        .child(code_tab)
+        .child(preview_tab);
+
+    let copy_btn = render_code_copy_button(
+        SharedString::from(format!("{code_key}-copy")),
+        code.clone(),
+        show_preview,
+        ctx,
+        theme,
+        cx,
+    );
+
+    let mut right_controls = div().flex().items_center().gap(px(6.0)).child(mode_tabs);
+
+    if show_preview {
+        let snapshot = ctx
+            .html_preview_owner
+            .and_then(|owner_id| peek_html_frame(owner_id, &preview_key, cx));
+
+        let is_ready = snapshot
+            .as_ref()
+            .is_some_and(|s| matches!(s.phase, HtmlFramePhase::Ready(_)));
+
+        if is_ready && let Some(handler) = ctx.on_html_preview_action.as_ref().map(Rc::clone) {
+            let reload_key = preview_key.clone();
+
+            right_controls = right_controls.child(
+                div()
+                    .id(SharedString::from(format!("{preview_key}-reload")))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(22.0))
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .tooltip(tooltip_text(tr!(cx, "html_preview.reload")))
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+
+                        handler(
+                            HtmlPreviewAction::Reload {
+                                key: reload_key.clone(),
+                            },
+                            window,
+                            cx,
+                        );
+                    })
+                    .child(
+                        Icon::new(IconName::RotateCcw)
+                            .size(px(12.5))
+                            .color(theme.fg_muted),
+                    ),
+            );
+        }
+
+        right_controls = right_controls.child(copy_btn);
+
+        let retry_source = HtmlFrameSource::MarkdownCode {
+            title: lang_label.clone(),
+            code: code.clone(),
+            initial_height: MARKDOWN_HTML_INITIAL_HEIGHT,
+        };
+
+        let body = render_html_preview_body(
+            &preview_key,
+            snapshot,
+            MARKDOWN_HTML_INITIAL_HEIGHT as f32,
+            retry_source,
+            ctx.on_html_preview_action.as_ref(),
+            theme,
+            cx,
+        );
+
+        return div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(theme.border_subtle)
+            .bg(theme.bg_canvas)
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(34.0))
+                    .px(px(12.0))
+                    .bg(theme.bg_panel)
+                    .border_b_1()
+                    .border_color(theme.border_subtle)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.fg_muted)
+                            .child(
+                                Icon::new(IconName::Globe)
+                                    .size(px(12.5))
+                                    .color(theme.accent),
+                            )
+                            .child(lang_label),
+                    )
+                    .child(right_controls),
+            )
+            .child(body)
+            .into_any_element();
+    }
+
+    let wrap_btn = render_code_wrap_button(
+        SharedString::from(format!("{code_key}-wrap")),
+        code_key.clone(),
+        false,
+        ctx,
+        theme,
+        cx,
+    );
+
+    right_controls = right_controls.child(render_code_header_actions(wrap_btn, copy_btn));
+
+    let code_body = render_code_body_section(
+        language,
+        code,
+        collapsed_preview,
+        content_digest,
+        collapsed_digest,
+        line_count,
+        true,
+        block_idx,
+        "scroll",
+        fade,
+        ctx,
+        theme,
+        pending_highlights,
+        cx,
+    );
+
+    let mut card = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(theme.border_subtle)
+        .bg(theme.bg_code)
+        .overflow_hidden()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .h(px(34.0))
+                .px(px(12.0))
+                .border_b_1()
+                .border_color(theme.border_subtle)
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.fg_muted)
+                        .child(lang_label),
+                )
+                .child(right_controls),
+        )
+        .child(code_body.body);
+
+    if let Some(footer) = code_body.footer {
+        card = card.child(footer);
+    }
+
+    card.into_any_element()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_mermaid_block(
     code: &SharedString,
@@ -2351,13 +2650,14 @@ fn render_code_wrap_button(
     Some(btn.into_any_element())
 }
 
-fn render_mode_tab_button(
+type ModeTabActivateHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+fn render_mode_tab_pill(
     id: SharedString,
     debug_id: String,
     label: SharedString,
     active: bool,
-    block_key: SharedString,
-    on_toggle: Option<&CodeBlockActionHandler>,
+    on_activate: Option<ModeTabActivateHandler>,
     theme: &Theme,
 ) -> AnyElement {
     let hover_fg = theme.fg_primary;
@@ -2391,7 +2691,7 @@ fn render_mode_tab_button(
         .hover(move |s| s.text_color(hover_fg))
         .child(label);
 
-    if !active && let Some(on_toggle) = on_toggle.map(Rc::clone) {
+    if !active && let Some(on_activate) = on_activate {
         btn = btn
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
@@ -2400,11 +2700,31 @@ fn render_mode_tab_button(
             .on_click(move |_event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
 
-                on_toggle(block_key.clone(), window, cx);
+                on_activate(window, cx);
             });
     }
 
     btn.into_any_element()
+}
+
+fn render_mode_tab_button(
+    id: SharedString,
+    debug_id: String,
+    label: SharedString,
+    active: bool,
+    block_key: SharedString,
+    on_toggle: Option<&CodeBlockActionHandler>,
+    theme: &Theme,
+) -> AnyElement {
+    let on_activate = (!active).then_some(on_toggle).flatten().map(|cb| {
+        let cb = Rc::clone(cb);
+
+        Rc::new(move |window: &mut Window, cx: &mut App| {
+            cb(block_key.clone(), window, cx);
+        }) as ModeTabActivateHandler
+    });
+
+    render_mode_tab_pill(id, debug_id, label, active, on_activate, theme)
 }
 
 #[allow(clippy::too_many_arguments)]

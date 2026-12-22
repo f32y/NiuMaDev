@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gpui::{
     Action, AnyView, App, AppContext, Global, KeyBinding, KeyBindingContextPredicate, Keystroke,
-    OperatingSystem, SharedString, Window, actions,
+    NativeView, OperatingSystem, SharedString, Window, actions,
 };
 use nmd_storage::preferences::SendShortcut;
 use nmd_terminal_ui::bind_terminal_keys;
@@ -684,4 +684,40 @@ pub fn find_shortcut_conflicts(
     }
 
     conflicts
+}
+
+/// Reserves shell-level navigation and window actions on an embedded HTML `NativeView` so a
+/// focused WebView never swallows critical host shortcuts (closing/switching tabs, quick search,
+/// find in chat, sidebar toggles, zoom, or quit).
+pub fn reserve_html_webview_actions(view: &NativeView) {
+    view.reserve_action::<Quit>();
+    view.reserve_action::<Hide>();
+    view.reserve_action::<CloseWindow>();
+    view.reserve_action::<Minimize>();
+    view.reserve_action::<ToggleFullScreen>();
+    view.reserve_action::<CloseTab>();
+    view.reserve_action::<PrevTab>();
+    view.reserve_action::<NextTab>();
+    view.reserve_action::<SelectTab1>();
+    view.reserve_action::<SelectTab2>();
+    view.reserve_action::<SelectTab3>();
+    view.reserve_action::<SelectTab4>();
+    view.reserve_action::<SelectTab5>();
+    view.reserve_action::<SelectTab6>();
+    view.reserve_action::<SelectTab7>();
+    view.reserve_action::<SelectTab8>();
+    view.reserve_action::<SelectTab9>();
+    view.reserve_action::<QuickSearch>();
+    view.reserve_action::<FindInChat>();
+    view.reserve_action::<OpenSettings>();
+    view.reserve_action::<NewChat>();
+    view.reserve_action::<NewTerminal>();
+    view.reserve_action::<ToggleSidebar>();
+    view.reserve_action::<ToggleRightSidebar>();
+    view.reserve_action::<ToggleTerminalDrawer>();
+    view.reserve_action::<ZoomIn>();
+    view.reserve_action::<ZoomOut>();
+    view.reserve_action::<ZoomReset>();
+    view.reserve_action::<NavigateBack>();
+    view.reserve_action::<NavigateForward>();
 }

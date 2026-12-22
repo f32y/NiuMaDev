@@ -355,6 +355,8 @@ impl AppState {
     pub fn hibernate_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
         self.pending_warm_chats.remove(chat_id);
 
+        nmd_chat_ui::release_chat_html_previews(chat_id, cx);
+
         if self.is_chat_persisted(chat_id) {
             self.runtime.hibernate_chat(chat_id, cx);
         } else {
@@ -521,6 +523,8 @@ impl AppState {
         // Preserve any bound bottom terminal drawer across `/new` and `/clear` resets.
         self.rebind_or_destroy_chat_drawers(chat_id, &summary.chat_id);
 
+        nmd_chat_ui::release_chat_html_previews(chat_id, cx);
+
         self.replace_workspace_tab_key(
             &summary.workspace_id,
             &chat_tab_order_key(chat_id),
@@ -581,6 +585,8 @@ impl AppState {
         for chat_id in &target_ids {
             self.pending_warm_chats.remove(chat_id);
 
+            nmd_chat_ui::release_chat_html_previews(chat_id, cx);
+
             if self.is_chat_persisted(chat_id) {
                 self.runtime.hibernate_chat(chat_id, cx);
             } else {
@@ -623,7 +629,7 @@ impl AppState {
             self.runtime.discard_unpersisted_chat(chat_id, cx);
         }
 
-        self.remove_open_chat_from_shell(chat_id);
+        self.remove_open_chat_from_shell(chat_id, cx);
 
         self.persist_desktop_ui(DesktopUiStatePatch {
             active_workspace_id: FieldPatch::from_option(self.active_workspace_id.clone()),
@@ -667,7 +673,7 @@ impl AppState {
                 self.runtime.discard_unpersisted_chat(chat_id, cx);
             }
 
-            self.remove_open_chat_from_shell(chat_id);
+            self.remove_open_chat_from_shell(chat_id, cx);
         }
 
         for term_id in &target_term_ids {
@@ -748,7 +754,7 @@ impl AppState {
     pub fn archive_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) -> Result<()> {
         self.ensure_chat_persisted(chat_id);
         self.runtime.archive_chat(chat_id, cx);
-        self.remove_open_chat_from_shell(chat_id);
+        self.remove_open_chat_from_shell(chat_id, cx);
 
         self.persist_desktop_ui(DesktopUiStatePatch {
             active_workspace_id: FieldPatch::from_option(self.active_workspace_id.clone()),
@@ -1099,7 +1105,7 @@ impl AppState {
         }
 
         self.cleanup_right_panel_for_chat(chat_id);
-        self.remove_open_chat_from_shell(chat_id);
+        self.remove_open_chat_from_shell(chat_id, cx);
 
         self.persist_desktop_ui(DesktopUiStatePatch {
             active_workspace_id: FieldPatch::from_option(self.active_workspace_id.clone()),
@@ -1338,15 +1344,18 @@ impl AppState {
         }
     }
 
-    pub(super) fn remove_open_chat_from_shell(&mut self, chat_id: &ChatId) {
+    pub(super) fn remove_open_chat_from_shell(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
         let workspace_id = self
             .chats
             .iter()
             .find(|chat| &chat.chat_id == chat_id)
             .map(|chat| chat.workspace_id.clone());
 
-        // Destroy any bound terminal drawer when a chat tab is closed, archived, or deleted.
+        // Destroy any bound terminal drawer and inline HTML WebViews when a chat tab is closed,
+        // archived, or deleted.
         self.destroy_chat_drawers(chat_id);
+
+        nmd_chat_ui::release_chat_html_previews(chat_id, cx);
 
         self.chats.retain(|chat| &chat.chat_id != chat_id);
         self.drafts.remove(chat_id);

@@ -773,6 +773,9 @@ fn render_subagent_preview_body(
             on_open_mermaid: None,
             on_open_url: ctx.on_open_url.as_ref().map(Rc::clone),
             on_open_file: None,
+            // Inline native WebViews are disabled inside compact nested ScrollAreas.
+            html_preview_owner: None,
+            on_html_preview_action: None,
         };
 
         body = body.child(

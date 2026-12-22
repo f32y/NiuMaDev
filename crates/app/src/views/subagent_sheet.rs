@@ -11,11 +11,11 @@ use gpui::{
 use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_chat::SubagentStreamHandle;
 use nmd_chat_ui::{
-    ChatTranscriptHost, ChatView, ChatViewEvent, ImageByteLoader, PromptCardsPanel,
-    PromptCardsPanelEvent, PromptCardsPanelStyle, SubagentHeaderHandlers, SubagentHeaderProps,
-    SubagentMetadataBar, SubagentSwitcherHandlers, SubagentSwitcherProps, SubagentTreeGroupSet,
-    display_subagent_label, render_cross_agent_needs_you_banner, render_subagent_sheet_header,
-    render_subagent_tree_switcher,
+    ChatTranscriptHost, ChatView, ChatViewEvent, HtmlDocumentLoader, ImageByteLoader,
+    PromptCardsPanel, PromptCardsPanelEvent, PromptCardsPanelStyle, SubagentHeaderHandlers,
+    SubagentHeaderProps, SubagentMetadataBar, SubagentSwitcherHandlers, SubagentSwitcherProps,
+    SubagentTreeGroupSet, display_subagent_label, render_cross_agent_needs_you_banner,
+    render_subagent_sheet_header, render_subagent_tree_switcher,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
@@ -67,6 +67,7 @@ pub(crate) struct SubagentSheetInit {
     pub workspace_name: SharedString,
     pub workspace_root: Option<SharedString>,
     pub image_loader: Option<ImageByteLoader>,
+    pub html_loader: Option<HtmlDocumentLoader>,
     pub chat_width: ChatWidthPreference,
     pub frame_rate_limit: FrameRateLimit,
     pub auto_load_external_images: bool,
@@ -134,6 +135,7 @@ impl SubagentSheet {
         let workspace_name = init.workspace_name.clone();
         let workspace_root = init.workspace_root.clone();
         let image_loader = init.image_loader.clone();
+        let html_loader = init.html_loader.clone();
         let chat_width = init.chat_width;
         let frame_rate_limit = init.frame_rate_limit;
         let auto_load_external_images = init.auto_load_external_images;
@@ -150,6 +152,10 @@ impl SubagentSheet {
 
             if let Some(loader) = image_loader {
                 view.set_image_loader(loader);
+            }
+
+            if let Some(loader) = html_loader {
+                view.set_html_loader(loader);
             }
 
             view.set_frame_rate_limit(frame_rate_limit, cx);

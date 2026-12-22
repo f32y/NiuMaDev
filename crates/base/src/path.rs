@@ -105,6 +105,73 @@ pub fn is_local_absolute_path(path: &str) -> bool {
         || is_windows_drive_path(clean)
 }
 
+/// Returns true when `raw` targets a UNC/network share, NT device namespace, NUL-containing path,
+/// or reserved Windows DOS device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0-9`, `LPT0-9`, `CONIN$`,
+/// `CONOUT$`).
+pub fn is_network_or_device_path(raw: &str) -> bool {
+    if raw.contains('\0') {
+        return true;
+    }
+
+    let trimmed = raw.trim();
+
+    if trimmed.starts_with("\\\\")
+        || trimmed.starts_with("//")
+        || trimmed.starts_with(r"\?")
+        || trimmed.starts_with(r"\.")
+    {
+        return true;
+    }
+
+    let normalized = trimmed.replace('\\', "/");
+
+    let base = normalized
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches([' ', '.']);
+
+    let stem = base.split('.').next().unwrap_or("");
+
+    is_windows_device_stem(stem)
+}
+
+fn is_windows_device_stem(stem: &str) -> bool {
+    if stem.eq_ignore_ascii_case("con")
+        || stem.eq_ignore_ascii_case("prn")
+        || stem.eq_ignore_ascii_case("aux")
+        || stem.eq_ignore_ascii_case("nul")
+        || stem.eq_ignore_ascii_case("conin$")
+        || stem.eq_ignore_ascii_case("conout$")
+    {
+        return true;
+    }
+
+    let rest = if let Some(tail) = strip_ascii_prefix(stem, "com") {
+        tail
+    } else if let Some(tail) = strip_ascii_prefix(stem, "lpt") {
+        tail
+    } else {
+        return false;
+    };
+
+    let mut chars = rest.chars();
+
+    matches!(
+        (chars.next(), chars.next()),
+        (Some('0'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}'), None)
+    )
+}
+
+/// Strips an ASCII case-insensitive prefix from `input`, returning the remaining slice.
+pub fn strip_ascii_prefix<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
+    if starts_with_ignore_ascii_case(input, prefix) {
+        Some(&input[prefix.len()..])
+    } else {
+        None
+    }
+}
+
 /// Decodes a local `file://` URI (`file:///...`, `file://localhost/...`, or `file://C:/...`)
 /// into a filesystem path, percent-decoding UTF-8 sequences (including `%20` and `%3A`) and
 /// stripping any leading slash before a Windows drive letter.
@@ -547,5 +614,25 @@ mod tests {
             relative_path_within_root(r"\\?\C:\Projects\Demo\src\lib.rs", r"C:\Projects\Demo"),
             Some("src/lib.rs".to_string())
         );
+    }
+
+    #[test]
+    fn rejects_network_and_windows_device_paths() {
+        assert!(is_network_or_device_path(r"\\server\share\file.html"));
+        assert!(is_network_or_device_path("//server/share/file.html"));
+        assert!(is_network_or_device_path(r"\?\C:\Projects\Demo\file.html"));
+        assert!(is_network_or_device_path(r"\.\PhysicalDrive0"));
+        assert!(is_network_or_device_path("/tmp/bad\0.html"));
+        assert!(is_network_or_device_path(r"C:\Projects\Demo\NUL.html"));
+        assert!(is_network_or_device_path(r"C:\Projects\Demo\con"));
+        assert!(is_network_or_device_path("/tmp/COM1.png"));
+        assert!(is_network_or_device_path("/tmp/lpt\u{00B2}.html"));
+        assert!(is_network_or_device_path(r"C:\Projects\Demo\CONIN$.txt"));
+
+        assert!(!is_network_or_device_path("/tmp/report.html"));
+        assert!(!is_network_or_device_path(r"C:\Projects\Demo\console.html"));
+        assert!(!is_network_or_device_path(
+            r"C:\Projects\Demo\null_check.png"
+        ));
     }
 }

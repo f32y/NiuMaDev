@@ -429,6 +429,9 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         self.drafts.remove(side_chat_id);
+
+        nmd_chat_ui::release_chat_html_previews(side_chat_id, cx);
+
         self.runtime.delete_chat_record(side_chat_id, cx);
 
         let Some(panel) = self.right_panels.get_mut(parent_chat_id) else {

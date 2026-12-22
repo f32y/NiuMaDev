@@ -4,8 +4,9 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div, px,
+    AnyElement, App, ClickEvent, EntityId, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText,
+    Window, div, px,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::{ToolCallKind, ToolCallStatus, ToolDiffChangeKind, TurnOutcome};
@@ -22,6 +23,10 @@ use crate::grouper::{
     SemanticWorkGroup, WorkGroupRow, WorkGroupViewedImageSource, WorkStep, format_elapsed_duration,
 };
 use crate::highlight::HighlightRequest;
+use crate::html_frame::{
+    HtmlPreviewActionHandler, peek_cached_html_height, peek_html_frame,
+    render_tool_html_render_card, tool_html_render_toggle_key,
+};
 use crate::image_cache::{
     ImageContextMenuHandler, ImageDecodeRequest, ImageGalleryItem, ImageOpenHandler,
     ViewedImageStripItem, render_image_thumbnail_strip_with_epoch, render_viewed_images_strip,
@@ -74,6 +79,7 @@ pub type WorkCopyHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
 pub struct WorkGroupRenderContext<'a> {
     pub now_ms: u64,
+    pub owner_id: Option<EntityId>,
     pub workspace_root: Option<&'a str>,
     pub local_media_epoch: u64,
     pub expanded_groups: &'a AnimatedDisclosureSet,
@@ -81,6 +87,7 @@ pub struct WorkGroupRenderContext<'a> {
     pub semantic_groups: &'a AnimatedDisclosureSet,
     pub expanded_steps: &'a AnimatedDisclosureSet,
     pub expanded_diff_bodies: &'a HashSet<SharedString>,
+    pub markdown_view_toggles: Option<&'a HashSet<SharedString>>,
     pub selection: Option<&'a SelectionRenderContext<'a>>,
     pub stream_fade: Option<StreamFadeLookup<'a>>,
     pub on_toggle_group: Option<WorkToggleHandler>,
@@ -93,6 +100,9 @@ pub struct WorkGroupRenderContext<'a> {
     pub on_reveal_file: Option<WorkCopyHandler>,
     pub on_open_image: Option<ImageOpenHandler>,
     pub on_image_context_menu: Option<ImageContextMenuHandler>,
+    /// Dedicated lifecycle handler (`Open` / `Close` / `Reload` with `HtmlFrameSource`) for
+    /// built-in `html_render` artifact cards; state toggles reuse `markdown_view_toggles`.
+    pub on_html_preview_action: Option<HtmlPreviewActionHandler>,
 }
 
 /// Renders a frameless 3-state WorkGroup (Streaming shimmer single line with unmounted children,
@@ -346,6 +356,51 @@ pub fn render_work_group(
                     )),
             );
         }
+    }
+
+    // Keep built-in `html_render` artifact cards visible below the step tree in both collapsed
+    // and expanded states. Cards default to an unloaded placeholder until manually previewed.
+    if !row.html_renders.is_empty() {
+        let html_selector = row.key.clone();
+
+        let mut stack = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .w_full()
+            .pt(px(8.0))
+            .debug_selector(move || format!("work-group-html-renders:{html_selector}"));
+
+        for render in &row.html_renders {
+            let toggle_key =
+                tool_html_render_toggle_key(row.key.as_ref(), render.render_id.as_str());
+
+            let is_open = ctx
+                .markdown_view_toggles
+                .is_some_and(|set| set.contains(&toggle_key));
+
+            let snapshot = if is_open {
+                ctx.owner_id
+                    .and_then(|owner_id| peek_html_frame(owner_id, &toggle_key, cx))
+            } else {
+                None
+            };
+
+            let cached_height = peek_cached_html_height(&render.render_id, cx);
+
+            stack = stack.child(render_tool_html_render_card(
+                row.key.as_ref(),
+                render,
+                is_open,
+                snapshot,
+                cached_height,
+                ctx.on_html_preview_action.as_ref(),
+                ctx.on_copy_output.as_ref(),
+                cx,
+            ));
+        }
+
+        root = root.child(stack);
     }
 
     root.into_any_element()
