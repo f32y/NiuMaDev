@@ -3,11 +3,12 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use anyhow::Result;
 use gpui::{
-    AppContext, ClipboardItem, Context, Entity, Focusable, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Styled, Subscription, div, px,
+    AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, SharedString, Styled, Subscription, div, px,
 };
-use nmd_base::id::{TerminalId, TerminalProfileId, WorkspaceId};
+use nmd_base::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_base::path::parse_file_uri_to_local_path;
 use nmd_i18n::tr;
 use nmd_protocol::terminal::TerminalPreferencesPatch;
@@ -41,15 +42,18 @@ pub(super) struct HostedTerminal {
 }
 
 impl WorkspaceView {
-    pub(super) fn prune_hosted_terminals(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn prune_hosted_terminals(&mut self, cx: &mut Context<Self>) -> bool {
         let store = self.store.read(cx);
         let terminals = store.terminals();
+        let prev_hosted = self.hosted_terminals.len();
 
         self.hosted_terminals
             .retain(|id, _| terminals.iter().any(|t| &t.id == id && !t.hibernated));
 
         self.terminal_pending
             .retain(|id, _| terminals.iter().any(|t| &t.id == id && !t.hibernated));
+
+        self.hosted_terminals.len() != prev_hosted
     }
 
     pub(super) fn visible_terminal_summary(&self) -> Option<TerminalSummary> {
@@ -634,9 +638,7 @@ impl WorkspaceView {
                     .and_then(|summary| summary.drawer_chat_id().cloned());
 
                 if let Some(chat_id) = chat_id {
-                    let result = self
-                        .store
-                        .update(cx, |store, cx| store.close_chat_drawer(&chat_id, cx));
+                    let result = self.close_chat_drawer_and_restore_focus(term_id, &chat_id, cx);
 
                     if let Err(err) = result {
                         self.overlays
@@ -645,6 +647,72 @@ impl WorkspaceView {
                 }
             }
         }
+    }
+
+    fn close_chat_drawer_and_restore_focus(
+        &mut self,
+        terminal_id: &TerminalId,
+        chat_id: &ChatId,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let closing_focus = (self.active_chat_id.as_ref() == Some(chat_id)
+            && self.terminal_drawer_open)
+            .then(|| {
+                self.hosted_terminals.get(terminal_id).map(|hosted| {
+                    let pane = hosted.pane.read(cx);
+
+                    (pane.is_focused(), pane.focus_handle(cx))
+                })
+            })
+            .flatten();
+
+        let result = self
+            .store
+            .update(cx, |store, cx| store.close_chat_drawer(chat_id, cx));
+
+        if result.is_ok()
+            && let Some((was_focused, drawer_focus_handle)) = closing_focus
+        {
+            self.schedule_focus_composer_if_drawer_lost_focus(was_focused, drawer_focus_handle, cx);
+        }
+
+        result
+    }
+
+    fn schedule_focus_composer_if_drawer_lost_focus(
+        &self,
+        was_focused: bool,
+        drawer_focus_handle: FocusHandle,
+        cx: &mut Context<Self>,
+    ) {
+        let weak_self = cx.weak_entity();
+        let window_handle = self.window_handle;
+
+        cx.defer(move |cx| {
+            let Some(this) = weak_self.upgrade() else {
+                return;
+            };
+
+            let composer_focus_handle = {
+                let view = this.read(cx);
+
+                if !view.should_focus_composer(false, cx) {
+                    return;
+                }
+
+                view.composer.read(cx).input_focus_handle(cx)
+            };
+
+            let _ = window_handle.update(cx, |_root, window, cx| {
+                let should_refocus = was_focused
+                    || drawer_focus_handle.contains_focused(window, cx)
+                    || window.focused(cx).is_none();
+
+                if should_refocus {
+                    window.focus(&composer_focus_handle, cx);
+                }
+            });
+        });
     }
 
     pub(super) fn handle_terminal_pane_event(
@@ -684,6 +752,21 @@ impl WorkspaceView {
                 }
             }
             TerminalPaneEvent::Exited(code) => {
+                let drawer_chat_id = (*code == Some(0))
+                    .then(|| {
+                        self.store
+                            .read(cx)
+                            .terminal_by_id(terminal_id)
+                            .and_then(|term| term.drawer_chat_id().cloned())
+                    })
+                    .flatten();
+
+                if let Some(chat_id) = drawer_chat_id {
+                    let _ = self.close_chat_drawer_and_restore_focus(terminal_id, &chat_id, cx);
+
+                    return;
+                }
+
                 self.store.update(cx, |store, cx| {
                     store.set_terminal_runtime_state(
                         terminal_id,

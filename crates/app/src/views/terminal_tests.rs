@@ -1643,3 +1643,429 @@ async fn terminal_drawer_keeps_ctrl_e_and_focus_when_right_sidebar_shortcuts_tri
         "closing right sidebar while terminal drawer is focused must preserve terminal drawer focus"
     );
 }
+
+fn wait_until_condition(
+    visual_cx: &mut VisualTestContext,
+    mut predicate: impl FnMut(&mut VisualTestContext) -> bool,
+) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(3);
+
+    while Instant::now() < deadline {
+        visual_cx.run_until_parked();
+
+        if predicate(visual_cx) {
+            return true;
+        }
+
+        sleep(Duration::from_millis(10));
+    }
+
+    visual_cx.run_until_parked();
+
+    predicate(visual_cx)
+}
+
+#[gpui::test]
+async fn terminal_drawer_auto_closes_and_releases_memory_on_clean_exit(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_terminal_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge, cx);
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let (chat, drawer_term) = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/nmd-term-clean-exit".to_string(),
+                Some("CleanExit".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let chat = store
+            .create_chat(Some(ws.id), None, Some("Chat".to_string()), cx)
+            .expect("create chat");
+
+        let drawer = store
+            .toggle_chat_drawer(&chat.chat_id, cx)
+            .expect("open chat drawer");
+
+        (chat, drawer)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (pane, controller, session) =
+        attach_mock_terminal(&view, drawer_term.id.clone(), visual_cx);
+
+    controller.push_output(b"shell ready\r\n");
+
+    wait_for_screen_text(&session, "shell ready", visual_cx);
+
+    let term_focus = pane.read_with(visual_cx, |p, cx| p.focus_handle(cx));
+
+    visual_cx.update(|window, cx| {
+        window.focus(&term_focus, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.update(|window, _| term_focus.is_focused(window)));
+
+    let weak_pane = pane.downgrade();
+
+    drop(pane);
+    drop(session);
+
+    // Simulate normal shell exit (e.g. user typed `exit`, status 0).
+    controller.exit(Some(0));
+
+    assert!(
+        wait_until_condition(visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| s.terminal_by_id(&drawer_term.id).is_none())
+        }),
+        "drawer terminal must be removed from AppState after clean exit (code 0)"
+    );
+
+    // Let the collapse spring settle so GPUI drops any cached drawer view elements.
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(600));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        store.read_with(visual_cx, |s, _| {
+            s.runtime()
+                .terminal_registry()
+                .and_then(|r| r.get(&drawer_term.id))
+                .is_none()
+        }),
+        "clean exit must remove session from TerminalRuntimeRegistry"
+    );
+
+    let workspace_view = view.read_with(visual_cx, |v, _| v.workspace_view().clone());
+
+    assert!(
+        workspace_view.read_with(visual_cx, |w, _| {
+            w.hosted_terminal_pane(&drawer_term.id).is_none()
+        }),
+        "clean exit must drop HostedTerminal from WorkspaceView"
+    );
+
+    assert!(
+        weak_pane.upgrade().is_none(),
+        "clean exit must release the final strong reference to TerminalPane"
+    );
+
+    let settled_height = f32::from(
+        visual_cx
+            .debug_bounds("terminal-drawer-animated-wrapper")
+            .expect("collapsed drawer wrapper")
+            .size
+            .height,
+    );
+
+    assert!(
+        settled_height <= 0.5,
+        "drawer wrapper must collapse to 0px after clean exit, got {settled_height}"
+    );
+
+    let composer_focus = workspace_view.read_with(visual_cx, |w, cx| w.composer_focus_handle(cx));
+
+    assert!(
+        visual_cx.update(|window, _| composer_focus.is_focused(window)),
+        "focus must return to the chat composer when the focused terminal drawer auto-closes"
+    );
+
+    // Reopening after auto-close must create a fresh drawer cleanly.
+    let reopened = store
+        .update(visual_cx, |store, cx| {
+            store.toggle_chat_drawer(&chat.chat_id, cx)
+        })
+        .expect("reopen drawer");
+
+    assert_ne!(reopened.id, drawer_term.id);
+    assert!(reopened.is_drawer_open());
+}
+
+#[gpui::test]
+async fn terminal_drawer_stays_open_on_abnormal_exit_and_standalone_tab_stays_open_on_clean_exit(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_terminal_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge, cx);
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+    let workspace_view = view.read_with(visual_cx, |v, _| v.workspace_view().clone());
+
+    let ws = store
+        .update(visual_cx, |store, cx| {
+            store.add_workspace(
+                "/tmp/nmd-term-abnormal-exit".to_string(),
+                Some("AbnormalExit".to_string()),
+                cx,
+            )
+        })
+        .expect("add workspace");
+
+    // 1. Crash exit code (Windows NTSTATUS 0xC0000005 / access violation) keeps drawer open.
+    let (chat_crash, drawer_crash) = store.update(visual_cx, |store, cx| {
+        let chat = store
+            .create_chat(Some(ws.id.clone()), None, Some("CrashChat".to_string()), cx)
+            .expect("create crash chat");
+
+        let drawer = store
+            .toggle_chat_drawer(&chat.chat_id, cx)
+            .expect("open crash drawer");
+
+        (chat, drawer)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (_pane_crash, ctrl_crash, _session_crash) =
+        attach_mock_terminal(&view, drawer_crash.id.clone(), visual_cx);
+
+    let crash_code = -1_073_741_819; // 0xC0000005
+
+    ctrl_crash.exit(Some(crash_code));
+
+    assert!(
+        wait_until_condition(visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
+                s.terminal_by_id(&drawer_crash.id)
+                    .is_some_and(|t| t.state == TerminalRuntimeState::Exited(Some(crash_code)))
+            })
+        }),
+        "crash exit must record Exited(Some(crash_code)) without closing drawer"
+    );
+
+    let crash_summary = store
+        .read_with(visual_cx, |s, _| {
+            s.terminal_by_id(&drawer_crash.id).cloned()
+        })
+        .expect("crash drawer must remain in AppState");
+
+    assert!(crash_summary.is_drawer_open());
+    assert_eq!(crash_summary.drawer_chat_id(), Some(&chat_crash.chat_id));
+    assert!(
+        workspace_view.read_with(visual_cx, |w, _| {
+            w.hosted_terminal_pane(&drawer_crash.id).is_some()
+        }),
+        "crashed drawer pane must remain hosted so the user can inspect output"
+    );
+
+    // 2. Non-zero exit (code 1) and unknown exit status (`None`) also keep the drawer open.
+    for (label, exit_code) in [("ErrChat", Some(1)), ("UnknownChat", None)] {
+        let drawer = store.update(visual_cx, |store, cx| {
+            let chat = store
+                .create_chat(Some(ws.id.clone()), None, Some(label.to_string()), cx)
+                .expect("create chat");
+
+            store
+                .toggle_chat_drawer(&chat.chat_id, cx)
+                .expect("open drawer")
+        });
+
+        visual_cx.run_until_parked();
+
+        let (_pane, ctrl, _session) = attach_mock_terminal(&view, drawer.id.clone(), visual_cx);
+
+        ctrl.exit(exit_code);
+
+        assert!(
+            wait_until_condition(visual_cx, |vcx| {
+                store.read_with(vcx, |s, _| {
+                    s.terminal_by_id(&drawer.id)
+                        .is_some_and(|t| t.state == TerminalRuntimeState::Exited(exit_code))
+                })
+            }),
+            "drawer must stay open with Exited({exit_code:?}) for {label}"
+        );
+
+        assert!(
+            store
+                .read_with(visual_cx, |s, _| s.terminal_by_id(&drawer.id).cloned())
+                .is_some_and(|summary| summary.is_drawer_open()),
+            "drawer must remain open on abnormal exit ({exit_code:?})"
+        );
+    }
+
+    // 3. Standalone workspace terminal tabs must NOT auto-close even on exit code 0.
+    let tab = store
+        .update(visual_cx, |store, cx| {
+            store.create_terminal_tab(Some(ws.id.clone()), None, None, cx)
+        })
+        .expect("create standalone terminal tab");
+
+    visual_cx.run_until_parked();
+
+    let (_tab_pane, tab_ctrl, _tab_session) =
+        attach_mock_terminal(&view, tab.id.clone(), visual_cx);
+
+    tab_ctrl.exit(Some(0));
+
+    assert!(
+        wait_until_condition(visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
+                s.terminal_by_id(&tab.id)
+                    .is_some_and(|t| t.state == TerminalRuntimeState::Exited(Some(0)))
+            })
+        }),
+        "standalone terminal tab must stay open with Exited(Some(0))"
+    );
+
+    assert!(
+        workspace_view.read_with(visual_cx, |w, _| w.hosted_terminal_pane(&tab.id).is_some()),
+        "standalone terminal tab pane must remain hosted after exit 0"
+    );
+}
+
+#[gpui::test]
+async fn minimized_and_background_terminal_drawers_release_memory_on_clean_exit(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_terminal_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge, cx);
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+    let workspace_view = view.read_with(visual_cx, |v, _| v.workspace_view().clone());
+
+    let (chat_a, chat_b, drawer_a) = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/nmd-term-bg-exit".to_string(),
+                Some("BgExit".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let chat_a = store
+            .create_chat(Some(ws.id.clone()), None, Some("Chat A".to_string()), cx)
+            .expect("create chat A");
+
+        let chat_b = store
+            .create_chat(Some(ws.id), None, Some("Chat B".to_string()), cx)
+            .expect("create chat B");
+
+        store.select_chat(&chat_a.chat_id, cx);
+
+        let drawer_a = store
+            .toggle_chat_drawer(&chat_a.chat_id, cx)
+            .expect("open drawer A");
+
+        (chat_a, chat_b, drawer_a)
+    });
+
+    visual_cx.run_until_parked();
+
+    // 1. Clean exit while minimized on the active chat releases TerminalPane even if collapse kept it mounted.
+    let (pane_min, ctrl_min, session_min) =
+        attach_mock_terminal(&view, drawer_a.id.clone(), visual_cx);
+
+    let weak_min = pane_min.downgrade();
+
+    drop(pane_min);
+    drop(session_min);
+
+    store.update(visual_cx, |store, cx| {
+        store.minimize_chat_drawer(&chat_a.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    ctrl_min.exit(Some(0));
+
+    assert!(
+        wait_until_condition(visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| s.terminal_by_id(&drawer_a.id).is_none())
+        }),
+        "minimized drawer must be removed on clean exit"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(600));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        weak_min.upgrade().is_none(),
+        "minimized drawer TerminalPane must be dropped after clean exit"
+    );
+
+    // 2. Clean exit on a background chat's drawer releases memory without disturbing the active chat's focus.
+    let drawer_bg = store
+        .update(visual_cx, |store, cx| {
+            store.toggle_chat_drawer(&chat_a.chat_id, cx)
+        })
+        .expect("reopen drawer A");
+
+    visual_cx.run_until_parked();
+
+    let (pane_bg, ctrl_bg, session_bg) =
+        attach_mock_terminal(&view, drawer_bg.id.clone(), visual_cx);
+
+    let weak_bg = pane_bg.downgrade();
+
+    drop(pane_bg);
+    drop(session_bg);
+
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&chat_b.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer_focus = workspace_view.read_with(visual_cx, |w, cx| w.composer_focus_handle(cx));
+
+    visual_cx.update(|window, cx| {
+        window.focus(&composer_focus, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    ctrl_bg.exit(Some(0));
+
+    assert!(
+        wait_until_condition(visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| s.terminal_by_id(&drawer_bg.id).is_none())
+        }),
+        "background chat drawer must be removed on clean exit"
+    );
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        weak_bg.upgrade().is_none(),
+        "background chat drawer TerminalPane must be dropped after clean exit"
+    );
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
+        Some(chat_b.chat_id),
+        "active chat must remain unchanged when a background drawer auto-closes"
+    );
+    assert!(
+        visual_cx.update(|window, _| composer_focus.is_focused(window)),
+        "active chat composer focus must stay intact"
+    );
+}

@@ -340,6 +340,10 @@ impl TerminalPane {
         &self.config
     }
 
+    pub fn is_focused(&self) -> bool {
+        self.focused
+    }
+
     pub fn pending_image_release_count(&self) -> usize {
         self.release_queue.borrow().pending_count()
     }

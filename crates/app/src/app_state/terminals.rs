@@ -310,6 +310,7 @@ impl AppState {
         }
 
         self.runtime.delete_terminal(terminal_id);
+        self.pending_terminal_meta_writes.remove(terminal_id);
 
         let workspace_id = self
             .terminals
@@ -496,6 +497,7 @@ impl AppState {
         }
 
         self.runtime.delete_terminal(&drawer_id);
+        self.pending_terminal_meta_writes.remove(&drawer_id);
         self.terminals.retain(|term| term.id != drawer_id);
         self.notify_changed(StateChange::TERMINALS, cx);
 

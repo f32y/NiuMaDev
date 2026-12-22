@@ -411,12 +411,15 @@ impl WorkspaceView {
                     }
 
                     cx.notify();
-                } else {
-                    this.prune_hosted_terminals(cx);
+                } else if this.prune_hosted_terminals(cx) {
+                    this.sync_drawer_pane(cx);
                 }
             } else {
                 this.prune_composer_drafts(cx);
-                this.prune_hosted_terminals(cx);
+
+                if this.prune_hosted_terminals(cx) {
+                    this.sync_drawer_pane(cx);
+                }
             }
 
             if !synced_chat {
