@@ -1918,7 +1918,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2490,7 +2490,7 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.3.0"
-source = "git+https://github.com/f32y/gpui?branch=nmd#52fb6f3ef786681d89dafec43579d39d3cdee8b0"
+source = "git+https://github.com/f32y/gpui?branch=nmd#363cbeac4b290ee71f7bc919acac8b88a8285c8d"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2560,7 +2560,7 @@ dependencies = [
 [[package]]
 name = "gpui-macros"
 version = "0.3.0"
-source = "git+https://github.com/f32y/gpui?branch=nmd#52fb6f3ef786681d89dafec43579d39d3cdee8b0"
+source = "git+https://github.com/f32y/gpui?branch=nmd#363cbeac4b290ee71f7bc919acac8b88a8285c8d"
 dependencies = [
  "heck 0.5.0",
  "proc-macro2",
@@ -2571,7 +2571,7 @@ dependencies = [
 [[package]]
 name = "gpui_bench_metrics"
 version = "0.3.0"
-source = "git+https://github.com/f32y/gpui?branch=nmd#52fb6f3ef786681d89dafec43579d39d3cdee8b0"
+source = "git+https://github.com/f32y/gpui?branch=nmd#363cbeac4b290ee71f7bc919acac8b88a8285c8d"
 dependencies = [
  "anyhow",
  "criterion",
@@ -2582,7 +2582,7 @@ dependencies = [
 [[package]]
 name = "gpui_derive_refineable"
 version = "0.3.0"
-source = "git+https://github.com/f32y/gpui?branch=nmd#52fb6f3ef786681d89dafec43579d39d3cdee8b0"
+source = "git+https://github.com/f32y/gpui?branch=nmd#363cbeac4b290ee71f7bc919acac8b88a8285c8d"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2592,7 +2592,7 @@ dependencies = [
 [[package]]
 name = "gpui_http_client"
 version = "0.3.0"
-source = "git+https://github.com/f32y/gpui?branch=nmd#52fb6f3ef786681d89dafec43579d39d3cdee8b0"
+source = "git+https://github.com/f32y/gpui?branch=nmd#363cbeac4b290ee71f7bc919acac8b88a8285c8d"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2610,7 +2610,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform"
 version = "0.3.0"
-source = "git+https://github.com/f32y/gpui?branch=nmd#52fb6f3ef786681d89dafec43579d39d3cdee8b0"
+source = "git+https://github.com/f32y/gpui?branch=nmd#363cbeac4b290ee71f7bc919acac8b88a8285c8d"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -2625,7 +2625,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_apple"
 version = "0.3.0"
-source = "git+https://github.com/f32y/gpui?branch=nmd#52fb6f3ef786681d89dafec43579d39d3cdee8b0"
+source = "git+https://github.com/f32y/gpui?branch=nmd#363cbeac4b290ee71f7bc919acac8b88a8285c8d"
 dependencies = [
  "anyhow",
  "async-task",
@@ -2664,7 +2664,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_ios"
 version = "0.3.0"
-source = "git+https://github.com/f32y/gpui?branch=nmd#52fb6f3ef786681d89dafec43579d39d3cdee8b0"
+source = "git+https://github.com/f32y/gpui?branch=nmd#363cbeac4b290ee71f7bc919acac8b88a8285c8d"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -2685,7 +2685,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_linux"
 version = "0.3.0"
-source = "git+https://github.com/f32y/gpui?branch=nmd#52fb6f3ef786681d89dafec43579d39d3cdee8b0"
+source = "git+https://github.com/f32y/gpui?branch=nmd#363cbeac4b290ee71f7bc919acac8b88a8285c8d"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -2728,7 +2728,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_macos"
 version = "0.3.0"
-source = "git+https://github.com/f32y/gpui?branch=nmd#52fb6f3ef786681d89dafec43579d39d3cdee8b0"
+source = "git+https://github.com/f32y/gpui?branch=nmd#363cbeac4b290ee71f7bc919acac8b88a8285c8d"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -2767,7 +2767,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_web"
 version = "0.3.0"
-source = "git+https://github.com/f32y/gpui?branch=nmd#52fb6f3ef786681d89dafec43579d39d3cdee8b0"
+source = "git+https://github.com/f32y/gpui?branch=nmd#363cbeac4b290ee71f7bc919acac8b88a8285c8d"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2797,7 +2797,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_windows"
 version = "0.3.0"
-source = "git+https://github.com/f32y/gpui?branch=nmd#52fb6f3ef786681d89dafec43579d39d3cdee8b0"
+source = "git+https://github.com/f32y/gpui?branch=nmd#363cbeac4b290ee71f7bc919acac8b88a8285c8d"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -2825,7 +2825,7 @@ dependencies = [
 [[package]]
 name = "gpui_refineable"
 version = "0.3.0"
-source = "git+https://github.com/f32y/gpui?branch=nmd#52fb6f3ef786681d89dafec43579d39d3cdee8b0"
+source = "git+https://github.com/f32y/gpui?branch=nmd#363cbeac4b290ee71f7bc919acac8b88a8285c8d"
 dependencies = [
  "gpui_derive_refineable",
 ]
@@ -2833,7 +2833,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_d3d11"
 version = "0.3.0"
-source = "git+https://github.com/f32y/gpui?branch=nmd#52fb6f3ef786681d89dafec43579d39d3cdee8b0"
+source = "git+https://github.com/f32y/gpui?branch=nmd#363cbeac4b290ee71f7bc919acac8b88a8285c8d"
 dependencies = [
  "anyhow",
  "etagere",
@@ -2850,7 +2850,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_wgpu"
 version = "0.3.0"
-source = "git+https://github.com/f32y/gpui?branch=nmd#52fb6f3ef786681d89dafec43579d39d3cdee8b0"
+source = "git+https://github.com/f32y/gpui?branch=nmd#363cbeac4b290ee71f7bc919acac8b88a8285c8d"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2877,7 +2877,7 @@ dependencies = [
 [[package]]
 name = "gpui_scheduler"
 version = "0.3.0"
-source = "git+https://github.com/f32y/gpui?branch=nmd#52fb6f3ef786681d89dafec43579d39d3cdee8b0"
+source = "git+https://github.com/f32y/gpui?branch=nmd#363cbeac4b290ee71f7bc919acac8b88a8285c8d"
 dependencies = [
  "async-task",
  "backtrace",
@@ -2892,7 +2892,7 @@ dependencies = [
 [[package]]
 name = "gpui_shared_string"
 version = "0.3.0"
-source = "git+https://github.com/f32y/gpui?branch=nmd#52fb6f3ef786681d89dafec43579d39d3cdee8b0"
+source = "git+https://github.com/f32y/gpui?branch=nmd#363cbeac4b290ee71f7bc919acac8b88a8285c8d"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -2902,7 +2902,7 @@ dependencies = [
 [[package]]
 name = "gpui_sum_tree"
 version = "0.3.0"
-source = "git+https://github.com/f32y/gpui?branch=nmd#52fb6f3ef786681d89dafec43579d39d3cdee8b0"
+source = "git+https://github.com/f32y/gpui?branch=nmd#363cbeac4b290ee71f7bc919acac8b88a8285c8d"
 dependencies = [
  "heapless",
  "rayon",
@@ -2920,7 +2920,7 @@ dependencies = [
 [[package]]
 name = "gpui_util"
 version = "0.3.0"
-source = "git+https://github.com/f32y/gpui?branch=nmd#52fb6f3ef786681d89dafec43579d39d3cdee8b0"
+source = "git+https://github.com/f32y/gpui?branch=nmd#363cbeac4b290ee71f7bc919acac8b88a8285c8d"
 dependencies = [
  "anyhow",
  "log",
@@ -4863,6 +4863,7 @@ dependencies = [
  "objc2 0.6.5",
  "parking_lot 0.13.0",
  "pulldown-cmark",
+ "raw-window-handle",
  "resvg",
  "rustc-hash 2.1.4",
  "serde_json",
@@ -4870,6 +4871,9 @@ dependencies = [
  "smallvec",
  "syntect",
  "two-face",
+ "webview2-com",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -6403,7 +6407,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6955,7 +6959,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7012,7 +7016,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7211,7 +7215,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8050abb251097357e24aff63ba2c52a6309ecb7d23a5474023df960a02694d8"
 dependencies = [
  "annotate-snippets",
- "base64 0.23.1",
+ "base64 0.22.1",
  "encoding_rs_io",
  "granit-parser 1.3.0",
  "nohash-hasher",
@@ -7852,7 +7856,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -9051,6 +9055,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "webview2-com"
+version = "0.39.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f89fca7a704cee10dcb3654c1dbb8941d1783132f1917358af75bec37a7d7e6"
+dependencies = [
+ "webview2-com-macros",
+ "webview2-com-sys",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
+name = "webview2-com-macros"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67a921c1b6914c367b2b823cd4cde6f96beec77d30a939c8199bb377cf9b9b54"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "webview2-com-sys"
+version = "0.39.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b3a07132775117d6065853d9d1178157b8c90e228de47129d6bce2c7edebedfb"
+dependencies = [
+ "thiserror 2.0.21",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
 name = "weedle2"
 version = "5.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9302,7 +9340,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

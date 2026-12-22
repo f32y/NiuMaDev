@@ -12,19 +12,20 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::channel::mpsc;
-use gpui::{App, Hsla, NativeView, SharedString, Window};
+use gpui::{App, BackgroundExecutor, Hsla, NativeView, SharedString, Window};
 use nmd_base::id::HtmlRenderId;
 use nmd_protocol::chat::{
     HTML_RENDER_RESPONSE_HEADERS, HTML_RENDER_SCHEME, HtmlBridgeMessage,
-    is_allowed_html_frame_navigation, parse_html_bridge_message, parse_html_render_request_url,
+    is_allowed_html_frame_navigation, parse_html_bridge_message,
 };
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
 use objc2::{class, msg_send, sel};
 
 use super::backend::{
-    HtmlDocumentRegistry, PlatformWebViewBackend, PlatformWebViewInstance, PlatformWebViewRuntime,
-    WebViewCreateError, WebViewCreateParams,
+    HtmlDocumentRegistry, PendingCreate, PlatformPendingWebViewInstance, PlatformWebViewBackend,
+    PlatformWebViewInstance, PlatformWebViewRuntime, WebViewCreateError, WebViewCreateParams,
+    resolve_html_scheme_response,
 };
 
 const WEBKIT_FRAMEWORK_PATH: &CStr = c"/System/Library/Frameworks/WebKit.framework/WebKit";
@@ -66,18 +67,26 @@ impl PlatformWebViewBackend for MacWebViewBackend {
         Ok(())
     }
 
-    fn init_runtime() -> Result<Self::Runtime, WebViewCreateError> {
-        let pool_cls = AnyClass::get(c"WKProcessPool").ok_or_else(|| {
-            WebViewCreateError::Unavailable(SharedString::from(
-                "WKProcessPool class unavailable after loading WebKit.",
-            ))
-        })?;
+    fn init_runtime(_background_executor: BackgroundExecutor) -> PendingCreate<Self::Runtime> {
+        let pool_cls = match AnyClass::get(c"WKProcessPool") {
+            Some(cls) => cls,
+            None => {
+                return PendingCreate::Ready(Err(WebViewCreateError::Unavailable(
+                    SharedString::from("WKProcessPool class unavailable after loading WebKit."),
+                )));
+            }
+        };
 
-        let store_cls = AnyClass::get(c"WKWebsiteDataStore").ok_or_else(|| {
-            WebViewCreateError::Unavailable(SharedString::from(
-                "WKWebsiteDataStore class unavailable after loading WebKit.",
-            ))
-        })?;
+        let store_cls = match AnyClass::get(c"WKWebsiteDataStore") {
+            Some(cls) => cls,
+            None => {
+                return PendingCreate::Ready(Err(WebViewCreateError::Unavailable(
+                    SharedString::from(
+                        "WKWebsiteDataStore class unavailable after loading WebKit.",
+                    ),
+                )));
+            }
+        };
 
         // SAFETY: Called on the main thread after WebKit.framework was loaded.
         let (process_pool, data_store) = unsafe {
@@ -88,10 +97,10 @@ impl PlatformWebViewBackend for MacWebViewBackend {
             (process_pool, data_store)
         };
 
-        Ok(MacWebKitRuntime {
+        PendingCreate::Ready(Ok(MacWebKitRuntime {
             process_pool: Some(process_pool),
             data_store: Some(data_store),
-        })
+        }))
     }
 }
 
@@ -100,15 +109,54 @@ pub(crate) struct MacWebKitRuntime {
     data_store: Option<Retained<AnyObject>>,
 }
 
+pub(crate) struct ReadyMacWebViewInstance(MacWebViewInstance);
+
+impl PlatformPendingWebViewInstance for ReadyMacWebViewInstance {
+    type Instance = MacWebViewInstance;
+
+    fn attach(
+        self,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Result<Self::Instance, WebViewCreateError> {
+        Ok(self.0)
+    }
+
+    fn cancel(mut self) {
+        self.0.destroy();
+    }
+}
+
 impl PlatformWebViewRuntime for MacWebKitRuntime {
     type Instance = MacWebViewInstance;
 
-    fn create_instance(
+    type Pending = ReadyMacWebViewInstance;
+
+    fn begin_create_instance(
         &mut self,
         params: WebViewCreateParams,
         window: &mut Window,
         cx: &mut App,
-    ) -> Result<Self::Instance, WebViewCreateError> {
+    ) -> PendingCreate<Self::Pending> {
+        PendingCreate::Ready(
+            self.create_instance_sync(params, window, cx)
+                .map(ReadyMacWebViewInstance),
+        )
+    }
+
+    fn shutdown(&mut self) {
+        self.process_pool = None;
+        self.data_store = None;
+    }
+}
+
+impl MacWebKitRuntime {
+    fn create_instance_sync(
+        &mut self,
+        params: WebViewCreateParams,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<MacWebViewInstance, WebViewCreateError> {
         let config_cls = AnyClass::get(c"WKWebViewConfiguration").ok_or_else(|| {
             WebViewCreateError::Failed(SharedString::from("WKWebViewConfiguration unavailable."))
         })?;
@@ -188,11 +236,6 @@ impl PlatformWebViewRuntime for MacWebKitRuntime {
             nav_delegate: Some(nav_delegate),
             bridge_handler: Some(bridge_handler),
         })
-    }
-
-    fn shutdown(&mut self) {
-        self.process_pool = None;
-        self.data_store = None;
     }
 }
 
@@ -553,32 +596,10 @@ fn create_scheme_handler(documents: Rc<HtmlDocumentRegistry>) -> Retained<AnyObj
                 let url_str = str_from_ns_string(abs_url).unwrap_or_default();
                 let method = str_from_ns_string(method_ns).unwrap_or_else(|| "GET".to_string());
 
-                // Hold the `Arc<str>` guard across `NSData::dataWithBytes:length:` so we avoid an
-                // intermediate multi-megabyte `Vec<u8>` copy on the main thread.
-                let mut owned_html = None;
-
-                let (status, body_slice, include_csp): (isize, &[u8], bool) = if !method
-                    .eq_ignore_ascii_case("GET")
-                    && !method.eq_ignore_ascii_case("HEAD")
-                {
-                    (405, b"Method not allowed", false)
-                } else {
-                    match parse_html_render_request_url(&url_str) {
-                        Ok(render_id) => match docs.get(&render_id) {
-                            Some(html) => {
-                                if method.eq_ignore_ascii_case("HEAD") {
-                                    (200, &[], true)
-                                } else {
-                                    let slot = owned_html.insert(html);
-
-                                    (200, slot.as_bytes(), true)
-                                }
-                            }
-                            None => (404, b"HTML render not found", false),
-                        },
-                        Err(_) => (400, b"Invalid HTML render URL", false),
-                    }
-                };
+                let resolved = resolve_html_scheme_response(docs, &url_str, &method);
+                let status = isize::from(resolved.status_code);
+                let body_slice = resolved.body.as_bytes();
+                let include_csp = resolved.include_csp;
 
                 let headers: Retained<AnyObject> = msg_send![class!(NSMutableDictionary), new];
 

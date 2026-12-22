@@ -40,5 +40,11 @@ two-face.workspace = true
 libc.workspace = true
 objc2.workspace = true
 
+[target.'cfg(target_os = "windows")'.dependencies]
+raw-window-handle.workspace = true
+webview2-com.workspace = true
+windows-062.workspace = true
+windows-core-062.workspace = true
+
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
