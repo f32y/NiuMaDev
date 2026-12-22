@@ -208,9 +208,12 @@ fn run_application(started_at: Instant, data_dir: PathBuf) {
         menus::register_app_actions(cx);
         shortcuts::apply_keybindings(&BTreeMap::new(), cx);
 
-        // Stores lightweight shortcut reservation hook only; never loads WebKit/WebView2 at startup.
+        let html_temp_dir = data_dir.join("Temp");
+
+        // Stores lightweight host configuration only; never loads WebKit/WebView2 at startup.
         nmd_chat_ui::configure_html_webview_host(
             None,
+            Some(html_temp_dir.clone()),
             Some(Rc::new(shortcuts::reserve_html_webview_actions)),
             cx,
         );
@@ -220,6 +223,7 @@ fn run_application(started_at: Instant, data_dir: PathBuf) {
         cx.background_executor()
             .spawn(async move {
                 cleanup_startup_update(Some(&updates_dir));
+                nmd_chat_ui::cleanup_stale_html_webview_temp_dirs(&html_temp_dir);
             })
             .detach();
 

@@ -6,12 +6,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
-use std::{env, fs, mem, process};
+use std::{fs, mem, process};
 
 use futures::channel::oneshot;
 use gpui::{
@@ -70,13 +70,16 @@ use windows_core_062::{HSTRING, IUnknown, Interface, PCWSTR, PWSTR, w};
 
 use super::backend::{
     HtmlDocumentRegistry, PendingCreate, PlatformPendingWebViewInstance, PlatformWebViewBackend,
-    PlatformWebViewInstance, PlatformWebViewRuntime, WebViewCreateError, WebViewCreateParams,
-    resolve_html_scheme_response,
+    PlatformWebViewInstance, PlatformWebViewRuntime, WEBVIEW2_TEMP_DIR_PREFIX, WebViewCreateError,
+    WebViewCreateParams, resolve_html_scheme_response,
 };
 use crate::cache_util::rgba_bytes;
 
 const WEBVIEW2_MISSING_MESSAGE: &str =
     "Microsoft Edge WebView2 Runtime is not installed on this Windows system.";
+
+const WEBVIEW2_TEMP_DIR_MISSING_MESSAGE: &str =
+    "HTML WebView temporary directory is not configured.";
 
 const WEBVIEW2_REG_PATHS: [(HKEY, PCWSTR); 3] = [
     (
@@ -111,27 +114,42 @@ pub(crate) struct WindowsWebViewBackend;
 impl PlatformWebViewBackend for WindowsWebViewBackend {
     type Runtime = WindowsWebViewRuntime;
 
-    fn prepare_off_thread() -> Result<(), WebViewCreateError> {
-        if WEBVIEW2_RUNTIME_DETECTED.load(Ordering::Acquire) {
-            return Ok(());
-        }
+    fn prepare_off_thread(temp_dir: Option<&Path>) -> Result<(), WebViewCreateError> {
+        let Some(dir) = temp_dir else {
+            return Err(WebViewCreateError::Failed(SharedString::new_static(
+                WEBVIEW2_TEMP_DIR_MISSING_MESSAGE,
+            )));
+        };
 
-        if detect_evergreen_webview2_runtime() {
+        if !WEBVIEW2_RUNTIME_DETECTED.load(Ordering::Acquire) {
+            if !detect_evergreen_webview2_runtime() {
+                return Err(WebViewCreateError::Unavailable(SharedString::new_static(
+                    WEBVIEW2_MISSING_MESSAGE,
+                )));
+            }
+
             WEBVIEW2_RUNTIME_DETECTED.store(true, Ordering::Release);
-
-            return Ok(());
         }
 
-        Err(WebViewCreateError::Unavailable(SharedString::new_static(
-            WEBVIEW2_MISSING_MESSAGE,
-        )))
+        if let Err(err) = fs::create_dir_all(dir) {
+            return Err(WebViewCreateError::Failed(SharedString::from(format!(
+                "Failed to prepare WebView2 temporary directory: {err}"
+            ))));
+        }
+
+        Ok(())
     }
 
-    fn init_runtime(background_executor: BackgroundExecutor) -> PendingCreate<Self::Runtime> {
+    fn init_runtime(
+        background_executor: BackgroundExecutor,
+        temp_dir: Option<PathBuf>,
+    ) -> PendingCreate<Self::Runtime> {
         let generation = NEXT_USER_DATA_GEN.fetch_add(1, Ordering::Relaxed);
 
-        let user_data_dir =
-            env::temp_dir().join(format!("niumadev-wv2-{}-{generation}", process::id()));
+        let user_data_dir = match resolve_user_data_dir(temp_dir.as_deref(), generation) {
+            Ok(dir) => dir,
+            Err(err) => return PendingCreate::Ready(Err(err)),
+        };
 
         let options = build_environment_options();
         let user_data_hstring = HSTRING::from(user_data_dir.as_os_str());
@@ -1239,6 +1257,22 @@ fn win32_virtual_keys(wparam: usize) -> COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS {
     keys
 }
 
+fn resolve_user_data_dir(
+    temp_dir: Option<&Path>,
+    generation: u64,
+) -> Result<PathBuf, WebViewCreateError> {
+    let Some(base_dir) = temp_dir else {
+        return Err(WebViewCreateError::Failed(SharedString::new_static(
+            WEBVIEW2_TEMP_DIR_MISSING_MESSAGE,
+        )));
+    };
+
+    Ok(base_dir.join(format!(
+        "{WEBVIEW2_TEMP_DIR_PREFIX}{}-{generation}",
+        process::id()
+    )))
+}
+
 fn schedule_user_data_cleanup(background_executor: BackgroundExecutor, dir: PathBuf) {
     let timer_executor = background_executor.clone();
 
@@ -1366,5 +1400,31 @@ mod tests {
         let _: IFixedEnvironmentOptions4 = options
             .cast()
             .expect("cast options to IFixedEnvironmentOptions4");
+    }
+
+    #[test]
+    fn rejects_missing_temp_dir_and_builds_profile_under_configured_dir() {
+        assert_eq!(
+            resolve_user_data_dir(None, 1),
+            Err(WebViewCreateError::Failed(SharedString::new_static(
+                WEBVIEW2_TEMP_DIR_MISSING_MESSAGE,
+            )))
+        );
+        assert_eq!(
+            WindowsWebViewBackend::prepare_off_thread(None),
+            Err(WebViewCreateError::Failed(SharedString::new_static(
+                WEBVIEW2_TEMP_DIR_MISSING_MESSAGE,
+            )))
+        );
+
+        let configured = Path::new("app-data").join("Temp");
+
+        let resolved =
+            resolve_user_data_dir(Some(configured.as_path()), 7).expect("configured temp dir");
+
+        assert_eq!(
+            resolved,
+            configured.join(format!("{WEBVIEW2_TEMP_DIR_PREFIX}{}-7", process::id()))
+        );
     }
 }

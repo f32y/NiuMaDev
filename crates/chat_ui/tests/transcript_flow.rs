@@ -9265,7 +9265,7 @@ async fn html_previews_do_not_load_webview_until_manual_click_and_release_on_clo
 
     // Configuring startup host hooks must never initialize the WebView runtime.
     visual_cx.update(|_window, cx| {
-        configure_html_webview_host(Some(Duration::from_secs(60)), None, cx);
+        configure_html_webview_host(Some(Duration::from_secs(60)), None, None, cx);
 
         assert_eq!(active_html_webview_count(cx), 0);
         assert!(!is_html_webview_runtime_alive(cx));

@@ -5,6 +5,7 @@
 //! (`windows.rs`), and other targets fall back to `unsupported.rs`.
 
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -231,16 +232,23 @@ pub(crate) trait PlatformWebViewRuntime {
     fn shutdown(&mut self);
 }
 
+/// Subdirectory prefix used under the app `Temp` directory for isolated WebView2 runtime profiles.
+pub(crate) const WEBVIEW2_TEMP_DIR_PREFIX: &str = "webview2-";
+
 /// Platform WebView factory implemented per OS (or mocked in unit tests).
 pub(crate) trait PlatformWebViewBackend: 'static {
     type Runtime: PlatformWebViewRuntime;
 
     /// Off-thread lazy preparation executed before the very first preview (e.g. `dlopen` of
-    /// `WebKit.framework` on macOS or probing Evergreen WebView2 on Windows).
-    fn prepare_off_thread() -> Result<(), WebViewCreateError>;
+    /// `WebKit.framework` on macOS or probing Evergreen WebView2 and preparing `temp_dir` on
+    /// Windows).
+    fn prepare_off_thread(temp_dir: Option<&Path>) -> Result<(), WebViewCreateError>;
 
     /// Begins creating the shared runtime on the UI thread after `prepare_off_thread` succeeds.
-    fn init_runtime(background_executor: BackgroundExecutor) -> PendingCreate<Self::Runtime>;
+    fn init_runtime(
+        background_executor: BackgroundExecutor,
+        temp_dir: Option<PathBuf>,
+    ) -> PendingCreate<Self::Runtime>;
 }
 
 #[cfg(test)]

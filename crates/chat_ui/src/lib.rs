@@ -60,10 +60,11 @@ pub use crate::html_frame::{
     DEFAULT_HTML_WEBVIEW_IDLE_GRACE, HtmlDocumentLoader, HtmlFramePhase, HtmlFrameSnapshot,
     HtmlFrameSource, HtmlPreviewAction, HtmlPreviewActionHandler, HtmlThemeSnapshot,
     MARKDOWN_HTML_INITIAL_HEIGHT, MAX_ACTIVE_HTML_WEBVIEWS, NativeViewReserveHook,
-    active_html_webview_count, close_html_preview, configure_html_webview_host, is_html_language,
-    is_html_webview_runtime_alive, open_html_preview, peek_cached_html_height, peek_html_frame,
-    release_chat_html_previews, release_owner_html_previews, reload_html_preview,
-    sync_html_webview_theme, tool_html_render_toggle_key,
+    active_html_webview_count, cleanup_stale_html_webview_temp_dirs, close_html_preview,
+    configure_html_webview_host, is_html_language, is_html_webview_runtime_alive,
+    open_html_preview, peek_cached_html_height, peek_html_frame, release_chat_html_previews,
+    release_owner_html_previews, reload_html_preview, sync_html_webview_theme,
+    tool_html_render_toggle_key,
 };
 pub use crate::image_cache::{
     ImageActionNotice, ImageByteLoader, ImageContextMenuRequest, ImageGalleryItem,

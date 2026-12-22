@@ -6,6 +6,7 @@
 //! `AnyClass::get`.
 
 use std::ffi::{CStr, c_char, c_void};
+use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -42,7 +43,7 @@ pub(crate) struct MacWebViewBackend;
 impl PlatformWebViewBackend for MacWebViewBackend {
     type Runtime = MacWebKitRuntime;
 
-    fn prepare_off_thread() -> Result<(), WebViewCreateError> {
+    fn prepare_off_thread(_temp_dir: Option<&Path>) -> Result<(), WebViewCreateError> {
         if WEBKIT_LOADED.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -67,7 +68,10 @@ impl PlatformWebViewBackend for MacWebViewBackend {
         Ok(())
     }
 
-    fn init_runtime(_background_executor: BackgroundExecutor) -> PendingCreate<Self::Runtime> {
+    fn init_runtime(
+        _background_executor: BackgroundExecutor,
+        _temp_dir: Option<PathBuf>,
+    ) -> PendingCreate<Self::Runtime> {
         let pool_cls = match AnyClass::get(c"WKProcessPool") {
             Some(cls) => cls,
             None => {

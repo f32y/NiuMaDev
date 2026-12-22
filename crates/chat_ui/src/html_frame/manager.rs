@@ -10,10 +10,11 @@
 //!    to zero, a single grace timer (default 60s) fires to shut down the WebView runtime/process.
 
 use std::collections::VecDeque;
-use std::mem;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use std::{fs, mem, process};
 
 use futures::StreamExt as _;
 use futures::channel::{mpsc, oneshot};
@@ -35,7 +36,8 @@ use sha2::{Digest as _, Sha256};
 
 use super::backend::{
     HtmlDocumentRegistry, PendingCreate, PlatformPendingWebViewInstance, PlatformWebViewBackend,
-    PlatformWebViewInstance, PlatformWebViewRuntime, WebViewCreateError, WebViewCreateParams,
+    PlatformWebViewInstance, PlatformWebViewRuntime, WEBVIEW2_TEMP_DIR_PREFIX, WebViewCreateError,
+    WebViewCreateParams,
 };
 use crate::cache_util::{FNV_OFFSET_BASIS, composite_rgba, fnv_mix, opaque_base, rgba_hex};
 use crate::chat_view::{ChatView, ChatViewEvent};
@@ -405,6 +407,7 @@ pub(crate) struct HtmlWebViewManagerCore<B: PlatformWebViewBackend> {
     teardown_generation: u64,
     idle_teardown_task: Option<Task<()>>,
     last_theme_fingerprint: Option<u64>,
+    temp_dir: Option<PathBuf>,
     reserve_hook: Option<NativeViewReserveHook>,
 }
 
@@ -424,8 +427,13 @@ impl<B: PlatformWebViewBackend> HtmlWebViewManagerCore<B> {
             teardown_generation: 0,
             idle_teardown_task: None,
             last_theme_fingerprint: None,
+            temp_dir: None,
             reserve_hook: None,
         }
+    }
+
+    pub(crate) fn set_temp_dir(&mut self, temp_dir: Option<PathBuf>) {
+        self.temp_dir = temp_dir;
     }
 
     pub(crate) fn set_reserve_hook(&mut self, hook: NativeViewReserveHook) {
@@ -622,11 +630,17 @@ impl GlobalHtmlWebViewManager {
                 .try_global::<HtmlWebViewConfig>()
                 .map_or(DEFAULT_HTML_WEBVIEW_IDLE_GRACE, |cfg| cfg.idle_grace);
 
+            let temp_dir = cx
+                .try_global::<HtmlWebViewConfig>()
+                .and_then(|cfg| cfg.temp_dir.clone());
+
             let reserve_hook = cx
                 .try_global::<HtmlWebViewConfig>()
                 .and_then(|cfg| cfg.reserve_hook.clone());
 
             let mut core = HtmlWebViewManagerCore::new(idle_grace, MAX_ACTIVE_HTML_WEBVIEWS);
+
+            core.set_temp_dir(temp_dir);
 
             if let Some(hook) = reserve_hook {
                 core.set_reserve_hook(hook);
@@ -642,17 +656,20 @@ impl GlobalHtmlWebViewManager {
 /// Lightweight startup configuration stored without loading or initializing any WebView runtime.
 struct HtmlWebViewConfig {
     idle_grace: Duration,
+    temp_dir: Option<PathBuf>,
     reserve_hook: Option<NativeViewReserveHook>,
 }
 
 impl Global for HtmlWebViewConfig {}
 
-/// Registers an optional app-level hook that calls `NativeView::reserve_action::<A>()` on every
-/// created HTML WebView so host shortcuts keep priority while a WebView has keyboard focus.
+/// Configures idle teardown grace, optional application `Temp` directory for WebView runtime
+/// profiles, and an optional hook that calls `NativeView::reserve_action::<A>()` on every created
+/// HTML WebView so host shortcuts keep priority while a WebView has keyboard focus.
 ///
 /// Calling this never loads or initializes any WebView library.
 pub fn configure_html_webview_host(
     idle_grace: Option<Duration>,
+    temp_dir: Option<PathBuf>,
     reserve_hook: Option<NativeViewReserveHook>,
     cx: &mut App,
 ) {
@@ -660,6 +677,7 @@ pub fn configure_html_webview_host(
 
     cx.set_global(HtmlWebViewConfig {
         idle_grace: grace,
+        temp_dir: temp_dir.clone(),
         reserve_hook: reserve_hook.clone(),
     });
 
@@ -668,9 +686,40 @@ pub fn configure_html_webview_host(
 
         mgr.core.idle_grace = grace;
 
+        mgr.core.set_temp_dir(temp_dir);
+
         if let Some(hook) = reserve_hook {
             mgr.core.set_reserve_hook(hook);
         }
+    }
+}
+
+/// Removes stale `webview2-*` runtime profile directories left behind by previous processes inside
+/// the app `Temp` directory. Must be called from a background thread; never creates `temp_dir` or
+/// loads any WebView library.
+pub fn cleanup_stale_html_webview_temp_dirs(temp_dir: &Path) {
+    let Ok(entries) = fs::read_dir(temp_dir) else {
+        return;
+    };
+
+    let current_pid_prefix = format!("{WEBVIEW2_TEMP_DIR_PREFIX}{}-", process::id());
+
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+
+        if !name.starts_with(WEBVIEW2_TEMP_DIR_PREFIX) || name.starts_with(&current_pid_prefix) {
+            continue;
+        }
+
+        if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+            continue;
+        }
+
+        let _ = fs::remove_dir_all(entry.path());
     }
 }
 
@@ -719,7 +768,7 @@ pub fn open_html_preview(
         instance_key: instance_key.clone(),
     };
 
-    let (request_gen, evicted) = {
+    let (request_gen, evicted, temp_dir) = {
         let mgr = GlobalHtmlWebViewManager::ensure(cx);
 
         mgr.core.cancel_idle_teardown();
@@ -770,7 +819,7 @@ pub fn open_html_preview(
 
         mgr.core.frames.insert(key.clone(), entry);
 
-        (request_gen, evicted)
+        (request_gen, evicted, mgr.core.temp_dir.clone())
     };
 
     for (evicted_view, evicted_key) in evicted {
@@ -783,7 +832,7 @@ pub fn open_html_preview(
 
     let bg_task = cx.background_executor().spawn(async move {
         let prepared = prepare_html_payload_off_thread(&source, loader.as_ref());
-        let backend_ready = ActiveWebViewBackend::prepare_off_thread();
+        let backend_ready = ActiveWebViewBackend::prepare_off_thread(temp_dir.as_deref());
 
         (prepared, backend_ready)
     });
@@ -929,6 +978,7 @@ fn ensure_runtime_initializing(cx: &mut App) -> PendingCreate<()> {
 
     let init_rx = {
         let mgr = cx.global_mut::<GlobalHtmlWebViewManager>();
+        let temp_dir = mgr.core.temp_dir.clone();
 
         match &mut mgr.core.runtime {
             RuntimeSlot::Ready(_) => return PendingCreate::Ready(Ok(())),
@@ -939,21 +989,23 @@ fn ensure_runtime_initializing(cx: &mut App) -> PendingCreate<()> {
 
                 return PendingCreate::Pending(rx);
             }
-            RuntimeSlot::Idle => match ActiveWebViewBackend::init_runtime(background_executor) {
-                PendingCreate::Ready(Ok(runtime)) => {
-                    mgr.core.runtime = RuntimeSlot::Ready(runtime);
+            RuntimeSlot::Idle => {
+                match ActiveWebViewBackend::init_runtime(background_executor, temp_dir) {
+                    PendingCreate::Ready(Ok(runtime)) => {
+                        mgr.core.runtime = RuntimeSlot::Ready(runtime);
 
-                    return PendingCreate::Ready(Ok(()));
+                        return PendingCreate::Ready(Ok(()));
+                    }
+                    PendingCreate::Ready(Err(err)) => return PendingCreate::Ready(Err(err)),
+                    PendingCreate::Pending(rx) => {
+                        let (waiter_tx, waiter_rx) = oneshot::channel();
+
+                        mgr.core.runtime = RuntimeSlot::Initializing(vec![waiter_tx]);
+
+                        (rx, waiter_rx)
+                    }
                 }
-                PendingCreate::Ready(Err(err)) => return PendingCreate::Ready(Err(err)),
-                PendingCreate::Pending(rx) => {
-                    let (waiter_tx, waiter_rx) = oneshot::channel();
-
-                    mgr.core.runtime = RuntimeSlot::Initializing(vec![waiter_tx]);
-
-                    (rx, waiter_rx)
-                }
-            },
+            }
         }
     };
 
@@ -1598,6 +1650,7 @@ pub const MARKDOWN_HTML_INITIAL_HEIGHT: u32 = HTML_RENDER_DEFAULT_HEIGHT;
 
 #[cfg(test)]
 mod tests {
+    use std::env;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use futures::executor::block_on;
@@ -1649,11 +1702,14 @@ mod tests {
     impl PlatformWebViewBackend for MockBackend {
         type Runtime = MockRuntime;
 
-        fn prepare_off_thread() -> Result<(), WebViewCreateError> {
+        fn prepare_off_thread(_temp_dir: Option<&Path>) -> Result<(), WebViewCreateError> {
             Ok(())
         }
 
-        fn init_runtime(_background_executor: BackgroundExecutor) -> PendingCreate<Self::Runtime> {
+        fn init_runtime(
+            _background_executor: BackgroundExecutor,
+            _temp_dir: Option<PathBuf>,
+        ) -> PendingCreate<Self::Runtime> {
             MOCK_INIT_CALLS.fetch_add(1, Ordering::SeqCst);
 
             PendingCreate::Ready(Ok(MockRuntime))
@@ -1718,7 +1774,7 @@ mod tests {
         let _ = mgr.evict_lru_if_needed();
 
         if !mgr.is_runtime_alive() {
-            let runtime = match MockBackend::init_runtime(background_executor) {
+            let runtime = match MockBackend::init_runtime(background_executor, None) {
                 PendingCreate::Ready(Ok(rt)) => rt,
                 _ => panic!("init mock runtime"),
             };
@@ -1914,5 +1970,41 @@ mod tests {
 
         assert_eq!(ok, Ok(42));
         assert!(matches!(cancelled, Err(WebViewCreateError::Failed(_))));
+    }
+
+    #[test]
+    fn cleans_stale_webview2_temp_dirs_without_touching_current_pid_or_other_files() {
+        let root = env::temp_dir().join(format!("nmd-html-temp-cleanup-test-{}", process::id()));
+
+        let _ = fs::remove_dir_all(&root);
+
+        // Cleaning a missing directory must be a no-op and must not create it.
+        cleanup_stale_html_webview_temp_dirs(&root);
+
+        assert!(!root.exists());
+
+        fs::create_dir_all(&root).expect("create test temp dir");
+
+        let stale = root.join("webview2-99999999-1");
+        let stale_file = root.join("webview2-99999999-file");
+        let current = root.join(format!("webview2-{}-1", process::id()));
+        let unrelated_dir = root.join("other-cache");
+        let unrelated_file = root.join("keep.txt");
+
+        fs::create_dir_all(&stale).expect("create stale dir");
+        fs::write(&stale_file, b"keep").expect("write stale-prefixed file");
+        fs::create_dir_all(&current).expect("create current pid dir");
+        fs::create_dir_all(&unrelated_dir).expect("create unrelated dir");
+        fs::write(&unrelated_file, b"keep").expect("write unrelated file");
+
+        cleanup_stale_html_webview_temp_dirs(&root);
+
+        assert!(!stale.exists());
+        assert!(stale_file.exists());
+        assert!(current.exists());
+        assert!(unrelated_dir.exists());
+        assert!(unrelated_file.exists());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -1,5 +1,7 @@
 //! Fallback backend for platforms without native WebView compositing.
 
+use std::path::{Path, PathBuf};
+
 use gpui::{App, BackgroundExecutor, Hsla, NativeView, SharedString, Window};
 
 use super::backend::{
@@ -18,7 +20,7 @@ pub(crate) struct UnsupportedWebViewInstance;
 impl PlatformWebViewBackend for UnsupportedWebViewBackend {
     type Runtime = UnsupportedWebViewRuntime;
 
-    fn prepare_off_thread() -> Result<(), WebViewCreateError> {
+    fn prepare_off_thread(_temp_dir: Option<&Path>) -> Result<(), WebViewCreateError> {
         let message = "Inline HTML preview is currently supported on macOS and Windows only.";
 
         Err(WebViewCreateError::Unavailable(SharedString::new_static(
@@ -26,8 +28,11 @@ impl PlatformWebViewBackend for UnsupportedWebViewBackend {
         )))
     }
 
-    fn init_runtime(_background_executor: BackgroundExecutor) -> PendingCreate<Self::Runtime> {
-        PendingCreate::Ready(Self::prepare_off_thread().map(|()| UnsupportedWebViewRuntime))
+    fn init_runtime(
+        _background_executor: BackgroundExecutor,
+        _temp_dir: Option<PathBuf>,
+    ) -> PendingCreate<Self::Runtime> {
+        PendingCreate::Ready(Self::prepare_off_thread(None).map(|()| UnsupportedWebViewRuntime))
     }
 }
 
