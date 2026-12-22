@@ -37,7 +37,7 @@ use crate::views::token_stats_helpers::{
     TokenStatsViewModel, build_token_stats_view_model, format_agent_display_name, format_usd_cost,
 };
 
-const RANGE_DAY_OPTIONS: [u32; 3] = [7, 30, 42];
+const RANGE_DAY_OPTIONS: [u32; 4] = [1, 7, 30, 42];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CachedViewModelKey {
@@ -221,14 +221,20 @@ impl Render for TokenStatsSettingsPanel {
         let selected_range_idx = RANGE_DAY_OPTIONS
             .iter()
             .position(|&days| days == self.range_days)
-            .unwrap_or(2);
+            .unwrap_or(RANGE_DAY_OPTIONS.len() - 1);
 
         let range_control = SegmentedControl::new(
             "token-stats-range-control",
             RANGE_DAY_OPTIONS
                 .iter()
                 .map(|&days| {
-                    SegmentOption::text(tr!(cx, "token_usage.range_days_label", days = days))
+                    let label = if days == 1 {
+                        tr!(cx, "token_usage.range_today_label")
+                    } else {
+                        tr!(cx, "token_usage.range_days_label", days = days)
+                    };
+
+                    SegmentOption::text(label)
                 })
                 .collect(),
             selected_range_idx,
@@ -498,19 +504,31 @@ impl Render for TokenStatsSettingsPanel {
             return root;
         }
 
+        let is_today_range = self.range_days == 1;
+
         if !has_visible_tokens {
-            root = root.child(
-                Card::new().hairline().padding(24.0).child(
-                    EmptyState::new(IconName::BarChart3, tr!(cx, "token_usage.empty_title"))
-                        .description(tr!(cx, "token_usage.empty_desc")),
-                ),
-            );
+            let (empty_title, empty_desc) = if is_today_range {
+                (
+                    tr!(cx, "token_usage.popover_empty_title"),
+                    tr!(cx, "token_usage.popover_empty_desc"),
+                )
+            } else {
+                (
+                    tr!(cx, "token_usage.empty_title"),
+                    tr!(cx, "token_usage.empty_desc"),
+                )
+            };
+
+            root =
+                root.child(Card::new().hairline().padding(24.0).child(
+                    EmptyState::new(IconName::BarChart3, empty_title).description(empty_desc),
+                ));
 
             return root;
         }
 
-        // 4 KPI cards across the ~620px Settings modal content width (~145px each).
-        let today_hint = (view_model.today_tokens > 0).then(|| {
+        // 4 KPI cards across the Settings content width.
+        let today_hint = (!is_today_range && view_model.today_tokens > 0).then(|| {
             tr!(
                 cx,
                 "token_usage.kpi_today_hint",
@@ -528,61 +546,112 @@ impl Render for TokenStatsSettingsPanel {
             .items_stretch()
             .gap(px(10.0))
             .w_full()
-            .child(div().flex_1().min_w_0().child(render_stat_card(
-                tr!(cx, "token_usage.kpi_total_tokens"),
-                format_compact_token_count(view_model.totals.total_tokens),
-                today_hint,
-                IconName::Sparkles,
-                &theme,
-            )))
-            .child(div().flex_1().min_w_0().child(render_stat_card(
-                tr!(cx, "token_usage.kpi_est_cost"),
-                format_usd_cost(view_model.totals.total_cost),
-                None,
-                IconName::Coins,
-                &theme,
-            )))
-            .child(div().flex_1().min_w_0().child(render_stat_card(
-                tr!(cx, "token_usage.kpi_active_days"),
-                view_model.active_days.to_string(),
-                None,
-                IconName::CalendarDays,
-                &theme,
-            )))
-            .child(div().flex_1().min_w_0().child(render_stat_card(
-                tr!(cx, "token_usage.kpi_cache_share"),
-                cache_share_text,
-                None,
-                IconName::DatabaseZap,
-                &theme,
-            )));
+            .child(
+                div()
+                    .flex()
+                    .items_stretch()
+                    .flex_1()
+                    .min_w_0()
+                    .child(render_stat_card(
+                        "total-tokens",
+                        tr!(cx, "token_usage.kpi_total_tokens"),
+                        format_compact_token_count(view_model.totals.total_tokens),
+                        today_hint,
+                        IconName::Sparkles,
+                        &theme,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_stretch()
+                    .flex_1()
+                    .min_w_0()
+                    .child(render_stat_card(
+                        "est-cost",
+                        tr!(cx, "token_usage.kpi_est_cost"),
+                        format_usd_cost(view_model.totals.total_cost),
+                        None,
+                        IconName::Coins,
+                        &theme,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_stretch()
+                    .flex_1()
+                    .min_w_0()
+                    .child(render_stat_card(
+                        "active-days",
+                        tr!(cx, "token_usage.kpi_active_days"),
+                        view_model.active_days.to_string(),
+                        None,
+                        IconName::CalendarDays,
+                        &theme,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_stretch()
+                    .flex_1()
+                    .min_w_0()
+                    .child(render_stat_card(
+                        "cache-share",
+                        tr!(cx, "token_usage.kpi_cache_share"),
+                        cache_share_text,
+                        None,
+                        IconName::DatabaseZap,
+                        &theme,
+                    )),
+            );
 
         root = root.child(kpi_row);
 
-        // Overview row: Heatmap (~58%) + Token mix (~42%).
-        let overview_row = div()
-            .flex()
-            .items_stretch()
-            .gap(px(12.0))
-            .w_full()
-            .child(div().flex_grow(1.2).flex_basis(px(0.0)).min_w_0().child(
-                render_daily_intensity_grid(
-                    &view_model.heatmap_days,
-                    view_model.best_day.as_ref(),
-                    self.range_days,
-                    locale,
-                    cx,
-                ),
-            ))
-            .child(
+        // Overview row: multi-day ranges pair Heatmap (~58%) + Token mix (~42%);
+        // Today-only view omits the multi-day heatmap and gives Token mix full width.
+        if is_today_range {
+            root = root.child(
                 div()
-                    .flex_grow(0.8)
-                    .flex_basis(px(0.0))
-                    .min_w_0()
+                    .debug_selector(|| "token-stats-token-mix-full".to_string())
+                    .w_full()
                     .child(render_token_mix_bar(&view_model.totals, cx)),
             );
+        } else {
+            let overview_row = div()
+                .flex()
+                .items_stretch()
+                .gap(px(12.0))
+                .w_full()
+                .child(
+                    div()
+                        .debug_selector(|| "token-stats-heatmap-card".to_string())
+                        .flex()
+                        .items_stretch()
+                        .flex_grow(1.2)
+                        .flex_basis(px(0.0))
+                        .min_w_0()
+                        .child(render_daily_intensity_grid(
+                            &view_model.heatmap_days,
+                            view_model.best_day.as_ref(),
+                            self.range_days,
+                            locale,
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_stretch()
+                        .flex_grow(0.8)
+                        .flex_basis(px(0.0))
+                        .min_w_0()
+                        .child(render_token_mix_bar(&view_model.totals, cx)),
+                );
 
-        root = root.child(overview_row);
+            root = root.child(overview_row);
+        }
 
         // 10-day stacked daily chart.
         let panel_weak_chart = cx.weak_entity();
@@ -736,5 +805,309 @@ impl Render for TokenStatsSettingsPanel {
         ));
 
         root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Days;
+    use gpui::{
+        AppContext, Context, Entity, IntoElement, Modifiers, ParentElement, Render, Styled,
+        TestAppContext, Window, WindowAppearance, div, px,
+    };
+    use nmd_i18n::{ResolvedLocale, UiLocale};
+    use nmd_protocol::token_usage::{
+        TokenUsageAgentBreakdown, TokenUsageDayEntry, TokenUsageModelBreakdown,
+        TokenUsageSessionEntry, TokenUsageSnapshot, TokenUsageStatus, TokenUsageTotals,
+    };
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::app_runtime::AppRuntime;
+
+    struct TokenStatsTestHost {
+        panel: Entity<TokenStatsSettingsPanel>,
+    }
+
+    impl Render for TokenStatsTestHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(740.0)).p(px(16.0)).child(self.panel.clone())
+        }
+    }
+
+    #[gpui::test]
+    async fn kpi_total_card_avoids_label_truncation_and_today_range_filters_to_today(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            nmd_ui::init(cx, WindowAppearance::Light);
+            UiLocale::init(cx, ResolvedLocale::En);
+        });
+
+        let temp_dir = TempDir::new().expect("create temp dir");
+        let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+        let hydrated = bridge
+            .hydrate_initial_state()
+            .expect("hydrate initial state");
+
+        let store = cx.update(|cx| {
+            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Light, cx))
+        });
+
+        let today = Local::now().date_naive();
+
+        let yesterday = today.checked_sub_days(Days::new(1)).unwrap_or(today);
+
+        let today_str = today.format("%Y-%m-%d").to_string();
+        let yesterday_str = yesterday.format("%Y-%m-%d").to_string();
+
+        let snapshot = TokenUsageSnapshot {
+            status: TokenUsageStatus::Ok,
+            range_days: 42,
+            timezone: "UTC".to_string(),
+            since_date: yesterday_str.clone(),
+            daily: vec![
+                TokenUsageDayEntry {
+                    date: yesterday_str.clone(),
+                    input_tokens: 50_000_000,
+                    output_tokens: 5_000_000,
+                    cache_creation_tokens: 0,
+                    cache_read_tokens: 3_398_300_000,
+                    total_tokens: 3_453_300_000,
+                    total_cost: 600.0,
+                    agents: vec![TokenUsageAgentBreakdown {
+                        agent: "codex".to_string(),
+                        input_tokens: 50_000_000,
+                        output_tokens: 5_000_000,
+                        cache_creation_tokens: 0,
+                        cache_read_tokens: 3_398_300_000,
+                        total_tokens: 3_453_300_000,
+                        total_cost: 600.0,
+                        models_used: vec!["gpt-5".to_string()],
+                        model_breakdowns: vec![TokenUsageModelBreakdown {
+                            model_name: "gpt-5".to_string(),
+                            input_tokens: 50_000_000,
+                            output_tokens: 5_000_000,
+                            cache_creation_tokens: 0,
+                            cache_read_tokens: 3_398_300_000,
+                            total_tokens: 3_453_300_000,
+                            cost: 600.0,
+                        }],
+                    }],
+                    models_used: vec!["gpt-5".to_string()],
+                    model_breakdowns: vec![TokenUsageModelBreakdown {
+                        model_name: "gpt-5".to_string(),
+                        input_tokens: 50_000_000,
+                        output_tokens: 5_000_000,
+                        cache_creation_tokens: 0,
+                        cache_read_tokens: 3_398_300_000,
+                        total_tokens: 3_453_300_000,
+                        cost: 600.0,
+                    }],
+                },
+                TokenUsageDayEntry {
+                    date: today_str.clone(),
+                    input_tokens: 15_000_000,
+                    output_tokens: 2_800_000,
+                    cache_creation_tokens: 0,
+                    cache_read_tokens: 28_900_000,
+                    total_tokens: 46_700_000,
+                    total_cost: 48.32,
+                    agents: vec![TokenUsageAgentBreakdown {
+                        agent: "claude".to_string(),
+                        input_tokens: 15_000_000,
+                        output_tokens: 2_800_000,
+                        cache_creation_tokens: 0,
+                        cache_read_tokens: 28_900_000,
+                        total_tokens: 46_700_000,
+                        total_cost: 48.32,
+                        models_used: vec!["claude-sonnet-4-5".to_string()],
+                        model_breakdowns: vec![TokenUsageModelBreakdown {
+                            model_name: "claude-sonnet-4-5".to_string(),
+                            input_tokens: 15_000_000,
+                            output_tokens: 2_800_000,
+                            cache_creation_tokens: 0,
+                            cache_read_tokens: 28_900_000,
+                            total_tokens: 46_700_000,
+                            cost: 48.32,
+                        }],
+                    }],
+                    models_used: vec!["claude-sonnet-4-5".to_string()],
+                    model_breakdowns: vec![TokenUsageModelBreakdown {
+                        model_name: "claude-sonnet-4-5".to_string(),
+                        input_tokens: 15_000_000,
+                        output_tokens: 2_800_000,
+                        cache_creation_tokens: 0,
+                        cache_read_tokens: 28_900_000,
+                        total_tokens: 46_700_000,
+                        cost: 48.32,
+                    }],
+                },
+            ],
+            totals: TokenUsageTotals {
+                input_tokens: 65_000_000,
+                output_tokens: 7_800_000,
+                cache_creation_tokens: 0,
+                cache_read_tokens: 3_427_200_000,
+                total_tokens: 3_500_000_000,
+                total_cost: 648.32,
+            },
+            sessions: vec![
+                TokenUsageSessionEntry {
+                    session_id: "today-session".to_string(),
+                    agent: "claude".to_string(),
+                    last_activity_at: Some(today_str.clone()),
+                    total_tokens: 46_700_000,
+                    ..TokenUsageSessionEntry::default()
+                },
+                TokenUsageSessionEntry {
+                    session_id: "yesterday-session".to_string(),
+                    agent: "codex".to_string(),
+                    last_activity_at: Some(yesterday_str),
+                    total_tokens: 3_453_300_000,
+                    ..TokenUsageSessionEntry::default()
+                },
+            ],
+            sessions_loaded: true,
+            checked_at_ms: 1_765_800_000_000,
+            updated_at_ms: Some(1_765_800_000_000),
+            unavailable_reason: None,
+            error: None,
+            retry_at_ms: None,
+        };
+
+        store.update(cx, |s, cx| {
+            s.apply_token_usage(snapshot, cx);
+        });
+
+        let panel = cx.update(|cx| cx.new(|cx| TokenStatsSettingsPanel::new(store.clone(), cx)));
+
+        let (_host, visual_cx) = cx.add_window_view(|_window, _cx| TokenStatsTestHost {
+            panel: panel.clone(),
+        });
+
+        visual_cx.run_until_parked();
+
+        // In default multi-day view, "Total tokens" must render untruncated alongside "Today 46.7M",
+        // and all 4 KPI cards must stretch to equal height.
+        let total_label = visual_cx
+            .debug_bounds("token-stats-kpi-label:total-tokens")
+            .expect("total tokens label bounds");
+
+        let today_hint = visual_cx
+            .debug_bounds("token-stats-kpi-hint:total-tokens")
+            .expect("today hint badge bounds");
+
+        assert!(
+            f32::from(total_label.size.width) >= 55.0,
+            "Total tokens label must not be squeezed/truncated by the Today hint pill, got width={}",
+            f32::from(total_label.size.width)
+        );
+        assert!(
+            f32::from(today_hint.origin.y) >= f32::from(total_label.bottom()) - 1.0
+                || f32::from(today_hint.origin.x) >= f32::from(total_label.right()) - 1.0,
+            "Today hint pill must sit clear of the Total tokens label (label={total_label:?}, hint={today_hint:?})"
+        );
+
+        let card_total = visual_cx
+            .debug_bounds("token-stats-kpi-card:total-tokens")
+            .expect("total card bounds");
+
+        let card_cost = visual_cx
+            .debug_bounds("token-stats-kpi-card:est-cost")
+            .expect("cost card bounds");
+
+        assert!(
+            (f32::from(card_total.size.height) - f32::from(card_cost.size.height)).abs() <= 1.0,
+            "all KPI cards must share uniform height when Today hint wraps (total={}, cost={})",
+            f32::from(card_total.size.height),
+            f32::from(card_cost.size.height)
+        );
+        assert!(
+            visual_cx.debug_bounds("token-stats-heatmap-card").is_some(),
+            "multi-day view must mount the daily intensity heatmap"
+        );
+
+        let heatmap_42d = visual_cx
+            .debug_bounds("token-stats-heatmap-surface")
+            .expect("42D heatmap card surface bounds");
+
+        let token_mix_42d = visual_cx
+            .debug_bounds("token-stats-token-mix-surface")
+            .expect("42D token mix card surface bounds");
+
+        assert!(
+            (f32::from(heatmap_42d.size.height) - f32::from(token_mix_42d.size.height)).abs()
+                <= 1.0,
+            "Daily intensity and Token mix cards must match height in 42D (heatmap={}, token_mix={})",
+            f32::from(heatmap_42d.size.height),
+            f32::from(token_mix_42d.size.height)
+        );
+
+        // Switching to 7D (1 heatmap row vs wrapped Token mix card) must also keep both cards equal height.
+        let range_7d_segment = visual_cx
+            .debug_bounds("segmented-item:token-stats-range-control:1")
+            .expect("7D range segment bounds");
+
+        visual_cx.simulate_click(range_7d_segment.center(), Modifiers::none());
+        visual_cx.run_until_parked();
+
+        let heatmap_7d = visual_cx
+            .debug_bounds("token-stats-heatmap-surface")
+            .expect("7D heatmap card surface bounds");
+
+        let token_mix_7d = visual_cx
+            .debug_bounds("token-stats-token-mix-surface")
+            .expect("7D token mix card surface bounds");
+
+        assert!(
+            (f32::from(heatmap_7d.size.height) - f32::from(token_mix_7d.size.height)).abs() <= 1.0,
+            "Daily intensity and Token mix cards must match height in 7D (heatmap={}, token_mix={})",
+            f32::from(heatmap_7d.size.height),
+            f32::from(token_mix_7d.size.height)
+        );
+
+        // Clicking segment 0 ("Today") switches to 1-day mode showing only today's data.
+        let today_segment = visual_cx
+            .debug_bounds("segmented-item:token-stats-range-control:0")
+            .expect("Today range segment bounds");
+
+        visual_cx.simulate_click(today_segment.center(), Modifiers::none());
+        visual_cx.run_until_parked();
+
+        assert!(
+            visual_cx
+                .debug_bounds("token-stats-kpi-hint:total-tokens")
+                .is_none(),
+            "Today view must hide the redundant Today hint badge"
+        );
+        assert!(
+            visual_cx.debug_bounds("token-stats-heatmap-card").is_none(),
+            "Today view must omit the multi-day intensity heatmap"
+        );
+        assert!(
+            visual_cx
+                .debug_bounds("token-stats-token-mix-full")
+                .is_some(),
+            "Today view must mount full-width Token mix card"
+        );
+
+        panel.read_with(visual_cx, |panel, _| {
+            assert_eq!(panel.range_days, 1);
+
+            let (_, vm) = panel
+                .cached_view_model
+                .as_ref()
+                .expect("cached view model for Today");
+
+            assert_eq!(vm.totals.total_tokens, 46_700_000);
+            assert_eq!(vm.active_days, 1);
+            assert_eq!(vm.chart_days.len(), 1);
+            assert_eq!(vm.agent_rows.len(), 1);
+            assert_eq!(vm.agent_rows[0].agent, "claude");
+            assert_eq!(vm.recent_sessions.len(), 1);
+            assert_eq!(vm.recent_sessions[0].session_id, "today-session");
+        });
     }
 }

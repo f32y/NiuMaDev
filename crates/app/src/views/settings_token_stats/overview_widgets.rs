@@ -15,6 +15,7 @@ use crate::views::token_stats_helpers::{
 };
 
 pub(super) fn render_stat_card(
+    debug_key: &'static str,
     label: SharedString,
     value: String,
     hint: Option<SharedString>,
@@ -23,17 +24,26 @@ pub(super) fn render_stat_card(
 ) -> AnyElement {
     let mut label_row = div()
         .flex()
+        .flex_wrap()
         .items_center()
-        .gap(px(6.0))
+        .gap_x(px(6.0))
+        .gap_y(px(3.0))
         .mt(px(2.0))
         .text_size(px(11.0))
         .text_color(theme.fg_muted)
-        .child(div().truncate().child(label));
+        .child(
+            div()
+                .debug_selector(move || format!("token-stats-kpi-label:{debug_key}"))
+                .whitespace_nowrap()
+                .child(label),
+        );
 
     if let Some(hint_text) = hint {
         label_row = label_row.child(
             div()
+                .debug_selector(move || format!("token-stats-kpi-hint:{debug_key}"))
                 .flex_shrink_0()
+                .max_w_full()
                 .px(px(5.0))
                 .py(px(1.0))
                 .rounded(px(4.0))
@@ -41,16 +51,20 @@ pub(super) fn render_stat_card(
                 .font_family(theme.mono_font_family.clone())
                 .text_size(px(10.0))
                 .text_color(theme.fg_primary)
+                .whitespace_nowrap()
                 .child(hint_text),
         );
     }
 
     Card::new()
         .hairline()
+        .fill_height()
         .padding(12.0)
+        .debug_selector(move || format!("token-stats-kpi-card:{debug_key}"))
         .child(
             div()
                 .flex()
+                .flex_1()
                 .items_center()
                 .gap(px(10.0))
                 .child(
@@ -265,13 +279,16 @@ pub(super) fn render_daily_intensity_grid(
 
     Card::new()
         .hairline()
+        .fill_height()
         .padding(14.0)
+        .debug_selector(|| "token-stats-heatmap-surface".to_string())
         .child(
             div()
                 .flex()
                 .flex_col()
+                .flex_1()
                 .justify_between()
-                .h_full()
+                .w_full()
                 .child(header)
                 .child(grid)
                 .child(footer),
@@ -423,13 +440,16 @@ pub(super) fn render_token_mix_bar(totals: &TokenStatsTotals, cx: &App) -> AnyEl
 
     Card::new()
         .hairline()
+        .fill_height()
         .padding(14.0)
+        .debug_selector(|| "token-stats-token-mix-surface".to_string())
         .child(
             div()
                 .flex()
                 .flex_col()
+                .flex_1()
                 .justify_between()
-                .h_full()
+                .w_full()
                 .child(
                     div()
                         .mb(px(12.0))

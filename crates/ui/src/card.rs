@@ -1,7 +1,7 @@
 use gpui::{
-    AnyElement, App, BorderStyle, Bounds, Corners, Edges, FontWeight, Hsla, IntoElement,
-    ParentElement, Pixels, RenderOnce, SharedString, Styled, Window, canvas, div, fill, point, px,
-    quad, size,
+    AnyElement, App, BorderStyle, Bounds, Corners, Edges, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window, canvas, div,
+    fill, point, px, quad, size,
 };
 
 use crate::assets::IconName;
@@ -65,12 +65,16 @@ impl RenderOnce for InsetCanvas {
     }
 }
 
+type DebugSelectorFn = Box<dyn FnOnce() -> String + 'static>;
+
 /// Clean rounded card container used for summaries, diff rollups, and dialogs.
 #[derive(IntoElement)]
 pub struct Card {
     glass: bool,
     hairline: bool,
+    fill_height: bool,
     padding: f32,
+    debug_selector: Option<DebugSelectorFn>,
     children: Vec<AnyElement>,
 }
 
@@ -79,7 +83,9 @@ impl Card {
         Self {
             glass: false,
             hairline: false,
+            fill_height: false,
             padding: 14.0,
+            debug_selector: None,
             children: Vec::new(),
         }
     }
@@ -96,8 +102,21 @@ impl Card {
         self
     }
 
+    /// Stretches the card vertically (`h_full`) to match sibling cards in equal-height flex rows.
+    pub fn fill_height(mut self) -> Self {
+        self.fill_height = true;
+
+        self
+    }
+
     pub fn padding(mut self, padding: f32) -> Self {
         self.padding = padding;
+
+        self
+    }
+
+    pub fn debug_selector(mut self, selector: impl FnOnce() -> String + 'static) -> Self {
+        self.debug_selector = Some(Box::new(selector));
 
         self
     }
@@ -134,6 +153,14 @@ impl RenderOnce for Card {
             .border_1()
             .border_color(theme.border_subtle)
             .bg(theme.bg_panel);
+
+        if self.fill_height {
+            card = card.h_full();
+        }
+
+        if let Some(selector) = self.debug_selector {
+            card = card.debug_selector(selector);
+        }
 
         if self.glass {
             card = card.shadow(theme.shadow_glass.clone());

@@ -206,6 +206,17 @@ pub(crate) fn format_session_timestamp(iso: Option<&str>, locale: ResolvedLocale
     raw.to_string()
 }
 
+/// Parses a session activity timestamp into its local calendar date for range filtering.
+fn session_activity_local_date(iso: Option<&str>) -> Option<NaiveDate> {
+    let raw = iso.map(str::trim).filter(|s| !s.is_empty())?;
+
+    if let Ok(dt) = DateTime::parse_from_rfc3339(raw) {
+        return Some(dt.with_timezone(&Local).date_naive());
+    }
+
+    NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok()
+}
+
 /// Returns the daily entry matching `anchor_date` (or today in local time) if present.
 pub(crate) fn get_today_day_entry(
     snapshot: &TokenUsageSnapshot,
@@ -345,7 +356,13 @@ pub(crate) fn build_token_stats_view_model(
     anchor_date: NaiveDate,
 ) -> TokenStatsViewModel {
     let today_key = anchor_date.format("%Y-%m-%d").to_string();
-    let window_keys = build_date_window_keys(range_days, anchor_date);
+    let window_days = range_days.max(1);
+
+    let window_start_date = anchor_date
+        .checked_sub_days(Days::new(u64::from(window_days - 1)))
+        .unwrap_or(anchor_date);
+
+    let window_keys = build_date_window_keys(window_days, anchor_date);
     let window_key_set: HashSet<&str> = window_keys.iter().map(String::as_str).collect();
 
     let daily_in_window: Vec<&TokenUsageDayEntry> = snapshot
@@ -626,16 +643,24 @@ pub(crate) fn build_token_stats_view_model(
     let top_model = model_rows.first().map(|row| row.model_name.clone());
     let today_slice = scoped_by_date.get(today_key.as_str());
 
-    let recent_sessions = if effective_agent == "all" {
-        snapshot.sessions.clone()
-    } else {
-        snapshot
-            .sessions
-            .iter()
-            .filter(|session| session.agent.eq_ignore_ascii_case(&effective_agent))
-            .cloned()
-            .collect()
-    };
+    let recent_sessions: Vec<TokenUsageSessionEntry> = snapshot
+        .sessions
+        .iter()
+        .filter(|session| {
+            let agent_matches =
+                effective_agent == "all" || session.agent.eq_ignore_ascii_case(&effective_agent);
+
+            if !agent_matches {
+                return false;
+            }
+
+            match session_activity_local_date(session.last_activity_at.as_deref()) {
+                Some(date) => date >= window_start_date && date <= anchor_date,
+                None => window_days > 1,
+            }
+        })
+        .cloned()
+        .collect();
 
     TokenStatsViewModel {
         available_agents,
@@ -827,5 +852,25 @@ mod tests {
         assert_eq!(codex_only.active_days, 1);
         assert_eq!(codex_only.recent_sessions.len(), 1);
         assert_eq!(codex_only.recent_sessions[0].session_id, "s2");
+
+        let today_only = build_token_stats_view_model(&snapshot, 1, "all", anchor);
+
+        assert_eq!(today_only.totals.total_tokens, 10_000);
+        assert_eq!(today_only.today_tokens, 10_000);
+        assert_eq!(today_only.active_days, 1);
+        assert_eq!(today_only.heatmap_days.len(), 1);
+        assert_eq!(today_only.chart_days.len(), 1);
+        assert_eq!(today_only.agent_rows.len(), 1);
+        assert_eq!(today_only.agent_rows[0].agent, "claude");
+        assert_eq!(today_only.model_rows.len(), 1);
+        assert_eq!(today_only.top_model.as_deref(), Some("claude-sonnet-4-5"));
+        assert_eq!(today_only.recent_sessions.len(), 1);
+        assert_eq!(today_only.recent_sessions[0].session_id, "s1");
+
+        // Filtering by an agent inactive today falls back to Overview ("all") for today's view.
+        let codex_today = build_token_stats_view_model(&snapshot, 1, "codex", anchor);
+
+        assert_eq!(codex_today.effective_agent, "all");
+        assert_eq!(codex_today.totals.total_tokens, 10_000);
     }
 }

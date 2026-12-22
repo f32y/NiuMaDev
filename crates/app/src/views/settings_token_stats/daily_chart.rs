@@ -458,6 +458,18 @@ pub(super) fn render_daily_chart(
         legend = legend.child(chip);
     }
 
+    let (chart_title, chart_desc) = if days.len() <= 1 {
+        (
+            tr!(cx, "token_usage.daily_chart_title_today"),
+            tr!(cx, "token_usage.daily_chart_desc_today"),
+        )
+    } else {
+        (
+            tr!(cx, "token_usage.daily_chart_title", days = days.len()),
+            tr!(cx, "token_usage.daily_chart_desc"),
+        )
+    };
+
     Card::new()
         .hairline()
         .padding(14.0)
@@ -473,14 +485,14 @@ pub(super) fn render_daily_chart(
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.fg_primary)
-                                .child(tr!(cx, "token_usage.daily_chart_title")),
+                                .child(chart_title),
                         )
                         .child(
                             div()
                                 .mt(px(2.0))
                                 .text_size(px(11.0))
                                 .text_color(theme.fg_muted)
-                                .child(tr!(cx, "token_usage.daily_chart_desc")),
+                                .child(chart_desc),
                         ),
                 )
                 .child(columns)
