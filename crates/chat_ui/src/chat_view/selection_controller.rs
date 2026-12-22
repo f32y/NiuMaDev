@@ -1,6 +1,7 @@
 //! Mouse/keyboard text selection, drag auto-scroll, link menus, and smart path resolution.
 
 use std::mem;
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -44,6 +45,25 @@ impl ChatView {
             .iter()
             .find(|seg| seg.row_index == row_index && seg.id.segment_index == segment_index)
             .map(|seg| seg.bounds)
+    }
+
+    pub fn segment_range_bounds(
+        &self,
+        row_index: usize,
+        segment_index: u32,
+        byte_range: Range<usize>,
+    ) -> Option<Bounds<Pixels>> {
+        self.selection_registry
+            .borrow()
+            .segments()
+            .iter()
+            .find(|seg| seg.row_index == row_index && seg.id.segment_index == segment_index)
+            .and_then(|seg| {
+                seg.layout
+                    .compute_range_rects(seg.text.as_ref(), byte_range)
+                    .into_iter()
+                    .next()
+            })
     }
 
     pub fn link_bounds(&self, href_substr: &str) -> Option<Bounds<Pixels>> {

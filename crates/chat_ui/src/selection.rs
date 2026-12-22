@@ -212,7 +212,26 @@ pub struct InlineMathLayout {
 }
 
 impl InlineMathLayout {
+    /// Character hit-testing (floor semantics) for link clicks and double/triple-click expansion.
     pub fn index_for_position(&self, pos: Point<Pixels>, text: &str) -> Result<usize, usize> {
+        self.position_index(pos, text, false)
+    }
+
+    /// Nearest character-boundary hit-testing (midpoint snapping) for drag selection endpoints.
+    pub fn closest_index_for_position(
+        &self,
+        pos: Point<Pixels>,
+        text: &str,
+    ) -> Result<usize, usize> {
+        self.position_index(pos, text, true)
+    }
+
+    fn position_index(
+        &self,
+        pos: Point<Pixels>,
+        text: &str,
+        closest: bool,
+    ) -> Result<usize, usize> {
         let Some(first_line) = self.lines.first() else {
             return Err(0);
         };
@@ -247,30 +266,47 @@ impl InlineMathLayout {
             let x = piece_x(piece);
             let width = piece_width(piece);
 
-            if pos.x >= x && pos.x <= x + width {
-                return Ok(match piece {
+            let in_piece = if closest {
+                pos.x >= x && pos.x <= x + width
+            } else {
+                pos.x >= x && pos.x < x + width
+            };
+
+            if in_piece {
+                return match piece {
                     InlineMathLayoutPiece::Text {
                         byte_range,
                         x,
                         shaped,
                         ..
                     } => {
-                        let local = shaped.closest_index_for_x(pos.x - *x);
+                        if closest {
+                            let local = shaped.closest_index_for_x(pos.x - *x);
 
-                        text.floor_char_boundary((byte_range.start + local).min(byte_range.end))
+                            Ok(text.floor_char_boundary(
+                                (byte_range.start + local).min(byte_range.end),
+                            ))
+                        } else {
+                            match shaped.index_for_x(pos.x - *x) {
+                                Some(local) => Ok(text.floor_char_boundary(
+                                    (byte_range.start + local).min(byte_range.end),
+                                )),
+                                None => Err(byte_range.end),
+                            }
+                        }
                     }
                     InlineMathLayoutPiece::Math {
                         byte_range,
                         x,
                         width,
                     } => {
-                        if pos.x < *x + *width * 0.5 {
-                            byte_range.start
+                        if closest && pos.x >= *x + *width * 0.5 {
+                            Ok(byte_range.end)
                         } else {
-                            byte_range.end
+                            Ok(byte_range.start)
                         }
                     }
-                });
+                };
             }
         }
 
@@ -375,6 +411,13 @@ impl SegmentLayout {
         }
     }
 
+    fn closest_index_for_position(&self, pos: Point<Pixels>, text: &str) -> Result<usize, usize> {
+        match self {
+            Self::Text(layout) => layout.closest_index_for_position(pos),
+            Self::InlineMath(layout) => layout.closest_index_for_position(pos, text),
+        }
+    }
+
     pub fn compute_range_rects(&self, text: &str, range: Range<usize>) -> Vec<Bounds<Pixels>> {
         match self {
             Self::Text(layout) => compute_range_rects(layout, text, range),
@@ -423,7 +466,7 @@ impl SelectionRegistry {
 
         // First prefer an exact bounding-box hit (handles multi-column table cells cleanly).
         if let Some(seg) = self.segments.iter().find(|seg| seg.bounds.contains(&pos)) {
-            let offset = clamped_index_for_position(&seg.layout, &seg.text, pos);
+            let offset = clamped_closest_index_for_position(&seg.layout, &seg.text, pos);
 
             return Some(SelectionPoint {
                 row_key: seg.id.row_key.clone(),
@@ -456,11 +499,11 @@ impl SelectionRegistry {
             let offset = if pos.x < seg.bounds.left() {
                 let probe = point(seg.bounds.left(), pos.y);
 
-                clamped_index_for_position(&seg.layout, &seg.text, probe)
+                clamped_closest_index_for_position(&seg.layout, &seg.text, probe)
             } else {
                 let probe = point(seg.bounds.right(), pos.y);
 
-                clamped_index_for_position(&seg.layout, &seg.text, probe)
+                clamped_closest_index_for_position(&seg.layout, &seg.text, probe)
             };
 
             return Some(SelectionPoint {
@@ -1406,6 +1449,18 @@ fn union_bounds(rects: &[Bounds<Pixels>]) -> Option<Bounds<Pixels>> {
 
 fn clamped_index_for_position(layout: &SegmentLayout, text: &str, pos: Point<Pixels>) -> usize {
     let raw = match layout.index_for_position(pos, text) {
+        Ok(ix) | Err(ix) => ix,
+    };
+
+    text.floor_char_boundary(raw.min(text.len()))
+}
+
+fn clamped_closest_index_for_position(
+    layout: &SegmentLayout,
+    text: &str,
+    pos: Point<Pixels>,
+) -> usize {
+    let raw = match layout.closest_index_for_position(pos, text) {
         Ok(ix) | Err(ix) => ix,
     };
 
@@ -2544,12 +2599,26 @@ mod tests {
         };
 
         assert_eq!(
+            layout.closest_index_for_position(point(px(30.0), px(20.0)), text),
+            Ok(2)
+        );
+        assert_eq!(
+            layout.closest_index_for_position(point(px(60.0), px(20.0)), text),
+            Ok(8)
+        );
+        assert_eq!(
+            layout.closest_index_for_position(point(px(10.0), px(20.0)), text),
+            Err(2)
+        );
+
+        // Character hit-testing keeps hits inside the formula's range even on its right half.
+        assert_eq!(
             layout.index_for_position(point(px(30.0), px(20.0)), text),
             Ok(2)
         );
         assert_eq!(
             layout.index_for_position(point(px(60.0), px(20.0)), text),
-            Ok(8)
+            Ok(2)
         );
         assert_eq!(
             layout.index_for_position(point(px(10.0), px(20.0)), text),

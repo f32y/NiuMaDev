@@ -8926,3 +8926,207 @@ fn markdown_table_column_resize_persists_across_virtualized_scroll_and_single_co
         f32::from(col1_final.size.width)
     );
 }
+
+#[gpui::test]
+async fn drag_selection_snaps_to_nearest_char_boundary_while_links_and_double_click_keep_char_hit_test(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
+
+    let (chat_id, pane, visual_cx) =
+        mount_chat_view(cx, "chat-closest-boundary-selection", "NiuMaDev");
+
+    let md = concat!(
+        "ABCD\n\n",
+        "你好世界\n\n",
+        "foo bar [docs](https://zed.dev) end\n\n",
+        "Read [mathlink](https://example.com) with $x + 1$"
+    );
+
+    let items = vec![
+        user_item("u1", 1, "Check selection", 1_000),
+        assistant_item("a1", 1, md, false, 1_500),
+    ];
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: items.len(),
+                    total_items: items.len(),
+                },
+                items,
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let drag_and_read = |visual_cx: &mut VisualTestContext,
+                         start: gpui::Point<gpui::Pixels>,
+                         end: gpui::Point<gpui::Pixels>| {
+        visual_cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        visual_cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+        visual_cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        visual_cx.run_until_parked();
+
+        pane.read_with(visual_cx, |p, _| p.selected_text())
+    };
+
+    // 1. ASCII paragraph "ABCD" (row 1, segment 0): symmetric midpoint snapping + final char left half.
+    let char_a = pane
+        .read_with(visual_cx, |p, _| p.segment_range_bounds(1, 0, 0..1))
+        .expect("char A bounds");
+
+    let char_b = pane
+        .read_with(visual_cx, |p, _| p.segment_range_bounds(1, 0, 1..2))
+        .expect("char B bounds");
+
+    let char_d = pane
+        .read_with(visual_cx, |p, _| p.segment_range_bounds(1, 0, 3..4))
+        .expect("char D bounds");
+
+    let a_left = point(char_a.left() + char_a.size.width * 0.15, char_a.center().y);
+    let a_right = point(char_a.left() + char_a.size.width * 0.85, char_a.center().y);
+    let b_left = point(char_b.left() + char_b.size.width * 0.1, char_b.center().y);
+    let b_right = point(char_b.left() + char_b.size.width * 0.9, char_b.center().y);
+    let d_left = point(char_d.left() + char_d.size.width * 0.15, char_d.center().y);
+    let d_right = point(char_d.left() + char_d.size.width * 0.85, char_d.center().y);
+
+    // Starting on the right edge of 'A' and ending on the right edge of 'D' selects "BCD" (not "ABC").
+    assert_eq!(drag_and_read(visual_cx, a_right, d_right), "BCD");
+    // Reverse drag (right-to-left) between the exact same two points is symmetric.
+    assert_eq!(drag_and_read(visual_cx, d_right, a_right), "BCD");
+    // Ending on the left half of the final character 'D' must not prematurely swallow 'D'.
+    assert_eq!(drag_and_read(visual_cx, a_left, d_left), "ABC");
+    // Dragging across a single character selects that character cleanly.
+    assert_eq!(drag_and_read(visual_cx, b_left, b_right), "B");
+
+    // 2. CJK paragraph "你好世界" (row 1, segment 1): multi-byte UTF-8 midpoint symmetry + final char.
+    let cjk_0 = pane
+        .read_with(visual_cx, |p, _| p.segment_range_bounds(1, 1, 0..3))
+        .expect("你 bounds");
+
+    let cjk_3 = pane
+        .read_with(visual_cx, |p, _| p.segment_range_bounds(1, 1, 9..12))
+        .expect("界 bounds");
+
+    let cjk_0_left = point(cjk_0.left() + cjk_0.size.width * 0.15, cjk_0.center().y);
+    let cjk_0_right = point(cjk_0.left() + cjk_0.size.width * 0.85, cjk_0.center().y);
+    let cjk_3_left = point(cjk_3.left() + cjk_3.size.width * 0.15, cjk_3.center().y);
+    let cjk_3_right = point(cjk_3.left() + cjk_3.size.width * 0.85, cjk_3.center().y);
+
+    assert_eq!(drag_and_read(visual_cx, cjk_0_right, cjk_3_right), "好世界");
+    assert_eq!(drag_and_read(visual_cx, cjk_3_right, cjk_0_right), "好世界");
+    assert_eq!(drag_and_read(visual_cx, cjk_0_left, cjk_3_left), "你好世");
+
+    // 3. Double-clicking the right half of the last char 'o' in "foo" still selects "foo" (not " ").
+    let foo_last_o = pane
+        .read_with(visual_cx, |p, _| p.segment_range_bounds(1, 2, 2..3))
+        .expect("last 'o' of foo bounds");
+
+    let foo_o_right = point(
+        foo_last_o.left() + foo_last_o.size.width * 0.85,
+        foo_last_o.center().y,
+    );
+
+    visual_cx.simulate_event(MouseDownEvent {
+        button: MouseButton::Left,
+        position: foo_o_right,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+        first_mouse: false,
+    });
+
+    visual_cx.simulate_event(MouseUpEvent {
+        button: MouseButton::Left,
+        position: foo_o_right,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        pane.read_with(visual_cx, |p, _| p.selected_text()),
+        "foo",
+        "double-clicking right half of last letter of a word must still select the word"
+    );
+
+    // 4. Clicking the right half of the last char 's' in "[docs]" still hits the link.
+    let docs_last_s = pane
+        .read_with(visual_cx, |p, _| p.segment_range_bounds(1, 2, 11..12))
+        .expect("last 's' of docs link bounds");
+
+    let docs_s_right = point(
+        docs_last_s.left() + docs_last_s.size.width * 0.85,
+        docs_last_s.center().y,
+    );
+
+    visual_cx.simulate_click(docs_s_right, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("transcript-link-menu").is_some(),
+        "clicking right half of the last char of a Markdown link must open LinkMenu"
+    );
+
+    // 5. Inline-math paragraph (row 1, segment 3): double-click and link clicks keep character hit-testing.
+    // Text is "Read mathlink with x + 1".
+    let read_last_d = pane
+        .read_with(visual_cx, |p, _| p.segment_range_bounds(1, 3, 3..4))
+        .expect("last 'd' of Read in inline-math paragraph");
+
+    let read_d_right = point(
+        read_last_d.left() + read_last_d.size.width * 0.85,
+        read_last_d.center().y,
+    );
+
+    visual_cx.simulate_event(MouseDownEvent {
+        button: MouseButton::Left,
+        position: read_d_right,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+        first_mouse: false,
+    });
+
+    visual_cx.simulate_event(MouseUpEvent {
+        button: MouseButton::Left,
+        position: read_d_right,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        pane.read_with(visual_cx, |p, _| p.selected_text()),
+        "Read",
+        "double-clicking right half of word end in inline-math paragraph must select the word"
+    );
+
+    let mathlink_last_k = pane
+        .read_with(visual_cx, |p, _| p.segment_range_bounds(1, 3, 12..13))
+        .expect("last 'k' of mathlink in inline-math paragraph");
+
+    let mathlink_k_right = point(
+        mathlink_last_k.left() + mathlink_last_k.size.width * 0.85,
+        mathlink_last_k.center().y,
+    );
+
+    visual_cx.simulate_click(mathlink_k_right, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("transcript-link-menu").is_some(),
+        "clicking right half of link end in inline-math paragraph must open LinkMenu"
+    );
+}
