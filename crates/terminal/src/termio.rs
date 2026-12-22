@@ -163,7 +163,7 @@ impl OutputThrottle {
 
 /// Hides the cursor during active primary-screen output streams and restores it after
 /// `CURSOR_OUTPUT_QUIET_DELAY` (50ms) of output silence, while preserving immediate
-/// cursor visibility for interactive typing echo, alternate-screen TUIs, and OSC 133 prompts.
+/// cursor visibility for interactive typing echo, TUIs, and OSC 133 prompts.
 #[derive(Default)]
 struct OutputCursorGuard {
     last_typing_input_at: Option<Instant>,
@@ -226,8 +226,8 @@ impl OutputCursorGuard {
         self.hidden_until = None;
     }
 
-    fn should_hide(&mut self, now: Instant, alt_screen: bool) -> bool {
-        if alt_screen {
+    fn should_hide(&mut self, now: Instant, app_controls_cursor: bool) -> bool {
+        if app_controls_cursor {
             self.hidden_until = None;
 
             return false;
@@ -795,7 +795,14 @@ impl<P: AsyncPty> Termio<P> {
 
         match self.ghostty.extract_frame(&live_scrollback_mode) {
             Ok(mut extracted) => {
-                let suppress_cursor = self.cursor_guard.should_hide(now, alt_screen);
+                // Primary-screen TUIs such as agy redraw status lines while keeping a
+                // live input cursor. Bracketed paste alone is also common in shells.
+                let app_controls_cursor = alt_screen
+                    || vt_modes.contains(
+                        TerminalModes::BRACKETED_PASTE | TerminalModes::DISAMBIGUATE_ESC_CODES,
+                    );
+
+                let suppress_cursor = self.cursor_guard.should_hide(now, app_controls_cursor);
 
                 let suppressed_by_output = if self.ghostty.progress_active() {
                     extracted.cursor.visible = false;

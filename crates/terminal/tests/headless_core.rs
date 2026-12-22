@@ -960,3 +960,38 @@ async fn output_coalesce_merges_fragmented_git_progress_and_restores_cursor_afte
 
     session.shutdown_and_wait().await;
 }
+
+#[tokio::test]
+async fn primary_screen_tui_controls_its_cursor_during_background_redraws() {
+    let (pty, controller) = MockPty::pair();
+
+    let (session, mut events) =
+        TerminalSession::from_pty(&Handle::current(), pty, SessionConfig::default()).unwrap();
+
+    // agy enables bracketed paste and Kitty keyboard flags 1 + 4 on the primary
+    // screen. Simulate background redraws without any keyboard input.
+    for (output, visible) in [
+        (b"\x1b[?2004h\x1b[>5u\x1b[9;3H\x1b[?25h".as_slice(), true),
+        (b"\x1b[?2026h\x1b[1;1H-\x1b[9;3H\x1b[?2026l", true),
+        // Redraw the input row without repeating mode or visibility sequences.
+        (b"\x1b[1;1H|\x1b[9;1H> ", true),
+        (b"\x1b[?25l", false),
+        (b"\x1b[?25h", true),
+        // After the TUI exits, the shell may still have bracketed paste enabled.
+        (b"\x1b[<uCounting objects: 1%\r", false),
+    ] {
+        controller.push_output(output);
+
+        wait_for_event(&mut events, |event| {
+            matches!(event, TerminalEvent::FrameReady)
+        })
+        .await;
+
+        let frame = session.latest_frame();
+
+        assert!(!frame.alt_screen);
+        assert_eq!(frame.cursor.visible, visible, "{:?}", output.escape_ascii());
+    }
+
+    session.shutdown_and_wait().await;
+}
