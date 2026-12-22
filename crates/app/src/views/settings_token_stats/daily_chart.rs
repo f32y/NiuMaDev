@@ -7,7 +7,7 @@ use gpui::{
 };
 use nmd_i18n::tr;
 use nmd_protocol::token_usage::format_compact_token_count;
-use nmd_ui::{ActiveTheme, Card, Theme, hex_hsla};
+use nmd_ui::{ActiveTheme, Card, Theme, tooltip_surface};
 
 use crate::views::token_stats_helpers::{
     TokenDailyChartPoint, format_integer_tokens, format_usd_cost,
@@ -97,22 +97,9 @@ struct DailyBarTooltipView {
 impl Render for DailyBarTooltipView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-
-        let (bg, fg, muted, divider) = if theme.is_dark() {
-            (
-                hex_hsla(0x26262c),
-                hex_hsla(0xffffff),
-                hex_hsla(0xa1a1aa),
-                hex_hsla(0xffffff).opacity(0.10),
-            )
-        } else {
-            (
-                hex_hsla(0x18181b),
-                hex_hsla(0xffffff),
-                hex_hsla(0xa1a1aa),
-                hex_hsla(0xffffff).opacity(0.12),
-            )
-        };
+        let fg = theme.fg_primary;
+        let muted = theme.fg_muted;
+        let divider = theme.border_subtle;
 
         let mut rows_box = div().flex().flex_col().gap(px(4.0)).py(px(6.0));
 
@@ -192,16 +179,12 @@ impl Render for DailyBarTooltipView {
             );
         }
 
-        div()
+        tooltip_surface(theme)
             .flex()
             .flex_col()
             .min_w(px(176.0))
             .px(px(10.0))
             .py(px(8.0))
-            .rounded(px(8.0))
-            .bg(bg)
-            .shadow(theme.shadow_popover.clone())
-            .font(theme.ui_font())
             .child(
                 div()
                     .flex()

@@ -1,9 +1,18 @@
 use gpui::{
-    AnyView, App, AppContext, Context, FontWeight, IntoElement, ParentElement, Render,
+    AnyView, App, AppContext, Context, Div, FontWeight, IntoElement, ParentElement, Render,
     SharedString, Styled, Window, div, px,
 };
 
-use crate::theme::{ActiveTheme, hex_hsla};
+use crate::popover_menu::popover_surface_div;
+use crate::theme::{ActiveTheme, Theme};
+
+/// Builds the themed floating surface container shared by standard and custom tooltips.
+pub fn tooltip_surface(theme: &Theme) -> Div {
+    popover_surface_div(theme)
+        .rounded(px(8.0))
+        .font(theme.ui_font())
+        .text_color(theme.fg_primary)
+}
 
 /// Compact floating tooltip view returned to GPUI's `.tooltip(...)` element hook.
 pub struct TooltipView {
@@ -30,25 +39,14 @@ impl Render for TooltipView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
 
-        let (bg, fg, muted) = if theme.is_dark() {
-            (hex_hsla(0x26262c), hex_hsla(0xffffff), hex_hsla(0xa1a1aa))
-        } else {
-            (hex_hsla(0x18181b), hex_hsla(0xffffff), hex_hsla(0xa1a1aa))
-        };
-
-        let mut pill = div()
+        let mut pill = tooltip_surface(theme)
             .flex()
             .items_center()
             .gap(px(6.0))
             .px(px(9.0))
             .py(px(5.0))
-            .rounded(px(8.0))
-            .bg(bg)
-            .shadow(theme.shadow_popover.clone())
-            .font(theme.ui_font())
             .text_size(px(12.0))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(fg)
             .child(self.label.clone());
 
         if let Some(shortcut) = &self.shortcut {
@@ -56,7 +54,7 @@ impl Render for TooltipView {
                 div()
                     .text_size(px(11.0))
                     .font_weight(FontWeight::NORMAL)
-                    .text_color(muted)
+                    .text_color(theme.fg_muted)
                     .child(shortcut.clone()),
             );
         }

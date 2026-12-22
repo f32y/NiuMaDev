@@ -1,9 +1,9 @@
 use std::str;
 
-use gpui::{AssetSource, Rgba};
+use gpui::{AssetSource, Fill, Rgba, Styled};
 use nmd_ui::{
     IconName, MotionConfig, Theme, ThemeColorSpec, ThemeContrast, ThemeMode, ThemeSpec,
-    TypographyScale, UiAssets, contrast_foreground, hex_hsla, parse_css_color,
+    TypographyScale, UiAssets, contrast_foreground, hex_hsla, parse_css_color, tooltip_surface,
 };
 
 #[test]
@@ -108,4 +108,40 @@ fn contrast_and_builtin_theme_resolution_work_for_light_and_dark() {
         assert_eq!(normal.shadow_chip.len(), 2);
         assert_ne!(normal.surface_hairline, strong.surface_hairline);
     }
+}
+
+#[test]
+fn tooltip_surface_follows_theme_popover_tokens() {
+    let light = Theme::default_light();
+    let dark = Theme::default_dark();
+
+    let ocean_dark = Theme::from_spec(ThemeSpec {
+        id: "ocean",
+        name: "Ocean",
+        mode: ThemeMode::Dark,
+        contrast: ThemeContrast::Default,
+        colors: ThemeColorSpec {
+            bg_canvas: Some("#1f2a34"),
+            fg_primary: Some("#f4f7fb"),
+            border_strong: Some("#44596c"),
+            ..ThemeColorSpec::default()
+        },
+        accent_override: None,
+        code_theme: None,
+        motion: MotionConfig::default(),
+        typography: TypographyScale::default(),
+    });
+
+    for theme in [&light, &dark, &ocean_dark] {
+        let mut surface = tooltip_surface(theme);
+
+        let style = surface.style();
+
+        assert_eq!(style.background, Some(Fill::from(theme.bg_popover)));
+        assert_eq!(style.border_color, Some(theme.border_strong));
+        assert_eq!(style.text.color, Some(theme.fg_primary));
+    }
+
+    assert_ne!(light.bg_popover, dark.bg_popover);
+    assert_ne!(dark.bg_popover, ocean_dark.bg_popover);
 }
