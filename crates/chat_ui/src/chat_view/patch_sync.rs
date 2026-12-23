@@ -971,6 +971,7 @@ impl ChatView {
 
         self.rebuild_item_tracking();
         self.minimap_preview_cache.clear();
+        self.find.row_input_cache.clear();
 
         self.bump_local_media_epoch();
 

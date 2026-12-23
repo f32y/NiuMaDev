@@ -3,12 +3,12 @@
 use std::collections::HashSet;
 use std::ops::Range;
 use std::ptr;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use gpui::SharedString;
 use nmd_ui::AnimatedDisclosureSet;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::grouper::{PreparedRow, WorkStep};
 use crate::markdown::{
@@ -191,140 +191,190 @@ pub struct ChatFindIndexResult {
     pub row_highlights: FxHashMap<SharedString, Arc<RowFindHighlights>>,
 }
 
-/// Lightweight `Send` text handle extracted from a `PreparedRow` segment for off-thread find.
-pub(crate) struct FindSegmentInput {
-    text: SharedString,
-    collapsed_preview: Option<SharedString>,
-    expand_code_block: Option<SharedString>,
-    expand_work_group: Option<SharedString>,
+/// Expansion behavior for a cached find segment evaluated on the background thread.
+#[derive(Clone, Debug)]
+enum FindSegmentExpandKind {
+    None,
+    CodeOrTable(SharedString),
+    CollapsedCode {
+        key: SharedString,
+        preview: SharedString,
+    },
+    StreamingCodePreview {
+        preview: Option<SharedString>,
+    },
+    WorkGroup(SharedString),
 }
 
-/// Lightweight `Send` row snapshot holding zero-copy `SharedString` handles for off-thread find.
+/// Immutable `Send` segment template extracted once per `PreparedRow` identity.
+#[derive(Clone, Debug)]
+pub(crate) struct FindSegmentTemplate {
+    text: SharedString,
+    expand: FindSegmentExpandKind,
+}
+
+/// Lightweight `Send` row snapshot sharing cached `Arc<[FindSegmentTemplate]>` handles.
 pub(crate) struct FindRowInput {
     row_index: usize,
     row_key: SharedString,
-    segments: Vec<FindSegmentInput>,
+    segments: Arc<[FindSegmentTemplate]>,
 }
 
-/// Captures `Send` `SharedString` segment handles from loaded `PreparedRow`s on the UI thread in
-/// render order without copying text buffers or performing any case-folding/substring searches.
-pub(crate) fn extract_find_row_inputs(
-    rows: &[Rc<PreparedRow>],
-    expanded_code_blocks: &HashSet<SharedString>,
-    expanded_work_groups: &AnimatedDisclosureSet,
-) -> Vec<FindRowInput> {
-    let mut out = Vec::with_capacity(rows.len());
+/// Complete `Send` input bundle passed to `compute_find_index` after debounce/throttle settles.
+pub(crate) struct FindIndexSnapshot {
+    pub(crate) rows: Vec<FindRowInput>,
+    pub(crate) expanded_code_blocks: HashSet<SharedString>,
+    pub(crate) open_work_groups: FxHashSet<SharedString>,
+}
 
-    for (row_index, row) in rows.iter().enumerate() {
-        let mut segments = Vec::new();
+/// Weak-pointer cache reusing extracted `Send` segment templates across untouched `PreparedRow`s.
+#[derive(Default)]
+pub(crate) struct FindRowInputCache {
+    entries: FxHashMap<SharedString, (Weak<PreparedRow>, Arc<[FindSegmentTemplate]>)>,
+}
 
-        match row.as_ref() {
-            PreparedRow::UserMessage(user) => {
-                if !user.text.is_empty() {
-                    let expand_key = user_bubble_expand_key(user.key.as_ref());
-
-                    let expand_code_block =
-                        (!expanded_code_blocks.contains(&expand_key)).then_some(expand_key);
-
-                    segments.push(FindSegmentInput {
-                        text: user.text.clone(),
-                        collapsed_preview: None,
-                        expand_code_block,
-                        expand_work_group: None,
-                    });
-                }
-            }
-            PreparedRow::AssistantMarkdown(assistant) => {
-                for (block_idx, block) in assistant.blocks.iter().enumerate() {
-                    collect_markdown_block_inputs(
-                        &mut segments,
-                        &assistant.key,
-                        block_idx,
-                        block,
-                        expanded_code_blocks,
-                    );
-                }
-            }
-            PreparedRow::Notice(notice) => {
-                if !notice.message.is_empty() {
-                    segments.push(FindSegmentInput {
-                        text: notice.message.clone(),
-                        collapsed_preview: None,
-                        expand_code_block: None,
-                        expand_work_group: None,
-                    });
-                }
-            }
-            PreparedRow::QuestionAnswer(qa) => {
-                for entry in &qa.entries {
-                    if !entry.question.is_empty() {
-                        segments.push(FindSegmentInput {
-                            text: SharedString::from(entry.question.clone()),
-                            collapsed_preview: None,
-                            expand_code_block: None,
-                            expand_work_group: None,
-                        });
-                    }
-
-                    if !entry.answer.is_empty() {
-                        segments.push(FindSegmentInput {
-                            text: SharedString::from(entry.answer.clone()),
-                            collapsed_preview: None,
-                            expand_code_block: None,
-                            expand_work_group: None,
-                        });
-                    }
-                }
-            }
-            PreparedRow::WorkGroup(work) => {
-                let is_open = expanded_work_groups.is_open(&work.key);
-                let expand_key = (!is_open).then(|| work.key.clone());
-
-                for group in &work.semantic_groups {
-                    for step in &group.steps {
-                        if let WorkStep::Thought { text, .. } = step
-                            && !text.is_empty()
-                        {
-                            segments.push(FindSegmentInput {
-                                text: text.clone(),
-                                collapsed_preview: None,
-                                expand_code_block: None,
-                                expand_work_group: expand_key.clone(),
-                            });
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-
-        if !segments.is_empty() {
-            out.push(FindRowInput {
-                row_index,
-                row_key: row.key().clone(),
-                segments,
-            });
-        }
+impl FindRowInputCache {
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
     }
 
-    out
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Captures a `Send` snapshot for off-thread find, reusing cached `Arc` segment slices for
+    /// unchanged `PreparedRow` pointers without re-traversing Markdown trees or formatting keys.
+    pub(crate) fn snapshot(
+        &mut self,
+        rows: &[Rc<PreparedRow>],
+        expanded_code_blocks: &HashSet<SharedString>,
+        expanded_work_groups: &AnimatedDisclosureSet,
+    ) -> FindIndexSnapshot {
+        let mut out = Vec::with_capacity(rows.len());
+        let mut open_work_groups = FxHashSet::default();
+
+        for (row_index, row) in rows.iter().enumerate() {
+            if let PreparedRow::WorkGroup(work) = row.as_ref()
+                && expanded_work_groups.is_open(&work.key)
+            {
+                open_work_groups.insert(work.key.clone());
+            }
+
+            let key = row.key();
+
+            let segments = if let Some((weak, cached)) = self.entries.get(key)
+                && weak.strong_count() > 0
+                && ptr::eq(weak.as_ptr(), Rc::as_ptr(row))
+            {
+                Arc::clone(cached)
+            } else {
+                let extracted: Arc<[FindSegmentTemplate]> =
+                    extract_row_segment_templates(row.as_ref()).into();
+
+                self.entries
+                    .insert(key.clone(), (Rc::downgrade(row), Arc::clone(&extracted)));
+
+                extracted
+            };
+
+            if !segments.is_empty() {
+                out.push(FindRowInput {
+                    row_index,
+                    row_key: key.clone(),
+                    segments,
+                });
+            }
+        }
+
+        if self.entries.len() > rows.len().saturating_mul(2).saturating_add(128) {
+            self.entries.retain(|_, (weak, _)| weak.strong_count() > 0);
+        }
+
+        FindIndexSnapshot {
+            rows: out,
+            expanded_code_blocks: expanded_code_blocks.clone(),
+            open_work_groups,
+        }
+    }
 }
 
-fn collect_markdown_block_inputs(
-    out: &mut Vec<FindSegmentInput>,
+fn extract_row_segment_templates(row: &PreparedRow) -> Vec<FindSegmentTemplate> {
+    let mut segments = Vec::new();
+
+    match row {
+        PreparedRow::UserMessage(user) => {
+            if !user.text.is_empty() {
+                let expand_key = user_bubble_expand_key(user.key.as_ref());
+
+                segments.push(FindSegmentTemplate {
+                    text: user.text.clone(),
+                    expand: FindSegmentExpandKind::CodeOrTable(expand_key),
+                });
+            }
+        }
+        PreparedRow::AssistantMarkdown(assistant) => {
+            for (block_idx, block) in assistant.blocks.iter().enumerate() {
+                collect_markdown_block_templates(&mut segments, &assistant.key, block_idx, block);
+            }
+        }
+        PreparedRow::Notice(notice) => {
+            if !notice.message.is_empty() {
+                segments.push(FindSegmentTemplate {
+                    text: notice.message.clone(),
+                    expand: FindSegmentExpandKind::None,
+                });
+            }
+        }
+        PreparedRow::QuestionAnswer(qa) => {
+            for entry in &qa.entries {
+                if !entry.question.is_empty() {
+                    segments.push(FindSegmentTemplate {
+                        text: SharedString::from(entry.question.clone()),
+                        expand: FindSegmentExpandKind::None,
+                    });
+                }
+
+                if !entry.answer.is_empty() {
+                    segments.push(FindSegmentTemplate {
+                        text: SharedString::from(entry.answer.clone()),
+                        expand: FindSegmentExpandKind::None,
+                    });
+                }
+            }
+        }
+        PreparedRow::WorkGroup(work) => {
+            for group in &work.semantic_groups {
+                for step in &group.steps {
+                    if let WorkStep::Thought { text, .. } = step
+                        && !text.is_empty()
+                    {
+                        segments.push(FindSegmentTemplate {
+                            text: text.clone(),
+                            expand: FindSegmentExpandKind::WorkGroup(work.key.clone()),
+                        });
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    segments
+}
+
+fn collect_markdown_block_templates(
+    out: &mut Vec<FindSegmentTemplate>,
     row_key: &SharedString,
     block_idx: usize,
     block: &MarkdownBlock,
-    expanded_code_blocks: &HashSet<SharedString>,
 ) {
     match block {
         MarkdownBlock::Heading { spans, .. } | MarkdownBlock::Paragraph(spans) => {
             if !spans.text.is_empty() {
-                out.push(FindSegmentInput {
+                out.push(FindSegmentTemplate {
                     text: spans.text.clone(),
-                    collapsed_preview: None,
-                    expand_code_block: None,
-                    expand_work_group: None,
+                    expand: FindSegmentExpandKind::None,
                 });
             }
         }
@@ -339,106 +389,94 @@ fn collect_markdown_block_inputs(
                 return;
             }
 
-            let block_key = SharedString::from(format!("{row_key}-code-{block_idx}"));
-            let is_expanded = expanded_code_blocks.contains(&block_key);
+            if *is_closed && *line_count > INITIAL_VISIBLE_CODE_LINES {
+                let block_key = SharedString::from(format!("{row_key}-code-{block_idx}"));
 
-            let is_collapsed =
-                *is_closed && !is_expanded && *line_count > INITIAL_VISIBLE_CODE_LINES;
-
-            if is_collapsed {
-                out.push(FindSegmentInput {
+                out.push(FindSegmentTemplate {
                     text: code.clone(),
-                    collapsed_preview: Some(
-                        collapsed_preview.clone().unwrap_or_else(|| code.clone()),
-                    ),
-                    expand_code_block: Some(block_key),
-                    expand_work_group: None,
+                    expand: FindSegmentExpandKind::CollapsedCode {
+                        key: block_key,
+                        preview: collapsed_preview.clone().unwrap_or_else(|| code.clone()),
+                    },
                 });
             } else if !*is_closed && *line_count > INITIAL_VISIBLE_CODE_LINES {
-                out.push(FindSegmentInput {
+                out.push(FindSegmentTemplate {
                     text: code.clone(),
-                    collapsed_preview: collapsed_preview.clone(),
-                    expand_code_block: None,
-                    expand_work_group: None,
+                    expand: FindSegmentExpandKind::StreamingCodePreview {
+                        preview: collapsed_preview.clone(),
+                    },
                 });
             } else {
-                out.push(FindSegmentInput {
+                out.push(FindSegmentTemplate {
                     text: code.clone(),
-                    collapsed_preview: None,
-                    expand_code_block: None,
-                    expand_work_group: None,
+                    expand: FindSegmentExpandKind::None,
                 });
             }
         }
         MarkdownBlock::MathBlock { latex, .. } => {
             if !latex.is_empty() {
-                out.push(FindSegmentInput {
+                out.push(FindSegmentTemplate {
                     text: latex.clone(),
-                    collapsed_preview: None,
-                    expand_code_block: None,
-                    expand_work_group: None,
+                    expand: FindSegmentExpandKind::None,
                 });
             }
         }
         MarkdownBlock::List { items, .. } => {
             for (item_idx, item) in items.iter().enumerate() {
                 if !item.spans.is_empty() {
-                    out.push(FindSegmentInput {
+                    out.push(FindSegmentTemplate {
                         text: item.spans.text.clone(),
-                        collapsed_preview: None,
-                        expand_code_block: None,
-                        expand_work_group: None,
+                        expand: FindSegmentExpandKind::None,
                     });
                 }
 
                 for (child_idx, child) in item.children.iter().enumerate() {
-                    collect_markdown_block_inputs(
+                    collect_markdown_block_templates(
                         out,
                         row_key,
                         list_item_child_block_idx(block_idx, item_idx, child_idx),
                         child,
-                        expanded_code_blocks,
                     );
                 }
             }
         }
         MarkdownBlock::BlockQuote(children) => {
             for (child_idx, child) in children.iter().enumerate() {
-                collect_markdown_block_inputs(
+                collect_markdown_block_templates(
                     out,
                     row_key,
                     blockquote_child_block_idx(block_idx, child_idx),
                     child,
-                    expanded_code_blocks,
                 );
             }
         }
         MarkdownBlock::Table { headers, rows, .. } => {
-            let table_key = SharedString::from(format!("{row_key}-table-{block_idx}"));
-            let is_expanded = expanded_code_blocks.contains(&table_key);
-
             for header in headers {
                 if !header.text.is_empty() {
-                    out.push(FindSegmentInput {
+                    out.push(FindSegmentTemplate {
                         text: header.text.clone(),
-                        collapsed_preview: None,
-                        expand_code_block: None,
-                        expand_work_group: None,
+                        expand: FindSegmentExpandKind::None,
                     });
                 }
             }
 
+            let overflow_table_key = (rows.len() > INITIAL_VISIBLE_TABLE_ROWS)
+                .then(|| SharedString::from(format!("{row_key}-table-{block_idx}")));
+
             for (row_idx, row_cells) in rows.iter().enumerate() {
-                let expand_key = (!is_expanded && row_idx >= INITIAL_VISIBLE_TABLE_ROWS)
-                    .then(|| table_key.clone());
+                let expand = if row_idx >= INITIAL_VISIBLE_TABLE_ROWS
+                    && let Some(key) = &overflow_table_key
+                {
+                    FindSegmentExpandKind::CodeOrTable(key.clone())
+                } else {
+                    FindSegmentExpandKind::None
+                };
 
                 for cell in row_cells {
                     if !cell.text.is_empty() {
-                        out.push(FindSegmentInput {
+                        out.push(FindSegmentTemplate {
                             text: cell.text.clone(),
-                            collapsed_preview: None,
-                            expand_code_block: expand_key.clone(),
-                            expand_work_group: None,
+                            expand: expand.clone(),
                         });
                     }
                 }
@@ -447,12 +485,11 @@ fn collect_markdown_block_inputs(
         MarkdownBlock::Footnotes(items) => {
             for (item_idx, item) in items.iter().enumerate() {
                 for (child_idx, child) in item.blocks.iter().enumerate() {
-                    collect_markdown_block_inputs(
+                    collect_markdown_block_templates(
                         out,
                         row_key,
                         footnote_child_block_idx(block_idx, item_idx, child_idx),
                         child,
-                        expanded_code_blocks,
                     );
                 }
             }
@@ -463,7 +500,7 @@ fn collect_markdown_block_inputs(
 
 /// Computes all `ChatFindMatch` entries and per-row highlight byte ranges off the main thread.
 pub(crate) fn compute_find_index(
-    inputs: Vec<FindRowInput>,
+    snapshot: FindIndexSnapshot,
     query: &str,
     query_lower: &str,
     case_sensitive: bool,
@@ -481,12 +518,37 @@ pub(crate) fn compute_find_index(
     let mut matches = Vec::new();
     let mut row_highlights: FxHashMap<SharedString, Arc<RowFindHighlights>> = FxHashMap::default();
 
-    for row in inputs {
+    for row in snapshot.rows {
         let mut ordinal = 0usize;
         let mut entries: Vec<(SharedString, Arc<[Range<usize>]>)> = Vec::new();
 
-        for seg in row.segments {
-            if let Some(preview) = seg.collapsed_preview {
+        for seg in row.segments.iter() {
+            let (collapsed_preview, expand_code_block, expand_work_group) = match &seg.expand {
+                FindSegmentExpandKind::None => (None, None, None),
+                FindSegmentExpandKind::CodeOrTable(key) => {
+                    let expand =
+                        (!snapshot.expanded_code_blocks.contains(key)).then(|| key.clone());
+
+                    (None, expand, None)
+                }
+                FindSegmentExpandKind::CollapsedCode { key, preview } => {
+                    if snapshot.expanded_code_blocks.contains(key) {
+                        (None, None, None)
+                    } else {
+                        (Some(preview.clone()), Some(key.clone()), None)
+                    }
+                }
+                FindSegmentExpandKind::StreamingCodePreview { preview } => {
+                    (preview.clone(), None, None)
+                }
+                FindSegmentExpandKind::WorkGroup(key) => {
+                    let expand = (!snapshot.open_work_groups.contains(key)).then(|| key.clone());
+
+                    (None, None, expand)
+                }
+            };
+
+            if let Some(preview) = collapsed_preview {
                 let preview_ranges = find_substring_ranges_with_needle(preview.as_ref(), needle);
 
                 if !preview_ranges.is_empty()
@@ -495,7 +557,7 @@ pub(crate) fn compute_find_index(
                     entries.push((preview, Arc::from(preview_ranges.clone())));
                 }
 
-                if let Some(block_key) = seg.expand_code_block {
+                if let Some(block_key) = expand_code_block {
                     let preview_hits = preview_ranges.len();
 
                     let full_hits =
@@ -524,7 +586,7 @@ pub(crate) fn compute_find_index(
                             row_key: row.row_key.clone(),
                             ordinal_in_row: ordinal,
                             expand_code_block: None,
-                            expand_work_group: seg.expand_work_group.clone(),
+                            expand_work_group: expand_work_group.clone(),
                         });
 
                         ordinal += 1;
@@ -537,7 +599,7 @@ pub(crate) fn compute_find_index(
                     let hit_count = ranges.len();
 
                     if !entries.iter().any(|(existing, _)| existing == &seg.text) {
-                        entries.push((seg.text, Arc::from(ranges)));
+                        entries.push((seg.text.clone(), Arc::from(ranges)));
                     }
 
                     for _ in 0..hit_count {
@@ -545,8 +607,8 @@ pub(crate) fn compute_find_index(
                             row_index: row.row_index,
                             row_key: row.row_key.clone(),
                             ordinal_in_row: ordinal,
-                            expand_code_block: seg.expand_code_block.clone(),
-                            expand_work_group: seg.expand_work_group.clone(),
+                            expand_code_block: expand_code_block.clone(),
+                            expand_work_group: expand_work_group.clone(),
                         });
 
                         ordinal += 1;
@@ -588,9 +650,11 @@ pub fn collect_row_find_matches(
         }
     };
 
-    let inputs = extract_find_row_inputs(rows, expanded_code_blocks, expanded_work_groups);
+    let mut cache = FindRowInputCache::default();
 
-    compute_find_index(inputs, needle.raw, query_lower, needle.case_sensitive).matches
+    let snapshot = cache.snapshot(rows, expanded_code_blocks, expanded_work_groups);
+
+    compute_find_index(snapshot, needle.raw, query_lower, needle.case_sensitive).matches
 }
 
 #[cfg(test)]
@@ -626,18 +690,21 @@ mod tests {
         let mut segments = Vec::new();
 
         let row_key = SharedString::new_static("row-math");
-        let expanded = HashSet::new();
 
         for (idx, block) in blocks.iter().enumerate() {
-            collect_markdown_block_inputs(&mut segments, &row_key, idx, block, &expanded);
+            collect_markdown_block_templates(&mut segments, &row_key, idx, block);
         }
 
         let result = compute_find_index(
-            vec![FindRowInput {
-                row_index: 0,
-                row_key,
-                segments,
-            }],
+            FindIndexSnapshot {
+                rows: vec![FindRowInput {
+                    row_index: 0,
+                    row_key,
+                    segments: segments.into(),
+                }],
+                expanded_code_blocks: HashSet::new(),
+                open_work_groups: FxHashSet::default(),
+            },
             "mc^2",
             "mc^2",
             false,
@@ -694,8 +761,19 @@ mod tests {
         let expected =
             collect_row_find_matches(grouper.rows(), &expanded_code, &expanded_work, needle);
 
-        let inputs = extract_find_row_inputs(grouper.rows(), &expanded_code, &expanded_work);
-        let result = compute_find_index(inputs, "test", "test", false);
+        let mut cache = FindRowInputCache::default();
+
+        let snapshot_first = cache.snapshot(grouper.rows(), &expanded_code, &expanded_work);
+        let first_user_segments = Arc::clone(&snapshot_first.rows[0].segments);
+
+        let snapshot_second = cache.snapshot(grouper.rows(), &expanded_code, &expanded_work);
+
+        assert!(
+            Arc::ptr_eq(&first_user_segments, &snapshot_second.rows[0].segments),
+            "unchanged PreparedRow pointers must reuse cached Arc segment templates"
+        );
+
+        let result = compute_find_index(snapshot_second, "test", "test", false);
 
         assert_eq!(result.matches, expected);
         assert_eq!(result.row_highlights.len(), 2);

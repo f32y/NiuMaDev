@@ -14,18 +14,17 @@ use nmd_ui::{ActiveTheme, FindBar, TextInputEvent, TextInputView};
 use rustc_hash::FxHashMap;
 
 use super::{ChatView, ChatViewEvent};
-use crate::chat_find::{
-    ChatFindMatch, RowFindHighlights, compute_find_index, extract_find_row_inputs,
-};
+use crate::chat_find::{ChatFindMatch, FindRowInputCache, RowFindHighlights, compute_find_index};
 use crate::selection::FindHighlightSpec;
 
 const MAX_PREFILL_SELECTION_CHARS: usize = 120;
 const FIND_BAR_TOP_CLEARANCE_PX: f32 = 56.0;
 const FIND_BAR_BOTTOM_CLEARANCE_PX: f32 = 32.0;
+const FIND_INPUT_DEBOUNCE: Duration = Duration::from_millis(60);
 const STREAM_REINDEX_THROTTLE: Duration = Duration::from_millis(180);
 
 #[derive(Clone, Copy, Debug)]
-enum FindPostAction {
+pub(super) enum FindPostAction {
     PreserveAnchor,
     ActivateFirst,
     JumpToNewlyPrepended { prev_match_count: usize },
@@ -43,8 +42,11 @@ pub(super) struct ChatFindState {
     pub active_index: Option<usize>,
     pub indexed_generation: u64,
     pub in_flight_generation: Option<u64>,
+    pub pending_delayed_action: Option<FindPostAction>,
+    pub pending_delayed_query_emit: bool,
     pub search_seq: u64,
     pub search_task: Option<Task<()>>,
+    pub row_input_cache: FindRowInputCache,
     pub last_stream_index_at: Option<Instant>,
     pub pending_center: bool,
     pub earlier_match_count: usize,
@@ -67,8 +69,11 @@ impl Default for ChatFindState {
             active_index: None,
             indexed_generation: u64::MAX,
             in_flight_generation: None,
+            pending_delayed_action: None,
+            pending_delayed_query_emit: false,
             search_seq: 0,
             search_task: None,
+            row_input_cache: FindRowInputCache::default(),
             last_stream_index_at: None,
             pending_center: false,
             earlier_match_count: 0,
@@ -137,6 +142,8 @@ impl ChatView {
         self.find.pending_jump_earlier_after_prepend = false;
         self.find.search_seq = self.find.search_seq.wrapping_add(1);
         self.find.in_flight_generation = None;
+        self.find.pending_delayed_action = None;
+        self.find.pending_delayed_query_emit = false;
         self.find.search_task = None;
 
         self.find.active_rect.set(None);
@@ -146,8 +153,19 @@ impl ChatView {
     }
 
     pub fn set_find_query(&mut self, query: impl Into<String>, cx: &mut Context<Self>) {
-        let next = query.into();
+        self.set_find_query_with_delay(query.into(), None, cx);
+    }
 
+    fn set_find_query_debounced(&mut self, query: String, cx: &mut Context<Self>) {
+        self.set_find_query_with_delay(query, Some(FIND_INPUT_DEBOUNCE), cx);
+    }
+
+    fn set_find_query_with_delay(
+        &mut self,
+        next: String,
+        delay: Option<Duration>,
+        cx: &mut Context<Self>,
+    ) {
         if self.find.query == next {
             return;
         }
@@ -157,9 +175,19 @@ impl ChatView {
         self.find.earlier_match_count = 0;
         self.find.loading_earlier_match = false;
         self.find.pending_jump_earlier_after_prepend = false;
+        self.find.indexed_generation = u64::MAX;
 
-        self.rebuild_find_matches(true, cx);
-        self.emit_find_query_changed(cx);
+        if self.find.query.is_empty() {
+            self.rebuild_find_matches(true, cx);
+            self.emit_find_query_changed(cx);
+        } else if delay.is_some() {
+            self.find.last_stream_index_at = None;
+
+            self.schedule_find_index(FindPostAction::ActivateFirst, delay, true, cx);
+        } else {
+            self.rebuild_find_matches(true, cx);
+            self.emit_find_query_changed(cx);
+        }
 
         cx.notify();
     }
@@ -271,7 +299,7 @@ impl ChatView {
                 FindPostAction::PreserveAnchor
             };
 
-            self.schedule_find_index(action, None, cx);
+            self.schedule_find_index(action, None, false, cx);
             self.emit_find_query_changed(cx);
         }
 
@@ -293,7 +321,25 @@ impl ChatView {
     }
 
     pub(super) fn schedule_find_index_if_stale(&mut self, force: bool, cx: &mut Context<Self>) {
-        if !self.find.open || self.find.indexed_generation == self.rows_generation {
+        if !self.find.open {
+            return;
+        }
+
+        if force && let Some(action) = self.find.pending_delayed_action.take() {
+            let emit_query = self.find.pending_delayed_query_emit;
+
+            self.find.pending_delayed_query_emit = false;
+
+            if emit_query {
+                self.emit_find_query_changed(cx);
+            }
+
+            self.schedule_find_index(action, None, false, cx);
+
+            return;
+        }
+
+        if self.find.indexed_generation == self.rows_generation {
             return;
         }
 
@@ -304,12 +350,17 @@ impl ChatView {
             self.find.active_index = None;
             self.find.indexed_generation = self.rows_generation;
             self.find.in_flight_generation = None;
+            self.find.pending_delayed_action = None;
+            self.find.pending_delayed_query_emit = false;
             self.find.search_task = None;
 
             return;
         }
 
-        if !force && self.find.in_flight_generation == Some(self.rows_generation) {
+        if !force
+            && (self.find.in_flight_generation == Some(self.rows_generation)
+                || self.find.pending_delayed_action.is_some())
+        {
             return;
         }
 
@@ -317,14 +368,19 @@ impl ChatView {
             && self.is_turn_active()
             && let Some(last) = self.find.last_stream_index_at
         {
+            let elapsed = cx
+                .background_executor()
+                .now()
+                .saturating_duration_since(last);
+
             STREAM_REINDEX_THROTTLE
-                .checked_sub(last.elapsed())
+                .checked_sub(elapsed)
                 .filter(|d| !d.is_zero())
         } else {
             None
         };
 
-        self.schedule_find_index(FindPostAction::PreserveAnchor, delay, cx);
+        self.schedule_find_index(FindPostAction::PreserveAnchor, delay, false, cx);
     }
 
     pub(super) fn find_highlight_for_row(
@@ -501,7 +557,7 @@ impl ChatView {
             &input,
             |this, _input, event: &TextInputEvent, cx| match event {
                 TextInputEvent::Changed(value) => {
-                    this.set_find_query(value.to_string(), cx);
+                    this.set_find_query_debounced(value.to_string(), cx);
                 }
                 TextInputEvent::Submit(_) => {
                     this.find_next(cx);
@@ -522,6 +578,8 @@ impl ChatView {
         if self.find.query.is_empty() {
             self.find.search_seq = self.find.search_seq.wrapping_add(1);
             self.find.in_flight_generation = None;
+            self.find.pending_delayed_action = None;
+            self.find.pending_delayed_query_emit = false;
             self.find.search_task = None;
 
             self.find.matches.clear();
@@ -543,42 +601,105 @@ impl ChatView {
 
         self.find.last_stream_index_at = None;
 
-        self.schedule_find_index(action, None, cx);
+        self.schedule_find_index(action, None, false, cx);
     }
 
     fn schedule_find_index(
         &mut self,
         post_action: FindPostAction,
         delay: Option<Duration>,
+        emit_query_on_fire: bool,
         cx: &mut Context<Self>,
     ) {
         self.find.search_seq = self.find.search_seq.wrapping_add(1);
 
         let seq = self.find.search_seq;
-        let target_gen = self.rows_generation;
-        let query = self.find.query.clone();
-        let query_lower = self.find.query_lower.clone();
-        let case_sensitive = self.find.case_sensitive;
 
-        let inputs = extract_find_row_inputs(
-            self.grouper.rows(),
-            &self.expanded_code_blocks,
-            &self.expanded_work_groups,
-        );
+        let immediate = if delay.is_none() {
+            self.find.pending_delayed_action = None;
+            self.find.pending_delayed_query_emit = false;
 
-        self.find.in_flight_generation = Some(target_gen);
+            let target_gen = self.rows_generation;
+            let query = self.find.query.clone();
+            let query_lower = self.find.query_lower.clone();
+            let case_sensitive = self.find.case_sensitive;
+
+            let snapshot = self.find.row_input_cache.snapshot(
+                self.grouper.rows(),
+                &self.expanded_code_blocks,
+                &self.expanded_work_groups,
+            );
+
+            self.find.in_flight_generation = Some(target_gen);
+
+            Some((target_gen, query, query_lower, case_sensitive, snapshot))
+        } else {
+            self.find.in_flight_generation = None;
+            self.find.pending_delayed_action = Some(post_action);
+            self.find.pending_delayed_query_emit |= emit_query_on_fire;
+
+            None
+        };
 
         self.find.search_task = Some(cx.spawn(async move |this, cx| {
-            if let Some(wait) = delay {
-                cx.background_executor().timer(wait).await;
-            }
+            let (target_gen, query, query_lower, case_sensitive, snapshot) =
+                if let Some(prepared) = immediate {
+                    prepared
+                } else {
+                    if let Some(wait) = delay {
+                        cx.background_executor().timer(wait).await;
+                    }
 
-            let result = cx
-                .background_executor()
-                .spawn(
-                    async move { compute_find_index(inputs, &query, &query_lower, case_sensitive) },
-                )
-                .await;
+                    let captured = this
+                        .update(cx, |this, cx| {
+                            if !this.find.open
+                                || this.find.search_seq != seq
+                                || this.find.query.is_empty()
+                            {
+                                return None;
+                            }
+
+                            this.find.pending_delayed_action = None;
+
+                            let should_emit = this.find.pending_delayed_query_emit;
+
+                            this.find.pending_delayed_query_emit = false;
+
+                            if should_emit {
+                                this.emit_find_query_changed(cx);
+                            }
+
+                            let target_gen = this.rows_generation;
+                            let query = this.find.query.clone();
+                            let query_lower = this.find.query_lower.clone();
+                            let case_sensitive = this.find.case_sensitive;
+
+                            let snapshot = this.find.row_input_cache.snapshot(
+                                this.grouper.rows(),
+                                &this.expanded_code_blocks,
+                                &this.expanded_work_groups,
+                            );
+
+                            this.find.in_flight_generation = Some(target_gen);
+
+                            Some((target_gen, query, query_lower, case_sensitive, snapshot))
+                        })
+                        .ok()
+                        .flatten();
+
+                    let Some(prepared) = captured else {
+                        return;
+                    };
+
+                    prepared
+                };
+
+            let result =
+                cx.background_executor()
+                    .spawn(async move {
+                        compute_find_index(snapshot, &query, &query_lower, case_sensitive)
+                    })
+                    .await;
 
             let _ = this.update(cx, |this, cx| {
                 if !this.find.open || this.find.search_seq != seq {
@@ -588,7 +709,10 @@ impl ChatView {
                 this.find.search_task = None;
                 this.find.in_flight_generation = None;
                 this.find.indexed_generation = target_gen;
-                this.find.last_stream_index_at = this.is_turn_active().then(Instant::now);
+
+                this.find.last_stream_index_at = this
+                    .is_turn_active()
+                    .then(|| cx.background_executor().now());
 
                 let prev_anchor = this
                     .find
@@ -664,7 +788,7 @@ impl ChatView {
         if expanded_any {
             self.rows_generation = self.rows_generation.wrapping_add(1);
 
-            self.schedule_find_index(FindPostAction::PreserveAnchor, None, cx);
+            self.schedule_find_index(FindPostAction::PreserveAnchor, None, false, cx);
         }
 
         self.pinned_jump_turn = None;
@@ -698,5 +822,188 @@ impl ChatView {
             case_sensitive: self.find.case_sensitive,
             before_index: self.cursor.start_index,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use gpui::{AppContext as _, TestAppContext, WindowAppearance};
+    use nmd_base::id::{ChatId, TranscriptItemId};
+    use nmd_i18n::{ResolvedLocale, UiLocale};
+    use nmd_protocol::chat::{
+        AssistantMessageItem, ChatPatch, ChatPhase, ChatSnapshot, TranscriptItem, UserMessageItem,
+        ViewCursor, ViewOp, ViewSlots,
+    };
+    use nmd_protocol::state::ChatWidthPreference;
+
+    use super::{ChatView, FIND_INPUT_DEBOUNCE, STREAM_REINDEX_THROTTLE};
+
+    fn init_env(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            nmd_ui::init(cx, WindowAppearance::Light);
+            UiLocale::init(cx, ResolvedLocale::En);
+        });
+    }
+
+    #[gpui::test]
+    async fn debounced_find_and_streaming_throttle_defer_row_snapshots_until_timer_fires(
+        cx: &mut TestAppContext,
+    ) {
+        init_env(cx);
+
+        let chat_id = ChatId::from("chat-find-debounce");
+
+        let snapshot = ChatSnapshot {
+            chat_id: chat_id.clone(),
+            cursor: ViewCursor {
+                revision: 1,
+                start_index: 0,
+                end_index: 2,
+                total_items: 2,
+            },
+            items: vec![
+                TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                    id: TranscriptItemId::from("u1"),
+                    turn: 1,
+                    text: "Find needle here".to_string(),
+                    attachments: Vec::new(),
+                    references: None,
+                    created_at_ms: 1_000,
+                })),
+                TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                    id: TranscriptItemId::from("a1"),
+                    turn: 1,
+                    text: "Initial needle reply".to_string(),
+                    images: None,
+                    async_questions: None,
+                    streaming: true,
+                    created_at_ms: 1_100,
+                })),
+            ],
+            slots: ViewSlots {
+                phase: ChatPhase::Prompting,
+                ..Default::default()
+            },
+        };
+
+        let view = cx.new(|cx| {
+            let mut view = ChatView::new(
+                chat_id.clone(),
+                "Test",
+                ChatWidthPreference::Comfortable,
+                cx,
+            );
+
+            view.apply_snapshot(snapshot, cx);
+
+            view
+        });
+
+        // 1. Debounced query change must not scan rows before the debounce delay elapses.
+        view.update(cx, |view, cx| {
+            view.find.open = true;
+
+            view.set_find_query_debounced("needle".to_string(), cx);
+
+            assert_eq!(
+                view.find.row_input_cache.len(),
+                0,
+                "row snapshot must not run before debounce timer fires"
+            );
+            assert!(view.find.pending_delayed_action.is_some());
+        });
+
+        // Closing before debounce completes cancels without ever scanning rows.
+        view.update(cx, |view, cx| {
+            view.close_find(cx);
+        });
+
+        cx.background_executor
+            .advance_clock(FIND_INPUT_DEBOUNCE + Duration::from_millis(10));
+
+        cx.run_until_parked();
+
+        assert_eq!(view.read_with(cx, |v, _| v.find.row_input_cache.len()), 0);
+
+        // 2. Re-open and let debounce expire: rows snapshot once and index both matches.
+        view.update(cx, |view, cx| {
+            view.find.open = true;
+
+            view.find.query.clear();
+
+            view.set_find_query_debounced("needle".to_string(), cx);
+        });
+
+        cx.background_executor
+            .advance_clock(FIND_INPUT_DEBOUNCE + Duration::from_millis(10));
+
+        cx.run_until_parked();
+
+        assert_eq!(view.read_with(cx, |v, _| v.find_match_count()), 2);
+
+        // 3. Streaming updates during the throttle window must keep a single pending throttle
+        // task alive (not starve or re-snapshot on every frame) and pick up all new matches once.
+        view.update(cx, |view, cx| {
+            view.apply_patches_batch(
+                &[ChatPatch {
+                    chat_id: chat_id.clone(),
+                    from_revision: 1,
+                    to_revision: 2,
+                    ops: vec![ViewOp::AppendText {
+                        item_id: TranscriptItemId::from("a1"),
+                        delta: " extra needle".to_string(),
+                    }],
+                }],
+                cx,
+            );
+        });
+
+        cx.run_until_parked();
+
+        view.update(cx, |view, cx| {
+            view.schedule_find_index_if_stale(false, cx);
+
+            assert!(view.find.pending_delayed_action.is_some());
+        });
+
+        let seq_before_second_frame = view.read_with(cx, |v, _| v.find.search_seq);
+
+        cx.background_executor
+            .advance_clock(Duration::from_millis(40));
+
+        view.update(cx, |view, cx| {
+            view.apply_patches_batch(
+                &[ChatPatch {
+                    chat_id: chat_id.clone(),
+                    from_revision: 2,
+                    to_revision: 3,
+                    ops: vec![ViewOp::AppendText {
+                        item_id: TranscriptItemId::from("a1"),
+                        delta: " fourth needle".to_string(),
+                    }],
+                }],
+                cx,
+            );
+        });
+
+        cx.run_until_parked();
+
+        view.update(cx, |view, cx| {
+            view.schedule_find_index_if_stale(false, cx);
+
+            assert_eq!(
+                view.find.search_seq, seq_before_second_frame,
+                "pending throttled find must not be cancelled and starved by subsequent frames"
+            );
+        });
+
+        cx.background_executor
+            .advance_clock(STREAM_REINDEX_THROTTLE);
+
+        cx.run_until_parked();
+
+        assert_eq!(view.read_with(cx, |v, _| v.find_match_count()), 4);
     }
 }
