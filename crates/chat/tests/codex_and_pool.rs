@@ -3551,7 +3551,7 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
 }
 
 #[tokio::test]
-async fn async_question_rejects_duplicate_answers_and_allows_retry() {
+async fn async_question_rejects_incomplete_and_duplicate_answers_and_allows_retry() {
     let state = FakeCodexState::new(Duration::ZERO);
 
     let (_temp, workspace_id, cwd, _pool, runtime) =
@@ -3577,18 +3577,27 @@ async fn async_question_rejects_duplicate_answers_and_allows_retry() {
 
     let q_id = wait_for_question(&chat).await;
 
-    let answer = || {
-        let answers = BTreeMap::from([
-            ("q_0".to_string(), json!("Staging")),
-            ("q_1".to_string(), json!("Friday")),
-        ]);
+    let answer = |deadline: Option<Value>| {
+        let mut answers = BTreeMap::from([("q_0".to_string(), json!("Staging"))]);
+
+        if let Some(value) = deadline {
+            answers.insert("q_1".into(), value);
+        }
 
         runtime.respond_question(&chat_id, &q_id, QuestionDecision::Accepted { answers })
     };
 
+    for incomplete in [None, Some(json!("  ")), Some(Value::Null)] {
+        let err = answer(incomplete).await.unwrap_err();
+
+        assert_eq!(err.code(), DomainErrorCode::InvalidRequest);
+    }
+
+    assert!(state.turn_steer_params.lock().is_empty());
+
     *state.reject_next_steer_error.lock() = Some("Try again".into());
 
-    assert!(answer().await.is_err());
+    assert!(answer(Some(json!("Friday"))).await.is_err());
     assert_eq!(wait_for_question(&chat).await, q_id);
 
     state.delay_steer_ack.store(true, Ordering::Relaxed);
@@ -3597,7 +3606,8 @@ async fn async_question_rejects_duplicate_answers_and_allows_retry() {
         .submit_prompt(&chat_id, "next".into(), vec![], vec![])
         .unwrap();
 
-    let (first, second) = tokio::join!(biased; answer(), answer());
+    let (first, second) =
+        tokio::join!(biased; answer(Some(json!("Friday"))), answer(Some(json!("Friday"))));
 
     first.unwrap();
 

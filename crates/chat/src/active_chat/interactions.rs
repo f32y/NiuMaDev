@@ -420,13 +420,7 @@ impl ActiveChat {
                                 &source_message_id,
                                 &pending.prompt,
                                 &answers,
-                            );
-
-                            if entries.is_empty() {
-                                return Err(ChatError::invalid_request(
-                                    "Complete every question before submitting",
-                                ));
-                            }
+                            )?;
 
                             let item_ids: Vec<String> = entries
                                 .iter()
@@ -667,34 +661,43 @@ pub(super) fn build_async_question_reply_entries(
     source_message_id: &str,
     prompt: &QuestionPrompt,
     answers: &BTreeMap<String, Value>,
-) -> Vec<AsyncQuestionReplyEntry> {
-    prompt
-        .questions
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, field)| {
-            let (primary_answer, write_in_answer, _has_primary) =
-                extract_field_answer_parts(field, answers);
+) -> Result<Vec<AsyncQuestionReplyEntry>, ChatError> {
+    let incomplete = || ChatError::invalid_request("Complete every question before submitting");
 
-            let answer_text = match (primary_answer.trim(), write_in_answer) {
-                ("", Some(write_in)) => write_in,
-                (primary, Some(write_in)) => format!("{primary}, {write_in}"),
-                (primary, None) => primary.to_string(),
-            };
+    let mut entries = Vec::with_capacity(prompt.questions.len());
 
-            let trimmed = answer_text.trim();
+    for (idx, field) in prompt.questions.iter().enumerate() {
+        let (primary_answer, write_in_answer, _has_primary) =
+            extract_field_answer_parts(field, answers);
 
-            if trimmed.is_empty() {
-                return None;
+        let answer_text = match (primary_answer.trim(), write_in_answer) {
+            ("", Some(write_in)) => write_in,
+            (primary, Some(write_in)) => format!("{primary}, {write_in}"),
+            (primary, None) => primary.to_string(),
+        };
+
+        let trimmed = answer_text.trim();
+
+        if trimmed.is_empty() {
+            if field.required {
+                return Err(incomplete());
             }
 
-            Some(AsyncQuestionReplyEntry {
-                question_item_id: async_question_item_id(source_message_id, idx),
-                question: field.prompt.clone(),
-                answer: trimmed.to_string(),
-            })
-        })
-        .collect()
+            continue;
+        }
+
+        entries.push(AsyncQuestionReplyEntry {
+            question_item_id: async_question_item_id(source_message_id, idx),
+            question: field.prompt.clone(),
+            answer: trimmed.to_string(),
+        });
+    }
+
+    if entries.is_empty() {
+        return Err(incomplete());
+    }
+
+    Ok(entries)
 }
 
 fn extract_field_answer_parts(
@@ -705,6 +708,7 @@ fn extract_field_answer_parts(
 
     let primary_answer = answers
         .get(&field.id)
+        .filter(|value| !value.is_null())
         .map(|value| format_field_answer(field, value))
         .unwrap_or_default();
 
@@ -712,6 +716,7 @@ fn extract_field_answer_parts(
         .other_field_id
         .as_deref()
         .and_then(|other_id| answers.get(other_id))
+        .filter(|value| !value.is_null())
         .map(|value| format_field_answer(field, value))
         .map(|text| text.trim().to_string())
         .filter(|text| !text.is_empty());

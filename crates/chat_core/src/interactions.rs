@@ -38,7 +38,7 @@ pub fn async_question_item_id(message_id: &str, index: usize) -> String {
     serde_json::json!([ASYNC_QUESTION_TOOL_NAME, message_id, index]).to_string()
 }
 
-/// Records an answered async `questionItemId` (and its extracted parent `message_id`) into `answered`.
+/// Tuple IDs acknowledge one question. Only a legacy bare message ID acknowledges the batch.
 pub fn record_answered_async_question_id<S: BuildHasher>(
     answered: &mut HashSet<String, S>,
     raw_id: &str,
@@ -50,10 +50,6 @@ pub fn record_answered_async_question_id<S: BuildHasher>(
     }
 
     answered.insert(trimmed.to_string());
-
-    if let Some(message_id) = extract_async_question_message_id(trimmed) {
-        answered.insert(message_id);
-    }
 }
 
 /// Records all answered `questionItemId`s from parsed async-question replies into `answered`.
@@ -342,6 +338,8 @@ pub fn fold_optional_freeform_fields(fields: Vec<QuestionField>) -> Vec<Question
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use nmd_protocol::chat::{QuestionField, QuestionFieldKind, QuestionOption};
 
     use super::fold_optional_freeform_fields;
@@ -450,6 +448,28 @@ mod tests {
         assert_eq!(folded[1].other_field_id.as_deref(), Some("q2_freeform"));
         assert_eq!(folded[2].id, "notes");
         assert_eq!(folded[2].other_field_id, None);
+    }
+
+    #[test]
+    fn async_question_receipts_require_every_item_or_a_legacy_batch_id() {
+        use super::{
+            async_question_item_id, is_async_question_message_answered,
+            record_answered_async_question_id,
+        };
+
+        let mut ids = HashSet::new();
+
+        record_answered_async_question_id(&mut ids, &async_question_item_id("batch", 0));
+
+        assert!(!is_async_question_message_answered(&ids, "batch", 2));
+
+        record_answered_async_question_id(&mut ids, &async_question_item_id("batch", 1));
+
+        assert!(is_async_question_message_answered(&ids, "batch", 2));
+
+        record_answered_async_question_id(&mut ids, "legacy");
+
+        assert!(is_async_question_message_answered(&ids, "legacy", 2));
     }
 
     #[test]
