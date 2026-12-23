@@ -33,6 +33,8 @@ pub struct QuestionDisclosureState {
     pub initial_open: bool,
 }
 
+pub type BatchSwitchFn = Rc<dyn Fn(isize, &mut Window, &mut App)>;
+
 /// Interactive callbacks exposed by `QuestionPromptCard` back to `ComposerView`.
 pub struct QuestionCardHandlers {
     pub on_pick_choice: ChoicePickFn,
@@ -41,6 +43,9 @@ pub struct QuestionCardHandlers {
     pub on_height_change: PlanHeightChangeFn,
     pub on_confirm_step: WindowActionFn,
     pub on_cancel: WindowActionFn,
+    pub on_skip_optional: Option<WindowActionFn>,
+    pub on_switch_batch: Option<BatchSwitchFn>,
+    pub on_interact: Option<WindowActionFn>,
     pub on_copy_code: CopyCodeFn,
 }
 
@@ -68,8 +73,10 @@ fn render_question_chevron(id: SharedString, open: bool, color: Hsla) -> AnyElem
 
 /// Renders an interactive `QuestionPrompt` single-step wizard card with spring collapse,
 /// 180-degree rotating chevron, shortcuts, Markdown prompt rendering, and inline validation.
+#[allow(clippy::too_many_arguments)]
 pub fn render_question_card(
     prompt: &QuestionPrompt,
+    batch_index: usize,
     pending_count: usize,
     draft: &QuestionDraftState,
     disclosure: QuestionDisclosureState,
@@ -147,6 +154,31 @@ pub fn render_question_card(
             content = content.child(pill);
         }
 
+        if prompt.is_async() {
+            content = content.child(
+                div()
+                    .debug_selector(|| "question-async-badge".to_string())
+                    .child(Badge::new(tr!(cx, "prompt.async_badge")).tone(UiTone::Neutral)),
+            );
+        } else if prompt.is_optional() {
+            content = content.child(
+                div()
+                    .debug_selector(|| "question-optional-badge".to_string())
+                    .child(Badge::new(tr!(cx, "prompt.optional")).tone(UiTone::Neutral)),
+            );
+
+            if let Some(secs) = draft.optional_countdown_secs() {
+                content = content.child(
+                    div()
+                        .debug_selector(|| "question-optional-countdown".to_string())
+                        .child(
+                            Badge::new(tr!(cx, "prompt.optional_countdown", seconds = secs))
+                                .tone(UiTone::Warn),
+                        ),
+                );
+            }
+        }
+
         if total > 1 {
             content = content.child(
                 div()
@@ -157,11 +189,11 @@ pub fn render_question_card(
             );
         }
 
-        if !active_field.required {
+        if !active_field.required && !prompt.is_optional() {
             content = content.child(Badge::new(tr!(cx, "prompt.optional")).tone(UiTone::Neutral));
         }
 
-        if pending_count > 1 {
+        if pending_count > 1 && handlers.on_switch_batch.is_none() {
             content = content.child(
                 div()
                     .text_size(px(11.0))
@@ -200,6 +232,19 @@ pub fn render_question_card(
                     .child(header_title),
             );
 
+        if prompt.is_async() {
+            row = row.child(Badge::new(tr!(cx, "prompt.async_badge")).tone(UiTone::Neutral));
+        } else if prompt.is_optional() {
+            if let Some(secs) = draft.optional_countdown_secs() {
+                row = row.child(
+                    Badge::new(tr!(cx, "prompt.optional_countdown", seconds = secs))
+                        .tone(UiTone::Warn),
+                );
+            } else {
+                row = row.child(Badge::new(tr!(cx, "prompt.optional")).tone(UiTone::Neutral));
+            }
+        }
+
         if total > 1 {
             row =
                 row.child(Badge::new(format!("{}/{}", safe_index + 1, total)).tone(UiTone::Accent));
@@ -227,6 +272,52 @@ pub fn render_question_card(
         .items_center()
         .gap(px(4.0))
         .flex_shrink_0();
+
+    if pending_count > 1
+        && let Some(on_switch_batch) = handlers.on_switch_batch.as_ref()
+    {
+        let on_prev = Rc::clone(on_switch_batch);
+        let on_next = Rc::clone(on_switch_batch);
+
+        header_right = header_right.child(
+            div()
+                .debug_selector(|| "question-batch-switcher".to_string())
+                .flex()
+                .items_center()
+                .gap(px(2.0))
+                .mr(px(4.0))
+                .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                    cx.stop_propagation();
+                })
+                .child(
+                    IconButton::new("question-batch-prev", IconName::ChevronLeft)
+                        .size(UiSize::Xs)
+                        .ghost()
+                        .on_click(move |_event, window, cx| {
+                            cx.stop_propagation();
+
+                            on_prev(-1, window, cx);
+                        }),
+                )
+                .child(
+                    div()
+                        .px(px(2.0))
+                        .text_size(px(11.0))
+                        .text_color(theme.fg_muted)
+                        .child(format!("{}/{pending_count}", batch_index + 1)),
+                )
+                .child(
+                    IconButton::new("question-batch-next", IconName::ChevronRight)
+                        .size(UiSize::Xs)
+                        .ghost()
+                        .on_click(move |_event, window, cx| {
+                            cx.stop_propagation();
+
+                            on_next(1, window, cx);
+                        }),
+                ),
+        );
+    }
 
     if open && total > 1 {
         header_right = header_right.child(
@@ -311,6 +402,7 @@ pub fn render_question_card(
 
     let card_focus = draft.focus_handle().clone();
     let card_focus_click = card_focus.clone();
+    let on_interact = handlers.on_interact.clone();
 
     let mut card = prompt_card_shell(border_color, surface, theme)
         .debug_selector(move || {
@@ -322,6 +414,10 @@ pub fn render_question_card(
         })
         .track_focus(&card_focus)
         .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
+            if let Some(on_interact) = on_interact.as_ref() {
+                on_interact(window, cx);
+            }
+
             if open && !card_focus_click.contains_focused(window, cx) {
                 window.focus(&card_focus_click, cx);
             }
@@ -436,6 +532,42 @@ pub fn render_question_card(
     );
 
     let mut footer_right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+
+    if prompt.is_async() {
+        let on_later = Rc::clone(&handlers.on_cancel);
+
+        footer_right = footer_right.child(
+            div()
+                .debug_selector(|| "question-answer-later-btn".to_string())
+                .child(
+                    Button::new("question-answer-later", tr!(cx, "prompt.answer_later"))
+                        .size(UiSize::Sm)
+                        .ghost()
+                        .disabled(submitting)
+                        .on_click(move |_event, window, cx| {
+                            on_later(window, cx);
+                        }),
+                ),
+        );
+    } else if prompt.is_optional()
+        && let Some(on_skip_optional) = handlers.on_skip_optional.as_ref()
+    {
+        let on_skip_opt = Rc::clone(on_skip_optional);
+
+        footer_right = footer_right.child(
+            div()
+                .debug_selector(|| "question-skip-optional-btn".to_string())
+                .child(
+                    Button::new("question-skip-optional", tr!(cx, "prompt.skip"))
+                        .size(UiSize::Sm)
+                        .ghost()
+                        .disabled(submitting)
+                        .on_click(move |_event, window, cx| {
+                            on_skip_opt(window, cx);
+                        }),
+                ),
+        );
+    }
 
     if !active_field.required && !active_validation.answered && !is_last {
         let on_skip = Rc::clone(&handlers.on_set_step);

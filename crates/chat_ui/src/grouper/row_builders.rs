@@ -6,10 +6,13 @@ use std::hash::{Hash, Hasher};
 use gpui::SharedString;
 use nmd_base::format::format_elapsed_duration_ms;
 use nmd_base::id::TranscriptItemId;
-use nmd_chat_core::normalize_question_receipt_entries;
+use nmd_chat_core::{
+    AsyncQuestionReplyEntry, async_question_replies_to_receipt_entries,
+    normalize_question_receipt_entries,
+};
 use nmd_protocol::chat::{
-    ArtifactItem, BackgroundTaskItem, NoticeItem, QuestionAnswerItem, SubagentItem, TranscriptItem,
-    UserMessageItem,
+    ArtifactItem, BackgroundTaskItem, NoticeItem, QuestionAnswerItem, QuestionAnswerOutcome,
+    SubagentItem, TranscriptItem, UserMessageItem,
 };
 
 use super::rows::{
@@ -51,9 +54,36 @@ pub(super) fn build_or_reuse_fork_boundary(prev_by_key: &PrevRowsByKey) -> Cache
 
 pub(super) fn build_or_reuse_user_row(
     user: &UserMessageItem,
+    async_replies: Option<&[AsyncQuestionReplyEntry]>,
     version: Option<u64>,
     prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
+    if let Some(replies) = async_replies {
+        let key = SharedString::from(format!("user-qa-{}", user.id.as_str()));
+
+        let mut hasher = DefaultHasher::new();
+
+        if let Some(ver) = version {
+            3u8.hash(&mut hasher);
+            user.id.hash(&mut hasher);
+            ver.hash(&mut hasher);
+        } else {
+            2u8.hash(&mut hasher);
+            user.id.hash(&mut hasher);
+            user.text.hash(&mut hasher);
+        }
+
+        return reuse_or_build(key, hasher.finish(), prev_by_key, |key| {
+            PreparedRow::QuestionAnswer(QuestionAnswerRow {
+                key: key.clone(),
+                turn: user.turn,
+                title: None,
+                outcome: QuestionAnswerOutcome::Answered,
+                entries: async_question_replies_to_receipt_entries(replies),
+            })
+        });
+    }
+
     let key = SharedString::from(format!("user-{}", user.id.as_str()));
 
     let mut hasher = DefaultHasher::new();

@@ -3,9 +3,11 @@
 use std::collections::BTreeMap;
 
 use nmd_base::id::ToolCallId;
+use nmd_chat_core::{async_question_request_id, parse_async_question_reply_message};
 use nmd_protocol::chat::{
     PermissionOption, PermissionOptionKind, PermissionPrompt, QuestionField, QuestionFieldKind,
-    QuestionOption, QuestionPrompt, QuestionPromptSource, ToolCallKind, UrlPrompt,
+    QuestionOption, QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource, ToolCallKind,
+    UrlPrompt,
 };
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -15,6 +17,7 @@ use crate::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
 use crate::normalize_common::{
     ParsedMcpElicitation, parse_mcp_elicitation_request, truncate_chars, truncate_single_line,
 };
+use crate::utils::extract_str_any;
 
 pub enum CodexNormalizedServerRequest {
     Permission {
@@ -422,9 +425,22 @@ fn parse_codex_user_input_request(obj: &Map<String, Value>) -> CodexNormalizedSe
         return CodexNormalizedServerRequest::Unsupported;
     }
 
+    let is_blocking = obj
+        .get("isBlocking")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    let delivery_mode = if is_blocking {
+        QuestionPromptDeliveryMode::Blocking
+    } else {
+        QuestionPromptDeliveryMode::Optional
+    };
+
     let prompt = QuestionPrompt {
         question_request_id: Uuid::new_v4().to_string(),
         source: QuestionPromptSource::ElicitationForm,
+        delivery_mode,
+        source_message_id: None,
         tool_call_id: obj
             .get("itemId")
             .and_then(Value::as_str)
@@ -439,6 +455,169 @@ fn parse_codex_user_input_request(obj: &Map<String, Value>) -> CodexNormalizedSe
         prompt,
         question_ids,
     }
+}
+
+/// Parses Codex `request_user_input_async` `questions` payloads (`[{ title, options? }]`) into
+/// normalized `QuestionField`s. Returns `None` if empty or malformed.
+pub fn parse_codex_async_question_fields(raw_questions: &Value) -> Option<Vec<QuestionField>> {
+    let entries = raw_questions.as_array()?;
+
+    if entries.is_empty() {
+        return None;
+    }
+
+    let mut fields = Vec::with_capacity(entries.len());
+
+    for (idx, entry) in entries.iter().enumerate() {
+        let obj = entry.as_object()?;
+
+        let title = obj
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|val| !val.trim().is_empty())?
+            .to_string();
+
+        let options = match obj.get("options") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(raw_opts)) => {
+                if raw_opts.is_empty() {
+                    return None;
+                }
+
+                let mut parsed = Vec::with_capacity(raw_opts.len().min(32));
+
+                for opt in raw_opts.iter().take(32) {
+                    let label = opt
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|val| !val.is_empty())?
+                        .to_string();
+
+                    parsed.push(QuestionOption {
+                        id: label.clone(),
+                        label,
+                        description: None,
+                        recommended: None,
+                    });
+                }
+
+                parsed
+            }
+            Some(_) => return None,
+        };
+
+        let input_kind = if options.is_empty() {
+            QuestionFieldKind::Text
+        } else {
+            QuestionFieldKind::SingleSelect
+        };
+
+        fields.push(QuestionField {
+            id: format!("q_{idx}"),
+            header: None,
+            prompt: title,
+            input_kind,
+            options,
+            required: true,
+            allow_other: true,
+            other_field_id: None,
+            other_placeholder: None,
+            default_value: None,
+            min_length: None,
+            min_items: None,
+            max_items: None,
+        });
+    }
+
+    Some(fields)
+}
+
+/// Formats normalized async `QuestionField`s into Codex's standard fallback message text.
+pub fn format_codex_async_question_fields_text(fields: &[QuestionField]) -> String {
+    fields
+        .iter()
+        .map(|field| {
+            let mut lines = vec![field.prompt.clone()];
+
+            for opt in &field.options {
+                lines.push(format!("- {}", opt.label));
+            }
+
+            lines.join("\n")
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Builds an async `QuestionPrompt` associated with a Codex `agentMessage` item ID.
+pub fn build_codex_async_question_prompt(
+    message_id: &str,
+    questions: Vec<QuestionField>,
+) -> QuestionPrompt {
+    QuestionPrompt {
+        question_request_id: async_question_request_id(message_id),
+        source: QuestionPromptSource::AsyncMessage,
+        delivery_mode: QuestionPromptDeliveryMode::Async,
+        source_message_id: Some(message_id.to_string()),
+        tool_call_id: Some(ToolCallId::from(message_id)),
+        message: None,
+        questions,
+        subagent_id: None,
+        subagent_label: None,
+    }
+}
+
+/// Extracts `(message_id, text, QuestionPrompt)` from a Codex `agentMessage` item with
+/// `delivery: "async"` and non-empty `questions`.
+pub fn parse_codex_async_question_message(
+    item: &Map<String, Value>,
+) -> Option<(String, String, QuestionPrompt)> {
+    if item.get("delivery").and_then(Value::as_str) != Some("async") {
+        return None;
+    }
+
+    let message_id = extract_str_any(item, &["id"])?;
+
+    let raw_questions = item.get("questions")?;
+    let fields = parse_codex_async_question_fields(raw_questions)?;
+
+    let text = extract_str_any(item, &["text"])
+        .unwrap_or_else(|| format_codex_async_question_fields_text(&fields));
+
+    let prompt = build_codex_async_question_prompt(&message_id, fields);
+
+    Some((message_id, text, prompt))
+}
+
+/// Extracts answered `questionItemId`s from a Codex `userMessage` item's `content` array when it
+/// contains a `<send_user_message_question_reply>` block.
+pub fn extract_codex_user_message_answered_ids(item: &Map<String, Value>) -> Vec<String> {
+    let mut ids = Vec::new();
+
+    if let Some(text) = item.get("text").and_then(Value::as_str)
+        && let Some(replies) = parse_async_question_reply_message(text)
+    {
+        ids.extend(replies.into_iter().map(|entry| entry.question_item_id));
+    }
+
+    if let Some(content) = item.get("content").and_then(Value::as_array) {
+        for block in content {
+            let Some(obj) = block.as_object() else {
+                continue;
+            };
+
+            let block_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
+
+            if matches!(block_type, "text" | "input_text" | "inputText")
+                && let Some(text) = obj.get("text").and_then(Value::as_str)
+                && let Some(replies) = parse_async_question_reply_message(text)
+            {
+                ids.extend(replies.into_iter().map(|entry| entry.question_item_id));
+            }
+        }
+    }
+
+    ids
 }
 
 fn parse_codex_mcp_elicitation(obj: &Map<String, Value>) -> CodexNormalizedServerRequest {

@@ -1122,6 +1122,8 @@ pub fn parse_ask_user_question_prompt(
     let prompt = QuestionPrompt {
         question_request_id: Uuid::new_v4().to_string(),
         source: QuestionPromptSource::ElicitationForm,
+        delivery_mode: Default::default(),
+        source_message_id: None,
         tool_call_id: (!tool_use_id.is_empty()).then(|| ToolCallId::from(tool_use_id)),
         message: None,
         questions: fields,

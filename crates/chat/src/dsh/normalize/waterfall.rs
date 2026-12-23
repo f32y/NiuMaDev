@@ -372,6 +372,8 @@ pub(super) fn parse_dsh_user_questions_request(obj: &Map<String, Value>) -> DshN
     let prompt = QuestionPrompt {
         question_request_id: Uuid::new_v4().to_string(),
         source: QuestionPromptSource::ElicitationForm,
+        delivery_mode: Default::default(),
+        source_message_id: None,
         tool_call_id: None,
         message: top_message,
         questions: fields,

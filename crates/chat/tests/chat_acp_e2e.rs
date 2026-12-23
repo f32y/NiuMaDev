@@ -1091,6 +1091,7 @@ async fn permission_and_form_elicitation_roundtrip() {
             &question_id,
             QuestionDecision::Accepted { answers },
         )
+        .await
         .expect("respond question");
 
     wait_for_turn_count(&chat, 1).await;
@@ -1274,6 +1275,7 @@ fn view_publisher_coalescing_and_byte_budget_bounds() {
             turn: 1,
             text: "a".to_string(),
             images: None,
+            async_questions: None,
             streaming: true,
             created_at_ms: 1,
         },

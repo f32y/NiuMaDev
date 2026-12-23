@@ -34,12 +34,14 @@ pub struct QuestionFieldValidation {
     pub error: Option<SharedString>,
 }
 
-/// Mutable form draft and stepper state maintained for the currently active `QuestionPrompt`.
+/// Mutable form draft and stepper state maintained for a pending `QuestionPrompt`.
 pub struct QuestionDraftState {
     request_id: String,
     step_index: usize,
     collapsed: bool,
     submitting: bool,
+    optional_snoozed: bool,
+    optional_countdown_secs: Option<u64>,
     auto_advance_task: Option<Task<()>>,
     focus_handle: FocusHandle,
     pub(super) fields: HashMap<String, QuestionFieldDraft>,
@@ -303,6 +305,8 @@ impl QuestionDraftState {
             step_index: 0,
             collapsed: false,
             submitting: false,
+            optional_snoozed: !prompt.is_optional(),
+            optional_countdown_secs: None,
             auto_advance_task: None,
             focus_handle,
             fields,
@@ -314,6 +318,33 @@ impl QuestionDraftState {
 
     pub fn request_id(&self) -> &str {
         &self.request_id
+    }
+
+    pub fn is_optional_snoozed(&self) -> bool {
+        self.optional_snoozed
+    }
+
+    pub fn optional_countdown_secs(&self) -> Option<u64> {
+        self.optional_countdown_secs
+    }
+
+    pub fn set_optional_countdown_secs(&mut self, secs: Option<u64>) -> bool {
+        if self.optional_countdown_secs == secs {
+            return false;
+        }
+
+        self.optional_countdown_secs = secs;
+
+        true
+    }
+
+    pub fn snooze_optional_countdown(&mut self) -> bool {
+        let changed = !self.optional_snoozed || self.optional_countdown_secs.is_some();
+
+        self.optional_snoozed = true;
+        self.optional_countdown_secs = None;
+
+        changed
     }
 
     pub fn focus_handle(&self) -> &FocusHandle {

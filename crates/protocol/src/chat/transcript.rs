@@ -13,7 +13,8 @@ use super::background_tasks::{
 };
 use super::html_render::extract_html_render_ref_from_tool_output;
 use super::interactions::{
-    QuestionAnswerOutcome, QuestionAnswerReceiptEntry, QuestionAnswerRequestKind,
+    AsyncQuestionAttachment, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
+    QuestionAnswerRequestKind,
 };
 use super::session::PlanStep;
 use super::subagents::SubagentSummary;
@@ -197,6 +198,8 @@ pub struct AssistantMessageItem {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub images: Option<Vec<BlobRef>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub async_questions: Option<AsyncQuestionAttachment>,
     pub streaming: bool,
     pub created_at_ms: u64,
 }
@@ -609,9 +612,23 @@ impl TranscriptItem {
                     + refs
             }
             Self::AssistantMessage(item) => {
+                let async_q_bytes = item.async_questions.as_ref().map_or(0, |aq| {
+                    size_of::<AsyncQuestionAttachment>()
+                        + aq.message_id.capacity()
+                        + aq.questions
+                            .iter()
+                            .map(|q| {
+                                size_of::<super::interactions::QuestionField>()
+                                    + q.id.capacity()
+                                    + q.prompt.capacity()
+                            })
+                            .sum::<usize>()
+                });
+
                 size_of::<AssistantMessageItem>()
                     + item.text.capacity()
                     + item.images.as_deref().map_or(0, blobs_bytes)
+                    + async_q_bytes
             }
             Self::Thought(item) => size_of::<ThoughtItem>() + item.text.capacity(),
             Self::ToolCall(item) => {

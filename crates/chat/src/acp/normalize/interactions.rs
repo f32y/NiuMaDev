@@ -160,6 +160,8 @@ pub fn normalize_elicitation_request(
             NormalizedElicitation::Form(QuestionPrompt {
                 question_request_id: Uuid::new_v4().to_string(),
                 source: QuestionPromptSource::ElicitationForm,
+                delivery_mode: Default::default(),
+                source_message_id: None,
                 tool_call_id,
                 message: (!request.message.trim().is_empty()).then(|| request.message.clone()),
                 questions: fields,

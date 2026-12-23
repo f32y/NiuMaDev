@@ -236,6 +236,7 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
                 turn: 1,
                 text: "Everything is synced and verified.".to_string(),
                 images: None,
+                async_questions: None,
                 streaming: false,
                 created_at_ms: 1300,
             })),

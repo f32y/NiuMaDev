@@ -28,8 +28,8 @@ use nmd_chat::runtime::{
 };
 use nmd_chat::stdio_transport::{StdioLineTransport, StdioTransportConfig, WriteCancelOutcome};
 use nmd_protocol::chat::{
-    ChatPhase, QueuePauseReason, RewindScope, SlashCommandKind, ToolCallStatus, ToolDiffChangeKind,
-    TranscriptItem, TurnOutcome,
+    ChatPhase, QuestionPromptDeliveryMode, QuestionPromptSource, QueuePauseReason, RewindScope,
+    SlashCommandKind, ToolCallStatus, ToolDiffChangeKind, TranscriptItem, TurnOutcome,
 };
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
@@ -70,6 +70,9 @@ struct FakeCodexState {
     skills_response: Mutex<Option<Value>>,
     turn_inputs: Mutex<Vec<Value>>,
     turn_start_params: Mutex<Vec<Value>>,
+    turn_steer_params: Mutex<Vec<Value>>,
+    reject_next_steer_error: Mutex<Option<String>>,
+    turn_steer_waiters: Mutex<HashMap<String, oneshot::Sender<Value>>>,
     thread_start_params: Mutex<Vec<Value>>,
     thread_resume_params: Mutex<Vec<Value>>,
     thread_fork_params: Mutex<Vec<Value>>,
@@ -102,6 +105,9 @@ impl FakeCodexState {
             skills_response: Mutex::new(None),
             turn_inputs: Mutex::new(Vec::new()),
             turn_start_params: Mutex::new(Vec::new()),
+            turn_steer_params: Mutex::new(Vec::new()),
+            reject_next_steer_error: Mutex::new(None),
+            turn_steer_waiters: Mutex::new(HashMap::new()),
             thread_start_params: Mutex::new(Vec::new()),
             thread_resume_params: Mutex::new(Vec::new()),
             thread_fork_params: Mutex::new(Vec::new()),
@@ -527,6 +533,33 @@ fn spawn_fake_codex_server<R, W>(
                 "turn/settings/update" => {
                     if let Some(req_id) = id {
                         send_rpc_ok(&out_tx, req_id, json!({}));
+                    }
+                }
+                "turn/steer" => {
+                    let reject_msg = state.reject_next_steer_error.lock().take();
+
+                    if let Some(msg) = reject_msg {
+                        if let Some(req_id) = id {
+                            send_rpc_err(&out_tx, req_id, -32602, &msg);
+                        }
+                    } else {
+                        state.turn_steer_params.lock().push(params.clone());
+
+                        let expected_turn_id = params
+                            .get("expectedTurnId")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string();
+
+                        if let Some(waiter) =
+                            state.turn_steer_waiters.lock().remove(&expected_turn_id)
+                        {
+                            let _ = waiter.send(params.clone());
+                        }
+
+                        if let Some(req_id) = id {
+                            send_rpc_ok(&out_tx, req_id, json!({ "turnId": expected_turn_id }));
+                        }
                     }
                 }
                 "turn/interrupt" => {
@@ -1106,6 +1139,202 @@ async fn run_fake_turn(
                     }
                 }),
             );
+        }
+        "async_question_mid_turn" => {
+            let (steer_tx, steer_rx) = oneshot::channel();
+
+            state
+                .turn_steer_waiters
+                .lock()
+                .insert(turn_id.to_string(), steer_tx);
+
+            send_rpc_notification(
+                out_tx,
+                "item/completed",
+                json!({
+                    "threadId": thread_id,
+                    "item": {
+                        "id": "async-mid-1",
+                        "type": "agentMessage",
+                        "text": "Which environment should I deploy to?\n- Staging\n- Production\n\nWhat deadline should I target?",
+                        "phase": "final_answer",
+                        "delivery": "async",
+                        "questions": [
+                            {
+                                "title": "Which environment should I deploy to?",
+                                "options": ["Staging", "Production"]
+                            },
+                            {
+                                "title": "What deadline should I target?"
+                            }
+                        ]
+                    }
+                }),
+            );
+
+            // Wait for the mid-turn steer reply (or interrupt) so the turn remains active while
+            // the user answers asynchronously.
+            tokio::select! {
+                _ = steer_rx => {
+                    send_rpc_notification(
+                        out_tx,
+                        "item/agentMessage/delta",
+                        json!({
+                            "threadId": thread_id,
+                            "itemId": "msg-after-steer",
+                            "delta": "Got your async answers mid-turn."
+                        }),
+                    );
+
+                    send_rpc_notification(
+                        out_tx,
+                        "turn/completed",
+                        json!({
+                            "threadId": thread_id,
+                            "turn": { "id": turn_id, "status": "completed" }
+                        }),
+                    );
+                }
+
+                _ = &mut interrupt_rx => {
+                    send_rpc_notification(
+                        out_tx,
+                        "turn/completed",
+                        json!({
+                            "threadId": thread_id,
+                            "turn": { "id": turn_id, "status": "interrupted" }
+                        }),
+                    );
+                }
+            }
+        }
+        "async_question_after_turn" => {
+            send_rpc_notification(
+                out_tx,
+                "item/completed",
+                json!({
+                    "threadId": thread_id,
+                    "item": {
+                        "id": "async-after-1",
+                        "type": "agentMessage",
+                        "text": "Should I also update the changelog?\n- Yes\n- No",
+                        "phase": "final_answer",
+                        "delivery": "async",
+                        "questions": [
+                            {
+                                "title": "Should I also update the changelog?",
+                                "options": ["Yes", "No"]
+                            }
+                        ]
+                    }
+                }),
+            );
+
+            send_rpc_notification(
+                out_tx,
+                "turn/completed",
+                json!({
+                    "threadId": thread_id,
+                    "turn": { "id": turn_id, "status": "completed" }
+                }),
+            );
+        }
+        "optional_question_turn" => {
+            let reply = request_from_client(
+                out_tx,
+                state,
+                json!(205),
+                "item/tool/requestUserInput",
+                json!({
+                    "threadId": thread_id,
+                    "turnId": turn_id,
+                    "itemId": "opt-q-1",
+                    "isBlocking": false,
+                    "questions": [{
+                        "id": "confirm_opt",
+                        "header": "Optional",
+                        "question": "Apply formatting pass?",
+                        "options": [
+                            { "label": "Yes", "description": "Run formatter" },
+                            { "label": "No", "description": "Skip formatter" }
+                        ]
+                    }]
+                }),
+            )
+            .await;
+
+            assert_eq!(reply, json!({ "answers": {} }));
+
+            send_rpc_notification(
+                out_tx,
+                "item/agentMessage/delta",
+                json!({
+                    "threadId": thread_id,
+                    "itemId": "msg-opt-done",
+                    "delta": "Continued after skipping optional question."
+                }),
+            );
+
+            send_rpc_notification(
+                out_tx,
+                "turn/completed",
+                json!({
+                    "threadId": thread_id,
+                    "turn": { "id": turn_id, "status": "completed" }
+                }),
+            );
+        }
+        "steerable_turn" => {
+            let (steer_tx, steer_rx) = oneshot::channel();
+
+            state
+                .turn_steer_waiters
+                .lock()
+                .insert(turn_id.to_string(), steer_tx);
+
+            send_rpc_notification(
+                out_tx,
+                "item/agentMessage/delta",
+                json!({
+                    "threadId": thread_id,
+                    "itemId": "msg-steerable-1",
+                    "delta": "Running steerable work..."
+                }),
+            );
+
+            tokio::select! {
+                _ = steer_rx => {
+                    send_rpc_notification(
+                        out_tx,
+                        "item/agentMessage/delta",
+                        json!({
+                            "threadId": thread_id,
+                            "itemId": "msg-steerable-2",
+                            "delta": "Steer applied cleanly."
+                        }),
+                    );
+
+                    send_rpc_notification(
+                        out_tx,
+                        "turn/completed",
+                        json!({
+                            "threadId": thread_id,
+                            "turn": { "id": turn_id, "status": "completed" }
+                        }),
+                    );
+                }
+
+                _ = &mut interrupt_rx => {
+                    send_rpc_notification(
+                        out_tx,
+                        "turn/completed",
+                        json!({
+                            "threadId": thread_id,
+                            "turn": { "id": turn_id, "status": "interrupted" }
+                        }),
+                    );
+                }
+            }
         }
         other => {
             sleep(Duration::from_millis(10)).await;
@@ -1726,6 +1955,7 @@ async fn codex_approvals_user_input_elicitation_cancel_and_auth_error() {
 
     runtime
         .respond_question(&chat_id, &q_id, QuestionDecision::Accepted { answers })
+        .await
         .expect("reply user input");
 
     // 5. MCP URL elicitation
@@ -3302,6 +3532,316 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
     }
 
     assert_eq!(resumed.attach(None).0.slots.title, "Resumed Thread Name");
+
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
+    let state = FakeCodexState::new(Duration::ZERO);
+
+    let (_temp, workspace_id, cwd, _pool, runtime) =
+        setup_codex_runtime(Arc::clone(&state), Duration::from_secs(60)).await;
+
+    let provider = make_codex_provider("codex", "", true, Vec::new());
+
+    let chat = runtime
+        .create_chat(CreateChatRequest {
+            workspace_id,
+            provider,
+            cwd,
+            title: Some("Async Q".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create chat");
+
+    let chat_id = chat.chat_id();
+
+    // 1. Mid-turn async question arrives without blocking the turn or switching to AwaitingPermission.
+    runtime
+        .submit_prompt(
+            &chat_id,
+            "async_question_mid_turn".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit mid-turn async question");
+
+    let q_id = wait_for_question(&chat).await;
+    let (snap, _) = chat.attach(None);
+
+    assert_eq!(
+        snap.slots.phase,
+        ChatPhase::Prompting,
+        "async questions must NOT flip phase to AwaitingPermission"
+    );
+
+    let pending_q = snap
+        .slots
+        .pending_questions
+        .as_deref()
+        .and_then(|list| list.first())
+        .expect("pending async question");
+
+    assert_eq!(pending_q.question_request_id, "async-msg:async-mid-1");
+    assert_eq!(pending_q.source, QuestionPromptSource::AsyncMessage);
+    assert_eq!(pending_q.delivery_mode, QuestionPromptDeliveryMode::Async);
+    assert_eq!(pending_q.source_message_id.as_deref(), Some("async-mid-1"));
+    assert_eq!(pending_q.questions.len(), 2);
+
+    assert!(snap.items.iter().any(|item| matches!(
+        item,
+        TranscriptItem::AssistantMessage(msg)
+            if msg.async_questions.as_ref().is_some_and(|aq| aq.message_id == "async-mid-1")
+    )));
+
+    // 2. Submitting whole-batch answers mid-turn sends real JSON-RPC `turn/steer` (no interrupt).
+    let mut answers = BTreeMap::new();
+
+    answers.insert("q_0".to_string(), json!("Staging"));
+    answers.insert("q_1".to_string(), json!("Friday"));
+
+    runtime
+        .respond_question(&chat_id, &q_id, QuestionDecision::Accepted { answers })
+        .await
+        .expect("submit mid-turn async answers");
+
+    wait_for_turns(&chat, 1, Duration::from_secs(5)).await;
+    wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
+
+    assert!(
+        state.interrupts.lock().is_empty(),
+        "mid-turn async question answer must use turn/steer without interrupting turn"
+    );
+
+    let steers = state.turn_steer_params.lock().clone();
+
+    assert_eq!(steers.len(), 1);
+    assert_eq!(steers[0]["expectedTurnId"], json!("turn-1"));
+
+    let steer_text = steers[0]["input"][0]["text"]
+        .as_str()
+        .expect("steer text payload");
+
+    let parsed = nmd_chat_core::parse_async_question_reply_message(steer_text)
+        .expect("valid <send_user_message_question_reply> block");
+
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].answer, "Staging");
+    assert_eq!(parsed[1].answer, "Friday");
+
+    // 3. Async question emitted right before turn completion survives turn end and supports
+    // dismiss ("Answer later") + reopen + answering after turn end via `turn/start`.
+    runtime
+        .submit_prompt(
+            &chat_id,
+            "async_question_after_turn".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit after-turn async question");
+
+    wait_for_turns(&chat, 2, Duration::from_secs(5)).await;
+    wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
+
+    let (after_snap, _) = chat.attach(None);
+
+    let after_q = after_snap
+        .slots
+        .pending_questions
+        .as_deref()
+        .and_then(|list| list.first())
+        .expect("async question must survive turn completion");
+
+    assert_eq!(after_q.question_request_id, "async-msg:async-after-1");
+
+    // Dismiss ("Answer later") clears pending floating card without creating a cancelled receipt.
+    runtime
+        .respond_question(
+            &chat_id,
+            &after_q.question_request_id,
+            QuestionDecision::Cancelled,
+        )
+        .await
+        .expect("dismiss async question");
+
+    let (dismissed_snap, _) = chat.attach(None);
+
+    assert!(
+        dismissed_snap
+            .slots
+            .pending_questions
+            .as_deref()
+            .unwrap_or_default()
+            .is_empty()
+    );
+    assert!(
+        !dismissed_snap
+            .items
+            .iter()
+            .any(|item| matches!(item, TranscriptItem::QuestionAnswer(_))),
+        "deferring an async question must not emit a Cancelled Q&A receipt"
+    );
+
+    // Reopen from transcript message and submit answer -> starts a new turn via `turn/start`.
+    runtime
+        .reopen_async_question(&chat_id, "async-after-1")
+        .expect("reopen async question");
+
+    let reopened_id = wait_for_question(&chat).await;
+
+    assert_eq!(reopened_id, "async-msg:async-after-1");
+
+    let mut late_answers = BTreeMap::new();
+
+    late_answers.insert("q_0".to_string(), json!("Yes"));
+
+    runtime
+        .respond_question(
+            &chat_id,
+            &reopened_id,
+            QuestionDecision::Accepted {
+                answers: late_answers,
+            },
+        )
+        .await
+        .expect("answer reopened async question");
+
+    wait_for_turns(&chat, 3, Duration::from_secs(5)).await;
+    wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
+
+    let turn_inputs = state.turn_inputs.lock().clone();
+
+    let last_turn_text = turn_inputs
+        .last()
+        .and_then(|input| input[0]["text"].as_str())
+        .expect("turn/start text");
+
+    let late_parsed = nmd_chat_core::parse_async_question_reply_message(last_turn_text)
+        .expect("turn/start reply block");
+
+    assert_eq!(late_parsed.len(), 1);
+    assert_eq!(late_parsed[0].answer, "Yes");
+
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn codex_native_mid_turn_steer_and_optional_user_input() {
+    let state = FakeCodexState::new(Duration::ZERO);
+
+    let (_temp, workspace_id, cwd, _pool, runtime) =
+        setup_codex_runtime(Arc::clone(&state), Duration::from_secs(60)).await;
+
+    let provider = make_codex_provider("codex", "", true, Vec::new());
+
+    let chat = runtime
+        .create_chat(CreateChatRequest {
+            workspace_id,
+            provider,
+            cwd,
+            title: Some("Steer & Optional".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create chat");
+
+    let chat_id = chat.chat_id();
+
+    // 1. Regular mid-turn steer uses native Codex `turn/steer` without cancelling the turn.
+    runtime
+        .submit_prompt(
+            &chat_id,
+            "steerable_turn".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("start steerable turn");
+
+    let wait_deadline = Instant::now() + Duration::from_secs(5);
+
+    while Instant::now() < wait_deadline {
+        let (snap, _) = chat.attach(None);
+
+        if snap.items.iter().any(|item| {
+            matches!(
+                item,
+                TranscriptItem::AssistantMessage(msg) if msg.text.contains("Running steerable work")
+            )
+        }) {
+            break;
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    runtime
+        .steer_prompt(
+            &chat_id,
+            "Prioritize tests first".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .await
+        .expect("native steer_prompt");
+
+    wait_for_turns(&chat, 1, Duration::from_secs(5)).await;
+    wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
+
+    assert!(
+        state.interrupts.lock().is_empty(),
+        "Codex steer_prompt must use turn/steer instead of turn/interrupt"
+    );
+
+    let steers = state.turn_steer_params.lock().clone();
+
+    assert_eq!(steers.len(), 1);
+    assert_eq!(
+        steers[0]["input"][0]["text"],
+        json!("Prioritize tests first")
+    );
+
+    // 2. `item/tool/requestUserInput` with `isBlocking: false` normalizes to Optional mode and
+    // skipping sends empty `{ "answers": {} }` back to Codex.
+    runtime
+        .submit_prompt(
+            &chat_id,
+            "optional_question_turn".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("start optional question turn");
+
+    let opt_id = wait_for_question(&chat).await;
+    let (opt_snap, _) = chat.attach(None);
+
+    let opt_prompt = opt_snap
+        .slots
+        .pending_questions
+        .as_deref()
+        .and_then(|list| list.first())
+        .expect("optional question prompt");
+
+    assert_eq!(
+        opt_prompt.delivery_mode,
+        QuestionPromptDeliveryMode::Optional
+    );
+
+    runtime
+        .respond_question(&chat_id, &opt_id, QuestionDecision::Declined)
+        .await
+        .expect("skip optional question");
+
+    wait_for_turns(&chat, 2, Duration::from_secs(5)).await;
+    wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
+
+    assert_eq!(
+        state.server_replies.lock().get("205"),
+        Some(&json!({ "answers": {} }))
+    );
 
     runtime.shutdown().await;
 }

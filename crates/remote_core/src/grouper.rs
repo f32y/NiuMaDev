@@ -7,11 +7,15 @@ use nmd_chat_core::diff::{
     MaterializedDiffLineKind, format_tool_diff_unified_patch, infer_tool_diff_change_kind,
     materialize_tool_diff,
 };
-use nmd_chat_core::{extract_focus_label, extract_thought_headline, is_internal_progress_tool};
+use nmd_chat_core::{
+    async_question_replies_to_receipt_entries, extract_focus_label, extract_thought_headline,
+    is_internal_progress_tool, parse_user_message_async_question_replies,
+};
 use nmd_protocol::chat::{
     ArtifactItem, AssistantMessageItem, BackgroundTaskItem, NoticeItem, QuestionAnswerItem,
-    SubagentItem, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, ToolDiff,
-    ToolDiffChangeKind, TranscriptItem, TurnStatusItem, UserMessageItem,
+    QuestionAnswerOutcome, QuestionAnswerRequestKind, SubagentItem, ThoughtItem, ToolCallItem,
+    ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, TranscriptItem, TurnStatusItem,
+    UserMessageItem,
 };
 
 const MAX_DISPLAY_DIFF_LINES: usize = 800;
@@ -215,7 +219,23 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
                 flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
                 flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
 
-                rows.push(GroupedRow::User(user.clone()));
+                if let Some(replies) = parse_user_message_async_question_replies(user) {
+                    rows.push(GroupedRow::QuestionAnswer(Box::new(QuestionAnswerItem {
+                        id: user.id.clone(),
+                        turn: user.turn,
+                        request_kind: QuestionAnswerRequestKind::Form,
+                        title: None,
+                        entries: async_question_replies_to_receipt_entries(&replies),
+                        outcome: QuestionAnswerOutcome::Answered,
+                        url: None,
+                        display_host: None,
+                        elicitation_id: None,
+                        completed_at_ms: Some(user.created_at_ms),
+                        created_at_ms: user.created_at_ms,
+                    })));
+                } else {
+                    rows.push(GroupedRow::User(user.clone()));
+                }
             }
             TranscriptItem::AssistantMessage(msg) => {
                 flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);

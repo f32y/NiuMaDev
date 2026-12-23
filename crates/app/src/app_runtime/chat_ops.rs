@@ -1773,6 +1773,30 @@ impl AppRuntime {
 
                 runtime
                     .respond_question(&chat_id, &question_request_id, decision)
+                    .await
+                    .map_err(|err| err.to_string())
+            },
+            on_result,
+        );
+    }
+
+    pub fn reopen_async_question(
+        &self,
+        chat_id: ChatId,
+        message_id: String,
+        cx: &mut App,
+        on_result: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
+    ) {
+        let runtime = self.chat_runtime();
+
+        spawn_tokio_result(
+            cx,
+            "Reopen async question task failed",
+            async move {
+                let runtime = runtime.ok_or_else(|| "runtime is not ready".to_string())?;
+
+                runtime
+                    .reopen_async_question(&chat_id, &message_id)
                     .map_err(|err| err.to_string())
             },
             on_result,

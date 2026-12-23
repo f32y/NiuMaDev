@@ -21,10 +21,11 @@ use crate::codex::normalize::{
     CodexNormalizedServerRequest, build_codex_approval_response, build_codex_mcp_question_response,
     build_codex_mcp_url_response, build_codex_user_input_response, extract_codex_context_usage,
     extract_codex_parent_thread_id, extract_codex_subagent_total_tokens,
-    extract_codex_turn_usage_metrics, extract_reasoning_item_text, is_codex_auth_error,
-    is_codex_subagent_item_type, normalize_codex_collab_subagent_deltas,
-    normalize_codex_item_completed_event, normalize_codex_item_started_event,
-    normalize_codex_plan_steps, normalize_codex_server_request,
+    extract_codex_turn_usage_metrics, extract_codex_user_message_answered_ids,
+    extract_reasoning_item_text, is_codex_auth_error, is_codex_subagent_item_type,
+    normalize_codex_collab_subagent_deltas, normalize_codex_item_completed_event,
+    normalize_codex_item_started_event, normalize_codex_plan_steps, normalize_codex_server_request,
+    parse_codex_async_question_message,
 };
 use crate::codex::pool::{CodexServerMessage, CodexSharedServer};
 use crate::codex::title::CodexTitleGenerator;
@@ -318,6 +319,29 @@ pub(super) fn handle_codex_item_notification(
                     );
                 }
                 "agentMessage" => {
+                    if child_tid.is_none()
+                        && let Some((msg_id, text, prompt)) =
+                            parse_codex_async_question_message(item)
+                    {
+                        let is_new = {
+                            let mut guard = state.lock();
+
+                            guard.last_compaction = None;
+
+                            guard.seen_async_question_items.insert(msg_id.clone())
+                        };
+
+                        if is_new {
+                            let _ = events_tx.send(ClientEvent::AsyncQuestionMessage {
+                                message_id: msg_id,
+                                text,
+                                prompt,
+                            });
+                        }
+
+                        return true;
+                    }
+
                     let already_streamed = {
                         let mut guard = state.lock();
 
@@ -350,6 +374,15 @@ pub(super) fn handle_codex_item_notification(
                             target,
                             TranscriptEvent::AssistantImage(image),
                         );
+                    }
+                }
+                "userMessage" if child_tid.is_none() => {
+                    let answered_ids = extract_codex_user_message_answered_ids(item);
+
+                    if !answered_ids.is_empty() {
+                        let _ = events_tx.send(ClientEvent::AsyncQuestionsAnswered {
+                            question_item_ids: answered_ids,
+                        });
                     }
                 }
                 "reasoning" => {
@@ -504,8 +537,12 @@ pub(super) fn handle_notification(
                 guard.last_compaction = None;
 
                 if let Some(turn) = guard.active_turn.as_mut() {
-                    if turn.turn_id.is_none() {
-                        turn.turn_id = turn_id;
+                    if turn.turn_id.is_none()
+                        && let Some(ref tid) = turn_id
+                    {
+                        turn.turn_id = Some(tid.clone());
+
+                        let _ = turn.turn_id_tx.send(Some(tid.clone()));
                     }
 
                     if turn.cancel_requested
@@ -1188,6 +1225,7 @@ mod tests {
             last_compaction: None,
             streamed_agent_items: HashSet::new(),
             streamed_reasoning_items: HashSet::new(),
+            seen_async_question_items: HashSet::new(),
             command_output_tails: HashMap::new(),
             skills_by_name: HashMap::new(),
             pending_server_requests: PendingInteractionMap::new(),

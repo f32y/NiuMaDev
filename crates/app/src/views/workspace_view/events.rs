@@ -208,6 +208,40 @@ impl WorkspaceView {
                     cx.open_with_system(&resolved);
                 }
             }
+            ChatViewEvent::ReopenAsyncQuestion {
+                chat_id,
+                message_id,
+            } => {
+                let target_chat = chat_id.clone();
+                let target_msg = message_id.to_string();
+                let request_id = nmd_chat_core::async_question_request_id(&target_msg);
+                let bridge = self.store.read(cx).runtime().clone();
+                let weak_self = cx.weak_entity();
+
+                bridge.reopen_async_question(
+                    target_chat.clone(),
+                    target_msg,
+                    cx,
+                    move |result, async_cx| {
+                        let _ = weak_self.update(async_cx, |this, cx| match result {
+                            Ok(()) => {
+                                if this.active_chat_id.as_ref() == Some(&target_chat) {
+                                    this.composer.update(cx, |composer, cx| {
+                                        composer.activate_question(&request_id, cx);
+                                    });
+                                }
+                            }
+                            Err(err) => {
+                                this.overlays.toast_err(
+                                    SharedString::from("Failed to open question"),
+                                    Some(SharedString::from(err)),
+                                    cx,
+                                );
+                            }
+                        });
+                    },
+                );
+            }
             ChatViewEvent::ForkTurn {
                 chat_id,
                 turn,

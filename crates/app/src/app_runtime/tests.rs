@@ -1594,6 +1594,7 @@ async fn foreground_runtime_chat_ops_execute_on_tokio_without_main_thread_runtim
                         text: "Offloaded cleanly".to_string(),
                         streaming: false,
                         images: None,
+                        async_questions: None,
                         created_at_ms: 1_200,
                     })),
                 ],

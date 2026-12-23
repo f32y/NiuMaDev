@@ -1,9 +1,13 @@
 //! Pending permission, question, and URL interaction resolution and MCP auto-approval helpers.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use nmd_base::id::TranscriptItemId;
-use nmd_chat_core::normalize_question_receipt_entries;
+use nmd_chat_core::{
+    AsyncQuestionReplyEntry, async_question_item_id, format_async_question_reply_message,
+    normalize_question_receipt_entries,
+};
 use nmd_protocol::chat::{
     MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, PermissionPrompt, QuestionAnswerItem,
     QuestionAnswerOutcome, QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, QuestionField,
@@ -16,7 +20,8 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::{ActiveChat, ChatCore, REACTIVE_AFTER_TASK_SETTLE_MS};
-use crate::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
+use crate::agent_client::{PermissionDecision, QuestionDecision, SteerOutcome, UrlDecision};
+use crate::codex::normalize::build_codex_async_question_prompt;
 use crate::error::ChatError;
 use crate::mcp_approvals::find_native_mcp_allow_option_id;
 use crate::time::now_ms;
@@ -27,9 +32,22 @@ pub(super) struct PendingPermission {
     pub(super) responder: oneshot::Sender<PermissionDecision>,
 }
 
+pub(super) enum PendingQuestionChannel {
+    Blocking(oneshot::Sender<QuestionDecision>),
+    Async { source_message_id: String },
+}
+
 pub(super) struct PendingQuestion {
     pub(super) prompt: QuestionPrompt,
-    pub(super) responder: oneshot::Sender<QuestionDecision>,
+    pub(super) channel: PendingQuestionChannel,
+}
+
+impl PendingQuestion {
+    pub(super) fn cancel_if_blocking(self) {
+        if let PendingQuestionChannel::Blocking(responder) = self.channel {
+            let _ = responder.send(QuestionDecision::Cancelled);
+        }
+    }
 }
 
 pub(super) struct PendingUrl {
@@ -282,12 +300,23 @@ impl ActiveChat {
         }
     }
 
-    pub fn respond_question(
+    pub async fn respond_question(
         self: &Arc<Self>,
         question_request_id: &str,
         decision: QuestionDecision,
     ) -> Result<(), ChatError> {
-        let reschedule = {
+        enum QuestionDispatch {
+            BlockingSettled(Option<(u64, u64)>),
+            AsyncDismissed,
+            AsyncSubmit {
+                source_message_id: String,
+                reply_message: String,
+                item_ids: Vec<String>,
+                turn_in_flight: bool,
+            },
+        }
+
+        let dispatch = {
             let mut core = self.core.lock();
 
             let Some(pos) = core
@@ -300,26 +329,210 @@ impl ActiveChat {
                 ));
             };
 
-            let pending = core.pending_questions.remove(pos);
+            match &core.pending_questions[pos].channel {
+                PendingQuestionChannel::Blocking(_) => {
+                    let pending = core.pending_questions.remove(pos);
 
-            let receipt =
-                build_question_receipt(&pending.prompt, &decision, core.publisher.turn_counter());
+                    let receipt = build_question_receipt(
+                        &pending.prompt,
+                        &decision,
+                        core.publisher.turn_counter(),
+                    );
 
-            let _ = pending.responder.send(decision);
+                    if let PendingQuestionChannel::Blocking(responder) = pending.channel {
+                        let _ = responder.send(decision);
+                    }
 
-            core.publisher
-                .push_item(TranscriptItem::QuestionAnswer(Box::new(receipt)));
+                    core.publisher
+                        .push_item(TranscriptItem::QuestionAnswer(Box::new(receipt)));
 
-            core.sync_metrics_external_wait(now_ms());
-            core.sync_pending_slots();
-            core.publisher.flush();
+                    core.sync_metrics_external_wait(now_ms());
+                    core.sync_pending_slots();
+                    core.publisher.flush();
 
-            core.reactive_settle_plan(REACTIVE_AFTER_TASK_SETTLE_MS)
+                    QuestionDispatch::BlockingSettled(
+                        core.reactive_settle_plan(REACTIVE_AFTER_TASK_SETTLE_MS),
+                    )
+                }
+                PendingQuestionChannel::Async { source_message_id } => {
+                    match decision {
+                        QuestionDecision::Cancelled | QuestionDecision::Declined => {
+                            // Dismissing/deferring an async question hides the floating card
+                            // without cancelling the active turn; the user can reopen it later
+                            // from the transcript message card.
+                            core.pending_questions.remove(pos);
+
+                            core.sync_pending_slots();
+                            core.publisher.flush();
+
+                            QuestionDispatch::AsyncDismissed
+                        }
+                        QuestionDecision::Accepted { answers } => {
+                            if core.closed {
+                                return Err(ChatError::not_ready("Chat is closed"));
+                            }
+
+                            if core.client.is_none() {
+                                return Err(ChatError::not_ready("Chat client is hibernated"));
+                            }
+
+                            let source_message_id = source_message_id.clone();
+
+                            let entries = build_async_question_reply_entries(
+                                &source_message_id,
+                                &core.pending_questions[pos].prompt,
+                                &answers,
+                            );
+
+                            if entries.is_empty() {
+                                return Err(ChatError::invalid_request(
+                                    "Complete every question before submitting",
+                                ));
+                            }
+
+                            let item_ids: Vec<String> = entries
+                                .iter()
+                                .map(|entry| entry.question_item_id.clone())
+                                .collect();
+
+                            let reply_message = format_async_question_reply_message(&entries);
+
+                            QuestionDispatch::AsyncSubmit {
+                                source_message_id,
+                                reply_message,
+                                item_ids,
+                                turn_in_flight: core.turn_in_flight,
+                            }
+                        }
+                    }
+                }
+            }
         };
 
-        if let Some((epoch, delay_ms)) = reschedule {
-            self.schedule_reactive_settle(epoch, delay_ms);
+        match dispatch {
+            QuestionDispatch::BlockingSettled(reschedule) => {
+                if let Some((epoch, delay_ms)) = reschedule {
+                    self.schedule_reactive_settle(epoch, delay_ms);
+                }
+
+                Ok(())
+            }
+            QuestionDispatch::AsyncDismissed => Ok(()),
+            QuestionDispatch::AsyncSubmit {
+                source_message_id,
+                reply_message,
+                item_ids,
+                turn_in_flight,
+            } => {
+                if turn_in_flight {
+                    match self
+                        .try_native_steer(reply_message.clone(), Vec::new(), Vec::new())
+                        .await?
+                    {
+                        SteerOutcome::Steered => {
+                            {
+                                let mut core = self.core.lock();
+
+                                core.pending_questions.retain(|entry| {
+                                    entry.prompt.question_request_id != question_request_id
+                                });
+
+                                core.record_answered_async_question_ids(&item_ids);
+                                core.answered_async_questions.insert(source_message_id);
+
+                                core.push_steered_user_message(
+                                    reply_message,
+                                    Vec::new(),
+                                    Vec::new(),
+                                    now_ms(),
+                                );
+
+                                core.sync_pending_slots();
+                                core.publisher.flush();
+                            }
+
+                            self.schedule_background_checkpoint();
+
+                            return Ok(());
+                        }
+                        SteerOutcome::NoActiveTurn | SteerOutcome::Unsupported => {}
+                    }
+                }
+
+                // Either the asking turn already ended, finished during steer race, or the active
+                // turn kind is not steerable: send as a normal follow-up (starts a new turn if
+                // idle, or queues if transitioning).
+                self.submit_prompt(reply_message, Vec::new(), Vec::new())?;
+
+                {
+                    let mut core = self.core.lock();
+
+                    core.pending_questions
+                        .retain(|entry| entry.prompt.question_request_id != question_request_id);
+
+                    core.record_answered_async_question_ids(&item_ids);
+                    core.answered_async_questions.insert(source_message_id);
+
+                    core.sync_pending_slots();
+                    core.publisher.flush();
+                }
+
+                Ok(())
+            }
         }
+    }
+
+    /// Reopens a previously deferred/dismissed (or historical) async question batch from an
+    /// assistant transcript message so the user can answer it later.
+    pub fn reopen_async_question(&self, message_id: &str) -> Result<(), ChatError> {
+        let mut core = self.core.lock();
+
+        if core.closed {
+            return Err(ChatError::not_ready("Chat is closed"));
+        }
+
+        let attachment = core
+            .publisher
+            .items()
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                TranscriptItem::AssistantMessage(msg) => msg
+                    .async_questions
+                    .as_ref()
+                    .filter(|aq| aq.message_id == message_id)
+                    .cloned(),
+                _ => None,
+            })
+            .ok_or_else(|| ChatError::not_found("Async question not found in transcript"))?;
+
+        let prompt =
+            build_codex_async_question_prompt(&attachment.message_id, attachment.questions);
+
+        let request_id = prompt.question_request_id.clone();
+
+        if let Some(pos) = core
+            .pending_questions
+            .iter()
+            .position(|entry| entry.prompt.question_request_id == request_id)
+        {
+            let existing = core.pending_questions.remove(pos);
+
+            core.pending_questions.insert(0, existing);
+        } else {
+            core.pending_questions.insert(
+                0,
+                PendingQuestion {
+                    prompt,
+                    channel: PendingQuestionChannel::Async {
+                        source_message_id: attachment.message_id,
+                    },
+                },
+            );
+        }
+
+        core.sync_pending_slots();
+        core.publisher.flush();
 
         Ok(())
     }
@@ -394,20 +607,9 @@ pub(super) fn build_question_receipt(
                 .questions
                 .iter()
                 .map(|field| {
-                    let primary_answer = answers
-                        .get(&field.id)
-                        .map(|value| format_field_answer(field, value))
-                        .unwrap_or_default();
+                    let (primary_answer, write_in_answer, has_primary) =
+                        extract_field_answer_parts(field, answers);
 
-                    let write_in_answer = field
-                        .other_field_id
-                        .as_deref()
-                        .and_then(|other_id| answers.get(other_id))
-                        .map(|value| format_field_answer(field, value))
-                        .map(|text| text.trim().to_string())
-                        .filter(|text| !text.is_empty());
-
-                    let has_primary = answers.contains_key(&field.id);
                     let has_write_in = write_in_answer.is_some();
 
                     let answer_text = match (primary_answer.trim(), write_in_answer) {
@@ -446,6 +648,62 @@ pub(super) fn build_question_receipt(
         completed_at_ms: Some(now),
         created_at_ms: now,
     }
+}
+
+pub(super) fn build_async_question_reply_entries(
+    source_message_id: &str,
+    prompt: &QuestionPrompt,
+    answers: &BTreeMap<String, Value>,
+) -> Vec<AsyncQuestionReplyEntry> {
+    prompt
+        .questions
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, field)| {
+            let (primary_answer, write_in_answer, _has_primary) =
+                extract_field_answer_parts(field, answers);
+
+            let answer_text = match (primary_answer.trim(), write_in_answer) {
+                ("", Some(write_in)) => write_in,
+                (primary, Some(write_in)) => format!("{primary}, {write_in}"),
+                (primary, None) => primary.to_string(),
+            };
+
+            let trimmed = answer_text.trim();
+
+            if trimmed.is_empty() {
+                return None;
+            }
+
+            Some(AsyncQuestionReplyEntry {
+                question_item_id: async_question_item_id(source_message_id, idx),
+                question: field.prompt.clone(),
+                answer: trimmed.to_string(),
+            })
+        })
+        .collect()
+}
+
+fn extract_field_answer_parts(
+    field: &QuestionField,
+    answers: &BTreeMap<String, Value>,
+) -> (String, Option<String>, bool) {
+    let has_primary = answers.contains_key(&field.id);
+
+    let primary_answer = answers
+        .get(&field.id)
+        .map(|value| format_field_answer(field, value))
+        .unwrap_or_default();
+
+    let write_in_answer = field
+        .other_field_id
+        .as_deref()
+        .and_then(|other_id| answers.get(other_id))
+        .map(|value| format_field_answer(field, value))
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+
+    (primary_answer, write_in_answer, has_primary)
 }
 
 pub(super) fn resolve_option_label<'a>(field: &'a QuestionField, raw: &'a str) -> &'a str {

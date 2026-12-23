@@ -202,6 +202,7 @@ fn derive_last_chat_activity_at_ms_tracks_user_assistant_and_settled_turns() {
             turn: 1,
             text: "Reply 1".to_string(),
             images: None,
+            async_questions: None,
             streaming: false,
             created_at_ms: 12_000,
         })),

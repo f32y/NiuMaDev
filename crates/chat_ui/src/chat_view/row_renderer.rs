@@ -11,7 +11,7 @@ use nmd_chat_core::format_assistant_reply_preview;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{NoticeKind, NoticeLevel, QuestionAnswerOutcome};
 use nmd_protocol::state::FrameRateLimit;
-use nmd_ui::{ActiveTheme, Divider, Icon, IconName, ShimmerText};
+use nmd_ui::{ActiveTheme, Badge, Button, Divider, Icon, IconName, ShimmerText, UiSize, UiTone};
 
 use super::{ChatView, ChatViewEvent, MessageActionTarget, chat_max_width_px};
 use crate::artifact_card::{
@@ -288,6 +288,101 @@ impl ChatView {
                         Some(&cbs.on_open_image),
                         cx,
                     ));
+                }
+
+                if let Some(async_q) = &assistant.async_questions {
+                    let theme = cx.theme();
+
+                    let count_label = if async_q.question_count == 1 {
+                        tr!(cx, "prompt.questions_count_one")
+                    } else {
+                        tr!(cx, "prompt.questions_count", count = async_q.question_count)
+                    };
+
+                    let status_badge = if async_q.answered {
+                        Badge::new(tr!(cx, "prompt.outcome_answered")).tone(UiTone::Neutral)
+                    } else {
+                        Badge::new(tr!(cx, "prompt.unanswered_badge")).tone(UiTone::Accent)
+                    };
+
+                    let mut bar = div()
+                        .debug_selector({
+                            let msg_id = async_q.message_id.clone();
+
+                            move || format!("assistant-async-questions-bar:{msg_id}")
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .w_full()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(10.0))
+                        .border_1()
+                        .border_color(theme.border_subtle)
+                        .bg(theme.bg_control.opacity(0.45))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .min_w_0()
+                                .child(
+                                    Icon::new(IconName::LiveHelp)
+                                        .size(px(13.5))
+                                        .color(theme.accent),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.fg_primary)
+                                        .child(count_label),
+                                )
+                                .child(status_badge),
+                        );
+
+                    if !async_q.answered && !self.compact_subagent_mode {
+                        let chat_id = self.chat_id.clone();
+                        let message_id = async_q.message_id.clone();
+                        let entity_reopen = entity.clone();
+
+                        bar = bar.child(
+                            div()
+                                .debug_selector({
+                                    let msg_id = async_q.message_id.clone();
+
+                                    move || format!("reopen-async-question-btn:{msg_id}")
+                                })
+                                .child(
+                                    Button::new(
+                                        SharedString::from(format!(
+                                            "reopen-async-q-{}",
+                                            async_q.message_id
+                                        )),
+                                        tr!(cx, "prompt.open_questions"),
+                                    )
+                                    .size(UiSize::Xs)
+                                    .secondary()
+                                    .on_click(
+                                        move |_event, _window, cx| {
+                                            let chat_id = chat_id.clone();
+                                            let message_id = message_id.clone();
+
+                                            entity_reopen.update(cx, |_this, cx| {
+                                                cx.emit(ChatViewEvent::ReopenAsyncQuestion {
+                                                    chat_id,
+                                                    message_id,
+                                                });
+                                            });
+                                        },
+                                    ),
+                                ),
+                        );
+                    }
+
+                    body = body.child(bar);
                 }
 
                 body.into_any_element()

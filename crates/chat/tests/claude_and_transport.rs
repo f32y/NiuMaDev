@@ -1465,6 +1465,7 @@ async fn claude_client_can_use_tool_ask_user_question_url_elicitation_and_interr
     harness
         .runtime
         .respond_question(&chat_id, &ask_id, QuestionDecision::Accepted { answers })
+        .await
         .expect("respond AskUserQuestion");
 
     // 3. Accept URL elicitation.

@@ -5,6 +5,7 @@ mod settings;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use nmd_base::id::{ExternalChatId, SubagentId};
 use nmd_protocol::chat::{
@@ -14,8 +15,9 @@ use nmd_protocol::provider::ProviderKind;
 use nmd_storage::mcp::McpServerConfig;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
-use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
+use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
+use tokio::time::timeout;
 
 use self::notifications::{
     extract_response_thread_id, is_codex_method_unavailable, map_codex_error,
@@ -24,8 +26,8 @@ use self::notifications::{
 use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, LoadedSubagentHistory, OwnedProcessTree, ProcessOwnership, PromptOutcome,
-    PromptStopReason, PromptSubmission, RewindChatOutcome, RewindChatRequest, TurnCheckpointKind,
-    build_workspace_roots, normalize_chat_title,
+    PromptStopReason, PromptSubmission, RewindChatOutcome, RewindChatRequest, SteerOutcome,
+    TurnCheckpointKind, build_workspace_roots, normalize_chat_title,
 };
 use crate::codex::normalize::{
     CODEX_DEFAULT_MODE_ID, CODEX_FULL_ACCESS_UI_MODE, CodexConfigSnapshot,
@@ -42,10 +44,12 @@ use crate::json_rpc::JsonRpcId;
 use crate::stdio_transport::{WriteCancelOutcome, WriteCancelToken};
 
 const MAX_COMMAND_OUTPUT_TAIL_BYTES: usize = 65_536;
+const STEER_TURN_ID_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
 
 struct ActiveCodexTurn {
     thread_id: String,
     turn_id: Option<String>,
+    turn_id_tx: watch::Sender<Option<String>>,
     cancel_token: Option<WriteCancelToken>,
     cancel_requested: bool,
     interrupt_sent: bool,
@@ -79,6 +83,7 @@ struct CodexClientState {
     last_compaction: Option<(Option<String>, CodexCompactionSource)>,
     streamed_agent_items: HashSet<String>,
     streamed_reasoning_items: HashSet<String>,
+    seen_async_question_items: HashSet<String>,
     command_output_tails: HashMap<String, String>,
     skills_by_name: HashMap<String, SlashCommand>,
     pending_server_requests: PendingInteractionMap<JsonRpcId>,
@@ -122,6 +127,7 @@ impl CodexClient {
             last_compaction: None,
             streamed_agent_items: HashSet::new(),
             streamed_reasoning_items: HashSet::new(),
+            seen_async_question_items: HashSet::new(),
             command_output_tails: HashMap::new(),
             skills_by_name: HashMap::new(),
             pending_server_requests: PendingInteractionMap::new(),
@@ -180,6 +186,7 @@ impl CodexClient {
             && prev != thread_id
         {
             self.server.unregister_thread(&prev, self.subscriber_id);
+            guard.seen_async_question_items.clear();
         }
 
         guard.active_thread_id = Some(thread_id.to_string());
@@ -720,9 +727,12 @@ impl AgentClient for CodexClient {
 
                     guard.last_turn_usage = None;
 
+                    let (turn_id_tx, _turn_id_rx) = watch::channel(None);
+
                     guard.active_turn = Some(ActiveCodexTurn {
                         thread_id: thread_id.clone(),
                         turn_id: None,
+                        turn_id_tx,
                         cancel_token: Some(pending_call.cancel_token),
                         cancel_requested: false,
                         interrupt_sent: false,
@@ -764,8 +774,12 @@ impl AgentClient for CodexClient {
                         if let Some(turn) = guard.active_turn.as_mut() {
                             turn.cancel_token = None;
 
-                            if turn.turn_id.is_none() {
-                                turn.turn_id = resp_turn_id.clone();
+                            if turn.turn_id.is_none()
+                                && let Some(ref tid) = resp_turn_id
+                            {
+                                turn.turn_id = Some(tid.clone());
+
+                                let _ = turn.turn_id_tx.send(Some(tid.clone()));
                             }
 
                             if turn.cancel_requested
@@ -834,6 +848,133 @@ impl AgentClient for CodexClient {
                 stop_reason: PromptStopReason::Cancelled,
                 usage: None,
             }))
+        })
+    }
+
+    fn steer_turn(
+        &self,
+        external_chat_id: ExternalChatId,
+        submission: PromptSubmission,
+    ) -> BoxFuture<'_, Result<SteerOutcome, ChatError>> {
+        Box::pin(async move {
+            let (thread_id, initial_turn_id, mut turn_id_rx, input_items) = {
+                let guard = self.state.lock();
+
+                if guard.closed {
+                    return Err(ChatError::not_ready("Codex client is closed"));
+                }
+
+                if !guard.initialized {
+                    return Err(ChatError::not_ready("Codex client is not initialized"));
+                }
+
+                let Some(turn) = guard.active_turn.as_ref() else {
+                    return Ok(SteerOutcome::NoActiveTurn);
+                };
+
+                if turn.cancel_requested {
+                    return Ok(SteerOutcome::NoActiveTurn);
+                }
+
+                let thread_id = if turn.thread_id.is_empty() {
+                    external_chat_id.as_str().to_string()
+                } else {
+                    turn.thread_id.clone()
+                };
+
+                let input = map_prompt_to_codex_inputs(&submission, &guard.skills_by_name);
+
+                (
+                    thread_id,
+                    turn.turn_id.clone(),
+                    turn.turn_id_tx.subscribe(),
+                    input,
+                )
+            };
+
+            if input_items.is_empty() {
+                return Err(ChatError::invalid_request("Prompt cannot be empty"));
+            }
+
+            let mut expected_turn_id = match initial_turn_id {
+                Some(tid) if !tid.is_empty() => tid,
+                _ => {
+                    let wait_res = timeout(STEER_TURN_ID_WAIT_TIMEOUT, async {
+                        loop {
+                            if let Some(tid) = turn_id_rx.borrow().clone()
+                                && !tid.is_empty()
+                            {
+                                return Some(tid);
+                            }
+
+                            if turn_id_rx.changed().await.is_err() {
+                                return None;
+                            }
+                        }
+                    })
+                    .await;
+
+                    match wait_res {
+                        Ok(Some(tid)) => tid,
+                        Ok(None) => return Ok(SteerOutcome::NoActiveTurn),
+                        Err(_) => return Ok(SteerOutcome::Unsupported),
+                    }
+                }
+            };
+
+            for attempt in 0..2 {
+                let params = json!({
+                    "threadId": thread_id,
+                    "expectedTurnId": expected_turn_id,
+                    "input": input_items,
+                });
+
+                match self.server.request("turn/steer", params).await {
+                    Ok(_) => return Ok(SteerOutcome::Steered),
+                    Err(error) if is_codex_method_unavailable(&error) => {
+                        return Ok(SteerOutcome::Unsupported);
+                    }
+                    Err(error) => {
+                        let lower = error.user_message().to_ascii_lowercase();
+
+                        if lower.contains("no active turn") {
+                            return Ok(SteerOutcome::NoActiveTurn);
+                        }
+
+                        if lower.contains("expected active turn id") {
+                            if attempt == 0 {
+                                let latest = self
+                                    .state
+                                    .lock()
+                                    .active_turn
+                                    .as_ref()
+                                    .filter(|turn| !turn.cancel_requested)
+                                    .and_then(|turn| turn.turn_id.clone())
+                                    .filter(|tid| !tid.is_empty() && tid != &expected_turn_id);
+
+                                if let Some(updated_tid) = latest {
+                                    expected_turn_id = updated_tid;
+
+                                    continue;
+                                }
+                            }
+
+                            return Ok(SteerOutcome::NoActiveTurn);
+                        }
+
+                        if lower.contains("cannot steer")
+                            || lower.contains("not steerable")
+                            || lower.contains("different output schema")
+                        {
+                            return Ok(SteerOutcome::Unsupported);
+                        }
+
+                        return Err(map_codex_error(error));
+                    }
+                }
+            }
+
+            Ok(SteerOutcome::NoActiveTurn)
         })
     }
 

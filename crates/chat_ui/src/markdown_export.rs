@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 
 use nmd_base::format::format_elapsed_duration_ms;
 use nmd_base::utils::safe_markdown_fence as safe_fence;
+use nmd_chat_core::{format_async_question_reply_display, parse_async_question_reply_message};
 use nmd_protocol::chat::{
     NoticeKind, NoticeLevel, QuestionAnswerOutcome, SubagentItem, SubagentStatus, ToolCallItem,
     ToolCallStatus, TranscriptItem,
@@ -167,8 +168,13 @@ pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptIte
                 let body = user.text.trim();
 
                 if !body.is_empty() {
-                    out.push_str(body);
-                    out.push_str("\n\n");
+                    if let Some(replies) = parse_async_question_reply_message(body) {
+                        out.push_str(&format_async_question_reply_display(&replies));
+                        out.push_str("\n\n");
+                    } else {
+                        out.push_str(body);
+                        out.push_str("\n\n");
+                    }
                 }
             }
             TranscriptItem::Thought(thought) => {
@@ -618,6 +624,7 @@ mod tests {
                 turn: 1,
                 text: "Updated `src/login.rs` to validate tokens.".to_string(),
                 images: None,
+                async_questions: None,
                 streaming: false,
                 created_at_ms: 1_300,
             })),

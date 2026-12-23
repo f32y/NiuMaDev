@@ -147,6 +147,23 @@ impl SideChatPane {
                     });
                 });
             }
+            ChatViewEvent::ReopenAsyncQuestion {
+                chat_id,
+                message_id,
+            } => {
+                let target_msg = message_id.to_string();
+                let request_id = nmd_chat_core::async_question_request_id(&target_msg);
+                let runtime = this.store.read(cx).runtime().clone();
+                let weak_panel = this.prompt_cards.downgrade();
+
+                runtime.reopen_async_question(chat_id.clone(), target_msg, cx, move |res, cx| {
+                    if res.is_ok() {
+                        let _ = weak_panel.update(cx, |panel, cx| {
+                            panel.activate_question(&request_id, cx);
+                        });
+                    }
+                });
+            }
             ChatViewEvent::FindQueryChanged { .. } | ChatViewEvent::LoadEarlierFindMatch { .. } => {
             }
             _ => {

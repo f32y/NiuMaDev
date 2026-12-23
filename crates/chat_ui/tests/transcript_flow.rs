@@ -49,6 +49,7 @@ fn assistant_item(id: &str, turn: u32, text: &str, streaming: bool, ts: u64) -> 
         turn,
         text: text.to_string(),
         images: None,
+        async_questions: None,
         streaming,
         created_at_ms: ts,
     }))

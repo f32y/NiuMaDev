@@ -8,8 +8,9 @@ use std::time::Duration;
 use nmd_base::id::{ChatId, TranscriptItemId};
 use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::{
-    BackgroundTaskStatus, ChatPhase, NoticeItem, NoticeKind, NoticeLevel, PermissionOptionKind,
-    SubagentStatus, TranscriptItem, TurnOutcome, ViewSlotPatch,
+    AssistantMessageItem, AsyncQuestionAttachment, BackgroundTaskStatus, ChatPhase, NoticeItem,
+    NoticeKind, NoticeLevel, PermissionOptionKind, SubagentStatus, TranscriptItem, TurnOutcome,
+    ViewSlotPatch,
 };
 use nmd_storage::mcp::normalize_mcp_server_key;
 use tokio::runtime::Handle as TokioHandle;
@@ -26,7 +27,7 @@ use super::config::{
 use super::inline_images::{
     persist_inline_image, persist_inline_images, take_transcript_event_images,
 };
-use super::interactions::{PendingPermission, PendingQuestion, PendingUrl};
+use super::interactions::{PendingPermission, PendingQuestion, PendingQuestionChannel, PendingUrl};
 use super::{ActiveChat, ChatCore, EventPump, REACTIVE_AFTER_TASK_SETTLE_MS, ReactiveSettleAction};
 use crate::agent_client::{
     ClientEvent, InlineImageSource, PermissionDecision, TranscriptEvent, TurnCheckpointKind,
@@ -619,15 +620,80 @@ impl ActiveChat {
                         &mut prompt.subagent_label,
                     );
 
-                    core.metrics_tracker.pause_generation(now);
+                    let blocks_turn = prompt.blocks_turn();
 
-                    core.pending_questions
-                        .push(PendingQuestion { prompt, responder });
+                    if blocks_turn {
+                        core.metrics_tracker.pause_generation(now);
+
+                        reactive_settle_action = ReactiveSettleAction::Cancel;
+                    }
+
+                    core.pending_questions.push(PendingQuestion {
+                        prompt,
+                        channel: PendingQuestionChannel::Blocking(responder),
+                    });
 
                     core.sync_pending_slots();
 
-                    reactive_settle_action = ReactiveSettleAction::Cancel;
                     flush_immediately = true;
+                }
+                ClientEvent::AsyncQuestionMessage {
+                    message_id,
+                    text,
+                    prompt,
+                } => {
+                    reactive_settle_action =
+                        core.note_reactive_model_activity(now, &mut flush_immediately);
+
+                    core.publisher.finish_streaming_blocks();
+
+                    let turn = core.publisher.turn_counter().max(1);
+
+                    let item = AssistantMessageItem {
+                        id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                        turn,
+                        text,
+                        images: None,
+                        async_questions: Some(AsyncQuestionAttachment {
+                            message_id: message_id.clone(),
+                            questions: prompt.questions.clone(),
+                        }),
+                        streaming: false,
+                        created_at_ms: now,
+                    };
+
+                    core.publisher
+                        .push_item(TranscriptItem::AssistantMessage(Box::new(item)));
+
+                    let already_answered = core
+                        .is_async_question_message_answered(&message_id, prompt.questions.len());
+
+                    let already_pending = core.pending_questions.iter().any(|entry| {
+                        entry.prompt.question_request_id == prompt.question_request_id
+                    });
+
+                    if !already_answered && !already_pending {
+                        core.pending_questions.push(PendingQuestion {
+                            prompt,
+                            channel: PendingQuestionChannel::Async {
+                                source_message_id: message_id,
+                            },
+                        });
+
+                        core.sync_pending_slots();
+                    }
+
+                    flush_immediately = true;
+                    checkpoint_needed = true;
+                }
+                ClientEvent::AsyncQuestionsAnswered { question_item_ids } => {
+                    core.record_answered_async_question_ids(&question_item_ids);
+
+                    if core.prune_answered_async_questions() {
+                        core.sync_pending_slots();
+
+                        flush_immediately = true;
+                    }
                 }
                 ClientEvent::UrlRequested {
                     mut prompt,

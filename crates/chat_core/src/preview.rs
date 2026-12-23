@@ -3,6 +3,8 @@
 use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_plain};
 use nmd_protocol::chat::{FileReference, OutlineEntry, TranscriptItem};
 
+use crate::interactions::parse_async_question_reply_message;
+
 pub const OUTLINE_PREVIEW_MAX_CHARS: usize = 240;
 
 pub fn truncate_preview_text(text: &str, max_chars: usize) -> String {
@@ -219,6 +221,18 @@ pub fn format_user_message_preview(
     references: &[FileReference],
     max_chars: usize,
 ) -> String {
+    if let Some(replies) = parse_async_question_reply_message(text) {
+        let answers: Vec<&str> = replies
+            .iter()
+            .map(|entry| entry.answer.trim())
+            .filter(|ans| !ans.is_empty())
+            .collect();
+
+        if !answers.is_empty() {
+            return collapse_whitespace_truncated(&answers.join(" · "), max_chars);
+        }
+    }
+
     let collapsed = collapse_whitespace_truncated(text, max_chars);
 
     if !collapsed.is_empty() {

@@ -162,10 +162,44 @@ pub struct QuestionField {
     pub max_items: Option<u32>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionPromptDeliveryMode {
+    #[default]
+    Blocking,
+    /// Synchronous RPC request with `isBlocking: false` that can be skipped or auto-resolved.
+    Optional,
+    /// Asynchronous question embedded in an assistant message; does not block the turn and
+    /// survives turn completion so the user can answer later via `turn/steer` or `turn/start`.
+    Async,
+}
+
+impl QuestionPromptDeliveryMode {
+    pub fn is_async(self) -> bool {
+        matches!(self, Self::Async)
+    }
+
+    pub fn is_optional(self) -> bool {
+        matches!(self, Self::Optional)
+    }
+
+    pub fn is_blocking(self) -> bool {
+        matches!(self, Self::Blocking)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QuestionPromptSource {
     ElicitationForm,
+    AsyncMessage,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AsyncQuestionAttachment {
+    pub message_id: String,
+    pub questions: Vec<QuestionField>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +207,10 @@ pub enum QuestionPromptSource {
 pub struct QuestionPrompt {
     pub question_request_id: String,
     pub source: QuestionPromptSource,
+    #[serde(default)]
+    pub delivery_mode: QuestionPromptDeliveryMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_message_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<ToolCallId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -182,6 +220,20 @@ pub struct QuestionPrompt {
     pub subagent_id: Option<SubagentId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_label: Option<String>,
+}
+
+impl QuestionPrompt {
+    pub fn is_async(&self) -> bool {
+        self.delivery_mode.is_async() || self.source == QuestionPromptSource::AsyncMessage
+    }
+
+    pub fn is_optional(&self) -> bool {
+        self.delivery_mode.is_optional()
+    }
+
+    pub fn blocks_turn(&self) -> bool {
+        !self.is_async()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

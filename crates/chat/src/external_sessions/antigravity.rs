@@ -974,6 +974,7 @@ pub fn hydrate_antigravity_file(path: &Path, blobs: &BlobStore) -> Vec<Transcrip
                     turn,
                     text: asst_text,
                     images: None,
+                    async_questions: None,
                     streaming: false,
                     created_at_ms,
                 },

@@ -2486,6 +2486,7 @@ mod tests {
             blocks,
             stable_block_count: 0,
             images: Vec::new(),
+            async_questions: None,
             streaming: false,
             created_at_ms: 1500,
         }));
@@ -2539,6 +2540,7 @@ mod tests {
             blocks,
             stable_block_count: 3,
             images: Vec::new(),
+            async_questions: None,
             streaming: false,
             created_at_ms: 1500,
         }));

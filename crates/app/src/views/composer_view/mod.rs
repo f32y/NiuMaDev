@@ -1670,6 +1670,12 @@ impl ComposerView {
         });
     }
 
+    pub(crate) fn activate_question(&mut self, request_id: &str, cx: &mut Context<Self>) {
+        self.prompt_cards.update(cx, |panel, cx| {
+            panel.activate_question(request_id, cx);
+        });
+    }
+
     pub(crate) fn clear_url_submitting(&mut self, request_id: &str, cx: &mut Context<Self>) {
         self.prompt_cards.update(cx, |panel, cx| {
             panel.clear_url_submitting(request_id, cx);

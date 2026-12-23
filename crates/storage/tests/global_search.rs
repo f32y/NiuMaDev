@@ -83,6 +83,7 @@ fn assistant_msg(id: &str, turn: u32, text: &str, ts: u64) -> TranscriptItem {
         turn,
         text: text.to_string(),
         images: None,
+        async_questions: None,
         streaming: false,
         created_at_ms: ts,
     }))

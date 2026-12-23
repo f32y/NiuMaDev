@@ -394,6 +394,17 @@ pub struct PromptSubmission {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SteerOutcome {
+    /// Input was injected into the currently running turn without cancelling it.
+    Steered,
+    /// No active turn was running (e.g. the turn finished concurrently); caller should fall back
+    /// to starting a new turn.
+    NoActiveTurn,
+    /// Provider or active turn kind does not support native mid-turn steering.
+    Unsupported,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromptStopReason {
     EndTurn,
     MaxTokens,
@@ -665,6 +676,14 @@ pub enum ClientEvent {
         prompt: QuestionPrompt,
         responder: oneshot::Sender<QuestionDecision>,
     },
+    AsyncQuestionMessage {
+        message_id: String,
+        text: String,
+        prompt: QuestionPrompt,
+    },
+    AsyncQuestionsAnswered {
+        question_item_ids: Vec<String>,
+    },
     UrlRequested {
         prompt: UrlPrompt,
         responder: oneshot::Sender<UrlDecision>,
@@ -744,6 +763,16 @@ pub trait AgentClient: Send + Sync {
         external_chat_id: ExternalChatId,
         submission: PromptSubmission,
     ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>>;
+
+    /// Injects user input into an already-running turn without cancelling it when the provider
+    /// supports native mid-turn steering (e.g., Codex `turn/steer`).
+    fn steer_turn(
+        &self,
+        _external_chat_id: ExternalChatId,
+        _submission: PromptSubmission,
+    ) -> BoxFuture<'_, Result<SteerOutcome, ChatError>> {
+        Box::pin(async move { Ok(SteerOutcome::Unsupported) })
+    }
 
     fn cancel_turn(&self, external_chat_id: ExternalChatId)
     -> BoxFuture<'_, Result<(), ChatError>>;

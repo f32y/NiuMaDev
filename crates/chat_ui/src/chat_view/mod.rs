@@ -123,6 +123,10 @@ pub enum ChatViewEvent {
         title: SharedString,
         path: Option<SharedString>,
     },
+    ReopenAsyncQuestion {
+        chat_id: ChatId,
+        message_id: SharedString,
+    },
     ForkTurn {
         chat_id: ChatId,
         turn: u32,

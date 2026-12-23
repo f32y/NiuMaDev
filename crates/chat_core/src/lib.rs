@@ -2,7 +2,16 @@
 //! preview formatting, question-form folding, and progress/thought extraction shared across
 //! desktop, mobile, and web clients.
 
-pub use self::interactions::{fold_optional_freeform_fields, normalize_question_receipt_entries};
+pub use self::interactions::{
+    ASYNC_QUESTION_REPLY_CLOSE_TAG, ASYNC_QUESTION_REPLY_OPEN_TAG,
+    ASYNC_QUESTION_REQUEST_ID_PREFIX, ASYNC_QUESTION_TOOL_NAME, AsyncQuestionReplyEntry,
+    async_question_item_id, async_question_replies_to_receipt_entries, async_question_request_id,
+    extract_async_question_message_id, fold_optional_freeform_fields,
+    format_async_question_reply_display, format_async_question_reply_message,
+    is_async_question_message_answered, normalize_question_receipt_entries,
+    parse_async_question_reply_message, parse_user_message_async_question_replies,
+    record_answered_async_question_id, record_answered_async_question_replies,
+};
 pub use self::preview::{
     OUTLINE_PREVIEW_MAX_CHARS, build_conversation_outline_entries, format_assistant_reply_preview,
     format_user_message_preview, truncate_preview_text,

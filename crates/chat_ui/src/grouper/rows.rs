@@ -26,6 +26,13 @@ pub struct UserRow {
     pub created_at_ms: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssistantAsyncQuestionsRow {
+    pub message_id: SharedString,
+    pub question_count: usize,
+    pub answered: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct AssistantRow {
     pub key: SharedString,
@@ -35,6 +42,7 @@ pub struct AssistantRow {
     pub blocks: Vec<Rc<MarkdownBlock>>,
     pub stable_block_count: usize,
     pub images: Vec<BlobRef>,
+    pub async_questions: Option<AssistantAsyncQuestionsRow>,
     pub streaming: bool,
     pub created_at_ms: u64,
 }

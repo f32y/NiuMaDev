@@ -666,6 +666,7 @@ impl SubagentSheet {
             ChatViewEvent::OpenParentChat(_)
             | ChatViewEvent::ProceedArtifact { .. }
             | ChatViewEvent::OpenArtifact { .. }
+            | ChatViewEvent::ReopenAsyncQuestion { .. }
             | ChatViewEvent::ForkTurn { .. }
             | ChatViewEvent::RewindTurn { .. }
             | ChatViewEvent::SlotsChanged { .. }

@@ -2061,6 +2061,7 @@ async fn dsh_waterfall_approvals_questions_cancel_slash_cmd_and_auth_error() {
 
     runtime
         .respond_question(&chat_id, &q_id, QuestionDecision::Accepted { answers })
+        .await
         .expect("respond question");
 
     wait_for_turns(&chat, 1, Duration::from_secs(5)).await;

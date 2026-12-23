@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use nmd_base::id::{ExternalChatId, ToolCallId, TranscriptItemId};
 use nmd_protocol::chat::{
-    AssistantMessageItem, BlobRef, ThoughtItem, ToolCallItem, ToolCallStatus, TranscriptItem,
-    UserMessageItem,
+    AssistantMessageItem, AsyncQuestionAttachment, BlobRef, ThoughtItem, ToolCallItem,
+    ToolCallStatus, TranscriptItem, UserMessageItem,
 };
 use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::workspace::{
@@ -25,6 +25,10 @@ use super::paths::{
     ParsedExternalSummary, extract_tool_input_text, extract_tool_locations, file_stem_lossy,
     infer_tool_kind_and_title, parse_timestamp_ms, single_line_truncate, truncate_chars,
 };
+use crate::codex::normalize::{
+    format_codex_async_question_fields_text, parse_codex_async_question_fields,
+};
+use crate::utils::extract_str_any;
 
 const MAX_SCAN_DEPTH: usize = 4;
 const MAX_SESSION_INDEX_LINES: usize = 10_000;
@@ -662,6 +666,7 @@ pub fn hydrate_codex_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem>
                                     turn,
                                     text,
                                     images: (!images.is_empty()).then_some(images),
+                                    async_questions: None,
                                     streaming: false,
                                     created_at_ms,
                                 },
@@ -706,6 +711,47 @@ pub fn hydrate_codex_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem>
                                 Value::String(s) => serde_json::from_str::<Value>(s).ok(),
                                 other => Some(other.clone()),
                             });
+
+                        let is_async_question_tool = matches!(
+                            name.rsplit_once('.')
+                                .map_or(name.as_str(), |(_, tail)| tail),
+                            "request_user_input_async" | "send_user_message_async"
+                        ) || name
+                            .ends_with("__request_user_input_async")
+                            || name.ends_with("__send_user_message_async");
+
+                        if is_async_question_tool
+                            && let Some(raw_questions) =
+                                parsed_args.as_ref().and_then(|args| args.get("questions"))
+                            && let Some(fields) = parse_codex_async_question_fields(raw_questions)
+                        {
+                            let item_id = next_id("asst");
+
+                            let message_id = if call_id.is_empty() {
+                                item_id.as_str().to_string()
+                            } else {
+                                call_id
+                            };
+
+                            let text = format_codex_async_question_fields_text(&fields);
+
+                            response_items.push(TranscriptItem::AssistantMessage(Box::new(
+                                AssistantMessageItem {
+                                    id: item_id,
+                                    turn,
+                                    text,
+                                    images: None,
+                                    async_questions: Some(AsyncQuestionAttachment {
+                                        message_id,
+                                        questions: fields,
+                                    }),
+                                    streaming: false,
+                                    created_at_ms,
+                                },
+                            )));
+
+                            return true;
+                        }
 
                         let (tool_kind, title) =
                             infer_tool_kind_and_title(&name, parsed_args.as_ref());
@@ -817,21 +863,45 @@ pub fn hydrate_codex_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem>
                         }
                     }
                     Some("agent_message") => {
-                        if let Some(text) = payload.get("message").and_then(Value::as_str) {
-                            let trimmed = text.trim();
+                        let payload_obj = payload.as_object();
 
-                            if !trimmed.is_empty() {
-                                legacy_items.push(TranscriptItem::AssistantMessage(Box::new(
-                                    AssistantMessageItem {
-                                        id: next_id("legacy-asst"),
-                                        turn: legacy_turn.max(1),
-                                        text: trimmed.to_string(),
-                                        images: None,
-                                        streaming: false,
-                                        created_at_ms,
-                                    },
-                                )));
-                            }
+                        let async_questions = if payload.get("delivery").and_then(Value::as_str)
+                            == Some("async")
+                            && let Some(raw_questions) = payload.get("questions")
+                            && let Some(fields) = parse_codex_async_question_fields(raw_questions)
+                        {
+                            let message_id = payload_obj
+                                .and_then(|obj| extract_str_any(obj, &["id"]))
+                                .unwrap_or_else(|| next_id("legacy-async").as_str().to_string());
+
+                            Some(AsyncQuestionAttachment {
+                                message_id,
+                                questions: fields,
+                            })
+                        } else {
+                            None
+                        };
+
+                        let text = payload_obj
+                            .and_then(|obj| extract_str_any(obj, &["message"]))
+                            .or_else(|| {
+                                async_questions.as_ref().map(|aq| {
+                                    format_codex_async_question_fields_text(&aq.questions)
+                                })
+                            });
+
+                        if let Some(text) = text {
+                            legacy_items.push(TranscriptItem::AssistantMessage(Box::new(
+                                AssistantMessageItem {
+                                    id: next_id("legacy-asst"),
+                                    turn: legacy_turn.max(1),
+                                    text,
+                                    images: None,
+                                    async_questions,
+                                    streaming: false,
+                                    created_at_ms,
+                                },
+                            )));
                         }
                     }
                     _ => {}

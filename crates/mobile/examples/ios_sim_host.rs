@@ -201,6 +201,7 @@ async fn main() {
             text: "## Sync Summary\n\nAll recent v3 features are live on iOS:\n- Web `#pair=` QR & clipboard support\n- Temporary workspace badge & archived chat management\n- Transcript font size stepper (11pt–24pt)\n\n```swift\nlet fontSize = AppModel.shared.transcriptFontSize\n```"
                 .to_string(),
             images: None,
+            async_questions: None,
             streaming: false,
             created_at_ms: 1_733_920_240_000,
         })),

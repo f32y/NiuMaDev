@@ -31,6 +31,10 @@ use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{
     BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId,
 };
+use nmd_chat_core::{
+    is_async_question_message_answered, parse_async_question_reply_message,
+    record_answered_async_question_id, record_answered_async_question_replies,
+};
 use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::{
     ArtifactItem, ArtifactKind, ArtifactStatus, BackgroundTask, BackgroundTaskStatus, BlobRef,
@@ -63,7 +67,7 @@ use self::inline_images::{is_duplicate_error_text, load_prompt_images};
 use self::interactions::{PendingPermission, PendingQuestion, PendingUrl};
 use crate::agent_client::{
     ClientCapabilities, ClientEvent, ClientSessionPolicy, OwnedProcessTree, PermissionDecision,
-    PromptOutcome, PromptStopReason, PromptSubmission, QuestionDecision, SharedAgentClient,
+    PromptOutcome, PromptStopReason, PromptSubmission, SharedAgentClient, SteerOutcome,
     UrlDecision, is_nameable_prompt_text, normalize_chat_title,
 };
 use crate::drivers::driver_for_kind;
@@ -108,6 +112,7 @@ struct ChatCore {
     artifact_indices: HashMap<String, usize>,
     pending_permissions: Vec<PendingPermission>,
     pending_questions: Vec<PendingQuestion>,
+    answered_async_questions: HashSet<String>,
     pending_urls: Vec<PendingUrl>,
     pending_handoff_text: Option<String>,
     handoff_in_flight: Option<String>,
@@ -180,7 +185,50 @@ impl ChatCore {
 }
 
 impl ChatCore {
+    fn record_answered_async_question_ids(&mut self, ids: &[String]) {
+        for id in ids {
+            record_answered_async_question_id(&mut self.answered_async_questions, id);
+        }
+    }
+
+    fn is_async_question_message_answered(&self, message_id: &str, question_count: usize) -> bool {
+        is_async_question_message_answered(
+            &self.answered_async_questions,
+            message_id,
+            question_count,
+        )
+    }
+
+    fn prune_answered_async_questions(&mut self) -> bool {
+        let before = self.pending_questions.len();
+
+        let answered_set = &self.answered_async_questions;
+
+        self.pending_questions.retain(|entry| {
+            if !entry.prompt.is_async() {
+                return true;
+            }
+
+            let Some(msg_id) = entry.prompt.source_message_id.as_deref() else {
+                return true;
+            };
+
+            !is_async_question_message_answered(answered_set, msg_id, entry.prompt.questions.len())
+        });
+
+        self.pending_questions.len() != before
+    }
+
+    fn order_pending_questions(&mut self) {
+        // Blocking/optional RPC questions always precede async message questions while preserving
+        // arrival order within each group.
+        self.pending_questions
+            .sort_by_key(|entry| entry.prompt.is_async());
+    }
+
     fn sync_pending_slots(&mut self) {
+        self.order_pending_questions();
+
         let perms: Vec<PermissionPrompt> = self
             .pending_permissions
             .iter()
@@ -199,7 +247,7 @@ impl ChatCore {
             .map(|entry| entry.prompt.clone())
             .collect();
 
-        let has_waiting = !perms.is_empty() || !questions.is_empty() || !urls.is_empty();
+        let has_waiting = self.has_blocking_pending_interactions();
 
         self.publisher
             .replace_slot(ViewSlotPatch::PendingPermissions(perms));
@@ -244,13 +292,37 @@ impl ChatCore {
             )
     }
 
+    fn cancel_blocking_pending_interactions(&mut self) {
+        for pending in self.pending_permissions.drain(..) {
+            let _ = pending.responder.send(PermissionDecision::Cancelled);
+        }
+
+        let mut remaining_questions = Vec::new();
+
+        for pending in self.pending_questions.drain(..) {
+            if pending.prompt.blocks_turn() {
+                pending.cancel_if_blocking();
+            } else {
+                remaining_questions.push(pending);
+            }
+        }
+
+        self.pending_questions = remaining_questions;
+
+        for pending in self.pending_urls.drain(..) {
+            let _ = pending.responder.send(UrlDecision::Cancelled);
+        }
+
+        self.sync_pending_slots();
+    }
+
     fn cancel_all_pending_interactions(&mut self) {
         for pending in self.pending_permissions.drain(..) {
             let _ = pending.responder.send(PermissionDecision::Cancelled);
         }
 
         for pending in self.pending_questions.drain(..) {
-            let _ = pending.responder.send(QuestionDecision::Cancelled);
+            pending.cancel_if_blocking();
         }
 
         for pending in self.pending_urls.drain(..) {
@@ -260,10 +332,43 @@ impl ChatCore {
         self.sync_pending_slots();
     }
 
-    fn has_pending_interactions(&self) -> bool {
+    fn has_blocking_pending_interactions(&self) -> bool {
         !self.pending_permissions.is_empty()
-            || !self.pending_questions.is_empty()
             || !self.pending_urls.is_empty()
+            || self
+                .pending_questions
+                .iter()
+                .any(|entry| entry.prompt.blocks_turn())
+    }
+
+    fn has_pending_interactions(&self) -> bool {
+        self.has_blocking_pending_interactions()
+    }
+
+    fn push_steered_user_message(
+        &mut self,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+        now: u64,
+    ) {
+        let turn = self.publisher.turn_counter().max(1);
+
+        self.publisher.finish_streaming_blocks();
+
+        let user_item = UserMessageItem {
+            id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+            turn,
+            text,
+            attachments,
+            references: (!references.is_empty()).then_some(references),
+            created_at_ms: now,
+        };
+
+        self.publisher
+            .push_item(TranscriptItem::UserMessage(Box::new(user_item)));
+
+        self.publisher.flush();
     }
 
     fn has_active_background_work(&self) -> bool {
@@ -701,6 +806,16 @@ impl ActiveChat {
 
         thought_level_tracker.seed_if_absent(initial_model.as_deref(), initial_thought.as_deref());
 
+        let mut answered_async_questions = HashSet::new();
+
+        for item in &initial_items {
+            if let TranscriptItem::UserMessage(user) = item
+                && let Some(replies) = parse_async_question_reply_message(&user.text)
+            {
+                record_answered_async_question_replies(&mut answered_async_questions, &replies);
+            }
+        }
+
         let mut publisher = TranscriptReducer::new(
             record.chat_id.clone(),
             initial_items,
@@ -731,6 +846,7 @@ impl ActiveChat {
             artifact_indices,
             pending_permissions: Vec::new(),
             pending_questions: Vec::new(),
+            answered_async_questions,
             pending_urls: Vec::new(),
             pending_handoff_text: record.pending_handoff_text.clone(),
             handoff_in_flight: None,
@@ -1237,7 +1353,7 @@ impl ActiveChat {
                 return Ok(());
             }
 
-            core.cancel_all_pending_interactions();
+            core.cancel_blocking_pending_interactions();
 
             if core.waiting_for_background_work && !core.turn_in_flight {
                 let ended_at_ms = now_ms();
@@ -1592,6 +1708,58 @@ impl ActiveChat {
         Ok(())
     }
 
+    async fn try_native_steer(
+        self: &Arc<Self>,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+    ) -> Result<SteerOutcome, ChatError> {
+        let target = {
+            let core = self.core.lock();
+
+            if core.closed {
+                return Err(ChatError::not_ready("Chat is closed"));
+            }
+
+            let Some(client) = core.client.clone() else {
+                return Err(ChatError::not_ready("Chat client is hibernated"));
+            };
+
+            if !core.turn_in_flight {
+                return Ok(SteerOutcome::NoActiveTurn);
+            }
+
+            if core.publisher.slots().phase != ChatPhase::Prompting
+                || core.has_blocking_pending_interactions()
+                || core.pending_steer.is_some()
+            {
+                return Ok(SteerOutcome::Unsupported);
+            }
+
+            (client, core.external_chat_id.clone())
+        };
+
+        let images = if attachments.is_empty() {
+            Vec::new()
+        } else {
+            let blobs = Arc::clone(&self.blobs);
+            let prompt_attachments = attachments.clone();
+
+            spawn_blocking(move || load_prompt_images(&blobs, &prompt_attachments))
+                .await
+                .unwrap_or_default()
+        };
+
+        let submission = PromptSubmission {
+            text,
+            images,
+            references,
+            title_prompt: None,
+        };
+
+        target.0.steer_turn(target.1, submission).await
+    }
+
     fn cancel_reactive_settle(&self) {
         if let Some(handle) = self.tasks.lock().reactive_settle.take() {
             handle.abort();
@@ -1791,7 +1959,7 @@ impl ActiveChat {
             core.turn_in_flight = false;
 
             core.publisher.finish_streaming_blocks();
-            core.cancel_all_pending_interactions();
+            core.cancel_blocking_pending_interactions();
 
             let turn = core.publisher.turn_counter();
             let was_cancelling = core.publisher.slots().phase == ChatPhase::Cancelling;

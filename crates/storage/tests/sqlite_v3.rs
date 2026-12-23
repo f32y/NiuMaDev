@@ -470,6 +470,7 @@ fn transcript_media_refs_sparse_cursor_pagination_and_rewind_truncation() {
                 turn: 1,
                 text: "Reply 1".to_string(),
                 images: None,
+                async_questions: None,
                 streaming: true,
                 created_at_ms: 20,
             })),
@@ -1537,6 +1538,7 @@ fn count_deleted_tombstones_contiguous_check_and_incremental_transcript_delta() 
                 media_type: "image/png".to_string(),
                 byte_length: 12,
             }]),
+            async_questions: None,
             streaming: true,
             created_at_ms: 20,
         }));
@@ -1571,6 +1573,7 @@ fn count_deleted_tombstones_contiguous_check_and_incremental_transcript_delta() 
                 media_type: "image/png".to_string(),
                 byte_length: 14,
             }]),
+            async_questions: None,
             streaming: false,
             created_at_ms: 20,
         }));
@@ -1945,6 +1948,7 @@ fn get_recent_user_prompts_dedups_consecutive_and_respects_limit() {
                 turn,
                 text: text.to_string(),
                 images: None,
+                async_questions: None,
                 streaming: false,
                 created_at_ms: u64::from(turn) * 1000 + 1,
             }))

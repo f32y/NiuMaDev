@@ -21,8 +21,8 @@ use tokio::time::timeout;
 use super::interactions::build_question_receipt;
 use super::*;
 use crate::agent_client::{
-    ArtifactUpsertData, BoxFuture, InlineImageSource, SubagentDelta, ToolCallUpdateData,
-    TranscriptEvent, TurnCheckpointKind,
+    ArtifactUpsertData, BoxFuture, InlineImageSource, QuestionDecision, SubagentDelta,
+    ToolCallUpdateData, TranscriptEvent, TurnCheckpointKind,
 };
 use crate::test_support::TestAgentClient;
 
@@ -2195,6 +2195,8 @@ fn build_question_receipt_resolves_option_labels_and_folds_optional_freeform() {
     let prompt = QuestionPrompt {
         question_request_id: "req-1".to_string(),
         source: QuestionPromptSource::ElicitationForm,
+        delivery_mode: Default::default(),
+        source_message_id: None,
         tool_call_id: None,
         message: Some("The agent has 2 questions.".to_string()),
         questions: vec![

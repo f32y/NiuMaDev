@@ -18,7 +18,11 @@ use std::rc::Rc;
 
 use gpui::SharedString;
 use nmd_base::id::TranscriptItemId;
-use nmd_chat_core::extract_thought_headline;
+use nmd_chat_core::{
+    ASYNC_QUESTION_REPLY_CLOSE_TAG, AsyncQuestionReplyEntry, extract_thought_headline,
+    is_async_question_message_answered, parse_async_question_reply_message,
+    parse_user_message_async_question_replies, record_answered_async_question_replies,
+};
 use nmd_protocol::chat::{
     AssistantMessageItem, PlanStep, PlanStepStatus, ThoughtItem, ToolCallStatus, ToolDiff,
     TranscriptItem, TurnOutcome, UserMessageItem, settle_turn_plan_steps,
@@ -150,6 +154,14 @@ struct AssistantStreamCache {
     prefix_blocks: Vec<Rc<MarkdownBlock>>,
 }
 
+struct CachedAsyncUserReply {
+    version: Option<u64>,
+    text_len: usize,
+    text_digest: ContentDigest,
+    replies: Option<Rc<[AsyncQuestionReplyEntry]>>,
+    answered_ids: Rc<[String]>,
+}
+
 type PrevRowsByKey = FxHashMap<SharedString, (u64, Rc<PreparedRow>)>;
 
 pub(super) fn reuse_or_build(
@@ -198,6 +210,7 @@ pub struct TranscriptGrouper {
     cached: Vec<CachedRow>,
     rows: Vec<Rc<PreparedRow>>,
     stream_cache: Option<AssistantStreamCache>,
+    async_reply_cache: FxHashMap<TranscriptItemId, CachedAsyncUserReply>,
 }
 
 impl TranscriptGrouper {
@@ -232,7 +245,62 @@ impl TranscriptGrouper {
             .as_ref()
             .map_or(0, |_| size_of::<AssistantStreamCache>() + 256);
 
-        cached_buf + rows_buf + rows_data + stream_cache
+        let async_reply_cache = self.async_reply_cache.capacity()
+            * size_of::<(TranscriptItemId, CachedAsyncUserReply)>();
+
+        cached_buf + rows_buf + rows_data + stream_cache + async_reply_cache
+    }
+
+    fn cached_async_user_reply(
+        &mut self,
+        user: &UserMessageItem,
+        item_version: Option<u64>,
+    ) -> Option<&CachedAsyncUserReply> {
+        if !user
+            .text
+            .trim_end()
+            .ends_with(ASYNC_QUESTION_REPLY_CLOSE_TAG)
+        {
+            return None;
+        }
+
+        let needs_parse = match self.async_reply_cache.get(&user.id) {
+            Some(existing) => {
+                if let (Some(prev_ver), Some(cur_ver)) = (existing.version, item_version) {
+                    prev_ver != cur_ver
+                } else {
+                    existing.text_len != user.text.len()
+                        || existing.text_digest != ContentDigest::of_str(&user.text)
+                }
+            }
+            None => true,
+        };
+
+        if needs_parse {
+            let parsed = parse_async_question_reply_message(&user.text);
+
+            let answered_ids: Rc<[String]> = if let Some(ref replies) = parsed {
+                let mut ids = FxHashSet::default();
+
+                record_answered_async_question_replies(&mut ids, replies);
+
+                ids.into_iter().collect::<Vec<_>>().into()
+            } else {
+                Rc::from([])
+            };
+
+            let entry = CachedAsyncUserReply {
+                version: item_version,
+                text_len: user.text.len(),
+                text_digest: ContentDigest::of_str(&user.text),
+                replies: parsed.map(Rc::from),
+                answered_ids,
+            };
+
+            self.async_reply_cache.insert(user.id.clone(), entry);
+        }
+
+        self.async_reply_cache.get(&user.id)
     }
 
     pub fn reconcile(
@@ -303,6 +371,7 @@ impl TranscriptGrouper {
             blocks,
             stable_block_count,
             images: msg.images.clone().unwrap_or_default(),
+            async_questions: None,
             streaming: true,
             created_at_ms: msg.created_at_ms,
         }));
@@ -468,6 +537,9 @@ impl TranscriptGrouper {
         let mut last_work_idx_by_turn: FxHashMap<u32, usize> = FxHashMap::default();
         let mut last_content_idx_by_turn: FxHashMap<u32, usize> = FxHashMap::default();
 
+        let mut answered_async_ids: FxHashSet<String> = FxHashSet::default();
+        let mut seen_async_reply_entries = 0usize;
+
         for (idx, item) in items.iter().enumerate() {
             let turn = item.turn();
 
@@ -486,9 +558,34 @@ impl TranscriptGrouper {
                     last_work_idx_by_turn.insert(turn, idx);
                     last_content_idx_by_turn.insert(turn, idx);
                 }
+                TranscriptItem::UserMessage(user) => {
+                    let item_version = versions.map(|v| v[idx]);
+
+                    if let Some(entry) = self.cached_async_user_reply(user, item_version) {
+                        seen_async_reply_entries += 1;
+
+                        for id in entry.answered_ids.iter() {
+                            answered_async_ids.insert(id.clone());
+                        }
+                    }
+
+                    last_content_idx_by_turn.insert(turn, idx);
+                }
                 _ => {
                     last_content_idx_by_turn.insert(turn, idx);
                 }
+            }
+        }
+
+        if self.async_reply_cache.len() > seen_async_reply_entries {
+            if seen_async_reply_entries == 0 {
+                self.async_reply_cache.clear();
+            } else {
+                self.async_reply_cache.retain(|id, _| {
+                    items
+                        .iter()
+                        .any(|item| matches!(item, TranscriptItem::UserMessage(u) if &u.id == id))
+                });
             }
         }
 
@@ -690,8 +787,23 @@ impl TranscriptGrouper {
 
             match item {
                 TranscriptItem::UserMessage(user) => {
-                    let cached =
-                        build_or_reuse_user_row(user, versions.map(|v| v[index]), &prev_by_key);
+                    let async_replies = if !self.async_reply_cache.is_empty()
+                        && user.attachments.is_empty()
+                        && user.references.as_ref().is_none_or(Vec::is_empty)
+                    {
+                        self.async_reply_cache
+                            .get(&user.id)
+                            .and_then(|entry| entry.replies.as_deref())
+                    } else {
+                        None
+                    };
+
+                    let cached = build_or_reuse_user_row(
+                        user,
+                        async_replies,
+                        versions.map(|v| v[index]),
+                        &prev_by_key,
+                    );
 
                     next_cached.push(cached);
 
@@ -715,9 +827,28 @@ impl TranscriptGrouper {
 
                     let has_images = msg.images.as_ref().is_some_and(|imgs| !imgs.is_empty());
 
-                    if !msg.text.is_empty() || msg.streaming || has_images {
+                    if !msg.text.is_empty()
+                        || msg.streaming
+                        || has_images
+                        || msg.async_questions.is_some()
+                    {
+                        let async_q_row = msg.async_questions.as_ref().map(|aq| {
+                            let answered = is_async_question_message_answered(
+                                &answered_async_ids,
+                                &aq.message_id,
+                                aq.questions.len(),
+                            );
+
+                            AssistantAsyncQuestionsRow {
+                                message_id: SharedString::from(aq.message_id.clone()),
+                                question_count: aq.questions.len(),
+                                answered,
+                            }
+                        });
+
                         let cached = self.build_or_reuse_assistant_row(
                             msg,
+                            async_q_row,
                             item_version,
                             preparsed.as_deref_mut(),
                             &prev_by_key,
@@ -1027,7 +1158,14 @@ impl TranscriptGrouper {
         }
 
         for pending in pending_users {
-            next_cached.push(build_or_reuse_user_row(pending, None, &prev_by_key));
+            let async_replies = parse_user_message_async_question_replies(pending);
+
+            next_cached.push(build_or_reuse_user_row(
+                pending,
+                async_replies.as_deref(),
+                None,
+                &prev_by_key,
+            ));
         }
 
         // Splice the live checklist card above the trailing active work group or trailing
@@ -1101,12 +1239,18 @@ impl TranscriptGrouper {
     fn build_or_reuse_assistant_row(
         &mut self,
         msg: &AssistantMessageItem,
+        async_questions: Option<AssistantAsyncQuestionsRow>,
         item_version: Option<u64>,
         preparsed: Option<&mut PreparsedTranscriptMarkdown>,
         prev_by_key: &PrevRowsByKey,
     ) -> CachedRow {
         let key = SharedString::from(format!("assistant-{}", msg.id.as_str()));
-        let fp = fingerprint_assistant_message(msg, item_version);
+
+        let fp = fingerprint_assistant_message_with_questions(
+            msg,
+            async_questions.as_ref(),
+            item_version,
+        );
 
         reuse_or_build(key, fp, prev_by_key, |key| {
             let (blocks, stable_block_count) = if msg.streaming {
@@ -1159,6 +1303,7 @@ impl TranscriptGrouper {
                 blocks,
                 stable_block_count,
                 images: msg.images.clone().unwrap_or_default(),
+                async_questions,
                 streaming: msg.streaming,
                 created_at_ms: msg.created_at_ms,
             })
@@ -1237,7 +1382,24 @@ impl TranscriptGrouper {
 }
 
 fn fingerprint_assistant_message(msg: &AssistantMessageItem, version: Option<u64>) -> u64 {
+    fingerprint_assistant_message_with_questions(msg, None, version)
+}
+
+fn fingerprint_assistant_message_with_questions(
+    msg: &AssistantMessageItem,
+    async_questions: Option<&AssistantAsyncQuestionsRow>,
+    version: Option<u64>,
+) -> u64 {
     let mut hasher = DefaultHasher::new();
+
+    if let Some(aq) = async_questions {
+        1u8.hash(&mut hasher);
+        aq.message_id.hash(&mut hasher);
+        aq.question_count.hash(&mut hasher);
+        aq.answered.hash(&mut hasher);
+    } else {
+        0u8.hash(&mut hasher);
+    }
 
     if let Some(ver) = version {
         1u8.hash(&mut hasher);
@@ -1393,6 +1555,7 @@ mod tests {
                 turn: 1,
                 text: "# Heading\n\nSettled **markdown** reply.".to_string(),
                 images: None,
+                async_questions: None,
                 streaming: false,
                 created_at_ms: 1_100,
             })),
@@ -1445,5 +1608,116 @@ mod tests {
 
         assert!(Rc::ptr_eq(&first_user_row, &grouper.rows()[0]));
         assert!(Rc::ptr_eq(&first_assistant_row, &grouper.rows()[1]));
+    }
+
+    #[test]
+    fn async_question_reply_message_renders_as_qa_row_and_marks_assistant_answered() {
+        use std::slice::from_ref;
+
+        use nmd_chat_core::{
+            AsyncQuestionReplyEntry, async_question_item_id, format_async_question_reply_message,
+        };
+        use nmd_protocol::chat::{
+            AssistantMessageItem, AsyncQuestionAttachment, QuestionAnswerOutcome, QuestionField,
+            QuestionFieldKind,
+        };
+
+        let mut grouper = TranscriptGrouper::new();
+
+        let question_msg = TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+            id: TranscriptItemId::from("a-q"),
+            turn: 1,
+            text: "Which environment?".to_string(),
+            images: None,
+            async_questions: Some(AsyncQuestionAttachment {
+                message_id: "codex-call-1".to_string(),
+                questions: vec![QuestionField {
+                    id: "q_0".to_string(),
+                    header: None,
+                    prompt: "Which environment?".to_string(),
+                    input_kind: QuestionFieldKind::Text,
+                    options: Vec::new(),
+                    required: true,
+                    allow_other: true,
+                    other_field_id: None,
+                    other_placeholder: None,
+                    default_value: None,
+                    min_length: None,
+                    min_items: None,
+                    max_items: None,
+                }],
+            }),
+            streaming: false,
+            created_at_ms: 1_000,
+        }));
+
+        let _ = grouper.reconcile(from_ref(&question_msg), &[], false);
+
+        let initial_asst = grouper
+            .rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::AssistantMarkdown(asst) => Some(asst),
+                _ => None,
+            })
+            .expect("AssistantMarkdown row present");
+
+        let aq = initial_asst
+            .async_questions
+            .as_ref()
+            .expect("async questions meta");
+
+        assert_eq!(aq.message_id.as_ref(), "codex-call-1");
+        assert_eq!(aq.question_count, 1);
+        assert!(!aq.answered);
+
+        let reply_text = format_async_question_reply_message(&[AsyncQuestionReplyEntry {
+            question_item_id: async_question_item_id("codex-call-1", 0),
+            question: "Which environment?".to_string(),
+            answer: "Staging".to_string(),
+        }]);
+
+        let reply_msg = TranscriptItem::UserMessage(Box::new(UserMessageItem {
+            id: TranscriptItemId::from("u-reply"),
+            turn: 2,
+            text: reply_text,
+            attachments: Vec::new(),
+            references: None,
+            created_at_ms: 2_000,
+        }));
+
+        let _ = grouper.reconcile(&[question_msg, reply_msg], &[], false);
+
+        let updated_asst = grouper
+            .rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::AssistantMarkdown(asst) => Some(asst),
+                _ => None,
+            })
+            .expect("updated AssistantMarkdown row present");
+
+        assert!(
+            updated_asst
+                .async_questions
+                .as_ref()
+                .expect("async questions meta")
+                .answered,
+            "assistant async question bar must flip to answered once reply arrives"
+        );
+
+        let qa = grouper
+            .rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::QuestionAnswer(qa) => Some(qa),
+                _ => None,
+            })
+            .expect("QuestionAnswer row for reply block");
+
+        assert_eq!(qa.outcome, QuestionAnswerOutcome::Answered);
+        assert_eq!(qa.entries.len(), 1);
+        assert_eq!(qa.entries[0].question, "Which environment?");
+        assert_eq!(qa.entries[0].answer, "Staging");
     }
 }

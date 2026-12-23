@@ -588,7 +588,7 @@ impl RemoteHostService {
                     None => QuestionDecision::Cancelled,
                 };
 
-                map_prompt_response(rt.respond_question(&chat_id, &request_id, decision))
+                map_prompt_response(rt.respond_question(&chat_id, &request_id, decision).await)
             }
             RemoteCommand::UrlElicitationRespond {
                 chat_id,

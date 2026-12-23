@@ -388,6 +388,7 @@ impl TranscriptReducer {
                         turn: self.turn_counter.max(1),
                         text: delta.clone(),
                         images: None,
+                        async_questions: None,
                         streaming: true,
                         created_at_ms: now,
                     };
@@ -430,6 +431,7 @@ impl TranscriptReducer {
                         turn: self.turn_counter.max(1),
                         text: String::new(),
                         images: Some(vec![blob]),
+                        async_questions: None,
                         streaming: true,
                         created_at_ms: now,
                     };

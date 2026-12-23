@@ -1412,7 +1412,7 @@ impl ChatRuntime {
         Ok(())
     }
 
-    pub fn respond_question(
+    pub async fn respond_question(
         &self,
         chat_id: &ChatId,
         question_request_id: &str,
@@ -1420,7 +1420,17 @@ impl ChatRuntime {
     ) -> Result<(), ChatError> {
         let active = self.require_active_chat(chat_id)?;
 
-        active.respond_question(question_request_id, decision)
+        active.respond_question(question_request_id, decision).await
+    }
+
+    pub fn reopen_async_question(
+        &self,
+        chat_id: &ChatId,
+        message_id: &str,
+    ) -> Result<(), ChatError> {
+        let active = self.require_active_chat(chat_id)?;
+
+        active.reopen_async_question(message_id)
     }
 
     pub fn respond_url(

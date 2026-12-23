@@ -296,6 +296,7 @@ mod tests {
             turn,
             text: text.to_string(),
             images: None,
+            async_questions: None,
             streaming: false,
             created_at_ms: u64::from(turn) * 1000 + 500,
         }))

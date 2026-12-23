@@ -153,6 +153,8 @@ pub(crate) fn parse_mcp_elicitation_request(obj: &Map<String, Value>) -> ParsedM
     ParsedMcpElicitation::Form(QuestionPrompt {
         question_request_id: Uuid::new_v4().to_string(),
         source: QuestionPromptSource::ElicitationForm,
+        delivery_mode: Default::default(),
+        source_message_id: None,
         tool_call_id: None,
         message: (!message.trim().is_empty()).then_some(message),
         questions: fields,

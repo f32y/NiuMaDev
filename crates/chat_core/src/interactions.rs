@@ -1,10 +1,216 @@
 //! Presentation normalization for structured question prompts and answered Q&A receipts.
 
 use std::collections::HashSet;
+use std::hash::BuildHasher;
 
-use nmd_protocol::chat::{QuestionAnswerReceiptEntry, QuestionField, QuestionFieldKind};
+use nmd_protocol::chat::{
+    QuestionAnswerReceiptEntry, QuestionField, QuestionFieldKind, UserMessageItem,
+};
+use serde::{Deserialize, Serialize};
 
 const OPTIONAL_FREEFORM_PREFIX: &str = "Optional free-form answer to:";
+
+/// Open/close markers matching Codex's `AnsweredQuestion` contextual user fragment block.
+pub const ASYNC_QUESTION_REPLY_OPEN_TAG: &str = "<send_user_message_question_reply>";
+
+pub const ASYNC_QUESTION_REPLY_CLOSE_TAG: &str = "</send_user_message_question_reply>";
+pub const ASYNC_QUESTION_TOOL_NAME: &str = "request_user_input_async";
+pub const ASYNC_QUESTION_REQUEST_ID_PREFIX: &str = "async-msg:";
+const MAX_ASYNC_QUESTION_TITLE_BYTES: usize = 512;
+
+/// One structured answer inside a Codex `<send_user_message_question_reply>` user message block.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AsyncQuestionReplyEntry {
+    pub question_item_id: String,
+    pub question: String,
+    pub answer: String,
+}
+
+/// Builds the stable pending-question `question_request_id` for an async question message.
+pub fn async_question_request_id(message_id: &str) -> String {
+    format!("{ASYNC_QUESTION_REQUEST_ID_PREFIX}{message_id}")
+}
+
+/// Builds the stable `questionItemId` matching Codex desktop & TUI:
+/// `JSON.stringify(["request_user_input_async", message_id, index])`.
+pub fn async_question_item_id(message_id: &str, index: usize) -> String {
+    serde_json::json!([ASYNC_QUESTION_TOOL_NAME, message_id, index]).to_string()
+}
+
+/// Records an answered async `questionItemId` (and its extracted parent `message_id`) into `answered`.
+pub fn record_answered_async_question_id<S: BuildHasher>(
+    answered: &mut HashSet<String, S>,
+    raw_id: &str,
+) {
+    let trimmed = raw_id.trim();
+
+    if trimmed.is_empty() {
+        return;
+    }
+
+    answered.insert(trimmed.to_string());
+
+    if let Some(message_id) = extract_async_question_message_id(trimmed) {
+        answered.insert(message_id);
+    }
+}
+
+/// Records all answered `questionItemId`s from parsed async-question replies into `answered`.
+pub fn record_answered_async_question_replies<S: BuildHasher>(
+    answered: &mut HashSet<String, S>,
+    replies: &[AsyncQuestionReplyEntry],
+) {
+    for reply in replies {
+        record_answered_async_question_id(answered, &reply.question_item_id);
+    }
+}
+
+/// Returns whether an async question message (`message_id` with `question_count` questions) is
+/// already answered according to `answered`. Allocation-free when `answered` is empty.
+pub fn is_async_question_message_answered<S: BuildHasher>(
+    answered: &HashSet<String, S>,
+    message_id: &str,
+    question_count: usize,
+) -> bool {
+    if answered.is_empty() {
+        return false;
+    }
+
+    if answered.contains(message_id) {
+        return true;
+    }
+
+    question_count > 0
+        && (0..question_count)
+            .all(|idx| answered.contains(&async_question_item_id(message_id, idx)))
+}
+
+/// Extracts the originating `message_id` from a `questionItemId` (supporting both the tuple JSON
+/// format `["request_user_input_async", message_id, index]` and legacy raw message IDs).
+pub fn extract_async_question_message_id(question_item_id: &str) -> Option<String> {
+    let trimmed = question_item_id.trim();
+
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if let Ok((tool, message_id, _index)) = serde_json::from_str::<(String, String, usize)>(trimmed)
+        && tool == ASYNC_QUESTION_TOOL_NAME
+        && !message_id.trim().is_empty()
+    {
+        return Some(message_id);
+    }
+
+    Some(trimmed.to_string())
+}
+
+/// Serializes one or more async-question answers into Codex's `<send_user_message_question_reply>`
+/// JSON array message so upstream Codex, history replay, and cross-client sync recognize them.
+pub fn format_async_question_reply_message(entries: &[AsyncQuestionReplyEntry]) -> String {
+    let payload: Vec<serde_json::Value> = entries
+        .iter()
+        .map(|entry| {
+            let end = entry
+                .question
+                .floor_char_boundary(entry.question.len().min(MAX_ASYNC_QUESTION_TITLE_BYTES));
+
+            let compact_question = entry.question[..end].replace(['\n', '\r'], " ");
+
+            serde_json::json!({
+                "answer": entry.answer,
+                "question": compact_question,
+                "questionItemId": entry.question_item_id,
+            })
+        })
+        .collect();
+
+    let json = serde_json::Value::Array(payload);
+
+    format!("{ASYNC_QUESTION_REPLY_OPEN_TAG}\n{json}\n{ASYNC_QUESTION_REPLY_CLOSE_TAG}")
+}
+
+/// Parses a `<send_user_message_question_reply>` user message block (supporting both single
+/// object and JSON array payloads, optionally preceded by Codex's IDE context prefix).
+pub fn parse_async_question_reply_message(text: &str) -> Option<Vec<AsyncQuestionReplyEntry>> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Replies {
+        Many(Vec<AsyncQuestionReplyEntry>),
+        One(AsyncQuestionReplyEntry),
+    }
+
+    let trimmed = text.trim();
+
+    if !trimmed.ends_with(ASYNC_QUESTION_REPLY_CLOSE_TAG) {
+        return None;
+    }
+
+    let body = if trimmed.starts_with("# Context from my IDE setup:\n") {
+        trimmed
+            .rsplit_once("\n## My request for Codex:\n")?
+            .1
+            .trim()
+    } else {
+        trimmed
+    };
+
+    let json = body
+        .strip_prefix(ASYNC_QUESTION_REPLY_OPEN_TAG)?
+        .strip_suffix(ASYNC_QUESTION_REPLY_CLOSE_TAG)?;
+
+    let replies = match serde_json::from_str::<Replies>(json).ok()? {
+        Replies::Many(list) => list,
+        Replies::One(single) => vec![single],
+    };
+
+    (!replies.is_empty()).then_some(replies)
+}
+
+/// Parses a pure async-question reply `UserMessageItem` (no attachments or file references).
+pub fn parse_user_message_async_question_replies(
+    user: &UserMessageItem,
+) -> Option<Vec<AsyncQuestionReplyEntry>> {
+    if !user.attachments.is_empty()
+        || user
+            .references
+            .as_ref()
+            .is_some_and(|refs| !refs.is_empty())
+    {
+        return None;
+    }
+
+    parse_async_question_reply_message(&user.text)
+}
+
+/// Formats parsed async-question replies into clean quoted Markdown for previews, clipboard, or export.
+pub fn format_async_question_reply_display(entries: &[AsyncQuestionReplyEntry]) -> String {
+    entries
+        .iter()
+        .map(|entry| format!("> {}\n\n{}", entry.question, entry.answer))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Converts parsed async-question replies into `QuestionAnswerReceiptEntry` rows for UI rendering.
+pub fn async_question_replies_to_receipt_entries(
+    entries: &[AsyncQuestionReplyEntry],
+) -> Vec<QuestionAnswerReceiptEntry> {
+    let raw: Vec<QuestionAnswerReceiptEntry> = entries
+        .iter()
+        .map(|entry| {
+            let trimmed_answer = entry.answer.trim();
+
+            QuestionAnswerReceiptEntry {
+                question: entry.question.clone(),
+                answer: trimmed_answer.to_string(),
+                skipped: trimmed_answer.is_empty().then_some(true),
+            }
+        })
+        .collect();
+
+    normalize_question_receipt_entries(&raw)
+}
 
 /// Collapses companion optional free-form elicitation fields (`Optional free-form answer to: <q>`)
 /// into their parent question entry and strips whitespace-only answers so answered question cards
@@ -244,5 +450,90 @@ mod tests {
         assert_eq!(folded[1].other_field_id.as_deref(), Some("q2_freeform"));
         assert_eq!(folded[2].id, "notes");
         assert_eq!(folded[2].other_field_id, None);
+    }
+
+    #[test]
+    fn async_question_reply_message_round_trips_and_formats_previews() {
+        use super::{
+            AsyncQuestionReplyEntry, async_question_item_id,
+            async_question_replies_to_receipt_entries, extract_async_question_message_id,
+            format_async_question_reply_message, parse_async_question_reply_message,
+        };
+        use crate::preview::format_user_message_preview;
+        use crate::transcript::push_prompt_history_dedup;
+
+        let id0 = async_question_item_id("call-42", 0);
+        let id1 = async_question_item_id("call-42", 1);
+
+        assert_eq!(id0, r#"["request_user_input_async","call-42",0]"#);
+        assert_eq!(
+            extract_async_question_message_id(&id0).as_deref(),
+            Some("call-42")
+        );
+        assert_eq!(
+            extract_async_question_message_id("legacy-msg-id").as_deref(),
+            Some("legacy-msg-id")
+        );
+
+        let entries = vec![
+            AsyncQuestionReplyEntry {
+                question_item_id: id0.clone(),
+                question: "Which env?\nLine 2".to_string(),
+                answer: "Staging".to_string(),
+            },
+            AsyncQuestionReplyEntry {
+                question_item_id: id1.clone(),
+                question: "Deadline?".to_string(),
+                answer: "Friday".to_string(),
+            },
+        ];
+
+        let reply_msg = format_async_question_reply_message(&entries);
+
+        assert!(reply_msg.starts_with("<send_user_message_question_reply>"));
+        assert!(reply_msg.ends_with("</send_user_message_question_reply>"));
+
+        let parsed = parse_async_question_reply_message(&reply_msg).expect("parse batch");
+
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].question_item_id, id0);
+        assert_eq!(parsed[0].question, "Which env? Line 2");
+        assert_eq!(parsed[0].answer, "Staging");
+        assert_eq!(parsed[1].answer, "Friday");
+
+        // Single-object legacy form + IDE context prefix also parse cleanly.
+        let ide_prefixed = "# Context from my IDE setup:\nopen file: foo.rs\n## My request for Codex:\n\
+             <send_user_message_question_reply>{\"questionItemId\":\"msg-9\",\"question\":\"Continue?\",\"answer\":\"Yes\"}</send_user_message_question_reply>";
+
+        let single = parse_async_question_reply_message(ide_prefixed).expect("parse single");
+
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].question_item_id, "msg-9");
+        assert_eq!(single[0].answer, "Yes");
+
+        // Reject invalid / trailing text / empty array.
+        assert!(
+            parse_async_question_reply_message(
+                "<send_user_message_question_reply>[]</send_user_message_question_reply>"
+            )
+            .is_none()
+        );
+        assert!(parse_async_question_reply_message(&format!("{reply_msg} trailing")).is_none());
+
+        // Receipt entries, previews, and prompt history hide raw XML tags.
+        let receipts = async_question_replies_to_receipt_entries(&parsed);
+
+        assert_eq!(receipts.len(), 2);
+        assert_eq!(receipts[0].answer, "Staging");
+        assert_eq!(
+            format_user_message_preview(&reply_msg, 0, &[], 120),
+            "Staging · Friday"
+        );
+
+        let mut history = Vec::new();
+
+        assert!(push_prompt_history_dedup(&mut history, &reply_msg));
+        assert!(!history[0].contains("<send_user_message_question_reply>"));
+        assert!(history[0].contains("> Which env? Line 2\n\nStaging"));
     }
 }

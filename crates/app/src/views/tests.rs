@@ -950,6 +950,7 @@ async fn quick_search_dialog_searches_transcript_content_filters_and_reopens_arc
                         turn: 1,
                         text: "UniFFI 核心 + SwiftUI + TestFlight 打包脚本验证通过。".to_string(),
                         images: None,
+                        async_questions: None,
                         streaming: false,
                         created_at_ms: 2_002,
                     })),
@@ -1195,6 +1196,7 @@ async fn find_in_chat_shortcut_opens_find_bar_and_loads_earlier_history_matches(
                             turn,
                             text,
                             images: None,
+                            async_questions: None,
                             streaming: false,
                             created_at_ms: 1_000 + u64::from(seq),
                         },
@@ -1945,6 +1947,7 @@ async fn streaming_append_text_isolates_topbar_sidebar_composer_and_status_bar(
                         turn: 1,
                         text: "Starting".to_string(),
                         images: None,
+                        async_questions: None,
                         streaming: true,
                         created_at_ms: 1100,
                     })),
@@ -2413,6 +2416,8 @@ impl TestAgentClient for MockInteractiveClient {
                 prompt: QuestionPrompt {
                     question_request_id: "q-req-1".to_string(),
                     source: QuestionPromptSource::ElicitationForm,
+                    delivery_mode: Default::default(),
+                    source_message_id: None,
                     tool_call_id: None,
                     message: Some("Choose deployment target".to_string()),
                     questions: vec![QuestionField {
@@ -3644,6 +3649,7 @@ fn build_multi_turn_snapshot(chat_id: &ChatId, turn_count: usize) -> ChatSnapsho
                 ),
                 streaming: false,
                 images: None,
+                async_questions: None,
                 created_at_ms: base_ts + 500,
             },
         )));
@@ -4093,6 +4099,7 @@ async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
                         text: md.to_string(),
                         streaming: false,
                         images: None,
+                        async_questions: None,
                         created_at_ms: 1500,
                     })),
                 ],
@@ -5675,6 +5682,7 @@ async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
                 turn: 1,
                 text: "Local preview:\n\n![Local Diagram](./diagram.png)\n\n![External Pic](https://example.com/pic.png)".to_string(),
                 images: Some(vec![blob_assistant]),
+                async_questions: None,
                 streaming: false,
                 created_at_ms: 1_700_000_002_000,
             })),
@@ -5896,6 +5904,7 @@ async fn dismissing_image_lightbox_via_blank_backdrop_never_selects_transcript_t
                 )
                 .to_string(),
                 images: None,
+                async_questions: None,
                 streaming: false,
                 created_at_ms: 1_700_000_001_000,
             })),
@@ -6048,6 +6057,7 @@ async fn mermaid_diagrams_render_toggle_fallback_and_open_lightbox(cx: &mut Test
                 turn: 1,
                 text: "```mermaid\nflowchart LR\n  A[输入] --> B[渲染]".to_string(),
                 images: None,
+                async_questions: None,
                 streaming: true,
                 created_at_ms: 1_700_000_000_000,
             },
@@ -6090,6 +6100,7 @@ async fn mermaid_diagrams_render_toggle_fallback_and_open_lightbox(cx: &mut Test
                 )
                 .to_string(),
                 images: None,
+                async_questions: None,
                 streaming: false,
                 created_at_ms: 1_700_000_000_000,
             },
@@ -8248,6 +8259,7 @@ async fn window_visibility_throttles_streaming_and_flushes_on_restore(cx: &mut T
                         turn: 1,
                         text: "Initial".to_string(),
                         images: None,
+                        async_questions: None,
                         streaming: true,
                         created_at_ms: 1_700_000_000_100,
                     })),
@@ -8502,6 +8514,7 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
                         turn: 1,
                         text: "Start".to_string(),
                         images: None,
+                        async_questions: None,
                         streaming: true,
                         created_at_ms: 1_700_000_000_000,
                     },
@@ -10697,6 +10710,8 @@ impl TestAgentClient for MockWizardAndStackClient {
                 prompt: QuestionPrompt {
                     question_request_id: "q-wizard-1".to_string(),
                     source: QuestionPromptSource::ElicitationForm,
+                    delivery_mode: Default::default(),
+                    source_message_id: None,
                     tool_call_id: None,
                     message: Some("Configure release options".to_string()),
                     questions: vec![
@@ -16776,6 +16791,7 @@ async fn composer_focuses_on_chat_click_and_tab_switch(cx: &mut TestAppContext) 
                         turn: 1,
                         text: "Selectable reply line for verifying click focus.".to_string(),
                         images: None,
+                        async_questions: None,
                         streaming: false,
                         created_at_ms: 1_750_000_001_000,
                     })),
@@ -19905,6 +19921,7 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
                                 turn: 1,
                                 text: "First reply".to_string(),
                                 images: None,
+                                async_questions: None,
                                 streaming: false,
                                 created_at_ms: t_reply_1,
                             })),
@@ -19987,6 +20004,7 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
                             turn: 2,
                             text: "Streaming".to_string(),
                             images: None,
+                            async_questions: None,
                             streaming: true,
                             created_at_ms: t_reply_2,
                         },
@@ -22488,6 +22506,8 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
                     prompt: QuestionPrompt {
                         question_request_id: "q-wrap-fold-1".to_string(),
                         source: QuestionPromptSource::ElicitationForm,
+                        delivery_mode: Default::default(),
+                        source_message_id: None,
                         tool_call_id: None,
                         message: Some("The agent has 2 questions.".to_string()),
                         questions,
@@ -24939,6 +24959,7 @@ async fn chat_single_click_restores_composer_focus_across_states(cx: &mut TestAp
                         turn: 1,
                         text: "Plain reply paragraph.\n\n```rust\nfn main() {}\n```".to_string(),
                         images: None,
+                        async_questions: None,
                         streaming: false,
                         created_at_ms: 1_750_000_001_000,
                     })),
@@ -27070,6 +27091,7 @@ async fn right_sidebar_shortcuts_toggle_focus_ask_in_side_and_selection_menu(
                             .to_string(),
                         streaming: false,
                         images: None,
+                        async_questions: None,
                         created_at_ms: 2_000,
                     })),
                 ],
@@ -27348,6 +27370,7 @@ async fn right_sidebar_shortcuts_toggle_focus_ask_in_side_and_selection_menu(
                         text: "Side reply content for selection check.".to_string(),
                         streaming: false,
                         images: None,
+                        async_questions: None,
                         created_at_ms: 3_000,
                     },
                 ))],
@@ -27980,6 +28003,7 @@ async fn composer_up_down_recalls_chat_history_preserves_draft_and_avoids_comple
                         turn: 1,
                         text: "assistant reply".to_string(),
                         images: None,
+                        async_questions: None,
                         streaming: false,
                         created_at_ms: 1_001,
                     })),
@@ -28981,4 +29005,388 @@ async fn right_sidebar_tab_strip_scrolls_horizontally_on_wheel_keeps_pill_width_
         "reopening a hidden tab at the end must auto-scroll it into view, got offset.x = {}",
         f32::from(tabs_handle.offset().x)
     );
+}
+
+#[gpui::test]
+async fn async_and_optional_question_cards_lifecycle_and_focus(cx: &mut TestAppContext) {
+    init_test_app(cx);
+
+    use nmd_chat::agent_client::{
+        AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent,
+        InitializeOutcome, ListedExternalChat, PromptOutcome, PromptStopReason, PromptSubmission,
+        QuestionDecision, SteerOutcome,
+    };
+    use nmd_protocol::chat::{
+        QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt,
+        QuestionPromptDeliveryMode, QuestionPromptSource, SteeringMode,
+    };
+    use tokio::sync::Notify;
+    use tokio::sync::mpsc::UnboundedSender;
+
+    struct MockAsyncAndOptionalClient {
+        events_tx: UnboundedSender<ClientEvent>,
+        steered_texts: Arc<Mutex<Vec<String>>>,
+        steer_notify: Arc<Notify>,
+        optional_decision: Arc<Mutex<Option<QuestionDecision>>>,
+    }
+
+    impl AgentClient for MockAsyncAndOptionalClient {
+        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, ChatError>> {
+            Box::pin(async {
+                Ok(InitializeOutcome {
+                    agent_name: Some("MockCodex".to_string()),
+                    agent_version: None,
+                    capabilities: ClientCapabilities {
+                        steering_mode: Some(SteeringMode::Extension),
+                        ..ClientCapabilities::default()
+                    },
+                })
+            })
+        }
+
+        fn start_chat(
+            &self,
+            _cwd: String,
+            _additional_dirs: Vec<String>,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
+            Box::pin(async {
+                Ok(ChatSessionStart {
+                    external_chat_id: ExternalChatId::from("ext-async-ui-1"),
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn load_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            _cwd: String,
+            _additional_dirs: Vec<String>,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn resume_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            cwd: String,
+            additional_dirs: Vec<String>,
+            mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
+            self.load_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
+        }
+
+        fn fork_chat(
+            &self,
+            source_external_chat_id: ExternalChatId,
+            cwd: String,
+            additional_dirs: Vec<String>,
+            mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
+            self.load_chat(source_external_chat_id, cwd, additional_dirs, mcp_servers)
+        }
+
+        fn list_chats(
+            &self,
+            _cwd: Option<String>,
+        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, ChatError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn send_prompt(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
+            let tx = self.events_tx.clone();
+            let steer_notify = Arc::clone(&self.steer_notify);
+            let optional_decision = Arc::clone(&self.optional_decision);
+
+            Box::pin(async move {
+                let async_prompt = QuestionPrompt {
+                    question_request_id: nmd_chat_core::async_question_request_id("async-ui-1"),
+                    source: QuestionPromptSource::AsyncMessage,
+                    delivery_mode: QuestionPromptDeliveryMode::Async,
+                    source_message_id: Some("async-ui-1".to_string()),
+                    tool_call_id: None,
+                    message: None,
+                    questions: vec![QuestionField {
+                        id: "q_0".to_string(),
+                        header: None,
+                        prompt: "Which target cluster?".to_string(),
+                        input_kind: QuestionFieldKind::SingleSelect,
+                        options: vec![
+                            QuestionOption {
+                                id: "Staging".to_string(),
+                                label: "Staging".to_string(),
+                                description: None,
+                                recommended: None,
+                            },
+                            QuestionOption {
+                                id: "Prod".to_string(),
+                                label: "Prod".to_string(),
+                                description: None,
+                                recommended: None,
+                            },
+                        ],
+                        required: true,
+                        allow_other: true,
+                        other_field_id: None,
+                        other_placeholder: None,
+                        default_value: None,
+                        min_length: None,
+                        min_items: None,
+                        max_items: None,
+                    }],
+                    subagent_id: None,
+                    subagent_label: None,
+                };
+
+                let _ = tx.send(ClientEvent::AsyncQuestionMessage {
+                    message_id: "async-ui-1".to_string(),
+                    text: "Which target cluster?\n- Staging\n- Prod".to_string(),
+                    prompt: async_prompt,
+                });
+
+                // Wait until the user answers the async question via steer_turn.
+                steer_notify.notified().await;
+
+                // Then issue an optional (`isBlocking: false`) question prompt.
+                let (opt_tx, opt_rx) = oneshot::channel();
+
+                let _ = tx.send(ClientEvent::QuestionRequested {
+                    prompt: QuestionPrompt {
+                        question_request_id: "opt-ui-1".to_string(),
+                        source: QuestionPromptSource::ElicitationForm,
+                        delivery_mode: QuestionPromptDeliveryMode::Optional,
+                        source_message_id: None,
+                        tool_call_id: None,
+                        message: None,
+                        questions: vec![QuestionField {
+                            id: "fmt".to_string(),
+                            header: Some("Format".to_string()),
+                            prompt: "Run formatter?".to_string(),
+                            input_kind: QuestionFieldKind::SingleSelect,
+                            options: vec![QuestionOption {
+                                id: "Yes".to_string(),
+                                label: "Yes".to_string(),
+                                description: None,
+                                recommended: None,
+                            }],
+                            required: true,
+                            allow_other: true,
+                            other_field_id: None,
+                            other_placeholder: None,
+                            default_value: None,
+                            min_length: None,
+                            min_items: None,
+                            max_items: None,
+                        }],
+                        subagent_id: None,
+                        subagent_label: None,
+                    },
+                    responder: opt_tx,
+                });
+
+                *optional_decision.lock() =
+                    Some(opt_rx.await.unwrap_or(QuestionDecision::Cancelled));
+
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            })
+        }
+
+        fn steer_turn(
+            &self,
+            _external_chat_id: ExternalChatId,
+            submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<SteerOutcome, ChatError>> {
+            let steered_texts = Arc::clone(&self.steered_texts);
+            let steer_notify = Arc::clone(&self.steer_notify);
+
+            Box::pin(async move {
+                steered_texts.lock().push(submission.text);
+                steer_notify.notify_one();
+
+                Ok(SteerOutcome::Steered)
+            })
+        }
+
+        fn cancel_turn(
+            &self,
+            _external_chat_id: ExternalChatId,
+        ) -> BoxFuture<'_, Result<(), ChatError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_mode(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _mode_id: String,
+        ) -> BoxFuture<'_, Result<(), ChatError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_config_option(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _config_id: String,
+            _value: String,
+        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, ChatError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn close(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    let dir = TempDir::new().expect("temp dir");
+    let steered_texts = Arc::new(Mutex::new(Vec::<String>::new()));
+    let steer_notify = Arc::new(Notify::new());
+    let optional_decision = Arc::new(Mutex::new(None::<QuestionDecision>));
+
+    let steered_for_factory = Arc::clone(&steered_texts);
+    let notify_for_factory = Arc::clone(&steer_notify);
+    let opt_for_factory = Arc::clone(&optional_decision);
+
+    let bridge = AppRuntime::open_in_memory_with_factory(
+        dir.path(),
+        Some(simple_client_factory(move |events_tx| {
+            MockAsyncAndOptionalClient {
+                events_tx,
+                steered_texts: Arc::clone(&steered_for_factory),
+                steer_notify: Arc::clone(&notify_for_factory),
+                optional_decision: Arc::clone(&opt_for_factory),
+            }
+        })),
+    )
+    .expect("open runtime");
+
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
+
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let ws = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(
+                dir.path().to_string_lossy().to_string(),
+                Some("AsyncQ".to_string()),
+                cx,
+            )
+            .expect("add workspace")
+    });
+
+    store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(Some(ws.id.clone()), None, Some("Async UI".to_string()), cx)
+            .expect("create chat");
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        let handle = composer.input_focus_handle(cx);
+
+        window.focus(&handle, cx);
+        composer.set_draft_text("Start async question flow", window, cx);
+        composer.submit_current(window, cx);
+        window.focus(&handle, cx);
+    });
+
+    // 1. Async question card arrives expanded by default with Async badge + "Answer later" button.
+    wait_until(visual_cx, 100, 15, |visual_cx| {
+        visual_cx.debug_bounds("question-prompt-card").is_some()
+            && visual_cx.debug_bounds("question-async-badge").is_some()
+            && visual_cx
+                .debug_bounds("question-answer-later-btn")
+                .is_some()
+    })
+    .await;
+
+    let composer_still_focused =
+        visual_cx.update(|window, cx| composer.read(cx).input_focus_handle(cx).is_focused(window));
+
+    assert!(
+        composer_still_focused,
+        "async question arrival must expand without stealing focus from composer input"
+    );
+
+    // 2. Click "Answer later" -> floating card hides while transcript keeps the reopen button.
+    click_debug_no_park(visual_cx, "question-answer-later-btn");
+
+    wait_until(visual_cx, 100, 15, |visual_cx| {
+        visual_cx.debug_bounds("question-prompt-card").is_none()
+            && visual_cx
+                .debug_bounds("reopen-async-question-btn:async-ui-1")
+                .is_some()
+    })
+    .await;
+
+    // 3. Click "Answer questions" on the transcript message -> card reopens!
+    click_debug_no_park(visual_cx, "reopen-async-question-btn:async-ui-1");
+
+    wait_until(visual_cx, 100, 15, |visual_cx| {
+        visual_cx.debug_bounds("question-prompt-card").is_some()
+    })
+    .await;
+
+    // 4. Select Staging & submit -> triggers steer_turn with reply block and hides reopen button.
+    click_debug(visual_cx, "question-opt:q_0:Staging");
+    click_debug_no_park(visual_cx, "question-submit-btn");
+
+    // 5. Optional (`isBlocking: false`) question arrives next -> shows Optional badge & Skip button.
+    wait_until(visual_cx, 100, 15, |visual_cx| {
+        visual_cx.debug_bounds("question-optional-badge").is_some()
+            && visual_cx
+                .debug_bounds("question-skip-optional-btn")
+                .is_some()
+    })
+    .await;
+
+    {
+        let steered = steered_texts.lock();
+
+        assert_eq!(steered.len(), 1);
+
+        let parsed = nmd_chat_core::parse_async_question_reply_message(&steered[0])
+            .expect("steered async reply block");
+
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].answer, "Staging");
+    }
+
+    assert!(
+        visual_cx
+            .debug_bounds("reopen-async-question-btn:async-ui-1")
+            .is_none(),
+        "reopen button must disappear once async question is answered"
+    );
+
+    // 6. Click Skip on Optional question -> delivers QuestionDecision::Declined.
+    click_debug_no_park(visual_cx, "question-skip-optional-btn");
+
+    wait_until(visual_cx, 100, 15, |_visual_cx| {
+        optional_decision.lock().is_some()
+    })
+    .await;
+
+    assert_eq!(*optional_decision.lock(), Some(QuestionDecision::Declined));
 }

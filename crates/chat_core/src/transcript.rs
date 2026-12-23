@@ -4,12 +4,19 @@
 use nmd_base::format::{collapse_whitespace, truncate_chars_bounded};
 use nmd_protocol::chat::ToolCallItem;
 
+use crate::interactions::{
+    format_async_question_reply_display, parse_async_question_reply_message,
+};
+
 /// Trims `raw` and appends it to `entries` if non-empty and not equal to the previous entry.
 ///
 /// Used across SQLite transcript reads, in-memory `ViewPublisher` snapshots, and composer history
 /// buffers so whitespace handling and consecutive deduplication stay identical everywhere.
 pub fn push_prompt_history_dedup(entries: &mut Vec<String>, raw: &str) -> bool {
-    let trimmed = raw.trim();
+    let display = parse_async_question_reply_message(raw)
+        .map(|replies| format_async_question_reply_display(&replies));
+
+    let trimmed = display.as_deref().unwrap_or(raw).trim();
 
     if trimmed.is_empty() || entries.last().is_some_and(|prev| prev == trimmed) {
         return false;
