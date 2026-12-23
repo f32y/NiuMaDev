@@ -301,7 +301,6 @@ impl TypographySection {
                             }
 
                             cx.emit(TypographySectionEvent::FontSelectOpened);
-                            cx.notify();
                         }
                     }
                 },

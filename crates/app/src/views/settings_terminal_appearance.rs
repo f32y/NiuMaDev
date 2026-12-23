@@ -381,9 +381,7 @@ impl TerminalAppearanceSection {
                     }
                 }
                 FontSelectEvent::OpenChanged(open) => {
-                    if *open {
-                        this.open_select = None;
-
+                    if *open && this.open_select.take().is_some() {
                         cx.notify();
                     }
                 }

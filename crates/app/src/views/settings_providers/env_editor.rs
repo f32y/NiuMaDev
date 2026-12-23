@@ -424,11 +424,13 @@ impl ProvidersSettingsPanel {
         index: usize,
         cx: &mut Context<Self>,
     ) {
-        if let Some(list) = self.env_list_mut(target) {
+        if let Some(list) = self.env_list_mut(target)
+            && list.selected_preset_index != index
+        {
             list.selected_preset_index = index;
-        }
 
-        cx.notify();
+            cx.notify();
+        }
     }
 
     pub(super) fn add_selected_env_preset(
