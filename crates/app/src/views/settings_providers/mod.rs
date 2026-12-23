@@ -1227,20 +1227,34 @@ impl ProvidersSettingsPanel {
             Vec::new(),
             cx,
             move |this, chosen, cx| {
-                let display = chosen.to_string_lossy().into_owned();
-
-                input.update(cx, |view, cx| {
-                    view.set_value(display.clone(), cx);
-                });
-
                 let _ = this.update(cx, |panel, cx| {
+                    let display = chosen.to_string_lossy();
+
                     if save_immediately {
-                        if let Some(draft) = &mut panel.provider_draft {
-                            draft.base.options.set_config_dir(display);
+                        let Some(draft) = &mut panel.provider_draft else {
+                            return;
+                        };
+
+                        // A new draft can have the same provider ID after switching away and back.
+                        if draft.dir_input != input
+                            || !matches!(&panel.selection, RailSelection::Provider(id) if *id == draft.base.id)
+                        {
+                            return;
                         }
 
+                        input.update(cx, |view, cx| view.set_value(&display, cx));
+
+                        if draft.base.options.config_dir() == Some(display.as_ref()) {
+                            return;
+                        }
+
+                        draft.base.options.set_config_dir(display.into_owned());
                         panel.save_discrete_provider_change(cx);
-                    } else {
+                    } else if let Some(ProvidersSubmodal::AddProvider(wizard)) = &panel.submodal
+                        && wizard.dir_input == input && input.read(cx).text() != display
+                    {
+                        input.update(cx, |view, cx| view.set_value(&display, cx));
+
                         cx.notify();
                     }
                 });
@@ -1676,6 +1690,67 @@ mod tests {
             resolve_custom_api_config(String::new(), String::new(), false, None),
             None
         );
+    }
+
+    #[gpui::test]
+    async fn late_directory_pick_does_not_modify_a_replacement_provider_draft(
+        cx: &mut TestAppContext,
+    ) {
+        init_test_app(cx);
+
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
+        let (view, visual_cx) = mount_main_view(runtime, cx);
+
+        let (store, panel) = view.read_with(visual_cx, |view, cx| {
+            (
+                view.state().clone(),
+                view.settings_dialog()
+                    .read(cx)
+                    .providers_panel_for_test()
+                    .clone(),
+            )
+        });
+
+        let claude = ProviderId::from("claude");
+        let codex = ProviderId::from("codex");
+        let before = store.read_with(visual_cx, |s, _| s.providers_revision());
+
+        for switch_back in [false, true] {
+            let input = visual_cx.update(|window, cx| {
+                panel.update(cx, |p, cx| {
+                    p.select_provider(claude.clone(), cx);
+
+                    let input = p.provider_draft.as_ref().unwrap().dir_input.clone();
+
+                    p.browse_directory_for_input(input.clone(), "Config".into(), true, window, cx);
+                    p.select_provider(codex.clone(), cx);
+
+                    if switch_back {
+                        p.select_provider(claude.clone(), cx);
+                    }
+
+                    input
+                })
+            });
+
+            visual_cx.simulate_path_prompt_response(|_| Some(vec![dir.path().join("claude-home")]));
+            visual_cx.run_until_parked();
+
+            panel.read_with(visual_cx, |p, cx| {
+                let draft = p.provider_draft.as_ref().unwrap();
+
+                assert_ne!(draft.dir_input, input);
+                assert!(input.read(cx).text().is_empty());
+                assert_eq!(draft.base.options.config_dir(), Some(""));
+                assert!(draft.dir_input.read(cx).text().is_empty());
+            });
+
+            assert_eq!(
+                store.read_with(visual_cx, |s, _| s.providers_revision()),
+                before
+            );
+        }
     }
 
     #[gpui::test]
