@@ -90,14 +90,14 @@ impl ResumeSessionDialog {
         let mut last_catalog_revs = {
             let s = store.read(cx);
 
-            (s.chats_catalog_revision(), s.settings_revision())
+            (s.chats_catalog_revision(), s.providers_revision())
         };
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
             let revs = {
                 let s = store.read(cx);
 
-                (s.chats_catalog_revision(), s.settings_revision())
+                (s.chats_catalog_revision(), s.providers_revision())
             };
 
             if revs == last_catalog_revs {

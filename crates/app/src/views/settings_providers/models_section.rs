@@ -18,6 +18,7 @@ use nmd_ui::{
     UiTone,
 };
 
+use super::super::settings_helpers::eq_trimmed_ascii_lower;
 use super::helpers::{collect_provider_effort_choices, compact_row_icon_button};
 use super::{ActiveSelectMenu, PROVIDERS_SELECT_PRIORITY, ProviderDraft, ProvidersSettingsPanel};
 use crate::app_state::ProviderModelNotice;
@@ -52,16 +53,6 @@ pub(super) struct ModelsSectionCache {
     filter_query_lower: String,
     pub(super) fav_indices: Vec<usize>,
     pub(super) other_indices: Vec<usize>,
-}
-
-pub(super) fn eq_trimmed_ascii_lower(raw: &str, cached_lower: &str) -> bool {
-    let trimmed = raw.trim();
-
-    trimmed.len() == cached_lower.len()
-        && trimmed
-            .bytes()
-            .zip(cached_lower.bytes())
-            .all(|(lhs, rhs)| lhs.to_ascii_lowercase() == rhs)
 }
 
 fn partition_filtered_model_indices(

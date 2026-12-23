@@ -1,15 +1,13 @@
 //! Modal workspace history dialog listing open, closed, and archived local conversations
 //! with search, lifecycle filtering, and one-click reopen or permanent deletion.
 
-use std::collections::HashMap;
-
 use gpui::{
     App, Context, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, px,
 };
-use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
-use nmd_chat_ui::ProviderIcon;
+use nmd_base::id::{ChatId, WorkspaceId};
+use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::{ResolvedLocale, UiLocale, tr};
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_storage::records::ChatRecord;
@@ -46,9 +44,26 @@ impl HistoryFilter {
     }
 }
 
+struct IndexedHistoryRow {
+    lifecycle: ChatLifecycle,
+    display_title: SharedString,
+    title_lower: String,
+    provider_name: SharedString,
+    provider_name_lower: String,
+    provider_logo: Option<ProviderLogo>,
+    provider_accent: Option<String>,
+}
+
+struct IndexedHistoryCache {
+    records_rev: u64,
+    providers_rev: u64,
+    locale: ResolvedLocale,
+    rows: Vec<IndexedHistoryRow>,
+}
+
 struct FilteredHistoryCache {
     records_rev: u64,
-    settings_rev: u64,
+    providers_rev: u64,
     locale: ResolvedLocale,
     query: String,
     filter: HistoryFilter,
@@ -65,6 +80,7 @@ pub(crate) struct ProjectHistoryDialog {
     filter: HistoryFilter,
     records: Vec<ChatRecord>,
     records_rev: u64,
+    indexed_cache: Option<IndexedHistoryCache>,
     filtered_cache: Option<FilteredHistoryCache>,
     was_open: bool,
     _subscriptions: Vec<Subscription>,
@@ -102,14 +118,14 @@ impl ProjectHistoryDialog {
         let mut last_catalog_revs = {
             let s = store.read(cx);
 
-            (s.chats_catalog_revision(), s.settings_revision())
+            (s.chats_catalog_revision(), s.providers_revision())
         };
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
             let revs = {
                 let s = store.read(cx);
 
-                (s.chats_catalog_revision(), s.settings_revision())
+                (s.chats_catalog_revision(), s.providers_revision())
             };
 
             if revs == last_catalog_revs {
@@ -164,6 +180,7 @@ impl ProjectHistoryDialog {
             filter: HistoryFilter::All,
             records: Vec::new(),
             records_rev: 0,
+            indexed_cache: None,
             filtered_cache: None,
             was_open: false,
             _subscriptions: vec![input_sub, store_sub, overlay_sub, theme_sub, locale_sub],
@@ -192,12 +209,12 @@ impl ProjectHistoryDialog {
     #[cfg(test)]
     pub(crate) fn visible_record_count(&self, cx: &App) -> usize {
         let store = self.store.read(cx);
-        let settings_rev = store.settings_revision();
+        let providers_rev = store.providers_revision();
         let locale = cx.global::<UiLocale>().0;
 
         if let Some(cache) = &self.filtered_cache
             && cache.records_rev == self.records_rev
-            && cache.settings_rev == settings_rev
+            && cache.providers_rev == providers_rev
             && cache.locale == locale
             && cache.filter == self.filter
             && cache.query == self.query
@@ -205,7 +222,17 @@ impl ProjectHistoryDialog {
             return cache.indices.len();
         }
 
-        self.compute_filtered_indices(cx).len()
+        if let Some(indexed) = &self.indexed_cache
+            && indexed.records_rev == self.records_rev
+            && indexed.providers_rev == providers_rev
+            && indexed.locale == locale
+        {
+            return self.compute_filtered_indices(&indexed.rows).len();
+        }
+
+        let rows = self.build_indexed_rows(cx);
+
+        self.compute_filtered_indices(&rows).len()
     }
 
     #[cfg(test)]
@@ -231,6 +258,7 @@ impl ProjectHistoryDialog {
             self.records.clear();
 
             self.records_rev = self.records_rev.wrapping_add(1);
+            self.indexed_cache = None;
             self.filtered_cache = None;
 
             return;
@@ -248,6 +276,7 @@ impl ProjectHistoryDialog {
                 if this.workspace_id.as_ref() == Some(&workspace_id) {
                     this.records = records;
                     this.records_rev = this.records_rev.wrapping_add(1);
+                    this.indexed_cache = None;
                     this.filtered_cache = None;
 
                     cx.notify();
@@ -257,63 +286,102 @@ impl ProjectHistoryDialog {
         .detach();
     }
 
-    fn compute_filtered_indices(&self, cx: &App) -> Vec<usize> {
-        let store = self.store.read(cx);
-        let needle = self.query.trim().to_lowercase();
-
-        let provider_names_lower: HashMap<&ProviderId, String> = if needle.is_empty() {
-            HashMap::new()
-        } else {
-            store
-                .providers()
-                .iter()
-                .map(|p| (&p.id, p.name.to_lowercase()))
-                .collect()
-        };
+    fn build_indexed_rows(&self, cx: &App) -> Vec<IndexedHistoryRow> {
+        let store_ref = self.store.read(cx);
 
         self.records
             .iter()
+            .map(|record| {
+                let display_title = display_chat_title(record.effective_title(), cx);
+                let title_lower = display_title.to_lowercase();
+
+                let (provider_name, provider_logo, provider_accent) = resolve_chat_provider_meta(
+                    store_ref,
+                    record.provider_id.as_ref(),
+                    record.provider_kind,
+                );
+
+                let provider_name_lower = provider_name.to_lowercase();
+
+                IndexedHistoryRow {
+                    lifecycle: record.lifecycle,
+                    display_title,
+                    title_lower,
+                    provider_name: SharedString::from(provider_name),
+                    provider_name_lower,
+                    provider_logo,
+                    provider_accent,
+                }
+            })
+            .collect()
+    }
+
+    fn ensure_indexed_rows(&mut self, cx: &App) {
+        let providers_rev = self.store.read(cx).providers_revision();
+        let locale = cx.global::<UiLocale>().0;
+
+        let valid = self.indexed_cache.as_ref().is_some_and(|cache| {
+            cache.records_rev == self.records_rev
+                && cache.providers_rev == providers_rev
+                && cache.locale == locale
+        });
+
+        if valid {
+            return;
+        }
+
+        let rows = self.build_indexed_rows(cx);
+
+        self.indexed_cache = Some(IndexedHistoryCache {
+            records_rev: self.records_rev,
+            providers_rev,
+            locale,
+            rows,
+        });
+    }
+
+    fn compute_filtered_indices(&self, indexed_rows: &[IndexedHistoryRow]) -> Vec<usize> {
+        let needle = self.query.trim().to_lowercase();
+
+        indexed_rows
+            .iter()
             .enumerate()
-            .filter(|(_, record)| self.filter.matches(record.lifecycle))
-            .filter(|(_, record)| {
-                if needle.is_empty() {
-                    return true;
-                }
-
-                let title = display_chat_title(record.effective_title(), cx).to_lowercase();
-
-                if title.contains(&needle) {
-                    return true;
-                }
-
-                record
-                    .provider_id
-                    .as_ref()
-                    .and_then(|id| provider_names_lower.get(id))
-                    .is_some_and(|name| name.contains(&needle))
+            .filter(|(_, row)| self.filter.matches(row.lifecycle))
+            .filter(|(_, row)| {
+                needle.is_empty()
+                    || row.title_lower.contains(&needle)
+                    || row.provider_name_lower.contains(&needle)
             })
             .map(|(idx, _)| idx)
             .collect()
     }
 
     fn ensure_filtered_indices(&mut self, cx: &App) -> &[usize] {
-        let settings_rev = self.store.read(cx).settings_revision();
+        self.ensure_indexed_rows(cx);
+
+        let providers_rev = self.store.read(cx).providers_revision();
         let locale = cx.global::<UiLocale>().0;
 
         let valid = self.filtered_cache.as_ref().is_some_and(|cache| {
             cache.records_rev == self.records_rev
-                && cache.settings_rev == settings_rev
+                && cache.providers_rev == providers_rev
                 && cache.locale == locale
                 && cache.filter == self.filter
                 && cache.query == self.query
         });
 
         if !valid {
-            let indices = self.compute_filtered_indices(cx);
+            let indexed_rows = &self
+                .indexed_cache
+                .as_ref()
+                .expect("indexed cache populated above")
+                .rows;
+
+            let indices = self.compute_filtered_indices(indexed_rows);
 
             self.filtered_cache = Some(FilteredHistoryCache {
                 records_rev: self.records_rev,
-                settings_rev,
+                providers_rev,
                 locale,
                 query: self.query.clone(),
                 filter: self.filter,
@@ -442,7 +510,12 @@ impl Render for ProjectHistoryDialog {
             },
         );
 
-        let store_ref = self.store.read(cx);
+        let indexed_rows = &self
+            .indexed_cache
+            .as_ref()
+            .expect("indexed cache populated above")
+            .rows;
+
         let row_hover_bg = theme.bg_control;
 
         let mut list = div().flex().flex_col().gap(px(4.0)).pb(px(4.0));
@@ -459,17 +532,15 @@ impl Render for ProjectHistoryDialog {
         } else {
             for &record_idx in filtered_indices {
                 let record = &self.records[record_idx];
+                let indexed = &indexed_rows[record_idx];
 
-                let (provider_name, logo, accent) = resolve_chat_provider_meta(
-                    store_ref,
-                    record.provider_id.as_ref(),
-                    record.provider_kind,
-                );
-
-                let display_title = display_chat_title(record.effective_title(), cx);
+                let display_title = indexed.display_title.clone();
                 let title_for_delete = display_title.to_string();
+                let provider_name = indexed.provider_name.clone();
+                let logo = indexed.provider_logo;
+                let accent = indexed.provider_accent.as_deref();
                 let relative = format_relative_time(record.updated_at_ms, current_ms);
-                let lifecycle = record.lifecycle;
+                let lifecycle = indexed.lifecycle;
                 let is_fork = record.parent_chat_id.is_some();
 
                 let (status_label, status_tone, action_label) = match lifecycle {
@@ -551,7 +622,7 @@ impl Render for ProjectHistoryDialog {
                                 ProviderIcon::new(logo)
                                     .size(px(15.0))
                                     .color(theme.fg_secondary)
-                                    .accent_css(accent.as_deref()),
+                                    .accent_css(accent),
                             )
                             .child(
                                 div()
@@ -696,5 +767,111 @@ impl Render for ProjectHistoryDialog {
             body,
             overlays_close,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use nmd_base::id::ExternalChatId;
+    use nmd_protocol::chat::ChatBackendMeta;
+    use nmd_protocol::provider::ProviderKind;
+    use nmd_protocol::workspace::ChatKind;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::app_runtime::AppRuntime;
+    use crate::views::test_support::{init_test_app, mount_main_view};
+
+    fn test_history_record(
+        id: &str,
+        kind: ProviderKind,
+        title: &str,
+        lifecycle: ChatLifecycle,
+    ) -> ChatRecord {
+        ChatRecord {
+            chat_id: ChatId::from(id),
+            workspace_id: WorkspaceId::from("w-1"),
+            provider_id: None,
+            provider_kind: kind,
+            external_chat_id: ExternalChatId::from(id),
+            cwd: "/tmp".into(),
+            title: title.into(),
+            custom_title: None,
+            lifecycle,
+            hibernated: false,
+            pinned: false,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: 0,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: ChatBackendMeta::default(),
+            created_at_ms: 1,
+            updated_at_ms: 10,
+            last_activity_at_ms: None,
+            archived_at_ms: None,
+        }
+    }
+
+    #[gpui::test]
+    async fn history_dialog_reuses_indexed_rows_across_search_keystrokes(cx: &mut TestAppContext) {
+        init_test_app(cx);
+
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
+        let (view, cx) = mount_main_view(runtime, cx);
+
+        let dialog = view.read_with(cx, |v, _| v.project_history().clone());
+
+        let (rows_ptr, initial_matches) = dialog.update(cx, |d, cx| {
+            d.records = vec![
+                test_history_record(
+                    "c-1",
+                    ProviderKind::Claude,
+                    "Fix Terminal Crash",
+                    ChatLifecycle::Open,
+                ),
+                test_history_record(
+                    "c-2",
+                    ProviderKind::Codex,
+                    "Refactor Theme Picker",
+                    ChatLifecycle::Closed,
+                ),
+            ];
+
+            d.records_rev = d.records_rev.wrapping_add(1);
+
+            let matches = d.ensure_filtered_indices(cx).len();
+            let ptr = d.indexed_cache.as_ref().unwrap().rows.as_ptr();
+
+            (ptr, matches)
+        });
+
+        assert_eq!(initial_matches, 2);
+
+        // Changing query and filter keeps the pre-indexed row buffer intact without rebuilding.
+        dialog.update(cx, |d, cx| {
+            d.query = "CODEX".into();
+
+            let indices = d.ensure_filtered_indices(cx).to_vec();
+
+            assert_eq!(indices, vec![1]);
+            assert_eq!(d.indexed_cache.as_ref().unwrap().rows.as_ptr(), rows_ptr);
+
+            d.query = "terminal".into();
+            d.filter = HistoryFilter::Open;
+
+            let indices = d.ensure_filtered_indices(cx).to_vec();
+
+            assert_eq!(indices, vec![0]);
+            assert_eq!(d.indexed_cache.as_ref().unwrap().rows.as_ptr(), rows_ptr);
+        });
     }
 }

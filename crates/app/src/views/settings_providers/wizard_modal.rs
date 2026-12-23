@@ -24,12 +24,11 @@ use nmd_ui::{
 };
 use uuid::Uuid;
 
-use super::super::settings_helpers::probe_provider_and_warm_models;
+use super::super::settings_helpers::{eq_trimmed_ascii_lower, probe_provider_and_warm_models};
 use super::helpers::{
     build_api_protocol_select_options, custom_api_endpoint_placeholder, custom_api_field_labels,
     labeled_field, render_verify_banner,
 };
-use super::models_section::eq_trimmed_ascii_lower;
 use super::{
     PROVIDERS_SUBMODAL_PRIORITY, ProvidersSettingsPanel, ProvidersSubmodal, RailSelection,
 };

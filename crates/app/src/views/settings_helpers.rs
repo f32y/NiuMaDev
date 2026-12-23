@@ -743,3 +743,14 @@ pub(super) fn picker_modal_dialog(
 
     dialog
 }
+
+/// Checks whether `raw.trim()` matches `cached_lower` ASCII case-insensitively without allocating.
+pub(super) fn eq_trimmed_ascii_lower(raw: &str, cached_lower: &str) -> bool {
+    let trimmed = raw.trim();
+
+    trimmed.len() == cached_lower.len()
+        && trimmed
+            .bytes()
+            .zip(cached_lower.bytes())
+            .all(|(lhs, rhs)| lhs.to_ascii_lowercase() == rhs)
+}
