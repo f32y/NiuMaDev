@@ -3588,12 +3588,32 @@ async fn async_question_rejects_incomplete_and_duplicate_answers_and_allows_retr
         runtime.respond_question(&chat_id, &q_id, QuestionDecision::Accepted { answers })
     };
 
-    for incomplete in [None, Some(json!("  ")), Some(Value::Null)] {
+    for incomplete in [
+        None,
+        Some(json!("  ")),
+        Some(Value::Null),
+        Some(json!([null])),
+        Some(json!({"text":"Friday"})),
+        Some(json!(false)),
+        Some(json!(0)),
+    ] {
         let err = answer(incomplete).await.unwrap_err();
 
         assert_eq!(err.code(), DomainErrorCode::InvalidRequest);
     }
 
+    let answers = BTreeMap::from([
+        ("q_0".into(), json!(["Staging"])),
+        ("q_1".into(), json!("Friday")),
+    ]);
+
+    let err = runtime
+        .respond_question(&chat_id, &q_id, QuestionDecision::Accepted { answers })
+        .await
+        .unwrap_err();
+
+    assert_eq!(err.code(), DomainErrorCode::InvalidRequest);
+    assert_eq!(wait_for_question(&chat).await, q_id);
     assert!(state.turn_steer_params.lock().is_empty());
 
     *state.reject_next_steer_error.lock() = Some("Try again".into());

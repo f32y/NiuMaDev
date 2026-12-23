@@ -11,7 +11,7 @@ use nmd_chat_core::{
 use nmd_protocol::chat::{
     MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, PermissionPrompt, QuestionAnswerItem,
     QuestionAnswerOutcome, QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, QuestionField,
-    QuestionPrompt, TranscriptItem, UrlPrompt,
+    QuestionFieldKind, QuestionPrompt, TranscriptItem, UrlPrompt,
 };
 use nmd_storage::CoalesceKey;
 use nmd_storage::mcp::{PersistedMcpApprovals, normalize_mcp_server_key};
@@ -702,6 +702,22 @@ pub(super) fn build_async_question_reply_entries(
     let mut entries = Vec::with_capacity(prompt.questions.len());
 
     for (idx, field) in prompt.questions.iter().enumerate() {
+        // Formatting arrays and objects as text would make an invalid reply look complete.
+        let invalid_text = |value: &Value| !value.is_null() && !value.is_string();
+
+        if (matches!(
+            field.input_kind,
+            QuestionFieldKind::Text | QuestionFieldKind::SingleSelect
+        ) && answers.get(&field.id).is_some_and(invalid_text))
+            || field
+                .other_field_id
+                .as_ref()
+                .and_then(|id| answers.get(id))
+                .is_some_and(invalid_text)
+        {
+            return Err(ChatError::invalid_request("Question answer must be text"));
+        }
+
         let (primary_answer, write_in_answer, _has_primary) =
             extract_field_answer_parts(field, answers);
 
