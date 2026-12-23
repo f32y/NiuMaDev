@@ -44,7 +44,6 @@ use nmd_protocol::chat::{
     StoredComposerDraft, UrlDecision, UrlPrompt, ViewSlots,
 };
 use nmd_protocol::provider::ProviderKind;
-use nmd_protocol::state::{CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference};
 #[cfg(test)]
 use nmd_storage::blob_store::{MAX_ATTACHMENTS_PER_MESSAGE, normalize_image_media_type};
 use nmd_storage::preferences::BusySubmitBehavior;
@@ -2276,14 +2275,8 @@ impl Render for ComposerView {
 
         let mut column = div().flex().flex_col().w_full().mx_auto();
 
-        match self.prefs.chat_width {
-            ChatWidthPreference::Comfortable => {
-                column = column.max_w(px(CHAT_WIDTH_COMFORTABLE_PX as f32));
-            }
-            ChatWidthPreference::Wide => {
-                column = column.max_w(px(CHAT_WIDTH_WIDE_PX as f32));
-            }
-            ChatWidthPreference::Full => {}
+        if let Some(max_w) = self.prefs.chat_width.max_width_px() {
+            column = column.max_w(px(max_w as f32));
         }
 
         if !self.prompt_cards.read(cx).is_empty() {

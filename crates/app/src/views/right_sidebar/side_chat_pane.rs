@@ -16,9 +16,7 @@ use nmd_chat_ui::{
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ChatPatch, ChatPhase, StoredComposerDraft, ViewSlots};
-use nmd_protocol::state::{
-    CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference, FrameRateLimit,
-};
+use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_storage::preferences::SendShortcut;
 use nmd_ui::{
     ActiveTheme, Button, ButtonVariant, Disableable, DotPulseSpinner, Icon, IconButton, IconName,
@@ -1214,14 +1212,8 @@ impl SideChatPane {
 
         let mut column = div().flex().flex_col().gap(px(6.0)).w_full().mx_auto();
 
-        match self.chat_width {
-            ChatWidthPreference::Comfortable => {
-                column = column.max_w(px(CHAT_WIDTH_COMFORTABLE_PX as f32));
-            }
-            ChatWidthPreference::Wide => {
-                column = column.max_w(px(CHAT_WIDTH_WIDE_PX as f32));
-            }
-            ChatWidthPreference::Full => {}
+        if let Some(max_w) = self.chat_width.max_width_px() {
+            column = column.max_w(px(max_w as f32));
         }
 
         column = column

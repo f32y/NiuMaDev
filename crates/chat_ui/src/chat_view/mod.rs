@@ -28,9 +28,7 @@ use nmd_protocol::chat::{
     ChatPhase, ChatTurnMetrics, OutlineEntry, RewindCapabilities, TranscriptItem, UserMessageItem,
     ViewCursor, ViewSlots,
 };
-use nmd_protocol::state::{
-    CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference, FrameRateLimit,
-};
+use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, EdgeFadeMask, FloatingScrollPill, ListScrollbarView,
     PaneSlot, SCROLLBAR_TRACK_WIDTH, Scrollbar, Spinner, Theme,
@@ -2303,11 +2301,7 @@ fn compute_show_scroll_to_bottom(list_handle: &ListState) -> bool {
 }
 
 fn chat_max_width_px(chat_width: ChatWidthPreference) -> Option<f32> {
-    match chat_width {
-        ChatWidthPreference::Comfortable => Some(CHAT_WIDTH_COMFORTABLE_PX as f32),
-        ChatWidthPreference::Wide => Some(CHAT_WIDTH_WIDE_PX as f32),
-        ChatWidthPreference::Full => None,
-    }
+    chat_width.max_width_px().map(|w| w as f32)
 }
 
 fn now_ms() -> u64 {

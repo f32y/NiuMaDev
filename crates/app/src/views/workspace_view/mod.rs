@@ -63,7 +63,7 @@ use super::terminal_panes::TerminalDrawerPane;
 use super::terminal_panes::{
     build_terminal_action_labels, build_terminal_config, build_terminal_theme,
 };
-use super::topbar_view::TopbarView;
+use super::topbar_view::{TopbarView, sidebar_occupied_width_px};
 use super::{INSET_MARGIN, ShellOverlayState, TerminalControlCommand};
 use crate::app_runtime::{
     AppRuntime, AttachedChat, DEFAULT_HISTORY_TAIL_SIZE, RecoveredChatStream,
@@ -292,27 +292,7 @@ impl WorkspaceView {
                 if right_panel_rev != this.last_right_panel_revision {
                     this.last_right_panel_revision = right_panel_rev;
 
-                    let (next_right_open, next_right_maximized) = this
-                        .active_chat_id
-                        .as_ref()
-                        .map(|chat_id| {
-                            let s = store.read(cx);
-
-                            (
-                                s.is_right_panel_open(chat_id),
-                                s.is_right_panel_maximized(chat_id),
-                            )
-                        })
-                        .unwrap_or((false, false));
-
-                    if this.right_panel_open != next_right_open
-                        || this.right_panel_maximized != next_right_maximized
-                    {
-                        let involves_maximize = this.right_panel_maximized || next_right_maximized;
-
-                        this.right_panel_open = next_right_open;
-                        this.right_panel_maximized = next_right_maximized;
-                        this.animate_right_panel = !involves_maximize;
+                    if this.sync_right_panel_visibility(store.read(cx)) {
                         should_notify = true;
                     }
                 }
@@ -451,30 +431,8 @@ impl WorkspaceView {
                 let mut should_notify =
                     right_width_changed && this.right_panel_open && !this.right_panel_maximized;
 
-                if right_panel_rev_changed {
-                    let (next_right_open, next_right_maximized) = this
-                        .active_chat_id
-                        .as_ref()
-                        .map(|chat_id| {
-                            let s = store.read(cx);
-
-                            (
-                                s.is_right_panel_open(chat_id),
-                                s.is_right_panel_maximized(chat_id),
-                            )
-                        })
-                        .unwrap_or((false, false));
-
-                    if this.right_panel_open != next_right_open
-                        || this.right_panel_maximized != next_right_maximized
-                    {
-                        let involves_maximize = this.right_panel_maximized || next_right_maximized;
-
-                        this.right_panel_open = next_right_open;
-                        this.right_panel_maximized = next_right_maximized;
-                        this.animate_right_panel = !involves_maximize;
-                        should_notify = true;
-                    }
+                if right_panel_rev_changed && this.sync_right_panel_visibility(store.read(cx)) {
+                    should_notify = true;
                 }
 
                 if should_notify {
@@ -989,9 +947,6 @@ impl WorkspaceView {
         };
 
         if self.right_panel_maximized {
-            self.right_panel_maximized = false;
-            self.animate_right_panel = false;
-
             self.store.update(cx, |store, cx| {
                 store.set_right_panel_maximized(&chat_id, false, cx);
             });
@@ -1261,9 +1216,6 @@ impl WorkspaceView {
         };
 
         if self.right_panel_maximized {
-            self.right_panel_maximized = false;
-            self.animate_right_panel = false;
-
             self.store.update(cx, |store, cx| {
                 store.set_right_panel_maximized(&chat_id, false, cx);
             });
@@ -1376,6 +1328,33 @@ impl WorkspaceView {
             && self.subagent_sheet.is_none()
             && !self.trust_modal_open
             && !self.overlays.read(cx).has_blocking_modal()
+    }
+
+    fn sync_right_panel_visibility(&mut self, store: &AppState) -> bool {
+        let (next_right_open, next_right_maximized) = self
+            .active_chat_id
+            .as_ref()
+            .map(|chat_id| {
+                (
+                    store.is_right_panel_open(chat_id),
+                    store.is_right_panel_maximized(chat_id),
+                )
+            })
+            .unwrap_or((false, false));
+
+        if self.right_panel_open == next_right_open
+            && self.right_panel_maximized == next_right_maximized
+        {
+            return false;
+        }
+
+        let involves_maximize = self.right_panel_maximized || next_right_maximized;
+
+        self.right_panel_open = next_right_open;
+        self.right_panel_maximized = next_right_maximized;
+        self.animate_right_panel = !involves_maximize;
+
+        true
     }
 
     pub(crate) fn focus_active_side_input_if_maximized(
@@ -2917,12 +2896,7 @@ impl Render for WorkspaceView {
             (s.sidebar_open(), s.sidebar_width())
         };
 
-        let left_occupied = if sidebar_open {
-            sidebar_width + f32::from(ResizableSplit::DEFAULT_THICKNESS)
-        } else {
-            0.0
-        };
-
+        let left_occupied = sidebar_occupied_width_px(sidebar_open, sidebar_width);
         let workspace_width = (f32::from(window.bounds().size.width) - left_occupied).max(0.0);
 
         let split_bounds =
@@ -2950,26 +2924,18 @@ impl Render for WorkspaceView {
                 )
                 .with_thickness(px(INSET_MARGIN))
                 .on_resize(move |next_width, _window, cx| {
-                    if split_available > 0.0 {
-                        let next_ratio = if (next_width - default_width).abs() < 0.75 {
-                            RIGHT_PANEL_DEFAULT_RATIO
-                        } else {
-                            next_width / split_available
-                        };
-
+                    if let Some(next_ratio) =
+                        right_panel_width_to_ratio(next_width, split_available, default_width)
+                    {
                         store_right_live.update(cx, |store, cx| {
                             store.set_right_panel_ratio_live(next_ratio, cx);
                         });
                     }
                 })
                 .on_resize_end(move |final_width, _window, cx| {
-                    if split_available > 0.0 {
-                        let final_ratio = if (final_width - default_width).abs() < 0.75 {
-                            RIGHT_PANEL_DEFAULT_RATIO
-                        } else {
-                            final_width / split_available
-                        };
-
+                    if let Some(final_ratio) =
+                        right_panel_width_to_ratio(final_width, split_available, default_width)
+                    {
                         store_right_commit.update(cx, |store, cx| {
                             store.commit_right_panel_ratio(final_ratio, Some(final_width), cx);
                         });
@@ -3029,6 +2995,18 @@ fn active_content_non_structural_only(
     normalize_term(&prev.active_chat_drawer, &mut normalized.active_chat_drawer);
 
     prev == &normalized
+}
+
+fn right_panel_width_to_ratio(width: f32, split_available: f32, default_width: f32) -> Option<f32> {
+    if split_available <= 0.0 {
+        return None;
+    }
+
+    if (width - default_width).abs() < 0.75 {
+        Some(RIGHT_PANEL_DEFAULT_RATIO)
+    } else {
+        Some(width / split_available)
+    }
 }
 
 fn slice_drawer_open(slice: &ActiveContentSlice) -> bool {

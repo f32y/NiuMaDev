@@ -16,7 +16,6 @@ use nmd_chat_ui::{
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ChatPhase, ChatTurnMetrics};
-use nmd_protocol::state::{CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference};
 use nmd_protocol::workspace::WorkspaceGitBranch;
 use nmd_storage::preferences::StatusBarItemId;
 use nmd_ui::{
@@ -403,14 +402,8 @@ impl Render for StatusBar {
             .child(left)
             .child(self.render_config_popover(cx));
 
-        match self.prefs.chat_width {
-            ChatWidthPreference::Comfortable => {
-                inner = inner.max_w(px(CHAT_WIDTH_COMFORTABLE_PX as f32));
-            }
-            ChatWidthPreference::Wide => {
-                inner = inner.max_w(px(CHAT_WIDTH_WIDE_PX as f32));
-            }
-            ChatWidthPreference::Full => {}
+        if let Some(max_w) = self.prefs.chat_width.max_width_px() {
+            inner = inner.max_w(px(max_w as f32));
         }
 
         div()

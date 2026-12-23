@@ -25,13 +25,13 @@ use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::state::FrameRateLimit;
 use nmd_ui::{
     ActiveTheme, Button, ButtonVariant, CollapsiblePaneMotion, ContextMenuItem, DotPulseSpinner,
-    EdgeFadeMask, Icon, IconButton, IconName, InsetCanvas, PopoverMenu, ResizableSplit, Scrollbar,
-    Theme, UiSize, apply_vertical_wheel_to_horizontal_scroll, tooltip_text,
+    EdgeFadeMask, Icon, IconButton, IconName, InsetCanvas, PopoverMenu, Scrollbar, Theme, UiSize,
+    apply_vertical_wheel_to_horizontal_scroll, tooltip_text,
 };
 
 use self::side_chat_pane::{SideChatPane, SideChatPaneEvent, SideChatPaneInit};
 use super::settings_helpers::OverlayToastExt;
-use super::topbar_view::{topbar_left_cluster_width_px, topbar_right_cluster_reserve_px};
+use super::topbar_view::{topbar_left_inset_px, topbar_right_cluster_reserve_px};
 use super::{INSET_MARGIN, ShellOverlayState};
 use crate::app_state::{AppState, AuxTab, AuxTabKind, ChatRightPanelState, SideChatEntry};
 use crate::window::TITLEBAR_HEIGHT;
@@ -133,7 +133,15 @@ impl RightSidebarPane {
                 if this.is_fullscreen != next_fullscreen {
                     this.is_fullscreen = next_fullscreen;
 
-                    cx.notify();
+                    let affects_layout = if cfg!(target_os = "windows") {
+                        this.panel_state.open
+                    } else {
+                        this.panel_state.open && this.panel_state.maximized
+                    };
+
+                    if affects_layout {
+                        cx.notify();
+                    }
                 }
             });
 
@@ -1095,13 +1103,7 @@ impl RightSidebarPane {
         }
 
         let left_inset_target = if self.panel_state.maximized {
-            let occupied_left = if self.sidebar_open {
-                self.sidebar_width_px as f32 + f32::from(ResizableSplit::DEFAULT_THICKNESS)
-            } else {
-                0.0
-            };
-
-            px((topbar_left_cluster_width_px(window) - occupied_left).max(0.0) + 8.0)
+            topbar_left_inset_px(self.sidebar_open, self.sidebar_width_px as f32, window)
         } else {
             px(4.0)
         };

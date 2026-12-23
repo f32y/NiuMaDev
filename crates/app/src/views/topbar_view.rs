@@ -48,7 +48,7 @@ use crate::window::WINDOWS_CAPTION_BUTTON_WIDTH;
 const LEFT_CLUSTER_BUTTONS_PX: f32 = 126.0;
 
 /// Returns the total width occupied by the floating top-left navigation cluster.
-pub(crate) fn topbar_left_cluster_width_px(window: &Window) -> f32 {
+fn topbar_left_cluster_width_px(window: &Window) -> f32 {
     let show_macos_traffic_lights = cfg!(target_os = "macos") && !window.is_fullscreen();
 
     let left_inset = if show_macos_traffic_lights {
@@ -58,6 +58,27 @@ pub(crate) fn topbar_left_cluster_width_px(window: &Window) -> f32 {
     };
 
     left_inset + LEFT_CLUSTER_BUTTONS_PX
+}
+
+/// Returns the horizontal width occupied by the left sidebar and its split divider when open.
+pub(crate) fn sidebar_occupied_width_px(sidebar_open: bool, sidebar_width_px: f32) -> f32 {
+    if sidebar_open {
+        sidebar_width_px + f32::from(ResizableSplit::DEFAULT_THICKNESS)
+    } else {
+        0.0
+    }
+}
+
+/// Returns the left titlebar inset needed for a workspace-edge header to clear the floating
+/// top-left navigation cluster (and macOS traffic lights when not fullscreen).
+pub(crate) fn topbar_left_inset_px(
+    sidebar_open: bool,
+    sidebar_width_px: f32,
+    window: &Window,
+) -> Pixels {
+    let occupied_left = sidebar_occupied_width_px(sidebar_open, sidebar_width_px);
+
+    px((topbar_left_cluster_width_px(window) - occupied_left).max(0.0) + 8.0)
 }
 
 /// Returns the horizontal width reserved on the window's top-right edge for the floating
@@ -613,14 +634,8 @@ impl Render for TopbarView {
         let slice = self.last_slice.clone();
         let breadcrumb = self.render_breadcrumb(&slice, cx);
 
-        let occupied_left = if slice.sidebar_open {
-            slice.sidebar_width_px as f32 + f32::from(ResizableSplit::DEFAULT_THICKNESS)
-        } else {
-            0.0
-        };
-
         let left_inset_target =
-            px((topbar_left_cluster_width_px(window) - occupied_left).max(0.0) + 8.0);
+            topbar_left_inset_px(slice.sidebar_open, slice.sidebar_width_px as f32, window);
 
         let left_inset_playback = if self.animate_left_inset {
             SpringPlayback::Running

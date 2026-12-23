@@ -67,6 +67,17 @@ pub enum ChatWidthPreference {
     Full,
 }
 
+impl ChatWidthPreference {
+    /// Returns the content column max width in pixels, or `None` for unconstrained full width.
+    pub const fn max_width_px(self) -> Option<u32> {
+        match self {
+            Self::Comfortable => Some(CHAT_WIDTH_COMFORTABLE_PX),
+            Self::Wide => Some(CHAT_WIDTH_WIDE_PX),
+            Self::Full => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UpdateChannel {

@@ -14,7 +14,7 @@ use gpui::{
 use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_i18n::tr;
 use nmd_protocol::chat::{BackgroundTask, SubagentSummary, ViewSlots};
-use nmd_protocol::state::{CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference};
+use nmd_protocol::state::ChatWidthPreference;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, Badge, Button, CollapsibleReveal, DotPulseSpinner,
     EdgeFadeMask, Icon, IconName, OVERLAY_PRIORITY_POPOVER, PopoverMenu, PromptCaretIndicator,
@@ -69,11 +69,7 @@ pub fn render_running_items_tray(
         return div().into_any_element();
     }
 
-    let max_width = match data.chat_width {
-        ChatWidthPreference::Comfortable => Some(px(CHAT_WIDTH_COMFORTABLE_PX as f32)),
-        ChatWidthPreference::Wide => Some(px(CHAT_WIDTH_WIDE_PX as f32)),
-        ChatWidthPreference::Full => None,
-    };
+    let max_width = data.chat_width.max_width_px().map(|w| px(w as f32));
 
     let summary_label = if !data.active_subagents.is_empty() && !data.active_tasks.is_empty() {
         tr!(
