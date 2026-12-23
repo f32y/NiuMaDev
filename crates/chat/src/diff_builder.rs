@@ -5,6 +5,7 @@ pub use nmd_chat_core::diff::DIFF_CONTEXT_LINES;
 use nmd_base::format::{FNV_OFFSET_BASIS, fnv_mix};
 use nmd_base::path::normalize_local_path;
 use nmd_chat_core::diff::{compute_histogram_hunks, infer_diff_change_kind, split_diff_lines};
+use nmd_chat_core::normalize_update_focus_tool;
 use nmd_protocol::chat::{
     PrecomputedToolDiff, ToolDiff, ToolDiffChangeKind, ToolDiffHunk, TranscriptItem,
 };
@@ -26,22 +27,24 @@ const FALLBACK_HASH_PREFIX_BYTES: usize = 4 * 1024;
 /// so UI reconciliation never falls back to synchronous `imara-diff` computation on the main thread.
 pub fn ensure_items_diffs_precomputed(items: &mut [TranscriptItem]) {
     for item in items {
-        if let TranscriptItem::ToolCall(tool) = item
-            && let Some(diffs) = tool.diffs.as_mut()
-        {
-            for diff in diffs.iter_mut() {
-                if diff.precomputed.is_none()
-                    && (diff.old_text.is_some() || !diff.new_text.is_empty())
-                {
-                    let upgraded = build_precomputed_tool_diff(
-                        diff.path.clone(),
-                        diff.old_text.as_deref(),
-                        &diff.new_text,
-                        diff.change_kind,
-                        diff.truncated.unwrap_or(false),
-                    );
+        if let TranscriptItem::ToolCall(tool) = item {
+            normalize_update_focus_tool(tool);
 
-                    *diff = upgraded;
+            if let Some(diffs) = tool.diffs.as_mut() {
+                for diff in diffs.iter_mut() {
+                    if diff.precomputed.is_none()
+                        && (diff.old_text.is_some() || !diff.new_text.is_empty())
+                    {
+                        let upgraded = build_precomputed_tool_diff(
+                            diff.path.clone(),
+                            diff.old_text.as_deref(),
+                            &diff.new_text,
+                            diff.change_kind,
+                            diff.truncated.unwrap_or(false),
+                        );
+
+                        *diff = upgraded;
+                    }
                 }
             }
         }

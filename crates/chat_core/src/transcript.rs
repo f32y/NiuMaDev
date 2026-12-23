@@ -1,12 +1,21 @@
 //! Transcript presentation heuristics: internal progress-tool detection, focus label extraction,
 //! and thought headline extraction.
 
-use nmd_base::format::{collapse_whitespace, truncate_chars_bounded};
+use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_bounded};
 use nmd_protocol::chat::ToolCallItem;
 
 use crate::interactions::{
     format_async_question_reply_display, parse_async_question_reply_message,
 };
+
+const MAX_FOCUS_LABEL_CHARS: usize = 120;
+const MAX_THOUGHT_HEADLINE_CHARS: usize = 72;
+
+fn collapse_whitespace_bounded(text: &str, max_chars: usize) -> String {
+    let bounded = collapse_whitespace_truncated(text, max_chars.saturating_add(2));
+
+    truncate_chars_bounded(&bounded, max_chars)
+}
 
 /// Trims `raw` and appends it to `entries` if non-empty and not equal to the previous entry.
 ///
@@ -49,37 +58,72 @@ pub fn is_internal_progress_tool(tool: &ToolCallItem) -> bool {
     tool.name.eq_ignore_ascii_case("update_focus") || tool.name.eq_ignore_ascii_case("update_steps")
 }
 
-/// Extracts a human-readable single-line focus label from an `update_focus` tool call (checking
-/// both its title and JSON/text `input_text`).
-pub fn extract_focus_label(tool: &ToolCallItem) -> Option<String> {
-    let title = collapse_whitespace(&tool.title);
+/// Collapses whitespace into a single line bounded to 120 characters, ignoring empty text and
+/// the generic `"update_focus"` tool name.
+pub fn normalize_focus_label_text(raw: &str) -> Option<String> {
+    let compact = collapse_whitespace_bounded(raw, MAX_FOCUS_LABEL_CHARS);
 
-    if !title.is_empty() && !title.eq_ignore_ascii_case("update_focus") {
-        return Some(truncate_chars_bounded(&title, 120));
+    if compact.is_empty() || compact.eq_ignore_ascii_case("update_focus") {
+        None
+    } else {
+        Some(compact)
     }
+}
 
-    if let Some(input) = tool.input_text.as_deref() {
-        let trimmed = input.trim();
+/// Extracts a bounded single-line focus label from a JSON `update_focus` tool input object.
+pub fn extract_focus_label_from_value(raw_input: Option<&serde_json::Value>) -> Option<String> {
+    let obj = raw_input?.as_object()?;
 
-        if let Ok(serde_json::Value::Object(map)) =
-            serde_json::from_str::<serde_json::Value>(trimmed)
-            && let Some(focus) = map.get("focus").and_then(serde_json::Value::as_str)
+    for key in ["focus", "summary", "status", "title"] {
+        if let Some(label) = obj
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .and_then(normalize_focus_label_text)
         {
-            let focus = collapse_whitespace(focus);
-
-            if !focus.is_empty() {
-                return Some(truncate_chars_bounded(&focus, 120));
-            }
-        } else {
-            let compact = collapse_whitespace(trimmed);
-
-            if !compact.is_empty() && !compact.eq_ignore_ascii_case("update_focus") {
-                return Some(truncate_chars_bounded(&compact, 120));
-            }
+            return Some(label);
         }
     }
 
     None
+}
+
+/// Resolves an `update_focus` tool call's label off the UI thread so `title` holds the bounded
+/// single-line text and raw JSON `input_text` is cleared before reaching UI grouping.
+pub fn normalize_update_focus_tool(tool: &mut ToolCallItem) {
+    if !tool.name.eq_ignore_ascii_case("update_focus") {
+        return;
+    }
+
+    let resolved = normalize_focus_label_text(&tool.title).or_else(|| {
+        let raw = tool.input_text.as_deref()?.trim();
+
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) {
+            extract_focus_label_from_value(Some(&value))
+        } else {
+            normalize_focus_label_text(raw)
+        }
+    });
+
+    if let Some(label) = resolved {
+        tool.title = label;
+        tool.input_text = None;
+    }
+}
+
+/// Extracts a human-readable single-line focus label from an `update_focus` tool call without
+/// parsing JSON on the UI thread.
+pub fn extract_focus_label(tool: &ToolCallItem) -> Option<String> {
+    if let Some(title) = normalize_focus_label_text(&tool.title) {
+        return Some(title);
+    }
+
+    let input = tool.input_text.as_deref()?.trim();
+
+    if input.starts_with('{') {
+        return None;
+    }
+
+    normalize_focus_label_text(input)
 }
 
 /// Extracts the first meaningful headline line (>= 4 bytes after stripping Markdown markers) from
@@ -87,10 +131,10 @@ pub fn extract_focus_label(tool: &ToolCallItem) -> Option<String> {
 pub fn extract_thought_headline(text: &str) -> Option<String> {
     for raw_line in text.lines() {
         let trimmed = raw_line.trim().trim_matches(['*', '#', '-', '`', ' ']);
-        let compact = collapse_whitespace(trimmed);
+        let compact = collapse_whitespace_bounded(trimmed, MAX_THOUGHT_HEADLINE_CHARS);
 
         if compact.len() >= 4 {
-            return Some(truncate_chars_bounded(&compact, 72));
+            return Some(compact);
         }
     }
 
@@ -102,7 +146,7 @@ mod tests {
     use nmd_base::id::{ToolCallId, TranscriptItemId};
     use nmd_protocol::chat::{ToolCallItem, ToolCallKind, ToolCallStatus};
 
-    use super::{extract_focus_label, extract_thought_headline};
+    use super::{extract_focus_label, extract_thought_headline, normalize_update_focus_tool};
 
     #[test]
     fn focus_and_thought_extractors_always_return_single_line() {
@@ -131,6 +175,43 @@ mod tests {
         assert_eq!(
             extract_thought_headline("## First\u{2028}headline\tpart\nsecond line").as_deref(),
             Some("First headline part")
+        );
+    }
+
+    #[test]
+    fn normalize_update_focus_tool_resolves_json_off_ui_thread_and_bounds_length() {
+        let long_focus = format!("  Line one\n{}\nline two  ", "a".repeat(150));
+
+        let mut tool = ToolCallItem {
+            id: TranscriptItemId::from("t2"),
+            turn: 1,
+            tool_call_id: ToolCallId::from("tc2"),
+            name: "update_focus".to_string(),
+            title: "update_focus".to_string(),
+            tool_kind: ToolCallKind::Other,
+            status: ToolCallStatus::InProgress,
+            locations: Vec::new(),
+            diffs: None,
+            images: None,
+            html_render: None,
+            input_text: Some(serde_json::json!({ "focus": long_focus }).to_string()),
+            output_text: None,
+            exit_code: None,
+            created_at_ms: 0,
+        };
+
+        // UI-thread reader skips raw JSON payloads until background normalization runs.
+        assert_eq!(extract_focus_label(&tool), None);
+
+        normalize_update_focus_tool(&mut tool);
+
+        assert!(tool.input_text.is_none());
+        assert!(tool.title.starts_with("Line one aaaaa"));
+        assert!(tool.title.ends_with('…'));
+        assert_eq!(tool.title.chars().count(), 120);
+        assert_eq!(
+            extract_focus_label(&tool).as_deref(),
+            Some(tool.title.as_str())
         );
     }
 }

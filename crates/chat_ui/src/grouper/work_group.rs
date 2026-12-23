@@ -185,7 +185,10 @@ fn derive_focus_label(
     streaming: bool,
     active_plan_step: Option<&str>,
 ) -> SharedString {
-    let mut latest_focus_label: Option<String> = None;
+    if !streaming {
+        return SharedString::default();
+    }
+
     let mut latest_active_tool: Option<&ToolCallItem> = None;
     let mut latest_thought: Option<&ThoughtItem> = None;
 
@@ -193,8 +196,8 @@ fn derive_focus_label(
         match item {
             TranscriptItem::ToolCall(tool) => {
                 if tool.name.eq_ignore_ascii_case("update_focus") {
-                    if latest_focus_label.is_none() {
-                        latest_focus_label = extract_focus_label(tool);
+                    if let Some(label) = extract_focus_label(tool) {
+                        return SharedString::from(label);
                     }
 
                     continue;
@@ -218,14 +221,6 @@ fn derive_focus_label(
             }
             _ => {}
         }
-    }
-
-    if !streaming {
-        return SharedString::default();
-    }
-
-    if let Some(explicit_focus) = latest_focus_label {
-        return SharedString::from(explicit_focus);
     }
 
     let active_plan_step = active_plan_step

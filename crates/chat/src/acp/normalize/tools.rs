@@ -3,13 +3,14 @@
 use nmd_base::format::{collapse_whitespace, truncate_chars_bounded};
 use nmd_base::id::ToolCallId;
 use nmd_base::path::normalize_local_path;
+use nmd_chat_core::{extract_focus_label_from_value, normalize_focus_label_text};
 use nmd_protocol::chat::{ToolCallKind, ToolCallStatus, ToolDiff, ToolLocation};
 use serde_json::{Map, Value};
 
 use super::artifacts::extract_artifact_from_tool_call;
 use super::{
     MAX_TOOL_OUTPUT_CHARS, TRUNCATED_OUTPUT_PREFIX, extract_content_block_text,
-    extract_focus_input, extract_update_steps_input,
+    extract_update_steps_input,
 };
 use crate::acp::subagent_dialects::{
     client_event_to_transcript_event, extract_meta_subagent_delta,
@@ -277,8 +278,8 @@ pub(super) fn resolve_acp_tool_title_and_input(
     tool_kind: Option<ToolCallKind>,
 ) -> (Option<String>, Option<String>) {
     if name.is_some_and(|n| n.eq_ignore_ascii_case("update_focus")) {
-        let title =
-            extract_focus_input(update.get("rawInput")).or_else(|| raw_title.map(str::to_string));
+        let title = extract_focus_label_from_value(update.get("rawInput"))
+            .or_else(|| raw_title.and_then(normalize_focus_label_text));
 
         return (title, None);
     }

@@ -3,6 +3,7 @@ use std::ops::{Deref, DerefMut};
 
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, SubagentId, ToolCallId, TranscriptItemId};
+use nmd_chat_core::normalize_update_focus_tool;
 use nmd_protocol::chat::{
     AssistantMessageItem, BlobRef, ChatPatch, ChatSnapshot, NoticeItem, NoticeKind, SubagentItem,
     SubagentOperation, SubagentSummary, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus,
@@ -492,23 +493,8 @@ impl TranscriptReducer {
             } => {
                 self.finish_streaming_blocks();
 
-                let summary_hint =
-                    (!title.trim().is_empty() && title != name).then(|| title.clone());
-
-                let op_name = if !name.trim().is_empty() {
-                    name.clone()
-                } else {
-                    title.clone()
-                };
-
-                if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
-                    outcome.current_operation = FieldPatch::Set(SubagentOperation {
-                        tool_name: op_name,
-                        summary: summary_hint,
-                    });
-                }
-
-                if let Some(&existing_index) = self.tool_indices.get(&tool_call_id)
+                let (resolved_name, resolved_title) = if let Some(&existing_index) =
+                    self.tool_indices.get(&tool_call_id)
                     && let Some(TranscriptItem::ToolCall(existing)) =
                         self.publisher.items().get(existing_index).cloned()
                 {
@@ -532,10 +518,17 @@ impl TranscriptReducer {
                         updated.input_text = Some(input);
                     }
 
+                    normalize_update_focus_tool(&mut updated);
+
+                    let out_name = updated.name.clone();
+                    let out_title = updated.title.clone();
+
                     self.publisher
                         .replace_item(existing_index, TranscriptItem::ToolCall(updated));
+
+                    (out_name, out_title)
                 } else {
-                    let item = ToolCallItem {
+                    let mut item = ToolCallItem {
                         id: TranscriptItemId::from(Uuid::new_v4().to_string()),
                         turn: self.turn_counter.max(1),
                         tool_call_id: tool_call_id.clone(),
@@ -553,6 +546,11 @@ impl TranscriptReducer {
                         created_at_ms: now,
                     };
 
+                    normalize_update_focus_tool(&mut item);
+
+                    let out_name = item.name.clone();
+                    let out_title = item.title.clone();
+
                     let index = self
                         .publisher
                         .push_item(TranscriptItem::ToolCall(Box::new(item)));
@@ -560,6 +558,25 @@ impl TranscriptReducer {
                     self.tool_indices.insert(tool_call_id, index);
 
                     outcome.tool_started = true;
+
+                    (out_name, out_title)
+                };
+
+                let summary_hint = (!resolved_title.trim().is_empty()
+                    && resolved_title != resolved_name)
+                    .then(|| resolved_title.clone());
+
+                let op_name = if !resolved_name.trim().is_empty() {
+                    resolved_name
+                } else {
+                    resolved_title
+                };
+
+                if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
+                    outcome.current_operation = FieldPatch::Set(SubagentOperation {
+                        tool_name: op_name,
+                        summary: summary_hint,
+                    });
                 }
 
                 outcome.schedule_coalesced_flush = true;
@@ -692,6 +709,8 @@ impl TranscriptReducer {
                 updated.exit_code = Some(code);
             }
 
+            normalize_update_focus_tool(&mut updated);
+
             let out_name = updated.name.clone();
             let out_title = updated.title.clone();
 
@@ -715,12 +734,12 @@ impl TranscriptReducer {
         let name = update.name.unwrap_or_else(|| "tool".to_string());
         let title = update.title.unwrap_or_else(|| "Tool call".to_string());
 
-        let item = ToolCallItem {
+        let mut item = ToolCallItem {
             id: TranscriptItemId::from(Uuid::new_v4().to_string()),
             turn: self.turn_counter.max(1),
             tool_call_id: update.tool_call_id.clone(),
-            name: name.clone(),
-            title: title.clone(),
+            name,
+            title,
             tool_kind: update.tool_kind.unwrap_or(ToolCallKind::Other),
             status: update.status.unwrap_or(ToolCallStatus::InProgress),
             locations: update.locations,
@@ -733,13 +752,18 @@ impl TranscriptReducer {
             created_at_ms: now,
         };
 
+        normalize_update_focus_tool(&mut item);
+
+        let out_name = item.name.clone();
+        let out_title = item.title.clone();
+
         let index = self
             .publisher
             .push_item(TranscriptItem::ToolCall(Box::new(item)));
 
         self.tool_indices.insert(update.tool_call_id, index);
 
-        (name, title, true)
+        (out_name, out_title, true)
     }
 }
 
@@ -789,6 +813,7 @@ fn is_generic_tool_title(title: &str) -> bool {
         || lower == "mcp_call"
         || lower == "run_command"
         || lower == "run command"
+        || lower == "update_focus"
         || (lower.starts_with("mcp tool") && !trimmed.contains(": "))
 }
 
@@ -852,6 +877,54 @@ mod tests {
                 if tool.title == "fastsh/run: git status -s"
                     && tool.input_text.as_deref() == Some("git status -s")
                     && tool.output_text.as_deref() == Some("M foo.rs")
+        ));
+    }
+
+    #[test]
+    fn update_focus_tool_normalizes_json_input_and_preserves_title_on_generic_update() {
+        let mut reducer = TranscriptReducer::new(
+            ChatId::from("chat-update-focus"),
+            Vec::new(),
+            ViewSlots::default(),
+            ViewPublisherConfig::default(),
+        );
+
+        reducer.apply_event(
+            TranscriptEvent::ToolCallStarted {
+                tool_call_id: ToolCallId::from("tc-focus-1"),
+                name: "update_focus".to_string(),
+                title: "update_focus".to_string(),
+                tool_kind: ToolCallKind::Other,
+                status: ToolCallStatus::InProgress,
+                locations: Vec::new(),
+                input_text: Some(r#"{"focus":"Running\n  unit tests"}"#.to_string()),
+            },
+            Vec::new(),
+            100,
+        );
+
+        reducer.apply_event(
+            TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
+                tool_call_id: ToolCallId::from("tc-focus-1"),
+                name: Some("update_focus".to_string()),
+                title: Some("update_focus".to_string()),
+                tool_kind: Some(ToolCallKind::Other),
+                status: Some(ToolCallStatus::Completed),
+                locations: Vec::new(),
+                diffs: Vec::new(),
+                images: Vec::new(),
+                input_text: None,
+                output_text: None,
+                exit_code: None,
+            }),
+            Vec::new(),
+            200,
+        );
+
+        assert!(matches!(
+            reducer.items().first(),
+            Some(TranscriptItem::ToolCall(tool))
+                if tool.title == "Running unit tests" && tool.input_text.is_none()
         ));
     }
 }

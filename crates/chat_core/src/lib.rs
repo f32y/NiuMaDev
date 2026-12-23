@@ -19,7 +19,8 @@ pub use self::preview::{
     format_user_message_preview, truncate_preview_text,
 };
 pub use self::transcript::{
-    extract_focus_label, extract_thought_headline, is_internal_progress_tool,
+    extract_focus_label, extract_focus_label_from_value, extract_thought_headline,
+    is_internal_progress_tool, normalize_focus_label_text, normalize_update_focus_tool,
     push_prompt_history_dedup, push_prompt_history_entry,
 };
 

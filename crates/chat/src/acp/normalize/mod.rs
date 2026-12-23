@@ -297,23 +297,6 @@ fn parse_markdown_plan_steps(markdown: &str) -> Vec<PlanStep> {
     steps
 }
 
-fn extract_focus_input(raw_input: Option<&Value>) -> Option<String> {
-    let obj = raw_input?.as_object()?;
-
-    for key in ["focus", "summary", "status", "title"] {
-        if let Some(text) = obj
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return Some(text.to_string());
-        }
-    }
-
-    None
-}
-
 fn extract_update_steps_input(raw_input: Option<&Value>) -> Option<Vec<PlanStep>> {
     let entries = raw_input?.as_object()?.get("steps")?.as_array()?;
 
