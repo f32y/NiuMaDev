@@ -368,6 +368,10 @@ fn hash_display_line(text: &str, runs: &[StyleRun]) -> u64 {
     hasher.finish()
 }
 
+fn shaped_line_bytes(line: &ShapedLine) -> usize {
+    size_of::<ShapedLine>() + line.text.len() + line.runs.len() * size_of::<ShapedRun>()
+}
+
 /// Bounded two-generation per-pane cache of GPUI `ShapedLine`s keyed by
 /// `(text_hash, cell_width_bits, font_size_bits)`.
 /// Promotes hot hits from the previous generation in O(1) while verifying text
@@ -375,13 +379,18 @@ fn hash_display_line(text: &str, runs: &[StyleRun]) -> u64 {
 pub struct ShapedLineCache {
     lines: TwoGenCache<ShapedLineCacheKey, ShapedLine>,
     headers: FxHashMap<HeaderCacheKey, ShapedLine>,
+    headers_bytes: usize,
 }
 
 impl Default for ShapedLineCache {
     fn default() -> Self {
         Self {
-            lines: TwoGenCache::new(SHAPED_LINE_CACHE_GENERATION_LIMIT),
+            lines: TwoGenCache::with_byte_estimator(
+                SHAPED_LINE_CACHE_GENERATION_LIMIT,
+                shaped_line_bytes,
+            ),
             headers: FxHashMap::default(),
+            headers_bytes: 0,
         }
     }
 }
@@ -390,26 +399,14 @@ impl ShapedLineCache {
     pub fn invalidate_font(&mut self) {
         self.lines.clear();
         self.headers.clear();
+
+        self.headers_bytes = 0;
     }
 
     pub fn estimated_bytes(&self) -> usize {
-        let lines_bytes: usize = self
-            .lines
-            .values()
-            .map(|line| {
-                size_of::<ShapedLine>() + line.text.len() + line.runs.len() * size_of::<ShapedRun>()
-            })
-            .sum();
-
-        let headers_bytes: usize = self
-            .headers
-            .values()
-            .map(|line| {
-                size_of::<ShapedLine>() + line.text.len() + line.runs.len() * size_of::<ShapedRun>()
-            })
-            .sum();
-
-        lines_bytes + headers_bytes
+        self.lines
+            .estimated_bytes()
+            .saturating_add(self.headers_bytes)
     }
 
     pub fn shape_line(
@@ -465,6 +462,8 @@ impl ShapedLineCache {
 
         if self.headers.len() >= HEADER_CACHE_LIMIT {
             self.headers.clear();
+
+            self.headers_bytes = 0;
         }
 
         let run = TextRun {
@@ -479,6 +478,10 @@ impl ShapedLineCache {
         let shaped = window
             .text_system()
             .shape_line(header.clone(), font_size, &[run], None);
+
+        self.headers_bytes = self
+            .headers_bytes
+            .saturating_add(shaped_line_bytes(&shaped));
 
         self.headers.entry(key).insert_entry(shaped).into_mut()
     }

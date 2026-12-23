@@ -17,6 +17,9 @@ pub struct TwoGenCache<K, V> {
     current: FxHashMap<K, V>,
     previous: FxHashMap<K, V>,
     gen_limit: usize,
+    measure: Option<fn(&V) -> usize>,
+    current_bytes: usize,
+    previous_bytes: usize,
 }
 
 impl<K, V> TwoGenCache<K, V>
@@ -28,6 +31,18 @@ where
             current: FxHashMap::default(),
             previous: FxHashMap::default(),
             gen_limit: gen_limit.max(1),
+            measure: None,
+            current_bytes: 0,
+            previous_bytes: 0,
+        }
+    }
+
+    /// Creates a two-generation cache that incrementally tracks total estimated entry bytes in
+    /// O(1) across insertions, promotions, rotations, and retention.
+    pub fn with_byte_estimator(gen_limit: usize, measure: fn(&V) -> usize) -> Self {
+        Self {
+            measure: Some(measure),
+            ..Self::new(gen_limit)
         }
     }
 
@@ -37,6 +52,10 @@ where
 
     pub fn len(&self) -> usize {
         self.current.len() + self.previous.len()
+    }
+
+    pub fn estimated_bytes(&self) -> usize {
+        self.current_bytes.saturating_add(self.previous_bytes)
     }
 
     pub fn contains_key(&self, key: &K) -> bool {
@@ -50,18 +69,53 @@ where
     pub fn clear(&mut self) {
         self.current.clear();
         self.previous.clear();
+
+        self.current_bytes = 0;
+        self.previous_bytes = 0;
     }
 
     pub fn retain(&mut self, mut predicate: impl FnMut(&K, &mut V) -> bool) {
-        self.current.retain(&mut predicate);
-        self.previous.retain(&mut predicate);
+        if let Some(measure) = self.measure {
+            let mut current_bytes = 0usize;
+
+            self.current.retain(|key, value| {
+                let keep = predicate(key, value);
+
+                if keep {
+                    current_bytes = current_bytes.saturating_add(measure(value));
+                }
+
+                keep
+            });
+
+            let mut previous_bytes = 0usize;
+
+            self.previous.retain(|key, value| {
+                let keep = predicate(key, value);
+
+                if keep {
+                    previous_bytes = previous_bytes.saturating_add(measure(value));
+                }
+
+                keep
+            });
+
+            self.current_bytes = current_bytes;
+            self.previous_bytes = previous_bytes;
+        } else {
+            self.current.retain(&mut predicate);
+            self.previous.retain(&mut predicate);
+        }
     }
 
     fn rotate_if_full(&mut self) {
         if self.current.len() >= self.gen_limit {
             self.previous.clear();
 
+            self.previous_bytes = 0;
+
             mem::swap(&mut self.current, &mut self.previous);
+            mem::swap(&mut self.current_bytes, &mut self.previous_bytes);
         }
     }
 
@@ -69,16 +123,47 @@ where
     pub fn insert(&mut self, key: K, value: V) -> &V {
         self.rotate_if_full();
 
-        self.current.entry(key).insert_entry(value).into_mut()
+        let next_bytes = self.measure.map_or(0, |measure| measure(&value));
+
+        match self.current.entry(key) {
+            Entry::Occupied(mut entry) => {
+                if let Some(measure) = self.measure {
+                    let old_bytes = measure(entry.get());
+
+                    self.current_bytes = self
+                        .current_bytes
+                        .saturating_sub(old_bytes)
+                        .saturating_add(next_bytes);
+                }
+
+                entry.insert(value);
+
+                entry.into_mut()
+            }
+            Entry::Vacant(entry) => {
+                self.current_bytes = self.current_bytes.saturating_add(next_bytes);
+
+                entry.insert(value)
+            }
+        }
     }
 
     /// Looks up `key`, promoting from `previous` into `current` on a warm hit.
     pub fn get_promoted(&mut self, key: K) -> Option<&V> {
         if self.current.len() < self.gen_limit {
+            let measure = self.measure;
+
             return match self.current.entry(key) {
                 Entry::Occupied(entry) => Some(entry.into_mut()),
                 Entry::Vacant(entry) => {
                     let promoted = self.previous.remove(entry.key())?;
+
+                    if let Some(measure) = measure {
+                        let bytes = measure(&promoted);
+
+                        self.previous_bytes = self.previous_bytes.saturating_sub(bytes);
+                        self.current_bytes = self.current_bytes.saturating_add(bytes);
+                    }
 
                     Some(entry.insert(promoted))
                 }
@@ -90,6 +175,10 @@ where
         }
 
         if let Some(promoted) = self.previous.remove(&key) {
+            if let Some(measure) = self.measure {
+                self.previous_bytes = self.previous_bytes.saturating_sub(measure(&promoted));
+            }
+
             return Some(self.insert(key, promoted));
         }
 
@@ -99,12 +188,29 @@ where
     /// Looks up `key`, promoting on warm hit, or computes and inserts a new value on miss.
     pub fn get_or_insert_with(&mut self, key: K, build: impl FnOnce() -> V) -> &V {
         if self.current.len() < self.gen_limit {
-            let previous = &mut self.previous;
+            let measure = self.measure;
 
-            return self
-                .current
-                .entry(key)
-                .or_insert_with_key(|k| previous.remove(k).unwrap_or_else(build));
+            return match self.current.entry(key) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let value = if let Some(promoted) = self.previous.remove(entry.key()) {
+                        if let Some(measure) = measure {
+                            self.previous_bytes =
+                                self.previous_bytes.saturating_sub(measure(&promoted));
+                        }
+
+                        promoted
+                    } else {
+                        build()
+                    };
+
+                    if let Some(measure) = measure {
+                        self.current_bytes = self.current_bytes.saturating_add(measure(&value));
+                    }
+
+                    entry.insert(value)
+                }
+            };
         }
 
         if self.current.contains_key(&key) {
@@ -112,6 +218,10 @@ where
         }
 
         if let Some(promoted) = self.previous.remove(&key) {
+            if let Some(measure) = self.measure {
+                self.previous_bytes = self.previous_bytes.saturating_sub(measure(&promoted));
+            }
+
             return self.insert(key, promoted);
         }
 
@@ -129,14 +239,31 @@ where
         build: impl FnOnce() -> V,
     ) -> &V {
         if self.current.len() < self.gen_limit {
+            let measure = self.measure;
+
             return match self.current.entry(key) {
                 Entry::Occupied(mut entry) => {
                     if !matches(entry.get()) {
-                        let replacement = self
-                            .previous
-                            .remove(entry.key())
-                            .filter(&matches)
-                            .unwrap_or_else(build);
+                        let promoted = self.previous.remove(entry.key()).and_then(|removed| {
+                            if let Some(measure) = measure {
+                                self.previous_bytes =
+                                    self.previous_bytes.saturating_sub(measure(&removed));
+                            }
+
+                            matches(&removed).then_some(removed)
+                        });
+
+                        let replacement = promoted.unwrap_or_else(build);
+
+                        if let Some(measure) = measure {
+                            let old_bytes = measure(entry.get());
+                            let next_bytes = measure(&replacement);
+
+                            self.current_bytes = self
+                                .current_bytes
+                                .saturating_sub(old_bytes)
+                                .saturating_add(next_bytes);
+                        }
 
                         entry.insert(replacement);
                     }
@@ -144,11 +271,20 @@ where
                     entry.into_mut()
                 }
                 Entry::Vacant(entry) => {
-                    let value = self
-                        .previous
-                        .remove(entry.key())
-                        .filter(&matches)
-                        .unwrap_or_else(build);
+                    let promoted = self.previous.remove(entry.key()).and_then(|removed| {
+                        if let Some(measure) = measure {
+                            self.previous_bytes =
+                                self.previous_bytes.saturating_sub(measure(&removed));
+                        }
+
+                        matches(&removed).then_some(removed)
+                    });
+
+                    let value = promoted.unwrap_or_else(build);
+
+                    if let Some(measure) = measure {
+                        self.current_bytes = self.current_bytes.saturating_add(measure(&value));
+                    }
 
                     entry.insert(value)
                 }
@@ -159,10 +295,14 @@ where
             return self.current.get(&key).expect("verified cache hit");
         }
 
-        if let Some(promoted) = self.previous.remove(&key)
-            && matches(&promoted)
-        {
-            return self.insert(key, promoted);
+        if let Some(removed) = self.previous.remove(&key) {
+            if let Some(measure) = self.measure {
+                self.previous_bytes = self.previous_bytes.saturating_sub(measure(&removed));
+            }
+
+            if matches(&removed) {
+                return self.insert(key, removed);
+            }
         }
 
         let value = build();
@@ -321,6 +461,62 @@ mod tests {
         assert_eq!(*cache.get_or_insert_with(4, || "d"), "d");
         assert_eq!(cache.get_promoted(2), None);
         assert_eq!(cache.get_promoted(1), Some(&"a"));
+    }
+
+    #[test]
+    fn two_gen_cache_tracks_estimated_bytes_across_mutations() {
+        let assert_exact = |cache: &TwoGenCache<u32, String>| {
+            let expected: usize = cache.values().map(String::len).sum();
+
+            assert_eq!(cache.estimated_bytes(), expected);
+        };
+
+        let mut cache = TwoGenCache::with_byte_estimator(2, String::len);
+
+        assert_exact(&cache);
+
+        cache.insert(1, "alpha".to_string());
+
+        assert_exact(&cache);
+
+        // Overwriting an existing key adjusts current_bytes cleanly.
+        cache.insert(1, "alpha-extended".to_string());
+
+        assert_exact(&cache);
+
+        cache.get_or_insert_with(2, || "bb".to_string());
+
+        assert_exact(&cache);
+
+        // Inserting key 3 rotates {1, 2} into previous.
+        cache.insert(3, "ccc".to_string());
+
+        assert_exact(&cache);
+
+        // Warm promotion moves bytes from previous to current.
+        assert_eq!(
+            cache.get_promoted(1).map(String::as_str),
+            Some("alpha-extended")
+        );
+
+        assert_exact(&cache);
+
+        // Mismatch replacement updates bytes even when previous had an entry for the same key.
+        cache.get_or_insert_matching(2, |v| v == "mismatch", || "replaced".to_string());
+
+        assert_exact(&cache);
+
+        cache.get_or_insert_matching(2, |v| v == "other", || "tiny".to_string());
+
+        assert_exact(&cache);
+
+        cache.retain(|&k, _| k != 3);
+
+        assert_exact(&cache);
+
+        cache.clear();
+
+        assert_eq!(cache.estimated_bytes(), 0);
     }
 
     #[derive(Clone, Debug, PartialEq, Eq)]

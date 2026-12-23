@@ -21,6 +21,7 @@ struct RowCacheKey {
 #[derive(Default)]
 pub struct TerminalFrameCache {
     cached_lines: Vec<DisplayLine>,
+    cached_lines_bytes: usize,
     cached_keys: Vec<RowCacheKey>,
     theme_epoch: u64,
 }
@@ -31,15 +32,9 @@ impl TerminalFrameCache {
     }
 
     pub fn estimated_bytes(&self) -> usize {
-        let lines: usize = self
-            .cached_lines
-            .iter()
-            .map(DisplayLine::estimated_bytes)
-            .sum();
-
         let keys = self.cached_keys.capacity() * size_of::<RowCacheKey>();
 
-        lines + keys
+        self.cached_lines_bytes.saturating_add(keys)
     }
 
     /// Synchronizes cached display lines with `frame`, rebuilding only rows whose
@@ -54,6 +49,9 @@ impl TerminalFrameCache {
 
         if self.cached_lines.len() != row_count {
             self.cached_lines.clear();
+
+            self.cached_lines_bytes = 0;
+
             self.cached_keys.clear();
         }
 
@@ -93,10 +91,21 @@ impl TerminalFrameCache {
                 (cursor_fg, cursor_bg),
             );
 
+            let next_bytes = built.estimated_bytes();
+
             if y < self.cached_lines.len() {
+                let prev_bytes = self.cached_lines[y].estimated_bytes();
+
+                self.cached_lines_bytes = self
+                    .cached_lines_bytes
+                    .saturating_sub(prev_bytes)
+                    .saturating_add(next_bytes);
+
                 self.cached_lines[y] = built;
                 self.cached_keys[y] = key;
             } else {
+                self.cached_lines_bytes = self.cached_lines_bytes.saturating_add(next_bytes);
+
                 self.cached_lines.push(built);
                 self.cached_keys.push(key);
             }

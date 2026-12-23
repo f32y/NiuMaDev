@@ -80,6 +80,13 @@ impl ChatView {
         let prev_len = self.minimap_turns.len();
 
         if turns_changed {
+            self.cached_minimap_text_bytes = merged
+                .iter()
+                .map(|turn| {
+                    turn.user_preview.len() + turn.assistant_preview.as_deref().map_or(0, str::len)
+                })
+                .sum();
+
             self.minimap_turns = Rc::from(merged);
 
             if self.minimap_turns.len() > prev_len {
@@ -153,6 +160,14 @@ impl ChatView {
                 });
 
         if last_turn.assistant_preview != next_preview {
+            let prev_len = last_turn.assistant_preview.as_deref().map_or(0, str::len);
+            let next_len = next_preview.as_deref().map_or(0, str::len);
+
+            self.cached_minimap_text_bytes = self
+                .cached_minimap_text_bytes
+                .saturating_sub(prev_len)
+                .saturating_add(next_len);
+
             let mut next_turns = self.minimap_turns.to_vec();
 
             if let Some(tail) = next_turns.last_mut() {
@@ -253,6 +268,9 @@ impl ChatView {
 
         self.cached_row_index_by_key.clear();
         self.cached_row_index_by_key.reserve(rows.len());
+
+        self.cached_row_index_key_bytes = 0;
+
         self.cached_turns_with_footer.clear();
 
         self.cached_inline_plan_row_index = None;
@@ -260,7 +278,13 @@ impl ChatView {
         self.cached_active_subagent_row_indices.clear();
 
         for (idx, row) in rows.iter().enumerate() {
-            self.cached_row_index_by_key.insert(row.key().clone(), idx);
+            let key = row.key().clone();
+            let key_len = key.len();
+
+            if self.cached_row_index_by_key.insert(key, idx).is_none() {
+                self.cached_row_index_key_bytes =
+                    self.cached_row_index_key_bytes.saturating_add(key_len);
+            }
 
             match row.as_ref() {
                 PreparedRow::PlanCard(_) if self.cached_inline_plan_row_index.is_none() => {
@@ -537,14 +561,20 @@ impl ChatView {
 
         let references_opt = (!references.is_empty()).then_some(references);
 
-        self.pending_user_messages.push(UserMessageItem {
+        let pending_item = UserMessageItem {
             id: id.clone(),
             turn: next_turn,
             text,
             attachments,
             references: references_opt,
             created_at_ms: created_at,
-        });
+        };
+
+        self.cached_pending_user_bytes = self
+            .cached_pending_user_bytes
+            .saturating_add(mem::size_of::<UserMessageItem>() + pending_item.text.capacity());
+
+        self.pending_user_messages.push(pending_item);
 
         self.pending_status_label = status_label;
         self.optimistic_turn_started_at_ms = Some(created_at);
@@ -594,8 +624,20 @@ impl ChatView {
     ) {
         let before = self.pending_user_messages.len();
 
-        self.pending_user_messages
-            .retain(|item| &item.id != item_id);
+        let mut kept_bytes = 0usize;
+
+        self.pending_user_messages.retain(|item| {
+            let keep = &item.id != item_id;
+
+            if keep {
+                kept_bytes = kept_bytes
+                    .saturating_add(mem::size_of::<UserMessageItem>() + item.text.capacity());
+            }
+
+            keep
+        });
+
+        self.cached_pending_user_bytes = kept_bytes;
 
         let cleared_status = self.pending_status_label.take().is_some();
 
@@ -1095,7 +1137,11 @@ impl ChatView {
             .iter()
             .position(|pending| pending.text.trim() == arrived_user_text.trim())
         {
-            self.pending_user_messages.remove(pos);
+            let removed = self.pending_user_messages.remove(pos);
+
+            self.cached_pending_user_bytes = self
+                .cached_pending_user_bytes
+                .saturating_sub(mem::size_of::<UserMessageItem>() + removed.text.capacity());
 
             self.pending_status_label = None;
         }
@@ -1156,9 +1202,20 @@ impl ChatView {
                 })
                 .collect();
 
+            let mut kept_bytes = 0usize;
+
             self.bg_task_outputs.retain(|id, state| {
-                matches!(state, BackgroundTaskOutputState::Loaded(_)) && live_bg_ids.contains(id)
+                let keep = matches!(state, BackgroundTaskOutputState::Loaded(_))
+                    && live_bg_ids.contains(id);
+
+                if keep {
+                    kept_bytes = kept_bytes.saturating_add(Self::bg_task_output_entry_bytes(state));
+                }
+
+                keep
             });
+
+            self.cached_bg_task_outputs_bytes = kept_bytes;
         }
 
         self.clear_deferred_stream_flush(true);

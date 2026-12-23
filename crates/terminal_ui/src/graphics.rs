@@ -178,6 +178,7 @@ pub fn decode_delta_added(added: &[(u32, GraphicData)]) -> Vec<DecodedGraphic> {
 /// Live per-session Kitty image store with zero-overhead empty fast path.
 pub struct GenerationStore {
     generations: FxHashMap<u32, Rc<ImageGeneration>>,
+    total_bytes: usize,
     release: ReleaseQueue,
 }
 
@@ -185,15 +186,13 @@ impl GenerationStore {
     pub fn new(release: ReleaseQueue) -> Self {
         Self {
             generations: FxHashMap::default(),
+            total_bytes: 0,
             release,
         }
     }
 
     pub fn estimated_bytes(&self) -> usize {
-        self.generations
-            .values()
-            .map(|entry| entry.rgba_bytes())
-            .sum()
+        self.total_bytes
     }
 
     pub fn has_live_images(&self) -> bool {
@@ -208,12 +207,20 @@ impl GenerationStore {
             Rc::clone(&self.release),
         ));
 
-        self.generations.insert(decoded.id, generation);
+        let next_bytes = generation.rgba_bytes();
+
+        if let Some(prev) = self.generations.insert(decoded.id, generation) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.rgba_bytes());
+        }
+
+        self.total_bytes = self.total_bytes.saturating_add(next_bytes);
     }
 
     pub fn remove_ids(&mut self, removed: &[u32]) {
         for &id in removed {
-            self.generations.remove(&id);
+            if let Some(prev) = self.generations.remove(&id) {
+                self.total_bytes = self.total_bytes.saturating_sub(prev.rgba_bytes());
+            }
         }
     }
 
@@ -238,7 +245,9 @@ pub struct FrozenImageCache {
 impl FrozenImageCache {
     pub fn new(release: ReleaseQueue) -> Self {
         Self {
-            cache: TwoGenCache::new(FROZEN_IMAGE_CACHE_GENERATION_LIMIT),
+            cache: TwoGenCache::with_byte_estimator(FROZEN_IMAGE_CACHE_GENERATION_LIMIT, |entry| {
+                entry.rgba_bytes()
+            }),
             release,
         }
     }
@@ -248,7 +257,7 @@ impl FrozenImageCache {
     }
 
     pub fn estimated_bytes(&self) -> usize {
-        self.cache.values().map(|entry| entry.rgba_bytes()).sum()
+        self.cache.estimated_bytes()
     }
 
     /// Non-blocking cache lookup for frozen block paint; returns `None` on cache miss so the

@@ -71,7 +71,10 @@ pub struct FrozenRowCache {
 impl Default for FrozenRowCache {
     fn default() -> Self {
         Self {
-            cache: TwoGenCache::new(FROZEN_ROW_CACHE_GENERATION_LIMIT),
+            cache: TwoGenCache::with_byte_estimator(
+                FROZEN_ROW_CACHE_GENERATION_LIMIT,
+                DisplayLine::estimated_bytes,
+            ),
         }
     }
 }
@@ -103,7 +106,7 @@ impl FrozenRowCache {
     }
 
     pub fn estimated_bytes(&self) -> usize {
-        self.cache.values().map(DisplayLine::estimated_bytes).sum()
+        self.cache.estimated_bytes()
     }
 }
 
@@ -116,7 +119,10 @@ pub struct LiveScrollbackRowCache {
 impl Default for LiveScrollbackRowCache {
     fn default() -> Self {
         Self {
-            cache: TwoGenCache::new(LIVE_SCROLLBACK_ROW_CACHE_GENERATION_LIMIT),
+            cache: TwoGenCache::with_byte_estimator(
+                LIVE_SCROLLBACK_ROW_CACHE_GENERATION_LIMIT,
+                DisplayLine::estimated_bytes,
+            ),
         }
     }
 }
@@ -135,7 +141,7 @@ impl LiveScrollbackRowCache {
     }
 
     pub fn estimated_bytes(&self) -> usize {
-        self.cache.values().map(DisplayLine::estimated_bytes).sum()
+        self.cache.estimated_bytes()
     }
 }
 

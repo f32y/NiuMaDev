@@ -264,6 +264,7 @@ pub struct ChatView {
     item_versions: Vec<u64>,
     next_item_version: u64,
     pending_user_messages: Vec<UserMessageItem>,
+    cached_pending_user_bytes: usize,
     pending_status_label: Option<SharedString>,
     optimistic_turn_started_at_ms: Option<u64>,
     optimistic_previous_phase: Option<ChatPhase>,
@@ -285,6 +286,7 @@ pub struct ChatView {
     expanded_subagent_cards: AnimatedDisclosureSet,
     expanded_background_tasks: AnimatedDisclosureSet,
     bg_task_outputs: HashMap<BackgroundTaskId, BackgroundTaskOutputState>,
+    cached_bg_task_outputs_bytes: usize,
     expanded_diff_footers: AnimatedDisclosureSet,
     expanded_diff_file_lists: HashSet<SharedString>,
     expanded_diff_files: AnimatedDisclosureSet,
@@ -296,6 +298,7 @@ pub struct ChatView {
     stream_fade_states: Rc<RefCell<StreamFadeStateStore>>,
     hovered_message_row: Option<(SharedString, MessageActionTarget)>,
     cached_row_index_by_key: FxHashMap<SharedString, usize>,
+    cached_row_index_key_bytes: usize,
     cached_turns_with_footer: FxHashSet<u32>,
     cached_user_seq_by_id: FxHashMap<TranscriptItemId, usize>,
     cached_changed_file_count: Cell<Option<usize>>,
@@ -310,8 +313,10 @@ pub struct ChatView {
     plan_docked: bool,
     subagents_docked: bool,
     outline_entries: Vec<OutlineEntry>,
+    cached_outline_text_bytes: usize,
     minimap_preview_cache: MinimapPreviewCache,
     minimap_turns: Rc<[MinimapTurn]>,
+    cached_minimap_text_bytes: usize,
     active_turn_index: Option<usize>,
     pinned_jump_turn: Option<usize>,
     minimap_left_gutter_px: f32,
@@ -608,6 +613,7 @@ impl ChatView {
             item_versions: Vec::new(),
             next_item_version: 1,
             pending_user_messages: Vec::new(),
+            cached_pending_user_bytes: 0,
             pending_status_label: None,
             optimistic_turn_started_at_ms: None,
             optimistic_previous_phase: None,
@@ -629,6 +635,7 @@ impl ChatView {
             expanded_subagent_cards: AnimatedDisclosureSet::new(),
             expanded_background_tasks: AnimatedDisclosureSet::new(),
             bg_task_outputs: HashMap::new(),
+            cached_bg_task_outputs_bytes: 0,
             expanded_diff_footers: AnimatedDisclosureSet::new(),
             expanded_diff_file_lists: HashSet::new(),
             expanded_diff_files: AnimatedDisclosureSet::new(),
@@ -642,6 +649,7 @@ impl ChatView {
             stream_fade_states: Rc::new(RefCell::new(StreamFadeStateStore::new())),
             hovered_message_row: None,
             cached_row_index_by_key: FxHashMap::default(),
+            cached_row_index_key_bytes: 0,
             cached_turns_with_footer: FxHashSet::default(),
             cached_user_seq_by_id: FxHashMap::default(),
             cached_changed_file_count: Cell::new(Some(0)),
@@ -656,8 +664,10 @@ impl ChatView {
             plan_docked: false,
             subagents_docked: false,
             outline_entries: Vec::new(),
+            cached_outline_text_bytes: 0,
             minimap_preview_cache: MinimapPreviewCache::default(),
             minimap_turns: Rc::from([]),
+            cached_minimap_text_bytes: 0,
             active_turn_index: None,
             pinned_jump_turn: None,
             minimap_left_gutter_px: 80.0,
@@ -707,56 +717,22 @@ impl ChatView {
         &self.chat_id
     }
 
-    /// Estimates UI-side heap memory held by this `ChatView` (transcript copy, grouper rows,
-    /// background task output cache, minimap/outline metadata, and selection/find state).
+    /// Estimates UI-side heap memory held by this `ChatView` in O(1) using incrementally
+    /// maintained counters for transcript items, grouper rows, task outputs, and minimap/outline.
     pub fn estimate_memory_bytes(&self) -> usize {
         let items_bytes = self.cached_items_bytes;
-
-        let pending_user_bytes: usize = self
-            .pending_user_messages
-            .iter()
-            .map(|msg| size_of::<UserMessageItem>() + msg.text.capacity())
-            .sum();
-
-        let bg_outputs_bytes: usize = self
-            .bg_task_outputs
-            .values()
-            .map(|output| {
-                let text_len = match output {
-                    BackgroundTaskOutputState::Loading => 0,
-                    BackgroundTaskOutputState::Loaded(pre) => pre.estimated_bytes(),
-                };
-
-                size_of::<(BackgroundTaskId, BackgroundTaskOutputState)>() + text_len
-            })
-            .sum();
+        let pending_user_bytes = self.cached_pending_user_bytes;
+        let bg_outputs_bytes = self.cached_bg_task_outputs_bytes;
 
         let outline_bytes = self.outline_entries.capacity() * size_of::<OutlineEntry>()
-            + self
-                .outline_entries
-                .iter()
-                .map(|entry| {
-                    entry.user_preview.len()
-                        + entry.assistant_preview.as_ref().map_or(0, |s| s.len())
-                })
-                .sum::<usize>();
+            + self.cached_outline_text_bytes;
 
-        let minimap_bytes = self.minimap_turns.len() * size_of::<MinimapTurn>()
-            + self
-                .minimap_turns
-                .iter()
-                .map(|turn| {
-                    turn.user_preview.len() + turn.assistant_preview.as_ref().map_or(0, |s| s.len())
-                })
-                .sum::<usize>();
+        let minimap_bytes =
+            self.minimap_turns.len() * size_of::<MinimapTurn>() + self.cached_minimap_text_bytes;
 
         let row_index_bytes = self.cached_row_index_by_key.capacity()
             * (size_of::<(SharedString, usize)>() + 1)
-            + self
-                .cached_row_index_by_key
-                .keys()
-                .map(|key| key.len())
-                .sum::<usize>();
+            + self.cached_row_index_key_bytes;
 
         let stream_fade_bytes = self.stream_fade_items.capacity()
             * (size_of::<(TranscriptItemId, StreamFadeItemState)>() + 1);
@@ -1253,6 +1229,13 @@ impl ChatView {
         if self.outline_entries == entries {
             return;
         }
+
+        self.cached_outline_text_bytes = entries
+            .iter()
+            .map(|entry| {
+                entry.user_preview.len() + entry.assistant_preview.as_ref().map_or(0, String::len)
+            })
+            .sum();
 
         self.outline_entries = entries;
 
