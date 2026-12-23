@@ -8,12 +8,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    Anchor, AnyElement, Bounds, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, anchored, canvas, deferred, div, point, px, svg,
+    Anchor, AnyElement, App, Bounds, Context, Entity, FontWeight, Hsla, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, anchored, canvas, deferred,
+    div, point, px, svg,
 };
-use nmd_chat_ui::ProviderIcon;
-use nmd_i18n::{UiLocale, tr};
+use nmd_chat_ui::{ProviderIcon, ProviderLogo};
+use nmd_i18n::{ActiveLocale, ResolvedLocale, UiLocale, tr};
 use nmd_protocol::quota::{
     ProviderQuotaStatus, QuotaDisplayMode, QuotaHealthTone, quota_health_tone,
     remaining_quota_percent,
@@ -38,11 +39,41 @@ const POPOVER_MAX_BODY_HEIGHT_PX: f32 = 384.0;
 const HOVER_CLOSE_DELAY: Duration = Duration::from_millis(120);
 const COUNTDOWN_TICK_MS: u64 = 60_000;
 
+struct CachedPopoverWindow {
+    label: SharedString,
+    value_text: SharedString,
+    used_percent: f64,
+    tone: QuotaHealthTone,
+    resets_at_ms: Option<u64>,
+}
+
+struct CachedPopoverWindowGroup {
+    title: Option<SharedString>,
+    windows: Vec<CachedPopoverWindow>,
+}
+
+struct CachedPopoverProvider {
+    provider_name: SharedString,
+    accent_color: Option<String>,
+    logo: Option<ProviderLogo>,
+    plan_label: Option<SharedString>,
+    stale_id: Option<SharedString>,
+    window_groups: Vec<CachedPopoverWindowGroup>,
+    extra_text: Option<SharedString>,
+}
+
+struct PopoverQuotaCache {
+    key: (u64, u64, ResolvedLocale),
+    any_fetching: bool,
+    entries: Vec<CachedPopoverProvider>,
+}
+
 pub(super) struct SidebarQuotaButton {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     last_revisions: (u64, u64),
     last_tone: Option<QuotaHealthTone>,
+    popover_cache: Option<Rc<PopoverQuotaCache>>,
     trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     popover_presence: AnimatedPresence<Bounds<Pixels>>,
     close_task: Option<Task<()>>,
@@ -86,13 +117,19 @@ impl SidebarQuotaButton {
         });
 
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+
+        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
+            if this.popover_presence.is_mounted() {
+                cx.notify();
+            }
+        });
 
         Self {
             store,
             overlays,
             last_revisions: initial_revs,
             last_tone: initial_tone,
+            popover_cache: None,
             trigger_bounds: Rc::new(Cell::new(None)),
             popover_presence: AnimatedPresence::closed(),
             close_task: None,
@@ -182,13 +219,82 @@ impl SidebarQuotaButton {
         ));
     }
 
-    fn render_popover_body(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
+    fn ensure_popover_cache(&mut self, cx: &App) -> Rc<PopoverQuotaCache> {
+        let locale = cx.ui_locale();
         let state = self.store.read(cx);
-        let signed_in = signed_in_quota_entries(state.providers(), state.provider_quotas());
+        let key = (state.quota_revision(), state.providers_revision(), locale);
+
+        if let Some(cached) = self.popover_cache.as_ref()
+            && cached.key == key
+        {
+            return Rc::clone(cached);
+        }
 
         let any_fetching = state.is_refreshing_all_quotas();
 
+        let entries = signed_in_quota_entries(state.providers(), state.provider_quotas())
+            .into_iter()
+            .map(|(provider, snapshot)| {
+                let logo = resolve_provider_logo(Some(provider.kind()), Some(&provider.icon));
+                let plan_label = format_plan_label(snapshot.plan_type.as_deref());
+
+                let extra_text = snapshot
+                    .extra_usage
+                    .as_ref()
+                    .and_then(|extra| format_extra_usage_compact(extra, cx));
+
+                let stale_id = (snapshot.status == ProviderQuotaStatus::Error).then(|| {
+                    SharedString::from(format!("quota-popover-stale-{}", provider.id.as_str()))
+                });
+
+                let window_groups = group_quota_windows(&snapshot.windows)
+                    .into_iter()
+                    .map(|group| CachedPopoverWindowGroup {
+                        title: group.title.map(|t| SharedString::from(t.to_string())),
+                        windows: group
+                            .windows
+                            .into_iter()
+                            .map(|window| {
+                                let left_pct = remaining_quota_percent(window.used_percent);
+
+                                CachedPopoverWindow {
+                                    label: format_quota_window_label(window, cx),
+                                    value_text: tr!(cx, "quota.remaining_percent", pct = left_pct),
+                                    used_percent: window.used_percent,
+                                    tone: quota_health_tone(window.used_percent),
+                                    resets_at_ms: window.resets_at_ms,
+                                }
+                            })
+                            .collect(),
+                    })
+                    .collect();
+
+                CachedPopoverProvider {
+                    provider_name: SharedString::from(provider.name.clone()),
+                    accent_color: provider.accent_color.clone(),
+                    logo,
+                    plan_label,
+                    stale_id,
+                    window_groups,
+                    extra_text,
+                }
+            })
+            .collect();
+
+        let built = Rc::new(PopoverQuotaCache {
+            key,
+            any_fetching,
+            entries,
+        });
+
+        self.popover_cache = Some(Rc::clone(&built));
+
+        built
+    }
+
+    fn render_popover_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let cache = self.ensure_popover_cache(cx);
         let current_ms = now_ms();
 
         let mut header = div()
@@ -219,7 +325,7 @@ impl SidebarQuotaButton {
                     ),
             );
 
-        if any_fetching {
+        if cache.any_fetching {
             header = header.child(Spinner::new().size(px(12.0)).color(theme.fg_muted));
         }
 
@@ -233,28 +339,18 @@ impl SidebarQuotaButton {
             .px(px(12.0))
             .py(px(10.0));
 
-        if !signed_in.is_empty() {
-            for (provider, snapshot) in signed_in {
-                let logo = resolve_provider_logo(Some(provider.kind()), Some(&provider.icon));
-                let plan_label = format_plan_label(snapshot.plan_type.as_deref());
-
-                let extra_text = snapshot
-                    .extra_usage
-                    .as_ref()
-                    .and_then(|extra| format_extra_usage_compact(extra, cx));
-
-                let groups = group_quota_windows(&snapshot.windows);
-
+        if !cache.entries.is_empty() {
+            for entry in &cache.entries {
                 let mut title_row = div()
                     .flex()
                     .items_center()
                     .gap(px(6.0))
                     .min_w_0()
                     .child(
-                        ProviderIcon::new(logo)
+                        ProviderIcon::new(entry.logo)
                             .size(px(13.0))
                             .color(theme.fg_muted)
-                            .accent_css(provider.accent_color.as_deref()),
+                            .accent_css(entry.accent_color.as_deref()),
                     )
                     .child(
                         div()
@@ -265,10 +361,10 @@ impl SidebarQuotaButton {
                             .text_size(px(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.fg_primary)
-                            .child(provider.name.clone()),
+                            .child(entry.provider_name.clone()),
                     );
 
-                if let Some(plan) = plan_label {
+                if let Some(plan) = entry.plan_label.clone() {
                     title_row = title_row.child(
                         div()
                             .flex_shrink_0()
@@ -290,13 +386,10 @@ impl SidebarQuotaButton {
                     .gap(px(8.0))
                     .child(title_row);
 
-                if snapshot.status == ProviderQuotaStatus::Error {
+                if let Some(stale_id) = entry.stale_id.clone() {
                     provider_header = provider_header.child(
                         div()
-                            .id(SharedString::from(format!(
-                                "quota-popover-stale-{}",
-                                provider.id.as_str()
-                            )))
+                            .id(stale_id)
                             .flex_shrink_0()
                             .tooltip(tooltip_text(tr!(cx, "quota.stale_data_hint")))
                             .child(
@@ -309,10 +402,10 @@ impl SidebarQuotaButton {
 
                 let mut windows_col = div().flex().flex_col().gap(px(8.0));
 
-                for group in groups {
+                for group in &entry.window_groups {
                     let mut group_box = div().flex().flex_col().gap(px(6.0));
 
-                    if let Some(title) = group.title {
+                    if let Some(title) = group.title.clone() {
                         group_box = group_box.child(
                             div()
                                 .overflow_hidden()
@@ -321,7 +414,7 @@ impl SidebarQuotaButton {
                                 .text_size(px(10.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.fg_muted)
-                                .child(SharedString::from(title.to_string())),
+                                .child(title),
                         );
                     }
 
@@ -334,11 +427,8 @@ impl SidebarQuotaButton {
                             .border_color(theme.border_subtle);
                     }
 
-                    for window in group.windows {
-                        let left_pct = remaining_quota_percent(window.used_percent);
-                        let tone = quota_health_tone(window.used_percent);
-
-                        let value_color = match tone {
+                    for window in &group.windows {
+                        let value_color = match window.tone {
                             QuotaHealthTone::Danger => theme.danger,
                             QuotaHealthTone::Warn => theme.warn,
                             QuotaHealthTone::Ok => theme.fg_primary,
@@ -365,7 +455,7 @@ impl SidebarQuotaButton {
                                             .text_ellipsis()
                                             .text_size(px(11.0))
                                             .text_color(theme.fg_muted)
-                                            .child(format_quota_window_label(window, cx)),
+                                            .child(window.label.clone()),
                                     )
                                     .child(
                                         div()
@@ -374,11 +464,7 @@ impl SidebarQuotaButton {
                                             .text_size(px(11.0))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(value_color)
-                                            .child(tr!(
-                                                cx,
-                                                "quota.remaining_percent",
-                                                pct = left_pct
-                                            )),
+                                            .child(window.value_text.clone()),
                                     ),
                             )
                             .child(build_quota_progress_bar(
@@ -404,7 +490,7 @@ impl SidebarQuotaButton {
                     windows_col = windows_col.child(group_box);
                 }
 
-                if let Some(extra) = extra_text {
+                if let Some(extra) = entry.extra_text.clone() {
                     windows_col = windows_col.child(
                         div()
                             .flex()
@@ -437,7 +523,7 @@ impl SidebarQuotaButton {
                         .child(windows_col),
                 );
             }
-        } else if any_fetching {
+        } else if cache.any_fetching {
             body = body.child(
                 div()
                     .flex()
@@ -626,4 +712,43 @@ fn compute_button_tone(state: &AppState) -> Option<QuotaHealthTone> {
     let max_used = highest_used_percent_across(signed_in.into_iter().map(|(_, snap)| snap))?;
 
     Some(quota_health_tone(max_used))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{AppContext as _, TestAppContext};
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::app_runtime::AppRuntime;
+    use crate::views::test_support::{init_test_app, mount_main_view};
+
+    #[gpui::test]
+    async fn quota_popover_cache_reuses_entries_until_revision_or_locale_changes(
+        cx: &mut TestAppContext,
+    ) {
+        init_test_app(cx);
+
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
+        let (view, cx) = mount_main_view(runtime, cx);
+
+        let store = view.read_with(cx, |v, _| v.store.clone());
+        let overlays = view.read_with(cx, |v, _| v.overlays.clone());
+
+        let button = cx.update(|_window, app| {
+            app.new(|cx| SidebarQuotaButton::new(store.clone(), overlays.clone(), cx))
+        });
+
+        let first_ptr = button.update(cx, |b, cx| Rc::as_ptr(&b.ensure_popover_cache(cx)));
+        let second_ptr = button.update(cx, |b, cx| Rc::as_ptr(&b.ensure_popover_cache(cx)));
+
+        assert_eq!(first_ptr, second_ptr);
+
+        store.update(cx, |s, cx| s.toggle_locale(cx));
+
+        let after_locale_ptr = button.update(cx, |b, cx| Rc::as_ptr(&b.ensure_popover_cache(cx)));
+
+        assert_ne!(after_locale_ptr, first_ptr);
+    }
 }
