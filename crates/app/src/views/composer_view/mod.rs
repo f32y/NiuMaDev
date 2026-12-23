@@ -388,7 +388,13 @@ impl ComposerView {
             },
         );
 
-        let prompt_cards = cx.new(|cx| PromptCardsPanel::new(PromptCardsPanelStyle::Composer, cx));
+        let prompt_cards = cx.new(|cx| {
+            let mut panel = PromptCardsPanel::new(PromptCardsPanelStyle::Composer, cx);
+
+            panel.set_image_loader(bridge.image_byte_loader(cx));
+
+            panel
+        });
 
         let prompt_cards_sub = cx.subscribe(&prompt_cards, |this, _panel, event, cx| match event {
             PromptCardsPanelEvent::RespondPermission {

@@ -843,11 +843,14 @@ pub(super) fn parse_boolean_option_id(option_id: &str, option_index: usize) -> b
 
 #[cfg(test)]
 mod tests {
-    use gpui::{EntityInputHandler, IntoElement, Render, TestAppContext, WindowAppearance, div};
+    use gpui::{
+        EntityInputHandler, IntoElement, Modifiers, Render, TestAppContext, WindowAppearance, div,
+    };
     use nmd_i18n::{ResolvedLocale, UiLocale};
     use nmd_protocol::chat::{QuestionPromptDeliveryMode, QuestionPromptSource};
 
     use super::*;
+    use crate::{PromptCardsPanel, PromptCardsPanelStyle};
 
     struct QuestionTestHost {
         draft: QuestionDraftState,
@@ -891,22 +894,12 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn question_renders_uncached_mermaid_and_switches_to_source_and_back(cx: &mut TestAppContext) {
-        use crate::{PromptCardsPanel, PromptCardsPanelStyle};
-        use gpui::Modifiers;
-
-        cx.update(|cx| {
-            nmd_ui::init(cx, WindowAppearance::Light);
-            UiLocale::init(cx, ResolvedLocale::En);
-            crate::clear_mermaid_cache(cx);
-        });
-
+    fn question_with_markdown(markdown: &str) -> QuestionPrompt {
         let mut field = choice_field("f", QuestionFieldKind::SingleSelect);
 
-        field.prompt = "~~~mermaid\nflowchart LR\nA-->B\n~~~".into();
+        field.prompt = markdown.into();
 
-        let prompt = QuestionPrompt {
+        QuestionPrompt {
             question_request_id: "q".into(),
             source: QuestionPromptSource::ElicitationForm,
             delivery_mode: QuestionPromptDeliveryMode::Blocking,
@@ -916,7 +909,73 @@ mod tests {
             questions: vec![field],
             subagent_id: None,
             subagent_label: None,
+        }
+    }
+
+    #[gpui::test]
+    fn question_loads_external_image_only_after_consent(cx: &mut TestAppContext) {
+        use std::sync::Arc;
+
+        use crate::image_cache::{image_cache_stats, peek_image_dimensions};
+        use crate::{ImageSourceRef, LoadedImageBytes, clear_image_cache};
+
+        cx.update(|cx| {
+            nmd_ui::init(cx, WindowAppearance::Light);
+            UiLocale::init(cx, ResolvedLocale::En);
+            clear_image_cache(cx);
+        });
+
+        let source = ImageSourceRef::RemoteUrl {
+            url: "https://example.invalid/diagram.svg".into(),
         };
+
+        let prompt = question_with_markdown(
+            "![Diagram](https://example.invalid/diagram.svg)\n\n![Local](/private/local.png)",
+        );
+
+        let (_panel, visual) = cx.add_window_view(move |_window, cx| {
+            let mut panel = PromptCardsPanel::new(PromptCardsPanelStyle::Composer, cx);
+
+            panel.set_image_loader(Arc::new(|_| {
+                Ok(LoadedImageBytes {
+                    bytes: br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8"><rect width="12" height="8"/></svg>"#.to_vec(),
+                    media_type: Some("image/svg+xml".into()),
+                    reveal_path: None,
+                    file_stamp: None,
+                })
+            }));
+
+            panel.sync(Vec::new(), vec![prompt], Vec::new(), cx);
+
+            panel
+        });
+
+        visual.run_until_parked();
+
+        assert_eq!(image_cache_stats().entries, 0);
+        assert_eq!(image_cache_stats().in_flight, 0);
+
+        let load = visual
+            .debug_bounds("question-md-q-f-ext-img-load-0")
+            .unwrap();
+
+        visual.simulate_click(load.center(), Modifiers::none());
+        visual.run_until_parked();
+
+        assert!(peek_image_dimensions(&source).is_some());
+        assert_eq!(image_cache_stats().entries, 1);
+        assert_eq!(image_cache_stats().in_flight, 0);
+    }
+
+    #[gpui::test]
+    fn question_renders_uncached_mermaid_and_switches_to_source_and_back(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            nmd_ui::init(cx, WindowAppearance::Light);
+            UiLocale::init(cx, ResolvedLocale::En);
+            crate::clear_mermaid_cache(cx);
+        });
+
+        let prompt = question_with_markdown("~~~mermaid\nflowchart LR\nA-->B\n~~~");
 
         let (_panel, visual) = cx.add_window_view(move |_window, cx| {
             let mut panel = PromptCardsPanel::new(PromptCardsPanelStyle::Composer, cx);

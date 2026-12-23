@@ -174,8 +174,15 @@ impl SubagentSheet {
         let metadata_bar =
             cx.new(|cx| SubagentMetadataBar::new(initial_summary.clone(), window_visible, cx));
 
-        let prompt_cards =
-            cx.new(|cx| PromptCardsPanel::new(PromptCardsPanelStyle::SubagentSheet, cx));
+        let prompt_cards = cx.new(|cx| {
+            let mut panel = PromptCardsPanel::new(PromptCardsPanelStyle::SubagentSheet, cx);
+
+            if let Some(loader) = init.image_loader {
+                panel.set_image_loader(loader);
+            }
+
+            panel
+        });
 
         let prompt_cards_sub =
             cx.subscribe(&prompt_cards, |_this, _panel, event, cx| match event {

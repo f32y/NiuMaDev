@@ -120,7 +120,7 @@ impl SideChatPane {
             let mut view = ChatView::new(chat_id.clone(), init.workspace_name, chat_width, cx);
 
             view.set_workspace_root(init.workspace_root);
-            view.set_image_loader(image_loader);
+            view.set_image_loader(image_loader.clone());
             view.set_html_loader(html_loader);
             view.set_render_window(Some(init.window_handle));
             view.set_display_refresh_interval(init.display_refresh_interval);
@@ -171,8 +171,13 @@ impl SideChatPane {
             }
         });
 
-        let prompt_cards =
-            cx.new(|cx| PromptCardsPanel::new(PromptCardsPanelStyle::SubagentSheet, cx));
+        let prompt_cards = cx.new(|cx| {
+            let mut panel = PromptCardsPanel::new(PromptCardsPanelStyle::SubagentSheet, cx);
+
+            panel.set_image_loader(image_loader);
+
+            panel
+        });
 
         let prompt_cards_sub = cx.subscribe(&prompt_cards, |this, _panel, event, cx| {
             this.handle_prompt_cards_event(event, cx);

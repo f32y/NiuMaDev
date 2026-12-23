@@ -25,6 +25,7 @@ use super::question_state::{
 };
 use super::url_card::{is_safe_http_url, render_url_card};
 use super::{OTHER_OPTION_SENTINEL, PlanHeightChangeFn, PromptSubagentContext};
+use crate::image_cache::ImageByteLoader;
 
 const COMPOSER_QUESTION_DISCLOSURE_KEY: &str = "composer-question";
 const SUBAGENT_QUESTION_DISCLOSURE_KEY: &str = "subagent-sheet-question";
@@ -72,6 +73,7 @@ enum QuestionFocusRequest {
 
 pub struct PromptCardsPanel {
     style: PromptCardsPanelStyle,
+    pub(super) image_loader: Option<ImageByteLoader>,
     pending_permissions: Vec<PermissionPrompt>,
     pending_questions: Vec<QuestionPrompt>,
     pending_url_elicitations: Vec<UrlPrompt>,
@@ -102,6 +104,7 @@ impl PromptCardsPanel {
 
         Self {
             style,
+            image_loader: None,
             pending_permissions: Vec::new(),
             pending_questions: Vec::new(),
             pending_url_elicitations: Vec::new(),
@@ -117,6 +120,10 @@ impl PromptCardsPanel {
             pending_question_focus: None,
             _subscriptions: vec![theme_sub, locale_sub],
         }
+    }
+
+    pub fn set_image_loader(&mut self, loader: ImageByteLoader) {
+        self.image_loader = Some(loader);
     }
 
     fn active_question(&self) -> Option<&QuestionPrompt> {
