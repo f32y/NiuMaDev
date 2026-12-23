@@ -156,6 +156,7 @@ pub(crate) struct WorkspaceView {
     last_drawer_height_revision: u64,
     last_right_panel_revision: u64,
     last_right_panel_width_revision: u64,
+    last_provider_models_refreshing_revision: u64,
     active_terminal_id: Option<TerminalId>,
     chat_states: HashMap<ChatId, ChatWorkspaceState>,
     next_trust_check_gen: u64,
@@ -190,6 +191,7 @@ impl WorkspaceView {
             last_drawer_height_revision,
             last_right_panel_revision,
             last_right_panel_width_revision,
+            last_provider_models_refreshing_revision,
             right_panel_sizing,
         ) = {
             let s = store.read(cx);
@@ -200,6 +202,7 @@ impl WorkspaceView {
                 s.drawer_height_revision(),
                 s.right_panel_revision(),
                 s.right_panel_width_revision(),
+                s.provider_models_refreshing_revision(),
                 s.right_panel_sizing(),
             )
         };
@@ -247,6 +250,7 @@ impl WorkspaceView {
                 live_drawer_height,
                 right_panel_rev,
                 right_width_rev,
+                models_refreshing_rev,
                 live_right_sizing,
             ) = {
                 let s = store.read(cx);
@@ -257,6 +261,7 @@ impl WorkspaceView {
                     s.terminal_drawer_height(),
                     s.right_panel_revision(),
                     s.right_panel_width_revision(),
+                    s.provider_models_refreshing_revision(),
                     s.right_panel_sizing(),
                 )
             };
@@ -298,6 +303,12 @@ impl WorkspaceView {
                     }
                 }
 
+                if models_refreshing_rev != this.last_provider_models_refreshing_revision {
+                    this.last_provider_models_refreshing_revision = models_refreshing_rev;
+
+                    this.sync_composer_models_refreshing(cx);
+                }
+
                 if should_notify {
                     cx.notify();
                 }
@@ -308,10 +319,14 @@ impl WorkspaceView {
             let right_panel_rev_changed = right_panel_rev != this.last_right_panel_revision;
             let right_width_changed = !this.right_panel_sizing.approx_eq(live_right_sizing);
 
+            let models_refreshing_rev_changed =
+                models_refreshing_rev != this.last_provider_models_refreshing_revision;
+
             this.last_data_revision = data_rev;
             this.last_drawer_height_revision = drawer_rev;
             this.last_right_panel_revision = right_panel_rev;
             this.last_right_panel_width_revision = right_width_rev;
+            this.last_provider_models_refreshing_revision = models_refreshing_rev;
 
             if right_width_changed {
                 this.right_panel_sizing = live_right_sizing;
@@ -434,6 +449,10 @@ impl WorkspaceView {
 
                 if right_panel_rev_changed && this.sync_right_panel_visibility(store.read(cx)) {
                     should_notify = true;
+                }
+
+                if models_refreshing_rev_changed {
+                    this.sync_composer_models_refreshing(cx);
                 }
 
                 if should_notify {
@@ -562,6 +581,7 @@ impl WorkspaceView {
             last_drawer_height_revision,
             last_right_panel_revision,
             last_right_panel_width_revision,
+            last_provider_models_refreshing_revision,
             active_terminal_id: None,
             chat_states: HashMap::new(),
             next_trust_check_gen: 0,
@@ -2200,6 +2220,22 @@ impl WorkspaceView {
                 cx,
             );
         }
+    }
+
+    fn sync_composer_models_refreshing(&mut self, cx: &mut Context<Self>) {
+        let refreshing = {
+            let store = self.store.read(cx);
+
+            self.last_slice.active_chat.as_ref().is_some_and(|chat| {
+                store
+                    .provider_by_id(&chat.provider_id)
+                    .is_some_and(|provider| store.is_provider_models_refreshing(&provider.id))
+            })
+        };
+
+        self.composer.update(cx, |composer, cx| {
+            composer.set_models_refreshing(refreshing, cx);
+        });
     }
 
     fn build_composer_session_state(

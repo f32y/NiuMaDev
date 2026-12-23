@@ -1473,6 +1473,18 @@ impl ComposerView {
         self.session.is_live
     }
 
+    pub fn set_models_refreshing(&mut self, refreshing: bool, cx: &mut Context<Self>) {
+        if self.session.models_refreshing == refreshing {
+            return;
+        }
+
+        self.session.models_refreshing = refreshing;
+
+        self.sync_model_picker(cx);
+
+        cx.notify();
+    }
+
     pub fn sync_session(&mut self, next: ComposerSessionState, cx: &mut Context<Self>) {
         if self.session != next {
             let prev_usage_visible = is_context_usage_visible(self.session.usage);

@@ -1196,9 +1196,7 @@ impl AppState {
         };
 
         if changed {
-            self.providers_revision = self.providers_revision.wrapping_add(1);
-
-            self.notify_changed(StateChange::SETTINGS, cx);
+            self.notify_changed(StateChange::PROVIDER_MODELS_REFRESHING, cx);
         }
     }
 
@@ -1271,7 +1269,9 @@ impl AppState {
         notice: Option<ProviderModelNotice>,
         cx: &mut Context<Self>,
     ) {
-        let mut settings_changed = self.refreshing_model_providers.remove(&provider_id);
+        let refreshing_changed = self.refreshing_model_providers.remove(&provider_id);
+
+        let mut models_changed = false;
 
         if let Some(discovered) = models
             && !discovered.is_empty()
@@ -1280,23 +1280,32 @@ impl AppState {
             self.provider_model_caches
                 .insert(provider_id.clone(), discovered);
 
-            settings_changed = true;
+            models_changed = true;
         }
 
         let notice_changed = self.apply_provider_model_notice_change(&provider_id, notice);
 
-        if settings_changed {
+        if models_changed {
             self.providers_revision = self.providers_revision.wrapping_add(1);
         }
 
-        let change = match (settings_changed, notice_changed) {
-            (true, true) => StateChange::SETTINGS.union(StateChange::PROVIDER_MODEL_NOTICES),
-            (true, false) => StateChange::SETTINGS,
-            (false, true) => StateChange::PROVIDER_MODEL_NOTICES,
-            (false, false) => return,
-        };
+        let mut change = StateChange::EMPTY;
 
-        self.notify_changed(change, cx);
+        if models_changed {
+            change = change.union(StateChange::SETTINGS);
+        }
+
+        if refreshing_changed {
+            change = change.union(StateChange::PROVIDER_MODELS_REFRESHING);
+        }
+
+        if notice_changed {
+            change = change.union(StateChange::PROVIDER_MODEL_NOTICES);
+        }
+
+        if !change.is_empty() {
+            self.notify_changed(change, cx);
+        }
     }
 
     fn ensure_valid_default_provider(&mut self) {

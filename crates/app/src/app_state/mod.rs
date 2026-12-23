@@ -284,6 +284,8 @@ pub struct PendingChatJump {
 pub(super) struct StateChange(u16);
 
 impl StateChange {
+    pub(super) const EMPTY: Self = Self(0);
+
     pub(super) const SETTINGS: Self = Self(1 << 0);
 
     pub(super) const CHATS_CATALOG: Self = Self(1 << 1);
@@ -302,7 +304,13 @@ impl StateChange {
 
     pub(super) const PROVIDER_STATUS: Self = Self(1 << 8);
 
-    pub(super) const ALL: Self = Self(0b0001_1111_1111);
+    pub(super) const PROVIDER_MODELS_REFRESHING: Self = Self(1 << 9);
+
+    pub(super) const ALL: Self = Self(0b0011_1111_1111);
+
+    pub(super) const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
 
     pub(super) const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -330,6 +338,7 @@ pub struct AppState {
     provider_model_notices: BTreeMap<ProviderId, ProviderModelNotice>,
     provider_model_notices_revision: u64,
     refreshing_model_providers: HashSet<ProviderId>,
+    provider_models_refreshing_revision: u64,
     provider_statuses: BTreeMap<ProviderId, ProviderStatusSnapshot>,
     providers_last_checked_ms: Option<u64>,
     provider_status_revision: u64,
@@ -617,6 +626,7 @@ impl AppState {
             provider_model_notices: BTreeMap::new(),
             provider_model_notices_revision: 0,
             refreshing_model_providers: HashSet::new(),
+            provider_models_refreshing_revision: 0,
             provider_statuses: BTreeMap::new(),
             providers_last_checked_ms: None,
             provider_status_revision: 0,
@@ -803,6 +813,12 @@ impl AppState {
     /// change. Isolated from `data_revision`, `settings_revision`, and `providers_revision`.
     pub fn provider_status_revision(&self) -> u64 {
         self.provider_status_revision
+    }
+
+    /// Monotonic revision incremented when a provider starts or finishes background model discovery.
+    /// Isolated from `data_revision`, `settings_revision`, and `providers_revision`.
+    pub fn provider_models_refreshing_revision(&self) -> u64 {
+        self.provider_models_refreshing_revision
     }
 
     pub fn provider_quotas(&self) -> &BTreeMap<ProviderId, ProviderQuotaSnapshot> {
@@ -1933,7 +1949,8 @@ impl AppState {
         const ISOLATED_REVISIONS: u16 = StateChange::QUOTA.0
             | StateChange::TOKEN_USAGE.0
             | StateChange::PROVIDER_MODEL_NOTICES.0
-            | StateChange::PROVIDER_STATUS.0;
+            | StateChange::PROVIDER_STATUS.0
+            | StateChange::PROVIDER_MODELS_REFRESHING.0;
 
         if (change.0 & !ISOLATED_REVISIONS) != 0 {
             self.data_revision = self.data_revision.wrapping_add(1);
@@ -1966,6 +1983,11 @@ impl AppState {
 
         if change.contains(StateChange::PROVIDER_STATUS) {
             self.provider_status_revision = self.provider_status_revision.wrapping_add(1);
+        }
+
+        if change.contains(StateChange::PROVIDER_MODELS_REFRESHING) {
+            self.provider_models_refreshing_revision =
+                self.provider_models_refreshing_revision.wrapping_add(1);
         }
     }
 
@@ -2153,7 +2175,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        AppState, HIDDEN_PUBLISHER_COALESCE_MS, effective_coalesce_ms,
+        AppState, HIDDEN_PUBLISHER_COALESCE_MS, ProviderModelNotice, effective_coalesce_ms,
         publisher_coalesce_ms_for_display,
     };
     use crate::app_runtime::AppRuntime;
@@ -3127,5 +3149,90 @@ mod tests {
         assert_eq!(after_reprobe.1, after_first.1);
         assert_eq!(after_reprobe.2, after_first.2);
         assert_eq!(after_reprobe.3, after_first.3 + 1);
+    }
+
+    #[gpui::test]
+    async fn provider_models_refreshing_is_isolated_from_data_and_settings_revisions(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = TempDir::new().unwrap();
+        let bridge = AppRuntime::open_in_memory(dir.path()).unwrap();
+        let hydrated = bridge.hydrate_initial_state().unwrap();
+
+        let store = cx.update(|cx| {
+            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
+        });
+
+        let provider_id = store.read_with(cx, |s, _| s.providers()[0].id.clone());
+
+        let snapshot_revs = |s: &AppState| {
+            (
+                s.data_revision(),
+                s.settings_revision(),
+                s.providers_revision(),
+                s.provider_models_refreshing_revision(),
+                s.provider_model_notices_revision(),
+            )
+        };
+
+        let base = store.read_with(cx, |s, _| snapshot_revs(s));
+
+        // Toggling refreshing state advances only provider_models_refreshing_revision.
+        store.update(cx, |s, cx| {
+            s.set_provider_models_refreshing(provider_id.clone(), true, cx);
+        });
+
+        let after_start = store.read_with(cx, |s, _| snapshot_revs(s));
+
+        assert_eq!(after_start.0, base.0);
+        assert_eq!(after_start.1, base.1);
+        assert_eq!(after_start.2, base.2);
+        assert_eq!(after_start.3, base.3 + 1);
+        assert_eq!(after_start.4, base.4);
+
+        // Completing a refresh with no model changes keeps data/settings/providers unchanged.
+        store.update(cx, |s, cx| {
+            s.complete_provider_models_refresh(
+                provider_id.clone(),
+                None,
+                Some(ProviderModelNotice::FetchError("network error".to_string())),
+                cx,
+            );
+        });
+
+        let after_empty_finish = store.read_with(cx, |s, _| snapshot_revs(s));
+
+        assert_eq!(after_empty_finish.0, after_start.0);
+        assert_eq!(after_empty_finish.1, after_start.1);
+        assert_eq!(after_empty_finish.2, after_start.2);
+        assert_eq!(after_empty_finish.3, after_start.3 + 1);
+        assert_eq!(after_empty_finish.4, after_start.4 + 1);
+
+        // Completing a refresh with new models advances data, settings, and providers revisions.
+        let model = DiscoveredProviderModel {
+            slug: "model-next".to_string(),
+            name: "Model Next".to_string(),
+            description: None,
+            is_default: Some(true),
+            options: None,
+        };
+
+        store.update(cx, |s, cx| {
+            s.set_provider_models_refreshing(provider_id.clone(), true, cx);
+        });
+
+        let before_models = store.read_with(cx, |s, _| snapshot_revs(s));
+
+        store.update(cx, |s, cx| {
+            s.complete_provider_models_refresh(provider_id.clone(), Some(vec![model]), None, cx);
+        });
+
+        let after_models = store.read_with(cx, |s, _| snapshot_revs(s));
+
+        assert_eq!(after_models.0, before_models.0 + 1);
+        assert_eq!(after_models.1, before_models.1 + 1);
+        assert_eq!(after_models.2, before_models.2 + 1);
+        assert_eq!(after_models.3, before_models.3 + 1);
+        assert_eq!(after_models.4, before_models.4 + 1);
     }
 }
