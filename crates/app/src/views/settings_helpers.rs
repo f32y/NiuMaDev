@@ -192,7 +192,9 @@ pub(super) fn enum_segmented_control<T: Copy + PartialEq + 'static>(
     let values: Vec<T> = items.iter().map(|(value, _)| *value).collect();
 
     SegmentedControl::new(id, options, selected).on_select(move |&index, window, cx| {
-        if let Some(&value) = values.get(index) {
+        if let Some(&value) = values.get(index)
+            && value != current
+        {
             on_change(value, window, cx);
         }
     })

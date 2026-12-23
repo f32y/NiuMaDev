@@ -526,13 +526,17 @@ impl Render for ShortcutsSettingsPanel {
                             |this, &index: &usize, _window, cx| {
                                 this.stop_recording(cx);
 
-                                this.filter = match index {
+                                let next = match index {
                                     1 => ShortcutFilter::Modified,
                                     2 => ShortcutFilter::Conflicts,
                                     _ => ShortcutFilter::All,
                                 };
 
-                                cx.notify();
+                                if this.filter != next {
+                                    this.filter = next;
+
+                                    cx.notify();
+                                }
                             },
                         )),
                     )

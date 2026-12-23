@@ -1477,9 +1477,11 @@ impl Render for McpSettingsPanel {
 
             scope_pills =
                 scope_pills.child(btn.on_click(cx.listener(move |this, _event, _window, cx| {
-                    this.scope_filter = filter.clone();
+                    if this.scope_filter != filter {
+                        this.scope_filter = filter.clone();
 
-                    cx.notify();
+                        cx.notify();
+                    }
                 })));
         }
 

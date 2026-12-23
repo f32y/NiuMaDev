@@ -1661,13 +1661,17 @@ impl TerminalAppearanceSection {
                         .on_select(cx.listener(
                             |this, &idx, _window, cx| {
                                 if let Some(ed) = this.editor.as_mut() {
-                                    ed.appearance = if idx == 0 {
+                                    let next = if idx == 0 {
                                         ThemeAppearance::Light
                                     } else {
                                         ThemeAppearance::Dark
                                     };
 
-                                    cx.notify();
+                                    if ed.appearance != next {
+                                        ed.appearance = next;
+
+                                        cx.notify();
+                                    }
                                 }
                             },
                         )),
