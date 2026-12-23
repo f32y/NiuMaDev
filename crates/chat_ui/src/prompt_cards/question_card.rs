@@ -4,7 +4,7 @@ use std::f32::consts::PI;
 use std::rc::Rc;
 
 use gpui::{
-    AnimationExt, AnimationPhase, AnyElement, App, ClickEvent, Entity, FontWeight, Hsla,
+    AnimationExt, AnimationPhase, AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla,
     InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString, SpringAnimation,
     StatefulInteractiveElement, Styled, Transformation, Window, div, px, radians, svg,
 };
@@ -21,8 +21,12 @@ use super::question_state::{
 use super::url_card::is_safe_http_url;
 use super::{
     ChoicePickFn, CollapsedToggleFn, CopyCodeFn, OTHER_OPTION_SENTINEL, PlanHeightChangeFn,
-    PromptSubagentContext, StepSelectFn, WindowActionFn, prompt_card_shell, render_subagent_pill,
+    PromptCardsPanel, PromptSubagentContext, StepSelectFn, WindowActionFn, prompt_card_shell,
+    render_subagent_pill,
 };
+use crate::highlight::dispatch_highlight_requests;
+use crate::math::dispatch_math_requests;
+use crate::mermaid::dispatch_mermaid_requests;
 use crate::{MarkdownPendingRequests, MarkdownRenderContext, render_markdown_blocks};
 
 /// Animated disclosure visibility state for `QuestionPromptCard`'s collapsible body.
@@ -82,7 +86,7 @@ pub fn render_question_card(
     disclosure: QuestionDisclosureState,
     handlers: QuestionCardHandlers,
     subagent_ctx: &PromptSubagentContext,
-    cx: &App,
+    cx: &mut Context<PromptCardsPanel>,
 ) -> AnyElement {
     let theme = cx.theme();
     let surface = theme.elevated_surface();
@@ -464,6 +468,8 @@ pub fn render_question_card(
         cx,
     ));
 
+    let theme = cx.theme();
+
     body = body.child(render_active_question_controls(
         active_field,
         draft,
@@ -665,7 +671,7 @@ fn render_question_prompt_markdown(
     field: &QuestionField,
     draft: &QuestionDraftState,
     on_copy_code: CopyCodeFn,
-    cx: &App,
+    cx: &mut Context<PromptCardsPanel>,
 ) -> AnyElement {
     let Some(blocks) = draft.prompt_blocks.get(&field.id) else {
         return div()
@@ -705,6 +711,9 @@ fn render_question_prompt_markdown(
         math: &mut pending_math,
     };
 
+    let request_id = prompt.question_request_id.clone();
+    let panel = cx.weak_entity();
+
     let md_ctx = MarkdownRenderContext {
         row_key: &row_key,
         workspace_root: None,
@@ -712,15 +721,19 @@ fn render_question_prompt_markdown(
         auto_load_external_images: false,
         message_image_gallery: None,
         resolved_markdown_images: None,
-        expanded_code_blocks: &draft.expanded_code_blocks,
-        markdown_view_toggles: None,
+        expanded_code_blocks: &Default::default(),
+        markdown_view_toggles: Some(&draft.markdown_view_toggles),
         table_col_widths: None,
         selection: None,
         stream_fade: None,
         stable_block_count: blocks.len(),
         on_copy_code: Some(on_copy_code),
         on_toggle_code_expand: None,
-        on_toggle_markdown_view: None,
+        on_toggle_markdown_view: Some(Rc::new(move |key, _window, cx| {
+            let _ = panel.update(cx, |panel, cx| {
+                panel.toggle_question_markdown(&request_id, key, cx)
+            });
+        })),
         on_resize_table_columns: None,
         on_open_image: None,
         on_image_context_menu: None,
@@ -736,7 +749,27 @@ fn render_question_prompt_markdown(
         on_html_preview_action: None,
     };
 
-    render_markdown_blocks(blocks, &md_ctx, &mut pending, cx)
+    let body = render_markdown_blocks(blocks, &md_ctx, &mut pending, cx);
+
+    if !pending_mermaid.is_empty() || !pending_math.is_empty() || !pending_highlights.is_empty() {
+        let panel = cx.weak_entity();
+
+        cx.defer(move |cx| {
+            if !pending_mermaid.is_empty() {
+                dispatch_mermaid_requests(pending_mermaid, panel.clone(), cx);
+            }
+
+            if !pending_math.is_empty() {
+                dispatch_math_requests(pending_math, panel.clone(), cx);
+            }
+
+            if !pending_highlights.is_empty() {
+                dispatch_highlight_requests(pending_highlights, panel, cx);
+            }
+        });
+    }
+
+    body
 }
 
 fn render_active_question_controls(

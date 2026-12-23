@@ -72,7 +72,7 @@ pub struct QuestionDraftState {
     focus_handle: FocusHandle,
     pub(super) fields: HashMap<String, QuestionFieldDraft>,
     pub(super) prompt_blocks: HashMap<String, Vec<MarkdownBlock>>,
-    pub(super) expanded_code_blocks: HashSet<SharedString>,
+    pub(super) markdown_view_toggles: HashSet<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -241,7 +241,7 @@ impl QuestionDraftState {
             focus_handle,
             fields,
             prompt_blocks,
-            expanded_code_blocks: HashSet::new(),
+            markdown_view_toggles: HashSet::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -889,6 +889,81 @@ mod tests {
             max_items: (kind == QuestionFieldKind::MultiSelect).then_some(2),
             min_length: (kind == QuestionFieldKind::SingleSelect).then_some(3),
         }
+    }
+
+    #[gpui::test]
+    fn question_renders_uncached_mermaid_and_switches_to_source_and_back(cx: &mut TestAppContext) {
+        use crate::{PromptCardsPanel, PromptCardsPanelStyle};
+        use gpui::Modifiers;
+
+        cx.update(|cx| {
+            nmd_ui::init(cx, WindowAppearance::Light);
+            UiLocale::init(cx, ResolvedLocale::En);
+            crate::clear_mermaid_cache(cx);
+        });
+
+        let mut field = choice_field("f", QuestionFieldKind::SingleSelect);
+
+        field.prompt = "~~~mermaid\nflowchart LR\nA-->B\n~~~".into();
+
+        let prompt = QuestionPrompt {
+            question_request_id: "q".into(),
+            source: QuestionPromptSource::ElicitationForm,
+            delivery_mode: QuestionPromptDeliveryMode::Blocking,
+            source_message_id: None,
+            tool_call_id: None,
+            message: None,
+            questions: vec![field],
+            subagent_id: None,
+            subagent_label: None,
+        };
+
+        let (_panel, visual) = cx.add_window_view(move |_window, cx| {
+            let mut panel = PromptCardsPanel::new(PromptCardsPanelStyle::Composer, cx);
+
+            panel.sync(Vec::new(), vec![prompt], Vec::new(), cx);
+
+            panel
+        });
+
+        visual.run_until_parked();
+
+        assert!(
+            visual
+                .debug_bounds("question-md-q-f-mermaid-img-0")
+                .is_some()
+        );
+
+        let code = visual
+            .debug_bounds("question-md-q-f-mermaid-code-tab-0")
+            .unwrap();
+
+        visual.simulate_click(code.center(), Modifiers::none());
+        visual.run_until_parked();
+
+        assert!(
+            visual
+                .debug_bounds("question-md-q-f-mermaid-img-0")
+                .is_none()
+        );
+        assert!(
+            visual
+                .debug_bounds("question-md-q-f-code-0-mermaid-code-scroll")
+                .is_some()
+        );
+
+        let diagram = visual
+            .debug_bounds("question-md-q-f-mermaid-diagram-tab-0")
+            .unwrap();
+
+        visual.simulate_click(diagram.center(), Modifiers::none());
+        visual.run_until_parked();
+
+        assert!(
+            visual
+                .debug_bounds("question-md-q-f-mermaid-img-0")
+                .is_some()
+        );
     }
 
     #[gpui::test]

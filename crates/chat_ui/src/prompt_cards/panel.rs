@@ -1181,7 +1181,29 @@ impl PromptCardsPanel {
         cx.notify();
     }
 
-    fn build_cards(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn toggle_question_markdown(
+        &mut self,
+        request_id: &str,
+        key: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self
+            .active_draft_mut()
+            .filter(|draft| draft.request_id() == request_id)
+        else {
+            return;
+        };
+
+        if !draft.markdown_view_toggles.remove(&key) {
+            draft.markdown_view_toggles.insert(key);
+        }
+
+        self.snooze_active_optional_countdown_quiet();
+
+        cx.notify();
+    }
+
+    fn build_cards(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut cards = Vec::new();
 
         let entity = cx.entity().clone();
