@@ -4059,3 +4059,177 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
         .reopen_async_question("msg-1")
         .expect("failed queued start must release reservation");
 }
+
+#[test]
+fn async_question_reply_validation_covers_all_field_kinds_and_skipped_optional_receipts() {
+    use std::collections::{BTreeMap, HashSet};
+
+    use nmd_chat_core::{
+        async_question_replies_to_receipt_entries, format_async_question_reply_display,
+        format_async_question_reply_message, is_async_question_message_answered,
+        parse_async_question_reply_message, record_answered_async_question_replies,
+    };
+    use nmd_protocol::chat::{
+        QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptDeliveryMode,
+        QuestionPromptSource,
+    };
+    use serde_json::json;
+
+    use super::interactions::build_async_question_reply_entries;
+
+    let make_field = |id: &str, kind: QuestionFieldKind, required: bool| QuestionField {
+        id: id.into(),
+        header: None,
+        prompt: format!("Prompt {id}"),
+        input_kind: kind,
+        options: Vec::new(),
+        required,
+        allow_other: false,
+        other_field_id: None,
+        other_placeholder: None,
+        default_value: None,
+        min_length: None,
+        min_items: None,
+        max_items: None,
+    };
+
+    let make_prompt = |questions: Vec<QuestionField>| QuestionPrompt {
+        question_request_id: "async-msg:batch-1".into(),
+        source: QuestionPromptSource::AsyncMessage,
+        delivery_mode: QuestionPromptDeliveryMode::Async,
+        source_message_id: Some("batch-1".into()),
+        tool_call_id: None,
+        message: None,
+        questions,
+        subagent_id: None,
+        subagent_label: None,
+    };
+
+    // 1. MultiSelect rejects non-array, non-string items, and all-blank string arrays.
+    let multi = make_prompt(vec![make_field("m", QuestionFieldKind::MultiSelect, true)]);
+
+    for invalid in [
+        json!("a"),
+        json!(false),
+        json!(1),
+        json!({"k": "v"}),
+        json!([null]),
+        json!([1]),
+        json!(["", "  "]),
+    ] {
+        let answers = BTreeMap::from([("m".into(), invalid)]);
+
+        assert_eq!(
+            build_async_question_reply_entries("batch-1", &multi, &answers)
+                .unwrap_err()
+                .code(),
+            DomainErrorCode::InvalidRequest
+        );
+    }
+
+    // 2. Boolean, Integer, and Number reject mismatched JSON types.
+    let typed = make_prompt(vec![
+        make_field("b", QuestionFieldKind::Boolean, true),
+        make_field("i", QuestionFieldKind::Integer, true),
+        make_field("n", QuestionFieldKind::Number, true),
+    ]);
+
+    for (key, bad_val) in [
+        ("b", json!("true")),
+        ("b", json!([true])),
+        ("i", json!(1.5)),
+        ("i", json!("2")),
+        ("n", json!("3.5")),
+        ("n", json!({})),
+    ] {
+        let mut answers = BTreeMap::from([
+            ("b".into(), json!(true)),
+            ("i".into(), json!(42)),
+            ("n".into(), json!(3.5)),
+        ]);
+
+        answers.insert(key.into(), bad_val);
+
+        assert_eq!(
+            build_async_question_reply_entries("batch-1", &typed, &answers)
+                .unwrap_err()
+                .code(),
+            DomainErrorCode::InvalidRequest
+        );
+    }
+
+    let valid_typed = BTreeMap::from([
+        ("b".into(), json!(false)),
+        ("i".into(), json!(42)),
+        ("n".into(), json!(3.5)),
+    ]);
+
+    let typed_entries = build_async_question_reply_entries("batch-1", &typed, &valid_typed)
+        .expect("valid typed answers");
+
+    assert_eq!(typed_entries[0].answer, "false");
+    assert_eq!(typed_entries[1].answer, "42");
+    assert_eq!(typed_entries[2].answer, "3.5");
+
+    // 3. Skipping an optional field still records its questionItemId so reload marks batch answered.
+    let mut multi_opt = make_field("q_0", QuestionFieldKind::MultiSelect, true);
+
+    multi_opt.options = vec![
+        QuestionOption {
+            id: "a".into(),
+            label: "Alpha".into(),
+            description: None,
+            recommended: None,
+        },
+        QuestionOption {
+            id: "b".into(),
+            label: "Beta".into(),
+            description: None,
+            recommended: None,
+        },
+    ];
+
+    let optional_prompt = make_prompt(vec![
+        multi_opt,
+        make_field("q_1", QuestionFieldKind::Text, false),
+    ]);
+
+    let answers = BTreeMap::from([("q_0".into(), json!(["a", " ", "b"]))]);
+
+    let entries = build_async_question_reply_entries("batch-1", &optional_prompt, &answers)
+        .expect("optional skipped field should succeed");
+
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].answer, "Alpha, Beta");
+    assert_eq!(entries[1].answer, "");
+
+    let reply_message = format_async_question_reply_message(&entries);
+    let parsed = parse_async_question_reply_message(&reply_message).expect("round-trip");
+
+    let mut answered = HashSet::new();
+
+    record_answered_async_question_replies(&mut answered, &parsed);
+
+    assert!(is_async_question_message_answered(&answered, "batch-1", 2));
+
+    let receipts = async_question_replies_to_receipt_entries(&parsed);
+
+    assert_eq!(receipts[0].answer, "Alpha, Beta");
+    assert_eq!(receipts[0].skipped, None);
+    assert_eq!(receipts[1].answer, "");
+    assert_eq!(receipts[1].skipped, Some(true));
+    assert_eq!(
+        format_async_question_reply_display(&parsed),
+        "> Prompt q_0\n\nAlpha, Beta"
+    );
+
+    // 4. All-optional prompt still rejects a completely empty submission.
+    let all_optional = make_prompt(vec![make_field("opt", QuestionFieldKind::Text, false)]);
+
+    assert_eq!(
+        build_async_question_reply_entries("batch-1", &all_optional, &BTreeMap::new())
+            .unwrap_err()
+            .code(),
+        DomainErrorCode::InvalidRequest
+    );
+}

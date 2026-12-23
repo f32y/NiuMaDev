@@ -183,7 +183,11 @@ pub fn parse_user_message_async_question_replies(
 pub fn format_async_question_reply_display(entries: &[AsyncQuestionReplyEntry]) -> String {
     entries
         .iter()
-        .map(|entry| format!("> {}\n\n{}", entry.question, entry.answer))
+        .filter_map(|entry| {
+            let answer = entry.answer.trim();
+
+            (!answer.is_empty()).then(|| format!("> {}\n\n{answer}", entry.question))
+        })
         .collect::<Vec<_>>()
         .join("\n\n")
 }

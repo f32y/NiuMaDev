@@ -700,22 +700,16 @@ pub(super) fn build_async_question_reply_entries(
     let incomplete = || ChatError::invalid_request("Complete every question before submitting");
 
     let mut entries = Vec::with_capacity(prompt.questions.len());
+    let mut any_answered = false;
 
     for (idx, field) in prompt.questions.iter().enumerate() {
-        // Formatting arrays and objects as text would make an invalid reply look complete.
-        let invalid_text = |value: &Value| !value.is_null() && !value.is_string();
+        // Formatting mismatched JSON types as text would make an invalid reply look complete.
+        if let Some(value) = answers.get(&field.id) {
+            validate_async_field_value(field.input_kind, value)?;
+        }
 
-        if (matches!(
-            field.input_kind,
-            QuestionFieldKind::Text | QuestionFieldKind::SingleSelect
-        ) && answers.get(&field.id).is_some_and(invalid_text))
-            || field
-                .other_field_id
-                .as_ref()
-                .and_then(|id| answers.get(id))
-                .is_some_and(invalid_text)
-        {
-            return Err(ChatError::invalid_request("Question answer must be text"));
+        if let Some(other_value) = field.other_field_id.as_ref().and_then(|id| answers.get(id)) {
+            validate_async_field_value(QuestionFieldKind::Text, other_value)?;
         }
 
         let (primary_answer, write_in_answer, _has_primary) =
@@ -729,14 +723,16 @@ pub(super) fn build_async_question_reply_entries(
 
         let trimmed = answer_text.trim();
 
-        if trimmed.is_empty() {
-            if field.required {
-                return Err(incomplete());
-            }
-
-            continue;
+        if trimmed.is_empty() && field.required {
+            return Err(incomplete());
         }
 
+        if !trimmed.is_empty() {
+            any_answered = true;
+        }
+
+        // Emit an empty receipt entry for skipped optional fields so batch completion checks
+        // still see every question index after transcript reload.
         entries.push(AsyncQuestionReplyEntry {
             question_item_id: async_question_item_id(source_message_id, idx),
             question: field.prompt.clone(),
@@ -744,11 +740,63 @@ pub(super) fn build_async_question_reply_entries(
         });
     }
 
-    if entries.is_empty() {
+    if !any_answered {
         return Err(incomplete());
     }
 
     Ok(entries)
+}
+
+fn validate_async_field_value(kind: QuestionFieldKind, value: &Value) -> Result<(), ChatError> {
+    if value.is_null() {
+        return Ok(());
+    }
+
+    match kind {
+        QuestionFieldKind::Text | QuestionFieldKind::SingleSelect => {
+            if value.is_string() {
+                Ok(())
+            } else {
+                Err(ChatError::invalid_request("Question answer must be text"))
+            }
+        }
+        QuestionFieldKind::MultiSelect => match value {
+            Value::Array(items) if items.iter().all(Value::is_string) => Ok(()),
+            _ => Err(ChatError::invalid_request(
+                "Multi-select question answer must be an array of strings",
+            )),
+        },
+        QuestionFieldKind::Boolean => {
+            if value.is_boolean() {
+                Ok(())
+            } else {
+                Err(ChatError::invalid_request(
+                    "Boolean question answer must be a boolean",
+                ))
+            }
+        }
+        QuestionFieldKind::Integer => {
+            if value
+                .as_number()
+                .is_some_and(|number| number.is_i64() || number.is_u64())
+            {
+                Ok(())
+            } else {
+                Err(ChatError::invalid_request(
+                    "Integer question answer must be an integer",
+                ))
+            }
+        }
+        QuestionFieldKind::Number => {
+            if value.as_f64().is_some_and(f64::is_finite) {
+                Ok(())
+            } else {
+                Err(ChatError::invalid_request(
+                    "Number question answer must be a finite number",
+                ))
+            }
+        }
+    }
 }
 
 fn extract_field_answer_parts(
@@ -787,9 +835,14 @@ pub(super) fn resolve_option_label<'a>(field: &'a QuestionField, raw: &'a str) -
 pub(super) fn format_field_answer(field: &QuestionField, value: &Value) -> String {
     match value {
         Value::String(text) => resolve_option_label(field, text).to_string(),
+        Value::Bool(flag) => {
+            resolve_option_label(field, if *flag { "true" } else { "false" }).to_string()
+        }
         Value::Array(items) => items
             .iter()
             .map(|item| format_field_answer(field, item))
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
             .join(", "),
         other => other.to_string(),
