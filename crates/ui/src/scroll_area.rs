@@ -1,10 +1,64 @@
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
-    ScrollDelta, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, point, px,
+    AnyElement, App, ElementId, EntityId, InteractiveElement, IntoElement, ParentElement, Pixels,
+    RenderOnce, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, point, px,
 };
 
 use crate::scrollbar::{SCROLLBAR_TRACK_WIDTH, Scrollbar};
+
+const HORIZONTAL_WHEEL_LINE_PX: f32 = 28.0;
+
+/// Translates a vertical-only wheel `ScrollEvent` (`dx == 0`, `dy != 0`) into a horizontal
+/// scroll offset update on `handle`, notifying `notify_view` only when the offset changes.
+///
+/// When `require_shift` is `true`, unshifted vertical wheel events are left untouched so
+/// outer vertical scroll containers keep working (e.g. code blocks/tables inside a chat);
+/// when `false`, vertical wheel rolls scroll horizontally directly (e.g. horizontal tab strips).
+/// Native horizontal wheel/trackpad deltas (`dx != 0`) are always left to GPUI's native scroller.
+pub fn apply_vertical_wheel_to_horizontal_scroll(
+    handle: &ScrollHandle,
+    event: &ScrollEvent,
+    require_shift: bool,
+    notify_view: EntityId,
+    cx: &mut App,
+) -> bool {
+    if require_shift && !event.modifiers.shift {
+        return false;
+    }
+
+    let max_x = f32::from(handle.max_offset().x);
+
+    if max_x <= 0.5 {
+        return false;
+    }
+
+    let (dx, dy) = match event.delta {
+        ScrollDelta::Lines(delta) => (
+            delta.x * HORIZONTAL_WHEEL_LINE_PX,
+            delta.y * HORIZONTAL_WHEEL_LINE_PX,
+        ),
+        ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
+    };
+
+    // Native horizontal wheel/trackpad events (and Windows Shift+wheel) already provide `dx`;
+    // only translate vertical-only deltas to avoid double-applying scroll movement.
+    if dx.abs() > 0.01 || dy.abs() <= 0.01 {
+        return false;
+    }
+
+    let current = handle.offset();
+    let next_x = (f32::from(current.x) + dy).clamp(-max_x, 0.0);
+
+    if (next_x - f32::from(current.x)).abs() > 0.01 {
+        handle.set_offset(point(px(next_x), current.y));
+
+        cx.notify(notify_view);
+    }
+
+    cx.stop_propagation();
+
+    true
+}
 
 type DebugSelectorFn = Box<dyn Fn() -> String + 'static>;
 
@@ -328,37 +382,13 @@ impl RenderOnce for HorizontalScrollArea {
             .restrict_scroll_to_axis()
             .track_scroll(&handle)
             .on_scroll(move |event: &ScrollEvent, _window, cx| {
-                if !event.modifiers.shift {
-                    return;
-                }
-
-                let max_x = f32::from(wheel_handle.max_offset().x);
-
-                if max_x <= 0.5 {
-                    return;
-                }
-
-                let (dx, dy) = match event.delta {
-                    ScrollDelta::Lines(delta) => (delta.x * 28.0, delta.y * 28.0),
-                    ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
-                };
-
-                // Native horizontal wheel/trackpad events already provide `dx`; only translate
-                // `Shift + vertical wheel` when the OS/driver reports `dy` without swapping axes.
-                if dx.abs() > 0.01 || dy.abs() <= 0.01 {
-                    return;
-                }
-
-                let current = wheel_handle.offset();
-                let next_x = (f32::from(current.x) + dy).clamp(-max_x, 0.0);
-
-                if (next_x - f32::from(current.x)).abs() > 0.01 {
-                    wheel_handle.set_offset(point(px(next_x), current.y));
-
-                    cx.notify(current_view);
-                }
-
-                cx.stop_propagation();
+                apply_vertical_wheel_to_horizontal_scroll(
+                    &wheel_handle,
+                    event,
+                    true,
+                    current_view,
+                    cx,
+                );
             });
 
         if self.reserve_scrollbar_space && has_overflow {

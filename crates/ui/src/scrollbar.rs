@@ -18,6 +18,9 @@ pub const SCROLLBAR_TRACK_WIDTH: Pixels = px(TRACK_HIT_WIDTH);
 
 const THUMB_WIDTH: f32 = 6.0;
 const THUMB_EDGE_INSET: f32 = 3.0;
+const THIN_TRACK_HIT_WIDTH: f32 = 7.0;
+const THIN_THUMB_WIDTH: f32 = 2.5;
+const THIN_THUMB_EDGE_INSET: f32 = 1.5;
 const TRACK_EDGE_INSET: f32 = 4.0;
 const MIN_THUMB_LENGTH: f32 = 28.0;
 const FADE_IN_SECS: f32 = 0.14;
@@ -438,6 +441,8 @@ pub struct Scrollbar {
     axis: ScrollbarAxis,
     target: ScrollTarget,
     list_vertical_padding: f32,
+    track_hit_width: f32,
+    thumb_width: f32,
     thumb_edge_inset: f32,
     auto_hide_delay: Option<Duration>,
     reveal_on_hover: bool,
@@ -458,6 +463,8 @@ impl Scrollbar {
             axis,
             target,
             list_vertical_padding: 0.0,
+            track_hit_width: TRACK_HIT_WIDTH,
+            thumb_width: THUMB_WIDTH,
             thumb_edge_inset: THUMB_EDGE_INSET,
             auto_hide_delay: None,
             reveal_on_hover: true,
@@ -562,9 +569,20 @@ impl Scrollbar {
         self
     }
 
+    /// Uses an ultra-slim thumb and compact hit track suited for narrow strips such as tab bars.
+    pub fn thin(mut self) -> Self {
+        self.track_hit_width = THIN_TRACK_HIT_WIDTH;
+        self.thumb_width = THIN_THUMB_WIDTH;
+        self.thumb_edge_inset = THIN_THUMB_EDGE_INSET;
+
+        self
+    }
+
     /// Overrides the distance between the thumb and the outer track edge (clamped within the hit track).
     pub fn thumb_edge_inset(mut self, inset: Pixels) -> Self {
-        self.thumb_edge_inset = f32::from(inset).clamp(0.0, TRACK_HIT_WIDTH - THUMB_WIDTH);
+        let max_inset = (self.track_hit_width - self.thumb_width).max(0.0);
+
+        self.thumb_edge_inset = f32::from(inset).clamp(0.0, max_inset);
 
         self
     }
@@ -692,6 +710,8 @@ impl RenderOnce for Scrollbar {
 
         let auto_hide_delay = self.auto_hide_delay;
         let reveal_on_hover = self.reveal_on_hover;
+        let track_hit_width = self.track_hit_width;
+        let thumb_width = self.thumb_width;
         let thumb_edge_inset = self.thumb_edge_inset;
         let scroll_viewport_override = self.scroll_viewport_bounds;
         let scroll_notify_view = self.scroll_notify_view;
@@ -758,17 +778,17 @@ impl RenderOnce for Scrollbar {
                 let thumb_bounds = match axis {
                     ScrollbarAxis::Vertical => Bounds::new(
                         point(
-                            bounds.right() - px(thumb_edge_inset + THUMB_WIDTH),
+                            bounds.right() - px(thumb_edge_inset + thumb_width),
                             thumb_pos,
                         ),
-                        size(px(THUMB_WIDTH), px(thumb_length_f32)),
+                        size(px(thumb_width), px(thumb_length_f32)),
                     ),
                     ScrollbarAxis::Horizontal => Bounds::new(
                         point(
                             thumb_pos,
-                            bounds.bottom() - px(thumb_edge_inset + THUMB_WIDTH),
+                            bounds.bottom() - px(thumb_edge_inset + thumb_width),
                         ),
-                        size(px(thumb_length_f32), px(THUMB_WIDTH)),
+                        size(px(thumb_length_f32), px(thumb_width)),
                     ),
                 };
 
@@ -840,7 +860,7 @@ impl RenderOnce for Scrollbar {
 
                     window.paint_quad(quad(
                         thumb_bounds,
-                        Corners::all(px(THUMB_WIDTH * 0.5)),
+                        Corners::all(px(thumb_width * 0.5)),
                         thumb_color,
                         Edges::default(),
                         Hsla::transparent_black(),
@@ -1093,13 +1113,13 @@ impl RenderOnce for Scrollbar {
                 .top_0()
                 .bottom_0()
                 .right_0()
-                .w(px(TRACK_HIT_WIDTH)),
+                .w(px(track_hit_width)),
             ScrollbarAxis::Horizontal => track
                 .absolute()
                 .left_0()
                 .right_0()
                 .bottom_0()
-                .h(px(TRACK_HIT_WIDTH)),
+                .h(px(track_hit_width)),
         }
     }
 }

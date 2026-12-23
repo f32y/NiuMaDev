@@ -6,15 +6,18 @@
 
 mod side_chat_pane;
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Anchor, AnimationExt, AnyWindowHandle, AppContext, Context, Entity, EventEmitter, FocusHandle,
     FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
-    SharedString, SpringAnimation, SpringPlayback, StatefulInteractiveElement, Styled,
-    Subscription, Window, WindowControlArea, div, point, px,
+    ScrollEvent, ScrollHandle, SharedString, SpringAnimation, SpringPlayback,
+    StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea, canvas, div,
+    point, px,
 };
 use nmd_base::id::ChatId;
 use nmd_chat_ui::ChatViewEvent;
@@ -22,8 +25,8 @@ use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::state::FrameRateLimit;
 use nmd_ui::{
     ActiveTheme, Button, ButtonVariant, CollapsiblePaneMotion, ContextMenuItem, DotPulseSpinner,
-    Icon, IconButton, IconName, InsetCanvas, PopoverMenu, ResizableSplit, Theme, UiSize,
-    tooltip_text,
+    EdgeFadeMask, Icon, IconButton, IconName, InsetCanvas, PopoverMenu, ResizableSplit, Scrollbar,
+    Theme, UiSize, apply_vertical_wheel_to_horizontal_scroll, tooltip_text,
 };
 
 use self::side_chat_pane::{SideChatPane, SideChatPaneEvent, SideChatPaneInit};
@@ -32,6 +35,10 @@ use super::topbar_view::{topbar_left_cluster_width_px, topbar_right_cluster_rese
 use super::{INSET_MARGIN, ShellOverlayState};
 use crate::app_state::{AppState, AuxTab, AuxTabKind, ChatRightPanelState, SideChatEntry};
 use crate::window::TITLEBAR_HEIGHT;
+
+const TAB_EDGE_FADE_WIDTH_PX: f32 = 16.0;
+const TAB_PILL_MIN_WIDTH_PX: f32 = 76.0;
+const TAB_PILL_MAX_WIDTH_PX: f32 = 164.0;
 
 #[derive(Clone, Debug)]
 pub(crate) struct ParentChatContext {
@@ -61,6 +68,9 @@ pub(crate) struct RightSidebarPane {
     sidebar_width_px: u32,
     last_sidebar_width_revision: u64,
     animate_left_inset: bool,
+    tabs_scroll_handle: ScrollHandle,
+    tabs_fade_edges: (bool, bool),
+    tabs_fade_edges_painted: Rc<Cell<(bool, bool)>>,
     side_panes: HashMap<ChatId, HostedSideChat>,
     pending_prompts: HashMap<ChatId, String>,
     pending_quotes: HashMap<ChatId, Vec<String>>,
@@ -142,6 +152,9 @@ impl RightSidebarPane {
             sidebar_width_px,
             last_sidebar_width_revision,
             animate_left_inset: false,
+            tabs_scroll_handle: ScrollHandle::new(),
+            tabs_fade_edges: (false, false),
+            tabs_fade_edges_painted: Rc::new(Cell::new((false, false))),
             side_panes: HashMap::new(),
             pending_prompts: HashMap::new(),
             pending_quotes: HashMap::new(),
@@ -194,12 +207,17 @@ impl RightSidebarPane {
 
         self.animate_left_inset = false;
 
+        self.reset_tabs_scroll_state();
+
         if self.panel_state != next_state {
             self.panel_state = next_state;
 
             self.reconcile_hosted_panes(cx);
+            self.scroll_active_tab_into_view();
 
             cx.notify();
+        } else {
+            self.scroll_active_tab_into_view();
         }
     }
 
@@ -417,6 +435,66 @@ impl RightSidebarPane {
         });
     }
 
+    fn reset_tabs_scroll_state(&mut self) {
+        self.tabs_scroll_handle.set_offset(point(px(0.0), px(0.0)));
+
+        self.tabs_fade_edges = (false, false);
+
+        self.tabs_fade_edges_painted.set((false, false));
+    }
+
+    fn scroll_active_tab_into_view(&mut self) {
+        if let Some(active_id) = self.panel_state.active_tab.as_ref()
+            && let Some(idx) = self
+                .panel_state
+                .open_tabs
+                .iter()
+                .position(|tab| &tab.id == active_id)
+        {
+            self.tabs_scroll_handle.scroll_to_item(idx);
+        } else if self.panel_state.open_tabs.is_empty() {
+            self.reset_tabs_scroll_state();
+        }
+    }
+
+    /// Scrolls the active tab into view only when the tab strip overflows and the active pill
+    /// is currently clipped at either edge, avoiding redundant redraws on repeated clicks.
+    fn scroll_active_tab_into_view_if_clipped(&self) -> bool {
+        if f32::from(self.tabs_scroll_handle.max_offset().x) <= 0.5 {
+            return false;
+        }
+
+        let Some(active_id) = self.panel_state.active_tab.as_ref() else {
+            return false;
+        };
+
+        let Some(idx) = self
+            .panel_state
+            .open_tabs
+            .iter()
+            .position(|tab| &tab.id == active_id)
+        else {
+            return false;
+        };
+
+        let viewport = self.tabs_scroll_handle.bounds();
+        let offset_x = self.tabs_scroll_handle.offset().x;
+
+        let clipped = self
+            .tabs_scroll_handle
+            .bounds_for_item(idx)
+            .is_none_or(|bounds| {
+                bounds.left() + offset_x < viewport.left()
+                    || bounds.right() + offset_x > viewport.right()
+            });
+
+        if clipped {
+            self.tabs_scroll_handle.scroll_to_item(idx);
+        }
+
+        clipped
+    }
+
     fn sync_from_store_if_needed(&mut self, cx: &mut Context<Self>) {
         let rev = self.store.read(cx).right_panel_revision();
         let was_maximized = self.panel_state.maximized;
@@ -433,9 +511,16 @@ impl RightSidebarPane {
                 .unwrap_or_default();
 
             if self.panel_state != next_state {
+                let should_scroll_active = self.panel_state.active_tab != next_state.active_tab
+                    || self.panel_state.open_tabs.len() != next_state.open_tabs.len();
+
                 self.panel_state = next_state;
 
                 self.reconcile_hosted_panes(cx);
+
+                if should_scroll_active {
+                    self.scroll_active_tab_into_view();
+                }
 
                 changed = true;
             }
@@ -502,6 +587,11 @@ impl RightSidebarPane {
         }
 
         hosted.pane.update(cx, |pane, cx| pane.handle_escape(cx))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tabs_scroll_handle_for_test(&self) -> ScrollHandle {
+        self.tabs_scroll_handle.clone()
     }
 
     #[cfg(test)]
@@ -771,14 +861,30 @@ impl RightSidebarPane {
         let hidden_chats = self.panel_state.hidden_side_chats();
         let hidden_count = hidden_chats.len();
 
+        let scroll_handle = self.tabs_scroll_handle.clone();
+        let wheel_handle = self.tabs_scroll_handle.clone();
+        let tabs_view_id = cx.entity_id();
+
         let mut tabs_row = div()
             .id("right-sidebar-tabs-scroll")
+            .debug_selector(|| "right-sidebar-tabs-scroll".to_string())
             .flex()
+            .flex_row()
             .items_center()
             .gap(px(4.0))
-            .flex_1()
-            .min_w_0()
-            .overflow_x_scroll();
+            .size_full()
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .track_scroll(&scroll_handle)
+            .on_scroll(move |event: &ScrollEvent, _window, cx| {
+                apply_vertical_wheel_to_horizontal_scroll(
+                    &wheel_handle,
+                    event,
+                    false,
+                    tabs_view_id,
+                    cx,
+                );
+            });
 
         for tab in &self.panel_state.open_tabs {
             tabs_row = tabs_row.child(self.render_tab_pill(tab, parent_id.as_ref(), cx));
@@ -786,6 +892,14 @@ impl RightSidebarPane {
 
         let theme = cx.theme();
         let fg_muted = theme.fg_muted;
+        let bg_frame = theme.bg_frame;
+
+        let mut tabs_viewport = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden();
 
         if self.panel_state.open_tabs.is_empty() {
             tabs_row = tabs_row.child(
@@ -797,6 +911,82 @@ impl RightSidebarPane {
                     .truncate()
                     .child(tr!(cx, "side_chat.panel_title")),
             );
+
+            tabs_viewport = tabs_viewport.child(tabs_row);
+        } else {
+            let (show_left_fade, show_right_fade) = self.tabs_fade_edges;
+            let edge_handle = self.tabs_scroll_handle.clone();
+            let edge_painted = Rc::clone(&self.tabs_fade_edges_painted);
+            let weak_edges = cx.weak_entity();
+
+            let edge_sync = canvas(
+                |_, _, _| {},
+                move |_bounds, _, _window, cx| {
+                    let max_x = f32::from(edge_handle.max_offset().x);
+
+                    let scrolled_px =
+                        (-f32::from(edge_handle.offset().x)).clamp(0.0, max_x.max(0.0));
+
+                    let next_edges = (
+                        max_x > 0.5 && scrolled_px > 1.0,
+                        max_x > 0.5 && (max_x - scrolled_px) > 1.0,
+                    );
+
+                    if edge_painted.get() == next_edges {
+                        return;
+                    }
+
+                    edge_painted.set(next_edges);
+
+                    let weak = weak_edges.clone();
+
+                    cx.defer(move |cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            if this.tabs_fade_edges != next_edges {
+                                this.tabs_fade_edges = next_edges;
+
+                                cx.notify();
+                            }
+                        });
+                    });
+                },
+            )
+            .absolute()
+            .inset_0();
+
+            let tabs_scrollbar = Scrollbar::horizontal(self.tabs_scroll_handle.clone())
+                .id("right-sidebar-tabs-scrollbar")
+                .thin();
+
+            tabs_viewport = tabs_viewport.child(tabs_row).child(edge_sync);
+
+            if show_left_fade {
+                tabs_viewport = tabs_viewport.child(
+                    div()
+                        .debug_selector(|| "right-sidebar-tabs-fade-left".to_string())
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .w(px(TAB_EDGE_FADE_WIDTH_PX))
+                        .child(EdgeFadeMask::left(bg_frame, px(TAB_EDGE_FADE_WIDTH_PX))),
+                );
+            }
+
+            if show_right_fade {
+                tabs_viewport = tabs_viewport.child(
+                    div()
+                        .debug_selector(|| "right-sidebar-tabs-fade-right".to_string())
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .w(px(TAB_EDGE_FADE_WIDTH_PX))
+                        .child(EdgeFadeMask::right(bg_frame, px(TAB_EDGE_FADE_WIDTH_PX))),
+                );
+            }
+
+            tabs_viewport = tabs_viewport.child(tabs_scrollbar);
         }
 
         let mut right_actions = div()
@@ -950,10 +1140,11 @@ impl RightSidebarPane {
                     .flex()
                     .flex_1()
                     .min_w_0()
+                    .h_full()
                     .items_center()
                     .justify_between()
                     .gap(px(4.0))
-                    .child(tabs_row)
+                    .child(tabs_viewport)
                     .child(right_actions),
             );
 
@@ -1028,10 +1219,12 @@ impl RightSidebarPane {
                 move || format!("right-sidebar-tab-{dom_id}")
             })
             .flex()
+            .flex_shrink_0()
             .items_center()
             .gap(px(5.0))
             .h(px(28.0))
-            .max_w(px(164.0))
+            .min_w(px(TAB_PILL_MIN_WIDTH_PX))
+            .max_w(px(TAB_PILL_MAX_WIDTH_PX))
             .pl(px(10.0))
             .pr(px(5.0))
             .rounded_full()
@@ -1056,9 +1249,15 @@ impl RightSidebarPane {
             })
             .on_click(cx.listener(move |this, _ev, _window, cx| {
                 if let Some(pid) = parent_select.as_ref() {
+                    let was_active = this.panel_state.active_tab.as_ref() == Some(&tab_id_select);
+
                     store_select.update(cx, |store, cx| {
                         store.select_right_panel_tab(pid, tab_id_select.clone(), cx);
                     });
+
+                    if was_active && this.scroll_active_tab_into_view_if_clipped() {
+                        cx.notify();
+                    }
 
                     let weak_self = cx.weak_entity();
                     let window_handle = this.window_handle;

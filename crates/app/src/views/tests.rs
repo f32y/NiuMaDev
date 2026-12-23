@@ -105,7 +105,7 @@ use super::test_support::{
 use crate::app_identity::{APP_WINDOWS_PACKAGE_LAYOUT, WINDOWS_EXECUTABLE_NAME};
 use crate::app_runtime::{AppRuntime, now_ms};
 use crate::app_state::{
-    ActiveSurface, AppState, BackgroundViewLru, HIDDEN_PUBLISHER_COALESCE_MS,
+    ActiveSurface, AppState, AuxTabId, BackgroundViewLru, HIDDEN_PUBLISHER_COALESCE_MS,
     MAX_CACHED_BACKGROUND_VIEWS, RIGHT_PANEL_DEFAULT_RATIO, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
     detect_os_system_locale, display_chat_title, format_relative_time,
     next_relative_time_refresh_delay_ms, parse_locale_tag,
@@ -28746,4 +28746,239 @@ async fn right_panel_wide_ratio_persistence_maximize_restore_left_inset_and_chat
     assert!(!store.read_with(visual_cx, |s, _| {
         s.is_right_panel_maximized(&main_chat.chat_id)
     }));
+}
+
+#[gpui::test]
+async fn right_sidebar_tab_strip_scrolls_horizontally_on_wheel_keeps_pill_width_and_reveals_active_tab(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
+
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let main_chat = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/nmd-right-tabs-scroll-test".to_string(),
+                Some("TabsScroll".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let chat = store
+            .create_chat(Some(ws.id.clone()), None, Some("Main Chat".to_string()), cx)
+            .expect("main_chat");
+
+        store.set_reduce_motion(true, cx);
+        store.set_right_panel_open(&chat.chat_id, true, cx);
+
+        chat
+    });
+
+    let mut side_ids = Vec::new();
+
+    for idx in 1..=7 {
+        let entry = store
+            .update(visual_cx, |s, cx| {
+                s.create_side_chat(&main_chat.chat_id, Some(format!("Side Tab {idx}")), cx)
+            })
+            .await
+            .expect("create side tab");
+
+        side_ids.push(entry.chat_id);
+    }
+
+    visual_cx.run_until_parked();
+
+    let sidebar = view.read_with(visual_cx, |v, _| v.sidebar().clone());
+
+    let tabs_handle = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view()
+            .read(cx)
+            .right_sidebar()
+            .read(cx)
+            .tabs_scroll_handle_for_test()
+    });
+
+    let tabs_viewport_bounds = visual_cx
+        .debug_bounds("right-sidebar-tabs-scroll")
+        .expect("right-sidebar-tabs-scroll bounds");
+
+    let max_x = f32::from(tabs_handle.max_offset().x);
+
+    assert!(
+        max_x > 100.0,
+        "7 side tabs must overflow horizontally instead of shrinking to fit, got max_offset.x = {max_x}"
+    );
+
+    // 1. Every tab pill retains minimum readable width (flex_shrink_0 + min_w).
+    for id in &side_ids {
+        let selector: &'static str =
+            Box::leak(format!("right-sidebar-tab-{}", id.as_str()).into_boxed_str());
+
+        if let Some(bounds) = visual_cx.debug_bounds(selector) {
+            assert!(
+                f32::from(bounds.size.width) >= 75.5,
+                "tab pill must not shrink below min readable width, got {}",
+                f32::from(bounds.size.width)
+            );
+        }
+    }
+
+    // 2. Newly created 7th tab is automatically scrolled into view at the far right.
+    let offset_at_end = f32::from(tabs_handle.offset().x);
+
+    assert!(
+        offset_at_end < -50.0,
+        "creating overflowing 7th tab must auto-scroll right, got offset.x = {offset_at_end}"
+    );
+
+    let last_selector: &'static str =
+        Box::leak(format!("right-sidebar-tab-{}", side_ids[6].as_str()).into_boxed_str());
+
+    let last_bounds = visual_cx
+        .debug_bounds(last_selector)
+        .expect("active 7th tab bounds");
+
+    assert!(
+        f32::from(last_bounds.right()) <= f32::from(tabs_viewport_bounds.right()) + 1.5,
+        "active 7th tab right ({}) must be visible within viewport right ({})",
+        f32::from(last_bounds.right()),
+        f32::from(tabs_viewport_bounds.right())
+    );
+
+    assert!(
+        visual_cx
+            .debug_bounds("right-sidebar-tabs-fade-left")
+            .is_some(),
+        "left edge fade must show when scrolled right"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("right-sidebar-tabs-fade-right")
+            .is_none(),
+        "right edge fade must hide at the far right end"
+    );
+
+    // 3. Plain vertical mouse wheel (without Shift) scrolls the tab strip horizontally with
+    //    zero SidebarView redraws.
+    let sidebar_renders_before = sidebar.read_with(visual_cx, |s, _| s.render_count());
+
+    visual_cx.simulate_event(ScrollEvent {
+        position: tabs_viewport_bounds.center(),
+        delta: ScrollDelta::Lines(point(0.0, 3.0)),
+        modifiers: Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::default(),
+    });
+
+    visual_cx.run_until_parked();
+
+    let offset_after_wheel_up = f32::from(tabs_handle.offset().x);
+
+    assert!(
+        offset_after_wheel_up > offset_at_end + 40.0,
+        "vertical wheel up without Shift must scroll tab strip left (before={offset_at_end}, after={offset_after_wheel_up})"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("right-sidebar-tabs-fade-right")
+            .is_some(),
+        "right edge fade must appear once scrolled away from the right edge"
+    );
+
+    visual_cx.simulate_event(ScrollEvent {
+        position: tabs_viewport_bounds.center(),
+        delta: ScrollDelta::Lines(point(0.0, -3.0)),
+        modifiers: Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::default(),
+    });
+
+    visual_cx.run_until_parked();
+
+    let offset_after_wheel_down = f32::from(tabs_handle.offset().x);
+
+    assert!(
+        offset_after_wheel_down < offset_after_wheel_up - 40.0,
+        "vertical wheel down without Shift must scroll tab strip right (before={offset_after_wheel_up}, after={offset_after_wheel_down})"
+    );
+    assert_eq!(
+        sidebar.read_with(visual_cx, |s, _| s.render_count()),
+        sidebar_renders_before,
+        "wheel-scrolling right sidebar tabs must not redraw SidebarView"
+    );
+
+    // 4. Native horizontal scroll (trackpad swipe / Shift+wheel) continues to work cleanly.
+    visual_cx.simulate_event(ScrollEvent {
+        position: tabs_viewport_bounds.center(),
+        delta: ScrollDelta::Pixels(point(px(60.0), px(0.0))),
+        modifiers: Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::default(),
+    });
+
+    visual_cx.run_until_parked();
+
+    let offset_after_native_hscroll = f32::from(tabs_handle.offset().x);
+
+    assert!(
+        offset_after_native_hscroll > offset_after_wheel_down + 20.0,
+        "native horizontal scroll must still move tab strip (before={offset_after_wheel_down}, after={offset_after_native_hscroll})"
+    );
+
+    // 5. Selecting the off-screen first tab auto-scrolls it back into view, and reopening a
+    //    hidden tab from history auto-scrolls it into view too.
+    store.update(visual_cx, |s, cx| {
+        s.select_right_panel_tab(
+            &main_chat.chat_id,
+            AuxTabId::SideChat(side_ids[0].clone()),
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        f32::from(tabs_handle.offset().x).abs() < 1.5,
+        "selecting first tab must scroll back to left edge, got offset.x = {}",
+        f32::from(tabs_handle.offset().x)
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("right-sidebar-tabs-fade-left")
+            .is_none(),
+        "left edge fade must hide at left edge"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("right-sidebar-tabs-fade-right")
+            .is_some(),
+        "right edge fade must show at left edge when overflowing"
+    );
+
+    store.update(visual_cx, |s, cx| {
+        s.close_right_panel_tab(
+            &main_chat.chat_id,
+            &AuxTabId::SideChat(side_ids[6].clone()),
+            cx,
+        );
+
+        s.open_side_chat_tab(&main_chat.chat_id, &side_ids[6], cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        f32::from(tabs_handle.offset().x) < -50.0,
+        "reopening a hidden tab at the end must auto-scroll it into view, got offset.x = {}",
+        f32::from(tabs_handle.offset().x)
+    );
 }

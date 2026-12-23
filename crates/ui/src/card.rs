@@ -313,6 +313,7 @@ impl RenderOnce for SurfaceRim {
 pub enum EdgeFadeDirection {
     Top,
     Bottom,
+    Left,
     Right,
 }
 
@@ -341,6 +342,14 @@ impl EdgeFadeMask {
         }
     }
 
+    pub fn left(color: Hsla, width: Pixels) -> Self {
+        Self {
+            direction: EdgeFadeDirection::Left,
+            color,
+            extent: width,
+        }
+    }
+
     pub fn right(color: Hsla, width: Pixels) -> Self {
         Self {
             direction: EdgeFadeDirection::Right,
@@ -355,6 +364,7 @@ impl RenderOnce for EdgeFadeMask {
         let angle = match self.direction {
             EdgeFadeDirection::Top => 180.0,
             EdgeFadeDirection::Bottom => 0.0,
+            EdgeFadeDirection::Left => 90.0,
             EdgeFadeDirection::Right => 270.0,
         };
 
@@ -369,6 +379,7 @@ impl RenderOnce for EdgeFadeMask {
         match self.direction {
             EdgeFadeDirection::Top => el.absolute().top_0().left_0().right_0().h(self.extent),
             EdgeFadeDirection::Bottom => el.absolute().bottom_0().left_0().right_0().h(self.extent),
+            EdgeFadeDirection::Left => el.absolute().top_0().bottom_0().left_0().w(self.extent),
             EdgeFadeDirection::Right => el.absolute().top_0().bottom_0().right_0().w(self.extent),
         }
     }
