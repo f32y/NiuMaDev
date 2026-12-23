@@ -128,9 +128,37 @@ pub(super) fn partition_config_options(
 }
 
 fn estimate_expanded_queued_row_height(text: &str) -> f32 {
-    let explicit_lines = text.lines().count().max(1);
-    let wrapped_lines = text.chars().count().div_ceil(68).max(1);
-    let estimated_lines = explicit_lines.max(wrapped_lines).min(8) as f32;
+    const MAX_LINES: usize = 8;
+    const CHARS_PER_LINE: usize = 68;
+    const MAX_SCANNED_CHARS: usize = (MAX_LINES - 1) * CHARS_PER_LINE + 1;
+
+    let mut explicit_lines = 0usize;
+    let mut chars = 0usize;
+    let mut saw_non_newline_after_break = false;
+
+    for ch in text.chars() {
+        chars += 1;
+
+        if ch == '\n' {
+            explicit_lines += 1;
+            saw_non_newline_after_break = false;
+        } else if ch != '\r' {
+            saw_non_newline_after_break = true;
+        }
+
+        if explicit_lines >= MAX_LINES || chars >= MAX_SCANNED_CHARS {
+            return (MAX_LINES as f32 * 17.0 + 18.0).min(152.0);
+        }
+    }
+
+    let explicit_total = if saw_non_newline_after_break {
+        explicit_lines + 1
+    } else {
+        explicit_lines.max(1)
+    };
+
+    let wrapped_lines = chars.div_ceil(CHARS_PER_LINE).max(1);
+    let estimated_lines = explicit_total.max(wrapped_lines).min(MAX_LINES) as f32;
 
     (estimated_lines * 17.0 + 18.0).min(152.0)
 }
@@ -202,7 +230,7 @@ pub(crate) fn compute_composer_height_with_prompt_state(
             .iter()
             .take(visible_count)
             .filter(|item| {
-                is_queued_item_expandable(&item.text) && expanded_queued_ids.contains(&item.id)
+                expanded_queued_ids.contains(&item.id) && is_queued_item_expandable(&item.text)
             })
             .map(|item| estimate_expanded_queued_row_height(&item.text))
             .sum();
@@ -217,4 +245,31 @@ pub(crate) fn compute_composer_height_with_prompt_state(
     }
 
     px(height.ceil())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::estimate_expanded_queued_row_height;
+
+    #[test]
+    fn estimate_expanded_queued_row_height_matches_exact_cap_without_full_scan() {
+        assert_eq!(estimate_expanded_queued_row_height(""), 35.0);
+        assert_eq!(estimate_expanded_queued_row_height("hello"), 35.0);
+        assert_eq!(
+            estimate_expanded_queued_row_height("a\nb\nc"),
+            3.0 * 17.0 + 18.0
+        );
+        assert_eq!(
+            estimate_expanded_queued_row_height(&"x".repeat(69)),
+            2.0 * 17.0 + 18.0
+        );
+        assert_eq!(
+            estimate_expanded_queued_row_height(&"x".repeat(5_000)),
+            152.0
+        );
+        assert_eq!(
+            estimate_expanded_queued_row_height(&"a\n".repeat(100)),
+            152.0
+        );
+    }
 }

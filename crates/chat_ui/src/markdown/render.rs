@@ -238,10 +238,12 @@ fn render_markdown_block(
         }
         MarkdownBlock::MathBlock {
             latex,
+            line_count,
             is_closed,
             content_digest,
         } => render_math_block(
             latex,
+            *line_count,
             *is_closed,
             *content_digest,
             block_idx,
@@ -1701,6 +1703,7 @@ fn render_mermaid_block(
 #[allow(clippy::too_many_arguments)]
 fn render_math_block(
     latex: &SharedString,
+    line_count: usize,
     is_closed: bool,
     content_digest: ContentDigest,
     block_idx: usize,
@@ -1728,22 +1731,23 @@ fn render_math_block(
         );
     }
 
-    let line_count = latex.lines().count().max(1);
     let latex_lang = SharedString::new_static("latex");
 
-    let latex_input = CodeBlockInput {
+    let make_latex_input = || CodeBlockInput {
         language: Some(&latex_lang),
         code: latex,
         collapsed_preview: None,
         content_digest,
         collapsed_digest: None,
-        line_count,
+        line_count: line_count.max(1),
         is_closed: true,
         block_idx,
         fade: None,
     };
 
     if show_source {
+        let latex_input = make_latex_input();
+
         let toggle_to_formula = render_mode_tab_button(
             SharedString::from(format!("{block_key}-tab-formula")),
             format!("{}-math-formula-tab-{block_idx}", ctx.row_key),
@@ -1944,7 +1948,7 @@ fn render_math_block(
         Some(MathCacheEntry::Failed(reason)) => render_fallback_code_card(
             &block_key,
             format!("{}-math-fallback-{block_idx}", ctx.row_key),
-            latex_input,
+            make_latex_input(),
             "math-fallback-scroll",
             tr!(cx, "math.fallback_notice"),
             reason,

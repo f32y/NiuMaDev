@@ -100,6 +100,7 @@ pub enum MarkdownBlock {
     },
     MathBlock {
         latex: SharedString,
+        line_count: usize,
         is_closed: bool,
         content_digest: ContentDigest,
     },
@@ -525,6 +526,7 @@ mod tests {
                     latex,
                     is_closed: true,
                     content_digest,
+                    ..
                 } => {
                     assert_ne!(*content_digest, ContentDigest::ZERO);
 
@@ -602,6 +604,7 @@ mod tests {
                 latex,
                 is_closed: false,
                 content_digest,
+                ..
             }) if latex.as_ref() == "\\frac{a}{b" && *content_digest == ContentDigest::ZERO
         ));
 

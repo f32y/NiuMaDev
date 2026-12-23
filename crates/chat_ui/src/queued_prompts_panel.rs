@@ -17,6 +17,13 @@ use nmd_ui::{
 
 pub const VISIBLE_QUEUE_ROWS: usize = 4;
 const EXPANDABLE_QUEUE_TEXT_CHARS: usize = 96;
+const MAX_QUEUED_PREVIEW_CHARS: usize = 240;
+
+#[derive(Clone, Debug)]
+struct PreparedQueuedPrompt {
+    expandable: bool,
+    preview: SharedString,
+}
 
 #[derive(Clone, Debug)]
 pub enum QueuedPromptsPanelEvent {
@@ -62,6 +69,7 @@ impl Render for DraggedQueuedPreview {
 
 pub struct QueuedPromptsPanel {
     items: Vec<QueuedPromptItem>,
+    prepared_items: Vec<PreparedQueuedPrompt>,
     paused_reason: Option<QueuePauseReason>,
     editing_id: Option<String>,
     running: bool,
@@ -80,6 +88,7 @@ impl QueuedPromptsPanel {
 
         Self {
             items: Vec::new(),
+            prepared_items: Vec::new(),
             paused_reason: None,
             editing_id: None,
             running: false,
@@ -99,7 +108,9 @@ impl QueuedPromptsPanel {
         cancelling: bool,
         cx: &mut Context<Self>,
     ) {
-        let mut changed = self.items != items
+        let items_changed = self.items != items;
+
+        let mut changed = items_changed
             || self.paused_reason != paused_reason
             || self.editing_id != editing_id
             || self.running != running
@@ -107,6 +118,20 @@ impl QueuedPromptsPanel {
 
         if !changed {
             return;
+        }
+
+        if items_changed {
+            self.prepared_items = items
+                .iter()
+                .map(|item| PreparedQueuedPrompt {
+                    expandable: is_queued_item_expandable(&item.text),
+                    preview: build_queued_single_line_preview(
+                        &item.text,
+                        item.attachments.len(),
+                        item.references.as_ref().map_or(0, Vec::len),
+                    ),
+                })
+                .collect();
         }
 
         self.items = items;
@@ -340,27 +365,21 @@ impl Render for QueuedPromptsPanel {
             let is_editing =
                 self.editing_id.as_deref() == Some(item.id.as_str()) || item.editing == Some(true);
 
-            let expandable = is_queued_item_expandable(&item.text);
-            let is_expanded = expandable && self.expanded_ids.contains(&item.id);
+            let (expandable, preview_text) = match self.prepared_items.get(idx) {
+                Some(prepared) => (prepared.expandable, prepared.preview.clone()),
+                None => (
+                    is_queued_item_expandable(&item.text),
+                    build_queued_single_line_preview(
+                        &item.text,
+                        item.attachments.len(),
+                        item.references.as_ref().map_or(0, Vec::len),
+                    ),
+                ),
+            };
 
+            let is_expanded = expandable && self.expanded_ids.contains(&item.id);
             let att_count = item.attachments.len();
             let ref_count = item.references.as_ref().map_or(0, Vec::len);
-
-            let preview_text = {
-                let single_line = item.text.replace('\n', " ");
-
-                if single_line.trim().is_empty() {
-                    if att_count > 0 && ref_count > 0 {
-                        format!("{att_count} images, {ref_count} files")
-                    } else if att_count > 0 {
-                        format!("{att_count} images")
-                    } else {
-                        format!("{ref_count} files")
-                    }
-                } else {
-                    single_line
-                }
-            };
 
             let mut row_left = div().flex().items_center().gap(px(6.0)).min_w_0().flex_1();
 
@@ -723,7 +742,7 @@ impl Render for QueuedPromptsPanel {
                 if !is_editing {
                     let drag_payload = DraggedQueuedPrompt {
                         item_id: item.id.clone(),
-                        preview: SharedString::from(preview_text),
+                        preview: preview_text,
                         index: idx,
                     };
 
@@ -816,7 +835,53 @@ impl Render for QueuedPromptsPanel {
 }
 
 pub fn is_queued_item_expandable(text: &str) -> bool {
-    text.contains('\n') || text.chars().count() > EXPANDABLE_QUEUE_TEXT_CHARS
+    let mut chars = 0usize;
+
+    for ch in text.chars() {
+        if ch == '\n' {
+            return true;
+        }
+
+        chars += 1;
+
+        if chars > EXPANDABLE_QUEUE_TEXT_CHARS {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn build_queued_single_line_preview(
+    text: &str,
+    att_count: usize,
+    ref_count: usize,
+) -> SharedString {
+    let trimmed_start = text.trim_start();
+
+    if trimmed_start.is_empty() {
+        let fallback = if att_count > 0 && ref_count > 0 {
+            format!("{att_count} images, {ref_count} files")
+        } else if att_count > 0 {
+            format!("{att_count} images")
+        } else {
+            format!("{ref_count} files")
+        };
+
+        return SharedString::from(fallback);
+    }
+
+    let mut out = String::with_capacity(trimmed_start.len().min(MAX_QUEUED_PREVIEW_CHARS * 2));
+
+    for ch in trimmed_start.chars().take(MAX_QUEUED_PREVIEW_CHARS) {
+        if ch == '\n' {
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+    }
+
+    SharedString::from(out)
 }
 
 fn alternate_submit_chord_label(os: OperatingSystem) -> &'static str {
@@ -824,5 +889,35 @@ fn alternate_submit_chord_label(os: OperatingSystem) -> &'static str {
         "⇧⌘↩"
     } else {
         "Ctrl+Shift+Enter"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        EXPANDABLE_QUEUE_TEXT_CHARS, MAX_QUEUED_PREVIEW_CHARS, build_queued_single_line_preview,
+        is_queued_item_expandable,
+    };
+
+    #[test]
+    fn queued_expandable_and_preview_stop_within_bounds() {
+        assert!(!is_queued_item_expandable(
+            &"a".repeat(EXPANDABLE_QUEUE_TEXT_CHARS)
+        ));
+        assert!(is_queued_item_expandable(
+            &"a".repeat(EXPANDABLE_QUEUE_TEXT_CHARS + 1)
+        ));
+        assert!(is_queued_item_expandable("short\nline"));
+
+        let long_multiline = format!("first\n{}", "x".repeat(MAX_QUEUED_PREVIEW_CHARS * 4));
+        let preview = build_queued_single_line_preview(&long_multiline, 0, 0);
+
+        assert!(!preview.contains('\n'));
+        assert_eq!(preview.chars().count(), MAX_QUEUED_PREVIEW_CHARS);
+
+        assert_eq!(
+            build_queued_single_line_preview("   \n\t ", 2, 1).as_ref(),
+            "2 images, 1 files"
+        );
     }
 }

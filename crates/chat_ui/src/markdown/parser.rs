@@ -157,8 +157,11 @@ pub fn parse_markdown_blocks(source: &str, streaming: bool) -> Vec<MarkdownBlock
                 };
 
                 if is_math_language(language.as_ref()) {
+                    let trimmed = code.trim();
+
                     blocks.push(MarkdownBlock::MathBlock {
-                        latex: SharedString::from(code.trim().to_string()),
+                        latex: SharedString::from(trimmed.to_string()),
+                        line_count: count_code_lines(trimmed),
                         is_closed: false,
                         content_digest: ContentDigest::ZERO,
                     });
@@ -186,8 +189,11 @@ pub fn parse_markdown_blocks(source: &str, streaming: bool) -> Vec<MarkdownBlock
                     parse_complete_gfm(prefix)
                 };
 
+                let trimmed = latex.trim();
+
                 blocks.push(MarkdownBlock::MathBlock {
-                    latex: SharedString::from(latex.trim().to_string()),
+                    latex: SharedString::from(trimmed.to_string()),
+                    line_count: count_code_lines(trimmed),
                     is_closed: false,
                     content_digest: ContentDigest::ZERO,
                 });
@@ -1719,6 +1725,7 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                                 &mut stack,
                                 MarkdownBlock::MathBlock {
                                     latex: SharedString::from(trimmed.to_string()),
+                                    line_count: count_code_lines(trimmed),
                                     is_closed: true,
                                     content_digest,
                                 },
@@ -1988,6 +1995,7 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
 
                 let block = MarkdownBlock::MathBlock {
                     latex: SharedString::from(trimmed.to_string()),
+                    line_count: count_code_lines(trimmed),
                     is_closed: true,
                     content_digest: ContentDigest::of_str(trimmed),
                 };

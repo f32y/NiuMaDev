@@ -21,6 +21,7 @@ use super::rows::{
     TurnInterruptedRow, UserRow,
 };
 use super::{CachedRow, PreparsedTranscriptMarkdown, PrevRowsByKey, reuse_or_build};
+use crate::artifact_card::clamp_artifact_card_summary;
 use crate::markdown::parse_markdown_blocks;
 
 pub(super) fn build_or_reuse_fork_banner(
@@ -432,7 +433,10 @@ pub(super) fn build_or_reuse_artifact_row(
             artifact_id: SharedString::from(artifact.artifact_id.clone()),
             artifact_kind: artifact.artifact_kind,
             title: SharedString::from(artifact.title.clone()),
-            summary: artifact.summary.clone().map(SharedString::from),
+            summary: artifact
+                .summary
+                .as_deref()
+                .and_then(clamp_artifact_card_summary),
             path: artifact.path.clone().map(SharedString::from),
             request_feedback: artifact.request_feedback,
             status: artifact.status,

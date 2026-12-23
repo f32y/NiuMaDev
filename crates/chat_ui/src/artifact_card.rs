@@ -85,40 +85,76 @@ impl RenderOnce for PlanArtifactCard {
     }
 }
 
+pub(crate) fn clamp_artifact_card_summary(raw: &str) -> Option<SharedString> {
+    let clamped = clamp_summary_lines(raw, 3, 240);
+
+    (!clamped.is_empty()).then(|| SharedString::from(clamped))
+}
+
 fn clamp_summary_lines(raw: &str, max_lines: usize, max_chars: usize) -> String {
-    let mut out = Vec::new();
+    const MAX_SCANNED_LINES: usize = 64;
+
+    if max_lines == 0 || max_chars == 0 {
+        return String::new();
+    }
+
+    let mut out = String::with_capacity(max_chars.min(raw.len()));
+    let mut line_count = 0usize;
     let mut char_budget = max_chars;
 
-    for line in raw.lines() {
+    for line in raw.lines().take(MAX_SCANNED_LINES) {
         let trimmed = line.trim();
 
         if trimmed.is_empty() {
             continue;
         }
 
-        if out.len() >= max_lines || char_budget == 0 {
+        if line_count >= max_lines || char_budget == 0 {
             break;
         }
 
-        let count = trimmed.chars().count();
+        let mut taken_chars = 0usize;
+        let mut cutoff_byte = trimmed.len();
+        let mut overflowed = false;
 
-        if count <= char_budget {
-            out.push(trimmed.to_string());
+        for (byte_idx, ch) in trimmed.char_indices() {
+            if taken_chars == char_budget {
+                overflowed = true;
 
-            char_budget = char_budget.saturating_sub(count + 1);
+                break;
+            }
+
+            taken_chars += 1;
+
+            if taken_chars == char_budget.saturating_sub(1) {
+                cutoff_byte = byte_idx + ch.len_utf8();
+            }
+        }
+
+        if line_count > 0 {
+            out.push('\n');
+        }
+
+        if !overflowed {
+            out.push_str(trimmed);
+
+            line_count += 1;
+            char_budget = char_budget.saturating_sub(taken_chars + 1);
         } else {
-            let truncated: String = trimmed
-                .chars()
-                .take(char_budget.saturating_sub(1))
-                .collect();
+            let prefix = if char_budget <= 1 {
+                ""
+            } else {
+                trimmed[..cutoff_byte].trim_end()
+            };
 
-            out.push(format!("{}…", truncated.trim_end()));
+            out.push_str(prefix);
+            out.push('…');
 
             break;
         }
     }
 
-    out.join("\n")
+    out
 }
 
 fn artifact_accent_color(
@@ -449,4 +485,23 @@ fn render_bubble_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
         )
         .child(right)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clamp_summary_lines;
+
+    #[test]
+    fn clamp_summary_lines_bounds_lines_and_utf8_chars() {
+        assert_eq!(
+            clamp_summary_lines("  \n\n第一行\n第二行\n第三行\n第四行", 2, 40),
+            "第一行\n第二行"
+        );
+
+        let long_line = "中文字符".repeat(80);
+        let clamped = clamp_summary_lines(&long_line, 3, 20);
+
+        assert!(clamped.ends_with('…'));
+        assert_eq!(clamped.chars().count(), 20);
+    }
 }
