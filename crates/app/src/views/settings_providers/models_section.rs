@@ -7,7 +7,8 @@ use gpui::{
     ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled, Window,
     div, px,
 };
-use nmd_i18n::tr;
+use nmd_base::id::ProviderId;
+use nmd_i18n::{ActiveLocale, ResolvedLocale, tr};
 use nmd_protocol::provider::ModelOptionDescriptor;
 use nmd_storage::provider::{
     ModelThoughtLevelsPolicy, ProviderModelSettings, ThoughtLevelOption, format_thought_level_label,
@@ -28,6 +29,65 @@ pub(super) struct ResolvedModelRow {
     pub(super) is_favorite: bool,
     pub(super) is_hidden: bool,
     pub(super) options: Option<Vec<ModelOptionDescriptor>>,
+}
+
+pub(super) struct IndexedModelRow {
+    pub(super) row: ResolvedModelRow,
+    slug_lower: String,
+    name_lower: String,
+}
+
+pub(super) struct ModelsSectionCache {
+    provider_id: ProviderId,
+    providers_revision: u64,
+    draft_models_rev: u64,
+    locale: ResolvedLocale,
+    pub(super) rows: Vec<IndexedModelRow>,
+    model_select_options: Vec<SelectOption>,
+    model_slugs: Vec<Option<String>>,
+    selected_model_index: usize,
+    effort_values: Vec<Option<String>>,
+    effort_options: Vec<SelectOption>,
+    selected_effort_index: usize,
+    filter_query_lower: String,
+    pub(super) fav_indices: Vec<usize>,
+    pub(super) other_indices: Vec<usize>,
+}
+
+pub(super) fn eq_trimmed_ascii_lower(raw: &str, cached_lower: &str) -> bool {
+    let trimmed = raw.trim();
+
+    trimmed.len() == cached_lower.len()
+        && trimmed
+            .bytes()
+            .zip(cached_lower.bytes())
+            .all(|(lhs, rhs)| lhs.to_ascii_lowercase() == rhs)
+}
+
+fn partition_filtered_model_indices(
+    rows: &[IndexedModelRow],
+    query_lower: &str,
+    fav_indices: &mut Vec<usize>,
+    other_indices: &mut Vec<usize>,
+) {
+    fav_indices.clear();
+    other_indices.clear();
+
+    for (idx, indexed) in rows.iter().enumerate() {
+        let matches = query_lower.is_empty()
+            || indexed.slug_lower.contains(query_lower)
+            || indexed.name_lower.contains(query_lower);
+
+        if !matches {
+            continue;
+        }
+
+        if indexed.row.is_favorite {
+            fav_indices.push(idx);
+        } else {
+            other_indices.push(idx);
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -102,6 +162,8 @@ impl ProvidersSettingsPanel {
             if current != chosen {
                 current.clone_from(chosen);
 
+                draft.models_rev = draft.models_rev.wrapping_add(1);
+
                 self.active_select = None;
 
                 self.save_discrete_provider_change(cx);
@@ -126,6 +188,8 @@ impl ProvidersSettingsPanel {
 
             mutator(settings);
 
+            draft.models_rev = draft.models_rev.wrapping_add(1);
+
             self.save_discrete_provider_change(cx);
         }
     }
@@ -140,11 +204,19 @@ impl ProvidersSettingsPanel {
             return;
         }
 
+        self.ensure_models_section_cache(cx);
+
         let mut all_slugs: Vec<String> = self
-            .resolved_models(cx)
-            .into_iter()
-            .map(|row| row.slug)
-            .collect();
+            .models_cache
+            .as_ref()
+            .map(|cache| {
+                cache
+                    .rows
+                    .iter()
+                    .map(|indexed| indexed.row.slug.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
 
         let Some(src_idx) = all_slugs.iter().position(|item| item == source_slug) else {
             return;
@@ -251,22 +323,50 @@ impl ProvidersSettingsPanel {
         ordered
     }
 
-    pub(super) fn render_models_section(
-        &self,
-        draft: &ProviderDraft,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme();
+    pub(super) fn ensure_models_section_cache(&mut self, cx: &App) {
+        let Some(draft) = &self.provider_draft else {
+            self.models_cache = None;
+
+            return;
+        };
+
+        let providers_revision = self.store.read(cx).providers_revision();
+        let locale = cx.ui_locale();
+        let raw_query = draft.model_search_input.read(cx).text();
+
+        if let Some(cache) = &mut self.models_cache
+            && cache.provider_id == draft.base.id
+            && cache.providers_revision == providers_revision
+            && cache.draft_models_rev == draft.models_rev
+            && cache.locale == locale
+        {
+            if !eq_trimmed_ascii_lower(raw_query, &cache.filter_query_lower) {
+                cache.filter_query_lower = raw_query.trim().to_ascii_lowercase();
+
+                partition_filtered_model_indices(
+                    &cache.rows,
+                    &cache.filter_query_lower,
+                    &mut cache.fav_indices,
+                    &mut cache.other_indices,
+                );
+            }
+
+            return;
+        }
+
         let all_models = self.resolved_models(cx);
         let settings = draft.base.models.as_ref();
 
         let default_model_slug = settings.and_then(|s| s.default_model.as_deref());
         let default_effort = settings.and_then(|s| s.default_thought_level.as_deref());
 
-        let mut model_select_options =
-            vec![SelectOption::new(tr!(cx, "providers_page.model_auto"))];
+        let mut model_select_options = Vec::with_capacity(all_models.len() + 1);
 
-        let mut model_slugs: Vec<Option<String>> = vec![None];
+        model_select_options.push(SelectOption::new(tr!(cx, "providers_page.model_auto")));
+
+        let mut model_slugs: Vec<Option<String>> = Vec::with_capacity(all_models.len() + 1);
+
+        model_slugs.push(None);
 
         for row in &all_models {
             if !row.is_hidden {
@@ -297,6 +397,61 @@ impl ProvidersSettingsPanel {
                     .position(|val| val.as_deref() == Some(target))
             })
             .unwrap_or(0);
+
+        let rows: Vec<IndexedModelRow> = all_models
+            .into_iter()
+            .map(|row| {
+                let slug_lower = row.slug.to_ascii_lowercase();
+                let name_lower = row.name.to_ascii_lowercase();
+
+                IndexedModelRow {
+                    row,
+                    slug_lower,
+                    name_lower,
+                }
+            })
+            .collect();
+
+        let filter_query_lower = raw_query.trim().to_ascii_lowercase();
+
+        let mut fav_indices = Vec::new();
+        let mut other_indices = Vec::new();
+
+        partition_filtered_model_indices(
+            &rows,
+            &filter_query_lower,
+            &mut fav_indices,
+            &mut other_indices,
+        );
+
+        self.models_cache = Some(ModelsSectionCache {
+            provider_id: draft.base.id.clone(),
+            providers_revision,
+            draft_models_rev: draft.models_rev,
+            locale,
+            rows,
+            model_select_options,
+            model_slugs,
+            selected_model_index,
+            effort_values,
+            effort_options,
+            selected_effort_index,
+            filter_query_lower,
+            fav_indices,
+            other_indices,
+        });
+    }
+
+    pub(super) fn render_models_section(
+        &self,
+        draft: &ProviderDraft,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+
+        let Some(cache) = &self.models_cache else {
+            return div().into_any_element();
+        };
 
         let model_select_open = self.active_select == Some(ActiveSelectMenu::Model);
         let effort_select_open = self.active_select == Some(ActiveSelectMenu::Effort);
@@ -330,8 +485,8 @@ impl ProvidersSettingsPanel {
                     .child(
                         Select::new(
                             "provider-default-model",
-                            model_select_options,
-                            selected_model_index,
+                            cache.model_select_options.clone(),
+                            cache.selected_model_index,
                             model_select_open,
                         )
                         .align(SelectAlign::Left)
@@ -341,10 +496,15 @@ impl ProvidersSettingsPanel {
                             this.set_active_select(open.then_some(ActiveSelectMenu::Model), cx);
                         }))
                         .on_select(cx.listener(
-                            move |this, &index: &usize, _window, cx| {
-                                if let Some(chosen) = model_slugs.get(index) {
+                            |this, &index: &usize, _window, cx| {
+                                if let Some(chosen) = this
+                                    .models_cache
+                                    .as_ref()
+                                    .and_then(|cache| cache.model_slugs.get(index))
+                                    .cloned()
+                                {
                                     this.select_model_default(
-                                        chosen,
+                                        &chosen,
                                         |settings| &mut settings.default_model,
                                         cx,
                                     );
@@ -369,8 +529,8 @@ impl ProvidersSettingsPanel {
                     .child(
                         Select::new(
                             "provider-default-effort",
-                            effort_options,
-                            selected_effort_index,
+                            cache.effort_options.clone(),
+                            cache.selected_effort_index,
                             effort_select_open,
                         )
                         .align(SelectAlign::Right)
@@ -380,10 +540,15 @@ impl ProvidersSettingsPanel {
                             this.set_active_select(open.then_some(ActiveSelectMenu::Effort), cx);
                         }))
                         .on_select(cx.listener(
-                            move |this, &index: &usize, _window, cx| {
-                                if let Some(chosen) = effort_values.get(index) {
+                            |this, &index: &usize, _window, cx| {
+                                if let Some(chosen) = this
+                                    .models_cache
+                                    .as_ref()
+                                    .and_then(|cache| cache.effort_values.get(index))
+                                    .cloned()
+                                {
                                     this.select_model_default(
-                                        chosen,
+                                        &chosen,
                                         |settings| &mut settings.default_thought_level,
                                         cx,
                                     );
@@ -434,39 +599,11 @@ impl ProvidersSettingsPanel {
 
         content = content.child(defaults_row);
 
-        if all_models.len() > 6 {
+        if cache.rows.len() > 6 {
             content = content.child(draft.model_search_input.clone());
         }
 
-        let filter_query = draft
-            .model_search_input
-            .read(cx)
-            .text()
-            .trim()
-            .to_ascii_lowercase();
-
-        let filtered: Vec<&ResolvedModelRow> = all_models
-            .iter()
-            .filter(|row| {
-                filter_query.is_empty()
-                    || row.slug.to_ascii_lowercase().contains(&filter_query)
-                    || row.name.to_ascii_lowercase().contains(&filter_query)
-            })
-            .collect();
-
-        let favs: Vec<&ResolvedModelRow> = filtered
-            .iter()
-            .copied()
-            .filter(|row| row.is_favorite)
-            .collect();
-
-        let others: Vec<&ResolvedModelRow> = filtered
-            .iter()
-            .copied()
-            .filter(|row| !row.is_favorite)
-            .collect();
-
-        if all_models.is_empty() {
+        if cache.rows.is_empty() {
             content = content.child(
                 div()
                     .w_full()
@@ -481,16 +618,22 @@ impl ProvidersSettingsPanel {
                     .child(tr!(cx, "providers_page.models_empty")),
             );
         } else {
-            if !favs.is_empty() {
+            if !cache.fav_indices.is_empty() {
                 content = content.child(self.render_model_group(
                     Some(tr!(cx, "providers_page.models_favorites")),
-                    &favs,
+                    &cache.rows,
+                    &cache.fav_indices,
                     cx,
                 ));
             }
 
-            if !others.is_empty() {
-                content = content.child(self.render_model_group(None, &others, cx));
+            if !cache.other_indices.is_empty() {
+                content = content.child(self.render_model_group(
+                    None,
+                    &cache.rows,
+                    &cache.other_indices,
+                    cx,
+                ));
             }
         }
 
@@ -556,7 +699,8 @@ impl ProvidersSettingsPanel {
     pub(super) fn render_model_group(
         &self,
         title: Option<SharedString>,
-        rows: &[&ResolvedModelRow],
+        all_rows: &[IndexedModelRow],
+        indices: &[usize],
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -575,7 +719,8 @@ impl ProvidersSettingsPanel {
         let drop_bg = theme.accent_soft;
         let drop_border = theme.accent;
 
-        for (index, row) in rows.iter().enumerate() {
+        for (index, &row_idx) in indices.iter().enumerate() {
+            let row = &all_rows[row_idx].row;
             let slug_fav = row.slug.clone();
             let slug_hide = row.slug.clone();
             let slug_edit = row.slug.clone();

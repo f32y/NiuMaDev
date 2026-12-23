@@ -33,6 +33,7 @@ use nmd_ui::{
 use self::env_editor::{EnvDraftList, EnvEditorTarget, GlobalEnvDraft, PasteEnvDialog};
 use self::helpers::{custom_api_endpoint_placeholder, default_command_hint};
 use self::model_edit_modal::ModelEditDialog;
+use self::models_section::ModelsSectionCache;
 use self::wizard_modal::AddProviderWizard;
 #[cfg(test)]
 use self::wizard_modal::WizardTemplate;
@@ -91,6 +92,7 @@ struct ProviderDraft {
     cache_minutes_input: Entity<TextInputView>,
     model_search_input: Entity<TextInputView>,
     env: EnvDraftList,
+    models_rev: u64,
     text_dirty: bool,
     verifying: bool,
     verify_result: Option<ProviderStatusSnapshot>,
@@ -120,6 +122,7 @@ pub(crate) struct ProvidersSettingsPanel {
     detail_scroll: ScrollHandle,
     selection: RailSelection,
     provider_draft: Option<ProviderDraft>,
+    models_cache: Option<ModelsSectionCache>,
     global_env_draft: GlobalEnvDraft,
     active_select: Option<ActiveSelectMenu>,
     submodal: Option<ProvidersSubmodal>,
@@ -267,6 +270,7 @@ impl ProvidersSettingsPanel {
             detail_scroll: ScrollHandle::new(),
             selection,
             provider_draft: None,
+            models_cache: None,
             global_env_draft: GlobalEnvDraft {
                 env: EnvDraftList::new(Vec::new()),
                 last_saved: Vec::new(),
@@ -401,10 +405,12 @@ impl ProvidersSettingsPanel {
     }
 
     fn build_provider_draft(
-        &self,
+        &mut self,
         provider: ProviderConfig,
         cx: &mut Context<Self>,
     ) -> ProviderDraft {
+        self.models_cache = None;
+
         let (binary_val, dir_val, args_list) = match &provider.options {
             ProviderOptions::Antigravity(opts) => {
                 (opts.binary_path.as_str(), "", opts.extra_args.as_slice())
@@ -530,6 +536,7 @@ impl ProvidersSettingsPanel {
             cache_minutes_input,
             model_search_input,
             env: EnvDraftList::new(env_rows),
+            models_rev: 0,
             text_dirty: false,
             verifying: false,
             verify_result: None,
@@ -931,6 +938,10 @@ impl ProvidersSettingsPanel {
                         if let Some(draft) = &mut this.provider_draft
                             && draft.base.id == saved.id
                         {
+                            if draft.base.models != saved.models {
+                                draft.models_rev = draft.models_rev.wrapping_add(1);
+                            }
+
                             draft.base = saved.clone();
 
                             Self::sync_redacted_env_rows_in_app(
@@ -1522,6 +1533,14 @@ impl ProvidersSettingsPanel {
 
 impl Render for ProvidersSettingsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if matches!(self.selection, RailSelection::Provider(_)) {
+            self.ensure_models_section_cache(cx);
+        }
+
+        if let Some(ProvidersSubmodal::AddProvider(wizard)) = &mut self.submodal {
+            wizard.sync_search_filter(cx);
+        }
+
         let detail_body = match self.selection {
             RailSelection::Provider(_) => self.render_provider_detail(cx),
             RailSelection::GlobalEnv => self.render_global_env_detail(cx),
@@ -1562,6 +1581,7 @@ mod tests {
     use std::rc::Rc;
 
     use gpui::TestAppContext;
+    use nmd_storage::provider::CustomModelEntry;
     use tempfile::TempDir;
 
     use super::*;
@@ -2025,5 +2045,117 @@ mod tests {
             s.provider_by_id(&claude_id)
                 .is_some_and(|p| !p.env.iter().any(|e| e.name == "123-INVALID"))
         }));
+    }
+
+    #[gpui::test]
+    async fn models_section_and_wizard_reuse_cached_catalog_across_renders_and_search(
+        cx: &mut TestAppContext,
+    ) {
+        init_test_app(cx);
+
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
+        let (view, cx) = mount_main_view(runtime, cx);
+
+        let panel = view.read_with(cx, |v, app| {
+            v.settings_dialog()
+                .read(app)
+                .providers_panel_for_test()
+                .clone()
+        });
+
+        let (rows_ptr_before, initial_count) = panel.update(cx, |p, cx| {
+            p.mutate_model_settings(cx, |settings| {
+                settings.custom_models.push(CustomModelEntry {
+                    slug: "alpha-pro".into(),
+                    name: Some("Alpha Pro".into()),
+                    options: None,
+                });
+
+                settings.custom_models.push(CustomModelEntry {
+                    slug: "beta-mini".into(),
+                    name: Some("Beta Mini".into()),
+                    options: None,
+                });
+
+                settings.favorite_models.push("alpha-pro".into());
+            });
+
+            p.ensure_models_section_cache(cx);
+
+            let cache = p.models_cache.as_ref().unwrap();
+
+            assert_eq!(cache.fav_indices.len(), 1);
+            assert_eq!(cache.other_indices.len(), 1);
+
+            (cache.rows.as_ptr(), cache.rows.len())
+        });
+
+        // Search-only updates keep the resolved rows allocation intact and only re-partition indices.
+        panel.update(cx, |p, cx| {
+            let search = p
+                .provider_draft
+                .as_ref()
+                .unwrap()
+                .model_search_input
+                .clone();
+
+            search.update(cx, |input, cx| input.set_value("BETA", cx));
+
+            p.ensure_models_section_cache(cx);
+
+            let cache = p.models_cache.as_ref().unwrap();
+
+            assert_eq!(cache.rows.as_ptr(), rows_ptr_before);
+            assert_eq!(cache.rows.len(), initial_count);
+            assert!(cache.fav_indices.is_empty());
+            assert_eq!(cache.other_indices.len(), 1);
+            assert_eq!(cache.rows[cache.other_indices[0]].row.slug, "beta-mini");
+        });
+
+        // Mutating model settings bumps draft.models_rev and refreshes the cached catalog.
+        panel.update(cx, |p, cx| {
+            let search = p
+                .provider_draft
+                .as_ref()
+                .unwrap()
+                .model_search_input
+                .clone();
+
+            search.update(cx, |input, cx| input.set_value("", cx));
+
+            p.mutate_model_settings(cx, |settings| {
+                settings.favorite_models.push("beta-mini".into());
+            });
+
+            p.ensure_models_section_cache(cx);
+
+            let cache = p.models_cache.as_ref().unwrap();
+
+            assert_eq!(cache.fav_indices.len(), 2);
+            assert!(cache.other_indices.is_empty());
+        });
+
+        // Wizard modal filters against the static catalog and updates indices when query changes.
+        panel.update(cx, |p, cx| {
+            p.open_add_provider_wizard(cx);
+
+            let ProvidersSubmodal::AddProvider(wizard) = p.submodal.as_mut().unwrap() else {
+                panic!("expected wizard submodal");
+            };
+
+            let all_acp = wizard.filtered_acp.len();
+
+            assert!(all_acp > 1);
+
+            let search = wizard.search_input.clone();
+
+            search.update(cx, |input, cx| input.set_value("KIRO", cx));
+
+            wizard.sync_search_filter(cx);
+
+            assert!(wizard.filtered_native.is_empty());
+            assert_eq!(wizard.filtered_acp.len(), 1);
+        });
     }
 }

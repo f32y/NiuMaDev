@@ -1,5 +1,7 @@
 //! Add-Provider wizard modal state, template selection, verification, and rendering.
 
+use std::sync::OnceLock;
+
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
@@ -27,10 +29,65 @@ use super::helpers::{
     build_api_protocol_select_options, custom_api_endpoint_placeholder, custom_api_field_labels,
     labeled_field, render_verify_banner,
 };
+use super::models_section::eq_trimmed_ascii_lower;
 use super::{
     PROVIDERS_SUBMODAL_PRIORITY, ProvidersSettingsPanel, ProvidersSubmodal, RailSelection,
 };
 use crate::utils::resolve_provider_logo;
+
+struct IndexedNativeTemplate {
+    kind: ProviderKind,
+    label: &'static str,
+    label_lower: String,
+    logo: Option<ProviderLogo>,
+}
+
+struct IndexedAcpTemplate {
+    preset: &'static AcpPreset,
+    label_lower: String,
+    id_lower: String,
+    command_lower: String,
+    logo: Option<ProviderLogo>,
+}
+
+struct WizardTemplateCatalog {
+    native: Vec<IndexedNativeTemplate>,
+    acp: Vec<IndexedAcpTemplate>,
+}
+
+fn wizard_template_catalog() -> &'static WizardTemplateCatalog {
+    static CATALOG: OnceLock<WizardTemplateCatalog> = OnceLock::new();
+
+    CATALOG.get_or_init(|| {
+        let native = all_drivers()
+            .iter()
+            .filter(|driver| driver.kind() != ProviderKind::Acp)
+            .map(|driver| {
+                let meta = driver.metadata();
+
+                IndexedNativeTemplate {
+                    kind: meta.kind,
+                    label: meta.display_name,
+                    label_lower: meta.display_name.to_ascii_lowercase(),
+                    logo: resolve_provider_logo(Some(meta.kind), Some(meta.default_icon)),
+                }
+            })
+            .collect();
+
+        let acp = ACP_PRESETS
+            .iter()
+            .map(|preset| IndexedAcpTemplate {
+                preset,
+                label_lower: preset.label.to_ascii_lowercase(),
+                id_lower: preset.id.to_ascii_lowercase(),
+                command_lower: preset.default_command.to_ascii_lowercase(),
+                logo: ProviderLogo::from_icon_key(preset.id),
+            })
+            .collect();
+
+        WizardTemplateCatalog { native, acp }
+    })
+}
 
 pub(super) enum WizardStep {
     ChooseTemplate,
@@ -59,6 +116,9 @@ pub(super) struct AddProviderWizard {
     pub(super) step: WizardStep,
     pub(super) template: Option<WizardTemplate>,
     pub(super) search_input: Entity<TextInputView>,
+    filter_query_lower: String,
+    pub(super) filtered_native: Vec<usize>,
+    pub(super) filtered_acp: Vec<usize>,
     pub(super) name_input: Entity<TextInputView>,
     pub(super) binary_input: Entity<TextInputView>,
     pub(super) dir_input: Entity<TextInputView>,
@@ -71,6 +131,45 @@ pub(super) struct AddProviderWizard {
     pub(super) verify_result: Option<ProviderStatusSnapshot>,
     pub(super) scroll_handle: ScrollHandle,
     pub(super) _subs: Vec<Subscription>,
+}
+
+impl AddProviderWizard {
+    pub(super) fn sync_search_filter(&mut self, cx: &App) {
+        if !matches!(self.step, WizardStep::ChooseTemplate) {
+            return;
+        }
+
+        let raw_query = self.search_input.read(cx).text();
+
+        if eq_trimmed_ascii_lower(raw_query, &self.filter_query_lower) {
+            return;
+        }
+
+        self.filter_query_lower = raw_query.trim().to_ascii_lowercase();
+
+        let catalog = wizard_template_catalog();
+        let query = self.filter_query_lower.as_str();
+
+        self.filtered_native.clear();
+
+        for (idx, item) in catalog.native.iter().enumerate() {
+            if query.is_empty() || item.label_lower.contains(query) {
+                self.filtered_native.push(idx);
+            }
+        }
+
+        self.filtered_acp.clear();
+
+        for (idx, item) in catalog.acp.iter().enumerate() {
+            if query.is_empty()
+                || item.label_lower.contains(query)
+                || item.id_lower.contains(query)
+                || item.command_lower.contains(query)
+            {
+                self.filtered_acp.push(idx);
+            }
+        }
+    }
 }
 
 impl ProvidersSettingsPanel {
@@ -108,11 +207,16 @@ impl ProvidersSettingsPanel {
             }
         });
 
+        let catalog = wizard_template_catalog();
+
         self.submodal = Some(ProvidersSubmodal::AddProvider(Box::new(
             AddProviderWizard {
                 step: WizardStep::ChooseTemplate,
                 template: None,
                 search_input,
+                filter_query_lower: String::new(),
+                filtered_native: (0..catalog.native.len()).collect(),
+                filtered_acp: (0..catalog.acp.len()).collect(),
                 name_input,
                 binary_input,
                 dir_input,
@@ -418,29 +522,13 @@ impl ProvidersSettingsPanel {
 
         match wizard.step {
             WizardStep::ChooseTemplate => {
-                let query = wizard
-                    .search_input
-                    .read(cx)
-                    .text()
-                    .trim()
-                    .to_ascii_lowercase();
+                let catalog = wizard_template_catalog();
 
                 let mut native_grid = div().flex().flex_wrap().gap(px(8.0)).w_full();
 
-                for (idx, driver) in all_drivers()
-                    .iter()
-                    .filter(|driver| driver.kind() != ProviderKind::Acp)
-                    .enumerate()
-                {
-                    let meta = driver.metadata();
-                    let kind = meta.kind;
-                    let label = meta.display_name;
-
-                    if !query.is_empty() && !label.to_ascii_lowercase().contains(&query) {
-                        continue;
-                    }
-
-                    let logo = resolve_provider_logo(Some(kind), Some(meta.default_icon));
+                for &idx in &wizard.filtered_native {
+                    let item = &catalog.native[idx];
+                    let kind = item.kind;
 
                     native_grid = native_grid.child(
                         div()
@@ -460,29 +548,22 @@ impl ProvidersSettingsPanel {
                             .on_click(cx.listener(move |this, _event, _window, cx| {
                                 this.select_wizard_template(WizardTemplate::Native(kind), cx);
                             }))
-                            .child(ProviderIcon::new(logo).size(px(16.0)))
+                            .child(ProviderIcon::new(item.logo).size(px(16.0)))
                             .child(
                                 div()
                                     .text_size(px(12.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.fg_primary)
-                                    .child(label),
+                                    .child(item.label),
                             ),
                     );
                 }
 
                 let mut acp_grid = div().flex().flex_wrap().gap(px(8.0)).w_full();
 
-                for (idx, preset) in ACP_PRESETS.iter().enumerate() {
-                    if !query.is_empty()
-                        && !preset.label.to_ascii_lowercase().contains(&query)
-                        && !preset.id.to_ascii_lowercase().contains(&query)
-                        && !preset.default_command.to_ascii_lowercase().contains(&query)
-                    {
-                        continue;
-                    }
-
-                    let logo = ProviderLogo::from_icon_key(preset.id);
+                for &idx in &wizard.filtered_acp {
+                    let item = &catalog.acp[idx];
+                    let preset = item.preset;
 
                     acp_grid = acp_grid.child(
                         div()
@@ -502,7 +583,7 @@ impl ProvidersSettingsPanel {
                             .on_click(cx.listener(move |this, _event, _window, cx| {
                                 this.select_wizard_template(WizardTemplate::Acp(preset), cx);
                             }))
-                            .child(ProviderIcon::new(logo).size(px(16.0)))
+                            .child(ProviderIcon::new(item.logo).size(px(16.0)))
                             .child(
                                 div()
                                     .flex()
