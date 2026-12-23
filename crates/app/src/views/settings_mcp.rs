@@ -895,16 +895,17 @@ impl McpSettingsPanel {
                         .min_width(px(180.0))
                         .priority(MCP_SELECT_PRIORITY)
                         .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                            this.open_select = open.then_some(OpenMcpSelect::EditorWorkspace);
+                            let next = open.then_some(OpenMcpSelect::EditorWorkspace);
 
-                            cx.notify();
-                        }))
-                        .on_select(cx.listener(
-                            move |this, &idx: &usize, _window, cx| {
-                                this.open_select = None;
-                                this.editor_workspace_id = ws_ids.get(idx).cloned();
+                            if this.open_select != next {
+                                this.open_select = next;
 
                                 cx.notify();
+                            }
+                        }))
+                        .on_select(cx.listener(
+                            move |this, &idx: &usize, _window, _cx| {
+                                this.editor_workspace_id = ws_ids.get(idx).cloned();
                             },
                         )),
                     ),
@@ -1205,16 +1206,17 @@ impl McpSettingsPanel {
                         .min_width(px(150.0))
                         .priority(MCP_SELECT_PRIORITY)
                         .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                            this.open_select = open.then_some(OpenMcpSelect::ImportScope);
+                            let next = open.then_some(OpenMcpSelect::ImportScope);
 
-                            cx.notify();
-                        }))
-                        .on_select(cx.listener(
-                            move |this, &idx: &usize, _window, cx| {
-                                this.open_select = None;
-                                this.import_workspace_id = scope_ids.get(idx).cloned().flatten();
+                            if this.open_select != next {
+                                this.open_select = next;
 
                                 cx.notify();
+                            }
+                        }))
+                        .on_select(cx.listener(
+                            move |this, &idx: &usize, _window, _cx| {
+                                this.import_workspace_id = scope_ids.get(idx).cloned().flatten();
                             },
                         )),
                     )

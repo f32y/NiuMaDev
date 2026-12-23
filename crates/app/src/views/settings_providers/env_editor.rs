@@ -986,15 +986,13 @@ impl ProvidersSettingsPanel {
                         .menu_width(px(300.0))
                         .priority(PROVIDERS_SELECT_PRIORITY)
                         .on_open_change(cx.listener(move |this, &open: &bool, _window, cx| {
-                            this.active_select =
-                                open.then_some(ActiveSelectMenu::EnvPreset(target));
-
-                            cx.notify();
+                            this.set_active_select(
+                                open.then_some(ActiveSelectMenu::EnvPreset(target)),
+                                cx,
+                            );
                         }))
                         .on_select(cx.listener(
                             move |this, &index: &usize, _window, cx| {
-                                this.active_select = None;
-
                                 this.set_selected_env_preset_index(target, index, cx);
                             },
                         )),
@@ -1193,20 +1191,19 @@ impl ProvidersSettingsPanel {
                                 .priority(PROVIDERS_SELECT_PRIORITY)
                                 .on_open_change(cx.listener(
                                     move |this, &open: &bool, _window, cx| {
-                                        this.active_select = open.then(|| {
-                                            ActiveSelectMenu::EnvRowType(
-                                                target,
-                                                id_type_open.clone(),
-                                            )
-                                        });
-
-                                        cx.notify();
+                                        this.set_active_select(
+                                            open.then(|| {
+                                                ActiveSelectMenu::EnvRowType(
+                                                    target,
+                                                    id_type_open.clone(),
+                                                )
+                                            }),
+                                            cx,
+                                        );
                                     },
                                 ))
                                 .on_select(cx.listener(
                                     move |this, &selected: &usize, _window, cx| {
-                                        this.active_select = None;
-
                                         this.set_env_row_unset(
                                             target,
                                             &id_type_select,

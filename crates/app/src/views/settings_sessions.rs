@@ -1996,19 +1996,19 @@ impl ExternalSessionsSettingsPanel {
                         .priority(SESSIONS_SELECT_PRIORITY)
                         .min_width(px(150.0))
                         .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                            this.open_select = open.then_some(OpenSessionsSelect::Provider);
+                            let next = open.then_some(OpenSessionsSelect::Provider);
 
-                            cx.notify();
+                            if this.open_select != next {
+                                this.open_select = next;
+
+                                cx.notify();
+                            }
                         }))
                         .on_select(cx.listener(
-                            move |this, &idx: &usize, _window, cx| {
-                                this.open_select = None;
-
+                            move |this, &idx: &usize, _window, _cx| {
                                 if let Some(provider) = matching_clone.get(idx) {
                                     this.chosen_provider_by_kind[provider_kind_index(kind)] =
                                         Some(provider.id.clone());
-
-                                    cx.notify();
                                 }
                             },
                         )),

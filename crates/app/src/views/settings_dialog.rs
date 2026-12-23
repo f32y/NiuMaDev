@@ -970,21 +970,19 @@ impl SettingsDialog {
                     .min_width(px(164.0))
                     .priority(OVERLAY_PRIORITY_DIALOG + 5)
                     .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                        this.frame_rate_select_open = open;
+                        if this.frame_rate_select_open != open {
+                            this.frame_rate_select_open = open;
 
-                        cx.notify();
+                            cx.notify();
+                        }
                     }))
                     .on_select(cx.listener(
                         |this, &index: &usize, _window, cx| {
-                            this.frame_rate_select_open = false;
-
                             if let Some(&limit) = FrameRateLimit::ALL.get(index) {
                                 this.store.update(cx, |store, cx| {
                                     store.set_frame_rate_limit(limit, cx);
                                 });
                             }
-
-                            cx.notify();
                         },
                     )),
                 ),

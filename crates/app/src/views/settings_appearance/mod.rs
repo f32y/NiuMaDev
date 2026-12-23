@@ -310,6 +310,10 @@ impl AppearanceSettingsPanel {
     }
 
     fn set_open_select(&mut self, target: Option<OpenAppearanceSelect>, cx: &mut Context<Self>) {
+        if self.open_select == target {
+            return;
+        }
+
         if target.is_some() {
             self.typography
                 .update(cx, |section, cx| section.close_font_selects(cx));
@@ -342,11 +346,7 @@ impl AppearanceSettingsPanel {
             this.set_open_select(open.then_some(select_kind), cx);
         }))
         .on_select(cx.listener(move |this, &index: &usize, window, cx| {
-            this.open_select = None;
-
             on_select(this, index, window, cx);
-
-            cx.notify();
         }))
     }
 

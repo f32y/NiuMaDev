@@ -1224,9 +1224,13 @@ impl TerminalAppearanceSection {
                 .min_width(px(196.0))
                 .priority(TERMINAL_APPEARANCE_SELECT_PRIORITY)
                 .on_open_change(cx.listener(move |this, open: &bool, _window, cx| {
-                    this.open_select = (*open).then_some(slot);
+                    let next = (*open).then_some(slot);
 
-                    cx.notify();
+                    if this.open_select != next {
+                        this.open_select = next;
+
+                        cx.notify();
+                    }
                 }))
                 .on_select(cx.listener(move |this, idx: &usize, _window, cx| {
                     if let Some(scheme_id) = this
@@ -1235,8 +1239,6 @@ impl TerminalAppearanceSection {
                         .and_then(|cache| cache.scheme_ids.get(*idx))
                         .cloned()
                     {
-                        this.open_select = None;
-
                         patch_terminal_prefs(&this.store, cx, |p| match slot {
                             OpenSchemeSelect::Light => p.light_scheme_id = Some(scheme_id),
                             OpenSchemeSelect::Dark => p.dark_scheme_id = Some(scheme_id),

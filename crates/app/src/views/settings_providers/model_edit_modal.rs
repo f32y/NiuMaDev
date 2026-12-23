@@ -880,23 +880,21 @@ impl ProvidersSettingsPanel {
                         .min_width(px(220.0))
                         .priority(PROVIDERS_SUBMODAL_PRIORITY + 5)
                         .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                            if let Some(ProvidersSubmodal::EditModel(dialog)) = &mut this.submodal {
+                            if let Some(ProvidersSubmodal::EditModel(dialog)) = &mut this.submodal
+                                && dialog.default_level_select_open != open
+                            {
                                 dialog.default_level_select_open = open;
 
                                 cx.notify();
                             }
                         }))
                         .on_select(cx.listener(
-                            move |this, &idx: &usize, _window, cx| {
+                            move |this, &idx: &usize, _window, _cx| {
                                 if let Some(ProvidersSubmodal::EditModel(dialog)) =
                                     &mut this.submodal
                                 {
-                                    dialog.default_level_select_open = false;
-
                                     dialog.default_level =
                                         default_values.get(idx).cloned().flatten();
-
-                                    cx.notify();
                                 }
                             },
                         )),
