@@ -1262,6 +1262,16 @@ impl ActiveChat {
         attachments: Vec<BlobRef>,
         references: Vec<FileReference>,
     ) -> Result<(), ChatError> {
+        self.submit_prompt_with_source(text, attachments, references, None)
+    }
+
+    fn submit_prompt_with_source(
+        self: &Arc<Self>,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+        async_question_message_id: Option<String>,
+    ) -> Result<(), ChatError> {
         if text.trim().is_empty() && attachments.is_empty() && references.is_empty() {
             return Err(ChatError::invalid_request("Prompt cannot be empty"));
         }
@@ -1289,13 +1299,20 @@ impl ActiveChat {
             if busy {
                 let refs_opt = (!references.is_empty()).then_some(references);
 
-                core.queue.enqueue(
-                    Uuid::new_v4().to_string(),
+                core.queue.enqueue_item(QueuedPromptItem {
+                    id: Uuid::new_v4().to_string(),
                     text,
+                    async_question_message_id: async_question_message_id.clone(),
                     attachments,
-                    refs_opt,
-                    now_ms(),
-                )?;
+                    references: refs_opt,
+                    created_at_ms: now_ms(),
+                    editing: None,
+                })?;
+
+                // Reserve the batch before publishing the queue, including the handoff to a turn.
+                if let Some(id) = async_question_message_id.as_ref() {
+                    core.answered_async_questions.insert(id.clone());
+                }
 
                 core.sync_queue_slots();
                 core.publisher.flush();
@@ -1308,6 +1325,10 @@ impl ActiveChat {
 
         if let Some((prompt_text, prompt_attachments, prompt_refs)) = start_immediately {
             self.start_turn(prompt_text, prompt_attachments, prompt_refs)?;
+
+            if let Some(id) = async_question_message_id {
+                self.core.lock().answered_async_questions.insert(id);
+            }
         }
 
         Ok(())

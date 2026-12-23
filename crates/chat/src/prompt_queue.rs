@@ -35,6 +35,7 @@ impl PromptQueue {
         self.items.iter().cloned().collect()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn enqueue(
         &mut self,
         id: String,
@@ -43,24 +44,37 @@ impl PromptQueue {
         references: Option<Vec<FileReference>>,
         created_at_ms: u64,
     ) -> Result<QueuedPromptItem, ChatError> {
-        if self.items.len() >= MAX_QUEUED_PROMPTS {
-            return Err(ChatError::busy(format!(
-                "Prompt queue limit ({MAX_QUEUED_PROMPTS}) reached"
-            )));
-        }
-
         let item = QueuedPromptItem {
             id,
             text,
+            async_question_message_id: None,
             attachments,
             references,
             created_at_ms,
             editing: None,
         };
 
-        self.items.push_back(item.clone());
+        self.enqueue_item(item.clone())?;
 
         Ok(item)
+    }
+
+    pub(crate) fn enqueue_item(&mut self, item: QueuedPromptItem) -> Result<(), ChatError> {
+        if self.items.len() >= MAX_QUEUED_PROMPTS {
+            return Err(ChatError::busy(format!(
+                "Prompt queue limit ({MAX_QUEUED_PROMPTS}) reached"
+            )));
+        }
+
+        self.items.push_back(item);
+
+        Ok(())
+    }
+
+    pub(crate) fn contains_reply(&self, message_id: &str) -> bool {
+        self.items
+            .iter()
+            .any(|item| item.async_question_message_id.as_deref() == Some(message_id))
     }
 
     pub fn pop_next(&mut self) -> Option<QueuedPromptItem> {
@@ -125,6 +139,13 @@ impl PromptQueue {
     ) -> bool {
         for item in &mut self.items {
             if item.id == id {
+                if item.text != text
+                    || item.attachments != attachments
+                    || item.references != references
+                {
+                    item.async_question_message_id = None;
+                }
+
                 item.text = text;
                 item.attachments = attachments;
                 item.references = references;

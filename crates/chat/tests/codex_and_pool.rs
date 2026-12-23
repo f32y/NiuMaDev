@@ -3634,6 +3634,124 @@ async fn async_question_rejects_incomplete_and_duplicate_answers_and_allows_retr
     runtime.shutdown().await;
 }
 
+#[tokio::test]
+async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
+    let state = FakeCodexState::new(Duration::ZERO);
+
+    let (_temp, workspace_id, cwd, _pool, runtime) =
+        setup_codex_runtime(Arc::clone(&state), Duration::from_secs(60)).await;
+
+    let chat = runtime
+        .create_chat(CreateChatRequest {
+            workspace_id,
+            provider: make_codex_provider("codex", "", true, Vec::new()),
+            cwd,
+            title: Some("Queued answers".into()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .unwrap();
+
+    let id = chat.chat_id();
+
+    runtime
+        .submit_prompt(&id, "async_question_mid_turn".into(), vec![], vec![])
+        .unwrap();
+
+    let request = wait_for_question(&chat).await;
+    let reopen = || runtime.reopen_async_question(&id, "async-mid-1");
+
+    let submit = || {
+        runtime.respond_question(
+            &id,
+            &request,
+            QuestionDecision::Accepted {
+                answers: BTreeMap::from([
+                    ("q_0".into(), json!("Staging")),
+                    ("q_1".into(), json!("Friday")),
+                ]),
+            },
+        )
+    };
+
+    let queue_reply = || async {
+        *state.reject_next_steer_error.lock() = Some("cannot steer".into());
+
+        submit().await.unwrap();
+
+        let snapshot = chat.attach(None).0;
+        let queued = snapshot.slots.queued_prompts.unwrap();
+
+        assert_eq!(queued.len(), 1);
+        assert_eq!(
+            queued[0].async_question_message_id.as_deref(),
+            Some("async-mid-1")
+        );
+        assert_eq!(
+            reopen().unwrap_err().code(),
+            DomainErrorCode::AlreadyResolved
+        );
+        assert_eq!(
+            submit().await.unwrap_err().code(),
+            DomainErrorCode::AlreadyResolved
+        );
+
+        queued.into_iter().next().unwrap()
+    };
+
+    let item = queue_reply().await;
+
+    assert!(runtime.remove_queued_prompt(&id, &item.id).unwrap());
+
+    reopen().unwrap();
+
+    let item = queue_reply().await;
+
+    runtime
+        .update_queued_prompt(&id, &item.id, item.text, vec![], vec![])
+        .unwrap();
+
+    assert_eq!(
+        reopen().unwrap_err().code(),
+        DomainErrorCode::AlreadyResolved
+    );
+
+    runtime
+        .update_queued_prompt(&id, &item.id, "replacement".into(), vec![], vec![])
+        .unwrap();
+
+    reopen().unwrap();
+    runtime.clear_queue(&id).unwrap();
+
+    queue_reply().await;
+
+    runtime.clear_queue(&id).unwrap();
+    reopen().unwrap();
+
+    let item = queue_reply().await;
+
+    runtime
+        .steer_prompt(&id, "continue".into(), vec![], vec![])
+        .await
+        .unwrap();
+
+    wait_for_turns(&chat, 2, Duration::from_secs(5)).await;
+    wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
+
+    assert_eq!(
+        reopen().unwrap_err().code(),
+        DomainErrorCode::AlreadyResolved
+    );
+
+    let inputs = state.turn_inputs.lock().clone();
+
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[1][0]["text"], item.text);
+
+    runtime.shutdown().await;
+}
+
 async fn assert_steer_before_completion(chat: &Arc<ActiveChat>, text: &str) {
     wait_for_turns(chat, 2, Duration::from_secs(5)).await;
 
@@ -3813,6 +3931,14 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
 
     assert_eq!(steers.len(), 1);
     assert_eq!(steers[0]["expectedTurnId"], json!("turn-1"));
+
+    assert_eq!(
+        runtime
+            .reopen_async_question(&chat_id, "async-mid-1")
+            .unwrap_err()
+            .code(),
+        DomainErrorCode::AlreadyResolved
+    );
 
     let steer_text = steers[0]["input"][0]["text"]
         .as_str()

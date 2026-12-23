@@ -12250,6 +12250,7 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
             QueuedPromptItem {
                 id: "q1".to_string(),
                 text: long_multiline.to_string(),
+                async_question_message_id: None,
                 attachments: Vec::new(),
                 references: None,
                 created_at_ms: 1,
@@ -12258,6 +12259,7 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
             QueuedPromptItem {
                 id: "q2".to_string(),
                 text: "short queued prompt".to_string(),
+                async_question_message_id: None,
                 attachments: Vec::new(),
                 references: None,
                 created_at_ms: 2,
@@ -12266,6 +12268,7 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
             QueuedPromptItem {
                 id: "q3".to_string(),
                 text: "last queued prompt".to_string(),
+                async_question_message_id: None,
                 attachments: Vec::new(),
                 references: None,
                 created_at_ms: 3,

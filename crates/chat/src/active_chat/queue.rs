@@ -77,6 +77,21 @@ impl ActiveChat {
             return (false, None);
         }
 
+        // Only an explicit removal or replacement releases the reservation. Draining the
+        // next item below must keep it reserved until the reply appears in the transcript.
+        let core = &mut *core;
+
+        if let Some(previous) = &core.publisher.slots().queued_prompts {
+            for id in previous
+                .iter()
+                .filter_map(|item| item.async_question_message_id.as_ref())
+            {
+                if !core.queue.contains_reply(id) {
+                    core.answered_async_questions.remove(id);
+                }
+            }
+        }
+
         let popped = if allow_drain && core.is_ready_for_turn() {
             core.queue.pop_next()
         } else {
@@ -287,10 +302,11 @@ impl ActiveChat {
                     .await
                 {
                     Ok(SteerOutcome::Steered) => Ok(()),
-                    Ok(SteerOutcome::NoActiveTurn) => self.submit_prompt(
+                    Ok(SteerOutcome::NoActiveTurn) => self.submit_prompt_with_source(
                         item.text,
                         item.attachments,
                         item.references.unwrap_or_default(),
+                        item.async_question_message_id,
                     ),
                     Ok(SteerOutcome::Unsupported) => self.cancel_and_steer_item(item).await,
                     Err(err) => {
@@ -348,10 +364,11 @@ impl ActiveChat {
             } else {
                 drop(core);
 
-                return self.submit_prompt(
+                return self.submit_prompt_with_source(
                     item.text,
                     item.attachments,
                     item.references.unwrap_or_default(),
+                    item.async_question_message_id,
                 );
             }
         };
@@ -429,6 +446,7 @@ impl ActiveChat {
         let item = QueuedPromptItem {
             id: Uuid::new_v4().to_string(),
             text,
+            async_question_message_id: None,
             attachments,
             references: (!references.is_empty()).then_some(references),
             created_at_ms: now_ms(),

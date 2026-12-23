@@ -299,8 +299,17 @@ impl ChatView {
                         tr!(cx, "prompt.questions_count", count = async_q.question_count)
                     };
 
+                    let queued = self.slots.queued_prompts.as_deref().is_some_and(|items| {
+                        items.iter().any(|item| {
+                            item.async_question_message_id.as_deref()
+                                == Some(async_q.message_id.as_ref())
+                        })
+                    });
+
                     let status_badge = if async_q.answered {
                         Badge::new(tr!(cx, "prompt.outcome_answered")).tone(UiTone::Neutral)
+                    } else if queued {
+                        Badge::new(tr!(cx, "prompt.queued_badge")).tone(UiTone::Neutral)
                     } else {
                         Badge::new(tr!(cx, "prompt.unanswered_badge")).tone(UiTone::Accent)
                     };
@@ -343,7 +352,7 @@ impl ChatView {
                                 .child(status_badge),
                         );
 
-                    if !async_q.answered && !self.compact_subagent_mode {
+                    if !async_q.answered && !queued && !self.compact_subagent_mode {
                         let chat_id = self.chat_id.clone();
                         let message_id = async_q.message_id.clone();
                         let entity_reopen = entity.clone();

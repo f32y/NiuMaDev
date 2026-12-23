@@ -5254,6 +5254,79 @@ async fn chat_view_optimistic_ready_chat_transitions_to_prompting_and_rolls_back
 }
 
 #[gpui::test]
+fn discarding_queued_answer_restores_question_button_without_other_patches(
+    cx: &mut TestAppContext,
+) {
+    use nmd_protocol::chat::{AsyncQuestionAttachment, QueuedPromptItem};
+
+    let (chat_id, pane, visual) = mount_chat_view(cx, "chat-queued-answer", "NiuMaDev");
+
+    let mut question = assistant_item("q", 1, "Pick one", false, 1000);
+
+    let TranscriptItem::AssistantMessage(message) = &mut question else {
+        unreachable!();
+    };
+
+    message.async_questions = Some(AsyncQuestionAttachment {
+        message_id: "q".into(),
+        questions: Vec::new(),
+    });
+
+    let answer = QueuedPromptItem {
+        id: "queued".into(),
+        text: "Reply".into(),
+        async_question_message_id: Some("q".into()),
+        attachments: Vec::new(),
+        references: None,
+        created_at_ms: 1100,
+        editing: None,
+    };
+
+    pane.update(visual, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 1,
+                    total_items: 1,
+                },
+                items: vec![question],
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    queued_prompts: Some(vec![answer]),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual.run_until_parked();
+
+    assert!(visual.debug_bounds("reopen-async-question-btn:q").is_none());
+
+    pane.update(visual, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id,
+                from_revision: 1,
+                to_revision: 2,
+                ops: vec![ViewOp::ReplaceSlot {
+                    slot: ViewSlotPatch::QueuedPrompts(Vec::new()),
+                }],
+            }],
+            cx,
+        );
+    });
+
+    visual.run_until_parked();
+
+    assert!(visual.debug_bounds("reopen-async-question-btn:q").is_some());
+}
+
+#[gpui::test]
 async fn question_answer_card_wraps_long_text_and_folds_optional_freeform(cx: &mut TestAppContext) {
     let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-question-answer-card", "NiuMaDev");
 

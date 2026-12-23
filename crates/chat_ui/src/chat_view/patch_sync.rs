@@ -8,13 +8,14 @@ use gpui::{AnyWindowHandle, Context, FollowMode, SharedString};
 use nmd_base::id::{BackgroundTaskId, TranscriptItemId};
 use nmd_chat_core::format_assistant_reply_preview;
 use nmd_protocol::chat::{
-    BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics, FileReference, ToolCallKind,
-    ToolCallStatus, TranscriptItem, UserMessageItem, ViewOp, ViewSlotPatch,
+    BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics, FileReference, QueuedPromptItem,
+    ToolCallKind, ToolCallStatus, TranscriptItem, UserMessageItem, ViewOp, ViewSlotPatch,
     derive_last_chat_activity_at_ms, transcript_item_activity_at_ms,
 };
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_ui::ActiveTheme;
 use rustc_hash::FxHashSet;
+use smallvec::SmallVec;
 
 use super::{
     ChatView, ChatViewEvent, MessageActionTarget, PatchApplySummary, latest_message_action_index,
@@ -25,6 +26,18 @@ use crate::grouper::{GrouperUpdate, PendingStatusInput, PreparedRow, PreparsedTr
 use crate::minimap::{derive_loaded_minimap_turns_cached, merge_outline_with_loaded_turns};
 use crate::stream_fade::StreamFadeItemState;
 use crate::utils::sync_elapsed_ticker;
+
+fn queued_answer_ids(queue: &[QueuedPromptItem]) -> SmallVec<[&str; 4]> {
+    let mut ids: SmallVec<[_; 4]> = queue
+        .iter()
+        .filter_map(|item| item.async_question_message_id.as_deref())
+        .collect();
+
+    // Reordering replies does not change the badges or actions on their question rows.
+    ids.sort_unstable();
+
+    ids
+}
 
 impl ChatView {
     pub(super) fn clear_pinned_jump(&mut self) {
@@ -827,6 +840,7 @@ impl ChatView {
         let mut media_may_have_changed = false;
         let mut user_message_arrived = false;
         let mut metrics_changed = false;
+        let mut queued_answers_changed = false;
         let mut minimap_turns_dirty = false;
         let mut items_truncated = false;
         let mut batch_activity_at_ms: Option<u64> = None;
@@ -1158,6 +1172,13 @@ impl ChatView {
                                 batch_activity_at_ms =
                                     Some(batch_activity_at_ms.map_or(*ts, |prev| prev.max(*ts)));
                             }
+                            ViewSlotPatch::QueuedPrompts(queued) => {
+                                let previous =
+                                    self.slots.queued_prompts.as_deref().unwrap_or_default();
+
+                                queued_answers_changed |=
+                                    queued_answer_ids(previous) != queued_answer_ids(queued);
+                            }
                             _ => {}
                         }
 
@@ -1268,7 +1289,7 @@ impl ChatView {
 
             if self.deferred_rows_dirty || self.deferred_minimap_dirty {
                 self.flush_deferred_stream_updates(cx);
-            } else if summary.title_changed {
+            } else if summary.title_changed || queued_answers_changed {
                 cx.notify();
             }
         } else if needs_row_reconcile {

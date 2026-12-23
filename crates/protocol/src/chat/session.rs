@@ -513,6 +513,9 @@ pub struct ChatSessionStats {
 pub struct QueuedPromptItem {
     pub id: String,
     pub text: String,
+    /// Identifies a pending reply without parsing its message body on the UI thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub async_question_message_id: Option<String>,
     #[serde(default)]
     pub attachments: Vec<BlobRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

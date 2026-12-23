@@ -348,7 +348,6 @@ impl ActiveChat {
             AsyncSubmit {
                 source_message_id: String,
                 reply_message: String,
-                item_ids: Vec<String>,
                 turn_in_flight: bool,
                 needs_resume: bool,
             },
@@ -429,11 +428,6 @@ impl ActiveChat {
                                 &answers,
                             )?;
 
-                            let item_ids: Vec<String> = entries
-                                .iter()
-                                .map(|entry| entry.question_item_id.clone())
-                                .collect();
-
                             let reply_message = format_async_question_reply_message(&entries);
 
                             *submitting = true;
@@ -441,7 +435,6 @@ impl ActiveChat {
                             QuestionDispatch::AsyncSubmit {
                                 source_message_id,
                                 reply_message,
-                                item_ids,
                                 turn_in_flight: core.turn_in_flight,
                                 needs_resume: core.client.is_none(),
                             }
@@ -463,7 +456,6 @@ impl ActiveChat {
             QuestionDispatch::AsyncSubmit {
                 source_message_id,
                 reply_message,
-                item_ids,
                 turn_in_flight,
                 needs_resume,
             } => {
@@ -493,11 +485,17 @@ impl ActiveChat {
                     }
                 }
 
-                if !turn_in_flight
-                    || self.try_native_steer(&reply_message, &[], &[]).await?
-                        != SteerOutcome::Steered
-                {
-                    self.submit_prompt(reply_message, Vec::new(), Vec::new())?;
+                let steered = turn_in_flight
+                    && self.try_native_steer(&reply_message, &[], &[]).await?
+                        == SteerOutcome::Steered;
+
+                if !steered {
+                    self.submit_prompt_with_source(
+                        reply_message,
+                        Vec::new(),
+                        Vec::new(),
+                        Some(source_message_id.clone()),
+                    )?;
                 }
 
                 {
@@ -506,8 +504,9 @@ impl ActiveChat {
                     core.pending_questions
                         .retain(|entry| entry.prompt.question_request_id != question_request_id);
 
-                    core.record_answered_async_question_ids(&item_ids);
-                    core.answered_async_questions.insert(source_message_id);
+                    if steered {
+                        core.answered_async_questions.insert(source_message_id);
+                    }
 
                     core.sync_pending_slots();
                     core.publisher.flush();
@@ -541,6 +540,12 @@ impl ActiveChat {
                 _ => None,
             })
             .ok_or_else(|| ChatError::not_found("Async question not found in transcript"))?;
+
+        if core.is_async_question_message_answered(message_id, attachment.questions.len()) {
+            return Err(ChatError::already_resolved(
+                "Question already answered or queued",
+            ));
+        }
 
         let prompt =
             build_codex_async_question_prompt(&attachment.message_id, attachment.questions);
