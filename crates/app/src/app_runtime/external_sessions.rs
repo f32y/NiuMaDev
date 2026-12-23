@@ -1,5 +1,6 @@
 //! External CLI session discovery, preview, batch import, and file-watermark sync operations.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -48,7 +49,7 @@ impl AppRuntime {
 
         let bridge = self.clone();
 
-        cx.spawn(async move |cx| {
+        let task = cx.background_executor().spawn(async move {
             let scan_now = now_ms();
             let _ = db.flush().await;
 
@@ -57,25 +58,35 @@ impl AppRuntime {
                 .await
                 .unwrap_or_default();
 
-            let (mut candidates, cache_updates) = cx
-                .background_executor()
-                .spawn(async move {
-                    run_parallel_external_disk_scan(
-                        &snapshot,
-                        &workspace,
-                        &providers,
-                        overrides.as_ref(),
-                        DEFAULT_MAX_FILES_PER_SOURCE,
-                    )
-                })
-                .await;
+            let (mut candidates, cache_updates) = run_parallel_external_disk_scan(
+                &snapshot,
+                &workspace,
+                &providers,
+                overrides.as_ref(),
+                DEFAULT_MAX_FILES_PER_SOURCE,
+            );
 
-            for candidate in &mut candidates {
-                if candidate.has_external_update == Some(true)
-                    && let Some(existing_id) = candidate.existing_chat_id.as_ref()
-                    && bridge.is_chat_starting_or_locally_active(existing_id, scan_now)
-                {
-                    candidate.has_external_update = None;
+            let update_chat_ids: Vec<&ChatId> = candidates
+                .iter()
+                .filter(|candidate| candidate.has_external_update == Some(true))
+                .filter_map(|candidate| candidate.existing_chat_id.as_ref())
+                .collect();
+
+            if !update_chat_ids.is_empty() {
+                let active_ids =
+                    bridge.collect_starting_or_locally_active_chats(update_chat_ids, scan_now);
+
+                if !active_ids.is_empty() {
+                    for candidate in &mut candidates {
+                        if candidate.has_external_update == Some(true)
+                            && candidate
+                                .existing_chat_id
+                                .as_ref()
+                                .is_some_and(|id| active_ids.contains(id))
+                        {
+                            candidate.has_external_update = None;
+                        }
+                    }
                 }
             }
 
@@ -86,6 +97,12 @@ impl AppRuntime {
                     Ok(())
                 })
                 .await;
+
+            candidates
+        });
+
+        cx.spawn(async move |cx| {
+            let candidates = task.await;
 
             on_result(candidates, cx);
         })
@@ -258,20 +275,40 @@ impl AppRuntime {
             .unwrap_or(0)
     }
 
-    fn is_chat_starting_or_locally_active(&self, chat_id: &ChatId, check_now: u64) -> bool {
-        let starting = self
-            .inner
-            .chat_start_locks
-            .lock()
-            .get(chat_id)
-            .is_some_and(|lock| lock.try_lock().is_err());
+    fn collect_starting_or_locally_active_chats<'a>(
+        &self,
+        chat_ids: impl IntoIterator<Item = &'a ChatId>,
+        check_now: u64,
+    ) -> HashSet<ChatId> {
+        let mut active = HashSet::new();
+        let mut remaining = Vec::new();
 
-        if starting {
-            return true;
+        {
+            let locks = self.inner.chat_start_locks.lock();
+
+            for chat_id in chat_ids {
+                if locks
+                    .get(chat_id)
+                    .is_some_and(|lock| lock.try_lock().is_err())
+                {
+                    active.insert(chat_id.clone());
+                } else {
+                    remaining.push(chat_id);
+                }
+            }
         }
 
-        self.chat_runtime()
-            .is_some_and(|rt| rt.is_chat_locally_active(chat_id, check_now))
+        if !remaining.is_empty()
+            && let Some(rt) = self.chat_runtime()
+        {
+            for chat_id in remaining {
+                if rt.is_chat_locally_active(chat_id, check_now) {
+                    active.insert(chat_id.clone());
+                }
+            }
+        }
+
+        active
     }
 
     /// Checks external disk change status for the given chat IDs off the UI thread.
@@ -284,7 +321,7 @@ impl AppRuntime {
         let db = self.inner.db.clone();
         let bridge = self.clone();
 
-        cx.spawn(async move |cx| {
+        let task = cx.background_executor().spawn(async move {
             let check_now = now_ms();
 
             let records: Vec<ChatRecord> = db
@@ -298,22 +335,29 @@ impl AppRuntime {
                 .await
                 .unwrap_or_default();
 
-            let statuses = cx
-                .background_executor()
-                .spawn(async move {
-                    records
-                        .iter()
-                        .map(|record| {
-                            if bridge.is_chat_starting_or_locally_active(&record.chat_id, check_now)
-                            {
-                                build_local_activity_sync_status(record)
-                            } else {
-                                inspect_chat_external_sync(record, check_now)
-                            }
-                        })
-                        .collect()
+            if records.is_empty() {
+                return Vec::new();
+            }
+
+            let active_ids = bridge.collect_starting_or_locally_active_chats(
+                records.iter().map(|record| &record.chat_id),
+                check_now,
+            );
+
+            records
+                .iter()
+                .map(|record| {
+                    if active_ids.contains(&record.chat_id) {
+                        build_local_activity_sync_status(record)
+                    } else {
+                        inspect_chat_external_sync(record, check_now)
+                    }
                 })
-                .await;
+                .collect()
+        });
+
+        cx.spawn(async move |cx| {
+            let statuses = task.await;
 
             on_result(statuses, cx);
         })
