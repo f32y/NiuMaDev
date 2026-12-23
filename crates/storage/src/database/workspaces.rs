@@ -158,7 +158,7 @@ impl DbRead<'_> {
                 "SELECT {REPO_SCRIPT_TRUST_COLUMNS}
                  FROM repo_script_trust
                  WHERE target_key = ?1
-                 ORDER BY updated_at_ms DESC"
+                 ORDER BY updated_at_ms DESC, workspace_id ASC, target_key ASC"
             );
 
             let mut statement = self.raw().prepare_cached(&sql)?;
@@ -173,7 +173,7 @@ impl DbRead<'_> {
         let sql = format!(
             "SELECT {REPO_SCRIPT_TRUST_COLUMNS}
              FROM repo_script_trust
-             ORDER BY updated_at_ms DESC"
+             ORDER BY updated_at_ms DESC, workspace_id ASC, target_key ASC"
         );
 
         let mut statement = self.raw().prepare_cached(&sql)?;

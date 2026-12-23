@@ -485,6 +485,10 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             if let Ok(trusts) = bridge.list_repo_script_trusts().await {
                 let _ = this.update(cx, |this, cx| {
+                    if this.repo_script_trusts == trusts {
+                        return;
+                    }
+
                     this.repo_script_trusts = trusts;
 
                     this.notify_changed(StateChange::SETTINGS, cx);
@@ -508,7 +512,9 @@ impl AppState {
 
         let revoked = self.repo_script_trusts.len() != before;
 
-        self.notify_changed(StateChange::SETTINGS, cx);
+        if revoked {
+            self.notify_changed(StateChange::SETTINGS, cx);
+        }
 
         Ok(revoked)
     }

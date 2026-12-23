@@ -3235,4 +3235,60 @@ mod tests {
         assert_eq!(after_models.3, before_models.3 + 1);
         assert_eq!(after_models.4, before_models.4 + 1);
     }
+
+    #[gpui::test]
+    async fn repo_script_trust_refresh_and_revoke_skip_unchanged_notifications(
+        cx: &mut TestAppContext,
+    ) {
+        cx.background_executor.allow_parking();
+
+        let dir = TempDir::new().unwrap();
+        let bridge = AppRuntime::open_in_memory(dir.path()).unwrap();
+        let hydrated = bridge.hydrate_initial_state().unwrap();
+
+        let store = cx.update(|cx| {
+            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
+        });
+
+        let ws = store.update(cx, |s, cx| {
+            s.add_workspace(dir.path().to_string_lossy().into_owned(), None, cx)
+                .unwrap()
+        });
+
+        let notify_count = Rc::new(Cell::new(0usize));
+        let notify_counter = Rc::clone(&notify_count);
+
+        let _sub = cx.update(|cx| {
+            cx.observe(&store, move |_, _| {
+                notify_counter.set(notify_counter.get() + 1);
+            })
+        });
+
+        let base_settings_rev = store.read_with(cx, |s, _| s.settings_revision());
+
+        // Refreshing when SQLite trusts match memory emits no notification.
+        store.update(cx, |s, cx| {
+            s.refresh_repo_script_trusts(cx);
+        });
+
+        let _ = bridge.list_repo_script_trusts().await.unwrap();
+
+        cx.run_until_parked();
+
+        assert_eq!(notify_count.get(), 0);
+        assert_eq!(
+            store.read_with(cx, |s, _| s.settings_revision()),
+            base_settings_rev
+        );
+
+        // Revoking an untrusted workspace returns false and emits no notification.
+        let revoked = store.update(cx, |s, cx| s.revoke_workspace_trust(&ws.id, cx).unwrap());
+
+        assert!(!revoked);
+        assert_eq!(notify_count.get(), 0);
+        assert_eq!(
+            store.read_with(cx, |s, _| s.settings_revision()),
+            base_settings_rev
+        );
+    }
 }
