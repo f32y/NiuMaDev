@@ -15,6 +15,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::mem::size_of;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::SharedString;
 use nmd_base::id::TranscriptItemId;
@@ -151,7 +152,7 @@ pub(super) struct CachedRow {
 struct AssistantStreamCache {
     item_id: TranscriptItemId,
     stable_prefix_len: usize,
-    prefix_blocks: Vec<Rc<MarkdownBlock>>,
+    prefix_blocks: Vec<Arc<MarkdownBlock>>,
 }
 
 struct CachedAsyncUserReply {
@@ -1267,13 +1268,13 @@ impl TranscriptGrouper {
                         && !msg.text.contains("[^")
                 });
 
-                let parsed: Vec<Rc<MarkdownBlock>> = if let Some(mut cache) = cached_prefix {
+                let parsed: Vec<Arc<MarkdownBlock>> = if let Some(mut cache) = cached_prefix {
                     let tail = &msg.text[cache.stable_prefix_len..];
 
                     if !tail.is_empty() {
                         cache
                             .prefix_blocks
-                            .extend(parse_markdown_blocks(tail, false).into_iter().map(Rc::new));
+                            .extend(parse_markdown_blocks(tail, false).into_iter().map(Arc::new));
                     }
 
                     cache.prefix_blocks
@@ -1290,7 +1291,7 @@ impl TranscriptGrouper {
                         .and_then(|cache| cache.take_assistant_blocks(&msg.id, &msg.text))
                         .unwrap_or_else(|| parse_markdown_blocks(&msg.text, false));
 
-                    blocks.into_iter().map(Rc::new).collect()
+                    blocks.into_iter().map(Arc::new).collect()
                 };
 
                 let count = parsed.len();
@@ -1317,7 +1318,7 @@ impl TranscriptGrouper {
         &mut self,
         item_id: &TranscriptItemId,
         text: &str,
-    ) -> (Vec<Rc<MarkdownBlock>>, usize) {
+    ) -> (Vec<Arc<MarkdownBlock>>, usize) {
         let reuse = self.stream_cache.as_ref().is_some_and(|cache| {
             cache.item_id == *item_id && text.len() >= cache.stable_prefix_len
         });
@@ -1325,10 +1326,10 @@ impl TranscriptGrouper {
         if !reuse {
             let split = find_stable_markdown_split(text);
 
-            let prefix_blocks: Vec<Rc<MarkdownBlock>> = if split > 0 {
+            let prefix_blocks: Vec<Arc<MarkdownBlock>> = if split > 0 {
                 parse_markdown_blocks(&text[..split], false)
                     .into_iter()
-                    .map(Rc::new)
+                    .map(Arc::new)
                     .collect()
             } else {
                 Vec::new()
@@ -1339,8 +1340,8 @@ impl TranscriptGrouper {
 
             let mut combined = Vec::with_capacity(prefix_blocks.len() + tail_blocks.len());
 
-            combined.extend(prefix_blocks.iter().map(Rc::clone));
-            combined.extend(tail_blocks.into_iter().map(Rc::new));
+            combined.extend(prefix_blocks.iter().map(Arc::clone));
+            combined.extend(tail_blocks.into_iter().map(Arc::new));
 
             self.stream_cache = Some(AssistantStreamCache {
                 item_id: item_id.clone(),
@@ -1365,7 +1366,7 @@ impl TranscriptGrouper {
             cache.prefix_blocks.extend(
                 parse_markdown_blocks(newly_closed, false)
                     .into_iter()
-                    .map(Rc::new),
+                    .map(Arc::new),
             );
 
             cache.stable_prefix_len += additional_split;
@@ -1377,8 +1378,8 @@ impl TranscriptGrouper {
 
         let mut combined = Vec::with_capacity(cache.prefix_blocks.len() + tail_blocks.len());
 
-        combined.extend(cache.prefix_blocks.iter().map(Rc::clone));
-        combined.extend(tail_blocks.into_iter().map(Rc::new));
+        combined.extend(cache.prefix_blocks.iter().map(Arc::clone));
+        combined.extend(tail_blocks.into_iter().map(Arc::new));
 
         (combined, stable_count)
     }

@@ -59,6 +59,22 @@ struct DisclosureEntry {
     generation: u64,
 }
 
+/// Thread-safe snapshot of mounted disclosure keys captured for background text extraction.
+#[derive(Clone, Debug, Default)]
+pub struct DisclosureMountSnapshot {
+    default_open: bool,
+    mounted_overrides: FxHashMap<SharedString, bool>,
+}
+
+impl DisclosureMountSnapshot {
+    pub fn is_mounted(&self, key: &SharedString) -> bool {
+        self.mounted_overrides
+            .get(key)
+            .copied()
+            .unwrap_or(self.default_open)
+    }
+}
+
 /// Multi-key disclosure presence tracker supporting animated collapse unmount and scroll-safe
 /// enter settlement for both default-closed and default-open collapsible groups.
 #[derive(Clone, Debug, Default)]
@@ -82,6 +98,22 @@ impl AnimatedDisclosureSet {
         Self {
             default_open: true,
             entries: FxHashMap::default(),
+        }
+    }
+
+    /// Captures a `Send + Sync` snapshot of which keys are currently mounted.
+    pub fn mount_snapshot(&self) -> DisclosureMountSnapshot {
+        let mut mounted_overrides = FxHashMap::default();
+
+        for (key, entry) in &self.entries {
+            if entry.mounted != self.default_open {
+                mounted_overrides.insert(key.clone(), entry.mounted);
+            }
+        }
+
+        DisclosureMountSnapshot {
+            default_open: self.default_open,
+            mounted_overrides,
         }
     }
 

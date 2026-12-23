@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::mem;
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 use std::panic::Location;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -18,7 +18,7 @@ use nmd_base::path::{
     parse_file_uri_to_local_path, starts_with_ignore_ascii_case, strip_windows_drive_leading_slash,
 };
 use nmd_protocol::chat::NoticeKind;
-use nmd_ui::AnimatedDisclosureSet;
+use nmd_ui::{AnimatedDisclosureSet, DisclosureMountSnapshot};
 use rustc_hash::FxHashMap;
 
 use crate::chat_find::RowFindHighlights;
@@ -34,6 +34,12 @@ use crate::stream_fade::{
 use crate::work_group::{format_command_output_display, format_tool_input_display};
 
 const MAX_DETECTION_CANDIDATE_CHARS: usize = 512;
+
+/// Row-span threshold above which full transcript selection extraction runs off the UI thread.
+pub const ASYNC_SELECTION_EXTRACT_ROW_THRESHOLD: usize = 64;
+
+/// Maximum bounded prefix scanned for smart URL/email/path target detection.
+pub const MAX_SELECTION_TARGET_SCAN_CHARS: usize = MAX_DETECTION_CANDIDATE_CHARS + 16;
 
 const SHELL_CODE_LANGUAGES: &[&str] = &[
     "sh",
@@ -1574,29 +1580,54 @@ struct RowTextPiece {
     join_before: &'static str,
 }
 
-/// Extracts complete text for `selection` directly from `PreparedRow` entries, even when
-/// intermediate rows or endpoints have scrolled out of the `ListState` viewport.
-pub fn extract_selected_text(
-    rows: &[Rc<PreparedRow>],
-    selection: &TranscriptSelection,
-    expanded_code_blocks: &HashSet<SharedString>,
-    expanded_work_groups: &AnimatedDisclosureSet,
-    semantic_groups: &AnimatedDisclosureSet,
-    expanded_tool_steps: &AnimatedDisclosureSet,
-) -> String {
-    if selection.is_collapsed() || rows.is_empty() {
-        return String::new();
+trait DisclosureMountLookup {
+    fn is_mounted(&self, key: &SharedString) -> bool;
+}
+
+impl DisclosureMountLookup for AnimatedDisclosureSet {
+    fn is_mounted(&self, key: &SharedString) -> bool {
+        AnimatedDisclosureSet::is_mounted(self, key)
+    }
+}
+
+impl DisclosureMountLookup for DisclosureMountSnapshot {
+    fn is_mounted(&self, key: &SharedString) -> bool {
+        DisclosureMountSnapshot::is_mounted(self, key)
+    }
+}
+
+/// Returns how many rows `selection` spans within `row_count` (0 when collapsed or empty).
+pub fn selection_row_span(selection: &TranscriptSelection, row_count: usize) -> usize {
+    if selection.is_collapsed() || row_count == 0 {
+        return 0;
     }
 
     let (start, end) = selection.ordered();
-    let row_from = start.row_index.min(rows.len() - 1);
-    let row_to = end.row_index.min(rows.len() - 1);
+    let row_from = start.row_index.min(row_count - 1);
+    let row_to = end.row_index.min(row_count - 1);
 
-    let mut output = String::new();
+    row_to.saturating_sub(row_from) + 1
+}
 
-    for (row_idx, row) in rows.iter().enumerate().take(row_to + 1).skip(row_from) {
+fn visit_selected_row_slices<'a, R, D1, D2, D3, F>(
+    rows: impl Iterator<Item = (usize, &'a PreparedRow)>,
+    selection: &TranscriptSelection,
+    expanded_code_blocks: &HashSet<SharedString>,
+    expanded_work_groups: &D1,
+    semantic_groups: &D2,
+    expanded_tool_steps: &D3,
+    mut visit: F,
+) where
+    D1: DisclosureMountLookup,
+    D2: DisclosureMountLookup,
+    D3: DisclosureMountLookup,
+    F: FnMut(&str, &str) -> ControlFlow<R>,
+{
+    let mut emitted_any = false;
+
+    for (row_idx, row) in rows {
         let pieces = collect_row_text_pieces(
-            row.as_ref(),
+            row,
             expanded_code_blocks,
             expanded_work_groups,
             semantic_groups,
@@ -1624,30 +1655,290 @@ pub fn extract_selected_text(
                 continue;
             }
 
-            if !output.is_empty() {
+            let sep = if emitted_any {
                 if row_started {
-                    output.push_str(piece.join_before);
+                    piece.join_before
                 } else {
-                    output.push_str("\n\n");
+                    "\n\n"
                 }
+            } else {
+                ""
+            };
+
+            if visit(sep, &piece.text[slice_start..slice_end]).is_break() {
+                return;
             }
 
-            output.push_str(&piece.text[slice_start..slice_end]);
-
+            emitted_any = true;
             row_started = true;
         }
     }
-
-    output
 }
 
-fn collect_row_text_pieces(
-    row: &PreparedRow,
+/// Returns whether `selection` contains at least one non-whitespace character, stopping on the
+/// first matching character without concatenating the full selection.
+pub fn has_non_whitespace_selection(
+    rows: &[Rc<PreparedRow>],
+    selection: &TranscriptSelection,
     expanded_code_blocks: &HashSet<SharedString>,
     expanded_work_groups: &AnimatedDisclosureSet,
     semantic_groups: &AnimatedDisclosureSet,
     expanded_tool_steps: &AnimatedDisclosureSet,
-) -> Vec<RowTextPiece> {
+) -> bool {
+    if selection.is_collapsed() || rows.is_empty() {
+        return false;
+    }
+
+    let (start, end) = selection.ordered();
+    let row_from = start.row_index.min(rows.len() - 1);
+    let row_to = end.row_index.min(rows.len() - 1);
+
+    let mut found = false;
+
+    visit_selected_row_slices(
+        rows.iter()
+            .enumerate()
+            .take(row_to + 1)
+            .skip(row_from)
+            .map(|(idx, row)| (idx, row.as_ref())),
+        selection,
+        expanded_code_blocks,
+        expanded_work_groups,
+        semantic_groups,
+        expanded_tool_steps,
+        |_sep, slice| {
+            if slice.chars().any(|ch| !ch.is_whitespace()) {
+                found = true;
+
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        },
+    );
+
+    found
+}
+
+/// Extracts a trimmed single-line bounded prefix of `selection` without concatenating large
+/// selections. Returns `None` if the trimmed selection is empty, exceeds `max_chars`, or contains
+/// an interior line break.
+pub fn extract_selected_text_prefix(
+    rows: &[Rc<PreparedRow>],
+    selection: &TranscriptSelection,
+    expanded_code_blocks: &HashSet<SharedString>,
+    expanded_work_groups: &AnimatedDisclosureSet,
+    semantic_groups: &AnimatedDisclosureSet,
+    expanded_tool_steps: &AnimatedDisclosureSet,
+    max_chars: usize,
+) -> Option<String> {
+    if selection.is_collapsed() || rows.is_empty() || max_chars == 0 {
+        return None;
+    }
+
+    let (start, end) = selection.ordered();
+    let row_from = start.row_index.min(rows.len() - 1);
+    let row_to = end.row_index.min(rows.len() - 1);
+
+    let mut output = String::new();
+    let mut output_chars = 0usize;
+    let mut pending_ws = String::new();
+    let mut pending_ws_chars = 0usize;
+    let mut pending_ws_has_newline = false;
+    let mut aborted = false;
+
+    visit_selected_row_slices(
+        rows.iter()
+            .enumerate()
+            .take(row_to + 1)
+            .skip(row_from)
+            .map(|(idx, row)| (idx, row.as_ref())),
+        selection,
+        expanded_code_blocks,
+        expanded_work_groups,
+        semantic_groups,
+        expanded_tool_steps,
+        |sep, slice| {
+            for ch in sep.chars().chain(slice.chars()) {
+                if ch.is_whitespace() {
+                    if output_chars == 0 {
+                        continue;
+                    }
+
+                    if ch == '\n' || ch == '\r' {
+                        pending_ws_has_newline = true;
+                    }
+
+                    pending_ws.push(ch);
+
+                    pending_ws_chars += 1;
+
+                    // Any non-whitespace following a too-long whitespace gap would exceed `max_chars`.
+                    if output_chars + pending_ws_chars > max_chars + 1 {
+                        // Keep scanning only to detect whether any non-whitespace follows.
+                        pending_ws.clear();
+                    }
+                } else {
+                    if pending_ws_has_newline || output_chars + pending_ws_chars + 1 > max_chars {
+                        aborted = true;
+
+                        return ControlFlow::Break(());
+                    }
+
+                    if pending_ws_chars > 0 {
+                        output.push_str(&pending_ws);
+
+                        output_chars += pending_ws_chars;
+
+                        pending_ws.clear();
+
+                        pending_ws_chars = 0;
+                        pending_ws_has_newline = false;
+                    }
+
+                    output.push(ch);
+
+                    output_chars += 1;
+                }
+            }
+
+            ControlFlow::Continue(())
+        },
+    );
+
+    (!aborted && !output.is_empty()).then_some(output)
+}
+
+/// Self-contained `Send` snapshot for extracting a large (> 64 row) selection off the UI thread.
+pub struct SelectionExtractionJob {
+    rows: Vec<(usize, PreparedRow)>,
+    selection: TranscriptSelection,
+    expanded_code_blocks: HashSet<SharedString>,
+    expanded_work_groups: DisclosureMountSnapshot,
+    semantic_groups: DisclosureMountSnapshot,
+    expanded_tool_steps: DisclosureMountSnapshot,
+}
+
+impl SelectionExtractionJob {
+    pub fn prepare(
+        rows: &[Rc<PreparedRow>],
+        selection: &TranscriptSelection,
+        expanded_code_blocks: &HashSet<SharedString>,
+        expanded_work_groups: &AnimatedDisclosureSet,
+        semantic_groups: &AnimatedDisclosureSet,
+        expanded_tool_steps: &AnimatedDisclosureSet,
+    ) -> Option<Self> {
+        if selection.is_collapsed() || rows.is_empty() {
+            return None;
+        }
+
+        let (start, end) = selection.ordered();
+        let row_from = start.row_index.min(rows.len() - 1);
+        let row_to = end.row_index.min(rows.len() - 1);
+
+        let mut captured = Vec::with_capacity(row_to - row_from + 1);
+
+        for (row_idx, row) in rows.iter().enumerate().take(row_to + 1).skip(row_from) {
+            let selectable = match row.as_ref() {
+                PreparedRow::UserMessage(_)
+                | PreparedRow::AssistantMarkdown(_)
+                | PreparedRow::Notice(_)
+                | PreparedRow::QuestionAnswer(_) => true,
+                PreparedRow::WorkGroup(group) => expanded_work_groups.is_mounted(&group.key),
+                _ => false,
+            };
+
+            if selectable {
+                captured.push((row_idx, row.as_ref().clone()));
+            }
+        }
+
+        Some(Self {
+            rows: captured,
+            selection: selection.clone(),
+            expanded_code_blocks: expanded_code_blocks.clone(),
+            expanded_work_groups: expanded_work_groups.mount_snapshot(),
+            semantic_groups: semantic_groups.mount_snapshot(),
+            expanded_tool_steps: expanded_tool_steps.mount_snapshot(),
+        })
+    }
+
+    pub fn run(self) -> String {
+        let mut output = String::new();
+
+        visit_selected_row_slices(
+            self.rows.iter().map(|(idx, row)| (*idx, row)),
+            &self.selection,
+            &self.expanded_code_blocks,
+            &self.expanded_work_groups,
+            &self.semantic_groups,
+            &self.expanded_tool_steps,
+            |sep, slice| {
+                output.push_str(sep);
+                output.push_str(slice);
+
+                ControlFlow::<()>::Continue(())
+            },
+        );
+
+        output
+    }
+}
+
+/// Extracts complete text for `selection` directly from `PreparedRow` entries, even when
+/// intermediate rows or endpoints have scrolled out of the `ListState` viewport.
+pub fn extract_selected_text(
+    rows: &[Rc<PreparedRow>],
+    selection: &TranscriptSelection,
+    expanded_code_blocks: &HashSet<SharedString>,
+    expanded_work_groups: &AnimatedDisclosureSet,
+    semantic_groups: &AnimatedDisclosureSet,
+    expanded_tool_steps: &AnimatedDisclosureSet,
+) -> String {
+    if selection.is_collapsed() || rows.is_empty() {
+        return String::new();
+    }
+
+    let (start, end) = selection.ordered();
+    let row_from = start.row_index.min(rows.len() - 1);
+    let row_to = end.row_index.min(rows.len() - 1);
+
+    let mut output = String::new();
+
+    visit_selected_row_slices(
+        rows.iter()
+            .enumerate()
+            .take(row_to + 1)
+            .skip(row_from)
+            .map(|(idx, row)| (idx, row.as_ref())),
+        selection,
+        expanded_code_blocks,
+        expanded_work_groups,
+        semantic_groups,
+        expanded_tool_steps,
+        |sep, slice| {
+            output.push_str(sep);
+            output.push_str(slice);
+
+            ControlFlow::<()>::Continue(())
+        },
+    );
+
+    output
+}
+
+fn collect_row_text_pieces<D1, D2, D3>(
+    row: &PreparedRow,
+    expanded_code_blocks: &HashSet<SharedString>,
+    expanded_work_groups: &D1,
+    semantic_groups: &D2,
+    expanded_tool_steps: &D3,
+) -> Vec<RowTextPiece>
+where
+    D1: DisclosureMountLookup,
+    D2: DisclosureMountLookup,
+    D3: DisclosureMountLookup,
+{
     let mut pieces = Vec::new();
 
     match row {
@@ -2475,7 +2766,7 @@ mod tests {
 
         let blocks = parse_markdown_blocks(md, false)
             .into_iter()
-            .map(Rc::new)
+            .map(Arc::new)
             .collect();
 
         let assistant_row = Rc::new(PreparedRow::AssistantMarkdown(AssistantRow {
@@ -2529,7 +2820,7 @@ mod tests {
 
         let blocks = parse_markdown_blocks(md, false)
             .into_iter()
-            .map(Rc::new)
+            .map(Arc::new)
             .collect();
 
         let assistant_row = Rc::new(PreparedRow::AssistantMarkdown(AssistantRow {
@@ -2634,5 +2925,271 @@ mod tests {
         assert_eq!(rects[0].right(), px(86.5));
         assert_eq!(rects[0].top(), px(10.0));
         assert_eq!(rects[0].size.height, px(24.0));
+    }
+
+    #[test]
+    fn non_whitespace_probe_and_prefix_handle_whitespace_bounds_and_multiline() {
+        let rows = vec![
+            Rc::new(PreparedRow::UserMessage(UserRow {
+                key: SharedString::from("u-ws"),
+                item_id: TranscriptItemId::from("u-ws"),
+                turn: 1,
+                text: SharedString::from("   \t  "),
+                attachments: Vec::new(),
+                references: Vec::new(),
+                created_at_ms: 1000,
+            })),
+            Rc::new(PreparedRow::UserMessage(UserRow {
+                key: SharedString::from("u-one"),
+                item_id: TranscriptItemId::from("u-one"),
+                turn: 1,
+                text: SharedString::from("  src/main.rs:42  "),
+                attachments: Vec::new(),
+                references: Vec::new(),
+                created_at_ms: 1100,
+            })),
+            Rc::new(PreparedRow::UserMessage(UserRow {
+                key: SharedString::from("u-two"),
+                item_id: TranscriptItemId::from("u-two"),
+                turn: 2,
+                text: SharedString::from("second line"),
+                attachments: Vec::new(),
+                references: Vec::new(),
+                created_at_ms: 1200,
+            })),
+        ];
+
+        let empty_set = HashSet::new();
+        let empty_disclosures = AnimatedDisclosureSet::new();
+
+        let ws_only = TranscriptSelection {
+            anchor: SelectionPoint {
+                row_key: SharedString::from("u-ws"),
+                row_index: 0,
+                segment_index: 0,
+                byte_offset: 0,
+            },
+            focus: SelectionPoint {
+                row_key: SharedString::from("u-ws"),
+                row_index: 0,
+                segment_index: 0,
+                byte_offset: 6,
+            },
+        };
+
+        assert!(!has_non_whitespace_selection(
+            &rows,
+            &ws_only,
+            &empty_set,
+            &empty_disclosures,
+            &empty_disclosures,
+            &empty_disclosures,
+        ));
+        assert_eq!(
+            extract_selected_text_prefix(
+                &rows,
+                &ws_only,
+                &empty_set,
+                &empty_disclosures,
+                &empty_disclosures,
+                &empty_disclosures,
+                64,
+            ),
+            None
+        );
+
+        let single_line = TranscriptSelection {
+            anchor: SelectionPoint {
+                row_key: SharedString::from("u-one"),
+                row_index: 1,
+                segment_index: 0,
+                byte_offset: 0,
+            },
+            focus: SelectionPoint {
+                row_key: SharedString::from("u-one"),
+                row_index: 1,
+                segment_index: 0,
+                byte_offset: 18,
+            },
+        };
+
+        assert!(has_non_whitespace_selection(
+            &rows,
+            &single_line,
+            &empty_set,
+            &empty_disclosures,
+            &empty_disclosures,
+            &empty_disclosures,
+        ));
+        assert_eq!(
+            extract_selected_text_prefix(
+                &rows,
+                &single_line,
+                &empty_set,
+                &empty_disclosures,
+                &empty_disclosures,
+                &empty_disclosures,
+                64,
+            ),
+            Some("src/main.rs:42".to_string())
+        );
+        assert_eq!(
+            extract_selected_text_prefix(
+                &rows,
+                &single_line,
+                &empty_set,
+                &empty_disclosures,
+                &empty_disclosures,
+                &empty_disclosures,
+                8,
+            ),
+            None
+        );
+
+        let cross_row = TranscriptSelection {
+            anchor: SelectionPoint {
+                row_key: SharedString::from("u-one"),
+                row_index: 1,
+                segment_index: 0,
+                byte_offset: 0,
+            },
+            focus: SelectionPoint {
+                row_key: SharedString::from("u-two"),
+                row_index: 2,
+                segment_index: 0,
+                byte_offset: 6,
+            },
+        };
+
+        assert_eq!(
+            extract_selected_text_prefix(
+                &rows,
+                &cross_row,
+                &empty_set,
+                &empty_disclosures,
+                &empty_disclosures,
+                &empty_disclosures,
+                64,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn selection_extraction_job_matches_sync_extract_across_large_row_span() {
+        use nmd_protocol::chat::ToolCallStatus;
+
+        use crate::grouper::{SemanticWorkGroup, WorkGroupRow, WorkStep};
+
+        let mut rows = Vec::with_capacity(80);
+        let mut work_groups = AnimatedDisclosureSet::new();
+        let mut semantic_groups = AnimatedDisclosureSet::new();
+        let mut tool_steps = AnimatedDisclosureSet::new();
+
+        for idx in 0..80usize {
+            let key = SharedString::from(format!("row-{idx}"));
+
+            if idx == 10 || idx == 50 {
+                let semantic_id = SharedString::from(format!("sem-{idx}"));
+                let step_id = SharedString::from(format!("step-{idx}"));
+
+                if idx == 10 {
+                    work_groups.open_immediately(key.clone());
+                    semantic_groups.open_immediately(semantic_id.clone());
+                    tool_steps.open_immediately(step_id.clone());
+                }
+
+                rows.push(Rc::new(PreparedRow::WorkGroup(WorkGroupRow {
+                    key,
+                    turn: idx as u32 + 1,
+                    streaming: false,
+                    waiting_approval: false,
+                    outcome: None,
+                    started_at_ms: 1000,
+                    ended_at_ms: Some(1200),
+                    focus_label: SharedString::from("working"),
+                    semantic_groups: vec![SemanticWorkGroup {
+                        id: semantic_id,
+                        summary: SharedString::from("step"),
+                        steps: vec![
+                            WorkStep::Thought {
+                                id: SharedString::from(format!("thought-{idx}")),
+                                item_id: TranscriptItemId::from(format!("t-{idx}")),
+                                text: SharedString::from(format!("thought body {idx}")),
+                            },
+                            WorkStep::Command {
+                                id: step_id,
+                                summary: SharedString::from("run"),
+                                status: ToolCallStatus::Completed,
+                                exit_code: Some(0),
+                                input: Some(SharedString::from("echo hi")),
+                                input_display: Some(SharedString::from("echo hi")),
+                                output: Some(SharedString::from("hi")),
+                                output_display: Some(SharedString::from("hi")),
+                                images: Vec::new(),
+                            },
+                        ],
+                    }],
+                    viewed_images: Vec::new(),
+                    html_renders: Vec::new(),
+                    plan_completed: 0,
+                    plan_total: 0,
+                    plan_steps: Vec::new(),
+                })));
+            } else {
+                rows.push(Rc::new(PreparedRow::UserMessage(UserRow {
+                    key,
+                    item_id: TranscriptItemId::from(format!("u-{idx}")),
+                    turn: idx as u32 + 1,
+                    text: SharedString::from(format!("Line {idx}")),
+                    attachments: Vec::new(),
+                    references: Vec::new(),
+                    created_at_ms: 1000 + idx as u64,
+                })));
+            }
+        }
+
+        let selection = TranscriptSelection {
+            anchor: SelectionPoint {
+                row_key: SharedString::from("row-0"),
+                row_index: 0,
+                segment_index: 0,
+                byte_offset: 0,
+            },
+            focus: SelectionPoint {
+                row_key: SharedString::from("row-79"),
+                row_index: 79,
+                segment_index: 0,
+                byte_offset: 7,
+            },
+        };
+
+        assert!(selection_row_span(&selection, rows.len()) > ASYNC_SELECTION_EXTRACT_ROW_THRESHOLD);
+
+        let expected = extract_selected_text(
+            &rows,
+            &selection,
+            &HashSet::new(),
+            &work_groups,
+            &semantic_groups,
+            &tool_steps,
+        );
+
+        let job = SelectionExtractionJob::prepare(
+            &rows,
+            &selection,
+            &HashSet::new(),
+            &work_groups,
+            &semantic_groups,
+            &tool_steps,
+        )
+        .expect("large selection should build a background job");
+
+        let actual = job.run();
+
+        assert_eq!(actual, expected);
+        assert!(actual.contains("thought body 10"));
+        assert!(actual.contains("echo hi"));
+        assert!(!actual.contains("thought body 50"));
     }
 }

@@ -102,23 +102,15 @@ impl ChatView {
 
         self.find.open = true;
 
-        if !was_open {
-            let selected = self.selected_text();
-            let trimmed = selected.trim();
+        if !was_open
+            && let Some(next_query) = self.selected_text_prefix(MAX_PREFILL_SELECTION_CHARS)
+        {
+            input.update(cx, |view, cx| {
+                view.set_text(next_query.clone(), window, cx);
+            });
 
-            if !trimmed.is_empty()
-                && !trimmed.contains('\n')
-                && trimmed.chars().count() <= MAX_PREFILL_SELECTION_CHARS
-            {
-                let next_query = trimmed.to_string();
-
-                input.update(cx, |view, cx| {
-                    view.set_text(next_query.clone(), window, cx);
-                });
-
-                self.find.query_lower = next_query.to_lowercase();
-                self.find.query = next_query;
-            }
+            self.find.query_lower = next_query.to_lowercase();
+            self.find.query = next_query;
         }
 
         input.update(cx, |view, cx| {

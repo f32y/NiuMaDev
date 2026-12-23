@@ -283,8 +283,30 @@ impl SubagentSheet {
         true
     }
 
+    pub(crate) fn has_non_whitespace_selection(&self, cx: &App) -> bool {
+        self.chat_view.read(cx).has_non_whitespace_selection()
+    }
+
+    pub(crate) fn selection_needs_async_extract(&self, cx: &App) -> bool {
+        self.chat_view.read(cx).selection_needs_async_extract()
+    }
+
     pub(crate) fn selected_text(&self, cx: &App) -> String {
         self.chat_view.read(cx).selected_text()
+    }
+
+    pub(crate) fn extract_selected_text_for_action(
+        &mut self,
+        cx: &mut Context<Self>,
+        on_ready: impl FnOnce(SharedString, &mut App) + 'static,
+    ) -> bool {
+        self.chat_view.update(cx, |view, cx| {
+            view.extract_selected_text_for_action(cx, move |text, view, cx| {
+                view.clear_selection(cx);
+
+                on_ready(text, cx);
+            })
+        })
     }
 
     pub(crate) fn clear_selection(&mut self, cx: &mut Context<Self>) {

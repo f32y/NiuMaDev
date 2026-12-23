@@ -13,12 +13,14 @@ use nmd_base::path::{is_local_absolute_path, normalize_local_path, relative_path
 use nmd_ui::is_primary_modifier;
 
 use super::{
-    AUTO_SCROLL_EDGE_PX, AUTO_SCROLL_STEP_PX, CachedSelectionSnapshot, ChatView, ChatViewEvent,
+    AUTO_SCROLL_EDGE_PX, AUTO_SCROLL_STEP_PX, CachedSelectionMeta, ChatView, ChatViewEvent,
     DRAG_SELECTION_THRESHOLD_PX, TranscriptPopupMenu,
 };
 use crate::selection::{
-    DetectedTarget, TranscriptSelection, classify_markdown_href, detect_target_from_selection,
-    extract_selected_text,
+    ASYNC_SELECTION_EXTRACT_ROW_THRESHOLD, DetectedTarget, MAX_SELECTION_TARGET_SCAN_CHARS,
+    SelectionExtractionJob, TranscriptSelection, classify_markdown_href,
+    detect_target_from_selection, extract_selected_text, extract_selected_text_prefix,
+    has_non_whitespace_selection, selection_row_span,
 };
 use crate::selection_menu::{LinkMenuState, SelectionMenuCallbacks};
 
@@ -36,6 +38,110 @@ impl ChatView {
             &self.semantic_groups,
             &self.expanded_tool_steps,
         )
+    }
+
+    /// Returns whether the active selection contains any non-whitespace character without
+    /// concatenating the entire selection.
+    pub fn has_non_whitespace_selection(&self) -> bool {
+        let Some(selection) = self.selection.as_ref().filter(|sel| !sel.is_collapsed()) else {
+            return false;
+        };
+
+        self.resolve_selection_meta(selection).0
+    }
+
+    /// Returns whether extracting the active selection should run on a background thread.
+    pub fn selection_needs_async_extract(&self) -> bool {
+        self.selection.as_ref().is_some_and(|selection| {
+            selection_row_span(selection, self.grouper.rows().len())
+                > ASYNC_SELECTION_EXTRACT_ROW_THRESHOLD
+        })
+    }
+
+    /// Extracts a bounded single-line prefix of the active selection without scanning full text.
+    pub(super) fn selected_text_prefix(&self, max_chars: usize) -> Option<String> {
+        let selection = self.selection.as_ref()?;
+
+        extract_selected_text_prefix(
+            self.grouper.rows(),
+            selection,
+            &self.expanded_code_blocks,
+            &self.expanded_work_groups,
+            &self.semantic_groups,
+            &self.expanded_tool_steps,
+            max_chars,
+        )
+    }
+
+    /// Extracts the active selection for a user action, running on the background executor when
+    /// the selection spans more than `ASYNC_SELECTION_EXTRACT_ROW_THRESHOLD` rows and verifying
+    /// that selection, row generation, and disclosures are unchanged before invoking `on_ready`.
+    pub fn extract_selected_text_for_action(
+        &mut self,
+        cx: &mut Context<Self>,
+        on_ready: impl FnOnce(SharedString, &mut Self, &mut Context<Self>) + 'static,
+    ) -> bool {
+        let Some(selection) = self.selection.clone().filter(|sel| !sel.is_collapsed()) else {
+            return false;
+        };
+
+        if !self.resolve_selection_meta(&selection).0 {
+            return false;
+        }
+
+        let row_span = selection_row_span(&selection, self.grouper.rows().len());
+
+        if row_span <= ASYNC_SELECTION_EXTRACT_ROW_THRESHOLD {
+            let text = self.selected_text();
+
+            if !text.is_empty() {
+                on_ready(SharedString::from(text), self, cx);
+
+                return true;
+            }
+
+            return false;
+        }
+
+        let Some(job) = SelectionExtractionJob::prepare(
+            self.grouper.rows(),
+            &selection,
+            &self.expanded_code_blocks,
+            &self.expanded_work_groups,
+            &self.semantic_groups,
+            &self.expanded_tool_steps,
+        ) else {
+            return false;
+        };
+
+        self.selection_extract_seq = self.selection_extract_seq.wrapping_add(1);
+
+        let seq = self.selection_extract_seq;
+        let expected_gen = self.rows_generation;
+
+        let bg_task = cx.background_executor().spawn(async move { job.run() });
+
+        cx.spawn(async move |this, cx| {
+            let extracted = bg_task.await;
+
+            if extracted.is_empty() {
+                return;
+            }
+
+            let _ = this.update(cx, |this, cx| {
+                if this.selection_extract_seq != seq
+                    || this.rows_generation != expected_gen
+                    || this.selection.as_ref() != Some(&selection)
+                {
+                    return;
+                }
+
+                on_ready(SharedString::from(extracted), this, cx);
+            });
+        })
+        .detach();
+
+        true
     }
 
     pub fn segment_bounds(&self, row_index: usize, segment_index: u32) -> Option<Bounds<Pixels>> {
@@ -96,7 +202,8 @@ impl ChatView {
         self.drag_origin = None;
         self.drag_primary_modifier = false;
         self.selection_menu_open = false;
-        *self.cached_selection_snapshot.borrow_mut() = None;
+        self.selection_extract_seq = self.selection_extract_seq.wrapping_add(1);
+        *self.cached_selection_meta.borrow_mut() = None;
 
         self.auto_scroll_pointer.set(None);
 
@@ -133,7 +240,8 @@ impl ChatView {
 
             self.clear_selection_context_menu();
 
-            *self.cached_selection_snapshot.borrow_mut() = None;
+            self.selection_extract_seq = self.selection_extract_seq.wrapping_add(1);
+            *self.cached_selection_meta.borrow_mut() = None;
 
             cx.notify();
         }
@@ -214,8 +322,11 @@ impl ChatView {
                 .expand_click_selection(event.position, event.click_count);
 
             if let Some(sel) = expanded {
+                let has_text = self.resolve_selection_meta(&sel).0;
+
                 self.selection = Some(sel);
-                self.selection_menu_open = !self.selected_text().trim().is_empty();
+                self.selection_menu_open = has_text;
+                self.selection_extract_seq = self.selection_extract_seq.wrapping_add(1);
 
                 window.focus(&self.focus_handle, cx);
                 window.prevent_default();
@@ -301,7 +412,7 @@ impl ChatView {
                     .is_some_and(|bounds| bounds.contains(&event.position))
         });
 
-        if in_active_selection && !self.selected_text().trim().is_empty() {
+        if in_active_selection && self.has_non_whitespace_selection() {
             cx.stop_propagation();
 
             window.focus(&self.focus_handle, cx);
@@ -455,11 +566,7 @@ impl ChatView {
 
         self.auto_scroll_task = None;
 
-        let has_selection = self
-            .selection
-            .as_ref()
-            .is_some_and(|sel| !sel.is_collapsed())
-            && !self.selected_text().trim().is_empty();
+        let has_selection = self.has_non_whitespace_selection();
 
         if has_selection {
             self.selection_menu_open = true;
@@ -477,7 +584,8 @@ impl ChatView {
             self.selection_menu_open = false;
 
             if changed {
-                *self.cached_selection_snapshot.borrow_mut() = None;
+                self.selection_extract_seq = self.selection_extract_seq.wrapping_add(1);
+                *self.cached_selection_meta.borrow_mut() = None;
 
                 cx.notify();
             }
@@ -640,9 +748,9 @@ impl ChatView {
         if let Some(selection) = self.selection.as_ref()
             && !selection.is_collapsed()
         {
-            let (selected_text, _, _) = self.resolve_selection_snapshot(selection);
+            let (has_text, _, _) = self.resolve_selection_meta(selection);
 
-            if !selected_text.trim().is_empty() {
+            if has_text {
                 self.selection_menu_open = true;
 
                 self.clear_selection_context_menu();
@@ -668,83 +776,97 @@ impl ChatView {
         cx.notify();
     }
 
-    pub(super) fn resolve_selection_snapshot(
+    pub(super) fn resolve_selection_meta(
         &self,
         selection: &TranscriptSelection,
-    ) -> (SharedString, Option<DetectedTarget>, bool) {
-        if let Some(cached) = self.cached_selection_snapshot.borrow().as_ref()
+    ) -> (bool, Option<DetectedTarget>, bool) {
+        if let Some(cached) = self.cached_selection_meta.borrow().as_ref()
             && cached.selection == *selection
             && cached.rows_generation == self.rows_generation
         {
             return (
-                cached.selected_text.clone(),
+                cached.has_text,
                 cached.detected.clone(),
                 cached.in_shell_block,
             );
         }
 
-        let raw_text = self.selected_text();
-        let detected = detect_target_from_selection(&raw_text);
+        let has_text = has_non_whitespace_selection(
+            self.grouper.rows(),
+            selection,
+            &self.expanded_code_blocks,
+            &self.expanded_work_groups,
+            &self.semantic_groups,
+            &self.expanded_tool_steps,
+        );
 
-        let in_shell_block = self
-            .selection_registry
-            .borrow()
-            .selection_in_shell_code_block(selection);
+        let detected = if has_text {
+            extract_selected_text_prefix(
+                self.grouper.rows(),
+                selection,
+                &self.expanded_code_blocks,
+                &self.expanded_work_groups,
+                &self.semantic_groups,
+                &self.expanded_tool_steps,
+                MAX_SELECTION_TARGET_SCAN_CHARS,
+            )
+            .and_then(|prefix| detect_target_from_selection(&prefix))
+        } else {
+            None
+        };
 
-        let selected_text = SharedString::from(raw_text);
+        let in_shell_block = if has_text {
+            self.selection_registry
+                .borrow()
+                .selection_in_shell_code_block(selection)
+        } else {
+            false
+        };
 
-        *self.cached_selection_snapshot.borrow_mut() = Some(CachedSelectionSnapshot {
+        *self.cached_selection_meta.borrow_mut() = Some(CachedSelectionMeta {
             selection: selection.clone(),
             rows_generation: self.rows_generation,
-            selected_text: selected_text.clone(),
+            has_text,
             detected: detected.clone(),
             in_shell_block,
         });
 
-        (selected_text, detected, in_shell_block)
+        (has_text, detected, in_shell_block)
     }
 
     pub(super) fn build_selection_menu_payload(
         &self,
-        selected_text: SharedString,
         detected: Option<DetectedTarget>,
         in_shell_block: bool,
         cx: &Context<Self>,
     ) -> (Option<DetectedTarget>, SelectionMenuCallbacks) {
-        let copy_text = selected_text.clone();
-        let quote_text = selected_text.clone();
-        let side_text = selected_text.clone();
-        let terminal_text = selected_text;
-
         let entity_copy = cx.entity().clone();
         let entity_quote = cx.entity().clone();
 
         let on_ask_in_side = self.side_chat_action_enabled.then(|| {
             let entity_side = cx.entity().clone();
-            let text = side_text;
 
             Rc::new(move |_window: &mut Window, cx: &mut App| {
-                let text = text.clone();
-
                 entity_side.update(cx, |this, cx| {
-                    this.clear_selection(cx);
+                    this.extract_selected_text_for_action(cx, |text, this, cx| {
+                        this.clear_selection(cx);
 
-                    cx.emit(ChatViewEvent::AskInSideChat(text));
+                        cx.emit(ChatViewEvent::AskInSideChat(text));
+                    });
                 });
             }) as Rc<dyn Fn(&mut Window, &mut App)>
         });
 
         let on_send_to_terminal = in_shell_block.then(|| {
             let entity_term = cx.entity().clone();
-            let text = terminal_text;
 
             Rc::new(move |_window: &mut Window, cx: &mut App| {
-                let text = text.clone();
-
                 entity_term.update(cx, |this, cx| {
-                    this.clear_selection(cx);
+                    this.extract_selected_text_for_action(cx, |text, this, cx| {
+                        this.clear_selection(cx);
 
-                    cx.emit(ChatViewEvent::SendToTerminal(text));
+                        cx.emit(ChatViewEvent::SendToTerminal(text));
+                    });
                 });
             }) as Rc<dyn Fn(&mut Window, &mut App)>
         });
@@ -805,21 +927,21 @@ impl ChatView {
 
         let callbacks = SelectionMenuCallbacks {
             on_copy: Rc::new(move |_window, cx| {
-                let text = copy_text.clone();
-
                 entity_copy.update(cx, |this, cx| {
-                    this.dismiss_floating_menus(cx);
+                    this.extract_selected_text_for_action(cx, |text, this, cx| {
+                        this.dismiss_floating_menus(cx);
 
-                    cx.emit(ChatViewEvent::CopyText(text));
+                        cx.emit(ChatViewEvent::CopyText(text));
+                    });
                 });
             }),
             on_quote: Rc::new(move |_window, cx| {
-                let text = quote_text.clone();
-
                 entity_quote.update(cx, |this, cx| {
-                    this.clear_selection(cx);
+                    this.extract_selected_text_for_action(cx, |text, this, cx| {
+                        this.clear_selection(cx);
 
-                    cx.emit(ChatViewEvent::QuoteSelection(text));
+                        cx.emit(ChatViewEvent::QuoteSelection(text));
+                    });
                 });
             }),
             on_ask_in_side,
@@ -875,20 +997,18 @@ impl ChatView {
             && key.eq_ignore_ascii_case("c")
             && !event.keystroke.modifiers.alt
             && !event.keystroke.modifiers.shift
-            && let Some(selection) = self.selection.as_ref().filter(|sel| !sel.is_collapsed())
+            && self.has_non_whitespace_selection()
         {
-            let (text, _, _) = self.resolve_selection_snapshot(selection);
+            cx.stop_propagation();
 
-            if !text.is_empty() {
-                cx.stop_propagation();
+            self.extract_selected_text_for_action(cx, |text, this, cx| {
+                this.selection_menu_open = false;
 
-                self.selection_menu_open = false;
-
-                self.clear_selection_context_menu();
+                this.clear_selection_context_menu();
 
                 cx.emit(ChatViewEvent::CopyText(text));
                 cx.notify();
-            }
+            });
         }
     }
 
@@ -901,7 +1021,156 @@ impl ChatView {
 
             self.clear_selection_context_menu();
 
-            *self.cached_selection_snapshot.borrow_mut() = None;
+            self.selection_extract_seq = self.selection_extract_seq.wrapping_add(1);
+            *self.cached_selection_meta.borrow_mut() = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::{AppContext as _, SharedString, TestAppContext, WindowAppearance};
+    use nmd_base::id::{ChatId, TranscriptItemId};
+    use nmd_i18n::{ResolvedLocale, UiLocale};
+    use nmd_protocol::chat::{
+        ChatPhase, ChatSnapshot, TranscriptItem, UserMessageItem, ViewCursor, ViewSlots,
+    };
+    use nmd_protocol::state::ChatWidthPreference;
+
+    use super::ChatView;
+    use crate::selection::{
+        ASYNC_SELECTION_EXTRACT_ROW_THRESHOLD, SelectionPoint, TranscriptSelection,
+    };
+
+    fn snapshot_with_user_messages(count: usize) -> ChatSnapshot {
+        let mut items = Vec::with_capacity(count);
+
+        for idx in 0..count {
+            items.push(TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from(format!("u-{idx}")),
+                turn: idx as u32 + 1,
+                text: format!("Message line {idx}"),
+                attachments: Vec::new(),
+                references: None,
+                created_at_ms: 1000 + idx as u64,
+            })));
+        }
+
+        ChatSnapshot {
+            chat_id: ChatId::from("chat-selection-test"),
+            cursor: ViewCursor {
+                revision: 1,
+                start_index: 0,
+                end_index: count,
+                total_items: count,
+            },
+            items,
+            slots: ViewSlots {
+                phase: ChatPhase::Idle,
+                ..Default::default()
+            },
+        }
+    }
+
+    #[gpui::test]
+    async fn large_selection_extracts_asynchronously_and_drops_stale_results(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            nmd_ui::init(cx, WindowAppearance::Light);
+            UiLocale::init(cx, ResolvedLocale::En);
+        });
+
+        let row_count = ASYNC_SELECTION_EXTRACT_ROW_THRESHOLD + 16;
+        let snapshot = snapshot_with_user_messages(row_count);
+
+        let view = cx.new(|cx| {
+            let mut view = ChatView::new(
+                ChatId::from("chat-selection-test"),
+                "Test",
+                ChatWidthPreference::Comfortable,
+                cx,
+            );
+
+            view.apply_snapshot(snapshot, cx);
+
+            view
+        });
+
+        let full_selection = view.read_with(cx, |view, _| {
+            let rows = view.grouper.rows();
+            let last_idx = rows.len() - 1;
+
+            TranscriptSelection {
+                anchor: SelectionPoint {
+                    row_key: rows[0].key().clone(),
+                    row_index: 0,
+                    segment_index: 0,
+                    byte_offset: 0,
+                },
+                focus: SelectionPoint {
+                    row_key: rows[last_idx].key().clone(),
+                    row_index: last_idx,
+                    segment_index: 0,
+                    byte_offset: format!("Message line {}", row_count - 1).len(),
+                },
+            }
+        });
+
+        let expected = view.update(cx, |view, _| {
+            view.selection = Some(full_selection.clone());
+
+            assert!(view.selection_needs_async_extract());
+            assert!(view.has_non_whitespace_selection());
+
+            view.selected_text()
+        });
+
+        // 1. Background extraction completes after executor settles, not synchronously.
+        let delivered = Rc::new(RefCell::new(None::<SharedString>));
+        let delivered_sink = delivered.clone();
+
+        let scheduled = view.update(cx, |view, cx| {
+            view.extract_selected_text_for_action(cx, move |text, _view, _cx| {
+                *delivered_sink.borrow_mut() = Some(text);
+            })
+        });
+
+        assert!(scheduled);
+        assert!(
+            delivered.borrow().is_none(),
+            "selections spanning more than 64 rows must not extract synchronously"
+        );
+
+        cx.run_until_parked();
+
+        assert_eq!(
+            delivered.borrow().as_ref().map(SharedString::as_ref),
+            Some(expected.as_str())
+        );
+
+        // 2. Clearing selection before background extraction finishes discards stale results.
+        let stale_called = Rc::new(RefCell::new(false));
+        let stale_flag = stale_called.clone();
+
+        view.update(cx, |view, cx| {
+            let started = view.extract_selected_text_for_action(cx, move |_text, _view, _cx| {
+                *stale_flag.borrow_mut() = true;
+            });
+
+            assert!(started);
+
+            view.clear_selection(cx);
+        });
+
+        cx.run_until_parked();
+
+        assert!(
+            !*stale_called.borrow(),
+            "stale async extraction must be discarded after selection clears"
+        );
     }
 }

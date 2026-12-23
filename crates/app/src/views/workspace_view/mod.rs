@@ -952,23 +952,68 @@ impl WorkspaceView {
             });
         }
 
-        let selected = self
+        if let Some(pane) = self
             .cached_views
             .get(&chat_id)
-            .map(|entry| entry.pane.read(cx).selected_text())
-            .unwrap_or_default();
+            .map(|entry| entry.pane.clone())
+            && pane.read(cx).has_non_whitespace_selection()
+        {
+            if pane.read(cx).selection_needs_async_extract() {
+                let weak_ws = cx.weak_entity();
+                let window_handle = window.window_handle();
 
-        if !selected.trim().is_empty() {
-            let quoted = self.composer.update(cx, |composer, cx| {
-                composer.insert_quote(&selected, Some(window), cx)
-            });
+                pane.update(cx, |pane, cx| {
+                    pane.extract_selected_text_for_action(cx, move |selected, _pane, cx| {
+                        let apply = |this: &mut Self,
+                                     mut window: Option<&mut Window>,
+                                     cx: &mut Context<Self>| {
+                            let quoted = this.composer.update(cx, |composer, cx| {
+                                composer.insert_quote(selected.as_ref(), window.as_deref_mut(), cx)
+                            });
 
-            if quoted {
-                let msg = tr!(cx, "chat.quoted_to_input");
+                            if quoted {
+                                let msg = tr!(cx, "chat.quoted_to_input");
 
-                self.overlays.toast_ok(msg, None, cx);
+                                this.overlays.toast_ok(msg, None, cx);
+                            } else if let Some(window) = window {
+                                let handle = this.composer_focus_handle(cx);
+
+                                window.focus(&handle, cx);
+                            }
+                        };
+
+                        if window_handle
+                            .update(cx, |_, window, cx| {
+                                let _ = weak_ws.update(cx, |this, cx| {
+                                    apply(this, Some(window), cx);
+                                });
+                            })
+                            .is_err()
+                        {
+                            let _ = weak_ws.update(cx, |this, cx| {
+                                apply(this, None, cx);
+                            });
+                        }
+                    });
+                });
 
                 return;
+            }
+
+            let selected = pane.read(cx).selected_text();
+
+            if !selected.trim().is_empty() {
+                let quoted = self.composer.update(cx, |composer, cx| {
+                    composer.insert_quote(&selected, Some(window), cx)
+                });
+
+                if quoted {
+                    let msg = tr!(cx, "chat.quoted_to_input");
+
+                    self.overlays.toast_ok(msg, None, cx);
+
+                    return;
+                }
             }
         }
 
@@ -1048,29 +1093,104 @@ impl WorkspaceView {
 
         let selected = if let Some((_, sheet, _)) = &self.subagent_sheet {
             let sheet = sheet.clone();
-            let text = sheet.read(cx).selected_text(cx);
 
-            if !text.trim().is_empty() {
-                sheet.update(cx, |sheet, cx| sheet.clear_selection(cx));
-                self.close_subagent_sheet(true, false, cx);
-
-                Some(text)
-            } else {
+            if !sheet.read(cx).has_non_whitespace_selection(cx) {
                 None
+            } else if sheet.read(cx).selection_needs_async_extract(cx) {
+                let weak_ws = cx.weak_entity();
+                let window_handle = window.window_handle();
+
+                sheet.update(cx, |sheet, cx| {
+                    sheet.extract_selected_text_for_action(cx, move |text, cx| {
+                        if window_handle
+                            .update(cx, |_, window, cx| {
+                                let _ = weak_ws.update(cx, |this, cx| {
+                                    this.close_subagent_sheet(true, false, cx);
+
+                                    this.open_side_chat_with_optional_quote(
+                                        Some(text.to_string()),
+                                        Some(window),
+                                        cx,
+                                    );
+                                });
+                            })
+                            .is_err()
+                        {
+                            let _ = weak_ws.update(cx, |this, cx| {
+                                this.close_subagent_sheet(true, false, cx);
+
+                                this.open_side_chat_with_optional_quote(
+                                    Some(text.to_string()),
+                                    None,
+                                    cx,
+                                );
+                            });
+                        }
+                    });
+                });
+
+                return;
+            } else {
+                let text = sheet.read(cx).selected_text(cx);
+
+                if !text.trim().is_empty() {
+                    sheet.update(cx, |sheet, cx| sheet.clear_selection(cx));
+                    self.close_subagent_sheet(true, false, cx);
+
+                    Some(text)
+                } else {
+                    None
+                }
             }
         } else if let Some(chat_id) = self.active_chat_id.as_ref()
             && let Some(entry) = self.cached_views.get(chat_id)
         {
-            let text = entry.pane.read(cx).selected_text();
+            let pane = entry.pane.clone();
 
-            if !text.trim().is_empty() {
-                let pane = entry.pane.clone();
-
-                pane.update(cx, |pane, cx| pane.clear_selection(cx));
-
-                Some(text)
-            } else {
+            if !pane.read(cx).has_non_whitespace_selection() {
                 None
+            } else if pane.read(cx).selection_needs_async_extract() {
+                let weak_ws = cx.weak_entity();
+                let window_handle = window.window_handle();
+
+                pane.update(cx, |pane, cx| {
+                    pane.extract_selected_text_for_action(cx, move |text, pane, cx| {
+                        pane.clear_selection(cx);
+
+                        if window_handle
+                            .update(cx, |_, window, cx| {
+                                let _ = weak_ws.update(cx, |this, cx| {
+                                    this.open_side_chat_with_optional_quote(
+                                        Some(text.to_string()),
+                                        Some(window),
+                                        cx,
+                                    );
+                                });
+                            })
+                            .is_err()
+                        {
+                            let _ = weak_ws.update(cx, |this, cx| {
+                                this.open_side_chat_with_optional_quote(
+                                    Some(text.to_string()),
+                                    None,
+                                    cx,
+                                );
+                            });
+                        }
+                    });
+                });
+
+                return;
+            } else {
+                let text = pane.read(cx).selected_text();
+
+                if !text.trim().is_empty() {
+                    pane.update(cx, |pane, cx| pane.clear_selection(cx));
+
+                    Some(text)
+                } else {
+                    None
+                }
             }
         } else {
             None

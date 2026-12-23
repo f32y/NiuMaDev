@@ -782,6 +782,8 @@ impl ChatView {
         self.selection = None;
         self.selection_menu_open = false;
         self.popup_menu = None;
+        self.selection_extract_seq = self.selection_extract_seq.wrapping_add(1);
+        *self.cached_selection_meta.borrow_mut() = None;
 
         self.list_state.set_follow_mode(FollowMode::Tail);
 

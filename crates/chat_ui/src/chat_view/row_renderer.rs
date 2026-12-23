@@ -1,6 +1,7 @@
 //! Per-row transcript dispatch and lightweight inline row renderers (notices, Q&A, fork banners).
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
@@ -188,7 +189,7 @@ impl ChatView {
             PreparedRow::AssistantMarkdown(assistant) => {
                 let image_bundle = collect_message_image_gallery(
                     assistant.key.as_ref(),
-                    assistant.blocks.iter().map(Rc::as_ref),
+                    assistant.blocks.iter().map(Arc::as_ref),
                     &assistant.images,
                     self.workspace_root.as_deref(),
                     cx.theme().is_dark(),
@@ -243,7 +244,7 @@ impl ChatView {
                     };
 
                     body = body.child(render_markdown_block_iter(
-                        assistant.blocks.iter().map(Rc::as_ref),
+                        assistant.blocks.iter().map(Arc::as_ref),
                         &md_ctx,
                         &mut pending_md,
                         cx,

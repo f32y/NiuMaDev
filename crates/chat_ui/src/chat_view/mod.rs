@@ -207,12 +207,11 @@ struct FrameLayoutProbe {
     viewport_bounds: Bounds<Pixels>,
 }
 
-/// Cached selection text & smart detection snapshot reused across renders while selection and rows
-/// are unchanged.
-struct CachedSelectionSnapshot {
+/// Cached lightweight selection metadata reused across renders without concatenating full text.
+struct CachedSelectionMeta {
     selection: TranscriptSelection,
     rows_generation: u64,
-    selected_text: SharedString,
+    has_text: bool,
     detected: Option<DetectedTarget>,
     in_shell_block: bool,
 }
@@ -296,7 +295,8 @@ pub struct ChatView {
     frame_probe: Rc<RefCell<FrameLayoutProbe>>,
     row_callbacks: ChatRowCallbacks,
     selection: Option<TranscriptSelection>,
-    cached_selection_snapshot: RefCell<Option<CachedSelectionSnapshot>>,
+    cached_selection_meta: RefCell<Option<CachedSelectionMeta>>,
+    selection_extract_seq: u64,
     dragging_selection: bool,
     drag_origin: Option<Point<Pixels>>,
     drag_primary_modifier: bool,
@@ -640,7 +640,8 @@ impl ChatView {
             })),
             row_callbacks,
             selection: None,
-            cached_selection_snapshot: RefCell::new(None),
+            cached_selection_meta: RefCell::new(None),
+            selection_extract_seq: 0,
             dragging_selection: false,
             drag_origin: None,
             drag_primary_modifier: false,
@@ -1889,16 +1890,12 @@ impl Render for ChatView {
                 if let Some(selection) = &self.selection
                     && !selection.is_collapsed()
                 {
-                    let (selected_text, detected, in_shell_block) =
-                        self.resolve_selection_snapshot(selection);
+                    let (has_text, detected, in_shell_block) =
+                        self.resolve_selection_meta(selection);
 
-                    if !selected_text.trim().is_empty() {
-                        let (detected, callbacks) = self.build_selection_menu_payload(
-                            selected_text,
-                            detected,
-                            in_shell_block,
-                            cx,
-                        );
+                    if has_text {
+                        let (detected, callbacks) =
+                            self.build_selection_menu_payload(detected, in_shell_block, cx);
 
                         let entity_dismiss = cx.entity().clone();
 
@@ -2224,21 +2221,17 @@ impl Render for ChatView {
                 if let Some(selection) = &self.selection
                     && !selection.is_collapsed()
                 {
-                    let (selected_text, detected, in_shell_block) =
-                        self.resolve_selection_snapshot(selection);
+                    let (has_text, detected, in_shell_block) =
+                        self.resolve_selection_meta(selection);
 
-                    if !selected_text.trim().is_empty()
+                    if has_text
                         && let Some(anchor_bounds) = self
                             .selection_registry
                             .borrow()
                             .selection_anchor_bounds(selection)
                     {
-                        let (detected, callbacks) = self.build_selection_menu_payload(
-                            selected_text,
-                            detected,
-                            in_shell_block,
-                            cx,
-                        );
+                        let (detected, callbacks) =
+                            self.build_selection_menu_payload(detected, in_shell_block, cx);
 
                         let viewport_bounds = self.frame_probe.borrow().viewport_bounds;
 

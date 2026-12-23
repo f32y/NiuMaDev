@@ -10,7 +10,7 @@ pub use crate::checkbox::Checkbox;
 pub use crate::choice_card::ChoiceCard;
 pub use crate::collapsible::{
     AnimatedDisclosureSet, Collapsible, CollapsibleMotion, CollapsibleReveal,
-    render_rotating_chevron,
+    DisclosureMountSnapshot, render_rotating_chevron,
 };
 pub use crate::collapsible_pane::{CollapsiblePane, CollapsiblePaneMotion, PaneEdge};
 pub use crate::color_swatch::ColorSwatchPill;
