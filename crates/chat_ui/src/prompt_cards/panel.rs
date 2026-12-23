@@ -612,6 +612,11 @@ impl PromptCardsPanel {
             return;
         }
 
+        // Switching back starts a new grace period, but the draft survives batch changes.
+        if let Some(draft) = self.question_drafts.get_mut(&target_id) {
+            draft.set_optional_countdown_secs(None);
+        }
+
         self.optional_countdown_for_id = Some(target_id.clone());
 
         let expected_id = target_id;

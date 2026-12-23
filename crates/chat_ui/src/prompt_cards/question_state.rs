@@ -913,6 +913,90 @@ mod tests {
     }
 
     #[gpui::test]
+    fn returning_to_optional_batch_hides_countdown_during_new_grace_period(
+        cx: &mut TestAppContext,
+    ) {
+        use std::time::Duration;
+
+        use gpui::{point, px};
+
+        cx.update(|cx| {
+            nmd_ui::init(cx, WindowAppearance::Light);
+            UiLocale::init(cx, ResolvedLocale::En);
+        });
+
+        let optional = QuestionPrompt {
+            delivery_mode: QuestionPromptDeliveryMode::Optional,
+            ..question_with_markdown("Optional")
+        };
+
+        let asynchronous = QuestionPrompt {
+            question_request_id: "async".into(),
+            source: QuestionPromptSource::AsyncMessage,
+            delivery_mode: QuestionPromptDeliveryMode::Async,
+            source_message_id: Some("message".into()),
+            ..question_with_markdown("Async")
+        };
+
+        let (_panel, visual) = cx.add_window_view(move |_window, cx| {
+            let mut panel = PromptCardsPanel::new(PromptCardsPanelStyle::Composer, cx);
+
+            panel.sync(Vec::new(), vec![optional, asynchronous], Vec::new(), cx);
+
+            panel
+        });
+
+        visual.run_until_parked();
+
+        for _ in 0..25 {
+            visual
+                .background_executor
+                .advance_clock(Duration::from_secs(1));
+
+            visual.run_until_parked();
+        }
+
+        assert!(visual.debug_bounds("question-optional-countdown").is_some());
+
+        let switcher = visual.debug_bounds("question-batch-switcher").unwrap();
+
+        let next = point(
+            switcher.origin.x + switcher.size.width - px(10.0),
+            switcher.center().y,
+        );
+
+        visual.simulate_click(next, Modifiers::none());
+        visual.run_until_parked();
+
+        assert!(visual.debug_bounds("question-async-badge").is_some());
+
+        let switcher = visual.debug_bounds("question-batch-switcher").unwrap();
+        let previous = point(switcher.origin.x + px(10.0), switcher.center().y);
+
+        visual.simulate_click(previous, Modifiers::none());
+        visual.run_until_parked();
+
+        assert!(visual.debug_bounds("question-optional-badge").is_some());
+        assert!(visual.debug_bounds("question-optional-countdown").is_none());
+
+        visual
+            .background_executor
+            .advance_clock(Duration::from_secs(9));
+
+        visual.run_until_parked();
+
+        assert!(visual.debug_bounds("question-optional-countdown").is_none());
+
+        visual
+            .background_executor
+            .advance_clock(Duration::from_secs(1));
+
+        visual.run_until_parked();
+
+        assert!(visual.debug_bounds("question-optional-countdown").is_some());
+    }
+
+    #[gpui::test]
     fn question_loads_external_image_only_after_consent(cx: &mut TestAppContext) {
         use std::sync::Arc;
 
