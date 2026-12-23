@@ -24,7 +24,8 @@ use super::{
 use crate::background_task_card::BackgroundTaskOutputState;
 use crate::grouper::{
     AssistantParseJob, AssistantParseMode, AssistantParsedResult, GrouperUpdate,
-    PendingStatusInput, PreparedRow, PreparsedTranscriptMarkdown,
+    PendingStatusInput, PreparedRow, PreparsedChatSnapshot, PreparsedHistoryItems,
+    PreparsedTranscriptMarkdown,
 };
 use crate::minimap::{derive_loaded_minimap_turns_cached, merge_outline_with_loaded_turns};
 use crate::stream_fade::StreamFadeItemState;
@@ -1103,6 +1104,18 @@ impl ChatView {
     /// Replaces the pane's transcript and slot state from a fresh `ChatSnapshot`.
     pub fn apply_snapshot(&mut self, snapshot: ChatSnapshot, cx: &mut Context<Self>) {
         self.apply_snapshot_with_preparsed(snapshot, PreparsedTranscriptMarkdown::default(), cx);
+    }
+
+    /// Replaces the pane's transcript and slot state from an immutable `PreparsedChatSnapshot`
+    /// without recomputing `ContentDigest` over assistant or subagent text on the UI thread.
+    pub fn apply_preparsed_snapshot(
+        &mut self,
+        prepared: PreparsedChatSnapshot,
+        cx: &mut Context<Self>,
+    ) {
+        let (snapshot, preparsed) = prepared.into_parts();
+
+        self.apply_snapshot_with_preparsed(snapshot, preparsed, cx);
     }
 
     /// Replaces the pane's transcript and slot state using markdown blocks pre-parsed off the UI
@@ -2235,6 +2248,26 @@ impl ChatView {
             new_start_index,
             total_items,
             PreparsedTranscriptMarkdown::default(),
+            cx,
+        );
+    }
+
+    /// Prepends an older SQLite transcript page from an immutable `PreparsedHistoryItems` batch
+    /// without recomputing `ContentDigest` on the UI thread.
+    pub fn prepend_preparsed_history_page(
+        &mut self,
+        prepared: PreparsedHistoryItems,
+        new_start_index: usize,
+        total_items: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let (older_items, preparsed) = prepared.into_parts();
+
+        self.prepend_history_page_with_preparsed(
+            older_items,
+            new_start_index,
+            total_items,
+            preparsed,
             cx,
         );
     }

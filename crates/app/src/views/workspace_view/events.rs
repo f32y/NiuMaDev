@@ -294,14 +294,11 @@ impl WorkspaceView {
 
                 cx.spawn(async move |_this, cx| match load_fut.await {
                     Ok(prepared) => {
-                        let start_index = prepared.page.cursor_start_index();
-
                         let _ = pane_weak.update(cx, |pane, cx| {
-                            pane.prepend_history_page_with_preparsed(
-                                prepared.page.items,
-                                start_index,
-                                prepared.page.total_items,
-                                prepared.preparsed_markdown,
+                            pane.prepend_preparsed_history_page(
+                                prepared.prepared_items,
+                                prepared.start_index,
+                                prepared.total_items,
                                 cx,
                             );
                         });
@@ -424,14 +421,11 @@ impl WorkspaceView {
 
                     match result {
                         Ok(Some(prepared)) => {
-                            let start_index = prepared.page.cursor_start_index();
-
                             let _ = pane_weak.update(cx, |pane, cx| {
-                                pane.prepend_history_page_with_preparsed(
-                                    prepared.page.items,
-                                    start_index,
-                                    prepared.page.total_items,
-                                    prepared.preparsed_markdown,
+                                pane.prepend_preparsed_history_page(
+                                    prepared.prepared_items,
+                                    prepared.start_index,
+                                    prepared.total_items,
                                     cx,
                                 );
 
@@ -763,14 +757,11 @@ impl WorkspaceView {
                     });
 
                     if let Ok(prepared) = result {
-                        let start_index = prepared.page.cursor_start_index();
-
                         let _ = pane_weak.update(cx, |pane, cx| {
-                            pane.prepend_history_page_with_preparsed(
-                                prepared.page.items,
-                                start_index,
-                                prepared.page.total_items,
-                                prepared.preparsed_markdown,
+                            pane.prepend_preparsed_history_page(
+                                prepared.prepared_items,
+                                prepared.start_index,
+                                prepared.total_items,
                                 cx,
                             );
 

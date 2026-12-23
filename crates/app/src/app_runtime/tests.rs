@@ -1609,7 +1609,9 @@ async fn foreground_runtime_chat_ops_execute_on_tokio_without_main_thread_runtim
         .expect("attach_chat on Tokio");
 
     match attached {
-        AttachedChat::Live { snapshot, .. } => assert_eq!(snapshot.items.len(), 2),
+        AttachedChat::Live {
+            prepared_snapshot, ..
+        } => assert_eq!(prepared_snapshot.snapshot().items.len(), 2),
     }
 
     let outline = cx

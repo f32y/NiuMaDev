@@ -18,12 +18,12 @@ use nmd_chat::load_background_task_output_blocking;
 use nmd_chat::provider_ops::{PendingChatOptions, sanitize_endpoint_for_log};
 use nmd_chat::runtime::{ChatRuntime, RewindChatRequest, rename_chat_in_db};
 use nmd_chat::thought_level_memory::ModelThoughtLevelMemory;
-use nmd_chat_ui::{PreparsedTranscriptMarkdown, preparse_transcript_markdown};
+use nmd_chat_ui::{PreparsedChatSnapshot, PreparsedHistoryItems};
 #[cfg(test)]
 use nmd_protocol::chat::TranscriptItem;
 use nmd_protocol::chat::{
     ArtifactStatus, BackgroundTask, BackgroundTaskOutputSnapshot, BlobRef, ChatBackendMeta,
-    ChatConfigOption, ChatPhase, ChatSnapshot, FileReference, PermissionDecision, QuestionDecision,
+    ChatConfigOption, ChatPhase, FileReference, PermissionDecision, QuestionDecision,
     RewindChatOutcome, RewindScope, StoredComposerDraft, SubagentStopOutcome, UrlDecision,
     is_thought_level_option_id,
 };
@@ -951,24 +951,22 @@ impl AppRuntime {
         let task = Tokio::spawn(cx, async move {
             if let Some(active) = runtime.get_active_chat(&chat_id) {
                 let (snapshot, patches_rx) = active.attach(Some(page_size));
-                let preparsed_markdown = preparse_transcript_markdown(&snapshot.items);
+                let prepared_snapshot = PreparsedChatSnapshot::new(snapshot);
 
                 return Ok(AttachedChat::Live {
-                    snapshot,
+                    prepared_snapshot,
                     patches_rx,
-                    preparsed_markdown,
                 });
             }
 
             let _ = db.flush().await;
 
             let (snapshot, patches_rx) = runtime.attach_chat(&chat_id, Some(page_size)).await?;
-            let preparsed_markdown = preparse_transcript_markdown(&snapshot.items);
+            let prepared_snapshot = PreparsedChatSnapshot::new(snapshot);
 
             Ok(AttachedChat::Live {
-                snapshot,
+                prepared_snapshot,
                 patches_rx,
-                preparsed_markdown,
             })
         });
 
@@ -997,13 +995,12 @@ impl AppRuntime {
 
             if let Some(active) = runtime.get_active_chat(&chat_id) {
                 let (snapshot, patches_rx) = active.attach(Some(page_size));
-                let preparsed_markdown = preparse_transcript_markdown(&snapshot.items);
+                let prepared_snapshot = PreparsedChatSnapshot::new(snapshot);
 
                 return Ok(RecoveredChatStream::Snapshot(Box::new(
                     AttachedChat::Live {
-                        snapshot,
+                        prepared_snapshot,
                         patches_rx,
-                        preparsed_markdown,
                     },
                 )));
             }
@@ -1011,13 +1008,12 @@ impl AppRuntime {
             let _ = db.flush().await;
 
             let (snapshot, patches_rx) = runtime.attach_chat(&chat_id, Some(page_size)).await?;
-            let preparsed_markdown = preparse_transcript_markdown(&snapshot.items);
+            let prepared_snapshot = PreparsedChatSnapshot::new(snapshot);
 
             Ok(RecoveredChatStream::Snapshot(Box::new(
                 AttachedChat::Live {
-                    snapshot,
+                    prepared_snapshot,
                     patches_rx,
-                    preparsed_markdown,
                 },
             )))
         });
@@ -1596,14 +1592,11 @@ impl AppRuntime {
                 runtime
                     .open_subagent(&chat_id, subagent_id, page_size)
                     .await
-                    .map(|(snapshot, handle)| {
-                        let preparsed_markdown = preparse_transcript_markdown(&snapshot.view.items);
-
-                        OpenedSubagent {
-                            snapshot,
-                            handle,
-                            preparsed_markdown,
-                        }
+                    .map(|(snapshot, handle)| OpenedSubagent {
+                        subagent_id: snapshot.subagent_id,
+                        summary: snapshot.summary,
+                        prepared_view: PreparsedChatSnapshot::new(snapshot.view),
+                        handle,
                     })
             },
             on_result,
@@ -1617,8 +1610,7 @@ impl AppRuntime {
         before_index: usize,
         page_size: usize,
         cx: &mut App,
-        on_result: impl FnOnce(Option<(ChatSnapshot, PreparsedTranscriptMarkdown)>, &mut AsyncApp)
-        + 'static,
+        on_result: impl FnOnce(Option<(PreparsedHistoryItems, usize, usize)>, &mut AsyncApp) + 'static,
     ) {
         let runtime = Arc::clone(&self.inner.chat_runtime);
 
@@ -1629,9 +1621,14 @@ impl AppRuntime {
                     .load_subagent_page(&chat_id, &subagent_id, before_index, page_size)
                     .await
                     .map(|snapshot| {
-                        let preparsed_markdown = preparse_transcript_markdown(&snapshot.items);
+                        let start_index = snapshot.cursor.start_index;
+                        let total_items = snapshot.cursor.total_items;
 
-                        (snapshot, preparsed_markdown)
+                        (
+                            PreparsedHistoryItems::new(snapshot.items),
+                            start_index,
+                            total_items,
+                        )
                     })
             },
             on_result,

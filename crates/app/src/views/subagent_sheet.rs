@@ -482,18 +482,17 @@ impl SubagentSheet {
             return;
         };
 
-        self.summary = opened.snapshot.summary.clone();
-        self.active_subagent_id = opened.snapshot.subagent_id.clone();
+        self.summary = opened.summary;
+        self.active_subagent_id = opened.subagent_id;
 
         if !self.summary.status.is_active() {
             self.stopping = false;
         }
 
-        let view_snapshot = opened.snapshot.view;
-        let preparsed_markdown = opened.preparsed_markdown;
+        let prepared_view = opened.prepared_view;
 
         self.chat_view.update(cx, |view, cx| {
-            view.apply_snapshot_with_preparsed(view_snapshot, preparsed_markdown, cx);
+            view.apply_preparsed_snapshot(prepared_view, cx);
         });
 
         let receiver = opened.handle.take_receiver();
@@ -731,13 +730,12 @@ impl SubagentSheet {
                 }
 
                 match page_snapshot {
-                    Some((snapshot, preparsed_markdown)) => {
+                    Some((prepared_items, start_index, total_items)) => {
                         let _ = chat_view_weak.update(async_cx, |view, cx| {
-                            view.prepend_history_page_with_preparsed(
-                                snapshot.items,
-                                snapshot.cursor.start_index,
-                                snapshot.cursor.total_items,
-                                preparsed_markdown,
+                            view.prepend_preparsed_history_page(
+                                prepared_items,
+                                start_index,
+                                total_items,
                                 cx,
                             );
                         });

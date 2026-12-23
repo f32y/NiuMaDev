@@ -216,6 +216,7 @@ pub(super) fn build_or_reuse_question_answer(
 
 pub(super) fn build_or_reuse_subagent_group(
     slice: &[TranscriptItem],
+    start_index: usize,
     versions: Option<&[u64]>,
     anchor_id: &TranscriptItemId,
     turn: u32,
@@ -273,10 +274,13 @@ pub(super) fn build_or_reuse_subagent_group(
     reuse_or_build(key, hasher.finish(), prev_by_key, |key| {
         let entries = slice
             .iter()
-            .filter_map(|item| match item {
-                TranscriptItem::Subagent(sub) => {
-                    Some(subagent_entry(sub, preparsed.as_deref_mut()))
-                }
+            .enumerate()
+            .filter_map(|(offset, item)| match item {
+                TranscriptItem::Subagent(sub) => Some(subagent_entry(
+                    start_index + offset,
+                    sub,
+                    preparsed.as_deref_mut(),
+                )),
                 _ => None,
             })
             .collect();
@@ -290,6 +294,7 @@ pub(super) fn build_or_reuse_subagent_group(
 }
 
 fn subagent_entry(
+    item_idx: usize,
     sub: &SubagentItem,
     preparsed: Option<&mut PreparsedTranscriptMarkdown>,
 ) -> SubagentEntry {
@@ -301,7 +306,7 @@ fn subagent_entry(
         .filter(|text| !text.is_empty())
         .map(|text| {
             preparsed
-                .and_then(|cache| cache.take_subagent_preview(&sub.id, text))
+                .and_then(|cache| cache.take_subagent_preview(item_idx, &sub.id, text))
                 .unwrap_or_else(|| parse_markdown_blocks(text, false))
         });
 

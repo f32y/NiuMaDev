@@ -838,9 +838,8 @@ impl SideChatPane {
 
             let _ = this.update(cx, |this, cx| {
                 if let Ok(AttachedChat::Live {
-                    snapshot,
+                    prepared_snapshot,
                     patches_rx,
-                    preparsed_markdown,
                 }) = attached
                 {
                     let existing_has_content = {
@@ -849,12 +848,12 @@ impl SideChatPane {
                         view.cursor().revision > 0 || !view.items().is_empty()
                     };
 
-                    let incoming_is_empty =
-                        snapshot.cursor.revision == 0 && snapshot.items.is_empty();
+                    let snap = prepared_snapshot.snapshot();
+                    let incoming_is_empty = snap.cursor.revision == 0 && snap.items.is_empty();
 
                     if !(existing_has_content && incoming_is_empty) {
                         this.chat_view.update(cx, |view, cx| {
-                            view.apply_snapshot_with_preparsed(snapshot, preparsed_markdown, cx);
+                            view.apply_preparsed_snapshot(prepared_snapshot, cx);
                         });
                     }
 
@@ -926,9 +925,8 @@ impl SideChatPane {
 
         self.attach_task = Some(cx.spawn(async move |this, cx| {
             let Ok(AttachedChat::Live {
-                snapshot,
+                prepared_snapshot,
                 patches_rx,
-                preparsed_markdown,
             }) = attach_fut.await
             else {
                 return;
@@ -936,7 +934,7 @@ impl SideChatPane {
 
             let _ = this.update(cx, |this, cx| {
                 this.chat_view.update(cx, |view, cx| {
-                    view.apply_snapshot_with_preparsed(snapshot, preparsed_markdown, cx);
+                    view.apply_preparsed_snapshot(prepared_snapshot, cx);
                 });
 
                 this.attached_live = true;

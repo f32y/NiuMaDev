@@ -24,7 +24,7 @@ use gpui::{App, AsyncApp, BackgroundExecutor, Global};
 use gpui_tokio::Tokio;
 use nmd_base::FieldPatch;
 use nmd_base::error::DomainErrorCode;
-use nmd_base::id::{ChatId, DeviceId, ProviderId, TerminalId, ThemeId, WorkspaceId};
+use nmd_base::id::{ChatId, DeviceId, ProviderId, SubagentId, TerminalId, ThemeId, WorkspaceId};
 use nmd_chat::error::ChatError;
 #[cfg(test)]
 use nmd_chat::external_sessions::ExternalScanRootsOverride;
@@ -42,16 +42,16 @@ use nmd_chat::workspace::{
 use nmd_chat::{DEFAULT_COALESCE_MS, SubagentStreamHandle, ensure_items_diffs_precomputed};
 use nmd_chat_ui::{
     HtmlDocumentLoader, ImageByteLoader, ImageSourceRef, LoadedImageBytes,
-    MAX_LOCAL_IMAGE_FILE_BYTES, MAX_REMOTE_IMAGE_FILE_BYTES, PreparsedTranscriptMarkdown,
-    detect_media_type_from_bytes_and_path, is_blocked_network_or_device_path,
-    local_file_stamp_from_metadata, preparse_transcript_markdown,
+    MAX_LOCAL_IMAGE_FILE_BYTES, MAX_REMOTE_IMAGE_FILE_BYTES, PreparsedChatSnapshot,
+    PreparsedHistoryItems, detect_media_type_from_bytes_and_path,
+    is_blocked_network_or_device_path, local_file_stamp_from_metadata,
 };
 use nmd_platform::dirs;
 use nmd_platform::memory::{MemorySnapshot, read_process_memory};
 use nmd_platform::path::expand_leading_tilde;
 use nmd_protocol::chat::{
-    BlobRef, ChatConfigOption, ChatPatch, ChatSnapshot, ConversationOutline, FileReference,
-    SubagentViewSnapshot, TranscriptItem,
+    BlobRef, ChatConfigOption, ChatPatch, ConversationOutline, FileReference, SubagentSummary,
+    TranscriptItem,
 };
 use nmd_protocol::provider::DiscoveredProviderModel;
 use nmd_protocol::workspace::{ChatKind, WorkspaceGitBranch};
@@ -124,9 +124,8 @@ impl PromptActionError {
 /// Result of attaching a conversation view to the `ChatRuntime` broadcast stream.
 pub enum AttachedChat {
     Live {
-        snapshot: ChatSnapshot,
+        prepared_snapshot: PreparsedChatSnapshot,
         patches_rx: broadcast::Receiver<ChatPatch>,
-        preparsed_markdown: PreparsedTranscriptMarkdown,
     },
 }
 
@@ -138,15 +137,17 @@ pub enum RecoveredChatStream {
 
 /// Paginated history batch with markdown blocks pre-parsed off the UI thread.
 pub struct PreparedHistoryPage {
-    pub page: TranscriptPage,
-    pub preparsed_markdown: PreparsedTranscriptMarkdown,
+    pub start_index: usize,
+    pub total_items: usize,
+    pub prepared_items: PreparsedHistoryItems,
 }
 
 /// Attached live or dormant read-only subagent stream held by `SubagentSheet`.
 pub struct OpenedSubagent {
-    pub snapshot: SubagentViewSnapshot,
+    pub subagent_id: SubagentId,
+    pub summary: SubagentSummary,
+    pub prepared_view: PreparsedChatSnapshot,
     pub handle: SubagentStreamHandle,
-    pub preparsed_markdown: PreparsedTranscriptMarkdown,
 }
 
 /// Initial persisted desktop state hydrated synchronously on startup before the first frame.
@@ -1543,11 +1544,14 @@ impl AppRuntime {
                 .load_history_page_before(&chat_id, before_seq as i64, page_size)
                 .await?;
 
-            let preparsed_markdown = preparse_transcript_markdown(&page.items);
+            let start_index = page.cursor_start_index();
+            let total_items = page.total_items;
+            let prepared_items = PreparsedHistoryItems::new(page.items);
 
             Ok(PreparedHistoryPage {
-                page,
-                preparsed_markdown,
+                start_index,
+                total_items,
+                prepared_items,
             })
         });
 
@@ -1668,11 +1672,14 @@ impl AppRuntime {
                 })
                 .await?;
 
-            let preparsed_markdown = preparse_transcript_markdown(&page.items);
+            let start_index = page.cursor_start_index();
+            let total_items = page.total_items;
+            let prepared_items = PreparsedHistoryItems::new(page.items);
 
             Ok(PreparedHistoryPage {
-                page,
-                preparsed_markdown,
+                start_index,
+                total_items,
+                prepared_items,
             })
         });
 

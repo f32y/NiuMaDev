@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::mem::size_of;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -26,8 +27,8 @@ use nmd_chat_core::{
     record_answered_async_question_replies, truncate_preview_text,
 };
 use nmd_protocol::chat::{
-    AssistantMessageItem, PlanStep, PlanStepStatus, ThoughtItem, ToolCallStatus, ToolDiff,
-    TranscriptItem, TurnOutcome, UserMessageItem, settle_turn_plan_steps,
+    AssistantMessageItem, ChatSnapshot, PlanStep, PlanStepStatus, ThoughtItem, ToolCallStatus,
+    ToolDiff, TranscriptItem, TurnOutcome, UserMessageItem, settle_turn_plan_steps,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -277,7 +278,7 @@ fn compose_preview_with_tail(prefix: &AssistantStreamPrefix, tail: &str) -> Opti
 #[derive(Clone, Debug)]
 struct PreparsedAssistantMarkdown {
     text_len: usize,
-    digest: ContentDigest,
+    digest: Option<ContentDigest>,
     streaming: bool,
     blocks: Vec<Arc<MarkdownBlock>>,
     stable_block_count: usize,
@@ -289,14 +290,69 @@ struct PreparsedAssistantMarkdown {
 /// and `Subagent` preview entries in a snapshot or history page.
 #[derive(Clone, Debug, Default)]
 pub struct PreparsedTranscriptMarkdown {
+    trusted_item_range: Option<Range<usize>>,
     assistant_blocks: FxHashMap<TranscriptItemId, PreparsedAssistantMarkdown>,
-    subagent_previews: FxHashMap<TranscriptItemId, (usize, ContentDigest, Vec<MarkdownBlock>)>,
+    subagent_previews:
+        FxHashMap<TranscriptItemId, (usize, Option<ContentDigest>, Vec<MarkdownBlock>)>,
+}
+
+/// Immutable `ChatSnapshot` sealed with its off-thread `PreparsedTranscriptMarkdown` so the UI
+/// thread can consume matching blocks in O(1) without recomputing `ContentDigest` over full text.
+#[derive(Clone, Debug)]
+pub struct PreparsedChatSnapshot {
+    snapshot: ChatSnapshot,
+    preparsed: PreparsedTranscriptMarkdown,
+}
+
+impl PreparsedChatSnapshot {
+    pub fn new(snapshot: ChatSnapshot) -> Self {
+        let preparsed = preparse_transcript_markdown_trusted(&snapshot.items);
+
+        Self {
+            snapshot,
+            preparsed,
+        }
+    }
+
+    pub fn snapshot(&self) -> &ChatSnapshot {
+        &self.snapshot
+    }
+
+    pub(crate) fn into_parts(self) -> (ChatSnapshot, PreparsedTranscriptMarkdown) {
+        (self.snapshot, self.preparsed)
+    }
+}
+
+/// Immutable history page `Vec<TranscriptItem>` sealed with its off-thread
+/// `PreparsedTranscriptMarkdown` so prepending skips UI-thread `ContentDigest` re-hashing.
+#[derive(Clone, Debug)]
+pub struct PreparsedHistoryItems {
+    items: Vec<TranscriptItem>,
+    preparsed: PreparsedTranscriptMarkdown,
+}
+
+impl PreparsedHistoryItems {
+    pub fn new(items: Vec<TranscriptItem>) -> Self {
+        let preparsed = preparse_transcript_markdown_trusted(&items);
+
+        Self { items, preparsed }
+    }
+
+    pub fn items(&self) -> &[TranscriptItem] {
+        &self.items
+    }
+
+    pub(crate) fn into_parts(self) -> (Vec<TranscriptItem>, PreparsedTranscriptMarkdown) {
+        (self.items, self.preparsed)
+    }
 }
 
 const _: fn() = || {
     fn assert_send_sync<T: Send + Sync>() {}
 
     assert_send_sync::<PreparsedTranscriptMarkdown>();
+    assert_send_sync::<PreparsedChatSnapshot>();
+    assert_send_sync::<PreparsedHistoryItems>();
     assert_send_sync::<AssistantParseJob>();
     assert_send_sync::<AssistantParsedResult>();
 };
@@ -306,16 +362,25 @@ impl PreparsedTranscriptMarkdown {
         self.assistant_blocks.is_empty() && self.subagent_previews.is_empty()
     }
 
+    fn is_trusted_index(&self, item_idx: usize) -> bool {
+        self.trusted_item_range
+            .as_ref()
+            .is_some_and(|range| range.contains(&item_idx))
+    }
+
     fn take_assistant(
         &mut self,
+        item_idx: usize,
         item_id: &TranscriptItemId,
         text: &str,
         streaming: bool,
     ) -> Option<PreparsedAssistantMarkdown> {
+        let trusted = self.is_trusted_index(item_idx);
+
         let matches = self.assistant_blocks.get(item_id).is_some_and(|entry| {
             entry.streaming == streaming
                 && entry.text_len == text.len()
-                && entry.digest == ContentDigest::of_str(text)
+                && (trusted || entry.digest == Some(ContentDigest::of_str(text)))
         });
 
         if matches {
@@ -327,14 +392,18 @@ impl PreparsedTranscriptMarkdown {
 
     pub(super) fn take_subagent_preview(
         &mut self,
+        item_idx: usize,
         item_id: &TranscriptItemId,
         trimmed_text: &str,
     ) -> Option<Vec<MarkdownBlock>> {
+        let trusted = self.is_trusted_index(item_idx);
+
         let matches = self
             .subagent_previews
             .get(item_id)
             .is_some_and(|(len, digest, _)| {
-                *len == trimmed_text.len() && *digest == ContentDigest::of_str(trimmed_text)
+                *len == trimmed_text.len()
+                    && (trusted || *digest == Some(ContentDigest::of_str(trimmed_text)))
             });
 
         if matches {
@@ -347,16 +416,19 @@ impl PreparsedTranscriptMarkdown {
     }
 }
 
-/// Parses `AssistantMessage` (settled and active streaming) and `Subagent` preview markdown blocks
-/// off the UI thread so `ChatView::apply_snapshot_with_preparsed` and
-/// `prepend_history_page_with_preparsed` avoid main-thread `pulldown_cmark` bursts.
-pub fn preparse_transcript_markdown(items: &[TranscriptItem]) -> PreparsedTranscriptMarkdown {
-    let mut out = PreparsedTranscriptMarkdown::default();
+fn preparse_transcript_markdown_impl(
+    items: &[TranscriptItem],
+    trusted: bool,
+) -> PreparsedTranscriptMarkdown {
+    let mut out = PreparsedTranscriptMarkdown {
+        trusted_item_range: trusted.then_some(0..items.len()),
+        ..PreparsedTranscriptMarkdown::default()
+    };
 
     for item in items {
         match item {
             TranscriptItem::AssistantMessage(msg) if !msg.text.is_empty() => {
-                let digest = ContentDigest::of_str(&msg.text);
+                let digest = (!trusted).then(|| ContentDigest::of_str(&msg.text));
                 let parsed = AssistantParseJob::prepare(msg, 0, None).run();
 
                 out.assistant_blocks.insert(
@@ -380,7 +452,7 @@ pub fn preparse_transcript_markdown(items: &[TranscriptItem]) -> PreparsedTransc
                     .map(str::trim)
                     .filter(|text| !text.is_empty())
                 {
-                    let digest = ContentDigest::of_str(trimmed);
+                    let digest = (!trusted).then(|| ContentDigest::of_str(trimmed));
                     let blocks = parse_markdown_blocks(trimmed, false);
 
                     out.subagent_previews
@@ -392,6 +464,16 @@ pub fn preparse_transcript_markdown(items: &[TranscriptItem]) -> PreparsedTransc
     }
 
     out
+}
+
+fn preparse_transcript_markdown_trusted(items: &[TranscriptItem]) -> PreparsedTranscriptMarkdown {
+    preparse_transcript_markdown_impl(items, true)
+}
+
+/// Parses `AssistantMessage` (settled and active streaming) and `Subagent` preview markdown blocks
+/// off the UI thread with `ContentDigest` verification for unpaired callers.
+pub fn preparse_transcript_markdown(items: &[TranscriptItem]) -> PreparsedTranscriptMarkdown {
+    preparse_transcript_markdown_impl(items, false)
 }
 
 const PENDING_ASSISTANT_FP_SALT: u64 = 0x9e37_79b9_7f4a_7c15;
@@ -1227,6 +1309,7 @@ impl TranscriptGrouper {
                         });
 
                         let cached = self.build_or_reuse_assistant_row(
+                            index,
                             msg,
                             async_q_row,
                             item_version,
@@ -1412,6 +1495,7 @@ impl TranscriptGrouper {
 
                     next_cached.push(build_or_reuse_subagent_group(
                         &items[start..index],
+                        start,
                         versions.map(|v| &v[start..index]),
                         &anchor_id,
                         turn,
@@ -1629,6 +1713,7 @@ impl TranscriptGrouper {
     #[allow(clippy::too_many_arguments)]
     fn build_or_reuse_assistant_row(
         &mut self,
+        item_idx: usize,
         msg: &AssistantMessageItem,
         async_questions: Option<AssistantAsyncQuestionsRow>,
         item_version: Option<u64>,
@@ -1723,8 +1808,8 @@ impl TranscriptGrouper {
             };
         }
 
-        if let Some(pre) =
-            preparsed.and_then(|cache| cache.take_assistant(&msg.id, &msg.text, msg.streaming))
+        if let Some(pre) = preparsed
+            .and_then(|cache| cache.take_assistant(item_idx, &msg.id, &msg.text, msg.streaming))
         {
             if msg.streaming {
                 if let Some(prefix) = pre.stream_prefix {
@@ -2375,6 +2460,65 @@ mod tests {
                 MarkdownBlock::Footnotes(items) if !items.is_empty()
             )),
             "footnote definition spanning prefix and tail must resolve on finalization"
+        );
+    }
+
+    #[test]
+    fn sealed_preparsed_batch_skips_digest_while_enforcing_range_and_unpaired_safety() {
+        use nmd_protocol::chat::AssistantMessageItem;
+
+        use super::{PreparsedHistoryItems, preparse_transcript_markdown};
+
+        let older = vec![TranscriptItem::AssistantMessage(Box::new(
+            AssistantMessageItem {
+                id: TranscriptItemId::from("a-1"),
+                turn: 1,
+                text: "aaaa".to_string(),
+                images: None,
+                async_questions: None,
+                streaming: false,
+                created_at_ms: 1_000,
+            },
+        ))];
+
+        let sealed = PreparsedHistoryItems::new(older);
+
+        let (items, mut preparsed) = sealed.into_parts();
+
+        assert!(
+            preparsed
+                .assistant_blocks
+                .get(&TranscriptItemId::from("a-1"))
+                .is_some_and(|entry| entry.digest.is_none()),
+            "sealed batch must not compute ContentDigest"
+        );
+
+        // Index outside trusted range 0..1 must never match a trusted entry without a digest.
+        assert!(
+            preparsed
+                .take_assistant(1, &TranscriptItemId::from("a-1"), "bbbb", false)
+                .is_none()
+        );
+
+        // Index inside trusted range 0..1 hits in O(1) without hashing.
+        assert!(
+            preparsed
+                .take_assistant(0, &TranscriptItemId::from("a-1"), "aaaa", false)
+                .is_some()
+        );
+
+        // Unpaired preparsed batch still checks ContentDigest and rejects same-length swaps.
+        let mut unpaired = preparse_transcript_markdown(&items);
+
+        assert!(
+            unpaired
+                .take_assistant(0, &TranscriptItemId::from("a-1"), "bbbb", false)
+                .is_none()
+        );
+        assert!(
+            unpaired
+                .take_assistant(0, &TranscriptItemId::from("a-1"), "aaaa", false)
+                .is_some()
         );
     }
 }

@@ -48,9 +48,9 @@ pub use crate::feed_card::{
     FeedPlanPreview, FeedTaskCard, FeedWorkingProgress,
 };
 pub use crate::grouper::{
-    ForkBannerInfo, GrouperUpdate, PreparedRow, PreparsedTranscriptMarkdown, TranscriptGrouper,
-    WorkGroupRow, WorkGroupViewedImage, WorkGroupViewedImageSource, WorkStep,
-    preparse_transcript_markdown,
+    ForkBannerInfo, GrouperUpdate, PreparedRow, PreparsedChatSnapshot, PreparsedHistoryItems,
+    PreparsedTranscriptMarkdown, TranscriptGrouper, WorkGroupRow, WorkGroupViewedImage,
+    WorkGroupViewedImageSource, WorkStep, preparse_transcript_markdown,
 };
 pub use crate::highlight::{
     CURATED_CODE_THEMES, MAX_HIGHLIGHT_BLOCK_BYTES, MAX_HIGHLIGHT_CACHE_BYTES,

@@ -1941,14 +1941,11 @@ impl WorkspaceView {
 
                         self.minimap_jump_task = Some(cx.spawn(async move |_this, cx| {
                             if let Ok(prepared) = load_fut.await {
-                                let start_index = prepared.page.cursor_start_index();
-
                                 let _ = pane_weak.update(cx, |pane, cx| {
-                                    pane.prepend_history_page_with_preparsed(
-                                        prepared.page.items,
-                                        start_index,
-                                        prepared.page.total_items,
-                                        prepared.preparsed_markdown,
+                                    pane.prepend_preparsed_history_page(
+                                        prepared.prepared_items,
+                                        prepared.start_index,
+                                        prepared.total_items,
                                         cx,
                                     );
 
@@ -2519,12 +2516,12 @@ impl WorkspaceView {
 
                 match attached {
                     Ok(AttachedChat::Live {
-                        snapshot,
+                        prepared_snapshot,
                         patches_rx,
-                        preparsed_markdown,
                     }) => {
-                        let has_unloaded_history = snapshot.cursor.start_index > 0;
-                        let title = snapshot.slots.title.clone();
+                        let snap = prepared_snapshot.snapshot();
+                        let has_unloaded_history = snap.cursor.start_index > 0;
+                        let title = snap.slots.title.clone();
 
                         let existing_has_content = {
                             let pane_ref = pane.read(cx);
@@ -2532,16 +2529,11 @@ impl WorkspaceView {
                             pane_ref.cursor().revision > 0 || !pane_ref.items().is_empty()
                         };
 
-                        let incoming_is_empty =
-                            snapshot.cursor.revision == 0 && snapshot.items.is_empty();
+                        let incoming_is_empty = snap.cursor.revision == 0 && snap.items.is_empty();
 
                         if !(existing_has_content && incoming_is_empty) {
                             pane.update(cx, |pane, cx| {
-                                pane.apply_snapshot_with_preparsed(
-                                    snapshot,
-                                    preparsed_markdown,
-                                    cx,
-                                );
+                                pane.apply_preparsed_snapshot(prepared_snapshot, cx);
                             });
                         }
 
@@ -2732,13 +2724,12 @@ impl WorkspaceView {
                     }
                     RecoveredChatStream::Snapshot(attached) => {
                         let AttachedChat::Live {
-                            snapshot,
+                            prepared_snapshot,
                             patches_rx,
-                            preparsed_markdown,
                         } = *attached;
 
                         pane.update(cx, |pane, cx| {
-                            pane.apply_snapshot_with_preparsed(snapshot, preparsed_markdown, cx);
+                            pane.apply_preparsed_snapshot(prepared_snapshot, cx);
                         });
 
                         let task =

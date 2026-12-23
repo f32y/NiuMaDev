@@ -18285,12 +18285,17 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
             cx,
             move |opened, _cx| {
                 let has_text = opened.is_some_and(|entry| {
-                    entry.snapshot.view.items.iter().any(|item| match item {
-                        TranscriptItem::AssistantMessage(msg) => msg
-                            .text
-                            .contains("Investigating auth module and checking tokens."),
-                        _ => false,
-                    })
+                    entry
+                        .prepared_view
+                        .snapshot()
+                        .items
+                        .iter()
+                        .any(|item| match item {
+                            TranscriptItem::AssistantMessage(msg) => msg
+                                .text
+                                .contains("Investigating auth module and checking tokens."),
+                            _ => false,
+                        })
                 });
 
                 let _ = dormant_tx.send(has_text);
