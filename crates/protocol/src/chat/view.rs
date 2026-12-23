@@ -62,6 +62,16 @@ pub struct ViewSlots {
     pub rewind_capabilities: Option<RewindCapabilities>,
 }
 
+impl ViewSlots {
+    /// Async questions remain answerable without holding up the current turn.
+    pub fn first_blocking_question(&self) -> Option<&QuestionPrompt> {
+        self.pending_questions
+            .as_deref()?
+            .iter()
+            .find(|prompt| prompt.blocks_turn())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewCursor {
@@ -210,10 +220,7 @@ pub fn derive_view_slots_activity(slots: &ViewSlots) -> ViewSlotsActivity {
 
     let has_pending_permission = !slots.pending_permissions.is_empty();
 
-    let has_pending_question = slots
-        .pending_questions
-        .as_deref()
-        .is_some_and(|list| !list.is_empty());
+    let has_pending_question = slots.first_blocking_question().is_some();
 
     let has_pending_url_elicitation = slots
         .pending_url_elicitations

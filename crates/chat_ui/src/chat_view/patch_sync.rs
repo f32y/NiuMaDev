@@ -498,11 +498,7 @@ impl ChatView {
             return None;
         }
 
-        let waiting_input = self
-            .slots
-            .pending_questions
-            .as_ref()
-            .is_some_and(|list| !list.is_empty())
+        let waiting_input = self.slots.first_blocking_question().is_some()
             || self
                 .slots
                 .pending_url_elicitations

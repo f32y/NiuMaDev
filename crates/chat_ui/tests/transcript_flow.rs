@@ -23,10 +23,11 @@ use nmd_i18n::ResolvedLocale;
 use nmd_protocol::chat::{
     AssistantMessageItem, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics, HtmlRenderRef,
     NoticeItem, NoticeKind, NoticeLevel, PlanStep, PlanStepStatus, QuestionAnswerItem,
-    QuestionAnswerOutcome, QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, ThoughtItem,
-    ToolCallItem, ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation,
-    TranscriptItem, TurnOutcome, TurnStatusItem, UserMessageItem, ViewCursor, ViewOp,
-    ViewSlotPatch, ViewSlots,
+    QuestionAnswerOutcome, QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, QuestionPrompt,
+    QuestionPromptDeliveryMode, QuestionPromptSource, ThoughtItem, ToolCallItem, ToolCallKind,
+    ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation, TranscriptItem, TurnOutcome,
+    TurnStatusItem, UrlPrompt, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
+    derive_view_slots_activity,
 };
 use nmd_protocol::state::ChatWidthPreference;
 use nmd_ui::{CollapsibleMotion, Theme};
@@ -498,6 +499,91 @@ async fn chat_view_wheel_scroll_handler_does_not_reborrow_list_state(cx: &mut Te
     visual_cx.run_until_parked();
 
     assert!(pane.read_with(visual_cx, |pane, _| pane.show_scroll_to_bottom()));
+}
+
+#[gpui::test]
+fn chat_status_ignores_async_questions_but_keeps_rpc_waits(cx: &mut TestAppContext) {
+    let (chat_id, pane, visual) = mount_chat_view(cx, "chat-questions", "NiuMaDev");
+
+    let asynchronous = QuestionPrompt {
+        question_request_id: "async".into(),
+        source: QuestionPromptSource::AsyncMessage,
+        delivery_mode: QuestionPromptDeliveryMode::Async,
+        source_message_id: Some("message".into()),
+        tool_call_id: None,
+        message: None,
+        questions: Vec::new(),
+        subagent_id: None,
+        subagent_label: None,
+    };
+
+    let optional = QuestionPrompt {
+        question_request_id: "rpc".into(),
+        source: QuestionPromptSource::ElicitationForm,
+        delivery_mode: QuestionPromptDeliveryMode::Optional,
+        source_message_id: None,
+        ..asynchronous.clone()
+    };
+
+    let url = UrlPrompt {
+        elicitation_request_id: "url".into(),
+        elicitation_id: "login".into(),
+        tool_call_id: None,
+        message: "Log in".into(),
+        url: "https://example.invalid".into(),
+        display_host: "example.invalid".into(),
+        subagent_id: None,
+        subagent_label: None,
+    };
+
+    pane.update(visual, |pane, cx| {
+        let mut slots = ViewSlots {
+            phase: ChatPhase::Prompting,
+            pending_questions: Some(vec![asynchronous]),
+            ..ViewSlots::default()
+        };
+
+        let mut check = |slots: &ViewSlots, waiting: bool, question: Option<&str>| {
+            pane.apply_snapshot(
+                ChatSnapshot {
+                    chat_id: chat_id.clone(),
+                    cursor: ViewCursor::default(),
+                    items: Vec::new(),
+                    slots: slots.clone(),
+                },
+                cx,
+            );
+
+            let PreparedRow::PendingStatus(status) = pane.rows().last().unwrap().as_ref() else {
+                panic!("missing active turn status");
+            };
+
+            assert_eq!(status.waiting_input, waiting);
+            assert_eq!(status.waiting_approval, waiting);
+            assert_eq!(
+                derive_view_slots_activity(slots).has_pending_question,
+                question.is_some()
+            );
+            assert_eq!(
+                slots
+                    .first_blocking_question()
+                    .map(|q| q.question_request_id.as_str()),
+                question
+            );
+        };
+
+        check(&slots, false, None);
+
+        slots.pending_url_elicitations = Some(vec![url]);
+
+        check(&slots, true, None);
+
+        slots.pending_url_elicitations = None;
+
+        slots.pending_questions.as_mut().unwrap().push(optional);
+
+        check(&slots, true, Some("rpc"));
+    });
 }
 
 #[gpui::test]

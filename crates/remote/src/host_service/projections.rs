@@ -328,11 +328,7 @@ impl RemoteHostService {
             });
         }
 
-        if let Some(question) = slots
-            .pending_questions
-            .as_ref()
-            .and_then(|list| list.first())
-        {
+        if let Some(question) = slots.first_blocking_question() {
             return Some(RemoteFeedBlocker::Question {
                 request_id: question.question_request_id.clone(),
                 title: question_prompt_title(question),

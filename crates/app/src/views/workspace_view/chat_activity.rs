@@ -54,11 +54,7 @@ pub(super) fn derive_chat_activity(
             approve_opt,
             deny_opt,
         )
-    } else if let Some(question) = slots
-        .pending_questions
-        .as_deref()
-        .and_then(|list| list.first())
-    {
+    } else if let Some(question) = slots.first_blocking_question() {
         (
             Some(question_prompt_title(question)),
             None,
@@ -110,9 +106,7 @@ pub(super) fn first_pending_subagent_label(slots: &ViewSlots) -> Option<&str> {
         .and_then(|p| p.subagent_label.as_deref())
         .or_else(|| {
             slots
-                .pending_questions
-                .as_deref()
-                .and_then(|list| list.first())
+                .first_blocking_question()
                 .and_then(|q| q.subagent_label.as_deref())
         })
         .or_else(|| {
