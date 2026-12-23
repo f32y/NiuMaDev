@@ -4,14 +4,33 @@ use gpui::{App, Context, Focusable, Window};
 use nmd_chat::drivers::driver_for_kind;
 use nmd_chat_ui::{
     ClientCommandCapabilities, ClientCommandDescriptions, CompletionItem, CompletionPopupState,
-    CompletionTrigger, MAX_COMPLETION_ITEMS, MergedSlashCommand, detect_completion_trigger,
-    filter_merged_slash_commands, filter_skill_commands, format_mention_replacement,
-    format_skill_replacement, is_immediate_builtin_command, merge_slash_commands,
-    parse_client_command,
+    CompletionTrigger, IndexedMergedSlashCommand, IndexedSkillCommand, MAX_COMPLETION_ITEMS,
+    detect_completion_trigger, filter_indexed_skill_commands, filter_indexed_slash_commands,
+    format_mention_replacement, format_skill_replacement, index_merged_slash_commands,
+    index_skill_commands, is_immediate_builtin_command, merge_slash_commands, parse_client_command,
 };
+use nmd_i18n::{ResolvedLocale, UiLocale};
 use nmd_protocol::chat::{SlashCommand, SlashCommandKind};
 
 use super::{ComposerEvent, ComposerView};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SlashIndexCacheKey {
+    commands_rev: u64,
+    caps: ClientCommandCapabilities,
+    hide_provider_skills: bool,
+    locale: ResolvedLocale,
+}
+
+pub(super) struct CachedSlashCommandIndex {
+    key: SlashIndexCacheKey,
+    items: Vec<IndexedMergedSlashCommand>,
+}
+
+pub(super) struct CachedSkillCommandIndex {
+    commands_rev: u64,
+    items: Vec<IndexedSkillCommand>,
+}
 
 impl ComposerView {
     pub(super) fn set_input_completion_active(&self, active: bool, cx: &mut Context<Self>) {
@@ -26,6 +45,9 @@ impl ComposerView {
         self.set_input_completion_active(false, cx);
 
         if self.completion.take().is_some() {
+            self.slash_popup_cache_key = None;
+            self.skill_popup_cache_rev = None;
+
             self.completion_scroll.scroll_to_item(0);
 
             cx.notify();
@@ -46,9 +68,8 @@ impl ComposerView {
         }
     }
 
-    pub(super) fn available_slash_commands(&self, cx: &App) -> Vec<MergedSlashCommand> {
+    fn ensure_slash_command_index(&mut self, cx: &App) -> SlashIndexCacheKey {
         let caps = self.client_command_capabilities();
-        let descriptions = ClientCommandDescriptions::localized(cx);
 
         let hide_provider_skills = self.session.provider_kind.is_some_and(|kind| {
             driver_for_kind(kind)
@@ -56,28 +77,68 @@ impl ComposerView {
                 .supports_slash_skill_merge
         }) && !self.prefs.merge_provider_skills_in_slash;
 
-        if hide_provider_skills {
-            let filtered: Vec<SlashCommand> = self
+        let key = SlashIndexCacheKey {
+            commands_rev: self.commands_rev,
+            caps,
+            hide_provider_skills,
+            locale: cx.global::<UiLocale>().0,
+        };
+
+        let cache_hit = self
+            .slash_index_cache
+            .as_ref()
+            .is_some_and(|cache| cache.key == key);
+
+        if !cache_hit {
+            let descriptions = ClientCommandDescriptions::localized(cx);
+
+            let merged = if hide_provider_skills {
+                let filtered: Vec<SlashCommand> = self
+                    .session
+                    .commands
+                    .iter()
+                    .filter(|cmd| cmd.kind != SlashCommandKind::Skill)
+                    .cloned()
+                    .collect();
+
+                merge_slash_commands(&filtered, caps, &descriptions)
+            } else {
+                merge_slash_commands(&self.session.commands, caps, &descriptions)
+            };
+
+            self.slash_index_cache = Some(CachedSlashCommandIndex {
+                key,
+                items: index_merged_slash_commands(merged),
+            });
+        }
+
+        key
+    }
+
+    fn ensure_skill_command_index(&mut self) -> u64 {
+        let rev = self.commands_rev;
+
+        let cache_hit = self
+            .skill_index_cache
+            .as_ref()
+            .is_some_and(|cache| cache.commands_rev == rev);
+
+        if !cache_hit {
+            let skills: Vec<SlashCommand> = self
                 .session
                 .commands
                 .iter()
-                .filter(|cmd| cmd.kind != SlashCommandKind::Skill)
+                .filter(|cmd| cmd.kind == SlashCommandKind::Skill)
                 .cloned()
                 .collect();
 
-            merge_slash_commands(&filtered, caps, &descriptions)
-        } else {
-            merge_slash_commands(&self.session.commands, caps, &descriptions)
+            self.skill_index_cache = Some(CachedSkillCommandIndex {
+                commands_rev: rev,
+                items: index_skill_commands(&skills),
+            });
         }
-    }
 
-    pub(super) fn available_skill_commands(&self) -> Vec<SlashCommand> {
-        self.session
-            .commands
-            .iter()
-            .filter(|cmd| cmd.kind == SlashCommandKind::Skill)
-            .cloned()
-            .collect()
+        rev
     }
 
     pub(super) fn refresh_completion_trigger(&mut self, cx: &mut Context<Self>) {
@@ -101,27 +162,47 @@ impl ComposerView {
 
         match trigger {
             CompletionTrigger::Slash { ref query, .. } => {
-                let available = self.available_slash_commands(cx);
+                let cache_key = self.ensure_slash_command_index(cx);
 
-                if available.is_empty() {
+                let indexed = &self
+                    .slash_index_cache
+                    .as_ref()
+                    .expect("slash index initialized")
+                    .items;
+
+                if indexed.is_empty() {
                     self.dismiss_completion(cx);
 
                     return;
                 }
 
-                let matches: Vec<CompletionItem> =
-                    filter_merged_slash_commands(&available, query, available.len())
-                        .into_iter()
-                        .map(|entry| CompletionItem::Command {
-                            command: entry.command,
-                            is_builtin: entry.is_builtin,
-                        })
-                        .collect();
-
                 let same_query = self
                     .completion
                     .as_ref()
                     .is_some_and(|c| c.trigger.is_slash() && c.trigger.query() == query.as_str());
+
+                if same_query && self.slash_popup_cache_key == Some(cache_key) {
+                    if let Some(popup) = self.completion.as_mut() {
+                        popup.trigger = trigger;
+                    }
+
+                    self.set_input_completion_active(true, cx);
+
+                    return;
+                }
+
+                let matches: Vec<CompletionItem> =
+                    filter_indexed_slash_commands(indexed, query, indexed.len())
+                        .into_iter()
+                        .map(|idx| {
+                            let entry = &indexed[idx].entry;
+
+                            CompletionItem::Command {
+                                command: entry.command.clone(),
+                                is_builtin: entry.is_builtin,
+                            }
+                        })
+                        .collect();
 
                 let prev_selected = if same_query {
                     self.completion.as_ref().map_or(0, |c| c.selected_index)
@@ -140,30 +221,23 @@ impl ComposerView {
                 }
 
                 self.completion = Some(popup);
+                self.slash_popup_cache_key = Some(cache_key);
+                self.skill_popup_cache_rev = None;
 
                 self.set_input_completion_active(true, cx);
 
                 cx.notify();
             }
             CompletionTrigger::Skill { ref query, .. } => {
-                let skills = self.available_skill_commands();
+                let rev = self.ensure_skill_command_index();
 
-                if skills.is_empty() {
-                    self.dismiss_completion(cx);
+                let indexed = &self
+                    .skill_index_cache
+                    .as_ref()
+                    .expect("skill index initialized")
+                    .items;
 
-                    return;
-                }
-
-                let matches: Vec<CompletionItem> =
-                    filter_skill_commands(&skills, query, skills.len())
-                        .into_iter()
-                        .map(|command| CompletionItem::Command {
-                            command,
-                            is_builtin: false,
-                        })
-                        .collect();
-
-                if matches.is_empty() && !query.is_empty() {
+                if indexed.is_empty() {
                     self.dismiss_completion(cx);
 
                     return;
@@ -174,6 +248,31 @@ impl ComposerView {
                     .as_ref()
                     .is_some_and(|c| c.trigger.is_skill() && c.trigger.query() == query.as_str());
 
+                if same_query && self.skill_popup_cache_rev == Some(rev) {
+                    if let Some(popup) = self.completion.as_mut() {
+                        popup.trigger = trigger;
+                    }
+
+                    self.set_input_completion_active(true, cx);
+
+                    return;
+                }
+
+                let matches: Vec<CompletionItem> =
+                    filter_indexed_skill_commands(indexed, query, indexed.len())
+                        .into_iter()
+                        .map(|idx| CompletionItem::Command {
+                            command: indexed[idx].command.clone(),
+                            is_builtin: false,
+                        })
+                        .collect();
+
+                if matches.is_empty() && !query.is_empty() {
+                    self.dismiss_completion(cx);
+
+                    return;
+                }
+
                 let prev_selected = if same_query {
                     self.completion.as_ref().map_or(0, |c| c.selected_index)
                 } else {
@@ -191,6 +290,8 @@ impl ComposerView {
                 }
 
                 self.completion = Some(popup);
+                self.skill_popup_cache_rev = Some(rev);
+                self.slash_popup_cache_key = None;
 
                 self.set_input_completion_active(true, cx);
 

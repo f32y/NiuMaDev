@@ -26,8 +26,17 @@ pub enum ModelOptionsPickerEvent {
     Closed { restore_focus: bool },
 }
 
+#[derive(Clone, Debug)]
+struct IndexedModelOption {
+    name_lower: String,
+    value_lower: String,
+    desc_lower: String,
+}
+
 pub struct ModelOptionsPicker {
     model: Option<ChatConfigOption>,
+    indexed_models: Vec<IndexedModelOption>,
+    filtered_indices: Vec<usize>,
     extras: Vec<ChatConfigOption>,
     models_refreshing: bool,
     dropdown: AnimatedPresence<()>,
@@ -62,6 +71,8 @@ impl ModelOptionsPicker {
                         this.search_query = next_query;
                         this.highlight_index = 0;
 
+                        this.recompute_filtered_models();
+
                         cx.notify();
                     }
                 }
@@ -88,6 +99,8 @@ impl ModelOptionsPicker {
 
         Self {
             model: None,
+            indexed_models: Vec::new(),
+            filtered_indices: Vec::new(),
             extras: Vec::new(),
             models_refreshing: false,
             dropdown: AnimatedPresence::closed(),
@@ -113,11 +126,60 @@ impl ModelOptionsPicker {
             return;
         }
 
+        let model_options_changed = self.model.as_ref().map(|opt| opt.options.as_slice())
+            != model.as_ref().map(|opt| opt.options.as_slice());
+
         self.model = model;
         self.extras = extras;
         self.models_refreshing = models_refreshing;
 
+        if model_options_changed {
+            self.rebuild_model_index();
+        }
+
         cx.notify();
+    }
+
+    fn rebuild_model_index(&mut self) {
+        self.indexed_models = self
+            .model
+            .as_ref()
+            .map(|opt| {
+                opt.options
+                    .iter()
+                    .map(|choice| IndexedModelOption {
+                        name_lower: choice.name.to_ascii_lowercase(),
+                        value_lower: choice.value.to_ascii_lowercase(),
+                        desc_lower: choice
+                            .description
+                            .as_deref()
+                            .map(str::to_ascii_lowercase)
+                            .unwrap_or_default(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        self.recompute_filtered_models();
+    }
+
+    fn recompute_filtered_models(&mut self) {
+        let total = self.indexed_models.len();
+
+        if total == 0 {
+            self.filtered_indices.clear();
+
+            return;
+        }
+
+        if total <= MODEL_SEARCH_THRESHOLD || self.search_query.trim().is_empty() {
+            self.filtered_indices = (0..total).collect();
+
+            return;
+        }
+
+        self.filtered_indices =
+            filter_indexed_model_options(&self.indexed_models, &self.search_query);
     }
 
     pub fn is_visible(&self) -> bool {
@@ -135,6 +197,8 @@ impl ModelOptionsPicker {
     pub fn set_search_query(&mut self, query: &str, cx: &mut Context<Self>) {
         self.search_query = query.to_string();
         self.highlight_index = 0;
+
+        self.recompute_filtered_models();
 
         self.search_input.update(cx, |input, cx| {
             input.set_value(query, cx);
@@ -180,6 +244,8 @@ impl ModelOptionsPicker {
 
             self.highlight_index = 0;
 
+            self.recompute_filtered_models();
+
             self.search_input.update(cx, |input, cx| {
                 input.set_value("", cx);
             });
@@ -190,6 +256,8 @@ impl ModelOptionsPicker {
 
     fn reset_state(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         self.search_query.clear();
+
+        self.recompute_filtered_models();
 
         self.search_input.update(cx, |input, cx| {
             input.set_value("", cx);
@@ -218,12 +286,7 @@ impl ModelOptionsPicker {
     }
 
     fn filtered_model_count(&self) -> usize {
-        self.model
-            .as_ref()
-            .filter(|opt| !opt.options.is_empty())
-            .map_or(0, |model| {
-                filter_model_options(&model.options, &self.search_query).len()
-            })
+        self.filtered_indices.len()
     }
 
     fn move_highlight(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -255,14 +318,12 @@ impl ModelOptionsPicker {
             return;
         };
 
-        let filtered = filter_model_options(&model.options, &self.search_query);
-
-        if filtered.is_empty() {
+        if self.filtered_indices.is_empty() {
             return;
         }
 
-        let idx = self.highlight_index.min(filtered.len() - 1);
-        let choice = filtered[idx];
+        let idx = self.highlight_index.min(self.filtered_indices.len() - 1);
+        let choice = &model.options[self.filtered_indices[idx]];
         let config_id = model.id.clone();
         let next_value = choice.value.clone();
         let is_selected = choice.value == model.current_value;
@@ -571,21 +632,19 @@ impl Render for ModelOptionsPicker {
                 }
 
                 let is_searching = show_search && !self.search_query.trim().is_empty();
+                let filtered_len = self.filtered_indices.len();
 
-                let filtered = if show_search {
-                    filter_model_options(&model.options, &self.search_query)
-                } else {
-                    model.options.iter().collect()
-                };
-
-                let clamped_highlight = if filtered.is_empty() {
+                let clamped_highlight = if filtered_len == 0 {
                     0
                 } else {
-                    self.highlight_index.min(filtered.len() - 1)
+                    self.highlight_index.min(filtered_len - 1)
                 };
 
-                let has_favorites =
-                    !is_searching && filtered.iter().any(|entry| entry.is_favorite == Some(true));
+                let has_favorites = !is_searching
+                    && self
+                        .filtered_indices
+                        .iter()
+                        .any(|&i| model.options[i].is_favorite == Some(true));
 
                 let mut seen_non_favorite = false;
 
@@ -597,7 +656,7 @@ impl Render for ModelOptionsPicker {
                     .max_h(px(240.0))
                     .p(px(4.0));
 
-                if filtered.is_empty() {
+                if filtered_len == 0 {
                     list = list.child(
                         div()
                             .debug_selector(|| "composer-model-search-empty".to_string())
@@ -622,7 +681,8 @@ impl Render for ModelOptionsPicker {
                         );
                     }
 
-                    for (idx, choice) in filtered.iter().enumerate() {
+                    for (idx, &option_idx) in self.filtered_indices.iter().enumerate() {
+                        let choice = &model.options[option_idx];
                         let is_favorite = choice.is_favorite == Some(true);
 
                         if has_favorites && !is_favorite && !seen_non_favorite {
@@ -998,6 +1058,32 @@ pub fn summarize_extra_option(opt: &ChatConfigOption) -> Option<String> {
     }
 }
 
+fn filter_indexed_model_options(indexed: &[IndexedModelOption], query: &str) -> Vec<usize> {
+    let terms: Vec<String> = query
+        .split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect();
+
+    if terms.is_empty() {
+        return (0..indexed.len()).collect();
+    }
+
+    indexed
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| {
+            terms
+                .iter()
+                .all(|term| {
+                    item.name_lower.contains(term)
+                        || item.value_lower.contains(term)
+                        || item.desc_lower.contains(term)
+                })
+                .then_some(idx)
+        })
+        .collect()
+}
+
 pub fn filter_model_options<'a>(
     options: &'a [ConfigSelectOption],
     query: &str,
@@ -1028,4 +1114,60 @@ pub fn filter_model_options<'a>(
                 .all(|term| name.contains(term) || value.contains(term) || desc.contains(term))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_protocol::chat::ConfigSelectOption;
+
+    use super::{IndexedModelOption, filter_indexed_model_options, filter_model_options};
+
+    #[test]
+    fn indexed_model_filter_matches_direct_filter_results() {
+        let options = vec![
+            ConfigSelectOption {
+                value: "claude-sonnet-4".to_string(),
+                name: "Claude Sonnet 4".to_string(),
+                description: Some("Fast reasoning".to_string()),
+                is_favorite: Some(true),
+                is_custom: None,
+                is_elevated_permission: false,
+            },
+            ConfigSelectOption {
+                value: "gpt-5.4".to_string(),
+                name: "GPT 5.4".to_string(),
+                description: Some("Deep coding".to_string()),
+                is_favorite: None,
+                is_custom: None,
+                is_elevated_permission: false,
+            },
+        ];
+
+        let indexed: Vec<IndexedModelOption> = options
+            .iter()
+            .map(|choice| IndexedModelOption {
+                name_lower: choice.name.to_ascii_lowercase(),
+                value_lower: choice.value.to_ascii_lowercase(),
+                desc_lower: choice
+                    .description
+                    .as_deref()
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_default(),
+            })
+            .collect();
+
+        for query in ["", "SONNET", "deep 5.4", "missing"] {
+            let expected: Vec<&str> = filter_model_options(&options, query)
+                .into_iter()
+                .map(|c| c.value.as_str())
+                .collect();
+
+            let actual: Vec<&str> = filter_indexed_model_options(&indexed, query)
+                .into_iter()
+                .map(|i| options[i].value.as_str())
+                .collect();
+
+            assert_eq!(actual, expected);
+        }
+    }
 }

@@ -218,52 +218,78 @@ pub fn format_skill_replacement(
     }
 }
 
-/// Filters and ranks skills by exact name, prefix, name substring, and description substring.
-pub fn filter_skill_commands(
-    skills: &[SlashCommand],
+/// Pre-lowercased skill entry reused across keystrokes without re-lowercasing per query.
+#[derive(Clone, Debug)]
+pub struct IndexedSkillCommand {
+    pub command: SlashCommand,
+    name_lower: String,
+    desc_lower: String,
+}
+
+/// Builds a pre-lowercased skill index once when the session's skill list changes.
+pub fn index_skill_commands(skills: &[SlashCommand]) -> Vec<IndexedSkillCommand> {
+    skills
+        .iter()
+        .map(|skill| IndexedSkillCommand {
+            name_lower: skill
+                .name
+                .trim_start_matches(['/', '$'])
+                .to_ascii_lowercase(),
+            desc_lower: skill.description.to_ascii_lowercase(),
+            command: skill.clone(),
+        })
+        .collect()
+}
+
+/// Filters and ranks pre-indexed skills, returning matched indices without per-item lowercasing.
+pub fn filter_indexed_skill_commands(
+    indexed: &[IndexedSkillCommand],
     query: &str,
     limit: usize,
-) -> Vec<SlashCommand> {
+) -> Vec<usize> {
     let needle = query
         .trim()
         .trim_start_matches(['/', '$'])
         .to_ascii_lowercase();
 
     if needle.is_empty() {
-        return skills.iter().take(limit).cloned().collect();
+        return (0..indexed.len().min(limit)).collect();
     }
 
-    let mut ranked: Vec<(u8, usize, &SlashCommand)> = Vec::new();
+    let mut ranked: Vec<(u8, usize)> = Vec::new();
 
-    for (idx, skill) in skills.iter().enumerate() {
-        let name = skill
-            .name
-            .trim_start_matches(['/', '$'])
-            .to_ascii_lowercase();
-
-        let desc = skill.description.to_ascii_lowercase();
-
-        let tier = if name == needle {
+    for (idx, skill) in indexed.iter().enumerate() {
+        let tier = if skill.name_lower == needle {
             0
-        } else if name.starts_with(&needle) {
+        } else if skill.name_lower.starts_with(&needle) {
             1
-        } else if name.contains(&needle) {
+        } else if skill.name_lower.contains(&needle) {
             2
-        } else if desc.contains(&needle) {
+        } else if skill.desc_lower.contains(&needle) {
             3
         } else {
             continue;
         };
 
-        ranked.push((tier, idx, skill));
+        ranked.push((tier, idx));
     }
 
-    ranked.sort_by_key(|(tier, idx, _)| (*tier, *idx));
+    ranked.sort_by_key(|&(tier, idx)| (tier, idx));
 
-    ranked
+    ranked.into_iter().take(limit).map(|(_, idx)| idx).collect()
+}
+
+/// Filters and ranks skills by exact name, prefix, name substring, and description substring.
+pub fn filter_skill_commands(
+    skills: &[SlashCommand],
+    query: &str,
+    limit: usize,
+) -> Vec<SlashCommand> {
+    let indexed = index_skill_commands(skills);
+
+    filter_indexed_skill_commands(&indexed, query, limit)
         .into_iter()
-        .take(limit)
-        .map(|(_, _, skill)| skill.clone())
+        .map(|idx| indexed[idx].command.clone())
         .collect()
 }
 
@@ -299,50 +325,78 @@ pub fn format_mention_replacement(
     }
 }
 
+/// Pre-lowercased merged slash command entry reused across completion keystrokes.
+#[derive(Clone, Debug)]
+pub struct IndexedMergedSlashCommand {
+    pub entry: MergedSlashCommand,
+    name_lower: String,
+    desc_lower: String,
+}
+
+/// Builds a pre-lowercased merged slash command index once when commands, capabilities, or locale change.
+pub fn index_merged_slash_commands(
+    commands: Vec<MergedSlashCommand>,
+) -> Vec<IndexedMergedSlashCommand> {
+    commands
+        .into_iter()
+        .map(|entry| IndexedMergedSlashCommand {
+            name_lower: entry
+                .command
+                .name
+                .trim_start_matches('/')
+                .to_ascii_lowercase(),
+            desc_lower: entry.command.description.to_ascii_lowercase(),
+            entry,
+        })
+        .collect()
+}
+
+/// Filters and ranks pre-indexed slash commands, returning matched indices without per-item lowercasing.
+pub fn filter_indexed_slash_commands(
+    indexed: &[IndexedMergedSlashCommand],
+    query: &str,
+    limit: usize,
+) -> Vec<usize> {
+    let needle = query.trim().trim_start_matches('/').to_ascii_lowercase();
+
+    if needle.is_empty() {
+        return (0..indexed.len().min(limit)).collect();
+    }
+
+    let mut ranked: Vec<(u8, usize)> = Vec::new();
+
+    for (idx, item) in indexed.iter().enumerate() {
+        let tier = if item.name_lower == needle {
+            0
+        } else if item.name_lower.starts_with(&needle) {
+            1
+        } else if item.name_lower.contains(&needle) {
+            2
+        } else if item.desc_lower.contains(&needle) {
+            3
+        } else {
+            continue;
+        };
+
+        ranked.push((tier, idx));
+    }
+
+    ranked.sort_by_key(|&(tier, idx)| (tier, idx));
+
+    ranked.into_iter().take(limit).map(|(_, idx)| idx).collect()
+}
+
 /// Filters and ranks merged built-in and agent slash commands by prefix, name, and description.
 pub fn filter_merged_slash_commands(
     commands: &[MergedSlashCommand],
     query: &str,
     limit: usize,
 ) -> Vec<MergedSlashCommand> {
-    let needle = query.trim().trim_start_matches('/').to_ascii_lowercase();
+    let indexed = index_merged_slash_commands(commands.to_vec());
 
-    if needle.is_empty() {
-        return commands.iter().take(limit).cloned().collect();
-    }
-
-    let mut ranked: Vec<(u8, usize, &MergedSlashCommand)> = Vec::new();
-
-    for (idx, entry) in commands.iter().enumerate() {
-        let name = entry
-            .command
-            .name
-            .trim_start_matches('/')
-            .to_ascii_lowercase();
-
-        let desc = entry.command.description.to_ascii_lowercase();
-
-        let tier = if name == needle {
-            0
-        } else if name.starts_with(&needle) {
-            1
-        } else if name.contains(&needle) {
-            2
-        } else if desc.contains(&needle) {
-            3
-        } else {
-            continue;
-        };
-
-        ranked.push((tier, idx, entry));
-    }
-
-    ranked.sort_by_key(|(tier, idx, _)| (*tier, *idx));
-
-    ranked
+    filter_indexed_slash_commands(&indexed, query, limit)
         .into_iter()
-        .take(limit)
-        .map(|(_, _, entry)| entry.clone())
+        .map(|idx| indexed[idx].entry.clone())
         .collect()
 }
 

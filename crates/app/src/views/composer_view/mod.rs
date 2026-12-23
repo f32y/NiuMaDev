@@ -281,6 +281,11 @@ pub(crate) struct ComposerView {
     history_by_chat: HashMap<ChatId, Vec<String>>,
     history_load_gen: u64,
     queued_panel: Entity<QueuedPromptsPanel>,
+    commands_rev: u64,
+    slash_index_cache: Option<completion::CachedSlashCommandIndex>,
+    skill_index_cache: Option<completion::CachedSkillCommandIndex>,
+    slash_popup_cache_key: Option<completion::SlashIndexCacheKey>,
+    skill_popup_cache_rev: Option<u64>,
     completion: Option<CompletionPopupState>,
     completion_scroll: ScrollHandle,
     mention_search_gen: u64,
@@ -634,6 +639,11 @@ impl ComposerView {
             history_by_chat: HashMap::new(),
             history_load_gen: 0,
             queued_panel,
+            commands_rev: 0,
+            slash_index_cache: None,
+            skill_index_cache: None,
+            slash_popup_cache_key: None,
+            skill_popup_cache_rev: None,
             completion: None,
             completion_scroll: ScrollHandle::new(),
             mention_search_gen: 0,
@@ -1491,6 +1501,10 @@ impl ComposerView {
             let next_chat_id = next.chat_id.clone();
             let workspace_changed = self.session.workspace != next.workspace;
             let commands_changed = self.session.commands != next.commands;
+
+            if commands_changed {
+                self.commands_rev = self.commands_rev.wrapping_add(1);
+            }
 
             let config_changed = self.session.config_options != next.config_options
                 || self.session.models_refreshing != next.models_refreshing;
