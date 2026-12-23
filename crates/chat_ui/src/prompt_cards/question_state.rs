@@ -1000,7 +1000,10 @@ mod tests {
     fn question_loads_external_image_only_after_consent(cx: &mut TestAppContext) {
         use std::sync::Arc;
 
-        use crate::image_cache::{image_cache_stats, peek_image_dimensions};
+        use crate::image_cache::{
+            ImageLoadTier, dispatch_image_requests, image_cache_stats, peek_image_dimensions,
+            peek_or_queue_image,
+        };
         use crate::{ImageSourceRef, LoadedImageBytes, clear_image_cache};
 
         cx.update(|cx| {
@@ -1009,35 +1012,66 @@ mod tests {
             clear_image_cache(cx);
         });
 
+        let svg_loader = Arc::new(|_: &ImageSourceRef| {
+            Ok(LoadedImageBytes {
+                bytes: br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8"><rect width="12" height="8"/></svg>"#.to_vec(),
+                media_type: Some("image/svg+xml".into()),
+                reveal_path: None,
+                file_stamp: None,
+            })
+        });
+
         let source = ImageSourceRef::RemoteUrl {
             url: "https://example.invalid/diagram.svg".into(),
         };
 
+        let cached_local = ImageSourceRef::LocalFile {
+            path: "/private/cached.png".into(),
+        };
+
         let prompt = question_with_markdown(
-            "![Diagram](https://example.invalid/diagram.svg)\n\n![Local](/private/local.png)",
+            "![Diagram](https://example.invalid/diagram.svg)\n\n![Local](/private/local.png)\n\n![Cached](/private/cached.png)",
         );
 
-        let (_panel, visual) = cx.add_window_view(move |_window, cx| {
-            let mut panel = PromptCardsPanel::new(PromptCardsPanelStyle::Composer, cx);
+        let (panel, visual) = cx.add_window_view({
+            let loader = Arc::clone(&svg_loader);
 
-            panel.set_image_loader(Arc::new(|_| {
-                Ok(LoadedImageBytes {
-                    bytes: br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8"><rect width="12" height="8"/></svg>"#.to_vec(),
-                    media_type: Some("image/svg+xml".into()),
-                    reveal_path: None,
-                    file_stamp: None,
-                })
-            }));
+            move |_window, cx| {
+                let mut panel = PromptCardsPanel::new(PromptCardsPanelStyle::Composer, cx);
 
-            panel.sync(Vec::new(), vec![prompt], Vec::new(), cx);
+                panel.set_image_loader(loader);
 
-            panel
+                panel.sync(Vec::new(), vec![prompt], Vec::new(), cx);
+
+                panel
+            }
+        });
+
+        // Pre-populate the global image cache with a local file to verify question cards neither
+        // render perpetual loading placeholders for uncached local files nor display cached ones.
+        panel.update(visual, |_panel, cx| {
+            let mut requests = Vec::new();
+
+            let _ = peek_or_queue_image(&cached_local, ImageLoadTier::Inline, 0, &mut requests);
+
+            dispatch_image_requests(requests, Some(svg_loader), cx.weak_entity(), cx);
         });
 
         visual.run_until_parked();
 
-        assert_eq!(image_cache_stats().entries, 0);
+        assert!(peek_image_dimensions(&cached_local).is_some());
+        assert_eq!(image_cache_stats().entries, 1);
         assert_eq!(image_cache_stats().in_flight, 0);
+        assert!(
+            visual
+                .debug_bounds("question-md-q-f-md-img-1-inline-img-0")
+                .is_none()
+        );
+        assert!(
+            visual
+                .debug_bounds("question-md-q-f-md-img-2-inline-img-0")
+                .is_none()
+        );
 
         let load = visual
             .debug_bounds("question-md-q-f-ext-img-load-0")
@@ -1047,7 +1081,22 @@ mod tests {
         visual.run_until_parked();
 
         assert!(peek_image_dimensions(&source).is_some());
-        assert_eq!(image_cache_stats().entries, 1);
+        assert!(
+            visual
+                .debug_bounds("question-md-q-f-md-img-0-inline-img-0")
+                .is_some()
+        );
+        assert!(
+            visual
+                .debug_bounds("question-md-q-f-md-img-1-inline-img-0")
+                .is_none()
+        );
+        assert!(
+            visual
+                .debug_bounds("question-md-q-f-md-img-2-inline-img-0")
+                .is_none()
+        );
+        assert_eq!(image_cache_stats().entries, 2);
         assert_eq!(image_cache_stats().in_flight, 0);
     }
 

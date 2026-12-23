@@ -886,6 +886,7 @@ mod tests {
                     row_key: "standalone-q",
                     workspace_root: None,
                     local_media_epoch: 0,
+                    allow_local_file_images: true,
                     auto_load_external_images: false,
                     message_image_gallery: None,
                     resolved_markdown_images: None,

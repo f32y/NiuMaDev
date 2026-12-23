@@ -755,6 +755,7 @@ fn render_subagent_preview_body(
             row_key: card_key.as_ref(),
             workspace_root: ctx.workspace_root,
             local_media_epoch: 0,
+            allow_local_file_images: true,
             auto_load_external_images: false,
             message_image_gallery: None,
             resolved_markdown_images: None,

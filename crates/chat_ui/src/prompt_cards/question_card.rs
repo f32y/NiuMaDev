@@ -25,7 +25,7 @@ use super::{
     render_subagent_pill,
 };
 use crate::highlight::dispatch_highlight_requests;
-use crate::image_cache::{ImageSourceRef, dispatch_image_requests};
+use crate::image_cache::dispatch_image_requests;
 use crate::math::dispatch_math_requests;
 use crate::mermaid::dispatch_mermaid_requests;
 use crate::{MarkdownPendingRequests, MarkdownRenderContext, render_markdown_blocks};
@@ -719,6 +719,8 @@ fn render_question_prompt_markdown(
         row_key: &row_key,
         workspace_root: None,
         local_media_epoch: 0,
+        // Question Markdown has no workspace context for reading or displaying local files.
+        allow_local_file_images: false,
         auto_load_external_images: false,
         message_image_gallery: None,
         resolved_markdown_images: None,
@@ -751,14 +753,6 @@ fn render_question_prompt_markdown(
     };
 
     let body = render_markdown_blocks(blocks, &md_ctx, &mut pending, cx);
-
-    // Question Markdown has no workspace context for reading local files.
-    pending_images.retain(|request| {
-        matches!(
-            request.source,
-            ImageSourceRef::RemoteUrl { .. } | ImageSourceRef::DataUri { .. }
-        )
-    });
 
     if !pending_mermaid.is_empty()
         || !pending_math.is_empty()

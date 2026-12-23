@@ -52,6 +52,7 @@ pub struct MarkdownRenderContext<'a> {
     pub row_key: &'a str,
     pub workspace_root: Option<&'a str>,
     pub local_media_epoch: u64,
+    pub allow_local_file_images: bool,
     pub auto_load_external_images: bool,
     pub message_image_gallery: Option<Rc<[ImageGalleryItem]>>,
     pub(crate) resolved_markdown_images: Option<&'a FxHashMap<usize, ResolvedMarkdownImage>>,
@@ -426,6 +427,7 @@ struct ImageResolveEnv<'a> {
     row_key: &'a str,
     workspace_root: Option<&'a str>,
     is_dark: bool,
+    allow_local_file_images: bool,
     auto_load_external_images: bool,
     markdown_view_toggles: Option<&'a HashSet<SharedString>>,
 }
@@ -485,6 +487,11 @@ fn resolve_markdown_image(
     let (effective_src, effective_digest) = select_themed_image_src(&input, env.is_dark);
 
     match classify_markdown_image_shared(effective_src, effective_digest, env.workspace_root) {
+        Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile { .. }))
+            if !env.allow_local_file_images =>
+        {
+            ResolvedMarkdownImage::Invalid
+        }
         Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile { path }))
             if !is_previewable_image_path(path.as_ref()) =>
         {
@@ -538,6 +545,7 @@ pub(crate) fn collect_message_image_gallery<'a>(
         row_key,
         workspace_root,
         is_dark,
+        allow_local_file_images: true,
         auto_load_external_images,
         markdown_view_toggles,
     };
@@ -675,6 +683,7 @@ fn render_markdown_image(
                     row_key: ctx.row_key,
                     workspace_root: ctx.workspace_root,
                     is_dark: theme.is_dark(),
+                    allow_local_file_images: ctx.allow_local_file_images,
                     auto_load_external_images: ctx.auto_load_external_images,
                     markdown_view_toggles: ctx.markdown_view_toggles,
                 },
@@ -2819,6 +2828,7 @@ mod tests {
                 row_key: "r",
                 workspace_root: None,
                 local_media_epoch: 0,
+                allow_local_file_images: true,
                 auto_load_external_images: false,
                 message_image_gallery: None,
                 resolved_markdown_images: None,

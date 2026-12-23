@@ -207,6 +207,7 @@ impl ChatView {
                     row_key: assistant.key.as_ref(),
                     workspace_root: self.workspace_root.as_deref(),
                     local_media_epoch: self.local_media_epoch,
+                    allow_local_file_images: true,
                     auto_load_external_images: self.auto_load_external_images,
                     message_image_gallery: message_gallery.clone(),
                     resolved_markdown_images,
