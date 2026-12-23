@@ -261,6 +261,9 @@ impl TranscriptGrouper {
             .trim_end()
             .ends_with(ASYNC_QUESTION_REPLY_CLOSE_TAG)
         {
+            // A replacement may keep the transcript ID but cease to be a reply.
+            self.async_reply_cache.remove(&user.id);
+
             return None;
         }
 
@@ -1608,6 +1611,53 @@ mod tests {
 
         assert!(Rc::ptr_eq(&first_user_row, &grouper.rows()[0]));
         assert!(Rc::ptr_eq(&first_assistant_row, &grouper.rows()[1]));
+    }
+
+    #[test]
+    fn replacing_one_of_two_async_replies_with_plain_text_evicts_its_cached_answer() {
+        use nmd_chat_core::{
+            AsyncQuestionReplyEntry, async_question_item_id, format_async_question_reply_message,
+        };
+
+        let reply = |id: &str| {
+            TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from(id),
+                turn: 1,
+                text: format_async_question_reply_message(&[AsyncQuestionReplyEntry {
+                    question_item_id: async_question_item_id(id, 0),
+                    question: "Which?".into(),
+                    answer: id.into(),
+                }]),
+                attachments: Vec::new(),
+                references: None,
+                created_at_ms: 1,
+            }))
+        };
+
+        let mut items = [reply("first"), reply("second")];
+        let mut grouper = TranscriptGrouper::new();
+
+        grouper.reconcile(&items, &[], false);
+
+        assert!(matches!(
+            grouper.rows()[0].as_ref(),
+            PreparedRow::QuestionAnswer(_)
+        ));
+
+        let TranscriptItem::UserMessage(first) = &mut items[0] else {
+            unreachable!()
+        };
+
+        first.text = "plain replacement".into();
+
+        grouper.reconcile(&items, &[], false);
+
+        assert!(
+            matches!(grouper.rows()[0].as_ref(), PreparedRow::UserMessage(msg) if msg.text.as_ref() == "plain replacement")
+        );
+        assert!(
+            matches!(grouper.rows()[1].as_ref(), PreparedRow::QuestionAnswer(qa) if qa.entries[0].answer == "second")
+        );
     }
 
     #[test]
