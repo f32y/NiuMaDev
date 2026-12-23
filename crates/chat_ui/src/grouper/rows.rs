@@ -38,7 +38,8 @@ pub struct AssistantRow {
     pub key: SharedString,
     pub item_id: TranscriptItemId,
     pub turn: u32,
-    pub raw_text: SharedString,
+    /// Bounded outline preview computed during parsing so streaming updates never clone full text.
+    pub preview_text: Option<SharedString>,
     pub blocks: Vec<Arc<MarkdownBlock>>,
     pub stable_block_count: usize,
     pub images: Vec<BlobRef>,

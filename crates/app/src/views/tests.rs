@@ -8190,7 +8190,9 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
 
     let assistant_reply = chat_view.read_with(visual_cx, |pane, _| {
         pane.rows().iter().find_map(|row| match row.as_ref() {
-            PreparedRow::AssistantMarkdown(assistant) => Some(assistant.raw_text.to_string()),
+            PreparedRow::AssistantMarkdown(assistant) => {
+                assistant.preview_text.as_ref().map(ToString::to_string)
+            }
             _ => None,
         })
     });
@@ -8358,7 +8360,9 @@ async fn window_visibility_throttles_streaming_and_flushes_on_restore(cx: &mut T
     let (reconciles_after, has_deferred_after, rendered_text) =
         chat_view.read_with(visual_cx, |pane, _| {
             let text = pane.rows().iter().find_map(|row| match row.as_ref() {
-                PreparedRow::AssistantMarkdown(assistant) => Some(assistant.raw_text.to_string()),
+                PreparedRow::AssistantMarkdown(assistant) => {
+                    assistant.preview_text.as_ref().map(ToString::to_string)
+                }
                 _ => None,
             });
 
@@ -8573,7 +8577,9 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
 
     let final_text = chat_view.read_with(visual_cx, |pane, _| {
         pane.rows().iter().find_map(|row| match row.as_ref() {
-            PreparedRow::AssistantMarkdown(assistant) => Some(assistant.raw_text.to_string()),
+            PreparedRow::AssistantMarkdown(assistant) => {
+                assistant.preview_text.as_ref().map(ToString::to_string)
+            }
             _ => None,
         })
     });
@@ -17484,7 +17490,10 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
                             matches!(
                                 row.as_ref(),
                                 PreparedRow::AssistantMarkdown(msg)
-                                    if msg.raw_text.contains("The build script looks healthy.")
+                                    if msg
+                                        .preview_text
+                                        .as_deref()
+                                        .is_some_and(|text| text.contains("The build script looks healthy."))
                             )
                         })
                     })
@@ -17503,7 +17512,9 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
             .rows()
             .iter()
             .filter_map(|row| match row.as_ref() {
-                PreparedRow::AssistantMarkdown(msg) => Some(msg.raw_text.to_string()),
+                PreparedRow::AssistantMarkdown(msg) => {
+                    msg.preview_text.as_ref().map(ToString::to_string)
+                }
                 _ => None,
             })
             .collect()
@@ -17745,7 +17756,9 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
                         .rows()
                         .iter()
                         .filter_map(|row| match row.as_ref() {
-                            PreparedRow::AssistantMarkdown(msg) => Some(msg.raw_text.to_string()),
+                            PreparedRow::AssistantMarkdown(msg) => {
+                                msg.preview_text.as_ref().map(ToString::to_string)
+                            }
                             _ => None,
                         })
                         .collect()
@@ -17993,9 +18006,10 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
                             .rows()
                             .iter()
                             .any(|row| match row.as_ref() {
-                                PreparedRow::AssistantMarkdown(msg) => {
-                                    msg.raw_text.contains("Investigating auth module")
-                                }
+                                PreparedRow::AssistantMarkdown(msg) => msg
+                                    .preview_text
+                                    .as_deref()
+                                    .is_some_and(|text| text.contains("Investigating auth module")),
                                 _ => false,
                             })
                     })
@@ -18034,9 +18048,13 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
                                 .rows()
                                 .iter()
                                 .any(|row| match row.as_ref() {
-                                    PreparedRow::AssistantMarkdown(msg) => msg
-                                        .raw_text
-                                        .contains("Investigating auth module and checking tokens."),
+                                    PreparedRow::AssistantMarkdown(msg) => {
+                                        msg.preview_text.as_deref().is_some_and(|text| {
+                                            text.contains(
+                                                "Investigating auth module and checking tokens.",
+                                            )
+                                        })
+                                    }
                                     _ => false,
                                 })
                     })

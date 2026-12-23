@@ -20,9 +20,10 @@ use std::sync::Arc;
 use gpui::SharedString;
 use nmd_base::id::TranscriptItemId;
 use nmd_chat_core::{
-    ASYNC_QUESTION_REPLY_CLOSE_TAG, AsyncQuestionReplyEntry, extract_thought_headline,
-    is_async_question_message_answered, parse_async_question_reply_message,
-    parse_user_message_async_question_replies, record_answered_async_question_replies,
+    ASYNC_QUESTION_REPLY_CLOSE_TAG, AsyncQuestionReplyEntry, OUTLINE_PREVIEW_MAX_CHARS,
+    extract_thought_headline, format_assistant_reply_preview, is_async_question_message_answered,
+    parse_async_question_reply_message, parse_user_message_async_question_replies,
+    record_answered_async_question_replies, truncate_preview_text,
 };
 use nmd_protocol::chat::{
     AssistantMessageItem, PlanStep, PlanStepStatus, ThoughtItem, ToolCallStatus, ToolDiff,
@@ -44,11 +45,251 @@ use crate::cache_util::ContentDigest;
 use crate::diff_stats::compute_tool_diff_summary;
 use crate::markdown::{MarkdownBlock, find_stable_markdown_split, parse_markdown_blocks};
 
-/// Pre-parsed markdown blocks computed off the main thread for settled `AssistantMessage`
+/// Controls whether unparsed `AssistantMessage` rows fall back to synchronous parsing or defer
+/// to the background markdown parser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AssistantParseMode {
+    SyncFallback,
+    DeferStreaming,
+    DeferAll,
+}
+
+/// Reusable immutable prefix state preserved across incremental streaming markdown parses.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct AssistantStreamPrefix {
+    pub(crate) stable_prefix_len: usize,
+    pub(crate) prefix_blocks: Vec<Arc<MarkdownBlock>>,
+    pub(crate) prefix_has_footnote_marker: bool,
+    pub(crate) preview_raw: String,
+    pub(crate) preview_saturated: bool,
+    pub(crate) saturated_preview: Option<SharedString>,
+}
+
+/// Output produced off the UI thread for a streaming or finalized `AssistantMessage`.
+#[derive(Clone, Debug)]
+pub(crate) struct AssistantParsedResult {
+    pub(crate) item_id: TranscriptItemId,
+    pub(crate) item_version: u64,
+    pub(crate) streaming: bool,
+    pub(crate) text_len: usize,
+    pub(crate) blocks: Vec<Arc<MarkdownBlock>>,
+    pub(crate) stable_block_count: usize,
+    pub(crate) preview_text: Option<SharedString>,
+    pub(crate) next_prefix: Option<AssistantStreamPrefix>,
+}
+
+/// Self-contained background job parsing either an incremental streaming tail or a settled reply.
+pub(crate) struct AssistantParseJob {
+    pub(crate) item_id: TranscriptItemId,
+    pub(crate) item_version: u64,
+    pub(crate) streaming: bool,
+    pub(crate) full_text_len: usize,
+    unparsed_tail: String,
+    prefix: Option<AssistantStreamPrefix>,
+}
+
+impl AssistantParseJob {
+    pub(crate) fn prepare(
+        msg: &AssistantMessageItem,
+        item_version: u64,
+        existing_prefix: Option<&AssistantStreamPrefix>,
+    ) -> Self {
+        let reusable_prefix = existing_prefix.filter(|prefix| {
+            prefix.stable_prefix_len <= msg.text.len()
+                && msg.text.is_char_boundary(prefix.stable_prefix_len)
+                && (msg.streaming || !prefix.prefix_has_footnote_marker)
+        });
+
+        if let Some(prefix) = reusable_prefix {
+            Self {
+                item_id: msg.id.clone(),
+                item_version,
+                streaming: msg.streaming,
+                full_text_len: msg.text.len(),
+                unparsed_tail: msg.text[prefix.stable_prefix_len..].to_string(),
+                prefix: Some(prefix.clone()),
+            }
+        } else {
+            Self {
+                item_id: msg.id.clone(),
+                item_version,
+                streaming: msg.streaming,
+                full_text_len: msg.text.len(),
+                unparsed_tail: msg.text.clone(),
+                prefix: None,
+            }
+        }
+    }
+
+    pub(crate) fn run(self) -> AssistantParsedResult {
+        if self.streaming {
+            let mut prefix = self.prefix.unwrap_or_default();
+
+            let additional_split = find_stable_markdown_split(&self.unparsed_tail);
+
+            if additional_split > 0 {
+                let newly_closed = &self.unparsed_tail[..additional_split];
+
+                prefix.prefix_has_footnote_marker |= newly_closed.contains("[^");
+
+                prefix.prefix_blocks.extend(
+                    parse_markdown_blocks(newly_closed, false)
+                        .into_iter()
+                        .map(Arc::new),
+                );
+
+                advance_prefix_preview(&mut prefix, newly_closed);
+
+                prefix.stable_prefix_len += additional_split;
+            }
+
+            let stable_block_count = prefix.prefix_blocks.len();
+            let tail = &self.unparsed_tail[additional_split..];
+            let tail_blocks = parse_markdown_blocks(tail, true);
+            let preview_text = compose_preview_with_tail(&prefix, tail);
+
+            let mut blocks = Vec::with_capacity(prefix.prefix_blocks.len() + tail_blocks.len());
+
+            blocks.extend(prefix.prefix_blocks.iter().map(Arc::clone));
+            blocks.extend(tail_blocks.into_iter().map(Arc::new));
+
+            AssistantParsedResult {
+                item_id: self.item_id,
+                item_version: self.item_version,
+                streaming: true,
+                text_len: self.full_text_len,
+                blocks,
+                stable_block_count,
+                preview_text,
+                next_prefix: Some(prefix),
+            }
+        } else if let Some(prefix) = self.prefix {
+            let preview_text = compose_preview_with_tail(&prefix, &self.unparsed_tail);
+
+            let mut blocks = prefix.prefix_blocks;
+
+            if !self.unparsed_tail.is_empty() {
+                blocks.extend(
+                    parse_markdown_blocks(&self.unparsed_tail, false)
+                        .into_iter()
+                        .map(Arc::new),
+                );
+            }
+
+            let stable_block_count = blocks.len();
+
+            AssistantParsedResult {
+                item_id: self.item_id,
+                item_version: self.item_version,
+                streaming: false,
+                text_len: self.full_text_len,
+                blocks,
+                stable_block_count,
+                preview_text,
+                next_prefix: None,
+            }
+        } else {
+            let blocks: Vec<Arc<MarkdownBlock>> = parse_markdown_blocks(&self.unparsed_tail, false)
+                .into_iter()
+                .map(Arc::new)
+                .collect();
+
+            let preview_text =
+                format_assistant_reply_preview(&self.unparsed_tail, OUTLINE_PREVIEW_MAX_CHARS)
+                    .map(SharedString::from);
+
+            let stable_block_count = blocks.len();
+
+            AssistantParsedResult {
+                item_id: self.item_id,
+                item_version: self.item_version,
+                streaming: false,
+                text_len: self.full_text_len,
+                blocks,
+                stable_block_count,
+                preview_text,
+                next_prefix: None,
+            }
+        }
+    }
+}
+
+fn advance_prefix_preview(prefix: &mut AssistantStreamPrefix, newly_closed: &str) {
+    if prefix.preview_saturated || newly_closed.is_empty() {
+        return;
+    }
+
+    let Some(chunk_preview) =
+        format_assistant_reply_preview(newly_closed, OUTLINE_PREVIEW_MAX_CHARS + 1)
+    else {
+        return;
+    };
+
+    if !prefix.preview_raw.is_empty() {
+        prefix.preview_raw.push(' ');
+    }
+
+    prefix.preview_raw.push_str(&chunk_preview);
+
+    if prefix.preview_raw.chars().count() > OUTLINE_PREVIEW_MAX_CHARS {
+        let truncated = truncate_preview_text(&prefix.preview_raw, OUTLINE_PREVIEW_MAX_CHARS);
+
+        prefix.preview_raw = truncated.clone();
+        prefix.saturated_preview = Some(SharedString::from(truncated));
+        prefix.preview_saturated = true;
+    }
+}
+
+fn compose_preview_with_tail(prefix: &AssistantStreamPrefix, tail: &str) -> Option<SharedString> {
+    if prefix.preview_saturated {
+        return prefix.saturated_preview.clone();
+    }
+
+    let tail_preview = (!tail.is_empty())
+        .then(|| format_assistant_reply_preview(tail, OUTLINE_PREVIEW_MAX_CHARS + 1))
+        .flatten();
+
+    match (prefix.preview_raw.is_empty(), tail_preview) {
+        (true, None) => None,
+        (true, Some(tail_str)) => Some(SharedString::from(truncate_preview_text(
+            &tail_str,
+            OUTLINE_PREVIEW_MAX_CHARS,
+        ))),
+        (false, None) => Some(SharedString::from(truncate_preview_text(
+            &prefix.preview_raw,
+            OUTLINE_PREVIEW_MAX_CHARS,
+        ))),
+        (false, Some(tail_str)) => {
+            let mut combined = String::with_capacity(prefix.preview_raw.len() + 1 + tail_str.len());
+
+            combined.push_str(&prefix.preview_raw);
+            combined.push(' ');
+            combined.push_str(&tail_str);
+
+            Some(SharedString::from(truncate_preview_text(
+                &combined,
+                OUTLINE_PREVIEW_MAX_CHARS,
+            )))
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PreparsedAssistantMarkdown {
+    text_len: usize,
+    digest: ContentDigest,
+    streaming: bool,
+    blocks: Vec<Arc<MarkdownBlock>>,
+    stable_block_count: usize,
+    preview_text: Option<SharedString>,
+    stream_prefix: Option<AssistantStreamPrefix>,
+}
+
+/// Pre-parsed markdown blocks computed off the main thread for `AssistantMessage`
 /// and `Subagent` preview entries in a snapshot or history page.
 #[derive(Clone, Debug, Default)]
 pub struct PreparsedTranscriptMarkdown {
-    assistant_blocks: FxHashMap<TranscriptItemId, (usize, ContentDigest, Vec<MarkdownBlock>)>,
+    assistant_blocks: FxHashMap<TranscriptItemId, PreparsedAssistantMarkdown>,
     subagent_previews: FxHashMap<TranscriptItemId, (usize, ContentDigest, Vec<MarkdownBlock>)>,
 }
 
@@ -56,6 +297,8 @@ const _: fn() = || {
     fn assert_send_sync<T: Send + Sync>() {}
 
     assert_send_sync::<PreparsedTranscriptMarkdown>();
+    assert_send_sync::<AssistantParseJob>();
+    assert_send_sync::<AssistantParsedResult>();
 };
 
 impl PreparsedTranscriptMarkdown {
@@ -63,22 +306,20 @@ impl PreparsedTranscriptMarkdown {
         self.assistant_blocks.is_empty() && self.subagent_previews.is_empty()
     }
 
-    pub(super) fn take_assistant_blocks(
+    fn take_assistant(
         &mut self,
         item_id: &TranscriptItemId,
         text: &str,
-    ) -> Option<Vec<MarkdownBlock>> {
-        let matches = self
-            .assistant_blocks
-            .get(item_id)
-            .is_some_and(|(len, digest, _)| {
-                *len == text.len() && *digest == ContentDigest::of_str(text)
-            });
+        streaming: bool,
+    ) -> Option<PreparsedAssistantMarkdown> {
+        let matches = self.assistant_blocks.get(item_id).is_some_and(|entry| {
+            entry.streaming == streaming
+                && entry.text_len == text.len()
+                && entry.digest == ContentDigest::of_str(text)
+        });
 
         if matches {
-            self.assistant_blocks
-                .remove(item_id)
-                .map(|(_, _, blocks)| blocks)
+            self.assistant_blocks.remove(item_id)
         } else {
             None
         }
@@ -106,20 +347,30 @@ impl PreparsedTranscriptMarkdown {
     }
 }
 
-/// Parses settled `AssistantMessage` and `Subagent` preview markdown blocks off the UI thread
-/// so `ChatView::apply_snapshot_with_preparsed` and `prepend_history_page_with_preparsed` avoid
-/// main-thread `pulldown_cmark` bursts when opening chats or paginating history.
+/// Parses `AssistantMessage` (settled and active streaming) and `Subagent` preview markdown blocks
+/// off the UI thread so `ChatView::apply_snapshot_with_preparsed` and
+/// `prepend_history_page_with_preparsed` avoid main-thread `pulldown_cmark` bursts.
 pub fn preparse_transcript_markdown(items: &[TranscriptItem]) -> PreparsedTranscriptMarkdown {
     let mut out = PreparsedTranscriptMarkdown::default();
 
     for item in items {
         match item {
-            TranscriptItem::AssistantMessage(msg) if !msg.streaming && !msg.text.is_empty() => {
+            TranscriptItem::AssistantMessage(msg) if !msg.text.is_empty() => {
                 let digest = ContentDigest::of_str(&msg.text);
-                let blocks = parse_markdown_blocks(&msg.text, false);
+                let parsed = AssistantParseJob::prepare(msg, 0, None).run();
 
-                out.assistant_blocks
-                    .insert(msg.id.clone(), (msg.text.len(), digest, blocks));
+                out.assistant_blocks.insert(
+                    msg.id.clone(),
+                    PreparsedAssistantMarkdown {
+                        text_len: msg.text.len(),
+                        digest,
+                        streaming: msg.streaming,
+                        blocks: parsed.blocks,
+                        stable_block_count: parsed.stable_block_count,
+                        preview_text: parsed.preview_text,
+                        stream_prefix: parsed.next_prefix,
+                    },
+                );
             }
             TranscriptItem::Subagent(sub) => {
                 if let Some(trimmed) = sub
@@ -143,16 +394,18 @@ pub fn preparse_transcript_markdown(items: &[TranscriptItem]) -> PreparsedTransc
     out
 }
 
+const PENDING_ASSISTANT_FP_SALT: u64 = 0x9e37_79b9_7f4a_7c15;
+
 pub(super) struct CachedRow {
     key: SharedString,
     pub(super) fingerprint: u64,
     pub(super) row: Rc<PreparedRow>,
+    pub(super) parsed_assistant_state: Option<(u64, bool)>,
 }
 
 struct AssistantStreamCache {
     item_id: TranscriptItemId,
-    stable_prefix_len: usize,
-    prefix_blocks: Vec<Arc<MarkdownBlock>>,
+    prefix: AssistantStreamPrefix,
 }
 
 struct CachedAsyncUserReply {
@@ -164,6 +417,8 @@ struct CachedAsyncUserReply {
 }
 
 type PrevRowsByKey = FxHashMap<SharedString, (u64, Rc<PreparedRow>)>;
+
+type PrevAssistantStatesByKey = FxHashMap<SharedString, (u64, bool)>;
 
 pub(super) fn reuse_or_build(
     key: SharedString,
@@ -183,6 +438,7 @@ pub(super) fn reuse_or_build(
         key,
         fingerprint: fp,
         row,
+        parsed_assistant_state: None,
     }
 }
 
@@ -211,6 +467,7 @@ pub struct TranscriptGrouper {
     cached: Vec<CachedRow>,
     rows: Vec<Rc<PreparedRow>>,
     stream_cache: Option<AssistantStreamCache>,
+    ready_background_parses: FxHashMap<TranscriptItemId, AssistantParsedResult>,
     async_reply_cache: FxHashMap<TranscriptItemId, CachedAsyncUserReply>,
 }
 
@@ -316,21 +573,160 @@ impl TranscriptGrouper {
         self.reconcile_with_context(items, &[], None, plan, turn_active, None)
     }
 
-    /// O(1) tail-only fast path for streaming `AssistantMessage` `AppendText` frames.
-    ///
-    /// When the last item is an active streaming `AssistantMessage` whose row is already present
-    /// at the tail of `self.cached` (ignoring trailing `PendingStatus`/`PlanCard`), updates ONLY
-    /// that single row via the incremental `stream_cache` without scanning or SipHash-recomputing
-    /// any historical messages or work groups.
-    pub(crate) fn try_fast_update_streaming_assistant(
-        &mut self,
-        msg: &AssistantMessageItem,
-        item_version: Option<u64>,
-    ) -> Option<GrouperUpdate> {
-        if !msg.streaming {
-            return None;
+    /// Returns the cached immutable streaming prefix for `item_id`, if present.
+    pub(crate) fn stream_prefix_for(
+        &self,
+        item_id: &TranscriptItemId,
+    ) -> Option<&AssistantStreamPrefix> {
+        self.stream_cache
+            .as_ref()
+            .filter(|cache| &cache.item_id == item_id)
+            .map(|cache| &cache.prefix)
+    }
+
+    /// Invalidates cached streaming prefix and any staged background parse for `item_id`.
+    pub(crate) fn invalidate_assistant_parse_cache(&mut self, item_id: &TranscriptItemId) {
+        if self
+            .stream_cache
+            .as_ref()
+            .is_some_and(|cache| &cache.item_id == item_id)
+        {
+            self.stream_cache = None;
         }
 
+        self.ready_background_parses.remove(item_id);
+    }
+
+    /// Clears staged background parses and cached stream prefix across chat/snapshot replacement.
+    pub(crate) fn clear_background_parse_state(&mut self) {
+        self.stream_cache = None;
+
+        self.ready_background_parses.clear();
+    }
+
+    /// Returns whether the tail row already represents this active streaming `AssistantMessage`
+    /// and can be patched directly once its background markdown parse completes.
+    pub(crate) fn can_fast_update_streaming_assistant(
+        &self,
+        msg: &AssistantMessageItem,
+        item_version: Option<u64>,
+    ) -> bool {
+        if !msg.streaming {
+            return false;
+        }
+
+        let Some(target_idx) = self.tail_non_ephemeral_row_index() else {
+            return false;
+        };
+
+        let matches_tail = matches!(
+            self.cached[target_idx].row.as_ref(),
+            PreparedRow::AssistantMarkdown(prev) if prev.item_id == msg.id && prev.streaming
+        );
+
+        if !matches_tail {
+            return false;
+        }
+
+        let fp = fingerprint_assistant_message(msg, item_version);
+
+        self.cached[target_idx].fingerprint != fp
+    }
+
+    /// Returns whether the currently mounted `AssistantRow` for `item_id` was already parsed at
+    /// `(item_version, streaming)`.
+    pub(crate) fn assistant_row_has_parsed_state(
+        &self,
+        item_id: &TranscriptItemId,
+        item_version: u64,
+        streaming: bool,
+    ) -> bool {
+        self.cached.iter().rev().any(|entry| {
+            matches!(
+                entry.row.as_ref(),
+                PreparedRow::AssistantMarkdown(row) if &row.item_id == item_id
+            ) && entry.parsed_assistant_state == Some((item_version, streaming))
+        })
+    }
+
+    /// Commits an off-thread `AssistantParsedResult` directly into the matching `AssistantRow`
+    /// without parsing Markdown or cloning full text on the UI thread.
+    ///
+    /// Returns `None` if no row exists yet for `msg.id` (after staging the result in
+    /// `ready_background_parses` so a follow-up reconcile consumes it in O(1)).
+    pub(crate) fn apply_background_assistant_parse(
+        &mut self,
+        msg: &AssistantMessageItem,
+        parsed: AssistantParsedResult,
+    ) -> Option<GrouperUpdate> {
+        if parsed.streaming {
+            if let Some(prefix) = parsed.next_prefix.clone() {
+                self.stream_cache = Some(AssistantStreamCache {
+                    item_id: parsed.item_id.clone(),
+                    prefix,
+                });
+            }
+        } else if self
+            .stream_cache
+            .as_ref()
+            .is_some_and(|cache| cache.item_id == parsed.item_id)
+        {
+            self.stream_cache = None;
+        }
+
+        let target_idx = self.cached.iter().rposition(|entry| {
+            matches!(
+                entry.row.as_ref(),
+                PreparedRow::AssistantMarkdown(row) if row.item_id == msg.id
+            )
+        });
+
+        let Some(target_idx) = target_idx else {
+            self.ready_background_parses
+                .insert(parsed.item_id.clone(), parsed);
+
+            return None;
+        };
+
+        let PreparedRow::AssistantMarkdown(prev) = self.cached[target_idx].row.as_ref() else {
+            return None;
+        };
+
+        let key = self.cached[target_idx].key.clone();
+        let async_questions = prev.async_questions.clone();
+
+        let fp = fingerprint_assistant_message_with_questions(
+            msg,
+            async_questions.as_ref(),
+            Some(parsed.item_version),
+        );
+
+        let row = Rc::new(PreparedRow::AssistantMarkdown(AssistantRow {
+            key: key.clone(),
+            item_id: msg.id.clone(),
+            turn: msg.turn,
+            preview_text: parsed.preview_text,
+            blocks: parsed.blocks,
+            stable_block_count: parsed.stable_block_count,
+            images: msg.images.clone().unwrap_or_default(),
+            async_questions,
+            streaming: parsed.streaming,
+            created_at_ms: msg.created_at_ms,
+        }));
+
+        self.cached[target_idx] = CachedRow {
+            key,
+            fingerprint: fp,
+            row: Rc::clone(&row),
+            parsed_assistant_state: Some((parsed.item_version, parsed.streaming)),
+        };
+
+        self.rows[target_idx] = row;
+
+        Some(GrouperUpdate::Remeasure(target_idx..target_idx + 1))
+    }
+
+    fn tail_non_ephemeral_row_index(&self) -> Option<usize> {
         let mut tail_idx = self.cached.len();
 
         while tail_idx > 0 {
@@ -342,53 +738,7 @@ impl TranscriptGrouper {
             }
         }
 
-        if tail_idx == 0 {
-            return None;
-        }
-
-        let target_idx = tail_idx - 1;
-
-        let matches_tail = matches!(
-            self.cached[target_idx].row.as_ref(),
-            PreparedRow::AssistantMarkdown(prev) if prev.item_id == msg.id && prev.streaming
-        );
-
-        if !matches_tail {
-            return None;
-        }
-
-        let key = self.cached[target_idx].key.clone();
-        let fp = fingerprint_assistant_message(msg, item_version);
-
-        if self.cached[target_idx].fingerprint == fp {
-            return Some(GrouperUpdate::NoChange);
-        }
-
-        let (blocks, stable_block_count) =
-            self.parse_streaming_assistant_blocks(&msg.id, &msg.text);
-
-        let row = Rc::new(PreparedRow::AssistantMarkdown(AssistantRow {
-            key: key.clone(),
-            item_id: msg.id.clone(),
-            turn: msg.turn,
-            raw_text: SharedString::from(msg.text.clone()),
-            blocks,
-            stable_block_count,
-            images: msg.images.clone().unwrap_or_default(),
-            async_questions: None,
-            streaming: true,
-            created_at_ms: msg.created_at_ms,
-        }));
-
-        self.cached[target_idx] = CachedRow {
-            key,
-            fingerprint: fp,
-            row: Rc::clone(&row),
-        };
-
-        self.rows[target_idx] = row;
-
-        Some(GrouperUpdate::Remeasure(target_idx..target_idx + 1))
+        tail_idx.checked_sub(1)
     }
 
     /// O(1) tail-only fast path for streaming `Thought` `AppendText` frames.
@@ -484,6 +834,7 @@ impl TranscriptGrouper {
             key,
             fingerprint: next_fp,
             row: Rc::clone(&row),
+            parsed_assistant_state: None,
         };
 
         self.rows[target_idx] = row;
@@ -517,24 +868,60 @@ impl TranscriptGrouper {
         &mut self,
         items: &[TranscriptItem],
         item_versions: Option<&[u64]>,
-        mut preparsed: Option<&mut PreparsedTranscriptMarkdown>,
+        preparsed: Option<&mut PreparsedTranscriptMarkdown>,
         pending_users: &[UserMessageItem],
         pending_status: Option<&PendingStatusInput>,
         plan: &[PlanStep],
         turn_active: bool,
         fork_info: Option<&ForkBannerInfo>,
     ) -> GrouperUpdate {
+        self.reconcile_with_versions_and_preparsed_mode(
+            items,
+            item_versions,
+            preparsed,
+            pending_users,
+            pending_status,
+            plan,
+            turn_active,
+            fork_info,
+            AssistantParseMode::SyncFallback,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reconcile_with_versions_and_preparsed_mode(
+        &mut self,
+        items: &[TranscriptItem],
+        item_versions: Option<&[u64]>,
+        mut preparsed: Option<&mut PreparsedTranscriptMarkdown>,
+        pending_users: &[UserMessageItem],
+        pending_status: Option<&PendingStatusInput>,
+        plan: &[PlanStep],
+        turn_active: bool,
+        fork_info: Option<&ForkBannerInfo>,
+        parse_mode: AssistantParseMode,
+        needed_parses: Option<&mut Vec<TranscriptItemId>>,
+    ) -> GrouperUpdate {
         let versions = item_versions.filter(|vers| vers.len() == items.len());
 
         let mut prev_by_key: PrevRowsByKey =
             FxHashMap::with_capacity_and_hasher(self.cached.len(), Default::default());
+
+        let mut prev_assistant_states: PrevAssistantStatesByKey = FxHashMap::default();
 
         for entry in &self.cached {
             prev_by_key.insert(
                 entry.key.clone(),
                 (entry.fingerprint, Rc::clone(&entry.row)),
             );
+
+            if let Some(state) = entry.parsed_assistant_state {
+                prev_assistant_states.insert(entry.key.clone(), state);
+            }
         }
+
+        let mut deferred_parse_ids: Vec<TranscriptItemId> = Vec::new();
 
         let mut turn_outcomes: FxHashMap<u32, TurnOutcome> = FxHashMap::default();
         let mut turn_plans: BTreeMap<u32, Cow<'_, [PlanStep]>> = BTreeMap::new();
@@ -856,6 +1243,9 @@ impl TranscriptGrouper {
                             item_version,
                             preparsed.as_deref_mut(),
                             &prev_by_key,
+                            &prev_assistant_states,
+                            parse_mode,
+                            &mut deferred_parse_ids,
                         );
 
                         next_cached.push(cached);
@@ -1157,8 +1547,17 @@ impl TranscriptGrouper {
             next_cached.insert(insert_pos, build_or_reuse_fork_boundary(&prev_by_key));
         }
 
-        if active_stream_item_id.is_none() {
+        if active_stream_item_id.is_none()
+            && self
+                .stream_cache
+                .as_ref()
+                .is_none_or(|cache| !deferred_parse_ids.iter().any(|id| id == &cache.item_id))
+        {
             self.stream_cache = None;
+        }
+
+        if let Some(out) = needed_parses {
+            out.extend(deferred_parse_ids);
         }
 
         for pending in pending_users {
@@ -1240,6 +1639,7 @@ impl TranscriptGrouper {
         update
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_or_reuse_assistant_row(
         &mut self,
         msg: &AssistantMessageItem,
@@ -1247,6 +1647,9 @@ impl TranscriptGrouper {
         item_version: Option<u64>,
         preparsed: Option<&mut PreparsedTranscriptMarkdown>,
         prev_by_key: &PrevRowsByKey,
+        prev_assistant_states: &PrevAssistantStatesByKey,
+        parse_mode: AssistantParseMode,
+        deferred_parse_ids: &mut Vec<TranscriptItemId>,
     ) -> CachedRow {
         let key = SharedString::from(format!("assistant-{}", msg.id.as_str()));
 
@@ -1256,132 +1659,246 @@ impl TranscriptGrouper {
             item_version,
         );
 
-        reuse_or_build(key, fp, prev_by_key, |key| {
-            let (blocks, stable_block_count) = if msg.streaming {
-                self.parse_streaming_assistant_blocks(&msg.id, &msg.text)
-            } else {
-                // Reuse already-parsed stable prefix blocks when finalizing a streamed response
-                // (unless footnotes may span prefix and tail), avoiding a full re-parse from byte 0.
-                let cached_prefix = self.stream_cache.take_if(|cache| {
-                    cache.item_id == msg.id
-                        && msg.text.len() >= cache.stable_prefix_len
-                        && !msg.text.contains("[^")
-                });
+        let prev_parsed_state = prev_assistant_states.get(&key).copied();
 
-                let parsed: Vec<Arc<MarkdownBlock>> = if let Some(mut cache) = cached_prefix {
-                    let tail = &msg.text[cache.stable_prefix_len..];
-
-                    if !tail.is_empty() {
-                        cache
-                            .prefix_blocks
-                            .extend(parse_markdown_blocks(tail, false).into_iter().map(Arc::new));
-                    }
-
-                    cache.prefix_blocks
-                } else {
-                    if self
-                        .stream_cache
-                        .as_ref()
-                        .is_some_and(|cache| cache.item_id == msg.id)
-                    {
-                        self.stream_cache = None;
-                    }
-
-                    let blocks = preparsed
-                        .and_then(|cache| cache.take_assistant_blocks(&msg.id, &msg.text))
-                        .unwrap_or_else(|| parse_markdown_blocks(&msg.text, false));
-
-                    blocks.into_iter().map(Arc::new).collect()
-                };
-
-                let count = parsed.len();
-
-                (parsed, count)
+        if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
+            && *prev_fp == fp
+        {
+            return CachedRow {
+                key,
+                fingerprint: fp,
+                row: Rc::clone(prev_row),
+                parsed_assistant_state: prev_parsed_state,
             };
+        }
 
-            PreparedRow::AssistantMarkdown(AssistantRow {
+        let target_parsed_state = item_version.map(|ver| (ver, msg.streaming));
+
+        // Metadata-only updates (such as async question answered flips) keep existing blocks
+        // when the item version and streaming state are unchanged.
+        if let Some(target_state) = target_parsed_state
+            && prev_parsed_state == Some(target_state)
+            && let Some((_, prev_row)) = prev_by_key.get(&key)
+            && let PreparedRow::AssistantMarkdown(prev) = prev_row.as_ref()
+        {
+            return CachedRow {
                 key: key.clone(),
+                fingerprint: fp,
+                row: Rc::new(PreparedRow::AssistantMarkdown(AssistantRow {
+                    key,
+                    item_id: msg.id.clone(),
+                    turn: msg.turn,
+                    preview_text: prev.preview_text.clone(),
+                    blocks: prev.blocks.clone(),
+                    stable_block_count: prev.stable_block_count,
+                    images: msg.images.clone().unwrap_or_default(),
+                    async_questions,
+                    streaming: msg.streaming,
+                    created_at_ms: msg.created_at_ms,
+                })),
+                parsed_assistant_state: Some(target_state),
+            };
+        }
+
+        if let Some(ready) = self.take_ready_background_parse(&msg.id, item_version, msg.streaming)
+        {
+            if ready.streaming {
+                if let Some(prefix) = ready.next_prefix {
+                    self.stream_cache = Some(AssistantStreamCache {
+                        item_id: msg.id.clone(),
+                        prefix,
+                    });
+                }
+            } else if self
+                .stream_cache
+                .as_ref()
+                .is_some_and(|cache| cache.item_id == msg.id)
+            {
+                self.stream_cache = None;
+            }
+
+            return CachedRow {
+                key: key.clone(),
+                fingerprint: fp,
+                row: Rc::new(PreparedRow::AssistantMarkdown(AssistantRow {
+                    key,
+                    item_id: msg.id.clone(),
+                    turn: msg.turn,
+                    preview_text: ready.preview_text,
+                    blocks: ready.blocks,
+                    stable_block_count: ready.stable_block_count,
+                    images: msg.images.clone().unwrap_or_default(),
+                    async_questions,
+                    streaming: msg.streaming,
+                    created_at_ms: msg.created_at_ms,
+                })),
+                parsed_assistant_state: Some((ready.item_version, ready.streaming)),
+            };
+        }
+
+        if let Some(pre) =
+            preparsed.and_then(|cache| cache.take_assistant(&msg.id, &msg.text, msg.streaming))
+        {
+            if msg.streaming {
+                if let Some(prefix) = pre.stream_prefix {
+                    self.stream_cache = Some(AssistantStreamCache {
+                        item_id: msg.id.clone(),
+                        prefix,
+                    });
+                }
+            } else if self
+                .stream_cache
+                .as_ref()
+                .is_some_and(|cache| cache.item_id == msg.id)
+            {
+                self.stream_cache = None;
+            }
+
+            return CachedRow {
+                key: key.clone(),
+                fingerprint: fp,
+                row: Rc::new(PreparedRow::AssistantMarkdown(AssistantRow {
+                    key,
+                    item_id: msg.id.clone(),
+                    turn: msg.turn,
+                    preview_text: pre.preview_text,
+                    blocks: pre.blocks,
+                    stable_block_count: pre.stable_block_count,
+                    images: msg.images.clone().unwrap_or_default(),
+                    async_questions,
+                    streaming: msg.streaming,
+                    created_at_ms: msg.created_at_ms,
+                })),
+                parsed_assistant_state: target_parsed_state,
+            };
+        }
+
+        if msg.text.is_empty() {
+            if !msg.streaming
+                && self
+                    .stream_cache
+                    .as_ref()
+                    .is_some_and(|cache| cache.item_id == msg.id)
+            {
+                self.stream_cache = None;
+            }
+
+            return CachedRow {
+                key: key.clone(),
+                fingerprint: fp,
+                row: Rc::new(PreparedRow::AssistantMarkdown(AssistantRow {
+                    key,
+                    item_id: msg.id.clone(),
+                    turn: msg.turn,
+                    preview_text: None,
+                    blocks: Vec::new(),
+                    stable_block_count: 0,
+                    images: msg.images.clone().unwrap_or_default(),
+                    async_questions,
+                    streaming: msg.streaming,
+                    created_at_ms: msg.created_at_ms,
+                })),
+                parsed_assistant_state: target_parsed_state,
+            };
+        }
+
+        let should_defer = match parse_mode {
+            AssistantParseMode::DeferAll => true,
+            AssistantParseMode::DeferStreaming => msg.streaming,
+            AssistantParseMode::SyncFallback => false,
+        };
+
+        if should_defer {
+            deferred_parse_ids.push(msg.id.clone());
+
+            let (blocks, stable_block_count, preview_text) = prev_by_key
+                .get(&key)
+                .and_then(|(_, prev_row)| match prev_row.as_ref() {
+                    PreparedRow::AssistantMarkdown(prev) => Some((
+                        prev.blocks.clone(),
+                        prev.stable_block_count,
+                        prev.preview_text.clone(),
+                    )),
+                    _ => None,
+                })
+                .unwrap_or_else(|| (Vec::new(), 0, None));
+
+            return CachedRow {
+                key: key.clone(),
+                fingerprint: fp ^ PENDING_ASSISTANT_FP_SALT,
+                row: Rc::new(PreparedRow::AssistantMarkdown(AssistantRow {
+                    key,
+                    item_id: msg.id.clone(),
+                    turn: msg.turn,
+                    preview_text,
+                    blocks,
+                    stable_block_count,
+                    images: msg.images.clone().unwrap_or_default(),
+                    async_questions,
+                    streaming: msg.streaming,
+                    created_at_ms: msg.created_at_ms,
+                })),
+                parsed_assistant_state: prev_parsed_state,
+            };
+        }
+
+        let existing_prefix = self.stream_prefix_for(&msg.id);
+
+        let parsed =
+            AssistantParseJob::prepare(msg, item_version.unwrap_or(0), existing_prefix).run();
+
+        if msg.streaming {
+            if let Some(prefix) = parsed.next_prefix {
+                self.stream_cache = Some(AssistantStreamCache {
+                    item_id: msg.id.clone(),
+                    prefix,
+                });
+            }
+        } else if self
+            .stream_cache
+            .as_ref()
+            .is_some_and(|cache| cache.item_id == msg.id)
+        {
+            self.stream_cache = None;
+        }
+
+        CachedRow {
+            key: key.clone(),
+            fingerprint: fp,
+            row: Rc::new(PreparedRow::AssistantMarkdown(AssistantRow {
+                key,
                 item_id: msg.id.clone(),
                 turn: msg.turn,
-                raw_text: SharedString::from(msg.text.clone()),
-                blocks,
-                stable_block_count,
+                preview_text: parsed.preview_text,
+                blocks: parsed.blocks,
+                stable_block_count: parsed.stable_block_count,
                 images: msg.images.clone().unwrap_or_default(),
                 async_questions,
                 streaming: msg.streaming,
                 created_at_ms: msg.created_at_ms,
-            })
-        })
+            })),
+            parsed_assistant_state: target_parsed_state,
+        }
     }
 
-    fn parse_streaming_assistant_blocks(
+    fn take_ready_background_parse(
         &mut self,
         item_id: &TranscriptItemId,
-        text: &str,
-    ) -> (Vec<Arc<MarkdownBlock>>, usize) {
-        let reuse = self.stream_cache.as_ref().is_some_and(|cache| {
-            cache.item_id == *item_id && text.len() >= cache.stable_prefix_len
-        });
-
-        if !reuse {
-            let split = find_stable_markdown_split(text);
-
-            let prefix_blocks: Vec<Arc<MarkdownBlock>> = if split > 0 {
-                parse_markdown_blocks(&text[..split], false)
-                    .into_iter()
-                    .map(Arc::new)
-                    .collect()
-            } else {
-                Vec::new()
-            };
-
-            let stable_count = prefix_blocks.len();
-            let tail_blocks = parse_markdown_blocks(&text[split..], true);
-
-            let mut combined = Vec::with_capacity(prefix_blocks.len() + tail_blocks.len());
-
-            combined.extend(prefix_blocks.iter().map(Arc::clone));
-            combined.extend(tail_blocks.into_iter().map(Arc::new));
-
-            self.stream_cache = Some(AssistantStreamCache {
-                item_id: item_id.clone(),
-                stable_prefix_len: split,
-                prefix_blocks,
+        item_version: Option<u64>,
+        streaming: bool,
+    ) -> Option<AssistantParsedResult> {
+        let matches = self
+            .ready_background_parses
+            .get(item_id)
+            .is_some_and(|res| {
+                res.streaming == streaming && item_version.is_none_or(|ver| res.item_version == ver)
             });
 
-            return (combined, stable_count);
+        if matches {
+            self.ready_background_parses.remove(item_id)
+        } else {
+            None
         }
-
-        let cache = self
-            .stream_cache
-            .as_mut()
-            .expect("stream cache present when reuse is true");
-
-        let unparsed = &text[cache.stable_prefix_len..];
-        let additional_split = find_stable_markdown_split(unparsed);
-
-        if additional_split > 0 {
-            let newly_closed = &unparsed[..additional_split];
-
-            cache.prefix_blocks.extend(
-                parse_markdown_blocks(newly_closed, false)
-                    .into_iter()
-                    .map(Arc::new),
-            );
-
-            cache.stable_prefix_len += additional_split;
-        }
-
-        let stable_count = cache.prefix_blocks.len();
-        let tail = &text[cache.stable_prefix_len..];
-        let tail_blocks = parse_markdown_blocks(tail, true);
-
-        let mut combined = Vec::with_capacity(cache.prefix_blocks.len() + tail_blocks.len());
-
-        combined.extend(cache.prefix_blocks.iter().map(Arc::clone));
-        combined.extend(tail_blocks.into_iter().map(Arc::new));
-
-        (combined, stable_count)
     }
 }
 
@@ -1770,5 +2287,107 @@ mod tests {
         assert_eq!(qa.entries.len(), 1);
         assert_eq!(qa.entries[0].question, "Which environment?");
         assert_eq!(qa.entries[0].answer, "Staging");
+    }
+
+    #[test]
+    fn assistant_parse_job_reuses_stable_prefix_and_handles_preview_and_footnotes() {
+        use std::sync::Arc;
+
+        use nmd_chat_core::{OUTLINE_PREVIEW_MAX_CHARS, format_assistant_reply_preview};
+        use nmd_protocol::chat::AssistantMessageItem;
+
+        use super::AssistantParseJob;
+        use crate::markdown::MarkdownBlock;
+
+        let mut msg = AssistantMessageItem {
+            id: TranscriptItemId::from("a-stream"),
+            turn: 1,
+            text: "First paragraph intro.\n\n```rust\nfn part_one() {}\n".to_string(),
+            images: None,
+            async_questions: None,
+            streaming: true,
+            created_at_ms: 1_000,
+        };
+
+        let first = AssistantParseJob::prepare(&msg, 1, None).run();
+
+        assert_eq!(first.stable_block_count, 1);
+        assert_eq!(
+            first.preview_text.as_deref(),
+            format_assistant_reply_preview(&msg.text, OUTLINE_PREVIEW_MAX_CHARS).as_deref()
+        );
+
+        let first_stable_block = Arc::clone(&first.blocks[0]);
+        let first_prefix = first.next_prefix.expect("streaming parse stores prefix");
+
+        // Growing an unclosed code fence reuses the stabilized first paragraph pointer.
+        msg.text.push_str("fn part_two() {}\n");
+
+        let second = AssistantParseJob::prepare(&msg, 2, Some(&first_prefix)).run();
+
+        assert_eq!(second.stable_block_count, 1);
+        assert!(Arc::ptr_eq(&first_stable_block, &second.blocks[0]));
+
+        // Closing the code fence and adding >240 chars of prose saturates the prefix preview.
+        let long_prose = format!("\n{}\n\nTail note.", "word ".repeat(64));
+
+        msg.text.push_str("```\n");
+        msg.text.push_str(&long_prose);
+
+        let second_prefix = second.next_prefix.expect("second streaming prefix");
+        let third = AssistantParseJob::prepare(&msg, 3, Some(&second_prefix)).run();
+
+        assert!(Arc::ptr_eq(&first_stable_block, &third.blocks[0]));
+
+        let third_prefix = third.next_prefix.expect("third streaming prefix");
+
+        assert!(third_prefix.preview_saturated);
+        assert_eq!(
+            third.preview_text.as_deref(),
+            format_assistant_reply_preview(&msg.text, OUTLINE_PREVIEW_MAX_CHARS).as_deref()
+        );
+
+        // Finalizing without footnote markers in the prefix reuses stabilized blocks.
+        msg.streaming = false;
+
+        let settled = AssistantParseJob::prepare(&msg, 4, Some(&third_prefix)).run();
+
+        assert!(!settled.streaming);
+        assert!(settled.next_prefix.is_none());
+        assert!(Arc::ptr_eq(&first_stable_block, &settled.blocks[0]));
+        assert_eq!(
+            settled.preview_text.as_deref(),
+            format_assistant_reply_preview(&msg.text, OUTLINE_PREVIEW_MAX_CHARS).as_deref()
+        );
+
+        // Finalizing with a footnote marker in the stabilized prefix reparses the full text.
+        let mut fn_msg = AssistantMessageItem {
+            id: TranscriptItemId::from("a-fn"),
+            turn: 2,
+            text: "Reference[^1] here.\n\nDraft tail".to_string(),
+            images: None,
+            async_questions: None,
+            streaming: true,
+            created_at_ms: 2_000,
+        };
+
+        let fn_stream = AssistantParseJob::prepare(&fn_msg, 1, None).run();
+        let fn_prefix = fn_stream.next_prefix.expect("footnote streaming prefix");
+
+        assert!(fn_prefix.prefix_has_footnote_marker);
+
+        fn_msg.text.push_str("\n\n[^1]: Resolved footnote body.");
+
+        fn_msg.streaming = false;
+
+        let fn_settled = AssistantParseJob::prepare(&fn_msg, 2, Some(&fn_prefix)).run();
+
+        assert!(
+            fn_settled.blocks.iter().any(|block| matches!(
+                block.as_ref(),
+                MarkdownBlock::Footnotes(items) if !items.is_empty()
+            )),
+            "footnote definition spanning prefix and tail must resolve on finalization"
+        );
     }
 }

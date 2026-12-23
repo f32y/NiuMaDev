@@ -18,11 +18,14 @@ use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
 use super::{
-    ChatView, ChatViewEvent, MessageActionTarget, PatchApplySummary, latest_message_action_index,
-    now_ms,
+    ChatView, ChatViewEvent, InFlightAssistantParse, MessageActionTarget, PatchApplySummary,
+    PendingAssistantParse, latest_message_action_index, now_ms,
 };
 use crate::background_task_card::BackgroundTaskOutputState;
-use crate::grouper::{GrouperUpdate, PendingStatusInput, PreparedRow, PreparsedTranscriptMarkdown};
+use crate::grouper::{
+    AssistantParseJob, AssistantParseMode, AssistantParsedResult, GrouperUpdate,
+    PendingStatusInput, PreparedRow, PreparsedTranscriptMarkdown,
+};
 use crate::minimap::{derive_loaded_minimap_turns_cached, merge_outline_with_loaded_turns};
 use crate::stream_fade::StreamFadeItemState;
 use crate::utils::sync_elapsed_ticker;
@@ -430,7 +433,7 @@ impl ChatView {
 
         self.clear_deferred_stream_flush(true);
 
-        let update = self.reconcile_rows();
+        let update = self.reconcile_rows_and_schedule(false, cx);
 
         self.apply_list_update(update, false);
         self.list_state.set_follow_mode(FollowMode::Tail);
@@ -477,7 +480,7 @@ impl ChatView {
         self.sync_elapsed_ticker(cx);
 
         if self.pending_user_messages.len() != before || cleared_status {
-            let update = self.reconcile_rows();
+            let update = self.reconcile_rows_and_schedule(false, cx);
 
             self.apply_list_update(update, false);
             self.rebuild_minimap_turns(cx);
@@ -605,25 +608,38 @@ impl ChatView {
         }
     }
 
-    pub(super) fn reconcile_rows(&mut self) -> GrouperUpdate {
-        self.reconcile_rows_with_preparsed(None)
+    pub(super) fn reconcile_rows_and_schedule(
+        &mut self,
+        refresh_minimap: bool,
+        cx: &mut Context<Self>,
+    ) -> GrouperUpdate {
+        let mut needed_parses = Vec::new();
+
+        let update = self.reconcile_rows_with_mode(
+            None,
+            AssistantParseMode::DeferAll,
+            Some(&mut needed_parses),
+        );
+
+        for item_id in needed_parses {
+            self.schedule_assistant_parse(&item_id, false, refresh_minimap, cx);
+        }
+
+        update
     }
 
-    pub(super) fn reconcile_rows_with_preparsed(
+    pub(super) fn reconcile_rows_with_mode(
         &mut self,
         preparsed: Option<&mut PreparsedTranscriptMarkdown>,
+        parse_mode: AssistantParseMode,
+        needed_parses: Option<&mut Vec<TranscriptItemId>>,
     ) -> GrouperUpdate {
         self.reconcile_count.set(self.reconcile_count.get() + 1);
 
         let fast_tail_only = mem::take(&mut self.tail_streaming_delta_only);
 
         if fast_tail_only && preparsed.is_none() {
-            let tail_version = self.item_versions.last().copied();
-
             let fast_update = match self.items.last() {
-                Some(TranscriptItem::AssistantMessage(msg)) => self
-                    .grouper
-                    .try_fast_update_streaming_assistant(msg, tail_version),
                 Some(TranscriptItem::Thought(thought)) => {
                     self.grouper.try_fast_update_streaming_thought(thought)
                 }
@@ -641,7 +657,7 @@ impl ChatView {
 
         let pending_status = self.active_pending_status();
 
-        let update = self.grouper.reconcile_with_versions_and_preparsed(
+        let update = self.grouper.reconcile_with_versions_and_preparsed_mode(
             &self.items,
             Some(&self.item_versions),
             preparsed,
@@ -650,6 +666,8 @@ impl ChatView {
             &self.slots.plan,
             self.is_turn_active(),
             self.fork_info.as_ref(),
+            parse_mode,
+            needed_parses,
         );
 
         if !matches!(update, GrouperUpdate::NoChange) {
@@ -657,6 +675,265 @@ impl ChatView {
         }
 
         update
+    }
+
+    fn invalidate_assistant_parse_item(&mut self, item_id: &TranscriptItemId) {
+        self.grouper.invalidate_assistant_parse_cache(item_id);
+
+        let slot = self
+            .assistant_parse_slots
+            .entry(item_id.clone())
+            .or_default();
+
+        slot.item_gen = slot.item_gen.wrapping_add(1);
+        slot.in_flight = None;
+        slot.pending_followup = None;
+        slot.last_applied_version = 0;
+    }
+
+    /// Schedules an off-thread incremental or finalization Markdown parse for `item_id`.
+    /// Rapid streaming versions coalesce behind a single in-flight background job per item,
+    /// while finalization (`streaming == false`) immediately supersedes an obsolete streaming job.
+    pub(super) fn schedule_assistant_parse(
+        &mut self,
+        item_id: &TranscriptItemId,
+        count_reconcile: bool,
+        refresh_minimap: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let found = self
+            .items
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(idx, item)| match item {
+                TranscriptItem::AssistantMessage(msg) if &msg.id == item_id => Some((idx, msg)),
+                _ => None,
+            });
+
+        let Some((idx, msg)) = found else {
+            return false;
+        };
+
+        if msg.text.is_empty() {
+            return false;
+        }
+
+        let item_version = self.item_versions[idx];
+        let streaming = msg.streaming;
+        let epoch = self.assistant_parse_epoch;
+
+        if self
+            .grouper
+            .assistant_row_has_parsed_state(item_id, item_version, streaming)
+        {
+            return false;
+        }
+
+        let slot = self
+            .assistant_parse_slots
+            .entry(item_id.clone())
+            .or_default();
+
+        let item_gen = slot.item_gen;
+
+        if let Some(in_flight) = slot.in_flight
+            && in_flight.epoch == epoch
+            && in_flight.item_gen == item_gen
+        {
+            if in_flight.item_version == item_version && in_flight.streaming == streaming {
+                return true;
+            }
+
+            if in_flight.streaming && streaming {
+                let prev = slot.pending_followup;
+
+                slot.pending_followup = Some(PendingAssistantParse {
+                    count_reconcile: count_reconcile || prev.is_some_and(|p| p.count_reconcile),
+                    refresh_minimap: refresh_minimap || prev.is_some_and(|p| p.refresh_minimap),
+                });
+
+                return true;
+            }
+        }
+
+        let existing_prefix = self.grouper.stream_prefix_for(item_id);
+        let job = AssistantParseJob::prepare(msg, item_version, existing_prefix);
+
+        slot.in_flight = Some(InFlightAssistantParse {
+            epoch,
+            item_gen,
+            item_version,
+            streaming,
+        });
+
+        slot.pending_followup = None;
+
+        let bg_task = cx.background_executor().spawn(async move { job.run() });
+
+        cx.spawn(async move |this, cx| {
+            let parsed = bg_task.await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.finish_background_assistant_parse(
+                    epoch,
+                    item_gen,
+                    count_reconcile,
+                    refresh_minimap,
+                    parsed,
+                    cx,
+                );
+            });
+        })
+        .detach();
+
+        true
+    }
+
+    fn finish_background_assistant_parse(
+        &mut self,
+        epoch: u64,
+        item_gen: u64,
+        count_reconcile: bool,
+        refresh_minimap: bool,
+        parsed: AssistantParsedResult,
+        cx: &mut Context<Self>,
+    ) {
+        if self.assistant_parse_epoch != epoch {
+            return;
+        }
+
+        let item_id = parsed.item_id.clone();
+
+        let Some(slot) = self.assistant_parse_slots.get_mut(&item_id) else {
+            return;
+        };
+
+        if slot.item_gen != item_gen {
+            return;
+        }
+
+        let is_current_in_flight = slot.in_flight.is_some_and(|flight| {
+            flight.epoch == epoch
+                && flight.item_gen == item_gen
+                && flight.item_version == parsed.item_version
+                && flight.streaming == parsed.streaming
+        });
+
+        if is_current_in_flight {
+            slot.in_flight = None;
+        }
+
+        let followup = if is_current_in_flight {
+            slot.pending_followup.take()
+        } else {
+            None
+        };
+
+        if !self.window_visible {
+            self.deferred_rows_dirty = true;
+
+            if refresh_minimap {
+                self.deferred_minimap_dirty = true;
+            }
+
+            return;
+        }
+
+        let found_item = self
+            .items
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(idx, item)| match item {
+                TranscriptItem::AssistantMessage(msg) if msg.id == item_id => Some((idx, msg)),
+                _ => None,
+            });
+
+        let Some((idx, msg)) = found_item else {
+            self.assistant_parse_slots.remove(&item_id);
+
+            return;
+        };
+
+        let current_version = self.item_versions[idx];
+        let current_streaming = msg.streaming;
+        let current_text_len = msg.text.len();
+
+        let is_stale = if parsed.streaming {
+            !current_streaming
+                || current_text_len < parsed.text_len
+                || parsed.item_version <= slot.last_applied_version
+        } else {
+            current_streaming || current_version != parsed.item_version
+        };
+
+        if !is_stale {
+            slot.last_applied_version = parsed.item_version;
+
+            let preview_now_present = parsed.preview_text.is_some();
+
+            if count_reconcile {
+                self.reconcile_count.set(self.reconcile_count.get() + 1);
+            }
+
+            let update = self.grouper.apply_background_assistant_parse(msg, parsed);
+
+            let applied_update = if let Some(update) = update {
+                if !matches!(update, GrouperUpdate::NoChange) {
+                    self.rows_generation = self.rows_generation.wrapping_add(1);
+                }
+
+                update
+            } else {
+                // Row did not exist yet (for example, message started empty); reconcile once to
+                // insert the row using the staged `ready_background_parses` entry in O(1).
+                let update =
+                    self.reconcile_rows_with_mode(None, AssistantParseMode::DeferAll, None);
+
+                if count_reconcile {
+                    self.reconcile_count
+                        .set(self.reconcile_count.get().saturating_sub(1));
+                }
+
+                update
+            };
+
+            self.apply_list_update(applied_update, false);
+            self.reconcile_selection_after_rows_changed();
+            self.sync_elapsed_ticker(cx);
+            self.reconcile_docked_presence(cx);
+
+            let needs_minimap_refresh = refresh_minimap
+                || !current_streaming
+                || (preview_now_present
+                    && self
+                        .minimap_turns
+                        .last()
+                        .is_some_and(|turn| turn.assistant_preview.is_none()));
+
+            if needs_minimap_refresh {
+                self.rebuild_minimap_turns(cx);
+            }
+
+            cx.notify();
+        }
+
+        if let Some(pending) = followup {
+            self.schedule_assistant_parse(
+                &item_id,
+                pending.count_reconcile,
+                pending.refresh_minimap,
+                cx,
+            );
+        } else if is_stale
+            && !current_streaming
+            && !self
+                .grouper
+                .assistant_row_has_parsed_state(&item_id, current_version, false)
+        {
+            self.schedule_assistant_parse(&item_id, false, refresh_minimap, cx);
+        }
     }
 
     pub(super) fn clear_acknowledged_pending(&mut self, arrived_user_text: &str) {
@@ -720,6 +997,11 @@ impl ChatView {
 
         self.clear_deferred_stream_flush(true);
 
+        self.assistant_parse_epoch = self.assistant_parse_epoch.wrapping_add(1);
+
+        self.assistant_parse_slots.clear();
+        self.grouper.clear_background_parse_state();
+
         self.last_stream_reconcile_at = None;
 
         self.stream_fade_items.clear();
@@ -775,7 +1057,9 @@ impl ChatView {
         }
 
         let preparsed_opt = (!preparsed.is_empty()).then_some(&mut preparsed);
-        let update = self.reconcile_rows_with_preparsed(preparsed_opt);
+
+        let update =
+            self.reconcile_rows_with_mode(preparsed_opt, AssistantParseMode::SyncFallback, None);
 
         self.apply_list_update(update, true);
 
@@ -1117,6 +1401,24 @@ impl ChatView {
                                 new_versions.push(self.alloc_item_version());
                             }
 
+                            let mut invalidated_assistant_ids: Vec<TranscriptItemId> = Vec::new();
+
+                            for existing in &self.items[local_start..local_end] {
+                                if let TranscriptItem::AssistantMessage(msg) = existing {
+                                    invalidated_assistant_ids.push(msg.id.clone());
+                                }
+                            }
+
+                            for incoming in items {
+                                if let TranscriptItem::AssistantMessage(msg) = incoming {
+                                    invalidated_assistant_ids.push(msg.id.clone());
+                                }
+                            }
+
+                            for id in invalidated_assistant_ids {
+                                self.invalidate_assistant_parse_item(&id);
+                            }
+
                             self.items
                                 .splice(local_start..local_end, items.iter().cloned());
 
@@ -1146,6 +1448,19 @@ impl ChatView {
                                 .min(self.items.len());
 
                             let removed_bytes: usize = self.item_bytes[0..overlap].iter().sum();
+
+                            let drained_assistant_ids: Vec<TranscriptItemId> = self.items
+                                [0..overlap]
+                                .iter()
+                                .filter_map(|item| match item {
+                                    TranscriptItem::AssistantMessage(msg) => Some(msg.id.clone()),
+                                    _ => None,
+                                })
+                                .collect();
+
+                            for id in drained_assistant_ids {
+                                self.invalidate_assistant_parse_item(&id);
+                            }
 
                             self.items.drain(0..overlap);
                             self.item_bytes.drain(0..overlap);
@@ -1240,6 +1555,19 @@ impl ChatView {
 
         if !self.window_visible {
             if summary.items_changed || summary.phase_changed || queued_answers_changed {
+                let tail_only = batch_tail_streaming_only
+                    && touched_tail_streaming
+                    && !summary.phase_changed
+                    && !turn_settled
+                    && !user_message_arrived
+                    && !queued_answers_changed;
+
+                self.tail_streaming_delta_only = if self.deferred_rows_dirty {
+                    self.tail_streaming_delta_only && tail_only
+                } else {
+                    tail_only
+                };
+
                 self.deferred_rows_dirty = true;
             }
 
@@ -1334,6 +1662,7 @@ impl ChatView {
 
         let rows_dirty = self.deferred_rows_dirty;
         let minimap_dirty = self.deferred_minimap_dirty;
+        let fast_tail_only = self.tail_streaming_delta_only;
 
         self.clear_deferred_stream_flush(true);
 
@@ -1343,8 +1672,26 @@ impl ChatView {
 
         self.last_stream_reconcile_at = Some(cx.background_executor().now());
 
+        if rows_dirty && fast_tail_only {
+            let tail_version = self.item_versions.last().copied();
+
+            if let Some(TranscriptItem::AssistantMessage(msg)) = self.items.last()
+                && self
+                    .grouper
+                    .can_fast_update_streaming_assistant(msg, tail_version)
+            {
+                let item_id = msg.id.clone();
+
+                if self.schedule_assistant_parse(&item_id, true, minimap_dirty, cx) {
+                    return;
+                }
+            }
+        }
+
         if rows_dirty {
-            let update = self.reconcile_rows();
+            self.tail_streaming_delta_only = fast_tail_only;
+
+            let update = self.reconcile_rows_and_schedule(minimap_dirty, cx);
 
             self.apply_list_update(update, false);
             self.reconcile_selection_after_rows_changed();
@@ -1726,7 +2073,18 @@ impl ChatView {
         self.cursor.total_items = total_items.max(self.cursor.start_index + self.items.len());
 
         let preparsed_opt = (!preparsed.is_empty()).then_some(&mut preparsed);
-        let update = self.reconcile_rows_with_preparsed(preparsed_opt);
+
+        let mut needed_parses = Vec::new();
+
+        let update = self.reconcile_rows_with_mode(
+            preparsed_opt,
+            AssistantParseMode::DeferStreaming,
+            Some(&mut needed_parses),
+        );
+
+        for item_id in needed_parses {
+            self.schedule_assistant_parse(&item_id, false, false, cx);
+        }
 
         self.apply_list_update(update, false);
         self.reconcile_selection_after_rows_changed();
@@ -1781,5 +2139,360 @@ impl ChatView {
         }
 
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use gpui::{AppContext as _, TestAppContext, WindowAppearance};
+    use nmd_base::id::{ChatId, TranscriptItemId};
+    use nmd_i18n::{ResolvedLocale, UiLocale};
+    use nmd_protocol::chat::{
+        AssistantMessageItem, ChatPatch, ChatPhase, ChatSnapshot, TranscriptItem, ViewCursor,
+        ViewOp, ViewSlots,
+    };
+    use nmd_protocol::state::ChatWidthPreference;
+
+    use super::ChatView;
+    use crate::grouper::{PreparedRow, preparse_transcript_markdown};
+    use crate::markdown::MarkdownBlock;
+
+    fn init_env(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            nmd_ui::init(cx, WindowAppearance::Light);
+            UiLocale::init(cx, ResolvedLocale::En);
+        });
+    }
+
+    fn streaming_snapshot(chat_id: &ChatId, item_id: &str, text: &str) -> ChatSnapshot {
+        ChatSnapshot {
+            chat_id: chat_id.clone(),
+            cursor: ViewCursor {
+                revision: 1,
+                start_index: 0,
+                end_index: 1,
+                total_items: 1,
+            },
+            items: vec![TranscriptItem::AssistantMessage(Box::new(
+                AssistantMessageItem {
+                    id: TranscriptItemId::from(item_id),
+                    turn: 1,
+                    text: text.to_string(),
+                    images: None,
+                    async_questions: None,
+                    streaming: true,
+                    created_at_ms: 1_000,
+                },
+            ))],
+            slots: ViewSlots {
+                phase: ChatPhase::Prompting,
+                ..Default::default()
+            },
+        }
+    }
+
+    #[gpui::test]
+    async fn streaming_deltas_parse_off_thread_and_finalize_footnotes(cx: &mut TestAppContext) {
+        init_env(cx);
+
+        let chat_id = ChatId::from("chat-bg-stream");
+        let snapshot = streaming_snapshot(&chat_id, "a1", "See note[^1].\n\nInitial tail");
+        let preparsed = preparse_transcript_markdown(&snapshot.items);
+
+        let view = cx.new(|cx| {
+            let mut view = ChatView::new(
+                chat_id.clone(),
+                "Test",
+                ChatWidthPreference::Comfortable,
+                cx,
+            );
+
+            view.apply_snapshot_with_preparsed(snapshot, preparsed, cx);
+
+            view
+        });
+
+        // Streaming append schedules background parse without updating blocks synchronously.
+        view.update(cx, |view, cx| {
+            view.apply_patches_batch(
+                &[ChatPatch {
+                    chat_id: chat_id.clone(),
+                    from_revision: 1,
+                    to_revision: 2,
+                    ops: vec![ViewOp::AppendText {
+                        item_id: TranscriptItemId::from("a1"),
+                        delta: "\n\n```rust\nfn stream_chunk() {}\n".to_string(),
+                    }],
+                }],
+                cx,
+            );
+
+            let PreparedRow::AssistantMarkdown(row) = view.grouper.rows()[0].as_ref() else {
+                panic!("expected assistant row");
+            };
+
+            assert!(
+                !row.blocks
+                    .iter()
+                    .any(|b| matches!(b.as_ref(), MarkdownBlock::CodeBlock { .. })),
+                "streaming append must not parse new blocks synchronously on UI thread"
+            );
+        });
+
+        cx.run_until_parked();
+
+        view.read_with(cx, |view, _| {
+            let PreparedRow::AssistantMarkdown(row) = view.grouper.rows()[0].as_ref() else {
+                panic!("expected assistant row");
+            };
+
+            assert!(
+                row.blocks
+                    .iter()
+                    .any(|b| matches!(b.as_ref(), MarkdownBlock::CodeBlock { .. })),
+                "background streaming parse should populate code block once settled"
+            );
+        });
+
+        // Finalizing with a footnote definition keeps previous blocks until background parse ends.
+        cx.background_executor
+            .advance_clock(Duration::from_millis(20));
+
+        view.update(cx, |view, cx| {
+            view.apply_patches_batch(
+                &[ChatPatch {
+                    chat_id: chat_id.clone(),
+                    from_revision: 2,
+                    to_revision: 3,
+                    ops: vec![
+                        ViewOp::AppendText {
+                            item_id: TranscriptItemId::from("a1"),
+                            delta: "```\n\n[^1]: Resolved off-thread.".to_string(),
+                        },
+                        ViewOp::SetStreaming {
+                            item_id: TranscriptItemId::from("a1"),
+                            streaming: false,
+                        },
+                    ],
+                }],
+                cx,
+            );
+
+            let PreparedRow::AssistantMarkdown(row) = view.grouper.rows()[0].as_ref() else {
+                panic!("expected assistant row");
+            };
+
+            assert!(!row.blocks.is_empty(), "placeholder should preserve blocks");
+            assert!(
+                !row.blocks
+                    .iter()
+                    .any(|b| matches!(b.as_ref(), MarkdownBlock::Footnotes(_))),
+                "finalization must not reparse footnotes synchronously on UI thread"
+            );
+        });
+
+        cx.run_until_parked();
+
+        view.read_with(cx, |view, _| {
+            let PreparedRow::AssistantMarkdown(row) = view.grouper.rows()[0].as_ref() else {
+                panic!("expected assistant row");
+            };
+
+            assert!(!row.streaming);
+            assert!(
+                row.blocks.iter().any(|b| matches!(
+                    b.as_ref(),
+                    MarkdownBlock::Footnotes(items) if !items.is_empty()
+                )),
+                "background finalization should resolve footnote definition"
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn stale_streaming_parses_drop_on_finalization_replacement_and_snapshot(
+        cx: &mut TestAppContext,
+    ) {
+        init_env(cx);
+
+        let chat_id = ChatId::from("chat-bg-stale");
+        let snapshot = streaming_snapshot(&chat_id, "a1", "Alpha");
+
+        let view = cx.new(|cx| {
+            let mut view = ChatView::new(
+                chat_id.clone(),
+                "Test",
+                ChatWidthPreference::Comfortable,
+                cx,
+            );
+
+            view.apply_snapshot(snapshot, cx);
+
+            view
+        });
+
+        // 1. Streaming parse superseded immediately by SetStreaming(false) must not overwrite.
+        view.update(cx, |view, cx| {
+            view.apply_patches_batch(
+                &[ChatPatch {
+                    chat_id: chat_id.clone(),
+                    from_revision: 1,
+                    to_revision: 2,
+                    ops: vec![ViewOp::AppendText {
+                        item_id: TranscriptItemId::from("a1"),
+                        delta: " streaming-part".to_string(),
+                    }],
+                }],
+                cx,
+            );
+
+            view.apply_patches_batch(
+                &[ChatPatch {
+                    chat_id: chat_id.clone(),
+                    from_revision: 2,
+                    to_revision: 3,
+                    ops: vec![
+                        ViewOp::AppendText {
+                            item_id: TranscriptItemId::from("a1"),
+                            delta: " final-part".to_string(),
+                        },
+                        ViewOp::SetStreaming {
+                            item_id: TranscriptItemId::from("a1"),
+                            streaming: false,
+                        },
+                    ],
+                }],
+                cx,
+            );
+        });
+
+        cx.run_until_parked();
+
+        view.read_with(cx, |view, _| {
+            let PreparedRow::AssistantMarkdown(row) = view.grouper.rows()[0].as_ref() else {
+                panic!("expected assistant row");
+            };
+
+            assert!(!row.streaming);
+            assert_eq!(
+                row.preview_text.as_deref(),
+                Some("Alpha streaming-part final-part")
+            );
+        });
+
+        // 2. Replacing an assistant message with the same ID discards older in-flight parse.
+        cx.background_executor
+            .advance_clock(Duration::from_millis(20));
+
+        view.update(cx, |view, cx| {
+            view.apply_patches_batch(
+                &[ChatPatch {
+                    chat_id: chat_id.clone(),
+                    from_revision: 3,
+                    to_revision: 4,
+                    ops: vec![ViewOp::SpliceItems {
+                        from_index: 0,
+                        delete_count: 1,
+                        items: vec![TranscriptItem::AssistantMessage(Box::new(
+                            AssistantMessageItem {
+                                id: TranscriptItemId::from("a1"),
+                                turn: 1,
+                                text: "Replaced first".to_string(),
+                                images: None,
+                                async_questions: None,
+                                streaming: true,
+                                created_at_ms: 2_000,
+                            },
+                        ))],
+                    }],
+                }],
+                cx,
+            );
+
+            view.apply_patches_batch(
+                &[ChatPatch {
+                    chat_id: chat_id.clone(),
+                    from_revision: 4,
+                    to_revision: 5,
+                    ops: vec![ViewOp::SpliceItems {
+                        from_index: 0,
+                        delete_count: 1,
+                        items: vec![TranscriptItem::AssistantMessage(Box::new(
+                            AssistantMessageItem {
+                                id: TranscriptItemId::from("a1"),
+                                turn: 1,
+                                text: "Replaced second".to_string(),
+                                images: None,
+                                async_questions: None,
+                                streaming: true,
+                                created_at_ms: 2_100,
+                            },
+                        ))],
+                    }],
+                }],
+                cx,
+            );
+        });
+
+        // The first replacement's in-flight background job completes now and must be discarded.
+        cx.run_until_parked();
+
+        view.read_with(cx, |view, _| {
+            let PreparedRow::AssistantMarkdown(row) = view.grouper.rows()[0].as_ref() else {
+                panic!("expected assistant row");
+            };
+
+            assert_ne!(
+                row.preview_text.as_deref(),
+                Some("Replaced first"),
+                "stale background parse from superseded replacement must be discarded"
+            );
+        });
+
+        cx.background_executor
+            .advance_clock(Duration::from_millis(20));
+
+        cx.run_until_parked();
+
+        view.read_with(cx, |view, _| {
+            let PreparedRow::AssistantMarkdown(row) = view.grouper.rows()[0].as_ref() else {
+                panic!("expected assistant row");
+            };
+
+            assert_eq!(row.preview_text.as_deref(), Some("Replaced second"));
+        });
+
+        // 3. Switching/reloading snapshot drops any in-flight parse from the prior epoch.
+        cx.background_executor
+            .advance_clock(Duration::from_millis(20));
+
+        view.update(cx, |view, cx| {
+            view.apply_patches_batch(
+                &[ChatPatch {
+                    chat_id: chat_id.clone(),
+                    from_revision: 5,
+                    to_revision: 6,
+                    ops: vec![ViewOp::AppendText {
+                        item_id: TranscriptItemId::from("a1"),
+                        delta: " stale-before-switch".to_string(),
+                    }],
+                }],
+                cx,
+            );
+
+            view.apply_snapshot(streaming_snapshot(&chat_id, "a1", "Fresh snapshot"), cx);
+        });
+
+        cx.run_until_parked();
+
+        view.read_with(cx, |view, _| {
+            let PreparedRow::AssistantMarkdown(row) = view.grouper.rows()[0].as_ref() else {
+                panic!("expected assistant row");
+            };
+
+            assert_eq!(row.preview_text.as_deref(), Some("Fresh snapshot"));
+        });
     }
 }

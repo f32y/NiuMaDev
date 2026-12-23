@@ -5688,9 +5688,11 @@ fn context_compacted_and_interrupted_render_as_unified_dividers_without_breaking
 
         for (idx, row) in pane.rows().iter().enumerate() {
             if let PreparedRow::AssistantMarkdown(md) = row.as_ref() {
-                if md.raw_text.contains("Reply before compaction") {
+                let preview = md.preview_text.as_deref().unwrap_or("");
+
+                if preview.contains("Reply before compaction") {
                     before = Some(idx);
-                } else if md.raw_text.contains("Reply after compaction") {
+                } else if preview.contains("Reply after compaction") {
                     after = Some(idx);
                 }
             }

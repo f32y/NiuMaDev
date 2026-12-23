@@ -207,6 +207,28 @@ struct FrameLayoutProbe {
     viewport_bounds: Bounds<Pixels>,
 }
 
+#[derive(Default)]
+pub(super) struct AssistantParseSlot {
+    pub(super) item_gen: u64,
+    pub(super) in_flight: Option<InFlightAssistantParse>,
+    pub(super) pending_followup: Option<PendingAssistantParse>,
+    pub(super) last_applied_version: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct InFlightAssistantParse {
+    pub(super) epoch: u64,
+    pub(super) item_gen: u64,
+    pub(super) item_version: u64,
+    pub(super) streaming: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PendingAssistantParse {
+    pub(super) count_reconcile: bool,
+    pub(super) refresh_minimap: bool,
+}
+
 /// Cached lightweight selection metadata reused across renders without concatenating full text.
 struct CachedSelectionMeta {
     selection: TranscriptSelection,
@@ -320,6 +342,8 @@ pub struct ChatView {
     deferred_flush_task: Option<Task<()>>,
     pending_vsync_flush: bool,
     vsync_flush_generation: u64,
+    assistant_parse_epoch: u64,
+    assistant_parse_slots: FxHashMap<TranscriptItemId, AssistantParseSlot>,
     reconcile_count: Cell<usize>,
     render_count: Cell<usize>,
     external_scrollbar_view: Option<EntityId>,
@@ -665,6 +689,8 @@ impl ChatView {
             deferred_flush_task: None,
             pending_vsync_flush: false,
             vsync_flush_generation: 0,
+            assistant_parse_epoch: 0,
+            assistant_parse_slots: FxHashMap::default(),
             reconcile_count: Cell::new(0),
             render_count: Cell::new(0),
             external_scrollbar_view: None,
@@ -1358,7 +1384,7 @@ impl ChatView {
 
         self.fork_info = fork_info;
 
-        let update = self.reconcile_rows();
+        let update = self.reconcile_rows_and_schedule(false, cx);
 
         self.apply_list_update(update, false);
         self.rebuild_minimap_turns(cx);

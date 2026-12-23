@@ -18,9 +18,7 @@ use gpui::{
     point, px,
 };
 use nmd_base::id::TranscriptItemId;
-use nmd_chat_core::{
-    OUTLINE_PREVIEW_MAX_CHARS, format_assistant_reply_preview, format_user_message_preview,
-};
+use nmd_chat_core::{OUTLINE_PREVIEW_MAX_CHARS, format_user_message_preview};
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{OutlineEntry, TranscriptItem};
 use nmd_ui::{ActiveTheme, OVERLAY_PRIORITY_POPOVER, Spinner, Theme, blend_hsla};
@@ -150,13 +148,11 @@ pub struct MinimapDebugSnapshot {
 #[derive(Default)]
 pub(crate) struct MinimapPreviewCache {
     user_previews: FxHashMap<TranscriptItemId, (Weak<PreparedRow>, SharedString)>,
-    assistant_previews: FxHashMap<TranscriptItemId, (Weak<PreparedRow>, Option<SharedString>)>,
 }
 
 impl MinimapPreviewCache {
     pub(crate) fn clear(&mut self) {
         self.user_previews.clear();
-        self.assistant_previews.clear();
     }
 
     fn user_preview(&mut self, row: &Rc<PreparedRow>, item_id: &TranscriptItemId) -> SharedString {
@@ -184,40 +180,9 @@ impl MinimapPreviewCache {
         preview
     }
 
-    fn assistant_preview(
-        &mut self,
-        row: &Rc<PreparedRow>,
-        item_id: &TranscriptItemId,
-    ) -> Option<SharedString> {
-        if let Some((weak, preview)) = self.assistant_previews.get(item_id)
-            && weak.strong_count() > 0
-            && ptr::eq(weak.as_ptr(), Rc::as_ptr(row))
-        {
-            return preview.clone();
-        }
-
-        let PreparedRow::AssistantMarkdown(assistant) = row.as_ref() else {
-            return None;
-        };
-
-        let preview =
-            format_assistant_reply_preview(assistant.raw_text.as_ref(), OUTLINE_PREVIEW_MAX_CHARS)
-                .map(SharedString::from);
-
-        self.assistant_previews
-            .insert(item_id.clone(), (Rc::downgrade(row), preview.clone()));
-
-        preview
-    }
-
     fn prune_dead(&mut self) {
         if self.user_previews.len() > 256 {
             self.user_previews
-                .retain(|_, (weak, _)| weak.strong_count() > 0);
-        }
-
-        if self.assistant_previews.len() > 256 {
-            self.assistant_previews
                 .retain(|_, (weak, _)| weak.strong_count() > 0);
         }
     }
@@ -265,9 +230,7 @@ pub(crate) fn derive_loaded_minimap_turns_cached(
             .iter()
             .rev()
             .find_map(|row| match row.as_ref() {
-                PreparedRow::AssistantMarkdown(assistant) => {
-                    cache.assistant_preview(row, &assistant.item_id)
-                }
+                PreparedRow::AssistantMarkdown(assistant) => assistant.preview_text.clone(),
                 _ => None,
             });
 
