@@ -271,8 +271,10 @@ impl SettingsDialog {
 
                 this.close_all_transient_popovers(cx);
 
-                this.providers_panel
-                    .update(cx, |panel, cx| panel.flush_pending_saves(cx));
+                if this.section == SettingsSection::Providers {
+                    this.providers_panel
+                        .update(cx, |panel, cx| panel.flush_pending_saves(cx));
+                }
 
                 if this.section == SettingsSection::Notifications {
                     this.notifications_panel

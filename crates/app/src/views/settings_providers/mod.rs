@@ -1103,9 +1103,9 @@ impl ProvidersSettingsPanel {
     pub(crate) fn flush_pending_saves(&mut self, cx: &mut Context<Self>) {
         let weak = cx.weak_entity();
 
-        self.flush_pending_saves_in_app(Some(weak), cx, true, true);
-
-        cx.notify();
+        if self.flush_pending_saves_in_app(Some(weak), cx, true, true) {
+            cx.notify();
+        }
     }
 
     fn flush_pending_saves_in_app(
@@ -1114,7 +1114,9 @@ impl ProvidersSettingsPanel {
         cx: &mut App,
         allow_probe: bool,
         show_errors: bool,
-    ) {
+    ) -> bool {
+        let mut flushed = false;
+
         if let Some((text_dirty, env_dirty)) = self
             .provider_draft
             .as_ref()
@@ -1178,6 +1180,8 @@ impl ProvidersSettingsPanel {
                         show_errors,
                         cx,
                     );
+
+                    flushed = true;
                 }
             }
         }
@@ -1197,8 +1201,12 @@ impl ProvidersSettingsPanel {
                 self.global_env_draft.env.dirty = false;
 
                 self.persist_global_env_in_app(panel, entries, show_errors, cx);
+
+                flushed = true;
             }
         }
+
+        flushed
     }
 
     fn toggle_provider_enabled(
@@ -2374,5 +2382,39 @@ mod tests {
             assert!(names.contains(&"FOO".to_string()));
             assert!(names.contains(&"OPENAI_API_KEY".to_string()));
         });
+    }
+
+    #[gpui::test]
+    async fn flush_pending_saves_skips_notify_when_no_draft_is_dirty(cx: &mut TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        init_test_app(cx);
+
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
+        let (view, cx) = mount_main_view(runtime, cx);
+
+        let panel = view.read_with(cx, |v, app| {
+            v.settings_dialog()
+                .read(app)
+                .providers_panel_for_test()
+                .clone()
+        });
+
+        let notify_count = Rc::new(Cell::new(0usize));
+        let counter = Rc::clone(&notify_count);
+
+        let _sub = cx.update(|_window, app| {
+            app.observe(&panel, move |_, _| {
+                counter.set(counter.get() + 1);
+            })
+        });
+
+        panel.update(cx, |p, cx| {
+            p.flush_pending_saves(cx);
+        });
+
+        assert_eq!(notify_count.get(), 0);
     }
 }
