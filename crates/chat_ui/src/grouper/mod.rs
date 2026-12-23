@@ -21,10 +21,11 @@ use std::sync::Arc;
 use gpui::SharedString;
 use nmd_base::id::TranscriptItemId;
 use nmd_chat_core::{
-    ASYNC_QUESTION_REPLY_CLOSE_TAG, AsyncQuestionReplyEntry, OUTLINE_PREVIEW_MAX_CHARS,
-    extract_thought_headline, format_assistant_reply_preview, is_async_question_message_answered,
+    ASYNC_QUESTION_REPLY_CLOSE_TAG, AnsweredAsyncQuestionIndex, AnsweredAsyncQuestionKey,
+    AsyncQuestionReplyEntry, OUTLINE_PREVIEW_MAX_CHARS, extract_thought_headline,
+    format_assistant_reply_preview, parse_answered_async_question_key,
     parse_async_question_reply_message, parse_user_message_async_question_replies,
-    record_answered_async_question_replies, truncate_preview_text,
+    truncate_preview_text,
 };
 use nmd_protocol::chat::{
     AssistantMessageItem, ChatSnapshot, PlanStep, PlanStepStatus, ThoughtItem, ToolCallStatus,
@@ -286,14 +287,51 @@ struct PreparsedAssistantMarkdown {
     stream_prefix: Option<AssistantStreamPrefix>,
 }
 
-/// Pre-parsed markdown blocks computed off the main thread for `AssistantMessage`
-/// and `Subagent` preview entries in a snapshot or history page.
+#[derive(Clone, Debug)]
+struct PreparsedAsyncUserReply {
+    text_len: usize,
+    digest: Option<ContentDigest>,
+    replies: Option<Arc<[AsyncQuestionReplyEntry]>>,
+    answered_keys: Arc<[AnsweredAsyncQuestionKey]>,
+}
+
+fn decode_async_reply_payload(
+    text: &str,
+) -> (
+    Option<Arc<[AsyncQuestionReplyEntry]>>,
+    Arc<[AnsweredAsyncQuestionKey]>,
+) {
+    let parsed = parse_async_question_reply_message(text);
+
+    let answered_keys: Arc<[AnsweredAsyncQuestionKey]> = if let Some(ref replies) = parsed {
+        let mut seen = FxHashSet::default();
+        let mut keys = Vec::with_capacity(replies.len());
+
+        for reply in replies {
+            if let Some(key) = parse_answered_async_question_key(&reply.question_item_id)
+                && seen.insert(key.clone())
+            {
+                keys.push(key);
+            }
+        }
+
+        keys.into()
+    } else {
+        Arc::from([])
+    };
+
+    (parsed.map(Arc::from), answered_keys)
+}
+
+/// Pre-parsed markdown blocks and decoded async-question replies computed off the main thread
+/// for `AssistantMessage`, `Subagent` preview, and `UserMessage` entries in a snapshot or page.
 #[derive(Clone, Debug, Default)]
 pub struct PreparsedTranscriptMarkdown {
     trusted_item_range: Option<Range<usize>>,
     assistant_blocks: FxHashMap<TranscriptItemId, PreparsedAssistantMarkdown>,
     subagent_previews:
         FxHashMap<TranscriptItemId, (usize, Option<ContentDigest>, Vec<MarkdownBlock>)>,
+    async_user_replies: FxHashMap<TranscriptItemId, PreparsedAsyncUserReply>,
 }
 
 /// Immutable `ChatSnapshot` sealed with its off-thread `PreparsedTranscriptMarkdown` so the UI
@@ -359,7 +397,9 @@ const _: fn() = || {
 
 impl PreparsedTranscriptMarkdown {
     pub fn is_empty(&self) -> bool {
-        self.assistant_blocks.is_empty() && self.subagent_previews.is_empty()
+        self.assistant_blocks.is_empty()
+            && self.subagent_previews.is_empty()
+            && self.async_user_replies.is_empty()
     }
 
     fn is_trusted_index(&self, item_idx: usize) -> bool {
@@ -414,6 +454,26 @@ impl PreparsedTranscriptMarkdown {
             None
         }
     }
+
+    fn take_async_user_reply(
+        &mut self,
+        item_idx: usize,
+        item_id: &TranscriptItemId,
+        text: &str,
+    ) -> Option<PreparsedAsyncUserReply> {
+        let trusted = self.is_trusted_index(item_idx);
+
+        let matches = self.async_user_replies.get(item_id).is_some_and(|entry| {
+            entry.text_len == text.len()
+                && (trusted || entry.digest == Some(ContentDigest::of_str(text)))
+        });
+
+        if matches {
+            self.async_user_replies.remove(item_id)
+        } else {
+            None
+        }
+    }
 }
 
 fn preparse_transcript_markdown_impl(
@@ -459,6 +519,25 @@ fn preparse_transcript_markdown_impl(
                         .insert(sub.id.clone(), (trimmed.len(), digest, blocks));
                 }
             }
+            TranscriptItem::UserMessage(user)
+                if user
+                    .text
+                    .trim_end()
+                    .ends_with(ASYNC_QUESTION_REPLY_CLOSE_TAG) =>
+            {
+                let digest = (!trusted).then(|| ContentDigest::of_str(&user.text));
+                let (replies, answered_keys) = decode_async_reply_payload(&user.text);
+
+                out.async_user_replies.insert(
+                    user.id.clone(),
+                    PreparsedAsyncUserReply {
+                        text_len: user.text.len(),
+                        digest,
+                        replies,
+                        answered_keys,
+                    },
+                );
+            }
             _ => {}
         }
     }
@@ -493,9 +572,9 @@ struct AssistantStreamCache {
 struct CachedAsyncUserReply {
     version: Option<u64>,
     text_len: usize,
-    text_digest: ContentDigest,
-    replies: Option<Rc<[AsyncQuestionReplyEntry]>>,
-    answered_ids: Rc<[String]>,
+    text_digest: Option<ContentDigest>,
+    replies: Option<Arc<[AsyncQuestionReplyEntry]>>,
+    answered_keys: Arc<[AnsweredAsyncQuestionKey]>,
 }
 
 type PrevRowsByKey = FxHashMap<SharedString, (u64, Rc<PreparedRow>)>;
@@ -551,6 +630,8 @@ pub struct TranscriptGrouper {
     stream_cache: Option<AssistantStreamCache>,
     ready_background_parses: FxHashMap<TranscriptItemId, AssistantParsedResult>,
     async_reply_cache: FxHashMap<TranscriptItemId, CachedAsyncUserReply>,
+    answered_async_index: AnsweredAsyncQuestionIndex,
+    answered_async_index_dirty: bool,
 }
 
 impl TranscriptGrouper {
@@ -591,20 +672,24 @@ impl TranscriptGrouper {
         cached_buf + rows_buf + rows_data + stream_cache + async_reply_cache
     }
 
-    fn cached_async_user_reply(
+    fn sync_async_user_reply(
         &mut self,
+        item_idx: usize,
         user: &UserMessageItem,
         item_version: Option<u64>,
-    ) -> Option<&CachedAsyncUserReply> {
+        preparsed: Option<&mut PreparsedTranscriptMarkdown>,
+    ) -> bool {
         if !user
             .text
             .trim_end()
             .ends_with(ASYNC_QUESTION_REPLY_CLOSE_TAG)
         {
             // A replacement may keep the transcript ID but cease to be a reply.
-            self.async_reply_cache.remove(&user.id);
+            if self.async_reply_cache.remove(&user.id).is_some() {
+                self.answered_async_index_dirty = true;
+            }
 
-            return None;
+            return false;
         }
 
         let needs_parse = match self.async_reply_cache.get(&user.id) {
@@ -613,37 +698,55 @@ impl TranscriptGrouper {
                     prev_ver != cur_ver
                 } else {
                     existing.text_len != user.text.len()
-                        || existing.text_digest != ContentDigest::of_str(&user.text)
+                        || existing.text_digest != Some(ContentDigest::of_str(&user.text))
                 }
             }
             None => true,
         };
 
         if needs_parse {
-            let parsed = parse_async_question_reply_message(&user.text);
-
-            let answered_ids: Rc<[String]> = if let Some(ref replies) = parsed {
-                let mut ids = FxHashSet::default();
-
-                record_answered_async_question_replies(&mut ids, replies);
-
-                ids.into_iter().collect::<Vec<_>>().into()
+            let (replies, answered_keys) = if let Some(pre) = preparsed
+                .and_then(|cache| cache.take_async_user_reply(item_idx, &user.id, &user.text))
+            {
+                (pre.replies, pre.answered_keys)
             } else {
-                Rc::from([])
+                decode_async_reply_payload(&user.text)
             };
+
+            let text_digest = item_version
+                .is_none()
+                .then(|| ContentDigest::of_str(&user.text));
 
             let entry = CachedAsyncUserReply {
                 version: item_version,
                 text_len: user.text.len(),
-                text_digest: ContentDigest::of_str(&user.text),
-                replies: parsed.map(Rc::from),
-                answered_ids,
+                text_digest,
+                replies,
+                answered_keys,
             };
 
             self.async_reply_cache.insert(user.id.clone(), entry);
+
+            self.answered_async_index_dirty = true;
         }
 
-        self.async_reply_cache.get(&user.id)
+        true
+    }
+
+    fn ensure_answered_async_index(&mut self) {
+        if !self.answered_async_index_dirty {
+            return;
+        }
+
+        self.answered_async_index.clear();
+
+        for entry in self.async_reply_cache.values() {
+            for key in entry.answered_keys.iter() {
+                self.answered_async_index.insert(key);
+            }
+        }
+
+        self.answered_async_index_dirty = false;
     }
 
     pub fn reconcile(
@@ -1010,8 +1113,7 @@ impl TranscriptGrouper {
         let mut last_work_idx_by_turn: FxHashMap<u32, usize> = FxHashMap::default();
         let mut last_content_idx_by_turn: FxHashMap<u32, usize> = FxHashMap::default();
 
-        let mut answered_async_ids: FxHashSet<String> = FxHashSet::default();
-        let mut seen_async_reply_entries = 0usize;
+        let mut seen_async_reply_ids: FxHashSet<&TranscriptItemId> = FxHashSet::default();
 
         for (idx, item) in items.iter().enumerate() {
             let turn = item.turn();
@@ -1034,12 +1136,9 @@ impl TranscriptGrouper {
                 TranscriptItem::UserMessage(user) => {
                     let item_version = versions.map(|v| v[idx]);
 
-                    if let Some(entry) = self.cached_async_user_reply(user, item_version) {
-                        seen_async_reply_entries += 1;
-
-                        for id in entry.answered_ids.iter() {
-                            answered_async_ids.insert(id.clone());
-                        }
+                    if self.sync_async_user_reply(idx, user, item_version, preparsed.as_deref_mut())
+                    {
+                        seen_async_reply_ids.insert(&user.id);
                     }
 
                     last_content_idx_by_turn.insert(turn, idx);
@@ -1050,17 +1149,18 @@ impl TranscriptGrouper {
             }
         }
 
-        if self.async_reply_cache.len() > seen_async_reply_entries {
-            if seen_async_reply_entries == 0 {
+        if self.async_reply_cache.len() > seen_async_reply_ids.len() {
+            if seen_async_reply_ids.is_empty() {
                 self.async_reply_cache.clear();
             } else {
-                self.async_reply_cache.retain(|id, _| {
-                    items
-                        .iter()
-                        .any(|item| matches!(item, TranscriptItem::UserMessage(u) if &u.id == id))
-                });
+                self.async_reply_cache
+                    .retain(|id, _| seen_async_reply_ids.contains(id));
             }
+
+            self.answered_async_index_dirty = true;
         }
+
+        self.ensure_answered_async_index();
 
         let last_item_turn = items.last().map(TranscriptItem::turn);
 
@@ -1295,11 +1395,9 @@ impl TranscriptGrouper {
                         || msg.async_questions.is_some()
                     {
                         let async_q_row = msg.async_questions.as_ref().map(|aq| {
-                            let answered = is_async_question_message_answered(
-                                &answered_async_ids,
-                                &aq.message_id,
-                                aq.questions.len(),
-                            );
+                            let answered = self
+                                .answered_async_index
+                                .is_message_answered(&aq.message_id, aq.questions.len());
 
                             AssistantAsyncQuestionsRow {
                                 message_id: SharedString::from(aq.message_id.clone()),
@@ -2520,5 +2618,81 @@ mod tests {
                 .take_assistant(0, &TranscriptItemId::from("a-1"), "aaaa", false)
                 .is_some()
         );
+    }
+
+    #[test]
+    fn preparsed_async_replies_and_incremental_index_avoid_ui_decode_and_evict_in_ok() {
+        use nmd_chat_core::{
+            AsyncQuestionReplyEntry, async_question_item_id, format_async_question_reply_message,
+        };
+
+        use super::PreparsedHistoryItems;
+
+        let reply_item = |id: &str, msg_id: &str| {
+            TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from(id),
+                turn: 1,
+                text: format_async_question_reply_message(&[AsyncQuestionReplyEntry {
+                    question_item_id: async_question_item_id(msg_id, 0),
+                    question: "Pick?".to_string(),
+                    answer: "Option A".to_string(),
+                }]),
+                attachments: Vec::new(),
+                references: None,
+                created_at_ms: 1_000,
+            }))
+        };
+
+        let sealed =
+            PreparsedHistoryItems::new(vec![reply_item("r-1", "m-1"), reply_item("r-2", "m-2")]);
+
+        let (items, mut preparsed) = sealed.into_parts();
+
+        assert_eq!(preparsed.async_user_replies.len(), 2);
+
+        let versions = vec![10u64, 20u64];
+
+        let mut grouper = TranscriptGrouper::new();
+
+        let _ = grouper.reconcile_with_versions_and_preparsed(
+            &items,
+            Some(&versions),
+            Some(&mut preparsed),
+            &[],
+            None,
+            &[],
+            false,
+            None,
+        );
+
+        assert!(
+            preparsed.is_empty(),
+            "preparsed async replies must be consumed during reconcile"
+        );
+        assert!(grouper.answered_async_index.is_message_answered("m-1", 1));
+        assert!(grouper.answered_async_index.is_message_answered("m-2", 1));
+        assert!(
+            grouper
+                .async_reply_cache
+                .values()
+                .all(|entry| entry.text_digest.is_none()),
+            "versioned cached async replies must skip ContentDigest hashing"
+        );
+
+        // Removing r-2 evicts it from both async_reply_cache and answered_async_index.
+        let _ = grouper.reconcile_with_versions_and_preparsed(
+            &items[..1],
+            Some(&versions[..1]),
+            None,
+            &[],
+            None,
+            &[],
+            false,
+            None,
+        );
+
+        assert_eq!(grouper.async_reply_cache.len(), 1);
+        assert!(grouper.answered_async_index.is_message_answered("m-1", 1));
+        assert!(!grouper.answered_async_index.is_message_answered("m-2", 1));
     }
 }

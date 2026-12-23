@@ -1,6 +1,6 @@
 //! Presentation normalization for structured question prompts and answered Q&A receipts.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 
 use nmd_protocol::chat::{
@@ -36,6 +36,80 @@ pub fn async_question_request_id(message_id: &str) -> String {
 /// `JSON.stringify(["request_user_input_async", message_id, index])`.
 pub fn async_question_item_id(message_id: &str, index: usize) -> String {
     serde_json::json!([ASYNC_QUESTION_TOOL_NAME, message_id, index]).to_string()
+}
+
+/// Parsed identity for one answered async question entry (tuple index or legacy bare message ID).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum AnsweredAsyncQuestionKey {
+    Indexed { message_id: String, index: usize },
+    Bare(String),
+}
+
+/// Parses a `questionItemId` string once into a structured key so answered checks avoid
+/// formatting JSON tuples on every reconciliation pass.
+pub fn parse_answered_async_question_key(raw_id: &str) -> Option<AnsweredAsyncQuestionKey> {
+    let trimmed = raw_id.trim();
+
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if let Ok((tool, message_id, index)) = serde_json::from_str::<(String, String, usize)>(trimmed)
+        && tool == ASYNC_QUESTION_TOOL_NAME
+        && !message_id.trim().is_empty()
+    {
+        return Some(AnsweredAsyncQuestionKey::Indexed { message_id, index });
+    }
+
+    Some(AnsweredAsyncQuestionKey::Bare(trimmed.to_string()))
+}
+
+/// Incremental lookup index for answered async questions avoiding per-reconcile JSON allocations.
+#[derive(Clone, Debug, Default)]
+pub struct AnsweredAsyncQuestionIndex {
+    indexed: HashMap<String, HashSet<usize>>,
+    bare: HashSet<String>,
+}
+
+impl AnsweredAsyncQuestionIndex {
+    pub fn is_empty(&self) -> bool {
+        self.indexed.is_empty() && self.bare.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.indexed.clear();
+        self.bare.clear();
+    }
+
+    pub fn insert(&mut self, key: &AnsweredAsyncQuestionKey) {
+        match key {
+            AnsweredAsyncQuestionKey::Indexed { message_id, index } => {
+                self.indexed
+                    .entry(message_id.clone())
+                    .or_default()
+                    .insert(*index);
+            }
+            AnsweredAsyncQuestionKey::Bare(id) => {
+                self.bare.insert(id.clone());
+            }
+        }
+    }
+
+    pub fn is_message_answered(&self, message_id: &str, question_count: usize) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+
+        if self.bare.contains(message_id) {
+            return true;
+        }
+
+        question_count > 0
+            && self
+                .indexed
+                .get(message_id)
+                .is_some_and(|indices| (0..question_count).all(|idx| indices.contains(&idx)))
+    }
 }
 
 /// Tuple IDs acknowledge one question. Only a legacy bare message ID acknowledges the batch.
