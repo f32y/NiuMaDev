@@ -18,7 +18,10 @@ use gpui::{EntityInputHandler, Pixels, point};
 use nmd_base::id::ProviderId;
 #[cfg(test)]
 use nmd_chat::drivers::ACP_PRESETS;
-use nmd_chat::provider_ops::{format_shell_args, is_provider_runtime_equal, parse_shell_args};
+use nmd_chat::provider_ops::{
+    build_command_preview_from_parts, format_shell_args, is_provider_runtime_equal,
+    parse_shell_args,
+};
 use nmd_chat_ui::ProviderLogo;
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::provider::{ModelDiscoverySource, ProviderApiProtocol, ProviderStatusSnapshot};
@@ -93,6 +96,7 @@ struct ProviderDraft {
     model_search_input: Entity<TextInputView>,
     env: EnvDraftList,
     models_rev: u64,
+    preview_rev: u64,
     text_dirty: bool,
     verifying: bool,
     verify_result: Option<ProviderStatusSnapshot>,
@@ -114,6 +118,13 @@ enum ProvidersSubmodal {
     },
 }
 
+struct CommandPreviewCache {
+    provider_id: ProviderId,
+    draft_preview_rev: u64,
+    settings_revision: u64,
+    preview_text: SharedString,
+}
+
 /// Master-detail Providers settings panel mounted inside `SettingsDialog` under `Agent -> Providers`.
 pub(crate) struct ProvidersSettingsPanel {
     store: Entity<AppState>,
@@ -123,6 +134,7 @@ pub(crate) struct ProvidersSettingsPanel {
     selection: RailSelection,
     provider_draft: Option<ProviderDraft>,
     models_cache: Option<ModelsSectionCache>,
+    command_preview_cache: Option<CommandPreviewCache>,
     global_env_draft: GlobalEnvDraft,
     active_select: Option<ActiveSelectMenu>,
     submodal: Option<ProvidersSubmodal>,
@@ -132,6 +144,10 @@ pub(crate) struct ProvidersSettingsPanel {
 }
 
 impl ProviderDraft {
+    pub(super) fn bump_preview_rev(&mut self) {
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+    }
+
     fn custom_cache_ttl(&self, cx: &App) -> PromptCacheTtl {
         let minutes = self
             .cache_minutes_input
@@ -271,6 +287,7 @@ impl ProvidersSettingsPanel {
             selection,
             provider_draft: None,
             models_cache: None,
+            command_preview_cache: None,
             global_env_draft: GlobalEnvDraft {
                 env: EnvDraftList::new(Vec::new()),
                 last_saved: Vec::new(),
@@ -410,6 +427,7 @@ impl ProvidersSettingsPanel {
         cx: &mut Context<Self>,
     ) -> ProviderDraft {
         self.models_cache = None;
+        self.command_preview_cache = None;
 
         let (binary_val, dir_val, args_list) = match &provider.options {
             ProviderOptions::Antigravity(opts) => {
@@ -493,20 +511,32 @@ impl ProvidersSettingsPanel {
 
         let mut subs = Vec::new();
 
+        for input in [&name_input, &cache_minutes_input] {
+            subs.push(cx.subscribe(input, |this, _input, event, cx| {
+                if matches!(event, TextInputEvent::Changed(_))
+                    && let Some(draft) = &mut this.provider_draft
+                {
+                    draft.text_dirty = true;
+
+                    cx.notify();
+                }
+            }));
+        }
+
         for input in [
-            &name_input,
             &binary_input,
             &dir_input,
             &api_endpoint_input,
             &api_key_input,
             &args_input,
-            &cache_minutes_input,
         ] {
             subs.push(cx.subscribe(input, |this, _input, event, cx| {
                 if matches!(event, TextInputEvent::Changed(_))
                     && let Some(draft) = &mut this.provider_draft
                 {
                     draft.text_dirty = true;
+
+                    draft.bump_preview_rev();
 
                     cx.notify();
                 }
@@ -537,6 +567,7 @@ impl ProvidersSettingsPanel {
             model_search_input,
             env: EnvDraftList::new(env_rows),
             models_rev: 0,
+            preview_rev: 0,
             text_dirty: false,
             verifying: false,
             verify_result: None,
@@ -545,26 +576,24 @@ impl ProvidersSettingsPanel {
         }
     }
 
-    fn apply_text_inputs_to_config(draft: &ProviderDraft, config: &mut ProviderConfig, cx: &App) {
-        let trimmed_name = draft.name_input.read(cx).text().trim().to_string();
-
-        if !trimmed_name.is_empty() {
-            config.name = trimmed_name;
-        }
-
+    fn apply_text_inputs_to_options(
+        draft: &ProviderDraft,
+        options: &mut ProviderOptions,
+        cx: &App,
+    ) {
         let binary = draft.binary_input.read(cx).text().trim().to_string();
         let dir = draft.dir_input.read(cx).text().trim().to_string();
         let api_endpoint = draft.api_endpoint_input.read(cx).text().trim().to_string();
         let api_key = draft.api_key_input.read(cx).text().trim().to_string();
 
-        let protocol = config.options.custom_api_protocol();
+        let protocol = options.custom_api_protocol();
 
         let custom_api =
             resolve_custom_api_config(api_endpoint, api_key, draft.api_key_redacted, protocol);
 
         let args = parse_shell_args(draft.args_input.read(cx).text());
 
-        match &mut config.options {
+        match options {
             ProviderOptions::Antigravity(opts) => {
                 opts.binary_path = binary;
                 opts.extra_args = args;
@@ -594,10 +623,57 @@ impl ProvidersSettingsPanel {
                 opts.custom_api = custom_api;
             }
         }
+    }
+
+    fn apply_text_inputs_to_config(draft: &ProviderDraft, config: &mut ProviderConfig, cx: &App) {
+        let trimmed_name = draft.name_input.read(cx).text().trim().to_string();
+
+        if !trimmed_name.is_empty() {
+            config.name = trimmed_name;
+        }
+
+        Self::apply_text_inputs_to_options(draft, &mut config.options, cx);
 
         if let Some(PromptCacheTtl::Custom { .. }) = config.prompt_cache_ttl {
             config.prompt_cache_ttl = Some(draft.custom_cache_ttl(cx));
         }
+    }
+
+    fn ensure_command_preview_cache(&mut self, cx: &App) {
+        let Some(draft) = &self.provider_draft else {
+            self.command_preview_cache = None;
+
+            return;
+        };
+
+        let settings_revision = self.store.read(cx).settings_revision();
+
+        if let Some(cache) = &self.command_preview_cache
+            && cache.provider_id == draft.base.id
+            && cache.draft_preview_rev == draft.preview_rev
+            && cache.settings_revision == settings_revision
+        {
+            return;
+        }
+
+        let mut options = draft.base.options.clone();
+
+        Self::apply_text_inputs_to_options(draft, &mut options, cx);
+
+        let provider_env = self.materialize_env_rows(&draft.env.rows, cx);
+
+        let preview = build_command_preview_from_parts(
+            &options,
+            &provider_env,
+            self.store.read(cx).global_env(),
+        );
+
+        self.command_preview_cache = Some(CommandPreviewCache {
+            provider_id: draft.base.id.clone(),
+            draft_preview_rev: draft.preview_rev,
+            settings_revision,
+            preview_text: SharedString::from(preview),
+        });
     }
 
     fn materialize_provider_draft(&self, cx: &App) -> Option<ProviderConfig> {
@@ -765,6 +841,8 @@ impl ProvidersSettingsPanel {
 
             draft.base = updated;
             draft.text_dirty = false;
+
+            draft.bump_preview_rev();
 
             true
         });
@@ -940,6 +1018,10 @@ impl ProvidersSettingsPanel {
                         {
                             if draft.base.models != saved.models {
                                 draft.models_rev = draft.models_rev.wrapping_add(1);
+                            }
+
+                            if draft.base.options != saved.options || draft.base.env != saved.env {
+                                draft.bump_preview_rev();
                             }
 
                             draft.base = saved.clone();
@@ -1260,6 +1342,7 @@ impl ProvidersSettingsPanel {
                         }
 
                         draft.base.options.set_config_dir(display.into_owned());
+                        draft.bump_preview_rev();
                         panel.save_discrete_provider_change(cx);
                     } else if let Some(ProvidersSubmodal::AddProvider(wizard)) = &panel.submodal
                         && wizard.dir_input == input && input.read(cx).text() != display
@@ -1535,6 +1618,7 @@ impl Render for ProvidersSettingsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if matches!(self.selection, RailSelection::Provider(_)) {
             self.ensure_models_section_cache(cx);
+            self.ensure_command_preview_cache(cx);
         }
 
         if let Some(ProvidersSubmodal::AddProvider(wizard)) = &mut self.submodal {
@@ -2156,6 +2240,129 @@ mod tests {
 
             assert!(wizard.filtered_native.is_empty());
             assert_eq!(wizard.filtered_acp.len(), 1);
+        });
+    }
+
+    #[gpui::test]
+    async fn paste_env_parses_off_thread_and_command_preview_caches_launch_edits(
+        cx: &mut TestAppContext,
+    ) {
+        init_test_app(cx);
+
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
+        let (view, cx) = mount_main_view(runtime, cx);
+
+        let panel = view.read_with(cx, |v, app| {
+            v.settings_dialog()
+                .read(app)
+                .providers_panel_for_test()
+                .clone()
+        });
+
+        // 1. Command preview stays cached when editing non-launch fields (e.g. display name)
+        // and updates when launch-affecting fields (e.g. args) change.
+        let initial_preview = panel.update(cx, |p, cx| {
+            p.ensure_command_preview_cache(cx);
+
+            p.command_preview_cache
+                .as_ref()
+                .unwrap()
+                .preview_text
+                .clone()
+        });
+
+        let (name_input, args_input) = panel.read_with(cx, |p, _| {
+            let draft = p.provider_draft.as_ref().unwrap();
+
+            (draft.name_input.clone(), draft.args_input.clone())
+        });
+
+        cx.update(|window, app| {
+            name_input.update(app, |input, cx| {
+                EntityInputHandler::replace_text_in_range(input, None, " Renamed", window, cx);
+            });
+        });
+
+        cx.run_until_parked();
+
+        panel.update(cx, |p, cx| {
+            let rev_before = p.command_preview_cache.as_ref().unwrap().draft_preview_rev;
+
+            p.ensure_command_preview_cache(cx);
+
+            let cache = p.command_preview_cache.as_ref().unwrap();
+
+            assert_eq!(cache.draft_preview_rev, rev_before);
+            assert_eq!(cache.preview_text, initial_preview);
+        });
+
+        cx.update(|window, app| {
+            args_input.update(app, |input, cx| {
+                EntityInputHandler::replace_text_in_range(input, None, "--verbose", window, cx);
+            });
+        });
+
+        cx.run_until_parked();
+
+        panel.update(cx, |p, cx| {
+            p.ensure_command_preview_cache(cx);
+
+            let cache = p.command_preview_cache.as_ref().unwrap();
+
+            assert!(cache.preview_text.contains("--verbose"));
+        });
+
+        // 2. Paste-env modal parses dotenv off the UI thread and consumes cached entries on import.
+        let textarea = panel.update(cx, |p, cx| {
+            p.open_paste_env_modal(EnvEditorTarget::Provider, cx);
+
+            let ProvidersSubmodal::PasteEnv(dialog) = p.submodal.as_ref().unwrap() else {
+                panic!("expected paste env modal");
+            };
+
+            dialog.textarea.clone()
+        });
+
+        cx.update(|window, app| {
+            textarea.update(app, |area, cx| {
+                EntityInputHandler::replace_text_in_range(
+                    area,
+                    None,
+                    "FOO=bar\nOPENAI_API_KEY=sk-secret",
+                    window,
+                    cx,
+                );
+            });
+        });
+
+        cx.run_until_parked();
+
+        panel.update(cx, |p, cx| {
+            let ProvidersSubmodal::PasteEnv(dialog) = p.submodal.as_ref().unwrap() else {
+                panic!("expected paste env modal");
+            };
+
+            assert_eq!(dialog.parsed_seq, dialog.parse_seq);
+            assert_eq!(dialog.parsed.len(), 2);
+            assert_eq!(dialog.secret_count, 1);
+
+            p.import_pasted_env(cx);
+
+            assert!(p.submodal.is_none());
+
+            let names: Vec<String> = p
+                .provider_draft
+                .as_ref()
+                .unwrap()
+                .env
+                .rows
+                .iter()
+                .map(|row| row.name_input.read(cx).text().to_string())
+                .collect();
+
+            assert!(names.contains(&"FOO".to_string()));
+            assert!(names.contains(&"OPENAI_API_KEY".to_string()));
         });
     }
 }

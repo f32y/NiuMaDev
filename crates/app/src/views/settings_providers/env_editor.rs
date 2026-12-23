@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Styled, Subscription, div, px,
+    ParentElement, SharedString, Styled, Subscription, Task, div, px,
 };
 use nmd_chat::provider_ops::{is_sensitive_env_name, parse_dotenv};
 use nmd_i18n::tr;
@@ -65,6 +65,11 @@ pub(super) struct GlobalEnvDraft {
 pub(super) struct PasteEnvDialog {
     pub(super) target: EnvEditorTarget,
     pub(super) textarea: Entity<TextAreaView>,
+    pub(super) parse_seq: u64,
+    pub(super) parsed_seq: u64,
+    pub(super) parsed: Vec<(String, String)>,
+    pub(super) secret_count: usize,
+    pub(super) parse_task: Option<Task<()>>,
     pub(super) _sub: Subscription,
 }
 
@@ -183,6 +188,12 @@ impl ProvidersSettingsPanel {
     pub(super) fn mark_env_dirty(&mut self, target: EnvEditorTarget) {
         if let Some(list) = self.env_list_mut(target) {
             list.dirty = true;
+        }
+
+        if target == EnvEditorTarget::Provider
+            && let Some(draft) = &mut self.provider_draft
+        {
+            draft.bump_preview_rev();
         }
     }
 
@@ -335,6 +346,8 @@ impl ProvidersSettingsPanel {
 
                 if let Some(draft) = &mut self.provider_draft {
                     draft.env.dirty = false;
+
+                    draft.bump_preview_rev();
                 }
 
                 self.persist_provider_config_in_app(Some(weak), config, true, true, cx);
@@ -612,19 +625,88 @@ impl ProvidersSettingsPanel {
                 .placeholder(placeholder)
         });
 
-        let sub = cx.subscribe(&textarea, |_this, _area, event, cx| {
-            if matches!(event, TextInputEvent::Changed(_)) {
-                cx.notify();
+        let sub = cx.subscribe(&textarea, |this, _area, event, cx| {
+            if let TextInputEvent::Changed(text) = event {
+                this.schedule_paste_env_parse(text.to_string(), cx);
             }
         });
 
         self.submodal = Some(ProvidersSubmodal::PasteEnv(PasteEnvDialog {
             target,
             textarea,
+            parse_seq: 0,
+            parsed_seq: 0,
+            parsed: Vec::new(),
+            secret_count: 0,
+            parse_task: None,
             _sub: sub,
         }));
 
         cx.notify();
+    }
+
+    fn schedule_paste_env_parse(&mut self, raw: String, cx: &mut Context<Self>) {
+        let Some(ProvidersSubmodal::PasteEnv(dialog)) = &mut self.submodal else {
+            return;
+        };
+
+        dialog.parse_seq = dialog.parse_seq.wrapping_add(1);
+
+        let seq = dialog.parse_seq;
+
+        if raw.trim().is_empty() {
+            let changed = !dialog.parsed.is_empty()
+                || dialog.secret_count != 0
+                || dialog.parsed_seq != seq
+                || dialog.parse_task.is_some();
+
+            dialog.parsed.clear();
+
+            dialog.secret_count = 0;
+            dialog.parsed_seq = seq;
+            dialog.parse_task = None;
+
+            if changed {
+                cx.notify();
+            }
+
+            return;
+        }
+
+        let task = cx.spawn(async move |this, cx| {
+            let (parsed, secret_count) = cx
+                .background_executor()
+                .spawn(async move {
+                    let parsed = parse_dotenv(&raw);
+
+                    let secret_count = parsed
+                        .iter()
+                        .filter(|(name, _)| is_sensitive_env_name(name))
+                        .count();
+
+                    (parsed, secret_count)
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                let Some(ProvidersSubmodal::PasteEnv(dialog)) = &mut this.submodal else {
+                    return;
+                };
+
+                if dialog.parse_seq != seq {
+                    return;
+                }
+
+                dialog.parsed = parsed;
+                dialog.secret_count = secret_count;
+                dialog.parsed_seq = seq;
+                dialog.parse_task = None;
+
+                cx.notify();
+            });
+        });
+
+        dialog.parse_task = Some(task);
     }
 
     pub(super) fn import_pasted_env(&mut self, cx: &mut Context<Self>) {
@@ -632,10 +714,15 @@ impl ProvidersSettingsPanel {
             return;
         };
 
-        let raw = dialog.textarea.read(cx).text().to_string();
         let target = dialog.target;
 
-        self.apply_dotenv_text(target, &raw, cx);
+        if dialog.parsed_seq == dialog.parse_seq {
+            self.apply_parsed_dotenv_entries(target, dialog.parsed, cx);
+        } else {
+            let raw = dialog.textarea.read(cx).text().to_string();
+
+            self.apply_dotenv_text(target, &raw, cx);
+        }
     }
 
     pub(super) fn apply_dotenv_text(
@@ -644,8 +731,15 @@ impl ProvidersSettingsPanel {
         raw: &str,
         cx: &mut Context<Self>,
     ) {
-        let parsed = parse_dotenv(raw);
+        self.apply_parsed_dotenv_entries(target, parse_dotenv(raw), cx);
+    }
 
+    fn apply_parsed_dotenv_entries(
+        &mut self,
+        target: EnvEditorTarget,
+        parsed: Vec<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
         if parsed.is_empty() {
             cx.notify();
 
@@ -1218,13 +1312,9 @@ impl ProvidersSettingsPanel {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let parsed = parse_dotenv(dialog.textarea.read(cx).text());
-        let total = parsed.len();
-
-        let secrets = parsed
-            .iter()
-            .filter(|(name, _)| is_sensitive_env_name(name))
-            .count();
+        let total = dialog.parsed.len();
+        let secrets = dialog.secret_count;
+        let parse_pending = dialog.parsed_seq != dialog.parse_seq;
 
         let entity_close = cx.entity().clone();
 
@@ -1274,7 +1364,7 @@ impl ProvidersSettingsPanel {
                         )
                         .size(UiSize::Md)
                         .primary()
-                        .disabled(total == 0)
+                        .disabled(total == 0 || parse_pending)
                         .on_click(cx.listener(
                             |this, _event, _window, cx| {
                                 this.import_pasted_env(cx);

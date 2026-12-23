@@ -20,8 +20,8 @@ pub use probe::{
     verify_provider_draft,
 };
 pub use shell::{
-    build_command_preview, format_shell_args, parse_dotenv, parse_shell_args,
-    resolve_provider_command,
+    build_command_preview, build_command_preview_from_parts, format_shell_args, parse_dotenv,
+    parse_shell_args, resolve_provider_command,
 };
 
 pub(crate) use options::find_discovered_thought_option;

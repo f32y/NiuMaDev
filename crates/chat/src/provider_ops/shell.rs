@@ -19,8 +19,32 @@ pub fn build_command_preview(provider: &ProviderConfig, global_env: &[ProviderEn
     build_command_preview_for_platform(provider, global_env, cfg!(windows))
 }
 
+/// Builds a shell launch preview directly from `options` and `provider_env` without requiring a
+/// full `ProviderConfig` clone (skipping unrelated model catalogs and metadata).
+pub fn build_command_preview_from_parts(
+    options: &ProviderOptions,
+    provider_env: &[ProviderEnvVar],
+    global_env: &[ProviderEnvVar],
+) -> String {
+    build_command_preview_parts_for_platform(options, provider_env, global_env, cfg!(windows))
+}
+
 pub(super) fn build_command_preview_for_platform(
     provider: &ProviderConfig,
+    global_env: &[ProviderEnvVar],
+    windows_shell: bool,
+) -> String {
+    build_command_preview_parts_for_platform(
+        &provider.options,
+        &provider.env,
+        global_env,
+        windows_shell,
+    )
+}
+
+fn build_command_preview_parts_for_platform(
+    options: &ProviderOptions,
+    provider_env: &[ProviderEnvVar],
     global_env: &[ProviderEnvVar],
     windows_shell: bool,
 ) -> String {
@@ -45,7 +69,7 @@ pub(super) fn build_command_preview_for_platform(
         }
     }
 
-    for entry in &provider.env {
+    for entry in provider_env {
         let name = entry.name.trim();
 
         if !entry.enabled || name.is_empty() {
@@ -64,9 +88,8 @@ pub(super) fn build_command_preview_for_platform(
         }
     }
 
-    if let Some(dir_spec) = driver_for_kind(provider.kind()).metadata().dir_field
-        && let Some(dir) = provider
-            .options
+    if let Some(dir_spec) = driver_for_kind(options.kind()).metadata().dir_field
+        && let Some(dir) = options
             .config_dir()
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -77,7 +100,7 @@ pub(super) fn build_command_preview_for_platform(
         );
     }
 
-    let (command, args) = resolve_provider_command(&provider.options);
+    let (command, args) = resolve_provider_command(options);
 
     let mut cmd_parts: Vec<String> = Vec::new();
 

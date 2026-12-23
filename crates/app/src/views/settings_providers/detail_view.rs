@@ -5,9 +5,7 @@ use gpui::{
     ParentElement, SharedString, Styled, div, px,
 };
 use nmd_chat::drivers::driver_for_kind;
-use nmd_chat::provider_ops::{
-    build_command_preview, default_mode_option_for_provider, resolve_provider_default_mode,
-};
+use nmd_chat::provider_ops::{default_mode_option_for_provider, resolve_provider_default_mode};
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::tr;
 use nmd_protocol::provider::{ProviderApiProtocol, ProviderStatusState};
@@ -609,6 +607,8 @@ impl ProvidersSettingsPanel {
                         draft.sync_api_key_redaction(false, true, cx);
 
                         draft.text_dirty = true;
+
+                        draft.bump_preview_rev();
                     }
 
                     this.flush_pending_saves(cx);
@@ -727,6 +727,7 @@ impl ProvidersSettingsPanel {
             cx.listener(|this, &checked, _window, cx| {
                 if let Some(draft) = &mut this.provider_draft {
                     draft.base.options.set_debug_log(checked);
+                    draft.bump_preview_rev();
 
                     this.save_discrete_provider_change(cx);
                 }
@@ -734,8 +735,9 @@ impl ProvidersSettingsPanel {
         ));
 
         let preview_text = self
-            .materialize_provider_draft(cx)
-            .map(|cfg| build_command_preview(&cfg, self.store.read(cx).global_env()))
+            .command_preview_cache
+            .as_ref()
+            .map(|cache| cache.preview_text.clone())
             .unwrap_or_default();
 
         let copy_preview = preview_text.clone();
@@ -749,7 +751,9 @@ impl ProvidersSettingsPanel {
                         .ghost()
                         .icon(IconName::Copy)
                         .on_click(cx.listener(move |this, _event, _window, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy_preview.clone()));
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                copy_preview.to_string(),
+                            ));
 
                             this.push_toast(
                                 ToastTone::Success,
