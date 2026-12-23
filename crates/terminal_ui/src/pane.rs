@@ -575,11 +575,12 @@ impl TerminalPane {
     }
 
     /// Copies the active selection (or the visible screen plain text if nothing is selected).
-    /// Selections touching frozen blocks or spanning > 64 rows are extracted off the UI thread.
+    /// Selections touching frozen blocks or spanning > 64 rows, and screen-copy fallbacks with
+    /// > 64 visible rows, are extracted off the UI thread.
     pub fn copy_selection_or_screen(&mut self, cx: &mut Context<Self>) -> bool {
         let frame = self.session.latest_frame();
 
-        let text = if let Some(range) = self.controller.selection {
+        if let Some(range) = self.controller.selection {
             let blocks = self.session.block_snapshot();
 
             if self.selection_needs_async_extract(range, &frame, &blocks) {
@@ -618,11 +619,40 @@ impl TerminalPane {
 
             // Reuse the validated snapshot with `LiveBlockSurface` so a concurrent freeze
             // cannot make this synchronous branch acquire a frozen `BlockRef`.
-            self.extract_live_selected_text(range, &frame, &blocks)
-                .unwrap_or_else(|| frame.plain_text())
-        } else {
-            frame.plain_text()
-        };
+            if let Some(text) = self.extract_live_selected_text(range, &frame, &blocks) {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+
+                return true;
+            }
+        }
+
+        self.copy_frame_plain_text(frame, cx)
+    }
+
+    fn copy_frame_plain_text(&self, frame: Arc<PublishedFrame>, cx: &mut Context<Self>) -> bool {
+        if frame.rows_data.is_empty() {
+            return false;
+        }
+
+        if frame.rows_data.len() > ASYNC_COPY_ROW_THRESHOLD {
+            cx.spawn(async move |_weak, cx| {
+                let text = cx
+                    .background_executor()
+                    .spawn(async move { frame.plain_text() })
+                    .await;
+
+                if !text.is_empty() {
+                    cx.update(|cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    });
+                }
+            })
+            .detach();
+
+            return true;
+        }
+
+        let text = frame.plain_text();
 
         if text.is_empty() {
             return false;

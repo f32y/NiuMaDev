@@ -2,9 +2,9 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Entity, EntityInputHandler, Focusable, KeyDownEvent, Keystroke, Modifiers, MouseButton,
-    ScrollDelta, ScrollEvent, ScrollSource, TestAppContext, TouchPhase, VisualTestContext,
-    WindowAppearance, point, px,
+    ClipboardItem, Entity, EntityInputHandler, Focusable, KeyDownEvent, Keystroke, Modifiers,
+    MouseButton, ScrollDelta, ScrollEvent, ScrollSource, TestAppContext, TouchPhase,
+    VisualTestContext, WindowAppearance, point, px,
 };
 use nmd_protocol::terminal::TerminalPromptPosition;
 use nmd_terminal::{
@@ -720,6 +720,69 @@ fn frozen_block_rows_populate_async_and_paste_command_reaches_pty(cx: &mut TestA
 
     wait_until(visual_cx, Duration::from_secs(3), |_vcx| {
         controller.written_input() == b"echo one; echo two"
+    });
+
+    session.shutdown();
+
+    drop(rt);
+}
+
+#[gpui::test]
+fn screen_copy_without_selection_offloads_tall_viewports_to_background(cx: &mut TestAppContext) {
+    let rt = build_runtime();
+
+    let config = TerminalConfig {
+        prompt_position: TerminalPromptPosition::Top,
+        command_blocks: false,
+        ..TerminalConfig::default()
+    };
+
+    let (pane, visual_cx, controller, session) = setup_pane(cx, &rt, config, false);
+
+    wait_until(visual_cx, Duration::from_secs(2), |vcx| {
+        vcx.read(|cx| pane.read(cx).cursor_ime_bounds().is_some())
+    });
+
+    // Grow the PTY past the 64-row threshold without changing the window size.
+    session.resize(PtySize {
+        cols: 40,
+        rows: 72,
+        cell_width: 8,
+        cell_height: 16,
+    });
+
+    controller.push_output(b"tall-screen-top\r\ntall-screen-bottom");
+
+    wait_until(visual_cx, Duration::from_secs(3), |_vcx| {
+        let frame = session.latest_frame();
+
+        frame.rows_data.len() > 64 && frame.plain_text().contains("tall-screen-bottom")
+    });
+
+    visual_cx.update(|_window, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("sentinel".to_string()));
+
+        let copied = pane.update(cx, |pane, cx| pane.copy_selection_or_screen(cx));
+
+        assert!(copied);
+        // The tall screen copy runs on the background executor, so the clipboard stays untouched
+        // until background tasks complete.
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("sentinel")
+        );
+    });
+
+    wait_until(visual_cx, Duration::from_secs(3), |vcx| {
+        vcx.read(|cx| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .is_some_and(|text| {
+                    text.contains("tall-screen-top") && text.contains("tall-screen-bottom")
+                })
+        })
     });
 
     session.shutdown();
