@@ -90,6 +90,7 @@ pub fn render_subagent_tree_switcher(
             || props
                 .pending_questions
                 .iter()
+                .filter(|q| q.blocks_turn())
                 .any(|q| q.subagent_id.as_ref() == Some(id))
             || props
                 .pending_url_elicitations

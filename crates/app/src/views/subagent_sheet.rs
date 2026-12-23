@@ -799,6 +799,7 @@ impl SubagentSheet {
             .chain(
                 self.pending_questions
                     .iter()
+                    .filter(|q| q.blocks_turn())
                     .map(|q| (q.subagent_id.as_ref(), q.subagent_label.as_deref())),
             )
             .chain(
@@ -919,6 +920,7 @@ impl SubagentSheet {
             || self
                 .pending_questions
                 .iter()
+                .filter(|q| q.blocks_turn())
                 .any(|q| q.subagent_id.as_ref() == Some(subagent_id))
             || self
                 .pending_url_elicitations
@@ -1096,5 +1098,119 @@ fn placeholder_summary(subagent_id: SubagentId) -> SubagentSummary {
         is_background: false,
         can_stop: false,
         has_transcript: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, WindowAppearance};
+    use nmd_i18n::{ResolvedLocale, UiLocale};
+    use nmd_protocol::chat::{QuestionPromptDeliveryMode, QuestionPromptSource};
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[gpui::test]
+    async fn subagent_sheet_ignores_async_questions_for_needs_you_banner(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_tokio::init(cx);
+            nmd_ui::init(cx, WindowAppearance::Light);
+            UiLocale::init(cx, ResolvedLocale::En);
+        });
+
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
+        let subagent_id = SubagentId::from("sa-1");
+
+        let summary = SubagentSummary {
+            subagent_id: subagent_id.clone(),
+            label: "Worker".into(),
+            status: SubagentStatus::Running,
+            ..placeholder_summary(subagent_id.clone())
+        };
+
+        let async_main = QuestionPrompt {
+            question_request_id: "async-main".into(),
+            source: QuestionPromptSource::AsyncMessage,
+            delivery_mode: QuestionPromptDeliveryMode::Async,
+            source_message_id: Some("msg-1".into()),
+            tool_call_id: None,
+            message: None,
+            questions: Vec::new(),
+            subagent_id: None,
+            subagent_label: None,
+        };
+
+        let async_subagent = QuestionPrompt {
+            question_request_id: "async-sa".into(),
+            subagent_id: Some(subagent_id.clone()),
+            subagent_label: Some("Worker".into()),
+            ..async_main.clone()
+        };
+
+        let blocking_main = QuestionPrompt {
+            question_request_id: "rpc-main".into(),
+            source: QuestionPromptSource::ElicitationForm,
+            delivery_mode: QuestionPromptDeliveryMode::Optional,
+            source_message_id: None,
+            ..async_main.clone()
+        };
+
+        let (sheet, visual) = cx.add_window_view({
+            let subagent_id = subagent_id.clone();
+            let summary = summary.clone();
+            let async_main = async_main.clone();
+            let async_subagent = async_subagent.clone();
+
+            move |_window, cx| {
+                SubagentSheet::new(
+                    SubagentSheetInit {
+                        bridge: runtime,
+                        chat_id: ChatId::from("chat-1"),
+                        subagent_id,
+                        workspace_name: "NiuMaDev".into(),
+                        workspace_root: None,
+                        image_loader: None,
+                        html_loader: None,
+                        chat_width: ChatWidthPreference::default(),
+                        frame_rate_limit: FrameRateLimit::default(),
+                        auto_load_external_images: false,
+                        window_visible: true,
+                        all_subagents: vec![summary],
+                        pending_permissions: Vec::new(),
+                        pending_questions: vec![async_main, async_subagent],
+                        pending_url_elicitations: Vec::new(),
+                    },
+                    cx,
+                )
+            }
+        });
+
+        visual.run_until_parked();
+
+        assert!(
+            visual
+                .debug_bounds("subagent-sheet-needs-you-banner")
+                .is_none()
+        );
+        assert!(!sheet.read_with(visual, |s, _| s.has_attention_for(&subagent_id)));
+
+        sheet.update(visual, |sheet, cx| {
+            sheet.sync_parent_slots(
+                vec![summary],
+                Vec::new(),
+                vec![async_main, blocking_main],
+                Vec::new(),
+                cx,
+            );
+        });
+
+        visual.run_until_parked();
+
+        assert!(
+            visual
+                .debug_bounds("subagent-sheet-needs-you-banner")
+                .is_some()
+        );
     }
 }

@@ -947,6 +947,7 @@ impl RunningItemsTrayView {
                     .as_deref()
                     .unwrap_or(&[])
                     .iter()
+                    .filter(|q| q.blocks_turn())
                     .filter_map(|q| q.subagent_id.clone()),
             )
             .collect();
@@ -1097,9 +1098,86 @@ pub fn running_tray_fingerprint(slots: &ViewSlots, subagents_docked: bool) -> Op
         p.subagent_id.hash(&mut hasher);
     }
 
-    for q in slots.pending_questions.as_deref().unwrap_or(&[]) {
+    for q in slots
+        .pending_questions
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .filter(|q| q.blocks_turn())
+    {
         q.subagent_id.hash(&mut hasher);
     }
 
     Some(hasher.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_protocol::chat::{
+        QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource, SubagentStatus,
+        SubagentSummary,
+    };
+
+    use super::*;
+
+    #[test]
+    fn running_tray_fingerprint_ignores_async_questions_but_tracks_blocking_questions() {
+        let subagent_id = SubagentId::from("sa-1");
+
+        let subagent = SubagentSummary {
+            subagent_id: subagent_id.clone(),
+            parent_subagent_id: None,
+            turn: 1,
+            label: "Worker".into(),
+            agent_type: None,
+            model: None,
+            effort: None,
+            status: SubagentStatus::Running,
+            started_at_ms: 1,
+            settled_at_ms: None,
+            tokens: None,
+            tool_count: None,
+            current_operation: None,
+            last_message: None,
+            error: None,
+            is_background: false,
+            can_stop: false,
+            has_transcript: true,
+        };
+
+        let mut slots = ViewSlots {
+            subagents: Some(vec![subagent]),
+            ..ViewSlots::default()
+        };
+
+        let baseline = running_tray_fingerprint(&slots, true);
+
+        let async_q = QuestionPrompt {
+            question_request_id: "async-1".into(),
+            source: QuestionPromptSource::AsyncMessage,
+            delivery_mode: QuestionPromptDeliveryMode::Async,
+            source_message_id: Some("msg-1".into()),
+            tool_call_id: None,
+            message: None,
+            questions: Vec::new(),
+            subagent_id: Some(subagent_id),
+            subagent_label: Some("Worker".into()),
+        };
+
+        slots.pending_questions = Some(vec![async_q.clone()]);
+
+        assert_eq!(running_tray_fingerprint(&slots, true), baseline);
+
+        let blocking_q = QuestionPrompt {
+            question_request_id: "rpc-1".into(),
+            source: QuestionPromptSource::ElicitationForm,
+            delivery_mode: QuestionPromptDeliveryMode::Optional,
+            source_message_id: None,
+            ..async_q
+        };
+
+        slots.pending_questions = Some(vec![blocking_q]);
+
+        assert_ne!(running_tray_fingerprint(&slots, true), baseline);
+    }
 }

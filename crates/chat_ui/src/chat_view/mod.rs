@@ -1007,6 +1007,7 @@ impl ChatView {
                         .as_deref()
                         .unwrap_or(&[])
                         .iter()
+                        .filter(|q| q.blocks_turn())
                         .filter_map(|q| q.subagent_id.clone()),
                 )
                 .chain(
