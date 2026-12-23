@@ -1,19 +1,16 @@
 //! `Settings -> About` panel presenting app identity and software update controls backed by
 //! `UpdaterController`.
 
-use std::env::consts::{ARCH, OS};
-use std::path::Path;
-
 use chrono::{Local, TimeZone};
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, Window, div, img, px,
+    AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, Styled, Subscription, Window, div, img, px,
 };
 use nmd_i18n::tr;
 use nmd_protocol::state::UpdateChannel;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconName, ProgressBar, SegmentOption,
-    SegmentedControl, SettingGroup, SettingRow, ToastTone, ToggleSwitch, UiSize, UiTone,
+    SegmentedControl, SettingGroup, SettingRow, ToggleSwitch, UiSize, UiTone,
 };
 use nmd_updater::UpdateDownloadProgress;
 
@@ -80,43 +77,9 @@ impl AboutSettingsPanel {
         }
     }
 
-    fn copy_system_info(&self, cx: &mut Context<Self>) {
-        let store = self.store.read(cx);
-        let update_state = self.updater.read(cx).state().clone();
-
-        let data_dir = store
-            .runtime()
-            .data_dir()
-            .map(|dir| dir.display().to_string())
-            .unwrap_or_else(|| "in-memory".to_string());
-
-        let channel = match update_state.channel {
-            UpdateChannel::Stable => "stable",
-            UpdateChannel::Nightly => "nightly",
-        };
-
-        let summary = format!(
-            "NiuMaDev {}\nPlatform: {}/{}\nUpdate Channel: {}\nData Directory: {}",
-            update_state.current_version, OS, ARCH, channel, data_dir
-        );
-
-        cx.write_to_clipboard(ClipboardItem::new_string(summary));
-
-        self.overlays.update(cx, |overlays, cx| {
-            overlays.push_toast(
-                ToastTone::Success,
-                tr!(cx, "about.system_info_copied"),
-                None,
-                cx,
-            );
-        });
-    }
-
     fn render_identity_card(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let store = self.store.read(cx);
         let update_state = self.updater.read(cx).state().clone();
-        let data_dir_path = store.runtime().data_dir().map(Path::to_path_buf);
 
         let channel_label = match update_state.channel {
             UpdateChannel::Stable => tr!(cx, "updates.channel_stable"),
@@ -128,29 +91,13 @@ impl AboutSettingsPanel {
             UpdateChannel::Nightly => UiTone::Warn,
         };
 
-        let mut actions = div()
+        let overlays_onboarding = self.overlays.clone();
+
+        let actions = div()
             .flex()
             .items_center()
             .flex_wrap()
             .gap(px(8.0))
-            .child(
-                div()
-                    .debug_selector(|| "about-copy-system-info".to_string())
-                    .child(
-                        Button::new(
-                            "about-copy-system-info-btn",
-                            tr!(cx, "about.copy_system_info"),
-                        )
-                        .size(UiSize::Sm)
-                        .secondary()
-                        .icon(IconName::Copy)
-                        .on_click(cx.listener(
-                            |this, _event, _window, cx| {
-                                this.copy_system_info(cx);
-                            },
-                        )),
-                    ),
-            )
             .child(
                 Button::new("about-view-releases-btn", tr!(cx, "about.view_releases"))
                     .size(UiSize::Sm)
@@ -171,40 +118,25 @@ impl AboutSettingsPanel {
                 .on_click(|_event, _window, cx| {
                     cx.open_url(GITHUB_THIRD_PARTY_LICENSES_URL);
                 }),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "about-rerun-onboarding".to_string())
+                    .child(
+                        Button::new(
+                            "about-rerun-onboarding-btn",
+                            tr!(cx, "about.rerun_onboarding"),
+                        )
+                        .size(UiSize::Sm)
+                        .secondary()
+                        .icon(IconName::Sparkles)
+                        .on_click(move |_event, _window, cx| {
+                            overlays_onboarding.update(cx, |overlays, cx| {
+                                overlays.open_onboarding(OnboardingMode::Rerun, cx);
+                            });
+                        }),
+                    ),
             );
-
-        if let Some(path) = data_dir_path {
-            actions = actions.child(
-                Button::new("about-open-data-dir-btn", tr!(cx, "about.open_data_dir"))
-                    .size(UiSize::Sm)
-                    .secondary()
-                    .icon(IconName::FolderOpen)
-                    .on_click(move |_event, _window, cx| {
-                        cx.reveal_path(&path);
-                    }),
-            );
-        }
-
-        let overlays_onboarding = self.overlays.clone();
-
-        actions = actions.child(
-            div()
-                .debug_selector(|| "about-rerun-onboarding".to_string())
-                .child(
-                    Button::new(
-                        "about-rerun-onboarding-btn",
-                        tr!(cx, "about.rerun_onboarding"),
-                    )
-                    .size(UiSize::Sm)
-                    .secondary()
-                    .icon(IconName::Sparkles)
-                    .on_click(move |_event, _window, cx| {
-                        overlays_onboarding.update(cx, |overlays, cx| {
-                            overlays.open_onboarding(OnboardingMode::Rerun, cx);
-                        });
-                    }),
-                ),
-        );
 
         div()
             .debug_selector(|| "settings-about-identity".to_string())

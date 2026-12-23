@@ -101,7 +101,6 @@ use super::test_support::{
     click_debug, click_debug_no_park, init_test_app, mount_main_view, mount_main_view_raw,
     pump_until, wait_for_runtime, wait_until,
 };
-use crate::app_identity::APP_VERSION;
 #[cfg(windows)]
 use crate::app_identity::{APP_WINDOWS_PACKAGE_LAYOUT, WINDOWS_EXECUTABLE_NAME};
 use crate::app_runtime::{AppRuntime, now_ms};
@@ -15395,9 +15394,7 @@ fn spawn_dynamic_mock_update_feed_server(
 }
 
 #[gpui::test]
-async fn settings_about_copies_system_info_and_persists_update_preferences(
-    cx: &mut TestAppContext,
-) {
+async fn settings_about_renders_actions_and_persists_update_preferences(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let data_path = temp_dir.path().to_path_buf();
     let bridge = AppRuntime::open_at(data_path.clone()).expect("open bridge");
@@ -15420,12 +15417,18 @@ async fn settings_about_copies_system_info_and_persists_update_preferences(
 
     assert!(visual_cx.debug_bounds("settings-about-panel").is_some());
     assert!(visual_cx.debug_bounds("settings-about-identity").is_some());
+    assert!(visual_cx.debug_bounds("about-copy-system-info").is_none());
+    assert!(visual_cx.debug_bounds("about-open-data-dir").is_none());
 
-    click_debug(visual_cx, "about-copy-system-info");
+    overlays.update(visual_cx, |overlays, cx| {
+        overlays.push_toast(nmd_ui::ToastTone::Success, "Saved", None, cx);
+    });
+
+    visual_cx.run_until_parked();
 
     let toast_bounds = visual_cx
         .debug_bounds("toast-viewport")
-        .expect("copying system info should display a toast");
+        .expect("pushing a toast should display the toast viewport");
 
     assert!(
         f32::from(toast_bounds.origin.x) > 500.0,
@@ -15436,13 +15439,6 @@ async fn settings_about_copies_system_info_and_persists_update_preferences(
             && f32::from(toast_bounds.origin.y) < TITLEBAR_HEIGHT + 40.0,
         "toast viewport should anchor at top-right below the titlebar, got {toast_bounds:?}"
     );
-
-    let clipboard_text = visual_cx
-        .update(|_w, app| app.read_from_clipboard().and_then(|item| item.text()))
-        .expect("clipboard should contain copied system info");
-
-    assert!(clipboard_text.contains("NiuMaDev"));
-    assert!(clipboard_text.contains(APP_VERSION));
 
     store.update(visual_cx, |store, cx| {
         store.set_auto_check_updates(false, cx);

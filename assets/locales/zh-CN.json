@@ -1119,11 +1119,8 @@
   },
   "about": {
     "subtitle": "原生多智能体桌面工作台",
-    "copy_system_info": "复制系统信息",
-    "system_info_copied": "已复制系统信息到剪贴板",
     "view_releases": "查看发布历史",
     "third_party_licenses": "第三方许可",
-    "open_data_dir": "打开数据目录",
     "rerun_onboarding": "重新运行初始引导",
     "version": "版本"
   },

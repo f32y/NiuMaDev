@@ -1114,7 +1114,7 @@ impl SettingsDialog {
                     .secondary()
                     .icon(IconName::FolderOpen)
                     .on_click(move |_event, _window, cx| {
-                        cx.reveal_path(&path);
+                        cx.open_with_system(&path);
                     }),
             );
         }
