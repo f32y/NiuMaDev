@@ -235,9 +235,12 @@ pub(crate) fn render_diff_quick_actions(
             tr!(cx, "chat.copy_patch"),
             theme,
             move |_event, window, cx| {
-                const ASYNC_PATCH_LINE_THRESHOLD: usize = 256;
+                const ASYNC_PATCH_LINE_THRESHOLD: usize = 64;
+                const ASYNC_PATCH_BYTE_THRESHOLD: usize = 16 * 1024;
 
-                if file_for_copy.lines.len() <= ASYNC_PATCH_LINE_THRESHOLD {
+                if file_for_copy.lines.len() <= ASYNC_PATCH_LINE_THRESHOLD
+                    && file_for_copy.total_text_bytes <= ASYNC_PATCH_BYTE_THRESHOLD
+                {
                     let patch = SharedString::from(file_for_copy.to_unified_patch());
 
                     on_copy(patch, window, cx);

@@ -47,6 +47,7 @@ pub(super) struct ChatRowCallbacks {
     pub(super) on_review_diff_footer: SharedStringHandler,
     pub(super) on_show_all_diff_files: SharedStringHandler,
     pub(super) on_toggle_diff_file: SharedStringHandler,
+    pub(super) on_copy_turn: TurnHandler,
     pub(super) on_fork_turn: TurnHandler,
     pub(super) on_toggle_subagent_group: SharedStringHandler,
     pub(super) on_toggle_subagent_card: SharedStringHandler,
@@ -159,6 +160,7 @@ impl ChatRowCallbacks {
             on_review_diff_footer: cb_update(&weak, ChatView::review_diff_footer),
             on_show_all_diff_files: cb_update(&weak, ChatView::show_all_diff_files),
             on_toggle_diff_file: cb_update(&weak, ChatView::toggle_diff_file),
+            on_copy_turn: cb_update(&weak, ChatView::copy_turn_replies),
             on_fork_turn: cb_update(&weak, |this, turn, cx| {
                 let preview = this.turn_reply_preview(turn);
                 let is_latest_turn = this.is_latest_turn(turn);

@@ -46,6 +46,7 @@ pub struct TurnFooterRenderContext<'a> {
     pub on_toggle_file: Option<KeyToggleHandler>,
     pub on_toggle_diff_body: Option<KeyToggleHandler>,
     pub on_copy: Option<CopyTextHandler>,
+    pub on_copy_turn: Option<ForkTurnHandler>,
     pub on_open_file: Option<CopyTextHandler>,
     pub on_reveal_file: Option<CopyTextHandler>,
     pub on_fork: Option<ForkTurnHandler>,
@@ -440,8 +441,8 @@ fn render_micro_action_row(
 ) -> AnyElement {
     let row_key = row.key.clone();
     let row_key_lazy = row_key.clone();
-    let copy_text = row.copy_text.clone();
-    let on_copy = ctx.on_copy.as_ref().map(Rc::clone);
+    let has_copy_text = row.has_copy_text;
+    let on_copy_turn = ctx.on_copy_turn.as_ref().map(Rc::clone);
     let on_fork = ctx.on_fork.as_ref().map(Rc::clone);
     let turn = row.turn;
     let ended_at_ms = row.ended_at_ms;
@@ -456,18 +457,16 @@ fn render_micro_action_row(
         .items_lazy(move || {
             let mut items = Vec::with_capacity(3);
 
-            if !copy_text.is_empty() {
+            if has_copy_text {
                 let mut copy_item = HoverActionItem::button(
                     format!("{row_key_lazy}-copy"),
                     IconName::Copy,
                     copy_tooltip.clone(),
                 );
 
-                if let Some(on_copy) = on_copy.as_ref().map(Rc::clone) {
-                    let text = copy_text.clone();
-
+                if let Some(on_copy_turn) = on_copy_turn.as_ref().map(Rc::clone) {
                     copy_item = copy_item.with_on_click(move |_event, window, cx| {
-                        on_copy(text.clone(), window, cx);
+                        on_copy_turn(turn, window, cx);
                     });
                 }
 

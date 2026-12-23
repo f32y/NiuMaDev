@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui::{AnyWindowHandle, Context, FollowMode, SharedString};
 use nmd_base::id::{BackgroundTaskId, TranscriptItemId};
-use nmd_chat_core::format_assistant_reply_preview;
+use nmd_chat_core::truncate_preview_text;
 use nmd_protocol::chat::{
     BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics, FileReference, QueuedPromptItem,
     ToolCallKind, ToolCallStatus, TranscriptItem, UserMessageItem, ViewOp, ViewSlotPatch,
@@ -294,21 +294,96 @@ impl ChatView {
     }
 
     pub(super) fn turn_reply_preview(&self, turn: u32) -> Option<SharedString> {
-        let footer_text = self
+        let preview = self
             .grouper
             .rows()
             .iter()
             .rev()
             .find_map(|row| match row.as_ref() {
-                PreparedRow::TurnFooter(footer)
-                    if footer.turn == turn && !footer.copy_text.is_empty() =>
-                {
-                    Some(footer.copy_text.as_ref())
+                PreparedRow::AssistantMarkdown(assistant) if assistant.turn == turn => {
+                    assistant.preview_text.as_deref()
                 }
                 _ => None,
             })?;
 
-        format_assistant_reply_preview(footer_text, 120).map(SharedString::from)
+        let truncated = truncate_preview_text(preview, 120);
+
+        (!truncated.is_empty()).then(|| SharedString::from(truncated))
+    }
+
+    /// Joins and copies all assistant reply text belonging to `turn`, offloading large
+    /// (>64-line or >16 KiB) merges to the background executor so footer clicks stay responsive.
+    pub(super) fn copy_turn_replies(&mut self, turn: u32, cx: &mut Context<Self>) {
+        const SYNC_COPY_MAX_LINES: usize = 64;
+        const SYNC_COPY_MAX_BYTES: usize = 16 * 1024;
+
+        let parts: Vec<&str> = self
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                TranscriptItem::AssistantMessage(msg)
+                    if msg.turn == turn && !msg.text.is_empty() =>
+                {
+                    Some(msg.text.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+
+        if parts.is_empty() {
+            return;
+        }
+
+        let total_bytes: usize = parts.iter().map(|part| part.len()).sum();
+
+        let within_sync_budget = total_bytes <= SYNC_COPY_MAX_BYTES && {
+            let mut lines = 0usize;
+
+            for part in &parts {
+                for _ in part.lines() {
+                    lines += 1;
+
+                    if lines > SYNC_COPY_MAX_LINES {
+                        break;
+                    }
+                }
+
+                if lines > SYNC_COPY_MAX_LINES {
+                    break;
+                }
+            }
+
+            lines <= SYNC_COPY_MAX_LINES
+        };
+
+        if within_sync_budget {
+            let joined = if parts.len() == 1 {
+                SharedString::from(parts[0].to_string())
+            } else {
+                SharedString::from(parts.join("\n\n"))
+            };
+
+            cx.emit(ChatViewEvent::CopyText(joined));
+            cx.emit(ChatViewEvent::FocusComposer);
+
+            return;
+        }
+
+        let owned_parts: Vec<String> = parts.into_iter().map(str::to_owned).collect();
+
+        let bg_task = cx
+            .background_executor()
+            .spawn(async move { SharedString::from(owned_parts.join("\n\n")) });
+
+        cx.spawn(async move |this, cx| {
+            let joined = bg_task.await;
+
+            let _ = this.update(cx, |_this, cx| {
+                cx.emit(ChatViewEvent::CopyText(joined));
+                cx.emit(ChatViewEvent::FocusComposer);
+            });
+        })
+        .detach();
     }
 
     pub(super) fn is_latest_turn(&self, turn: u32) -> bool {

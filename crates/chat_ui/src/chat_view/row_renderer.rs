@@ -445,6 +445,7 @@ impl ChatView {
                     on_toggle_file: Some(Rc::clone(&cbs.on_toggle_diff_file)),
                     on_toggle_diff_body: Some(Rc::clone(&cbs.on_toggle_diff_body)),
                     on_copy: Some(Rc::clone(&cbs.on_copy_text)),
+                    on_copy_turn: Some(Rc::clone(&cbs.on_copy_turn)),
                     on_open_file: Some(Rc::clone(&cbs.on_open_file)),
                     on_reveal_file: Some(Rc::clone(&cbs.on_reveal_file)),
                     on_fork: (!self.compact_subagent_mode).then(|| Rc::clone(&cbs.on_fork_turn)),

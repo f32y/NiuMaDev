@@ -305,7 +305,7 @@ fn grouper_merges_work_groups_and_aggregates_turn_diffs() {
             assert_eq!(footer.diff_files.len(), 1);
             assert_eq!(footer.total_added, 2);
             assert_eq!(footer.total_deleted, 1);
-            assert!(footer.copy_text.contains("Updated"));
+            assert!(footer.has_copy_text);
         }
         other => panic!("expected TurnFooter at row 4, got {other:?}"),
     }

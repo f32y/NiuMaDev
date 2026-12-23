@@ -149,7 +149,7 @@ pub struct TurnInterruptedRow {
 pub struct TurnFooterRow {
     pub key: SharedString,
     pub turn: u32,
-    pub copy_text: SharedString,
+    pub has_copy_text: bool,
     pub diff_files: Vec<FileDiffSummary>,
     pub total_added: usize,
     pub total_deleted: usize,

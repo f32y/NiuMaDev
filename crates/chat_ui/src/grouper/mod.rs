@@ -1040,8 +1040,7 @@ impl TranscriptGrouper {
         let mut fork_item_was_last_in_turn = false;
         let mut index = 0usize;
         let mut current_turn: Option<u32> = None;
-        let mut turn_copy_parts: Vec<&str> = Vec::new();
-        let mut turn_copy_versions: Vec<u64> = Vec::new();
+        let mut turn_has_copy_text = false;
         let mut turn_diffs: Vec<&ToolDiff> = Vec::new();
         let mut turn_diff_versions: Vec<(u64, usize)> = Vec::new();
         let mut turn_diff_indices: FxHashMap<&str, usize> = FxHashMap::default();
@@ -1055,15 +1054,14 @@ impl TranscriptGrouper {
         let flush_turn_footer = |next_cached: &mut Vec<CachedRow>,
                                  prev_by_key: &PrevRowsByKey,
                                  turn: u32,
-                                 copy_parts: &mut Vec<&str>,
-                                 copy_versions: &mut Vec<u64>,
+                                 has_copy_text: &mut bool,
                                  diffs: &mut Vec<&ToolDiff>,
                                  diff_versions: &mut Vec<(u64, usize)>,
                                  diff_indices: &mut FxHashMap<&str, usize>,
                                  ended_at_ms: u64,
                                  duration_ms: Option<u64>,
                                  outcome: Option<TurnOutcome>| {
-            if copy_parts.is_empty() && diffs.is_empty() {
+            if !*has_copy_text && diffs.is_empty() {
                 return;
             }
 
@@ -1072,21 +1070,16 @@ impl TranscriptGrouper {
             let mut hasher = DefaultHasher::new();
 
             turn.hash(&mut hasher);
+            has_copy_text.hash(&mut hasher);
             ended_at_ms.hash(&mut hasher);
             duration_ms.hash(&mut hasher);
             outcome.hash(&mut hasher);
 
             if use_versions {
                 1u8.hash(&mut hasher);
-                copy_versions.hash(&mut hasher);
                 diff_versions.hash(&mut hasher);
             } else {
                 0u8.hash(&mut hasher);
-
-                for part in copy_parts.iter() {
-                    part.hash(&mut hasher);
-                }
-
                 diffs.len().hash(&mut hasher);
 
                 for diff in diffs.iter() {
@@ -1095,6 +1088,7 @@ impl TranscriptGrouper {
             }
 
             let fp = hasher.finish();
+            let row_has_copy_text = *has_copy_text;
 
             let cached = reuse_or_build(key, fp, prev_by_key, |key| {
                 let mut total_added = 0usize;
@@ -1113,7 +1107,7 @@ impl TranscriptGrouper {
                 PreparedRow::TurnFooter(TurnFooterRow {
                     key: key.clone(),
                     turn,
-                    copy_text: SharedString::from(copy_parts.join("\n\n")),
+                    has_copy_text: row_has_copy_text,
                     diff_files: files,
                     total_added,
                     total_deleted,
@@ -1123,8 +1117,8 @@ impl TranscriptGrouper {
                 })
             });
 
-            copy_parts.clear();
-            copy_versions.clear();
+            *has_copy_text = false;
+
             diffs.clear();
             diff_versions.clear();
             diff_indices.clear();
@@ -1144,8 +1138,7 @@ impl TranscriptGrouper {
                         &mut next_cached,
                         &prev_by_key,
                         prev_turn,
-                        &mut turn_copy_parts,
-                        &mut turn_copy_versions,
+                        &mut turn_has_copy_text,
                         &mut turn_diffs,
                         &mut turn_diff_versions,
                         &mut turn_diff_indices,
@@ -1158,8 +1151,8 @@ impl TranscriptGrouper {
                         fork_boundary_pos = Some(next_cached.len());
                     }
                 } else {
-                    turn_copy_parts.clear();
-                    turn_copy_versions.clear();
+                    turn_has_copy_text = false;
+
                     turn_diffs.clear();
                     turn_diff_versions.clear();
                     turn_diff_indices.clear();
@@ -1209,11 +1202,7 @@ impl TranscriptGrouper {
                     }
 
                     if !msg.text.is_empty() {
-                        turn_copy_parts.push(msg.text.as_str());
-
-                        if let Some(ver) = item_version {
-                            turn_copy_versions.push(ver);
-                        }
+                        turn_has_copy_text = true;
                     }
 
                     let has_images = msg.images.as_ref().is_some_and(|imgs| !imgs.is_empty());
@@ -1477,8 +1466,7 @@ impl TranscriptGrouper {
                         &mut next_cached,
                         &prev_by_key,
                         status.turn,
-                        &mut turn_copy_parts,
-                        &mut turn_copy_versions,
+                        &mut turn_has_copy_text,
                         &mut turn_diffs,
                         &mut turn_diff_versions,
                         &mut turn_diff_indices,
@@ -1528,8 +1516,7 @@ impl TranscriptGrouper {
                 &mut next_cached,
                 &prev_by_key,
                 last_turn,
-                &mut turn_copy_parts,
-                &mut turn_copy_versions,
+                &mut turn_has_copy_text,
                 &mut turn_diffs,
                 &mut turn_diff_versions,
                 &mut turn_diff_indices,
