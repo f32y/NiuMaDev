@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, ClickEvent, EntityId, FontStyle, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, SharedString,
+    InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, Pixels, SharedString,
     StatefulInteractiveElement, StrikethroughStyle, Styled, StyledImage, StyledText,
     UnderlineStyle, Window, div, img, px, transparent_black,
 };
@@ -212,53 +212,27 @@ fn render_markdown_block(
             content_digest,
             collapsed_digest,
         } => {
+            let input = CodeBlockInput {
+                language: language.as_ref(),
+                code,
+                collapsed_preview: collapsed_preview.as_ref(),
+                content_digest: *content_digest,
+                collapsed_digest: *collapsed_digest,
+                line_count: *line_count,
+                is_closed: *is_closed,
+                block_idx,
+                fade,
+            };
+
             if *is_closed && is_mermaid_language(language.as_ref()) {
-                render_mermaid_block(
-                    code,
-                    collapsed_preview.as_ref(),
-                    *content_digest,
-                    *collapsed_digest,
-                    *line_count,
-                    block_idx,
-                    ctx,
-                    theme,
-                    pending,
-                    cx,
-                )
+                render_mermaid_block(input, ctx, theme, pending, cx)
             } else if *is_closed
                 && is_html_language(language.as_ref())
                 && ctx.on_html_preview_action.is_some()
             {
-                render_html_code_block(
-                    language.as_ref(),
-                    code,
-                    collapsed_preview.as_ref(),
-                    *content_digest,
-                    *collapsed_digest,
-                    *line_count,
-                    block_idx,
-                    fade,
-                    ctx,
-                    theme,
-                    pending.highlights,
-                    cx,
-                )
+                render_html_code_block(input, ctx, theme, pending.highlights, cx)
             } else {
-                render_code_block(
-                    language.as_ref(),
-                    code,
-                    collapsed_preview.as_ref(),
-                    *content_digest,
-                    *collapsed_digest,
-                    *line_count,
-                    *is_closed,
-                    block_idx,
-                    fade,
-                    ctx,
-                    theme,
-                    pending.highlights,
-                    cx,
-                )
+                render_code_block(input, ctx, theme, pending.highlights, cx)
             }
         }
         MarkdownBlock::MathBlock {
@@ -417,16 +391,18 @@ fn render_markdown_block(
             authored_width_px,
             authored_height_px,
         } => render_markdown_image(
-            alt,
-            src,
-            *src_digest,
-            dark_src.as_ref(),
-            *dark_src_digest,
-            light_src.as_ref(),
-            *light_src_digest,
+            MarkdownImageInput {
+                alt,
+                src,
+                src_digest: *src_digest,
+                dark_src: dark_src.as_ref(),
+                dark_src_digest: *dark_src_digest,
+                light_src: light_src.as_ref(),
+                light_src_digest: *light_src_digest,
+                authored_width_px: *authored_width_px,
+                authored_height_px: *authored_height_px,
+            },
             href.as_ref(),
-            *authored_width_px,
-            *authored_height_px,
             block_idx,
             ctx,
             theme,
@@ -445,19 +421,36 @@ fn render_markdown_block(
     }
 }
 
-fn select_themed_image_src<'a>(
+#[derive(Clone, Copy)]
+struct ImageResolveEnv<'a> {
+    row_key: &'a str,
+    workspace_root: Option<&'a str>,
+    is_dark: bool,
+    auto_load_external_images: bool,
+    markdown_view_toggles: Option<&'a HashSet<SharedString>>,
+}
+
+#[derive(Clone, Copy)]
+struct MarkdownImageInput<'a> {
+    alt: &'a SharedString,
     src: &'a SharedString,
     src_digest: Option<ContentDigest>,
     dark_src: Option<&'a SharedString>,
     dark_src_digest: Option<ContentDigest>,
     light_src: Option<&'a SharedString>,
     light_src_digest: Option<ContentDigest>,
+    authored_width_px: Option<u32>,
+    authored_height_px: Option<u32>,
+}
+
+fn select_themed_image_src<'a>(
+    input: &MarkdownImageInput<'a>,
     is_dark: bool,
 ) -> (&'a SharedString, Option<ContentDigest>) {
     let (themed, themed_digest) = if is_dark {
-        (dark_src, dark_src_digest)
+        (input.dark_src, input.dark_src_digest)
     } else {
-        (light_src, light_src_digest)
+        (input.light_src, input.light_src_digest)
     };
 
     if let Some(candidate) = themed
@@ -466,7 +459,7 @@ fn select_themed_image_src<'a>(
         return (candidate, themed_digest);
     }
 
-    (src, src_digest)
+    (input.src, input.src_digest)
 }
 
 #[derive(Clone)]
@@ -484,61 +477,40 @@ pub(crate) struct MessageImageBundle {
     pub resolved_blocks: FxHashMap<usize, ResolvedMarkdownImage>,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn resolve_markdown_image(
-    row_key: &str,
+    env: ImageResolveEnv<'_>,
     block_idx: usize,
-    alt: &SharedString,
-    src: &SharedString,
-    src_digest: Option<ContentDigest>,
-    dark_src: Option<&SharedString>,
-    dark_src_digest: Option<ContentDigest>,
-    light_src: Option<&SharedString>,
-    light_src_digest: Option<ContentDigest>,
-    authored_width_px: Option<u32>,
-    authored_height_px: Option<u32>,
-    workspace_root: Option<&str>,
-    is_dark: bool,
-    auto_load_external_images: bool,
-    markdown_view_toggles: Option<&HashSet<SharedString>>,
+    input: MarkdownImageInput<'_>,
 ) -> ResolvedMarkdownImage {
-    let (effective_src, effective_digest) = select_themed_image_src(
-        src,
-        src_digest,
-        dark_src,
-        dark_src_digest,
-        light_src,
-        light_src_digest,
-        is_dark,
-    );
+    let (effective_src, effective_digest) = select_themed_image_src(&input, env.is_dark);
 
-    match classify_markdown_image_shared(effective_src, effective_digest, workspace_root) {
+    match classify_markdown_image_shared(effective_src, effective_digest, env.workspace_root) {
         Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile { path }))
             if !is_previewable_image_path(path.as_ref()) =>
         {
             ResolvedMarkdownImage::LocalFileLink { path }
         }
         Some(MarkdownImageTarget::Local(source)) => {
-            let alt_opt = (!alt.trim().is_empty()).then(|| alt.clone());
+            let alt_opt = (!input.alt.trim().is_empty()).then(|| input.alt.clone());
 
             ResolvedMarkdownImage::Inline(
                 ImageGalleryItem::from_source(source, alt_opt)
-                    .with_authored_size(authored_width_px, authored_height_px),
+                    .with_authored_size(input.authored_width_px, input.authored_height_px),
             )
         }
         Some(MarkdownImageTarget::ExternalUrl(img_url)) => {
-            let approved = auto_load_external_images
-                || markdown_view_toggles.is_some_and(|set| {
-                    set.contains(&external_image_toggle_key(row_key, block_idx))
+            let approved = env.auto_load_external_images
+                || env.markdown_view_toggles.is_some_and(|set| {
+                    set.contains(&external_image_toggle_key(env.row_key, block_idx))
                 });
 
             if approved {
-                let alt_opt = (!alt.trim().is_empty()).then(|| alt.clone());
+                let alt_opt = (!input.alt.trim().is_empty()).then(|| input.alt.clone());
                 let source = ImageSourceRef::RemoteUrl { url: img_url };
 
                 ResolvedMarkdownImage::Inline(
                     ImageGalleryItem::from_source(source, alt_opt)
-                        .with_authored_size(authored_width_px, authored_height_px),
+                        .with_authored_size(input.authored_width_px, input.authored_height_px),
                 )
             } else {
                 ResolvedMarkdownImage::ExternalCard { img_url }
@@ -562,21 +534,19 @@ pub(crate) fn collect_message_image_gallery<'a>(
     auto_load_external_images: bool,
     markdown_view_toggles: Option<&HashSet<SharedString>>,
 ) -> Option<MessageImageBundle> {
+    let env = ImageResolveEnv {
+        row_key,
+        workspace_root,
+        is_dark,
+        auto_load_external_images,
+        markdown_view_toggles,
+    };
+
     let mut items: Vec<ImageGalleryItem> = Vec::new();
     let mut resolved_blocks: FxHashMap<usize, ResolvedMarkdownImage> = FxHashMap::default();
 
     for (block_idx, block) in blocks.enumerate() {
-        collect_block_gallery_images(
-            row_key,
-            block_idx,
-            block,
-            workspace_root,
-            is_dark,
-            auto_load_external_images,
-            markdown_view_toggles,
-            &mut items,
-            &mut resolved_blocks,
-        );
+        collect_block_gallery_images(env, block_idx, block, &mut items, &mut resolved_blocks);
     }
 
     for blob in extra_blobs {
@@ -600,15 +570,10 @@ pub(crate) fn collect_message_image_gallery<'a>(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn collect_block_gallery_images(
-    row_key: &str,
+    env: ImageResolveEnv<'_>,
     block_idx: usize,
     block: &MarkdownBlock,
-    workspace_root: Option<&str>,
-    is_dark: bool,
-    auto_load_external_images: bool,
-    markdown_view_toggles: Option<&HashSet<SharedString>>,
     out: &mut Vec<ImageGalleryItem>,
     resolved_blocks: &mut FxHashMap<usize, ResolvedMarkdownImage>,
 ) {
@@ -626,21 +591,19 @@ fn collect_block_gallery_images(
             ..
         } => {
             let resolved = resolve_markdown_image(
-                row_key,
+                env,
                 block_idx,
-                alt,
-                src,
-                *src_digest,
-                dark_src.as_ref(),
-                *dark_src_digest,
-                light_src.as_ref(),
-                *light_src_digest,
-                *authored_width_px,
-                *authored_height_px,
-                workspace_root,
-                is_dark,
-                auto_load_external_images,
-                markdown_view_toggles,
+                MarkdownImageInput {
+                    alt,
+                    src,
+                    src_digest: *src_digest,
+                    dark_src: dark_src.as_ref(),
+                    dark_src_digest: *dark_src_digest,
+                    light_src: light_src.as_ref(),
+                    light_src_digest: *light_src_digest,
+                    authored_width_px: *authored_width_px,
+                    authored_height_px: *authored_height_px,
+                },
             );
 
             if let ResolvedMarkdownImage::Inline(ref item) = resolved
@@ -654,13 +617,9 @@ fn collect_block_gallery_images(
         MarkdownBlock::BlockQuote(children) => {
             for (idx, child) in children.iter().enumerate() {
                 collect_block_gallery_images(
-                    row_key,
+                    env,
                     blockquote_child_block_idx(block_idx, idx),
                     child,
-                    workspace_root,
-                    is_dark,
-                    auto_load_external_images,
-                    markdown_view_toggles,
                     out,
                     resolved_blocks,
                 );
@@ -670,13 +629,9 @@ fn collect_block_gallery_images(
             for (item_idx, item) in items.iter().enumerate() {
                 for (child_idx, child) in item.children.iter().enumerate() {
                     collect_block_gallery_images(
-                        row_key,
+                        env,
                         list_item_child_block_idx(block_idx, item_idx, child_idx),
                         child,
-                        workspace_root,
-                        is_dark,
-                        auto_load_external_images,
-                        markdown_view_toggles,
                         out,
                         resolved_blocks,
                     );
@@ -687,13 +642,9 @@ fn collect_block_gallery_images(
             for (item_idx, note) in notes.iter().enumerate() {
                 for (child_idx, child) in note.blocks.iter().enumerate() {
                     collect_block_gallery_images(
-                        row_key,
+                        env,
                         footnote_child_block_idx(block_idx, item_idx, child_idx),
                         child,
-                        workspace_root,
-                        is_dark,
-                        auto_load_external_images,
-                        markdown_view_toggles,
                         out,
                         resolved_blocks,
                     );
@@ -704,44 +655,31 @@ fn collect_block_gallery_images(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_markdown_image(
-    alt: &SharedString,
-    src: &SharedString,
-    src_digest: Option<ContentDigest>,
-    dark_src: Option<&SharedString>,
-    dark_src_digest: Option<ContentDigest>,
-    light_src: Option<&SharedString>,
-    light_src_digest: Option<ContentDigest>,
+    input: MarkdownImageInput<'_>,
     href: Option<&SharedString>,
-    authored_width_px: Option<u32>,
-    authored_height_px: Option<u32>,
     block_idx: usize,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
     pending_images: &mut Vec<ImageDecodeRequest>,
     cx: &App,
 ) -> AnyElement {
+    let alt = input.alt;
+
     let resolved = ctx
         .resolved_markdown_images
         .and_then(|map| map.get(&block_idx).cloned())
         .unwrap_or_else(|| {
             resolve_markdown_image(
-                ctx.row_key,
+                ImageResolveEnv {
+                    row_key: ctx.row_key,
+                    workspace_root: ctx.workspace_root,
+                    is_dark: theme.is_dark(),
+                    auto_load_external_images: ctx.auto_load_external_images,
+                    markdown_view_toggles: ctx.markdown_view_toggles,
+                },
                 block_idx,
-                alt,
-                src,
-                src_digest,
-                dark_src,
-                dark_src_digest,
-                light_src,
-                light_src_digest,
-                authored_width_px,
-                authored_height_px,
-                ctx.workspace_root,
-                theme.is_dark(),
-                ctx.auto_load_external_images,
-                ctx.markdown_view_toggles,
+                input,
             )
         });
 
@@ -804,16 +742,9 @@ fn render_markdown_image(
                 .child(div().min_w_0().truncate().child(target_url.clone()));
 
             if let Some(on_open_url) = ctx.on_open_url.as_ref().map(Rc::clone) {
-                link_chip = link_chip
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |_event: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-
-                        on_open_url(target_url.clone(), window, cx);
-                    });
+                link_chip = attach_stop_prop_click(link_chip, move |window, cx| {
+                    on_open_url(target_url.clone(), window, cx);
+                });
             }
 
             div()
@@ -863,29 +794,15 @@ fn render_markdown_image(
             {
                 let target_url = link_href.clone();
 
-                chip = chip
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |_event: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-
-                        on_open_url(target_url.clone(), window, cx);
-                    });
+                chip = attach_stop_prop_click(chip, move |window, cx| {
+                    on_open_url(target_url.clone(), window, cx);
+                });
             } else if let Some(on_open_file) = ctx.on_open_file.as_ref().map(Rc::clone) {
                 let target_path = path.clone();
 
-                chip = chip
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |_event: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-
-                        on_open_file(target_path.clone(), window, cx);
-                    });
+                chip = attach_stop_prop_click(chip, move |window, cx| {
+                    on_open_file(target_path.clone(), window, cx);
+                });
             }
 
             div()
@@ -927,33 +844,29 @@ fn render_markdown_image(
                 let toggle_key = external_image_toggle_key(ctx.row_key, block_idx);
                 let accent_soft = theme.accent_soft;
 
-                let load_btn = div()
-                    .id(load_btn_id)
-                    .debug_selector(move || load_debug_id.to_string())
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .px(px(8.0))
-                    .py(px(3.0))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(theme.border_subtle)
-                    .bg(theme.bg_control)
-                    .cursor_pointer()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.accent)
-                    .hover(move |s| s.bg(accent_soft))
-                    .child(tr!(cx, "lightbox.load_image"))
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |_event: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-
+                let load_btn = attach_stop_prop_click(
+                    div()
+                        .id(load_btn_id)
+                        .debug_selector(move || load_debug_id.to_string())
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(theme.border_subtle)
+                        .bg(theme.bg_control)
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.accent)
+                        .hover(move |s| s.bg(accent_soft))
+                        .child(tr!(cx, "lightbox.load_image")),
+                    move |window, cx| {
                         on_toggle_view(toggle_key.clone(), window, cx);
-                    });
+                    },
+                );
 
                 actions = actions.child(load_btn);
             }
@@ -1029,16 +942,9 @@ fn render_markdown_image(
                 .child(actions);
 
             if let Some(on_open_url) = ctx.on_open_url.as_ref().map(Rc::clone) {
-                card = card
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |_event: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-
-                        on_open_url(target_url.clone(), window, cx);
-                    });
+                card = attach_stop_prop_click(card, move |window, cx| {
+                    on_open_url(target_url.clone(), window, cx);
+                });
             }
 
             card.into_any_element()
@@ -1306,56 +1212,41 @@ fn style_for_inline_span(kind: &InlineSpanKind, theme: &Theme) -> HighlightStyle
 }
 
 fn merge_highlight_style(mut base: HighlightStyle, overlay: HighlightStyle) -> HighlightStyle {
-    if overlay.color.is_some() {
-        base.color = overlay.color;
-    }
-
-    if overlay.font_weight.is_some() {
-        base.font_weight = overlay.font_weight;
-    }
-
-    if overlay.font_style.is_some() {
-        base.font_style = overlay.font_style;
-    }
-
-    if overlay.background_color.is_some() {
-        base.background_color = overlay.background_color;
-    }
-
-    if overlay.underline.is_some() {
-        base.underline = overlay.underline;
-    }
-
-    if overlay.strikethrough.is_some() {
-        base.strikethrough = overlay.strikethrough;
-    }
-
-    if overlay.fade_out.is_some() {
-        base.fade_out = overlay.fade_out;
-    }
+    base.color = overlay.color.or(base.color);
+    base.font_weight = overlay.font_weight.or(base.font_weight);
+    base.font_style = overlay.font_style.or(base.font_style);
+    base.background_color = overlay.background_color.or(base.background_color);
+    base.underline = overlay.underline.or(base.underline);
+    base.strikethrough = overlay.strikethrough.or(base.strikethrough);
+    base.fade_out = overlay.fade_out.or(base.fade_out);
 
     base
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_code_block(
-    language: Option<&SharedString>,
-    code: &SharedString,
-    collapsed_preview: Option<&SharedString>,
+#[derive(Clone, Copy)]
+struct CodeBlockInput<'a> {
+    language: Option<&'a SharedString>,
+    code: &'a SharedString,
+    collapsed_preview: Option<&'a SharedString>,
     content_digest: ContentDigest,
     collapsed_digest: Option<ContentDigest>,
     line_count: usize,
     is_closed: bool,
     block_idx: usize,
-    fade: Option<StreamFadeBinding<'_>>,
+    fade: Option<StreamFadeBinding<'a>>,
+}
+
+fn render_code_block(
+    input: CodeBlockInput<'_>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
     pending_highlights: &mut Vec<HighlightRequest>,
     cx: &App,
 ) -> AnyElement {
-    let block_key = code_block_key(ctx.row_key, block_idx);
+    let block_key = code_block_key(ctx.row_key, input.block_idx);
 
-    let lang_label = language
+    let lang_label = input
+        .language
         .cloned()
         .unwrap_or_else(|| SharedString::from("text"));
 
@@ -1370,7 +1261,7 @@ fn render_code_block(
 
     let copy_btn = render_code_copy_button(
         SharedString::from(format!("{block_key}-copy")),
-        code.clone(),
+        input.code.clone(),
         false,
         ctx,
         theme,
@@ -1378,83 +1269,35 @@ fn render_code_block(
     );
 
     let header_actions = render_code_header_actions(wrap_btn, copy_btn);
+    let code_body = render_code_body_section(input, "scroll", ctx, theme, pending_highlights, cx);
+    let header = render_code_card_header(px(32.0), None, None, lang_label, header_actions, theme);
 
-    let code_body = render_code_body_section(
-        language,
-        code,
-        collapsed_preview,
-        content_digest,
-        collapsed_digest,
-        line_count,
-        is_closed,
-        block_idx,
-        "scroll",
-        fade,
-        ctx,
+    render_card_shell(
+        theme.bg_code,
+        None,
+        Some(header),
+        code_body.body,
+        code_body.footer,
         theme,
-        pending_highlights,
-        cx,
-    );
-
-    let mut card = div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_code)
-        .overflow_hidden()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .h(px(32.0))
-                .px(px(12.0))
-                .border_b_1()
-                .border_color(theme.border_subtle)
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_muted)
-                        .child(lang_label),
-                )
-                .child(header_actions),
-        )
-        .child(code_body.body);
-
-    if let Some(footer) = code_body.footer {
-        card = card.child(footer);
-    }
-
-    card.into_any_element()
+    )
 }
 
 /// Renders a closed Markdown ```` ```html ```` code block that defaults to syntax-highlighted
 /// source code (zero WebView loaded) with a manual `Code | Preview` toggle pill.
-#[allow(clippy::too_many_arguments)]
 fn render_html_code_block(
-    language: Option<&SharedString>,
-    code: &SharedString,
-    collapsed_preview: Option<&SharedString>,
-    content_digest: ContentDigest,
-    collapsed_digest: Option<ContentDigest>,
-    line_count: usize,
-    block_idx: usize,
-    fade: Option<StreamFadeBinding<'_>>,
+    input: CodeBlockInput<'_>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
     pending_highlights: &mut Vec<HighlightRequest>,
     cx: &App,
 ) -> AnyElement {
+    let block_idx = input.block_idx;
     let preview_key = SharedString::from(format!("{}-md-html-{block_idx}", ctx.row_key));
     let code_key = code_block_key(ctx.row_key, block_idx);
     let show_preview = ctx.has_view_toggle(&preview_key);
-    let hover_bg = theme.bg_control_hover;
 
-    let lang_label = language
+    let lang_label = input
+        .language
         .cloned()
         .unwrap_or_else(|| SharedString::new_static("html"));
 
@@ -1491,7 +1334,7 @@ fn render_html_code_block(
 
                 let source = HtmlFrameSource::MarkdownCode {
                     title: lang_label.clone(),
-                    code: code.clone(),
+                    code: input.code.clone(),
                     initial_height: MARKDOWN_HTML_INITIAL_HEIGHT,
                 };
 
@@ -1509,21 +1352,11 @@ fn render_html_code_block(
         theme,
     );
 
-    let mode_tabs = div()
-        .flex()
-        .items_center()
-        .gap(px(2.0))
-        .p(px(2.0))
-        .rounded(px(7.0))
-        .bg(theme.bg_canvas)
-        .border_1()
-        .border_color(theme.border_subtle)
-        .child(code_tab)
-        .child(preview_tab);
+    let mode_tabs = render_mode_tab_group(code_tab, preview_tab, theme);
 
     let copy_btn = render_code_copy_button(
         SharedString::from(format!("{code_key}-copy")),
-        code.clone(),
+        input.code.clone(),
         show_preview,
         ctx,
         theme,
@@ -1544,45 +1377,28 @@ fn render_html_code_block(
         if is_ready && let Some(handler) = ctx.on_html_preview_action.as_ref().map(Rc::clone) {
             let reload_key = preview_key.clone();
 
-            right_controls = right_controls.child(
-                div()
-                    .id(SharedString::from(format!("{preview_key}-reload")))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(22.0))
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
-                    .tooltip(tooltip_text(tr!(cx, "html_preview.reload")))
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |_event: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-
-                        handler(
-                            HtmlPreviewAction::Reload {
-                                key: reload_key.clone(),
-                            },
-                            window,
-                            cx,
-                        );
-                    })
-                    .child(
-                        Icon::new(IconName::RotateCcw)
-                            .size(px(12.5))
-                            .color(theme.fg_muted),
-                    ),
-            );
+            right_controls = right_controls.child(render_header_icon_button(
+                SharedString::from(format!("{preview_key}-reload")),
+                IconName::RotateCcw,
+                tr!(cx, "html_preview.reload"),
+                Some(Rc::new(move |window, cx| {
+                    handler(
+                        HtmlPreviewAction::Reload {
+                            key: reload_key.clone(),
+                        },
+                        window,
+                        cx,
+                    );
+                })),
+                theme,
+            ));
         }
 
         right_controls = right_controls.child(copy_btn);
 
         let retry_source = HtmlFrameSource::MarkdownCode {
             title: lang_label.clone(),
-            code: code.clone(),
+            code: input.code.clone(),
             initial_height: MARKDOWN_HTML_INITIAL_HEIGHT,
         };
 
@@ -1596,44 +1412,16 @@ fn render_html_code_block(
             cx,
         );
 
-        return div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_canvas)
-            .overflow_hidden()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .h(px(34.0))
-                    .px(px(12.0))
-                    .bg(theme.bg_panel)
-                    .border_b_1()
-                    .border_color(theme.border_subtle)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_muted)
-                            .child(
-                                Icon::new(IconName::Globe)
-                                    .size(px(12.5))
-                                    .color(theme.accent),
-                            )
-                            .child(lang_label),
-                    )
-                    .child(right_controls),
-            )
-            .child(body)
-            .into_any_element();
+        let header = render_code_card_header(
+            px(34.0),
+            Some(theme.bg_panel),
+            Some((IconName::Globe, theme.accent)),
+            lang_label,
+            right_controls.into_any_element(),
+            theme,
+        );
+
+        return render_card_shell(theme.bg_canvas, None, Some(header), body, None, theme);
     }
 
     let wrap_btn = render_code_wrap_button(
@@ -1648,88 +1436,74 @@ fn render_html_code_block(
     right_controls = right_controls.child(render_code_header_actions(wrap_btn, copy_btn));
 
     let code_body = render_code_body_section(
-        language,
-        code,
-        collapsed_preview,
-        content_digest,
-        collapsed_digest,
-        line_count,
-        true,
-        block_idx,
+        CodeBlockInput {
+            is_closed: true,
+            ..input
+        },
         "scroll",
-        fade,
         ctx,
         theme,
         pending_highlights,
         cx,
     );
 
-    let mut card = div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_code)
-        .overflow_hidden()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .h(px(34.0))
-                .px(px(12.0))
-                .border_b_1()
-                .border_color(theme.border_subtle)
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_muted)
-                        .child(lang_label),
-                )
-                .child(right_controls),
-        )
-        .child(code_body.body);
+    let header = render_code_card_header(
+        px(34.0),
+        None,
+        None,
+        lang_label,
+        right_controls.into_any_element(),
+        theme,
+    );
 
-    if let Some(footer) = code_body.footer {
-        card = card.child(footer);
-    }
-
-    card.into_any_element()
+    render_card_shell(
+        theme.bg_code,
+        None,
+        Some(header),
+        code_body.body,
+        code_body.footer,
+        theme,
+    )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_mermaid_block(
-    code: &SharedString,
-    collapsed_preview: Option<&SharedString>,
-    content_digest: ContentDigest,
-    collapsed_digest: Option<ContentDigest>,
-    line_count: usize,
-    block_idx: usize,
+    input: CodeBlockInput<'_>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
     pending: &mut MarkdownPendingRequests<'_>,
     cx: &App,
 ) -> AnyElement {
+    let block_idx = input.block_idx;
+    let mermaid_lang = SharedString::new_static("mermaid");
+
+    let mermaid_input = CodeBlockInput {
+        language: Some(&mermaid_lang),
+        is_closed: true,
+        fade: None,
+        ..input
+    };
+
     let block_key = SharedString::from(format!("{}-mermaid-{block_idx}", ctx.row_key));
     let show_code = ctx.has_view_toggle(&block_key);
 
     let cache_entry = if show_code {
         None
     } else {
-        peek_or_queue_mermaid(code, Some(content_digest), theme, pending.mermaid)
+        peek_or_queue_mermaid(
+            input.code,
+            Some(input.content_digest),
+            theme,
+            pending.mermaid,
+        )
     };
 
     if let Some(MermaidCacheEntry::Failed(reason)) = cache_entry {
-        return render_mermaid_fallback_block(
-            code,
-            collapsed_preview,
-            content_digest,
-            collapsed_digest,
-            line_count,
-            block_idx,
+        return render_fallback_code_card(
+            &block_key,
+            format!("{}-mermaid-fallback-{block_idx}", ctx.row_key),
+            mermaid_input,
+            "mermaid-code-scroll",
+            tr!(cx, "mermaid.fallback_notice"),
             reason,
             ctx,
             theme,
@@ -1738,7 +1512,6 @@ fn render_mermaid_block(
         );
     }
 
-    let hover_bg = theme.bg_control_hover;
     let title = tr!(cx, "mermaid.title");
 
     let toggle_to_diagram = render_mode_tab_button(
@@ -1761,21 +1534,11 @@ fn render_mermaid_block(
         theme,
     );
 
-    let mode_tabs = div()
-        .flex()
-        .items_center()
-        .gap(px(2.0))
-        .p(px(2.0))
-        .rounded(px(7.0))
-        .bg(theme.bg_canvas)
-        .border_1()
-        .border_color(theme.border_subtle)
-        .child(toggle_to_diagram)
-        .child(toggle_to_code);
+    let mode_tabs = render_mode_tab_group(toggle_to_diagram, toggle_to_code, theme);
 
     let copy_btn = render_code_copy_button(
         SharedString::from(format!("{block_key}-copy")),
-        code.clone(),
+        input.code.clone(),
         true,
         ctx,
         theme,
@@ -1786,41 +1549,26 @@ fn render_mermaid_block(
 
     if let Some(MermaidCacheEntry::Ready(ref diagram)) = cache_entry {
         let req = MermaidLightboxRequest {
-            source: code.clone(),
+            source: input.code.clone(),
             title: title.clone(),
             diagram: diagram.clone(),
         };
 
-        let mut expand_btn = div()
-            .id(SharedString::from(format!("{block_key}-expand-lightbox")))
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(22.0))
-            .rounded(px(6.0))
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .tooltip(tooltip_text(tr!(cx, "mermaid.expand")))
-            .child(
-                Icon::new(IconName::ExternalLink)
-                    .size(px(12.5))
-                    .color(theme.fg_muted),
-            );
+        let on_expand = ctx.on_open_mermaid.as_ref().map(|on_open| {
+            let on_open = Rc::clone(on_open);
 
-        if let Some(on_open) = ctx.on_open_mermaid.as_ref().map(Rc::clone) {
-            expand_btn = expand_btn
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .on_click(move |_event: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                on_open(req.clone(), window, cx);
+            }) as ModeTabActivateHandler
+        });
 
-                    on_open(req.clone(), window, cx);
-                });
-        }
-
-        right_controls = right_controls.child(expand_btn);
+        right_controls = right_controls.child(render_header_icon_button(
+            SharedString::from(format!("{block_key}-expand-lightbox")),
+            IconName::ExternalLink,
+            tr!(cx, "mermaid.expand"),
+            on_expand,
+            theme,
+        ));
     }
 
     if show_code
@@ -1838,73 +1586,35 @@ fn render_mermaid_block(
 
     right_controls = right_controls.child(copy_btn);
 
-    let header = div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .h(px(34.0))
-        .px(px(12.0))
-        .border_b_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_panel)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    Icon::new(IconName::Layers)
-                        .size(px(12.5))
-                        .color(theme.fg_muted),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_muted)
-                        .child(title.clone()),
-                ),
-        )
-        .child(right_controls);
+    let header = render_code_card_header(
+        px(34.0),
+        Some(theme.bg_panel),
+        Some((IconName::Layers, theme.fg_muted)),
+        title.clone(),
+        right_controls.into_any_element(),
+        theme,
+    );
 
     let card_debug_id = format!("{}-mermaid-card-{block_idx}", ctx.row_key);
 
     if show_code {
         let code_body = render_code_body_section(
-            Some(&SharedString::from("mermaid")),
-            code,
-            collapsed_preview,
-            content_digest,
-            collapsed_digest,
-            line_count,
-            true,
-            block_idx,
+            mermaid_input,
             "mermaid-code-scroll",
-            None,
             ctx,
             theme,
             pending.highlights,
             cx,
         );
 
-        let mut card = div()
-            .debug_selector(move || card_debug_id.clone())
-            .flex()
-            .flex_col()
-            .w_full()
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_code)
-            .overflow_hidden()
-            .child(header)
-            .child(code_body.body);
-
-        if let Some(footer) = code_body.footer {
-            card = card.child(footer);
-        }
-
-        return card.into_any_element();
+        return render_card_shell(
+            theme.bg_code,
+            Some(card_debug_id),
+            Some(header),
+            code_body.body,
+            code_body.footer,
+            theme,
+        );
     }
 
     let stage: AnyElement = match cache_entry {
@@ -1917,7 +1627,7 @@ fn render_mermaid_block(
             );
 
             let req = MermaidLightboxRequest {
-                source: code.clone(),
+                source: input.code.clone(),
                 title,
                 diagram: diagram.clone(),
             };
@@ -1943,16 +1653,9 @@ fn render_mermaid_block(
                 );
 
             if let Some(on_open) = ctx.on_open_mermaid.as_ref().map(Rc::clone) {
-                canvas_box = canvas_box
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |_event: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-
-                        on_open(req.clone(), window, cx);
-                    });
+                canvas_box = attach_stop_prop_click(canvas_box, move |window, cx| {
+                    on_open(req.clone(), window, cx);
+                });
             }
 
             canvas_box.into_any_element()
@@ -1976,128 +1679,14 @@ fn render_mermaid_block(
         Some(MermaidCacheEntry::Failed(_)) => unreachable!("handled above"),
     };
 
-    div()
-        .debug_selector(move || card_debug_id.clone())
-        .flex()
-        .flex_col()
-        .w_full()
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_panel)
-        .overflow_hidden()
-        .child(header)
-        .child(stage)
-        .into_any_element()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_mermaid_fallback_block(
-    code: &SharedString,
-    collapsed_preview: Option<&SharedString>,
-    content_digest: ContentDigest,
-    collapsed_digest: Option<ContentDigest>,
-    line_count: usize,
-    block_idx: usize,
-    reason: SharedString,
-    ctx: &MarkdownRenderContext<'_>,
-    theme: &Theme,
-    pending_highlights: &mut Vec<HighlightRequest>,
-    cx: &App,
-) -> AnyElement {
-    let block_key = SharedString::from(format!("{}-mermaid-{block_idx}", ctx.row_key));
-    let fallback_debug = format!("{}-mermaid-fallback-{block_idx}", ctx.row_key);
-
-    let wrap_btn = render_code_wrap_button(
-        SharedString::from(format!("{block_key}-fallback-wrap")),
-        code_block_key(ctx.row_key, block_idx),
-        true,
-        ctx,
-        theme,
-        cx,
-    );
-
-    let copy_btn = render_code_copy_button(
-        SharedString::from(format!("{block_key}-fallback-copy")),
-        code.clone(),
-        true,
-        ctx,
-        theme,
-        cx,
-    );
-
-    let fallback_actions = render_code_header_actions(wrap_btn, copy_btn);
-
-    let code_body = render_code_body_section(
-        Some(&SharedString::from("mermaid")),
-        code,
-        collapsed_preview,
-        content_digest,
-        collapsed_digest,
-        line_count,
-        true,
-        block_idx,
-        "mermaid-code-scroll",
+    render_card_shell(
+        theme.bg_panel,
+        Some(card_debug_id),
+        Some(header),
+        stage,
         None,
-        ctx,
         theme,
-        pending_highlights,
-        cx,
-    );
-
-    let mut card = div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_code)
-        .overflow_hidden()
-        .child(
-            div()
-                .id(SharedString::from(format!("{block_key}-fallback-banner")))
-                .debug_selector(move || fallback_debug.clone())
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .min_h(px(32.0))
-                .px(px(12.0))
-                .py(px(4.0))
-                .border_b_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.warn_soft)
-                .tooltip(tooltip_text(reason))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .min_w_0()
-                        .child(
-                            Icon::new(IconName::TriangleAlert)
-                                .size(px(12.5))
-                                .color(theme.warn),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.fg_secondary)
-                                .truncate()
-                                .child(tr!(cx, "mermaid.fallback_notice")),
-                        ),
-                )
-                .child(fallback_actions),
-        )
-        .child(code_body.body);
-
-    if let Some(footer) = code_body.footer {
-        card = card.child(footer);
-    }
-
-    card.into_any_element()
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2120,44 +1709,32 @@ fn render_math_block(
     let show_source = is_closed && ctx.has_view_toggle(&block_key);
 
     if !is_closed {
-        let code_font_size = theme.typography.code_font_size;
-
-        let text_el: AnyElement = if let Some(sel_ctx) = ctx.selection {
-            sel_ctx
-                .wrap_streaming_text(
-                    latex.clone(),
-                    Vec::new(),
-                    Vec::new(),
-                    None,
-                    fade.map(StreamFadeSpec::Auto),
-                )
-                .into_any_element()
-        } else {
-            StyledText::new(latex.clone()).into_any_element()
-        };
-
-        return div()
-            .w_full()
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_code)
-            .px(px(14.0))
-            .py(px(10.0))
-            .font_family(theme.mono_font_family.clone())
-            .text_size(px(code_font_size))
-            .line_height(px(code_font_size * 1.5))
-            .text_color(theme.fg_muted)
-            .child(text_el)
-            .into_any_element();
+        return render_muted_math_source(
+            latex,
+            theme.bg_code,
+            px(10.0),
+            fade.map(StreamFadeSpec::Auto),
+            ctx,
+            theme,
+        );
     }
 
     let line_count = latex.lines().count().max(1);
     let latex_lang = SharedString::new_static("latex");
 
-    if show_source {
-        let title = tr!(cx, "math.title");
+    let latex_input = CodeBlockInput {
+        language: Some(&latex_lang),
+        code: latex,
+        collapsed_preview: None,
+        content_digest,
+        collapsed_digest: None,
+        line_count,
+        is_closed: true,
+        block_idx,
+        fade: None,
+    };
 
+    if show_source {
         let toggle_to_formula = render_mode_tab_button(
             SharedString::from(format!("{block_key}-tab-formula")),
             format!("{}-math-formula-tab-{block_idx}", ctx.row_key),
@@ -2178,17 +1755,7 @@ fn render_math_block(
             theme,
         );
 
-        let mode_tabs = div()
-            .flex()
-            .items_center()
-            .gap(px(2.0))
-            .p(px(2.0))
-            .rounded(px(7.0))
-            .bg(theme.bg_canvas)
-            .border_1()
-            .border_color(theme.border_subtle)
-            .child(toggle_to_formula)
-            .child(toggle_to_source);
+        let mode_tabs = render_mode_tab_group(toggle_to_formula, toggle_to_source, theme);
 
         let wrap_btn = render_code_wrap_button(
             SharedString::from(format!("{block_key}-wrap")),
@@ -2217,57 +1784,31 @@ fn render_math_block(
         source_actions = source_actions.child(copy_btn);
 
         let code_body = render_code_body_section(
-            Some(&latex_lang),
-            latex,
-            None,
-            content_digest,
-            None,
-            line_count,
-            true,
-            block_idx,
+            latex_input,
             "math-source-scroll",
-            None,
             ctx,
             theme,
             pending.highlights,
             cx,
         );
 
-        let mut card = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_code)
-            .overflow_hidden()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .h(px(34.0))
-                    .px(px(12.0))
-                    .border_b_1()
-                    .border_color(theme.border_subtle)
-                    .bg(theme.bg_panel)
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_muted)
-                            .child(title),
-                    )
-                    .child(source_actions),
-            )
-            .child(code_body.body);
+        let header = render_code_card_header(
+            px(34.0),
+            Some(theme.bg_panel),
+            None,
+            tr!(cx, "math.title"),
+            source_actions.into_any_element(),
+            theme,
+        );
 
-        if let Some(footer) = code_body.footer {
-            card = card.child(footer);
-        }
-
-        return card.into_any_element();
+        return render_card_shell(
+            theme.bg_code,
+            None,
+            Some(header),
+            code_body.body,
+            code_body.footer,
+            theme,
+        );
     }
 
     let math_font_size = (theme.typography.body_font_size * 1.12).clamp(12.0, 28.0);
@@ -2310,16 +1851,9 @@ fn render_math_block(
             if let Some(on_toggle) = ctx.on_toggle_markdown_view.as_ref().map(Rc::clone) {
                 let toggle_key = block_key.clone();
 
-                source_btn = source_btn
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |_event: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-
-                        on_toggle(toggle_key.clone(), window, cx);
-                    });
+                source_btn = attach_stop_prop_click(source_btn, move |window, cx| {
+                    on_toggle(toggle_key.clone(), window, cx);
+                });
             }
 
             let copy_btn = render_code_copy_button(
@@ -2398,129 +1932,276 @@ fn render_math_block(
 
             card.into_any_element()
         }
-        Some(MathCacheEntry::Failed(reason)) => {
-            let fallback_debug = format!("{}-math-fallback-{block_idx}", ctx.row_key);
-
-            let wrap_btn = render_code_wrap_button(
-                SharedString::from(format!("{block_key}-fallback-wrap")),
-                code_block_key(ctx.row_key, block_idx),
-                true,
-                ctx,
-                theme,
-                cx,
-            );
-
-            let copy_btn = render_code_copy_button(
-                SharedString::from(format!("{block_key}-fallback-copy")),
-                latex.clone(),
-                true,
-                ctx,
-                theme,
-                cx,
-            );
-
-            let fallback_actions = render_code_header_actions(wrap_btn, copy_btn);
-
-            let code_body = render_code_body_section(
-                Some(&latex_lang),
-                latex,
-                None,
-                content_digest,
-                None,
-                line_count,
-                true,
-                block_idx,
-                "math-fallback-scroll",
-                None,
-                ctx,
-                theme,
-                pending.highlights,
-                cx,
-            );
-
-            let mut card = div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .rounded(px(10.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_code)
-                .overflow_hidden()
-                .child(
-                    div()
-                        .id(SharedString::from(format!("{block_key}-fallback-banner")))
-                        .debug_selector(move || fallback_debug.clone())
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .min_h(px(32.0))
-                        .px(px(12.0))
-                        .py(px(4.0))
-                        .border_b_1()
-                        .border_color(theme.border_subtle)
-                        .bg(theme.warn_soft)
-                        .tooltip(tooltip_text(reason))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .min_w_0()
-                                .child(
-                                    Icon::new(IconName::TriangleAlert)
-                                        .size(px(12.5))
-                                        .color(theme.warn),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.fg_secondary)
-                                        .truncate()
-                                        .child(tr!(cx, "math.fallback_notice")),
-                                ),
-                        )
-                        .child(fallback_actions),
-                )
-                .child(code_body.body);
-
-            if let Some(footer) = code_body.footer {
-                card = card.child(footer);
-            }
-
-            card.into_any_element()
-        }
+        Some(MathCacheEntry::Failed(reason)) => render_fallback_code_card(
+            &block_key,
+            format!("{}-math-fallback-{block_idx}", ctx.row_key),
+            latex_input,
+            "math-fallback-scroll",
+            tr!(cx, "math.fallback_notice"),
+            reason,
+            ctx,
+            theme,
+            pending.highlights,
+            cx,
+        ),
         None => {
             // Rendering in background: show muted source text without any spinner animation
             // so zero animation frames are scheduled while waiting for the batch to complete.
-            let code_font_size = theme.typography.code_font_size;
-
-            let text_el: AnyElement = if let Some(sel_ctx) = ctx.selection {
-                sel_ctx
-                    .wrap_streaming_text(latex.clone(), Vec::new(), Vec::new(), None, None)
-                    .into_any_element()
-            } else {
-                StyledText::new(latex.clone()).into_any_element()
-            };
-
-            div()
-                .w_full()
-                .rounded(px(10.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_panel)
-                .px(px(14.0))
-                .py(px(12.0))
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(code_font_size))
-                .line_height(px(code_font_size * 1.5))
-                .text_color(theme.fg_muted)
-                .child(text_el)
-                .into_any_element()
+            render_muted_math_source(latex, theme.bg_panel, px(12.0), None, ctx, theme)
         }
     }
+}
+
+fn attach_stop_prop_click<E: StatefulInteractiveElement>(
+    el: E,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> E {
+    el.on_mouse_down(MouseButton::Left, |_, window, cx| {
+        window.prevent_default();
+        cx.stop_propagation();
+    })
+    .on_click(move |_event: &ClickEvent, window, cx| {
+        cx.stop_propagation();
+
+        on_click(window, cx);
+    })
+}
+
+fn render_card_shell(
+    bg: Hsla,
+    debug_id: Option<String>,
+    header: Option<AnyElement>,
+    body: AnyElement,
+    footer: Option<AnyElement>,
+    theme: &Theme,
+) -> AnyElement {
+    let mut card = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(theme.border_subtle)
+        .bg(bg)
+        .overflow_hidden();
+
+    if let Some(debug_id) = debug_id {
+        card = card.debug_selector(move || debug_id.clone());
+    }
+
+    if let Some(header) = header {
+        card = card.child(header);
+    }
+
+    card = card.child(body);
+
+    if let Some(footer) = footer {
+        card = card.child(footer);
+    }
+
+    card.into_any_element()
+}
+
+fn render_code_card_header(
+    height: Pixels,
+    bg: Option<Hsla>,
+    leading_icon: Option<(IconName, Hsla)>,
+    label: SharedString,
+    right_controls: AnyElement,
+    theme: &Theme,
+) -> AnyElement {
+    let label_el = div()
+        .text_size(px(11.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.fg_muted)
+        .child(label);
+
+    let left: AnyElement = if let Some((icon, color)) = leading_icon {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(Icon::new(icon).size(px(12.5)).color(color))
+            .child(label_el)
+            .into_any_element()
+    } else {
+        label_el.into_any_element()
+    };
+
+    let mut header = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .h(height)
+        .px(px(12.0))
+        .border_b_1()
+        .border_color(theme.border_subtle);
+
+    if let Some(bg) = bg {
+        header = header.bg(bg);
+    }
+
+    header.child(left).child(right_controls).into_any_element()
+}
+
+fn render_mode_tab_group(first: AnyElement, second: AnyElement, theme: &Theme) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(2.0))
+        .p(px(2.0))
+        .rounded(px(7.0))
+        .bg(theme.bg_canvas)
+        .border_1()
+        .border_color(theme.border_subtle)
+        .child(first)
+        .child(second)
+        .into_any_element()
+}
+
+fn render_header_icon_button(
+    id: SharedString,
+    icon: IconName,
+    tooltip: SharedString,
+    on_click: Option<ModeTabActivateHandler>,
+    theme: &Theme,
+) -> AnyElement {
+    let hover_bg = theme.bg_control_hover;
+
+    let mut btn = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(22.0))
+        .rounded(px(6.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .tooltip(tooltip_text(tooltip))
+        .child(Icon::new(icon).size(px(12.5)).color(theme.fg_muted));
+
+    if let Some(on_click) = on_click {
+        btn = attach_stop_prop_click(btn, move |window, cx| on_click(window, cx));
+    }
+
+    btn.into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_fallback_code_card(
+    block_key: &SharedString,
+    fallback_debug: String,
+    input: CodeBlockInput<'_>,
+    scroll_id_suffix: &str,
+    notice: SharedString,
+    reason: SharedString,
+    ctx: &MarkdownRenderContext<'_>,
+    theme: &Theme,
+    pending_highlights: &mut Vec<HighlightRequest>,
+    cx: &App,
+) -> AnyElement {
+    let wrap_btn = render_code_wrap_button(
+        SharedString::from(format!("{block_key}-fallback-wrap")),
+        code_block_key(ctx.row_key, input.block_idx),
+        true,
+        ctx,
+        theme,
+        cx,
+    );
+
+    let copy_btn = render_code_copy_button(
+        SharedString::from(format!("{block_key}-fallback-copy")),
+        input.code.clone(),
+        true,
+        ctx,
+        theme,
+        cx,
+    );
+
+    let fallback_actions = render_code_header_actions(wrap_btn, copy_btn);
+
+    let code_body =
+        render_code_body_section(input, scroll_id_suffix, ctx, theme, pending_highlights, cx);
+
+    let banner = div()
+        .id(SharedString::from(format!("{block_key}-fallback-banner")))
+        .debug_selector(move || fallback_debug.clone())
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .min_h(px(32.0))
+        .px(px(12.0))
+        .py(px(4.0))
+        .border_b_1()
+        .border_color(theme.border_subtle)
+        .bg(theme.warn_soft)
+        .tooltip(tooltip_text(reason))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .min_w_0()
+                .child(
+                    Icon::new(IconName::TriangleAlert)
+                        .size(px(12.5))
+                        .color(theme.warn),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.fg_secondary)
+                        .truncate()
+                        .child(notice),
+                ),
+        )
+        .child(fallback_actions)
+        .into_any_element();
+
+    render_card_shell(
+        theme.bg_code,
+        None,
+        Some(banner),
+        code_body.body,
+        code_body.footer,
+        theme,
+    )
+}
+
+fn render_muted_math_source(
+    latex: &SharedString,
+    bg: Hsla,
+    pad_y: Pixels,
+    fade: Option<StreamFadeSpec<'_>>,
+    ctx: &MarkdownRenderContext<'_>,
+    theme: &Theme,
+) -> AnyElement {
+    let code_font_size = theme.typography.code_font_size;
+
+    let text_el: AnyElement = if let Some(sel_ctx) = ctx.selection {
+        sel_ctx
+            .wrap_streaming_text(latex.clone(), Vec::new(), Vec::new(), None, fade)
+            .into_any_element()
+    } else {
+        StyledText::new(latex.clone()).into_any_element()
+    };
+
+    div()
+        .w_full()
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(theme.border_subtle)
+        .bg(bg)
+        .px(px(14.0))
+        .py(pad_y)
+        .font_family(theme.mono_font_family.clone())
+        .text_size(px(code_font_size))
+        .line_height(px(code_font_size * 1.5))
+        .text_color(theme.fg_muted)
+        .child(text_el)
+        .into_any_element()
 }
 
 struct CodeBodySection {
@@ -2692,16 +2373,7 @@ fn render_mode_tab_pill(
         .child(label);
 
     if !active && let Some(on_activate) = on_activate {
-        btn = btn
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-            })
-            .on_click(move |_event: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-
-                on_activate(window, cx);
-            });
+        btn = attach_stop_prop_click(btn, move |window, cx| on_activate(window, cx));
     }
 
     btn.into_any_element()
@@ -2727,72 +2399,69 @@ fn render_mode_tab_button(
     render_mode_tab_pill(id, debug_id, label, active, on_activate, theme)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_code_body_section(
-    language: Option<&SharedString>,
-    code: &SharedString,
-    collapsed_preview: Option<&SharedString>,
-    content_digest: ContentDigest,
-    collapsed_digest: Option<ContentDigest>,
-    line_count: usize,
-    is_closed: bool,
-    block_idx: usize,
+    input: CodeBlockInput<'_>,
     scroll_id_suffix: &str,
-    fade: Option<StreamFadeBinding<'_>>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
     pending_highlights: &mut Vec<HighlightRequest>,
     cx: &App,
 ) -> CodeBodySection {
-    let block_key = code_block_key(ctx.row_key, block_idx);
+    let block_key = code_block_key(ctx.row_key, input.block_idx);
     let is_expanded = ctx.expanded_code_blocks.contains(&block_key);
     let is_wrapped = ctx.is_code_block_wrapped(&block_key);
     let code_font_size = theme.typography.code_font_size;
 
-    let hidden_lines = if is_closed && !is_expanded && line_count > INITIAL_VISIBLE_CODE_LINES {
-        line_count - INITIAL_VISIBLE_CODE_LINES
-    } else {
-        0
-    };
+    let hidden_lines =
+        if input.is_closed && !is_expanded && input.line_count > INITIAL_VISIBLE_CODE_LINES {
+            input.line_count - INITIAL_VISIBLE_CODE_LINES
+        } else {
+            0
+        };
 
-    let streaming_hidden_lines = if !is_closed && line_count > INITIAL_VISIBLE_CODE_LINES {
-        line_count - INITIAL_VISIBLE_CODE_LINES
-    } else {
-        0
-    };
+    let streaming_hidden_lines =
+        if !input.is_closed && input.line_count > INITIAL_VISIBLE_CODE_LINES {
+            input.line_count - INITIAL_VISIBLE_CODE_LINES
+        } else {
+            0
+        };
 
     let (visible_code, visible_digest): (SharedString, Option<ContentDigest>) = if hidden_lines > 0
     {
-        if let Some(preview) = collapsed_preview {
-            (preview.clone(), collapsed_digest)
+        if let Some(preview) = input.collapsed_preview {
+            (preview.clone(), input.collapsed_digest)
         } else {
-            let preview =
-                build_collapsed_code_preview(code, line_count).unwrap_or_else(|| code.clone());
+            let preview = build_collapsed_code_preview(input.code, input.line_count)
+                .unwrap_or_else(|| input.code.clone());
 
             (preview, None)
         }
     } else if streaming_hidden_lines > 0 {
-        let tail = collapsed_preview
+        let tail = input
+            .collapsed_preview
             .cloned()
-            .or_else(|| build_streaming_code_tail_preview(code, line_count))
-            .unwrap_or_else(|| code.clone());
+            .or_else(|| build_streaming_code_tail_preview(input.code, input.line_count))
+            .unwrap_or_else(|| input.code.clone());
 
         (tail, None)
     } else {
-        (code.clone(), is_closed.then_some(content_digest))
+        (
+            input.code.clone(),
+            input.is_closed.then_some(input.content_digest),
+        )
     };
 
     let highlighted_runs = peek_or_queue_code_highlight_with_digest(
-        language,
+        input.language,
         &visible_code,
         visible_digest,
-        is_closed,
+        input.is_closed,
         theme,
         pending_highlights,
     );
 
     let code_fade = (hidden_lines == 0 && streaming_hidden_lines == 0)
-        .then_some(fade)
+        .then_some(input.fade)
         .flatten();
 
     let code_body_el: AnyElement = if let Some(sel_ctx) = ctx.selection {
@@ -2801,7 +2470,7 @@ fn render_code_body_section(
                 visible_code,
                 highlighted_runs.as_deref(),
                 Vec::new(),
-                language.cloned(),
+                input.language.cloned(),
                 code_fade.map(StreamFadeSpec::Auto),
             )
             .into_any_element()
@@ -2867,45 +2536,60 @@ fn render_code_body_section(
     };
 
     let footer = if hidden_lines > 0
-        || (is_closed && is_expanded && line_count > INITIAL_VISIBLE_CODE_LINES)
+        || (input.is_closed && is_expanded && input.line_count > INITIAL_VISIBLE_CODE_LINES)
     {
-        let toggle_label = if hidden_lines > 0 {
-            tr!(cx, "chat.show_more_lines", count = hidden_lines)
-        } else {
-            tr!(cx, "chat.collapse_output")
-        };
-
-        let toggle_key = block_key.clone();
-        let footer_hover_bg = theme.bg_control;
-
-        let mut footer_el = div()
-            .id(SharedString::from(format!("{block_key}-expand")))
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(px(30.0))
-            .rounded_b(px(9.0))
-            .border_t_1()
-            .border_color(theme.border_subtle)
-            .text_size(px(12.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.fg_secondary)
-            .cursor_pointer()
-            .hover(move |s| s.bg(footer_hover_bg))
-            .child(toggle_label);
-
-        if let Some(on_toggle) = ctx.on_toggle_code_expand.as_ref().map(Rc::clone) {
-            footer_el = footer_el.on_click(move |_event: &ClickEvent, window, cx| {
-                on_toggle(toggle_key.clone(), window, cx);
-            });
-        }
-
-        Some(footer_el.into_any_element())
+        Some(render_expand_toggle_footer(
+            block_key,
+            hidden_lines,
+            ctx,
+            theme,
+            cx,
+        ))
     } else {
         None
     };
 
     CodeBodySection { body, footer }
+}
+
+fn render_expand_toggle_footer(
+    toggle_key: SharedString,
+    hidden_count: usize,
+    ctx: &MarkdownRenderContext<'_>,
+    theme: &Theme,
+    cx: &App,
+) -> AnyElement {
+    let toggle_label = if hidden_count > 0 {
+        tr!(cx, "chat.show_more_lines", count = hidden_count)
+    } else {
+        tr!(cx, "chat.collapse_output")
+    };
+
+    let footer_hover_bg = theme.bg_control;
+
+    let mut footer_el = div()
+        .id(SharedString::from(format!("{toggle_key}-expand")))
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(30.0))
+        .rounded_b(px(9.0))
+        .border_t_1()
+        .border_color(theme.border_subtle)
+        .text_size(px(12.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.fg_secondary)
+        .cursor_pointer()
+        .hover(move |s| s.bg(footer_hover_bg))
+        .child(toggle_label);
+
+    if let Some(on_toggle) = ctx.on_toggle_code_expand.as_ref().map(Rc::clone) {
+        footer_el = footer_el.on_click(move |_event: &ClickEvent, window, cx| {
+            on_toggle(toggle_key.clone(), window, cx);
+        });
+    }
+
+    footer_el.into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2988,54 +2672,26 @@ fn render_table(
         ctx.on_resize_table_columns.as_ref().map(Rc::clone),
     );
 
-    let mut card = div()
-        .debug_selector(move || debug_id.to_string())
-        .flex()
-        .flex_col()
-        .w_full()
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_panel)
-        .overflow_hidden()
-        .child(table_el);
+    let footer = if hidden_rows > 0 || (is_expanded && rows.len() > INITIAL_VISIBLE_TABLE_ROWS) {
+        Some(render_expand_toggle_footer(
+            table_key,
+            hidden_rows,
+            ctx,
+            theme,
+            cx,
+        ))
+    } else {
+        None
+    };
 
-    if hidden_rows > 0 || (is_expanded && rows.len() > INITIAL_VISIBLE_TABLE_ROWS) {
-        let toggle_label = if hidden_rows > 0 {
-            tr!(cx, "chat.show_more_lines", count = hidden_rows)
-        } else {
-            tr!(cx, "chat.collapse_output")
-        };
-
-        let toggle_key = table_key.clone();
-        let footer_hover_bg = theme.bg_control;
-
-        let mut footer_el = div()
-            .id(SharedString::from(format!("{table_key}-expand")))
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(px(30.0))
-            .rounded_b(px(9.0))
-            .border_t_1()
-            .border_color(theme.border_subtle)
-            .text_size(px(12.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.fg_secondary)
-            .cursor_pointer()
-            .hover(move |s| s.bg(footer_hover_bg))
-            .child(toggle_label);
-
-        if let Some(on_toggle) = ctx.on_toggle_code_expand.as_ref().map(Rc::clone) {
-            footer_el = footer_el.on_click(move |_event: &ClickEvent, window, cx| {
-                on_toggle(toggle_key.clone(), window, cx);
-            });
-        }
-
-        card = card.child(footer_el);
-    }
-
-    card.into_any_element()
+    render_card_shell(
+        theme.bg_panel,
+        Some(debug_id.to_string()),
+        None,
+        table_el.into_any_element(),
+        footer,
+        theme,
+    )
 }
 
 fn render_footnotes(
@@ -3117,4 +2773,222 @@ fn render_footnotes(
     }
 
     container.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use gpui::{Context, Modifiers, Render, TestAppContext, WindowAppearance};
+    use nmd_i18n::{ResolvedLocale, UiLocale};
+    use parking_lot::Mutex;
+
+    use super::*;
+    use crate::html_frame::active_html_webview_count;
+    use crate::markdown::parse_markdown_blocks;
+    use crate::math::{clear_math_cache, dispatch_math_requests};
+
+    struct MarkdownTestHost {
+        blocks: Vec<MarkdownBlock>,
+        allow_html_preview: bool,
+        copied: Arc<Mutex<Vec<SharedString>>>,
+        renders: Rc<Cell<usize>>,
+        queued_mermaid: Arc<Mutex<usize>>,
+        queued_math: Arc<Mutex<usize>>,
+        expanded: HashSet<SharedString>,
+        toggles: HashSet<SharedString>,
+    }
+
+    impl Render for MarkdownTestHost {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+
+            let copied = Arc::clone(&self.copied);
+
+            let mut highlights = Vec::new();
+            let mut images = Vec::new();
+            let mut mermaid = Vec::new();
+            let mut math = Vec::new();
+
+            let on_html: Option<HtmlPreviewActionHandler> = self.allow_html_preview.then(|| {
+                Rc::new(|_: HtmlPreviewAction, _: &mut Window, _: &mut App| {})
+                    as HtmlPreviewActionHandler
+            });
+
+            let ctx = MarkdownRenderContext {
+                row_key: "r",
+                workspace_root: None,
+                local_media_epoch: 0,
+                auto_load_external_images: false,
+                message_image_gallery: None,
+                resolved_markdown_images: None,
+                expanded_code_blocks: &self.expanded,
+                markdown_view_toggles: Some(&self.toggles),
+                table_col_widths: None,
+                selection: None,
+                stream_fade: None,
+                stable_block_count: self.blocks.len(),
+                on_copy_code: Some(Rc::new(move |text, _, _| {
+                    copied.lock().push(text);
+                })),
+                on_toggle_code_expand: None,
+                on_toggle_markdown_view: None,
+                on_resize_table_columns: None,
+                on_open_image: None,
+                on_image_context_menu: None,
+                on_open_mermaid: None,
+                on_open_url: None,
+                on_open_file: None,
+                html_preview_owner: self.allow_html_preview.then(|| cx.entity().entity_id()),
+                on_html_preview_action: on_html,
+            };
+
+            let mut pending = MarkdownPendingRequests {
+                highlights: &mut highlights,
+                images: &mut images,
+                mermaid: &mut mermaid,
+                math: &mut math,
+            };
+
+            let el = render_markdown_blocks(&self.blocks, &ctx, &mut pending, cx);
+
+            *self.queued_mermaid.lock() = mermaid.len();
+            *self.queued_math.lock() = math.len();
+
+            if !math.is_empty() {
+                let weak = cx.entity().downgrade();
+
+                cx.defer(move |cx| dispatch_math_requests(math, weak, cx));
+            }
+
+            div().w(px(640.0)).child(el)
+        }
+    }
+
+    #[gpui::test]
+    fn code_card_heights_copy_streaming_redraws_and_secondary_host_preview(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            nmd_ui::init(cx, WindowAppearance::Dark);
+            UiLocale::init(cx, ResolvedLocale::En);
+            clear_math_cache(cx);
+        });
+
+        let md = concat!(
+            "```rust\nlet x = 1;\n```\n\n",
+            "```html\n<div>hi</div>\n```\n\n",
+            "$$\n\\badmacro{1}\n$$\n\n",
+            "```html\n<div>streaming"
+        );
+
+        let mut blocks = parse_markdown_blocks(md, true);
+
+        blocks.extend(parse_markdown_blocks(
+            "```mermaid\nflowchart LR\nA-->B",
+            true,
+        ));
+
+        blocks.extend(parse_markdown_blocks("$$\n\\frac{1}{2}", true));
+
+        let copied = Arc::new(Mutex::new(Vec::new()));
+        let renders = Rc::new(Cell::new(0));
+        let queued_mermaid = Arc::new(Mutex::new(0));
+        let queued_math = Arc::new(Mutex::new(0));
+
+        let (view, visual_cx) = cx.add_window_view({
+            let copied = Arc::clone(&copied);
+            let renders = Rc::clone(&renders);
+            let queued_mermaid = Arc::clone(&queued_mermaid);
+            let queued_math = Arc::clone(&queued_math);
+
+            move |_window, _cx| MarkdownTestHost {
+                blocks,
+                allow_html_preview: true,
+                copied,
+                renders,
+                queued_mermaid,
+                queued_math,
+                expanded: HashSet::new(),
+                toggles: HashSet::new(),
+            }
+        });
+
+        visual_cx.run_until_parked();
+
+        // 1. 32px (plain code) vs 34px (closed HTML with tabs) border-box header difference:
+        //    with 1px bottom border, centered 22px copy button has top-to-body distance
+        //    (31 - 22) / 2 + 22 + 1 = 27.5px vs (33 - 22) / 2 + 22 + 1 = 28.5px.
+        let rust_copy = visual_cx.debug_bounds("r-code-0-copy").expect("rust copy");
+
+        let rust_body = visual_cx
+            .debug_bounds("r-code-0-scroll")
+            .expect("rust body");
+
+        let html_copy = visual_cx.debug_bounds("r-code-1-copy").expect("html copy");
+
+        let html_body = visual_cx
+            .debug_bounds("r-code-1-scroll")
+            .expect("html body");
+
+        assert_eq!(rust_body.origin.y - rust_copy.origin.y, px(27.5));
+        assert_eq!(html_body.origin.y - html_copy.origin.y, px(28.5));
+        assert!(visual_cx.debug_bounds("r-md-html-preview-tab-1").is_some());
+
+        // 2. Streaming unclosed HTML/Mermaid/Math blocks stay plain code without native preview or queues.
+        assert!(visual_cx.debug_bounds("r-md-html-preview-tab-3").is_none());
+        assert!(visual_cx.debug_bounds("r-mermaid-card-4").is_none());
+        assert_eq!(*queued_mermaid.lock(), 0);
+        assert_eq!(*queued_math.lock(), 0);
+
+        // 3. Copy emits exact original source for plain code, HTML code, and Math fallback.
+        let math_copy = visual_cx
+            .debug_bounds("r-math-2-fallback-copy")
+            .expect("math fallback copy");
+
+        assert!(visual_cx.debug_bounds("r-math-fallback-2").is_some());
+
+        visual_cx.simulate_click(rust_copy.center(), Modifiers::none());
+        visual_cx.simulate_click(html_copy.center(), Modifiers::none());
+        visual_cx.simulate_click(math_copy.center(), Modifiers::none());
+        visual_cx.run_until_parked();
+
+        assert_eq!(
+            *copied.lock(),
+            vec![
+                SharedString::from("let x = 1;"),
+                SharedString::from("<div>hi</div>"),
+                SharedString::from("\\badmacro{1}"),
+            ]
+        );
+
+        // 4. Zero extra redraws when idle.
+        let settled = renders.get();
+
+        visual_cx.run_until_parked();
+
+        assert_eq!(renders.get(), settled);
+
+        // 5. Secondary host disables native HTML preview: closed HTML falls back to 32px code card.
+        view.update(visual_cx, |host, cx| {
+            host.allow_html_preview = false;
+
+            cx.notify();
+        });
+
+        visual_cx.run_until_parked();
+
+        assert!(visual_cx.debug_bounds("r-md-html-preview-tab-1").is_none());
+
+        let html_copy_sec = visual_cx.debug_bounds("r-code-1-copy").expect("sec copy");
+        let html_body_sec = visual_cx.debug_bounds("r-code-1-scroll").expect("sec body");
+
+        assert_eq!(html_body_sec.origin.y - html_copy_sec.origin.y, px(27.5));
+
+        visual_cx.update(|_, cx| {
+            assert_eq!(active_html_webview_count(cx), 0);
+
+            clear_math_cache(cx);
+        });
+    }
 }
