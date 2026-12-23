@@ -2,8 +2,8 @@
 
 use gpui::{
     App, Context, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    div, px,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, div, px,
 };
 use nmd_base::id::{ChatId, WorkspaceId};
 use nmd_chat_ui::{
@@ -51,6 +51,8 @@ pub(crate) struct ResumeSessionDialog {
     source_chat_id: Option<ChatId>,
     entries: Vec<ResumeSessionRow>,
     entries_rev: u64,
+    reload_gen: u64,
+    reload_task: Option<Task<()>>,
     filtered_cache: Option<FilteredResumeCache>,
     query: String,
     selected_index: usize,
@@ -130,6 +132,9 @@ impl ResumeSessionDialog {
 
                 if is_open {
                     this.reload_entries(cx);
+                } else {
+                    this.reload_gen = this.reload_gen.wrapping_add(1);
+                    this.reload_task = None;
                 }
 
                 cx.notify();
@@ -147,6 +152,8 @@ impl ResumeSessionDialog {
             source_chat_id: None,
             entries: Vec::new(),
             entries_rev: 0,
+            reload_gen: 0,
+            reload_task: None,
             filtered_cache: None,
             query: String::new(),
             selected_index: 0,
@@ -184,7 +191,13 @@ impl ResumeSessionDialog {
     }
 
     fn reload_entries(&mut self, cx: &mut Context<Self>) {
+        self.reload_gen = self.reload_gen.wrapping_add(1);
+
+        let generation = self.reload_gen;
+
         let Some(workspace_id) = self.workspace_id.clone() else {
+            self.reload_task = None;
+
             self.entries.clear();
 
             self.entries_rev = self.entries_rev.wrapping_add(1);
@@ -195,16 +208,20 @@ impl ResumeSessionDialog {
 
         let bridge = self.store.read(cx).runtime().clone();
 
-        cx.spawn(async move |this, cx| {
+        self.reload_task = Some(cx.spawn(async move |this, cx| {
             let records = bridge
                 .list_workspace_chat_history(&workspace_id)
                 .await
                 .unwrap_or_default();
 
             let _ = this.update(cx, |this, cx| {
-                if this.workspace_id.as_ref() != Some(&workspace_id) {
+                if this.reload_gen != generation
+                    || this.workspace_id.as_ref() != Some(&workspace_id)
+                {
                     return;
                 }
+
+                this.reload_task = None;
 
                 let store = this.store.read(cx);
                 let active_chat_id = store.active_chat_id().cloned();
@@ -253,8 +270,7 @@ impl ResumeSessionDialog {
 
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     fn compute_filtered_indices(&self, cx: &App) -> Vec<usize> {

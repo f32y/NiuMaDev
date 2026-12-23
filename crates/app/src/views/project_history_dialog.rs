@@ -4,7 +4,7 @@
 use gpui::{
     App, Context, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, px,
+    Subscription, Task, Window, div, px,
 };
 use nmd_base::id::{ChatId, WorkspaceId};
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
@@ -80,6 +80,8 @@ pub(crate) struct ProjectHistoryDialog {
     filter: HistoryFilter,
     records: Vec<ChatRecord>,
     records_rev: u64,
+    reload_gen: u64,
+    reload_task: Option<Task<()>>,
     indexed_cache: Option<IndexedHistoryCache>,
     filtered_cache: Option<FilteredHistoryCache>,
     was_open: bool,
@@ -159,6 +161,9 @@ impl ProjectHistoryDialog {
 
             if is_open && (!this.was_open || ws_changed) {
                 this.reload_records(cx);
+            } else if !is_open && this.was_open {
+                this.reload_gen = this.reload_gen.wrapping_add(1);
+                this.reload_task = None;
             }
 
             if this.was_open != is_open || ws_changed {
@@ -180,6 +185,8 @@ impl ProjectHistoryDialog {
             filter: HistoryFilter::All,
             records: Vec::new(),
             records_rev: 0,
+            reload_gen: 0,
+            reload_task: None,
             indexed_cache: None,
             filtered_cache: None,
             was_open: false,
@@ -254,7 +261,13 @@ impl ProjectHistoryDialog {
     }
 
     fn reload_records(&mut self, cx: &mut Context<Self>) {
+        self.reload_gen = self.reload_gen.wrapping_add(1);
+
+        let generation = self.reload_gen;
+
         let Some(workspace_id) = self.workspace_id.clone() else {
+            self.reload_task = None;
+
             self.records.clear();
 
             self.records_rev = self.records_rev.wrapping_add(1);
@@ -266,24 +279,28 @@ impl ProjectHistoryDialog {
 
         let bridge = self.store.read(cx).runtime().clone();
 
-        cx.spawn(async move |this, cx| {
+        self.reload_task = Some(cx.spawn(async move |this, cx| {
             let records = bridge
                 .list_workspace_chat_history(&workspace_id)
                 .await
                 .unwrap_or_default();
 
             let _ = this.update(cx, |this, cx| {
-                if this.workspace_id.as_ref() == Some(&workspace_id) {
-                    this.records = records;
-                    this.records_rev = this.records_rev.wrapping_add(1);
-                    this.indexed_cache = None;
-                    this.filtered_cache = None;
-
-                    cx.notify();
+                if this.reload_gen != generation
+                    || this.workspace_id.as_ref() != Some(&workspace_id)
+                {
+                    return;
                 }
+
+                this.reload_task = None;
+                this.records = records;
+                this.records_rev = this.records_rev.wrapping_add(1);
+                this.indexed_cache = None;
+                this.filtered_cache = None;
+
+                cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     fn build_indexed_rows(&self, cx: &App) -> Vec<IndexedHistoryRow> {
