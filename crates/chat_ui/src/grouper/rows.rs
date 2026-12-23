@@ -12,6 +12,7 @@ use nmd_protocol::chat::{
 };
 use nmd_ui::FileIconId;
 
+use crate::background_task_card::PreformattedInlineOutput;
 use crate::diff_stats::FileDiffSummary;
 use crate::markdown::MarkdownBlock;
 
@@ -206,6 +207,7 @@ pub struct BackgroundTaskEntry {
     pub detail: Option<SharedString>,
     pub error: Option<SharedString>,
     pub output_preview: Option<SharedString>,
+    pub fallback_output: Option<PreformattedInlineOutput>,
     pub output_file: Option<SharedString>,
     pub can_stop: bool,
 }

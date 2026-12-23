@@ -167,16 +167,14 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Stores asynchronously loaded background task output for inline expanded transcript rows.
+    /// Stores asynchronously loaded and pre-sliced background task output for inline rows.
     pub fn set_background_task_output(
         &mut self,
         task_id: BackgroundTaskId,
-        output: Option<SharedString>,
+        output: Option<PreformattedInlineOutput>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(text) = output
-            && !text.trim().is_empty()
-        {
+        if let Some(preformatted) = output {
             const MAX_BG_TASK_OUTPUT_CACHE: usize = 64;
 
             if !self.bg_task_outputs.contains_key(&task_id)
@@ -188,7 +186,7 @@ impl ChatView {
 
             self.bg_task_outputs.insert(
                 task_id.clone(),
-                BackgroundTaskOutputState::Loaded(PreformattedInlineOutput::from_text(text)),
+                BackgroundTaskOutputState::Loaded(preformatted),
             );
         } else if matches!(
             self.bg_task_outputs.get(&task_id),

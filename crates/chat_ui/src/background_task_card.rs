@@ -468,37 +468,14 @@ fn render_inline_terminal_box(
     let output_state = ctx.output_states.get(&entry.task_id);
 
     let preformatted_loaded: Option<&PreformattedInlineOutput> = match output_state {
-        Some(BackgroundTaskOutputState::Loaded(pre)) if !pre.full.trim().is_empty() => Some(pre),
+        Some(BackgroundTaskOutputState::Loaded(pre)) => Some(pre),
         _ => None,
     };
 
-    let fallback_output: Option<SharedString> = if preformatted_loaded.is_some() {
-        None
-    } else {
-        entry
-            .output_preview
-            .as_ref()
-            .filter(|s| !s.trim().is_empty())
-            .cloned()
-            .or_else(|| {
-                entry
-                    .error
-                    .as_ref()
-                    .filter(|s| !s.trim().is_empty())
-                    .cloned()
-            })
-            .or_else(|| {
-                entry
-                    .detail
-                    .as_ref()
-                    .filter(|s| !s.trim().is_empty())
-                    .cloned()
-            })
-    };
+    let active_output: Option<&PreformattedInlineOutput> =
+        preformatted_loaded.or(entry.fallback_output.as_ref());
 
-    let copy_output: Option<SharedString> = preformatted_loaded
-        .map(|pre| pre.full.clone())
-        .or_else(|| fallback_output.clone());
+    let copy_output: Option<SharedString> = active_output.map(|pre| pre.full.clone());
 
     let is_loading = matches!(output_state, Some(BackgroundTaskOutputState::Loading));
 
@@ -630,13 +607,9 @@ fn render_inline_terminal_box(
         );
     }
 
-    let output_body: AnyElement = if let Some(display) = preformatted_loaded
-        .map(|pre| pre.display_text(cx))
-        .or_else(|| {
-            fallback_output
-                .as_ref()
-                .map(|text| truncate_inline_output(text, cx))
-        }) {
+    let output_body: AnyElement = if let Some(display) =
+        active_output.map(|pre| pre.display_text(cx))
+    {
         ScrollArea::keyed(SharedString::from(format!("{entry_key}-out-scroll")))
             .max_h(px(240.0))
             .px(px(10.0))
@@ -710,27 +683,59 @@ fn compact_display_cwd(raw: &str) -> String {
 }
 
 fn split_inline_output_tail(text: &SharedString) -> (SharedString, usize) {
-    let total_lines = text.lines().count();
+    let mut total_lines = 0usize;
+    let mut tail_ring = [""; MAX_INLINE_OUTPUT_LINES];
+
+    for line in text.lines() {
+        tail_ring[total_lines % MAX_INLINE_OUTPUT_LINES] = line;
+        total_lines += 1;
+    }
 
     if total_lines <= MAX_INLINE_OUTPUT_LINES {
         return (text.clone(), 0);
     }
 
     let omitted = total_lines - MAX_INLINE_OUTPUT_LINES;
+    let start = total_lines % MAX_INLINE_OUTPUT_LINES;
 
     let mut out = String::with_capacity(text.len().min(8192));
 
-    for (idx, line) in text.lines().skip(omitted).enumerate() {
-        if idx > 0 {
+    for offset in 0..MAX_INLINE_OUTPUT_LINES {
+        if offset > 0 {
             out.push('\n');
         }
 
-        out.push_str(line);
+        out.push_str(tail_ring[(start + offset) % MAX_INLINE_OUTPUT_LINES]);
     }
 
     (SharedString::from(out), omitted)
 }
 
-fn truncate_inline_output(text: &SharedString, cx: &App) -> SharedString {
-    PreformattedInlineOutput::from_text(text.clone()).display_text(cx)
+#[cfg(test)]
+mod tests {
+    use gpui::SharedString;
+
+    use super::{MAX_INLINE_OUTPUT_LINES, PreformattedInlineOutput};
+
+    #[test]
+    fn preformatted_inline_output_slices_tail_in_single_pass() {
+        let short = SharedString::from("line-1\nline-2");
+        let short_out = PreformattedInlineOutput::from_text(short.clone());
+
+        assert_eq!(short_out.omitted_lines, 0);
+        assert_eq!(short_out.tail, short);
+
+        let total = MAX_INLINE_OUTPUT_LINES + 25;
+
+        let long_text: String = (1..=total)
+            .map(|n| format!("line-{n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let long_out = PreformattedInlineOutput::from_text(SharedString::from(long_text));
+
+        assert_eq!(long_out.omitted_lines, 25);
+        assert!(long_out.tail.starts_with("line-26\n"));
+        assert!(long_out.tail.ends_with(&format!("line-{total}")));
+    }
 }

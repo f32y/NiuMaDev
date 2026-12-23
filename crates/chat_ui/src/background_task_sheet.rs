@@ -616,7 +616,7 @@ impl Render for BackgroundTaskSheet {
             .filter(|c| !c.trim().is_empty())
             .map(|cmd| {
                 let highlights = self.peek_or_queue_command_highlights(&cmd, cx);
-                let is_multiline = cmd.lines().count() > 3 || cmd.chars().count() > 160;
+                let is_multiline = cmd.lines().nth(3).is_some() || cmd.chars().nth(160).is_some();
                 let expanded = self.command_expanded;
                 let win_h = f32::from(window.bounds().size.height);
                 let expanded_max_h = (win_h * 0.40).clamp(160.0, 360.0);

@@ -22,6 +22,7 @@ use super::rows::{
 };
 use super::{CachedRow, PreparsedTranscriptMarkdown, PrevRowsByKey, reuse_or_build};
 use crate::artifact_card::clamp_artifact_card_summary;
+use crate::background_task_card::PreformattedInlineOutput;
 use crate::markdown::parse_markdown_blocks;
 
 pub(super) fn build_or_reuse_fork_banner(
@@ -378,6 +379,17 @@ fn background_task_entry(task: &BackgroundTaskItem) -> BackgroundTaskEntry {
         .or_else(|| task.error.clone())
         .map(SharedString::from);
 
+    let error = task.error.clone().map(SharedString::from);
+    let output_preview = task.output_preview.clone().map(SharedString::from);
+
+    let fallback_output = output_preview
+        .as_ref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| error.as_ref().filter(|s| !s.trim().is_empty()))
+        .or_else(|| detail.as_ref().filter(|s| !s.trim().is_empty()))
+        .cloned()
+        .map(PreformattedInlineOutput::from_text);
+
     BackgroundTaskEntry {
         item_id: task.id.clone(),
         task_id: task.task_id.clone(),
@@ -392,8 +404,9 @@ fn background_task_entry(task: &BackgroundTaskItem) -> BackgroundTaskEntry {
         duration_ms: task.duration_ms,
         exit_code: task.exit_code,
         detail,
-        error: task.error.clone().map(SharedString::from),
-        output_preview: task.output_preview.clone().map(SharedString::from),
+        error,
+        output_preview,
+        fallback_output,
         output_file: task.output_file.clone().map(SharedString::from),
         can_stop: task.can_stop.unwrap_or(false),
     }

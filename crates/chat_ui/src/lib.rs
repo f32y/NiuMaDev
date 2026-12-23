@@ -6,8 +6,8 @@ pub use crate::attachment_strip::{
     AttachmentIndexFn, AttachmentStripHandlers, AttachmentThumbnailRef, render_attachment_strip,
 };
 pub use crate::background_task_card::{
-    background_task_status_icon, background_task_status_label, format_background_task_elapsed,
-    is_background_task_active,
+    PreformattedInlineOutput, background_task_status_icon, background_task_status_label,
+    format_background_task_elapsed, is_background_task_active,
 };
 pub use crate::background_task_sheet::{
     BackgroundTaskOutputLoader, BackgroundTaskSheet, BackgroundTaskSheetEvent,

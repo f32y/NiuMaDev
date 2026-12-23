@@ -7,7 +7,7 @@ use gpui::{App, Context, SharedString, Task, WeakEntity};
 use nmd_base::id::{BackgroundTaskId, ChatId};
 use nmd_base::path::normalize_local_path;
 use nmd_chat::drivers::driver_for_kind;
-use nmd_chat_ui::{ChatView, ProviderLogo};
+use nmd_chat_ui::{ChatView, PreformattedInlineOutput, ProviderLogo};
 use nmd_platform::path::to_native_path_buf;
 use nmd_protocol::chat::BackgroundTask;
 use nmd_protocol::provider::ProviderKind;
@@ -69,7 +69,9 @@ pub(crate) fn fetch_background_task_output_into_pane(
                             .collect::<Vec<_>>()
                             .join("\n");
 
-                        (!combined.trim().is_empty()).then(|| SharedString::from(combined))
+                        (!combined.trim().is_empty()).then(|| {
+                            PreformattedInlineOutput::from_text(SharedString::from(combined))
+                        })
                     })
                     .await;
 
