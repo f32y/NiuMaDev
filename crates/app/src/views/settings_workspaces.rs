@@ -2,27 +2,27 @@
 //! top summary toolbar, left workspace + global-defaults rail, and right detail editor.
 
 use gpui::{
-    AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Window, div, point, px,
+    AnyElement, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription, Window, div, point,
+    px,
 };
 use nmd_base::id::{ProviderId, WorkspaceId};
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::tr;
 use nmd_protocol::trust::WorkspaceTrustPolicy;
 use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Divider, Icon, IconButton, IconName, MasterDetailLayout,
-    OVERLAY_PRIORITY_DIALOG, RailSectionLabel, Select, SelectAlign, SelectOption, SettingGroup,
-    SettingRow, TextInputEvent, TextInputView, Theme, UiSize, UiTone, tooltip_text,
+    ActiveTheme, Badge, Button, Divider, Icon, IconButton, IconName, MasterDetailLayout, RailItem,
+    RailSectionLabel, SelectOption, SettingGroup, SettingRow, TextInputEvent, TextInputView,
+    UiSize, UiTone, tooltip_text,
 };
 
 use super::ShellOverlayState;
+use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
-    OverlayToastExt, enum_segmented_control, pick_single_path, pref_toggle_row,
+    OverlayToastExt, enum_segmented_control, observe_settings_section, pick_single_path,
+    pref_toggle_row, rounded_text_input, value_select,
 };
 use crate::app_state::AppState;
-
-const WORKSPACES_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum WorkspaceRailSelection {
@@ -68,11 +68,7 @@ impl WorkspacesSettingsPanel {
             (selection, !workspaces.is_empty())
         };
 
-        let rename_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder(tr!(cx, "workspace.name_placeholder"))
-        });
+        let rename_input = rounded_text_input(tr!(cx, "workspace.name_placeholder"), "", cx);
 
         let rename_sub = cx.subscribe(&rename_input, |this, _input, event, cx| match event {
             TextInputEvent::Submit(_) => this.commit_rename(cx),
@@ -80,32 +76,15 @@ impl WorkspacesSettingsPanel {
             TextInputEvent::Changed(_) => {}
         });
 
-        let mut last_data_revision = store.read(cx).settings_revision();
+        let mut subscriptions = observe_settings_section(
+            &store,
+            &overlays,
+            SettingsSection::Workspaces,
+            cx,
+            Self::reconcile_selection,
+        );
 
-        let store_sub = cx.observe(&store, move |this, store, cx| {
-            if !this
-                .overlays
-                .read(cx)
-                .is_settings_section_active(super::settings_dialog::SettingsSection::Workspaces)
-            {
-                return;
-            }
-
-            let data_rev = store.read(cx).settings_revision();
-
-            if data_rev == last_data_revision {
-                return;
-            }
-
-            last_data_revision = data_rev;
-
-            this.reconcile_selection(&store, cx);
-
-            cx.notify();
-        });
-
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        subscriptions.push(rename_sub);
 
         Self {
             store,
@@ -117,7 +96,7 @@ impl WorkspacesSettingsPanel {
             open_select: None,
             renaming: false,
             rename_input,
-            _subscriptions: vec![rename_sub, store_sub, theme_sub, locale_sub],
+            _subscriptions: subscriptions,
         }
     }
 
@@ -292,39 +271,11 @@ impl WorkspacesSettingsPanel {
             return;
         }
 
-        let Some(mut workspace) = self
-            .store
-            .read(cx)
-            .workspaces()
-            .iter()
-            .find(|ws| ws.id == ws_id)
-            .cloned()
-        else {
+        if self.mutate_workspace(&ws_id, cx, |workspace| workspace.name = next_name) != Some(false)
+        {
             self.renaming = false;
 
             cx.notify();
-
-            return;
-        };
-
-        workspace.name = next_name;
-
-        let res = self
-            .store
-            .update(cx, |store, cx| store.update_workspace(workspace, cx));
-
-        match res {
-            Ok(_) => {
-                self.renaming = false;
-
-                cx.notify();
-            }
-            Err(err) => {
-                let title = tr!(cx, "settings.workspace_update_failed");
-
-                self.overlays
-                    .toast_err(title, Some(SharedString::from(err.to_string())), cx);
-            }
         }
     }
 
@@ -333,101 +284,80 @@ impl WorkspacesSettingsPanel {
         workspace_id: &WorkspaceId,
         cx: &mut Context<Self>,
         mutate: impl FnOnce(&mut WorkspaceConfig),
-    ) {
-        let Some(mut workspace) = self
+    ) -> Option<bool> {
+        let mut workspace = self
             .store
             .read(cx)
             .workspaces()
             .iter()
             .find(|ws| &ws.id == workspace_id)
-            .cloned()
-        else {
-            return;
-        };
+            .cloned()?;
 
         mutate(&mut workspace);
 
-        if let Err(err) = self
+        match self
             .store
             .update(cx, |store, cx| store.update_workspace(workspace, cx))
         {
-            let title = tr!(cx, "settings.workspace_update_failed");
+            Ok(_) => Some(true),
+            Err(err) => {
+                let title = tr!(cx, "settings.workspace_update_failed");
 
-            self.overlays
-                .toast_err(title, Some(SharedString::from(err.to_string())), cx);
+                self.overlays
+                    .toast_err(title, Some(SharedString::from(err.to_string())), cx);
+
+                Some(false)
+            }
         }
     }
 
     fn pick_additional_dir(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {
-        let store = self.store.clone();
-        let overlays = self.overlays.clone();
-
         pick_single_path(
             false,
             true,
             tr!(cx, "settings.workspace_pick_extra_dir"),
             Vec::new(),
             cx,
-            move |_this, path, cx| {
+            move |this, path, cx| {
                 let dir_str = path.display().to_string();
 
-                cx.update(|cx| {
-                    let Some(mut workspace) = store
-                        .read(cx)
-                        .workspaces()
-                        .iter()
-                        .find(|ws| ws.id == workspace_id)
-                        .cloned()
-                    else {
-                        return;
-                    };
-
-                    workspace.additional_dirs.push(dir_str);
-
-                    if let Err(err) =
-                        store.update(cx, |store, cx| store.update_workspace(workspace, cx))
-                    {
-                        let title = tr!(cx, "settings.workspace_update_failed");
-
-                        overlays.toast_err(title, Some(SharedString::from(err.to_string())), cx);
-                    }
+                let _ = this.update(cx, |this, cx| {
+                    this.mutate_workspace(&workspace_id, cx, |target| {
+                        target.additional_dirs.push(dir_str);
+                    });
                 });
             },
         );
     }
 
-    fn render_toolbar(&self, workspace_count: usize, cx: &Context<Self>) -> AnyElement {
-        let theme = cx.theme();
+    fn render_toolbar_sides(
+        &self,
+        workspace_count: usize,
+        cx: &Context<Self>,
+    ) -> (AnyElement, AnyElement) {
         let overlays_add = self.overlays.clone();
 
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .px(px(18.0))
-            .py(px(10.0))
-            .border_b_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_panel)
-            .child(
-                div().flex().items_center().gap(px(10.0)).child(
+        (
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(
                     Badge::new(tr!(cx, "workspace.count", count = workspace_count))
                         .tone(UiTone::Neutral),
-                ),
-            )
-            .child(
-                Button::new("settings-add-workspace", tr!(cx, "workspace.add"))
-                    .size(UiSize::Sm)
-                    .primary()
-                    .icon(IconName::Plus)
-                    .on_click(move |_event, _window, cx| {
-                        overlays_add.update(cx, |overlays, cx| {
-                            overlays.open_add_workspace(cx);
-                        });
-                    }),
-            )
-            .into_any_element()
+                )
+                .into_any_element(),
+            Button::new("settings-add-workspace", tr!(cx, "workspace.add"))
+                .size(UiSize::Sm)
+                .primary()
+                .icon(IconName::Plus)
+                .on_click(move |_event, _window, cx| {
+                    overlays_add.update(cx, |overlays, cx| {
+                        overlays.open_add_workspace(cx);
+                    });
+                })
+                .into_any_element(),
+        )
     }
 
     fn render_master_rail(&self, cx: &Context<Self>) -> AnyElement {
@@ -435,7 +365,6 @@ impl WorkspacesSettingsPanel {
         let store = self.store.read(cx);
         let workspaces = store.workspaces().to_vec();
         let active_workspace_id = store.active_workspace_id().cloned();
-        let hover_bg = theme.bg_control_hover;
 
         let mut list = div()
             .flex()
@@ -459,52 +388,14 @@ impl WorkspacesSettingsPanel {
                 let is_active = active_workspace_id.as_ref() == Some(&ws.id);
                 let ws_id_select = ws.id.clone();
 
-                let mut title_row = div().flex().items_center().gap(px(5.0)).min_w_0().child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(12.5))
-                        .font_weight(if selected {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(theme.fg_primary)
-                        .child(ws.name.clone()),
-                );
-
-                if ws.temporary {
-                    title_row = title_row.child(
-                        Badge::new(tr!(cx, "workspace.temporary_badge")).tone(UiTone::Neutral),
-                    );
-                }
-
-                if is_active {
-                    title_row = title_row.child(
-                        Badge::new(tr!(cx, "settings.workspace_active_badge")).tone(UiTone::Accent),
-                    );
-                }
-
-                let mut row = div()
-                    .id(("workspace-rail-row", index))
+                let mut row = RailItem::new(("workspace-rail-row", index), ws.name.clone())
                     .debug_selector({
                         let id = ws.id.clone();
 
                         move || format!("workspace-rail-row:{}", id.as_str())
                     })
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .w_full()
-                    .px(px(9.0))
-                    .py(px(8.0))
-                    .rounded(px(9.0))
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover_bg))
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        this.select_workspace(ws_id_select.clone(), cx);
-                    }))
-                    .child(
+                    .selected(selected)
+                    .leading(
                         Icon::new(if ws.temporary {
                             IconName::FolderClock
                         } else {
@@ -517,26 +408,28 @@ impl WorkspacesSettingsPanel {
                             theme.fg_muted
                         }),
                     )
-                    .child(
+                    .subtitle(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .flex_1()
                             .min_w_0()
-                            .child(title_row)
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(11.0))
-                                    .text_color(theme.fg_muted)
-                                    .child(ws.root_path.clone()),
-                            ),
-                    );
+                            .truncate()
+                            .text_size(px(11.0))
+                            .text_color(theme.fg_muted)
+                            .child(ws.root_path.clone()),
+                    )
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.select_workspace(ws_id_select.clone(), cx);
+                    }));
 
-                if selected {
-                    row = row.bg(theme.bg_control);
+                if ws.temporary {
+                    row = row.title_badge(
+                        Badge::new(tr!(cx, "workspace.temporary_badge")).tone(UiTone::Neutral),
+                    );
+                }
+
+                if is_active {
+                    row = row.title_badge(
+                        Badge::new(tr!(cx, "settings.workspace_active_badge")).tone(UiTone::Accent),
+                    );
                 }
 
                 list = list.child(row);
@@ -545,58 +438,25 @@ impl WorkspacesSettingsPanel {
 
         let global_selected = self.selection == WorkspaceRailSelection::GlobalDefaults;
 
-        let mut global_row =
-            div()
-                .id("workspace-rail-global")
-                .debug_selector(|| "workspace-rail-global".to_string())
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .w_full()
-                .px(px(9.0))
-                .py(px(8.0))
-                .rounded(px(9.0))
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover_bg))
-                .on_click(cx.listener(|this, _event, _window, cx| {
-                    this.select_global_defaults(cx);
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .min_w_0()
-                        .child(Icon::new(IconName::Shield).size(px(15.0)).color(
-                            if global_selected {
-                                theme.fg_primary
-                            } else {
-                                theme.fg_muted
-                            },
-                        ))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(12.5))
-                                .font_weight(if global_selected {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .text_color(if global_selected {
-                                    theme.fg_primary
-                                } else {
-                                    theme.fg_muted
-                                })
-                                .child(tr!(cx, "settings.workspace_global_defaults")),
-                        ),
-                );
-
-        if global_selected {
-            global_row = global_row.bg(theme.bg_control);
-        }
+        let global_row = RailItem::new(
+            "workspace-rail-global",
+            tr!(cx, "settings.workspace_global_defaults"),
+        )
+        .debug_selector(|| "workspace-rail-global".to_string())
+        .selected(global_selected)
+        .muted(!global_selected)
+        .leading(
+            Icon::new(IconName::Shield)
+                .size(px(15.0))
+                .color(if global_selected {
+                    theme.fg_primary
+                } else {
+                    theme.fg_muted
+                }),
+        )
+        .on_click(cx.listener(|this, _event, _window, cx| {
+            this.select_global_defaults(cx);
+        }));
 
         list.child(div().my(px(6.0)).child(Divider::horizontal()))
             .child(RailSectionLabel::new(tr!(cx, "providers_page.rail_shared")))
@@ -767,44 +627,36 @@ impl WorkspacesSettingsPanel {
             provider_options.push(SelectOption::new(provider.name.clone()));
         }
 
-        let selected_provider_index = provider_values
-            .iter()
-            .position(|val| val == &ws.default_provider_id)
-            .unwrap_or(0);
-
         let ws_for_prov_sel = ws_id.clone();
 
         let agent_group = SettingGroup::new()
             .title(tr!(cx, "settings.workspace_section_agent"))
             .row(
                 SettingRow::new(tr!(cx, "settings.workspace_default_provider")).control(
-                    Select::new(
+                    value_select(
                         "settings-ws-provider",
+                        provider_values,
                         provider_options,
-                        selected_provider_index,
+                        &ws.default_provider_id,
                         self.open_select == Some(OpenWorkspaceSelect::Provider),
-                    )
-                    .align(SelectAlign::Right)
-                    .min_width(px(176.0))
-                    .priority(WORKSPACES_SELECT_PRIORITY)
-                    .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                        let next = open.then_some(OpenWorkspaceSelect::Provider);
+                        px(176.0),
+                        cx.listener(|this, &open: &bool, _window, cx| {
+                            let next = open.then_some(OpenWorkspaceSelect::Provider);
 
-                        if this.open_select != next {
-                            this.open_select = next;
+                            if this.open_select != next {
+                                this.open_select = next;
 
-                            cx.notify();
-                        }
-                    }))
-                    .on_select(cx.listener(
-                        move |this, &sel_idx: &usize, _window, cx| {
-                            if let Some(next_provider) = provider_values.get(sel_idx) {
+                                cx.notify();
+                            }
+                        }),
+                        cx.listener(
+                            move |this, next_provider: &Option<ProviderId>, _window, cx| {
                                 this.mutate_workspace(&ws_for_prov_sel, cx, |target| {
                                     target.default_provider_id.clone_from(next_provider);
                                 });
-                            }
-                        },
-                    )),
+                            },
+                        ),
+                    ),
                 ),
             );
 
@@ -1098,6 +950,8 @@ impl Render for WorkspacesSettingsPanel {
             _ => self.render_global_defaults_detail(cx),
         };
 
+        let (toolbar_left, toolbar_right) = self.render_toolbar_sides(workspace_count, cx);
+
         MasterDetailLayout::new(
             "settings-workspaces-panel",
             self.rail_scroll.clone(),
@@ -1106,7 +960,7 @@ impl Render for WorkspacesSettingsPanel {
             detail_body,
         )
         .debug_selector(|| "settings-workspaces-panel".to_string())
-        .toolbar(self.render_toolbar(workspace_count, cx))
+        .toolbar_bar(toolbar_left, toolbar_right)
         .rail_width(px(224.0))
         .rail_scroll_id("workspaces-rail-scroll")
         .detail_scroll_id("workspaces-detail-scroll")
@@ -1116,5 +970,195 @@ impl Render for WorkspacesSettingsPanel {
                 cx.notify();
             }
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::fs;
+    use std::rc::Rc;
+
+    use gpui::TestAppContext;
+    use nmd_ui::ToastTone;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::app_runtime::AppRuntime;
+    use crate::views::test_support::{init_test_app, mount_main_view};
+
+    #[gpui::test]
+    async fn workspaces_panel_reselect_hide_return_path_cancel_and_save_failure(
+        cx: &mut TestAppContext,
+    ) {
+        init_test_app(cx);
+
+        let dir = TempDir::new().unwrap();
+        let ws_dir = dir.path().join("ws-main");
+        let extra_dir = dir.path().join("ws-extra");
+
+        fs::create_dir_all(&ws_dir).unwrap();
+        fs::create_dir_all(&extra_dir).unwrap();
+
+        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
+        let (view, visual_cx) = mount_main_view(runtime, cx);
+
+        let (store, overlays, settings_dialog, panel) = view.read_with(visual_cx, |v, app| {
+            let dlg = v.settings_dialog().clone();
+
+            (
+                v.state().clone(),
+                v.overlays().clone(),
+                dlg.clone(),
+                dlg.read(app).workspaces_panel_for_test().clone(),
+            )
+        });
+
+        let ws = store.update(visual_cx, |store, cx| {
+            store
+                .add_workspace(ws_dir.display().to_string(), Some("Alpha".into()), cx)
+                .unwrap()
+        });
+
+        overlays.update(visual_cx, |o, cx| o.open_settings(cx));
+
+        settings_dialog.update(visual_cx, |dlg, cx| {
+            dlg.set_section_for_test(SettingsSection::Workspaces, cx);
+        });
+
+        visual_cx.run_until_parked();
+
+        // Start inline rename with uncommitted text; reselecting the same workspace keeps it
+        // open without extra notifications.
+        visual_cx.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                p.begin_rename(&ws, window, cx);
+
+                p.rename_input
+                    .update(cx, |input, cx| input.set_value("Draft Name", cx));
+            });
+        });
+
+        visual_cx.run_until_parked();
+
+        let notify_count = Rc::new(Cell::new(0));
+        let observed = notify_count.clone();
+
+        let _sub = visual_cx
+            .update(|_, cx| cx.observe(&panel, move |_, _| observed.set(observed.get() + 1)));
+
+        panel.update(visual_cx, |p, cx| p.select_workspace(ws.id.clone(), cx));
+
+        assert_eq!(notify_count.get(), 0);
+
+        panel.read_with(visual_cx, |p, cx| {
+            assert!(p.renaming);
+            assert_eq!(p.rename_input.read(cx).text(), "Draft Name");
+        });
+
+        assert_eq!(
+            store.read_with(visual_cx, |s, _| s.workspaces()[0].name.clone()),
+            "Alpha"
+        );
+
+        // Save failure on empty rename shows warning toast and keeps rename open.
+        panel.update(visual_cx, |p, cx| {
+            p.rename_input
+                .update(cx, |input, cx| input.set_value("   ", cx));
+
+            p.commit_rename(cx);
+        });
+
+        visual_cx.run_until_parked();
+
+        panel.read_with(visual_cx, |p, _| assert!(p.renaming));
+
+        assert_eq!(
+            overlays.read_with(visual_cx, |o, cx| o
+                .toasts
+                .read(cx)
+                .entries()
+                .back()
+                .map(|e| e.tone)),
+            Some(ToastTone::Warning)
+        );
+
+        // Store save failure surfaces error toast and returns Some(false).
+        let failed = panel.update(visual_cx, |p, cx| {
+            p.mutate_workspace(&ws.id, cx, |target| target.name.clear())
+        });
+
+        assert_eq!(failed, Some(false));
+        assert_eq!(
+            overlays.read_with(visual_cx, |o, cx| o
+                .toasts
+                .read(cx)
+                .entries()
+                .back()
+                .map(|e| e.tone)),
+            Some(ToastTone::Error)
+        );
+
+        // Leaving Workspaces closes transient popovers/rename; returning keeps selection clean.
+        panel.update(visual_cx, |p, _| {
+            p.open_select = Some(OpenWorkspaceSelect::Provider);
+        });
+
+        settings_dialog.update(visual_cx, |dlg, cx| {
+            dlg.set_section_for_test(SettingsSection::General, cx);
+        });
+
+        visual_cx.run_until_parked();
+
+        panel.read_with(visual_cx, |p, _| {
+            assert!(!p.renaming);
+            assert!(p.open_select.is_none());
+        });
+
+        settings_dialog.update(visual_cx, |dlg, cx| {
+            dlg.set_section_for_test(SettingsSection::Workspaces, cx);
+        });
+
+        visual_cx.run_until_parked();
+
+        panel.read_with(visual_cx, |p, _| {
+            assert_eq!(p.selected_workspace_id(), Some(&ws.id));
+            assert!(!p.renaming);
+        });
+
+        // Canceling extra-dir picker leaves workspace untouched; picking persists the directory.
+        let updated_at_before = store.read_with(visual_cx, |s, _| s.workspaces()[0].updated_at_ms);
+
+        panel.update(visual_cx, |p, cx| p.pick_additional_dir(ws.id.clone(), cx));
+
+        assert!(visual_cx.did_prompt_for_paths());
+
+        visual_cx.simulate_path_prompt_response(|_| None);
+        visual_cx.run_until_parked();
+
+        assert_eq!(
+            store.read_with(visual_cx, |s, _| s.workspaces()[0].updated_at_ms),
+            updated_at_before
+        );
+        assert!(store.read_with(visual_cx, |s, _| {
+            s.workspaces()[0].additional_dirs.is_empty()
+        }));
+
+        panel.update(visual_cx, |p, cx| p.pick_additional_dir(ws.id.clone(), cx));
+
+        assert!(visual_cx.did_prompt_for_paths());
+
+        visual_cx.simulate_path_prompt_response({
+            let extra = extra_dir.clone();
+
+            move |_| Some(vec![extra])
+        });
+
+        visual_cx.run_until_parked();
+
+        assert_eq!(
+            store.read_with(visual_cx, |s, _| s.workspaces()[0].additional_dirs.clone()),
+            vec![extra_dir.display().to_string()]
+        );
     }
 }

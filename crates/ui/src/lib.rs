@@ -28,7 +28,7 @@ pub use crate::font_select::{
 pub use crate::hover_action_bar::{ACTION_FADE_SPRING, HoverActionBar, HoverActionItem};
 pub use crate::icon::{Icon, Spinner};
 pub use crate::labels::UiLabels;
-pub use crate::master_detail::{MasterDetailLayout, RailSectionLabel};
+pub use crate::master_detail::{MasterDetailLayout, RailItem, RailSectionLabel};
 pub use crate::modal::{ConfirmDialog, ConfirmTone, ModalDialog};
 pub use crate::overlay_host::{
     OVERLAY_PRIORITY_CONFIRM, OVERLAY_PRIORITY_CONTEXT_MENU, OVERLAY_PRIORITY_DIALOG,

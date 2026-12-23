@@ -1,13 +1,15 @@
 use gpui::{
-    AnyElement, App, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString, Styled, Window,
-    div, px,
+    AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::scroll_area::ScrollArea;
 use crate::theme::ActiveTheme;
 
 type DetailMouseDownHandler = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
+
+type RailClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 type DebugSelectorFn = Box<dyn Fn() -> String + 'static>;
 
@@ -17,7 +19,7 @@ type DebugSelectorFn = Box<dyn Fn() -> String + 'static>;
 pub struct MasterDetailLayout {
     id: SharedString,
     debug_selector: Option<DebugSelectorFn>,
-    toolbar: Option<AnyElement>,
+    toolbar: Option<(AnyElement, AnyElement)>,
     rail_width: Pixels,
     rail_bg: Option<Hsla>,
     rail_scroll_id: SharedString,
@@ -75,8 +77,9 @@ impl MasterDetailLayout {
         self
     }
 
-    pub fn toolbar(mut self, toolbar: impl IntoElement) -> Self {
-        self.toolbar = Some(toolbar.into_any_element());
+    /// Renders a standard bordered left/right toolbar bar styled for full-bleed or card mode.
+    pub fn toolbar_bar(mut self, left: impl IntoElement, right: impl IntoElement) -> Self {
+        self.toolbar = Some((left.into_any_element(), right.into_any_element()));
 
         self
     }
@@ -231,8 +234,28 @@ impl RenderOnce for MasterDetailLayout {
             root = root.size_full();
         }
 
-        if let Some(toolbar) = self.toolbar {
-            root = root.child(toolbar);
+        if let Some((left, right)) = self.toolbar {
+            let (gap, pad_x) = if self.bordered_card {
+                (8.0, 14.0)
+            } else {
+                (12.0, 18.0)
+            };
+
+            let mut bar = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(gap))
+                .px(px(pad_x))
+                .py(px(10.0))
+                .border_b_1()
+                .border_color(theme.border_subtle);
+
+            if !self.bordered_card {
+                bar = bar.bg(theme.bg_panel);
+            }
+
+            root = root.child(bar.child(left).child(right));
         }
 
         root = root.child(split);
@@ -242,6 +265,213 @@ impl RenderOnce for MasterDetailLayout {
         }
 
         root
+    }
+}
+
+/// Selectable navigation item inside a master-detail left rail.
+#[derive(IntoElement)]
+pub struct RailItem {
+    id: ElementId,
+    debug_selector: Option<DebugSelectorFn>,
+    label: SharedString,
+    selected: bool,
+    muted: bool,
+    compact: bool,
+    leading: Option<AnyElement>,
+    title_badges: Vec<AnyElement>,
+    subtitle: Option<AnyElement>,
+    trailing: Option<AnyElement>,
+    on_click: Option<RailClickHandler>,
+}
+
+impl RailItem {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            debug_selector: None,
+            label: label.into(),
+            selected: false,
+            muted: false,
+            compact: false,
+            leading: None,
+            title_badges: Vec::new(),
+            subtitle: None,
+            trailing: None,
+            on_click: None,
+        }
+    }
+
+    pub fn debug_selector(mut self, selector: impl Fn() -> String + 'static) -> Self {
+        self.debug_selector = Some(Box::new(selector));
+
+        self
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+
+        self
+    }
+
+    pub fn muted(mut self, muted: bool) -> Self {
+        self.muted = muted;
+
+        self
+    }
+
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+
+        self
+    }
+
+    pub fn leading(mut self, leading: impl IntoElement) -> Self {
+        self.leading = Some(leading.into_any_element());
+
+        self
+    }
+
+    pub fn title_badge(mut self, badge: impl IntoElement) -> Self {
+        self.title_badges.push(badge.into_any_element());
+
+        self
+    }
+
+    pub fn subtitle(mut self, subtitle: impl IntoElement) -> Self {
+        self.subtitle = Some(subtitle.into_any_element());
+
+        self
+    }
+
+    pub fn trailing(mut self, trailing: impl IntoElement) -> Self {
+        self.trailing = Some(trailing.into_any_element());
+
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Box::new(handler));
+
+        self
+    }
+}
+
+impl RenderOnce for RailItem {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let hover_bg = theme.bg_control_hover;
+
+        let (pad_x, pad_y, radius, gap, weight) = if self.compact {
+            (
+                8.0,
+                7.0,
+                7.0,
+                6.0,
+                if self.selected {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                },
+            )
+        } else {
+            (
+                9.0,
+                8.0,
+                9.0,
+                8.0,
+                if self.selected {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                },
+            )
+        };
+
+        let label_el = div()
+            .min_w_0()
+            .truncate()
+            .text_size(px(12.5))
+            .font_weight(weight)
+            .text_color(if self.muted {
+                theme.fg_muted
+            } else {
+                theme.fg_primary
+            })
+            .child(self.label);
+
+        let title_el: AnyElement = if self.title_badges.is_empty() {
+            label_el.into_any_element()
+        } else {
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .min_w_0()
+                .child(label_el);
+
+            for badge in self.title_badges {
+                row = row.child(badge);
+            }
+
+            row.into_any_element()
+        };
+
+        let content: AnyElement = if let Some(subtitle) = self.subtitle {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .flex_1()
+                .min_w_0()
+                .child(title_el)
+                .child(subtitle)
+                .into_any_element()
+        } else {
+            div().flex_1().min_w_0().child(title_el).into_any_element()
+        };
+
+        let mut main = div().flex().items_center().gap(px(gap)).flex_1().min_w_0();
+
+        if let Some(leading) = self.leading {
+            main = main.child(div().flex_shrink_0().child(leading));
+        }
+
+        main = main.child(content);
+
+        let mut row = div()
+            .id(self.id)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(gap))
+            .w_full()
+            .px(px(pad_x))
+            .py(px(pad_y))
+            .rounded(px(radius))
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover_bg))
+            .child(main);
+
+        if let Some(selector) = self.debug_selector {
+            row = row.debug_selector(selector);
+        }
+
+        if let Some(handler) = self.on_click {
+            row = row.on_click(move |event, window, cx| handler(event, window, cx));
+        }
+
+        if let Some(trailing) = self.trailing {
+            row = row.child(div().flex_shrink_0().child(trailing));
+        }
+
+        if self.selected {
+            row = row.bg(theme.bg_control);
+        }
+
+        row
     }
 }
 

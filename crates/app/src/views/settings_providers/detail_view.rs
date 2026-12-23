@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
+    ParentElement, SharedString, Styled, div, px,
 };
 use nmd_chat::drivers::driver_for_kind;
 use nmd_chat::provider_ops::{
@@ -10,12 +10,12 @@ use nmd_chat::provider_ops::{
 };
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::tr;
-use nmd_protocol::provider::ProviderStatusState;
+use nmd_protocol::provider::{ProviderApiProtocol, ProviderStatusState};
 use nmd_storage::provider::{PromptCacheTtl, ProviderOptions};
 use nmd_ui::{
     ActiveTheme, Badge, Button, ConfirmDialog, Disableable, Divider, Icon, IconButton, IconName,
-    RailSectionLabel, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
-    SettingGroup, SettingRow, StatusDot, ToastTone, ToggleSwitch, UiSize, UiTone,
+    RailItem, RailSectionLabel, SegmentOption, SegmentedControl, SelectOption, SettingGroup,
+    SettingRow, StatusDot, ToastTone, ToggleSwitch, UiSize, UiTone,
 };
 
 use super::env_editor::EnvEditorTarget;
@@ -24,15 +24,18 @@ use super::helpers::{
     render_verify_banner, section_block,
 };
 use super::{
-    ACP_ICON_OPTIONS, ActiveSelectMenu, PROVIDERS_SELECT_PRIORITY, ProviderDraft,
-    ProvidersSettingsPanel, ProvidersSubmodal, RailSelection,
+    ACP_ICON_OPTIONS, ActiveSelectMenu, ProviderDraft, ProvidersSettingsPanel, ProvidersSubmodal,
+    RailSelection,
 };
 use crate::app_runtime::now_ms;
 use crate::app_state::format_relative_time;
 use crate::utils::resolve_provider_logo;
+use crate::views::settings_helpers::{
+    icon_choice_chip, path_input_with_browse, toggle_setting_row, value_select,
+};
 
 impl ProvidersSettingsPanel {
-    pub(super) fn render_toolbar(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn render_toolbar_sides(&self, cx: &Context<Self>) -> (AnyElement, AnyElement) {
         let theme = cx.theme();
         let store = self.store.read(cx);
         let providers = store.providers();
@@ -64,54 +67,43 @@ impl ProvidersSettingsPanel {
             this.refresh_all_statuses(cx);
         }));
 
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .px(px(18.0))
-            .py(px(10.0))
-            .border_b_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_panel)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(
-                        Badge::new(tr!(
-                            cx,
-                            "providers_page.enabled_summary",
-                            enabled = enabled_count,
-                            total = total
-                        ))
-                        .tone(UiTone::Neutral),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(theme.fg_muted)
-                            .child(checked_label),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(refresh_btn)
-                    .child(
-                        Button::new("providers-add-btn", tr!(cx, "providers_page.add_provider"))
-                            .size(UiSize::Sm)
-                            .primary()
-                            .icon(IconName::Plus)
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.open_add_provider_wizard(cx);
-                            })),
-                    ),
-            )
-            .into_any_element()
+        (
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    Badge::new(tr!(
+                        cx,
+                        "providers_page.enabled_summary",
+                        enabled = enabled_count,
+                        total = total
+                    ))
+                    .tone(UiTone::Neutral),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(theme.fg_muted)
+                        .child(checked_label),
+                )
+                .into_any_element(),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(refresh_btn)
+                .child(
+                    Button::new("providers-add-btn", tr!(cx, "providers_page.add_provider"))
+                        .size(UiSize::Sm)
+                        .primary()
+                        .icon(IconName::Plus)
+                        .on_click(cx.listener(|this, _event, _window, cx| {
+                            this.open_add_provider_wizard(cx);
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     pub(super) fn render_master_rail(&self, cx: &Context<Self>) -> AnyElement {
@@ -126,17 +118,16 @@ impl ProvidersSettingsPanel {
             .filter(|entry| entry.enabled && !entry.name.trim().is_empty())
             .count();
 
-        let hover_bg = theme.bg_control_hover;
-
-        let mut list = div().flex().flex_col().gap(px(4.0)).p(px(10.0)).child(
+        let mut list =
             div()
-                .px(px(8.0))
-                .pb(px(4.0))
-                .text_size(px(10.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg_muted)
-                .child(tr!(cx, "providers_page.rail_providers")),
-        );
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .p(px(10.0))
+                .child(RailSectionLabel::new(tr!(
+                    cx,
+                    "providers_page.rail_providers"
+                )));
 
         for (index, provider) in providers.iter().enumerate() {
             let selected = self.selection == RailSelection::Provider(provider.id.clone());
@@ -176,98 +167,40 @@ impl ProvidersSettingsPanel {
             let provider_id_select = provider.id.clone();
             let provider_id_toggle = provider.id.clone();
 
-            let mut title_row = div().flex().items_center().gap(px(5.0)).min_w_0().child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(12.5))
-                    .font_weight(if selected {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .text_color(if provider.enabled {
-                        theme.fg_primary
-                    } else {
-                        theme.fg_muted
-                    })
-                    .child(provider.name.clone()),
-            );
-
-            if is_default {
-                title_row = title_row.child(
-                    Badge::new(tr!(cx, "providers_page.default_badge")).tone(UiTone::Accent),
-                );
-            }
-
-            let mut row = div()
-                .id(("provider-rail-row", index))
+            let mut row = RailItem::new(("provider-rail-row", index), provider.name.clone())
                 .debug_selector({
                     let id = provider.id.clone();
 
                     move || format!("provider-rail-row:{}", id.as_str())
                 })
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .w_full()
-                .px(px(9.0))
-                .py(px(8.0))
-                .rounded(px(9.0))
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover_bg))
-                .on_click(cx.listener(move |this, _event, _window, cx| {
-                    this.select_provider(provider_id_select.clone(), cx);
-                }))
-                .child(
+                .selected(selected)
+                .muted(!provider.enabled)
+                .leading(
+                    ProviderIcon::new(logo)
+                        .size(px(16.0))
+                        .color(if provider.enabled {
+                            theme.fg_primary
+                        } else {
+                            theme.fg_muted
+                        }),
+                )
+                .subtitle(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            ProviderIcon::new(logo)
-                                .size(px(16.0))
-                                .color(if provider.enabled {
-                                    theme.fg_primary
-                                } else {
-                                    theme.fg_muted
-                                }),
-                        )
+                        .gap(px(5.0))
+                        .child(StatusDot::new(dot_tone).size(6.0))
                         .child(
                             div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .flex_1()
                                 .min_w_0()
-                                .child(title_row)
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(5.0))
-                                        .child(StatusDot::new(dot_tone).size(6.0))
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .text_ellipsis()
-                                                .text_size(px(11.0))
-                                                .text_color(theme.fg_muted)
-                                                .child(status_subtitle),
-                                        ),
-                                ),
+                                .truncate()
+                                .text_size(px(11.0))
+                                .text_color(theme.fg_muted)
+                                .child(status_subtitle),
                         ),
                 )
-                .child(
+                .trailing(
                     div()
-                        .flex_shrink_0()
                         .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
                             cx.stop_propagation();
                         })
@@ -277,10 +210,15 @@ impl ProvidersSettingsPanel {
                                     this.toggle_provider_enabled(&provider_id_toggle, checked, cx);
                                 })),
                         ),
-                );
+                )
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.select_provider(provider_id_select.clone(), cx);
+                }));
 
-            if selected {
-                row = row.bg(theme.bg_control);
+            if is_default {
+                row = row.title_badge(
+                    Badge::new(tr!(cx, "providers_page.default_badge")).tone(UiTone::Accent),
+                );
             }
 
             list = list.child(row);
@@ -288,64 +226,29 @@ impl ProvidersSettingsPanel {
 
         let global_selected = self.selection == RailSelection::GlobalEnv;
 
-        let mut global_row =
-            div()
-                .id("provider-rail-global-env")
-                .debug_selector(|| "provider-rail-global-env".to_string())
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .w_full()
-                .px(px(9.0))
-                .py(px(8.0))
-                .rounded(px(9.0))
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover_bg))
-                .on_click(cx.listener(|this, _event, _window, cx| {
-                    this.select_global_env(cx);
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .min_w_0()
-                        .child(Icon::new(IconName::KeyRound).size(px(15.0)).color(
-                            if global_selected {
-                                theme.fg_primary
-                            } else {
-                                theme.fg_muted
-                            },
-                        ))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(12.5))
-                                .font_weight(if global_selected {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .text_color(if global_selected {
-                                    theme.fg_primary
-                                } else {
-                                    theme.fg_muted
-                                })
-                                .child(tr!(cx, "providers_page.global_env")),
-                        ),
-                );
+        let mut global_row = RailItem::new(
+            "provider-rail-global-env",
+            tr!(cx, "providers_page.global_env"),
+        )
+        .debug_selector(|| "provider-rail-global-env".to_string())
+        .selected(global_selected)
+        .muted(!global_selected)
+        .leading(
+            Icon::new(IconName::KeyRound)
+                .size(px(15.0))
+                .color(if global_selected {
+                    theme.fg_primary
+                } else {
+                    theme.fg_muted
+                }),
+        )
+        .on_click(cx.listener(|this, _event, _window, cx| {
+            this.select_global_env(cx);
+        }));
 
         if global_env_active_count > 0 {
             global_row = global_row
-                .child(Badge::new(global_env_active_count.to_string()).tone(UiTone::Neutral));
-        }
-
-        if global_selected {
-            global_row = global_row.bg(theme.bg_control);
+                .trailing(Badge::new(global_env_active_count.to_string()).tone(UiTone::Neutral));
         }
 
         list.child(div().my(px(6.0)).child(Divider::horizontal()))
@@ -465,9 +368,7 @@ impl ProvidersSettingsPanel {
                 div()
                     .debug_selector(|| "provider-detail-title".to_string())
                     .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
+                    .truncate()
                     .text_size(px(16.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.fg_primary)
@@ -532,8 +433,6 @@ impl ProvidersSettingsPanel {
         );
 
         if matches!(draft.base.options, ProviderOptions::Acp(_)) {
-            let hover_bg = theme.bg_control_hover;
-
             let mut icon_row = div()
                 .flex()
                 .flex_wrap()
@@ -544,40 +443,21 @@ impl ProvidersSettingsPanel {
             for (index, &(key, logo)) in ACP_ICON_OPTIONS.iter().enumerate() {
                 let selected = ProviderLogo::from_icon_key(&draft.base.icon) == Some(logo);
 
-                let mut chip = div()
-                    .id(("acp-icon-choice", index))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(30.0))
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(if selected {
-                        theme.accent_border
-                    } else {
-                        theme.border_subtle
-                    })
-                    .bg(if selected {
-                        theme.accent_soft
-                    } else {
-                        theme.bg_panel
-                    })
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover_bg))
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        if let Some(draft) = &mut this.provider_draft {
+                icon_row = icon_row.child(icon_choice_chip(
+                    ("acp-icon-choice", index),
+                    selected,
+                    ProviderIcon::new(Some(logo)).size(px(15.0)),
+                    theme,
+                    cx.listener(move |this, _event, _window, cx| {
+                        if let Some(draft) = &mut this.provider_draft
+                            && draft.base.icon != key
+                        {
                             draft.base.icon = key.to_string();
 
                             this.save_discrete_provider_change(cx);
                         }
-                    }))
-                    .child(ProviderIcon::new(Some(logo)).size(px(15.0)));
-
-                if selected {
-                    chip = chip.text_color(theme.accent);
-                }
-
-                icon_row = icon_row.child(chip);
+                    }),
+                ));
             }
 
             group = group.row(
@@ -611,29 +491,23 @@ impl ProvidersSettingsPanel {
             let prompt_label = label.clone();
 
             group = group.row(
-                SettingRow::new(label).stacked().control(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .w_full()
-                        .child(div().flex_1().min_w_0().child(draft.dir_input.clone()))
-                        .child(
-                            Button::new("provider-browse-dir", tr!(cx, "common.browse"))
-                                .size(UiSize::Sm)
-                                .secondary()
-                                .icon(IconName::FolderOpen)
-                                .on_click(cx.listener(move |this, _event, window, cx| {
-                                    this.browse_directory_for_input(
-                                        dir_input_for_browse.clone(),
-                                        prompt_label.clone(),
-                                        true,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        ),
-                ),
+                SettingRow::new(label)
+                    .stacked()
+                    .control(path_input_with_browse(
+                        draft.dir_input.clone(),
+                        "provider-browse-dir",
+                        tr!(cx, "common.browse"),
+                        Some(IconName::FolderOpen),
+                        cx.listener(move |this, _event, window, cx| {
+                            this.browse_directory_for_input(
+                                dir_input_for_browse.clone(),
+                                prompt_label.clone(),
+                                true,
+                                window,
+                                cx,
+                            );
+                        }),
+                    )),
             );
         }
 
@@ -651,44 +525,33 @@ impl ProvidersSettingsPanel {
         let (protocol_values, protocol_options) =
             build_api_protocol_select_options(&draft.base.options, cx);
 
-        let selected_protocol_index = protocol_values
-            .iter()
-            .position(|val| *val == draft.base.options.custom_api_protocol())
-            .unwrap_or(0);
-
         let protocol_select_open = self.active_select == Some(ActiveSelectMenu::ApiProtocol);
 
         group = group.row(
             SettingRow::new(tr!(cx, "providers_page.custom_api_protocol")).control(
                 div()
                     .debug_selector(|| "provider-api-protocol".to_string())
-                    .child(
-                        Select::new(
-                            "provider-api-protocol-select",
-                            protocol_options,
-                            selected_protocol_index,
-                            protocol_select_open,
-                        )
-                        .align(SelectAlign::Right)
-                        .min_width(px(184.0))
-                        .priority(PROVIDERS_SELECT_PRIORITY)
-                        .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
+                    .child(value_select(
+                        "provider-api-protocol-select",
+                        protocol_values,
+                        protocol_options,
+                        &draft.base.options.custom_api_protocol(),
+                        protocol_select_open,
+                        px(184.0),
+                        cx.listener(|this, &open: &bool, _window, cx| {
                             this.set_active_select(
                                 open.then_some(ActiveSelectMenu::ApiProtocol),
                                 cx,
                             );
-                        }))
-                        .on_select(cx.listener(
-                            move |this, &index: &usize, _window, cx| {
-                                let was_open = this.active_select.take().is_some();
-                                let chosen = protocol_values.get(index).copied().flatten();
+                        }),
+                        cx.listener(|this, &chosen: &Option<ProviderApiProtocol>, _window, cx| {
+                            let was_open = this.active_select.take().is_some();
 
-                                if !this.set_draft_api_protocol(chosen, cx) && was_open {
-                                    cx.notify();
-                                }
-                            },
-                        )),
-                    ),
+                            if !this.set_draft_api_protocol(chosen, cx) && was_open {
+                                cx.notify();
+                            }
+                        }),
+                    )),
             ),
         );
 
@@ -742,20 +605,10 @@ impl ProvidersSettingsPanel {
                 .size(UiSize::Sm)
                 .secondary()
                 .on_click(cx.listener(|this, _event, _window, cx| {
-                    let placeholder = tr!(cx, "providers_page.custom_api_key_placeholder");
-
                     if let Some(draft) = &mut this.provider_draft {
-                        draft.api_key_redacted = false;
-                        draft.api_key_revealed = false;
+                        draft.sync_api_key_redaction(false, true, cx);
+
                         draft.text_dirty = true;
-
-                        let input = draft.api_key_input.clone();
-
-                        input.update(cx, |view, cx| {
-                            view.set_value("", cx);
-                            view.set_masked(true, cx);
-                            view.set_placeholder(placeholder, cx);
-                        });
                     }
 
                     this.flush_pending_saves(cx);
@@ -813,101 +666,72 @@ impl ProvidersSettingsPanel {
 
         let effective_default_mode = resolve_provider_default_mode(&draft.base);
 
-        let selected_perm_index = effective_default_mode
-            .as_deref()
-            .and_then(|target| {
-                perm_values
-                    .iter()
-                    .position(|val| val.as_deref() == Some(target))
-            })
-            .or_else(|| perm_values.iter().position(Option::is_none))
-            .unwrap_or(0);
-
-        let selected_perm_is_full = perm_values
-            .get(selected_perm_index)
-            .and_then(|val| val.as_deref())
-            .is_some_and(|val| {
-                mode_opt
-                    .options
-                    .iter()
-                    .any(|choice| choice.value == val && choice.is_elevated_permission)
-            });
+        let selected_perm_is_full = effective_default_mode.as_deref().is_some_and(|val| {
+            mode_opt
+                .options
+                .iter()
+                .any(|choice| choice.value == val && choice.is_elevated_permission)
+        });
 
         let perm_select_open = self.active_select == Some(ActiveSelectMenu::Permission);
 
         group = group.row(
             SettingRow::new(tr!(cx, "providers_page.default_permission")).control(
-                Select::new(
+                value_select(
                     "provider-default-permission",
+                    perm_values,
                     perm_options,
-                    selected_perm_index,
+                    &effective_default_mode,
                     perm_select_open,
+                    px(164.0),
+                    cx.listener(|this, &open: &bool, _window, cx| {
+                        this.set_active_select(open.then_some(ActiveSelectMenu::Permission), cx);
+                    }),
+                    cx.listener(|this, chosen: &Option<String>, _window, cx| {
+                        this.select_model_default(
+                            chosen,
+                            |settings| &mut settings.default_mode,
+                            cx,
+                        );
+                    }),
                 )
-                .align(SelectAlign::Right)
-                .min_width(px(164.0))
-                .warn_highlight(selected_perm_is_full)
-                .priority(PROVIDERS_SELECT_PRIORITY)
-                .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                    this.set_active_select(open.then_some(ActiveSelectMenu::Permission), cx);
-                }))
-                .on_select(cx.listener(
-                    move |this, &index: &usize, _window, cx| {
-                        if let Some(chosen) = perm_values.get(index) {
-                            this.select_model_default(
-                                chosen,
-                                |settings| &mut settings.default_mode,
-                                cx,
-                            );
-                        }
-                    },
-                )),
+                .warn_highlight(selected_perm_is_full),
             ),
         );
 
         if let ProviderOptions::Antigravity(opts) = &draft.base.options {
-            let auto_allow_mcp = opts.auto_allow_mcp_in_auto_mode;
+            group = group.row(toggle_setting_row(
+                "provider-antigravity-auto-allow-mcp",
+                tr!(cx, "providers_page.antigravity_auto_allow_mcp"),
+                None,
+                opts.auto_allow_mcp_in_auto_mode,
+                Some("provider-antigravity-auto-allow-mcp"),
+                cx.listener(|this, &checked, _window, cx| {
+                    if let Some(draft) = &mut this.provider_draft
+                        && let ProviderOptions::Antigravity(opts) = &mut draft.base.options
+                    {
+                        opts.auto_allow_mcp_in_auto_mode = checked;
 
-            group = group.row(
-                SettingRow::new(tr!(cx, "providers_page.antigravity_auto_allow_mcp")).control(
-                    div()
-                        .debug_selector(|| "provider-antigravity-auto-allow-mcp".to_string())
-                        .child(
-                            ToggleSwitch::new(
-                                "provider-antigravity-auto-allow-mcp",
-                                auto_allow_mcp,
-                            )
-                            .on_toggle(cx.listener(
-                                |this, &checked, _window, cx| {
-                                    if let Some(draft) = &mut this.provider_draft
-                                        && let ProviderOptions::Antigravity(opts) =
-                                            &mut draft.base.options
-                                    {
-                                        opts.auto_allow_mcp_in_auto_mode = checked;
-
-                                        this.save_discrete_provider_change(cx);
-                                    }
-                                },
-                            )),
-                        ),
-                ),
-            );
+                        this.save_discrete_provider_change(cx);
+                    }
+                }),
+            ));
         }
 
-        let debug_log = draft.base.options.debug_log();
+        group = group.row(toggle_setting_row(
+            "provider-debug-log",
+            tr!(cx, "providers_page.debug_log"),
+            None,
+            draft.base.options.debug_log(),
+            None,
+            cx.listener(|this, &checked, _window, cx| {
+                if let Some(draft) = &mut this.provider_draft {
+                    draft.base.options.set_debug_log(checked);
 
-        group = group.row(
-            SettingRow::new(tr!(cx, "providers_page.debug_log")).control(
-                ToggleSwitch::new("provider-debug-log", debug_log).on_toggle(cx.listener(
-                    |this, &checked, _window, cx| {
-                        if let Some(draft) = &mut this.provider_draft {
-                            draft.base.options.set_debug_log(checked);
-
-                            this.save_discrete_provider_change(cx);
-                        }
-                    },
-                )),
-            ),
-        );
+                    this.save_discrete_provider_change(cx);
+                }
+            }),
+        ));
 
         let preview_text = self
             .materialize_provider_draft(cx)

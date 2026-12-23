@@ -10,8 +10,8 @@ mod models_section;
 mod wizard_modal;
 
 use gpui::{
-    App, AppContext, Context, Entity, IntoElement, PathPromptOptions, Render, ScrollHandle,
-    SharedString, Subscription, Window, px,
+    App, AppContext, Context, Entity, IntoElement, Render, ScrollHandle, SharedString,
+    Subscription, Window, px,
 };
 #[cfg(test)]
 use gpui::{EntityInputHandler, Pixels, point};
@@ -37,10 +37,12 @@ use self::wizard_modal::AddProviderWizard;
 #[cfg(test)]
 use self::wizard_modal::WizardTemplate;
 use super::ShellOverlayState;
-use super::settings_helpers::probe_provider_and_warm_models;
+use super::settings_helpers::{
+    SETTINGS_SELECT_PRIORITY, pick_single_path, probe_provider_and_warm_models, rounded_text_input,
+};
 use crate::app_state::{AppState, ProviderModelNotice};
 
-const PROVIDERS_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
+const PROVIDERS_SELECT_PRIORITY: usize = SETTINGS_SELECT_PRIORITY;
 const PROVIDERS_SUBMODAL_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 10;
 
 const ACP_ICON_OPTIONS: &[(&str, ProviderLogo)] = &[
@@ -139,6 +141,47 @@ impl ProviderDraft {
 
         PromptCacheTtl::Custom { minutes }
     }
+
+    pub(super) fn sync_api_key_redaction(
+        &mut self,
+        redacted: bool,
+        clear_value: bool,
+        cx: &mut App,
+    ) {
+        let placeholder = if redacted {
+            tr!(cx, "providers_page.env_redacted_placeholder")
+        } else {
+            tr!(cx, "providers_page.custom_api_key_placeholder")
+        };
+
+        self.api_key_redacted = redacted;
+        self.api_key_revealed = false;
+
+        let input = self.api_key_input.clone();
+
+        input.update(cx, |view, cx| {
+            if clear_value {
+                view.set_value("", cx);
+            }
+
+            view.set_masked(true, cx);
+            view.set_placeholder(placeholder, cx);
+        });
+    }
+}
+
+fn resolve_custom_api_config(
+    endpoint: String,
+    api_key: String,
+    api_key_redacted: bool,
+    protocol: Option<ProviderApiProtocol>,
+) -> Option<ProviderApiConfig> {
+    Some(if !api_key.is_empty() {
+        ProviderApiConfig::with_plaintext_key(endpoint, api_key).with_protocol(protocol)
+    } else {
+        ProviderApiConfig::redacted(endpoint, api_key_redacted).with_protocol(protocol)
+    })
+    .filter(|cfg| !cfg.is_empty())
 }
 
 impl ProvidersSettingsPanel {
@@ -420,33 +463,10 @@ impl ProvidersSettingsPanel {
             _ => DEFAULT_CUSTOM_CACHE_TTL_MINUTES.to_string(),
         };
 
-        let name_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder(name_placeholder)
-                .value(&provider.name)
-        });
-
-        let binary_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder(binary_placeholder)
-                .value(binary_val)
-        });
-
-        let dir_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder(dir_placeholder)
-                .value(dir_val)
-        });
-
-        let api_endpoint_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder(api_endpoint_placeholder)
-                .value(api_endpoint_val)
-        });
+        let name_input = rounded_text_input(name_placeholder, &provider.name, cx);
+        let binary_input = rounded_text_input(binary_placeholder, binary_val, cx);
+        let dir_input = rounded_text_input(dir_placeholder, dir_val, cx);
+        let api_endpoint_input = rounded_text_input(api_endpoint_placeholder, api_endpoint_val, cx);
 
         let api_key_input = cx.new(|cx| {
             TextInputView::new(cx)
@@ -456,19 +476,8 @@ impl ProvidersSettingsPanel {
                 .masked(true)
         });
 
-        let args_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder(args_placeholder)
-                .value(format_shell_args(args_list))
-        });
-
-        let cache_minutes_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder("15")
-                .value(cache_minutes_text)
-        });
+        let args_input = rounded_text_input(args_placeholder, format_shell_args(args_list), cx);
+        let cache_minutes_input = rounded_text_input("15", cache_minutes_text, cx);
 
         let model_search_input = cx.new(|cx| {
             TextInputView::new(cx)
@@ -543,13 +552,8 @@ impl ProvidersSettingsPanel {
 
         let protocol = config.options.custom_api_protocol();
 
-        let custom_api = Some(if !api_key.is_empty() {
-            ProviderApiConfig::with_plaintext_key(api_endpoint, api_key).with_protocol(protocol)
-        } else {
-            ProviderApiConfig::redacted(api_endpoint, draft.api_key_redacted)
-                .with_protocol(protocol)
-        })
-        .filter(|cfg| !cfg.is_empty());
+        let custom_api =
+            resolve_custom_api_config(api_endpoint, api_key, draft.api_key_redacted, protocol);
 
         let args = parse_shell_args(draft.args_input.read(cx).text());
 
@@ -941,32 +945,9 @@ impl ProvidersSettingsPanel {
                                 .is_some_and(ProviderApiConfig::is_redacted);
 
                             if saved_key_redacted {
-                                let placeholder_redacted =
-                                    tr!(cx, "providers_page.env_redacted_placeholder");
-
-                                draft.api_key_redacted = true;
-                                draft.api_key_revealed = false;
-
-                                let key_input = draft.api_key_input.clone();
-
-                                key_input.update(cx, |input, cx| {
-                                    input.set_value("", cx);
-                                    input.set_masked(true, cx);
-                                    input.set_placeholder(placeholder_redacted, cx);
-                                });
+                                draft.sync_api_key_redaction(true, true, cx);
                             } else if draft.api_key_redacted {
-                                let placeholder_default =
-                                    tr!(cx, "providers_page.custom_api_key_placeholder");
-
-                                draft.api_key_redacted = false;
-                                draft.api_key_revealed = false;
-
-                                let key_input = draft.api_key_input.clone();
-
-                                key_input.update(cx, |input, cx| {
-                                    input.set_masked(true, cx);
-                                    input.set_placeholder(placeholder_default, cx);
-                                });
+                                draft.sync_api_key_redaction(false, false, cx);
                             }
 
                             cx.notify();
@@ -1236,53 +1217,35 @@ impl ProvidersSettingsPanel {
         input: Entity<TextInputView>,
         prompt_label: SharedString,
         save_immediately: bool,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(prompt_label),
-            file_types: Vec::new(),
-        });
+        pick_single_path(
+            false,
+            true,
+            prompt_label,
+            Vec::new(),
+            cx,
+            move |this, chosen, cx| {
+                let display = chosen.to_string_lossy().into_owned();
 
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = receiver.await else {
-                return;
-            };
+                input.update(cx, |view, cx| {
+                    view.set_value(display.clone(), cx);
+                });
 
-            let Some(chosen) = paths.into_iter().next() else {
-                return;
-            };
-
-            let display = chosen.to_string_lossy().into_owned();
-
-            let _ = cx.update(|window, cx| {
-                if save_immediately {
-                    input.update(cx, |view, cx| {
-                        view.set_value(display.clone(), cx);
-                    });
-
-                    let _ = this.update(cx, |panel, cx| {
+                let _ = this.update(cx, |panel, cx| {
+                    if save_immediately {
                         if let Some(draft) = &mut panel.provider_draft {
                             draft.base.options.set_config_dir(display);
                         }
 
                         panel.save_discrete_provider_change(cx);
-                    });
-                } else {
-                    input.update(cx, |view, cx| {
-                        view.set_text(display, window, cx);
-                    });
-
-                    let _ = this.update(cx, |_panel, cx| {
+                    } else {
                         cx.notify();
-                    });
-                }
-            });
-        })
-        .detach();
+                    }
+                });
+            },
+        );
     }
 
     fn push_toast(
@@ -1550,6 +1513,8 @@ impl Render for ProvidersSettingsPanel {
             RailSelection::GlobalEnv => self.render_global_env_detail(cx),
         };
 
+        let (toolbar_left, toolbar_right) = self.render_toolbar_sides(cx);
+
         let mut layout = MasterDetailLayout::new(
             "settings-providers-panel",
             self.rail_scroll.clone(),
@@ -1558,7 +1523,7 @@ impl Render for ProvidersSettingsPanel {
             detail_body,
         )
         .debug_selector(|| "settings-providers-panel".to_string())
-        .toolbar(self.render_toolbar(cx))
+        .toolbar_bar(toolbar_left, toolbar_right)
         .rail_width(px(224.0))
         .rail_scroll_id("providers-rail-scroll")
         .detail_scroll_id("providers-detail-scroll")
@@ -1667,5 +1632,323 @@ mod tests {
         });
 
         assert_eq!(count.get(), 2);
+    }
+
+    #[test]
+    fn resolve_custom_api_config_handles_unmodified_cleared_overwritten_and_redacted() {
+        // 1. Unmodified empty stays None.
+        assert_eq!(
+            resolve_custom_api_config(String::new(), String::new(), false, None),
+            None
+        );
+
+        // 2. Preserved redacted key keeps redacted flag without plaintext key.
+        let preserved =
+            resolve_custom_api_config("https://proxy.example".into(), String::new(), true, None)
+                .expect("redacted config preserved");
+
+        assert!(preserved.is_redacted());
+        assert!(preserved.plaintext_key().is_none());
+        assert_eq!(preserved.endpoint, "https://proxy.example");
+
+        // 3. Overwriting with a plaintext key replaces redaction and preserves protocol.
+        let overwritten = resolve_custom_api_config(
+            "https://proxy.example".into(),
+            "sk-new".into(),
+            true,
+            Some(ProviderApiProtocol::Anthropic),
+        )
+        .expect("plaintext config");
+
+        assert_eq!(overwritten.plaintext_key(), Some("sk-new"));
+        assert!(!overwritten.is_redacted());
+        assert_eq!(overwritten.protocol, Some(ProviderApiProtocol::Anthropic));
+
+        // 4. Clearing a redacted key drops redaction while keeping endpoint (or None if empty).
+        let cleared_keep_ep =
+            resolve_custom_api_config("https://proxy.example".into(), String::new(), false, None)
+                .expect("endpoint kept");
+
+        assert!(!cleared_keep_ep.is_redacted());
+        assert!(cleared_keep_ep.plaintext_key().is_none());
+
+        assert_eq!(
+            resolve_custom_api_config(String::new(), String::new(), false, None),
+            None
+        );
+    }
+
+    #[gpui::test]
+    async fn provider_panel_path_cancel_save_failure_redacted_clear_and_unset_roundtrip(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::views::settings_dialog::SettingsSection;
+        use crate::views::test_support::pump_until;
+
+        init_test_app(cx);
+
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
+        let (view, visual_cx) = mount_main_view(runtime, cx);
+
+        let (store, overlays, settings_dialog, panel) = view.read_with(visual_cx, |v, app| {
+            let dlg = v.settings_dialog().clone();
+
+            (
+                v.state().clone(),
+                v.overlays().clone(),
+                dlg.clone(),
+                dlg.read(app).providers_panel_for_test().clone(),
+            )
+        });
+
+        overlays.update(visual_cx, |o, cx| o.open_settings(cx));
+
+        settings_dialog.update(visual_cx, |dlg, cx| {
+            dlg.set_section_for_test(SettingsSection::Providers, cx);
+        });
+
+        visual_cx.run_until_parked();
+
+        let claude_id = ProviderId::from("claude");
+
+        panel.update(visual_cx, |p, cx| p.select_provider(claude_id.clone(), cx));
+        visual_cx.run_until_parked();
+
+        // 1. Reselecting the active provider with uncommitted text keeps draft & avoids extra notify.
+        visual_cx.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                p.set_binary_path_input_for_test("/custom/claude", window, cx);
+            });
+        });
+
+        visual_cx.run_until_parked();
+
+        let notify_count = Rc::new(Cell::new(0));
+        let observed = notify_count.clone();
+
+        let _sub = visual_cx
+            .update(|_, cx| cx.observe(&panel, move |_, _| observed.set(observed.get() + 1)));
+
+        panel.update(visual_cx, |p, cx| p.select_provider(claude_id.clone(), cx));
+
+        assert_eq!(notify_count.get(), 0);
+
+        panel.read_with(visual_cx, |p, cx| {
+            let draft = p.provider_draft.as_ref().unwrap();
+
+            assert!(draft.text_dirty);
+            assert_eq!(draft.binary_input.read(cx).text(), "/custom/claude");
+        });
+
+        // 2. Canceling config-dir browse leaves dir_input & store untouched; picking persists it.
+        let dir_input = panel.read_with(visual_cx, |p, _| {
+            p.provider_draft.as_ref().unwrap().dir_input.clone()
+        });
+
+        let rev_before = store.read_with(visual_cx, |s, _| s.settings_revision());
+
+        visual_cx.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                p.browse_directory_for_input(dir_input.clone(), "Config".into(), true, window, cx);
+            });
+        });
+
+        assert!(visual_cx.did_prompt_for_paths());
+
+        visual_cx.simulate_path_prompt_response(|_| None);
+        visual_cx.run_until_parked();
+
+        assert!(dir_input.read_with(visual_cx, |i, _| i.text().is_empty()));
+        assert_eq!(
+            store.read_with(visual_cx, |s, _| s.settings_revision()),
+            rev_before
+        );
+
+        let chosen_cfg = dir.path().join("claude-home");
+
+        visual_cx.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                p.browse_directory_for_input(dir_input.clone(), "Config".into(), true, window, cx);
+            });
+        });
+
+        assert!(visual_cx.did_prompt_for_paths());
+
+        visual_cx.simulate_path_prompt_response({
+            let chosen = chosen_cfg.clone();
+
+            move |_| Some(vec![chosen])
+        });
+
+        assert!(
+            pump_until(visual_cx, |vcx| {
+                store.read_with(vcx, |s, _| {
+                    matches!(
+                        s.provider_by_id(&claude_id).map(|p| &p.options),
+                        Some(ProviderOptions::Claude(opts))
+                            if opts.config_dir == chosen_cfg.to_string_lossy()
+                    )
+                })
+            })
+            .await,
+            "confirming directory browse must persist config_dir"
+        );
+
+        // 3. Redacted API key save -> clear roundtrip.
+        visual_cx.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                p.set_api_endpoint_input_for_test("https://api.example", window, cx);
+                p.set_api_key_input_for_test("sk-secret-roundtrip", window, cx);
+            });
+        });
+
+        panel.update(visual_cx, |p, cx| p.flush_pending_saves(cx));
+
+        assert!(
+            pump_until(visual_cx, |vcx| {
+                panel.read_with(vcx, |p, _| {
+                    p.provider_draft
+                        .as_ref()
+                        .is_some_and(|d| d.api_key_redacted)
+                })
+            })
+            .await,
+            "saving custom API key must mark draft redacted"
+        );
+
+        panel.update(visual_cx, |p, cx| {
+            if let Some(draft) = &mut p.provider_draft {
+                draft.sync_api_key_redaction(false, true, cx);
+
+                draft.text_dirty = true;
+            }
+
+            p.flush_pending_saves(cx);
+        });
+
+        assert!(
+            pump_until(visual_cx, |vcx| {
+                store.read_with(vcx, |s, _| {
+                    s.provider_by_id(&claude_id)
+                        .and_then(|p| p.options.custom_api())
+                        .is_some_and(|api| !api.is_redacted() && api.plaintext_key().is_none())
+                })
+            })
+            .await,
+            "clearing redacted API key must persist cleared state"
+        );
+
+        // 4. Unset env var full roundtrip (set -> unset -> switch away & return -> re-enable).
+        panel.update(visual_cx, |p, cx| {
+            p.import_dotenv_for_test("MY_FLAG=initial", cx);
+        });
+
+        assert!(
+            pump_until(visual_cx, |vcx| {
+                store.read_with(vcx, |s, _| {
+                    s.provider_by_id(&claude_id).is_some_and(|p| {
+                        p.env
+                            .iter()
+                            .any(|e| e.name == "MY_FLAG" && e.value == "initial")
+                    })
+                })
+            })
+            .await,
+            "env var imported"
+        );
+
+        let row_id = panel.read_with(visual_cx, |p, _| {
+            p.provider_env_row_ids_for_test()[0].clone()
+        });
+
+        panel.update(visual_cx, |p, cx| {
+            p.set_env_row_unset_for_test(&row_id, true, cx);
+        });
+
+        assert!(
+            pump_until(visual_cx, |vcx| {
+                store.read_with(vcx, |s, _| {
+                    s.provider_by_id(&claude_id).is_some_and(|p| {
+                        p.env.iter().any(|e| {
+                            e.name == "MY_FLAG"
+                                && e.unset == Some(true)
+                                && !e.sensitive
+                                && e.value.is_empty()
+                        })
+                    })
+                })
+            })
+            .await,
+            "toggling env var to unset must persist unset=Some(true) with cleared value"
+        );
+
+        // Switch away and back to confirm unset survives draft rebuild.
+        panel.update(visual_cx, |p, cx| {
+            p.select_provider(ProviderId::from("codex"), cx);
+            p.select_provider(claude_id.clone(), cx);
+        });
+
+        visual_cx.run_until_parked();
+
+        let rebuilt_row_id = panel.read_with(visual_cx, |p, _| {
+            let row = &p.provider_draft.as_ref().unwrap().env.rows[0];
+
+            assert!(row.unset);
+
+            row.id.clone()
+        });
+
+        panel.update(visual_cx, |p, cx| {
+            p.set_env_row_unset_for_test(&rebuilt_row_id, false, cx);
+        });
+
+        assert!(
+            pump_until(visual_cx, |vcx| {
+                store.read_with(vcx, |s, _| {
+                    s.provider_by_id(&claude_id).is_some_and(|p| {
+                        p.env
+                            .iter()
+                            .any(|e| e.name == "MY_FLAG" && e.unset.is_none())
+                    })
+                })
+            })
+            .await,
+            "toggling env var off unset must clear unset flag"
+        );
+
+        // 5. Save failure: invalid env var name blocks save, keeps dirty, and pushes error toast.
+        panel.update(visual_cx, |p, cx| {
+            p.add_env_row(EnvEditorTarget::Provider, None, cx);
+
+            let row = p.provider_draft.as_mut().unwrap().env.rows.last().unwrap();
+
+            row.name_input
+                .update(cx, |input, cx| input.set_value("123-INVALID", cx));
+
+            p.provider_draft.as_mut().unwrap().env.dirty = true;
+
+            p.flush_pending_saves(cx);
+        });
+
+        visual_cx.run_until_parked();
+
+        panel.read_with(visual_cx, |p, _| {
+            assert!(p.provider_draft.as_ref().unwrap().env.dirty);
+        });
+
+        assert_eq!(
+            overlays.read_with(visual_cx, |o, cx| o
+                .toasts
+                .read(cx)
+                .entries()
+                .back()
+                .map(|e| e.tone)),
+            Some(ToastTone::Error)
+        );
+        assert!(store.read_with(visual_cx, |s, _| {
+            s.provider_by_id(&claude_id)
+                .is_some_and(|p| !p.env.iter().any(|e| e.name == "123-INVALID"))
+        }));
     }
 }

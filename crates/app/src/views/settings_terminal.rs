@@ -4,17 +4,16 @@
 use std::collections::BTreeMap;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    OperatingSystem, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Window, div, px,
+    AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, OperatingSystem,
+    ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription, Window, div, px,
 };
 use gpui_tokio::Tokio;
 use nmd_base::FieldPatch;
 use nmd_base::id::TerminalProfileId;
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::tr;
 use nmd_protocol::terminal::{
-    TERMINAL_COLOR_SCHEME_FOLLOW_APP, TERMINAL_PROFILE_NAME_MAX_LEN, TerminalPreferencesPatch,
-    TerminalProfile, TerminalProfileIcon, TerminalProfileSource, TerminalPromptPosition,
+    TERMINAL_COLOR_SCHEME_FOLLOW_APP, TERMINAL_PROFILE_NAME_MAX_LEN, TerminalProfile,
+    TerminalProfileIcon, TerminalProfileSource, TerminalPromptPosition,
 };
 use nmd_terminal::{
     detect_terminal_profiles, format_args, parse_args, resolve_effective_default_profile,
@@ -23,16 +22,19 @@ use nmd_terminal_ui::terminal_profile_icon;
 use nmd_terminal_ui::terminal_theme::list_all_terminal_color_schemes;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, MasterDetailLayout,
-    OVERLAY_PRIORITY_DIALOG, Select, SelectAlign, SelectOption, SettingGroup, SettingRow,
-    TextInputView, Theme, ToastTone, ToggleSwitch, UiSize, UiTone, parse_css_color,
+    RailItem, SelectOption, SettingGroup, SettingRow, TextInputView, Theme, ToggleSwitch, UiSize,
+    UiTone, parse_css_color,
 };
 use uuid::Uuid;
 
 use super::ShellOverlayState;
-use super::settings_helpers::{enum_segmented_control, patch_terminal_prefs, pick_single_path};
+use super::settings_dialog::SettingsSection;
+use super::settings_helpers::{
+    OverlayToastExt, enum_segmented_control, icon_choice_chip, observe_settings_section,
+    patch_terminal_prefs, path_input_with_browse, pick_path_into_input, rounded_text_input,
+    toggle_setting_row, value_select,
+};
 use crate::app_state::AppState;
-
-const TERMINAL_SETTINGS_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
 
 const ALL_PROFILE_ICONS: &[TerminalProfileIcon] = &[
     TerminalProfileIcon::Terminal,
@@ -69,38 +71,29 @@ struct ProfileDraft {
 
 impl ProfileDraft {
     fn from_profile(profile: &TerminalProfile, cx: &mut App) -> Self {
-        let name_val = profile.name.clone();
-        let cmd_val = profile.command.clone();
-        let args_val = format_args(&profile.args);
-        let cwd_val = profile.starting_directory.clone().unwrap_or_default();
+        let name_input = rounded_text_input(
+            tr!(cx, "terminal_settings.profile_name_placeholder"),
+            &profile.name,
+            cx,
+        );
 
-        let name_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder(tr!(cx, "terminal_settings.profile_name_placeholder"))
-                .value(name_val)
-        });
+        let command_input = rounded_text_input(
+            tr!(cx, "terminal_settings.profile_command_placeholder"),
+            &profile.command,
+            cx,
+        );
 
-        let command_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder(tr!(cx, "terminal_settings.profile_command_placeholder"))
-                .value(cmd_val)
-        });
+        let args_input = rounded_text_input(
+            tr!(cx, "terminal_settings.profile_args_placeholder"),
+            format_args(&profile.args),
+            cx,
+        );
 
-        let args_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder(tr!(cx, "terminal_settings.profile_args_placeholder"))
-                .value(args_val)
-        });
-
-        let cwd_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder(tr!(cx, "terminal_settings.profile_cwd_placeholder"))
-                .value(cwd_val)
-        });
+        let cwd_input = rounded_text_input(
+            tr!(cx, "terminal_settings.profile_cwd_placeholder"),
+            profile.starting_directory.as_deref().unwrap_or(""),
+            cx,
+        );
 
         let mut draft = Self {
             profile_id: profile.id.clone(),
@@ -125,19 +118,14 @@ impl ProfileDraft {
     }
 
     fn push_env_row(&mut self, key: String, value: String, cx: &mut App) {
-        let key_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder(tr!(cx, "terminal_settings.env_key_placeholder"))
-                .value(key)
-        });
+        let key_input =
+            rounded_text_input(tr!(cx, "terminal_settings.env_key_placeholder"), key, cx);
 
-        let value_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder(tr!(cx, "terminal_settings.env_value_placeholder"))
-                .value(value)
-        });
+        let value_input = rounded_text_input(
+            tr!(cx, "terminal_settings.env_value_placeholder"),
+            value,
+            cx,
+        );
 
         let id = self.next_env_row_id;
 
@@ -150,8 +138,26 @@ impl ProfileDraft {
         });
     }
 
-    fn push_empty_env_row(&mut self, cx: &mut App) {
-        self.push_env_row(String::new(), String::new(), cx);
+    fn materialize(&self, cx: &App) -> Result<TerminalProfile, ProfileValidationError> {
+        let env_pairs = self.env_rows.iter().map(|row| {
+            (
+                row.key_input.read(cx).text(),
+                row.value_input.read(cx).text(),
+            )
+        });
+
+        validate_terminal_profile_fields(
+            &self.profile_id,
+            self.source,
+            self.name_input.read(cx).text(),
+            self.command_input.read(cx).text(),
+            self.args_input.read(cx).text(),
+            self.cwd_input.read(cx).text(),
+            self.icon,
+            self.color_scheme_id.clone(),
+            self.hidden,
+            env_pairs,
+        )
     }
 }
 
@@ -187,32 +193,13 @@ impl TerminalSettingsPanel {
             .as_ref()
             .map(|p| ProfileDraft::from_profile(p, cx));
 
-        let mut last_data_revision = store.read(cx).settings_revision();
-
-        let store_sub = cx.observe(&store, move |this, store, cx| {
-            if !this
-                .overlays
-                .read(cx)
-                .is_settings_section_active(super::settings_dialog::SettingsSection::Terminal)
-            {
-                return;
-            }
-
-            let data_rev = store.read(cx).settings_revision();
-
-            if data_rev == last_data_revision {
-                return;
-            }
-
-            last_data_revision = data_rev;
-
-            this.reconcile_selection(&store, cx);
-
-            cx.notify();
-        });
-
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let subscriptions = observe_settings_section(
+            &store,
+            &overlays,
+            SettingsSection::Terminal,
+            cx,
+            Self::reconcile_selection,
+        );
 
         Self {
             store,
@@ -223,7 +210,7 @@ impl TerminalSettingsPanel {
             scanning: false,
             rail_scroll: ScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
-            _subscriptions: vec![store_sub, theme_sub, locale_sub],
+            _subscriptions: subscriptions,
         }
     }
 
@@ -363,14 +350,9 @@ impl TerminalSettingsPanel {
 
                 this.reconcile_selection(&store, cx);
 
-                overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Success,
-                        tr!(cx, "terminal_settings.scan_done_toast", count = count),
-                        None,
-                        cx,
-                    );
-                });
+                let toast = tr!(cx, "terminal_settings.scan_done_toast", count = count);
+
+                overlays.toast_ok(toast, None, cx);
 
                 cx.notify();
             });
@@ -475,28 +457,17 @@ impl TerminalSettingsPanel {
 
         profiles.retain(|p| p.id != profile_id);
 
-        self.store.update(cx, |store, cx| {
-            store.patch_terminal_preferences(
-                TerminalPreferencesPatch {
-                    profiles: Some(profiles),
-                    ..TerminalPreferencesPatch::default()
-                },
-                cx,
-            );
-        });
+        patch_terminal_prefs(&self.store, cx, |p| p.profiles = Some(profiles));
 
         self.draft = Some(ProfileDraft::from_profile(&detected, cx));
 
-        let name = detected.name;
+        let toast = tr!(
+            cx,
+            "terminal_settings.reset_toast",
+            name = detected.name.as_str()
+        );
 
-        self.overlays.update(cx, |overlays, cx| {
-            overlays.push_toast(
-                ToastTone::Info,
-                tr!(cx, "terminal_settings.reset_toast", name = name.as_str()),
-                None,
-                cx,
-            );
-        });
+        self.overlays.toast_info(toast, None, cx);
 
         cx.notify();
     }
@@ -534,15 +505,9 @@ impl TerminalSettingsPanel {
 
         let next_default = FieldPatch::clear_if(current_default.as_ref() == Some(&profile_id));
 
-        self.store.update(cx, |store, cx| {
-            store.patch_terminal_preferences(
-                TerminalPreferencesPatch {
-                    profiles: Some(profiles),
-                    default_profile_id: next_default,
-                    ..TerminalPreferencesPatch::default()
-                },
-                cx,
-            );
+        patch_terminal_prefs(&self.store, cx, |p| {
+            p.profiles = Some(profiles);
+            p.default_profile_id = next_default;
         });
 
         let store = self.store.clone();
@@ -551,18 +516,13 @@ impl TerminalSettingsPanel {
 
         self.reconcile_selection(&store, cx);
 
-        self.overlays.update(cx, |overlays, cx| {
-            overlays.push_toast(
-                ToastTone::Info,
-                tr!(
-                    cx,
-                    "terminal_settings.deleted_toast",
-                    name = deleted_name.as_str()
-                ),
-                None,
-                cx,
-            );
-        });
+        let toast = tr!(
+            cx,
+            "terminal_settings.deleted_toast",
+            name = deleted_name.as_str()
+        );
+
+        self.overlays.toast_info(toast, None, cx);
 
         cx.notify();
     }
@@ -572,55 +532,27 @@ impl TerminalSettingsPanel {
             return;
         };
 
-        let raw_name = draft.name_input.read(cx).text().trim().to_string();
-        let raw_command = draft.command_input.read(cx).text().trim().to_string();
-        let raw_args = draft.args_input.read(cx).text().to_string();
-        let raw_cwd = draft.cwd_input.read(cx).text().trim().to_string();
+        let updated = match draft.materialize(cx) {
+            Ok(profile) => profile,
+            Err(err) => {
+                draft.validation_error = Some(match err {
+                    ProfileValidationError::EmptyName => {
+                        tr!(cx, "terminal_settings.error_empty_name")
+                    }
+                    ProfileValidationError::EmptyCommand => {
+                        tr!(cx, "terminal_settings.error_empty_command")
+                    }
+                });
 
-        if raw_name.is_empty() {
-            draft.validation_error = Some(tr!(cx, "terminal_settings.error_empty_name"));
+                cx.notify();
 
-            cx.notify();
-
-            return;
-        }
-
-        if raw_command.is_empty() {
-            draft.validation_error = Some(tr!(cx, "terminal_settings.error_empty_command"));
-
-            cx.notify();
-
-            return;
-        }
-
-        let mut env = BTreeMap::new();
-
-        for row in &draft.env_rows {
-            let key = row.key_input.read(cx).text().trim().to_string();
-
-            if !key.is_empty() {
-                let value = row.value_input.read(cx).text().to_string();
-
-                env.insert(key, value);
+                return;
             }
-        }
+        };
 
         draft.validation_error = None;
 
-        let saved_name = truncate_profile_name(&raw_name);
-
-        let updated = TerminalProfile {
-            id: draft.profile_id.clone(),
-            name: saved_name.clone(),
-            command: raw_command,
-            args: parse_args(&raw_args),
-            starting_directory: (!raw_cwd.is_empty()).then_some(raw_cwd),
-            env,
-            icon: draft.icon,
-            hidden: draft.hidden,
-            source: draft.source,
-            color_scheme_id: draft.color_scheme_id.clone(),
-        };
+        let saved_name = updated.name.clone();
 
         let mut profiles = self.store.read(cx).preferences().terminal.profiles.clone();
 
@@ -630,62 +562,22 @@ impl TerminalSettingsPanel {
             profiles.push(updated);
         }
 
-        self.store.update(cx, |store, cx| {
-            store.patch_terminal_preferences(
-                TerminalPreferencesPatch {
-                    profiles: Some(profiles),
-                    ..TerminalPreferencesPatch::default()
-                },
-                cx,
-            );
-        });
+        patch_terminal_prefs(&self.store, cx, |p| p.profiles = Some(profiles));
 
-        self.overlays.update(cx, |overlays, cx| {
-            overlays.push_toast(
-                ToastTone::Success,
-                tr!(
-                    cx,
-                    "terminal_settings.saved_toast",
-                    name = saved_name.as_str()
-                ),
-                None,
-                cx,
-            );
-        });
+        let toast = tr!(
+            cx,
+            "terminal_settings.saved_toast",
+            name = saved_name.as_str()
+        );
+
+        self.overlays.toast_ok(toast, None, cx);
 
         cx.notify();
     }
 
-    fn browse_path_into_input(
-        &self,
-        input: Option<Entity<TextInputView>>,
-        files: bool,
-        prompt: SharedString,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(input) = input else {
-            return;
-        };
-
-        pick_single_path(
-            files,
-            !files,
-            prompt,
-            Vec::new(),
-            cx,
-            move |_this, path, cx| {
-                let text = path.to_string_lossy().into_owned();
-
-                input.update(cx, |input, cx| input.set_value(text, cx));
-            },
-        );
-    }
-
     fn browse_command_path(&self, cx: &mut Context<Self>) {
-        let input = self.draft.as_ref().map(|d| d.command_input.clone());
-
-        self.browse_path_into_input(
-            input,
+        pick_path_into_input(
+            self.draft.as_ref().map(|d| d.command_input.clone()),
             true,
             tr!(cx, "terminal_settings.profile_command"),
             cx,
@@ -693,20 +585,20 @@ impl TerminalSettingsPanel {
     }
 
     fn browse_starting_directory(&self, cx: &mut Context<Self>) {
-        let input = self.draft.as_ref().map(|d| d.cwd_input.clone());
-
-        self.browse_path_into_input(input, false, tr!(cx, "terminal_settings.profile_cwd"), cx);
+        pick_path_into_input(
+            self.draft.as_ref().map(|d| d.cwd_input.clone()),
+            false,
+            tr!(cx, "terminal_settings.profile_cwd"),
+            cx,
+        );
     }
 
     fn render_behavior_card(&self, cx: &Context<Self>) -> AnyElement {
         let prefs = &self.store.read(cx).preferences().terminal;
-
         let prompt_position = prefs.prompt_position;
-
         let command_blocks = prefs.command_blocks;
         let shell_integration = prefs.shell_integration;
         let option_as_meta = prefs.option_as_meta;
-
         let store_prompt = self.store.clone();
         let store_blocks = self.store.clone();
         let store_integration = self.store.clone();
@@ -737,44 +629,40 @@ impl TerminalSettingsPanel {
                     ),
                 ),
             )
-            .row(
-                SettingRow::new(tr!(cx, "terminal_settings.command_blocks"))
-                    .description(tr!(cx, "terminal_settings.command_blocks_desc"))
-                    .control(
-                        ToggleSwitch::new("settings-terminal-command-blocks", command_blocks)
-                            .on_toggle(move |&enabled, _window, cx| {
-                                patch_terminal_prefs(&store_blocks, cx, |p| {
-                                    p.command_blocks = Some(enabled);
-                                });
-                            }),
-                    ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "terminal_settings.shell_integration"))
-                    .description(tr!(cx, "terminal_settings.shell_integration_desc"))
-                    .control(
-                        ToggleSwitch::new("settings-terminal-shell-integration", shell_integration)
-                            .on_toggle(move |&enabled, _window, cx| {
-                                patch_terminal_prefs(&store_integration, cx, |p| {
-                                    p.shell_integration = Some(enabled);
-                                });
-                            }),
-                    ),
-            );
+            .row(toggle_setting_row(
+                "settings-terminal-command-blocks",
+                tr!(cx, "terminal_settings.command_blocks"),
+                Some(tr!(cx, "terminal_settings.command_blocks_desc")),
+                command_blocks,
+                None,
+                move |&enabled, _window, cx| {
+                    patch_terminal_prefs(&store_blocks, cx, |p| p.command_blocks = Some(enabled));
+                },
+            ))
+            .row(toggle_setting_row(
+                "settings-terminal-shell-integration",
+                tr!(cx, "terminal_settings.shell_integration"),
+                Some(tr!(cx, "terminal_settings.shell_integration_desc")),
+                shell_integration,
+                None,
+                move |&enabled, _window, cx| {
+                    patch_terminal_prefs(&store_integration, cx, |p| {
+                        p.shell_integration = Some(enabled);
+                    });
+                },
+            ));
 
         if cx.platform_info().os == OperatingSystem::Mac {
-            group = group.row(
-                SettingRow::new(tr!(cx, "terminal_settings.option_as_meta"))
-                    .description(tr!(cx, "terminal_settings.option_as_meta_desc"))
-                    .control(
-                        ToggleSwitch::new("settings-terminal-option-as-meta", option_as_meta)
-                            .on_toggle(move |&enabled, _window, cx| {
-                                patch_terminal_prefs(&store_meta, cx, |p| {
-                                    p.option_as_meta = Some(enabled);
-                                });
-                            }),
-                    ),
-            );
+            group = group.row(toggle_setting_row(
+                "settings-terminal-option-as-meta",
+                tr!(cx, "terminal_settings.option_as_meta"),
+                Some(tr!(cx, "terminal_settings.option_as_meta_desc")),
+                option_as_meta,
+                None,
+                move |&enabled, _window, cx| {
+                    patch_terminal_prefs(&store_meta, cx, |p| p.option_as_meta = Some(enabled));
+                },
+            ));
         }
 
         group.into_any_element()
@@ -799,57 +687,45 @@ impl TerminalSettingsPanel {
         let custom_schemes = store_ref.preferences().terminal.color_schemes.clone();
         let all_schemes = list_all_terminal_color_schemes(&custom_schemes);
 
-        let toolbar = div()
+        let toolbar_left = div()
+            .text_size(px(13.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.fg_primary)
+            .child(tr!(cx, "terminal_settings.profiles_group"));
+
+        let toolbar_right = div()
             .flex()
             .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .px(px(14.0))
-            .py(px(10.0))
-            .border_b_1()
-            .border_color(theme.border_subtle)
+            .gap(px(6.0))
+            .flex_shrink_0()
             .child(
-                div()
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.fg_primary)
-                    .child(tr!(cx, "terminal_settings.profiles_group")),
+                Button::new(
+                    "terminal-profiles-scan",
+                    if self.scanning {
+                        tr!(cx, "terminal_settings.scanning_shells")
+                    } else {
+                        tr!(cx, "terminal_settings.scan_shells")
+                    },
+                )
+                .size(UiSize::Xs)
+                .secondary()
+                .icon(IconName::RefreshCw)
+                .disabled(self.scanning)
+                .on_click(cx.listener(|this, _ev, _window, cx| {
+                    this.scan_system_shells(cx);
+                })),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .flex_shrink_0()
-                    .child(
-                        Button::new(
-                            "terminal-profiles-scan",
-                            if self.scanning {
-                                tr!(cx, "terminal_settings.scanning_shells")
-                            } else {
-                                tr!(cx, "terminal_settings.scan_shells")
-                            },
-                        )
-                        .size(UiSize::Xs)
-                        .secondary()
-                        .icon(IconName::RefreshCw)
-                        .disabled(self.scanning)
-                        .on_click(cx.listener(|this, _ev, _window, cx| {
-                            this.scan_system_shells(cx);
-                        })),
-                    )
-                    .child(
-                        Button::new(
-                            "terminal-profiles-new",
-                            tr!(cx, "terminal_settings.new_profile"),
-                        )
-                        .size(UiSize::Xs)
-                        .primary()
-                        .icon(IconName::Plus)
-                        .on_click(cx.listener(|this, _ev, _window, cx| {
-                            this.create_new_profile(cx);
-                        })),
-                    ),
+                Button::new(
+                    "terminal-profiles-new",
+                    tr!(cx, "terminal_settings.new_profile"),
+                )
+                .size(UiSize::Xs)
+                .primary()
+                .icon(IconName::Plus)
+                .on_click(cx.listener(|this, _ev, _window, cx| {
+                    this.create_new_profile(cx);
+                })),
             );
 
         let mut rail_items = div().flex().flex_col().gap(px(2.0)).p(px(8.0));
@@ -864,69 +740,12 @@ impl TerminalSettingsPanel {
                     .child(tr!(cx, "terminal_settings.empty_profiles")),
             );
         } else {
-            let hover_bg = theme.bg_control_hover;
-
             for (idx, profile) in merged.iter().enumerate() {
                 let selected = self.selected_profile_id.as_ref() == Some(&profile.id);
                 let is_default = effective_default_id.as_ref() == Some(&profile.id);
                 let pid = profile.id.clone();
 
-                let mut row = div()
-                    .id(("terminal-profile-rail-item", idx))
-                    .debug_selector({
-                        let id = profile.id.clone();
-
-                        move || format!("terminal-profile-item:{}", id.as_str())
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.0))
-                    .w_full()
-                    .px(px(8.0))
-                    .py(px(7.0))
-                    .rounded(px(7.0))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
-                    .on_click(cx.listener(move |this, _ev, _window, cx| {
-                        this.select_profile(pid.clone(), cx);
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .min_w_0()
-                            .flex_1()
-                            .child(
-                                Icon::new(terminal_profile_icon(Some(profile.icon)))
-                                    .size(px(14.0))
-                                    .color(if selected {
-                                        theme.accent
-                                    } else {
-                                        theme.fg_muted
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(12.5))
-                                    .font_weight(if selected {
-                                        FontWeight::MEDIUM
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_color(if profile.hidden {
-                                        theme.fg_muted
-                                    } else {
-                                        theme.fg_primary
-                                    })
-                                    .child(profile.name.clone()),
-                            ),
-                    );
-
-                let mut badges = div().flex().items_center().gap(px(4.0)).flex_shrink_0();
+                let mut badges = div().flex().items_center().gap(px(4.0));
 
                 if is_default {
                     badges = badges.child(
@@ -940,11 +759,28 @@ impl TerminalSettingsPanel {
                     );
                 }
 
-                row = row.child(badges);
+                let row = RailItem::new(("terminal-profile-rail-item", idx), profile.name.clone())
+                    .debug_selector({
+                        let id = profile.id.clone();
 
-                if selected {
-                    row = row.bg(theme.bg_control);
-                }
+                        move || format!("terminal-profile-item:{}", id.as_str())
+                    })
+                    .selected(selected)
+                    .muted(profile.hidden)
+                    .compact()
+                    .leading(
+                        Icon::new(terminal_profile_icon(Some(profile.icon)))
+                            .size(px(14.0))
+                            .color(if selected {
+                                theme.accent
+                            } else {
+                                theme.fg_muted
+                            }),
+                    )
+                    .trailing(badges)
+                    .on_click(cx.listener(move |this, _ev, _window, cx| {
+                        this.select_profile(pid.clone(), cx);
+                    }));
 
                 rail_items = rail_items.child(row);
             }
@@ -1033,49 +869,30 @@ impl TerminalSettingsPanel {
 
             let mut icon_row = div().flex().items_center().flex_wrap().gap(px(6.0));
 
-            let icon_hover = theme.bg_control_hover;
-
             for &icon_opt in ALL_PROFILE_ICONS {
                 let active = draft.icon == icon_opt;
 
-                icon_row = icon_row.child(
-                    div()
-                        .id(("terminal-profile-icon-opt", icon_opt as usize))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(30.0))
-                        .rounded(px(7.0))
-                        .border_1()
-                        .border_color(if active {
+                icon_row = icon_row.child(icon_choice_chip(
+                    ("terminal-profile-icon-opt", icon_opt as usize),
+                    active,
+                    Icon::new(terminal_profile_icon(Some(icon_opt)))
+                        .size(px(15.0))
+                        .color(if active {
                             theme.accent
                         } else {
-                            theme.border_subtle
-                        })
-                        .bg(if active {
-                            theme.accent_soft
-                        } else {
-                            theme.bg_control
-                        })
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(icon_hover))
-                        .on_click(cx.listener(move |this, _ev, _window, cx| {
-                            if let Some(d) = this.draft.as_mut() {
-                                d.icon = icon_opt;
+                            theme.fg_secondary
+                        }),
+                    theme,
+                    cx.listener(move |this, _ev, _window, cx| {
+                        if let Some(d) = this.draft.as_mut()
+                            && d.icon != icon_opt
+                        {
+                            d.icon = icon_opt;
 
-                                cx.notify();
-                            }
-                        }))
-                        .child(
-                            Icon::new(terminal_profile_icon(Some(icon_opt)))
-                                .size(px(15.0))
-                                .color(if active {
-                                    theme.accent
-                                } else {
-                                    theme.fg_secondary
-                                }),
-                        ),
-                );
+                            cx.notify();
+                        }
+                    }),
+                ));
             }
 
             let mut scheme_values: Vec<Option<String>> =
@@ -1096,35 +913,34 @@ impl TerminalSettingsPanel {
                     .push(SelectOption::new(scheme.name.clone()).leading_split_color(bg, fg));
             }
 
-            let selected_scheme_idx = scheme_values
-                .iter()
-                .position(|val| val == &draft.color_scheme_id)
-                .unwrap_or(0);
-
-            let scheme_select = Select::new(
+            let scheme_select = value_select(
                 "terminal-profile-scheme-select",
+                scheme_values,
                 scheme_options,
-                selected_scheme_idx,
+                &draft.color_scheme_id,
                 self.scheme_select_open,
-            )
-            .align(SelectAlign::Right)
-            .min_width(px(196.0))
-            .priority(TERMINAL_SETTINGS_SELECT_PRIORITY)
-            .on_open_change(cx.listener(|this, open: &bool, _window, cx| {
-                this.scheme_select_open = *open;
+                px(196.0),
+                cx.listener(|this, &open: &bool, _window, cx| {
+                    if this.scheme_select_open != open {
+                        this.scheme_select_open = open;
 
-                cx.notify();
-            }))
-            .on_select(cx.listener(move |this, idx: &usize, _window, cx| {
-                if let Some(next_val) = scheme_values.get(*idx).cloned()
-                    && let Some(d) = this.draft.as_mut()
-                {
-                    d.color_scheme_id = next_val;
-                    this.scheme_select_open = false;
+                        cx.notify();
+                    }
+                }),
+                cx.listener(|this, next_val: &Option<String>, _window, cx| {
+                    if let Some(d) = this.draft.as_mut() {
+                        let changed = d.color_scheme_id != *next_val || this.scheme_select_open;
 
-                    cx.notify();
-                }
-            }));
+                        d.color_scheme_id.clone_from(next_val);
+
+                        this.scheme_select_open = false;
+
+                        if changed {
+                            cx.notify();
+                        }
+                    }
+                }),
+            );
 
             let mut env_list = div().flex().flex_col().gap(px(6.0));
 
@@ -1161,7 +977,7 @@ impl TerminalSettingsPanel {
                         .icon(IconName::Plus)
                         .on_click(cx.listener(|this, _ev, _window, cx| {
                             if let Some(d) = this.draft.as_mut() {
-                                d.push_empty_env_row(cx);
+                                d.push_env_row(String::new(), String::new(), cx);
 
                                 cx.notify();
                             }
@@ -1169,127 +985,80 @@ impl TerminalSettingsPanel {
                 ),
             );
 
-            let mut form =
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .p(px(14.0))
-                    .child(action_bar)
-                    .child(field_block(
-                        tr!(cx, "terminal_settings.profile_name"),
-                        draft.name_input.clone(),
-                        cx,
-                    ))
-                    .child(field_block(
-                        tr!(cx, "terminal_settings.profile_icon"),
-                        icon_row,
-                        cx,
-                    ))
-                    .child(field_block(
-                        tr!(cx, "terminal_settings.profile_command"),
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(div().flex_1().min_w_0().child(draft.command_input.clone()))
-                            .child(
-                                Button::new(
-                                    "terminal-profile-browse-cmd",
-                                    tr!(cx, "terminal_settings.browse"),
-                                )
-                                .size(UiSize::Sm)
-                                .secondary()
-                                .on_click(cx.listener(
-                                    |this, _ev, _window, cx| {
-                                        this.browse_command_path(cx);
-                                    },
-                                )),
-                            ),
-                        cx,
-                    ))
-                    .child(field_block(
-                        tr!(cx, "terminal_settings.profile_args"),
-                        draft.args_input.clone(),
-                        cx,
-                    ))
-                    .child(field_block(
-                        tr!(cx, "terminal_settings.profile_cwd"),
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(div().flex_1().min_w_0().child(draft.cwd_input.clone()))
-                            .child(
-                                Button::new(
-                                    "terminal-profile-browse-cwd",
-                                    tr!(cx, "terminal_settings.browse"),
-                                )
-                                .size(UiSize::Sm)
-                                .secondary()
-                                .on_click(cx.listener(
-                                    |this, _ev, _window, cx| {
-                                        this.browse_starting_directory(cx);
-                                    },
-                                )),
-                            ),
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.fg_primary)
-                                    .child(tr!(cx, "terminal_settings.profile_scheme")),
-                            )
-                            .child(scheme_select),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(1.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.fg_primary)
-                                            .child(tr!(cx, "terminal_settings.profile_hidden")),
-                                    )
-                                    .child(
-                                        div().text_size(px(11.5)).text_color(theme.fg_muted).child(
-                                            tr!(cx, "terminal_settings.profile_hidden_desc"),
-                                        ),
-                                    ),
-                            )
-                            .child(
-                                ToggleSwitch::new("terminal-profile-hidden", draft.hidden)
-                                    .on_toggle(cx.listener(|this, &hidden, _window, cx| {
-                                        if let Some(d) = this.draft.as_mut() {
-                                            d.hidden = hidden;
+            let mut form = div()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .p(px(14.0))
+                .child(action_bar)
+                .child(field_block(
+                    tr!(cx, "terminal_settings.profile_name"),
+                    draft.name_input.clone(),
+                    cx,
+                ))
+                .child(field_block(
+                    tr!(cx, "terminal_settings.profile_icon"),
+                    icon_row,
+                    cx,
+                ))
+                .child(field_block(
+                    tr!(cx, "terminal_settings.profile_command"),
+                    path_input_with_browse(
+                        draft.command_input.clone(),
+                        "terminal-profile-browse-cmd",
+                        tr!(cx, "terminal_settings.browse"),
+                        None,
+                        cx.listener(|this, _ev, _window, cx| {
+                            this.browse_command_path(cx);
+                        }),
+                    ),
+                    cx,
+                ))
+                .child(field_block(
+                    tr!(cx, "terminal_settings.profile_args"),
+                    draft.args_input.clone(),
+                    cx,
+                ))
+                .child(field_block(
+                    tr!(cx, "terminal_settings.profile_cwd"),
+                    path_input_with_browse(
+                        draft.cwd_input.clone(),
+                        "terminal-profile-browse-cwd",
+                        tr!(cx, "terminal_settings.browse"),
+                        None,
+                        cx.listener(|this, _ev, _window, cx| {
+                            this.browse_starting_directory(cx);
+                        }),
+                    ),
+                    cx,
+                ))
+                .child(inline_form_row(
+                    tr!(cx, "terminal_settings.profile_scheme"),
+                    None,
+                    scheme_select,
+                    theme,
+                ))
+                .child(inline_form_row(
+                    tr!(cx, "terminal_settings.profile_hidden"),
+                    Some(tr!(cx, "terminal_settings.profile_hidden_desc")),
+                    ToggleSwitch::new("terminal-profile-hidden", draft.hidden).on_toggle(
+                        cx.listener(|this, &hidden, _window, cx| {
+                            if let Some(d) = this.draft.as_mut()
+                                && d.hidden != hidden
+                            {
+                                d.hidden = hidden;
 
-                                            cx.notify();
-                                        }
-                                    })),
-                            ),
-                    )
-                    .child(field_block(
-                        tr!(cx, "terminal_settings.profile_env"),
-                        env_list,
-                        cx,
-                    ));
+                                cx.notify();
+                            }
+                        }),
+                    ),
+                    theme,
+                ))
+                .child(field_block(
+                    tr!(cx, "terminal_settings.profile_env"),
+                    env_list,
+                    cx,
+                ));
 
             if let Some(err) = &draft.validation_error {
                 form = form.child(
@@ -1336,7 +1105,7 @@ impl TerminalSettingsPanel {
             self.detail_scroll.clone(),
             detail_content,
         )
-        .toolbar(toolbar)
+        .toolbar_bar(toolbar_left, toolbar_right)
         .rail_width(px(218.0))
         .rail_bg(theme.bg_frame)
         .rail_scroll_id("terminal-profiles-rail-scroll")
@@ -1358,6 +1127,96 @@ impl Render for TerminalSettingsPanel {
             .child(self.render_behavior_card(cx))
             .child(self.render_profiles_section(cx))
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProfileValidationError {
+    EmptyName,
+    EmptyCommand,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_terminal_profile_fields<'a>(
+    id: &TerminalProfileId,
+    source: TerminalProfileSource,
+    name: &str,
+    command: &str,
+    args: &str,
+    cwd: &str,
+    icon: TerminalProfileIcon,
+    color_scheme_id: Option<String>,
+    hidden: bool,
+    env_pairs: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<TerminalProfile, ProfileValidationError> {
+    let raw_name = name.trim();
+
+    if raw_name.is_empty() {
+        return Err(ProfileValidationError::EmptyName);
+    }
+
+    let raw_command = command.trim();
+
+    if raw_command.is_empty() {
+        return Err(ProfileValidationError::EmptyCommand);
+    }
+
+    let raw_cwd = cwd.trim();
+
+    let mut env = BTreeMap::new();
+
+    for (key, value) in env_pairs {
+        let key = key.trim();
+
+        if !key.is_empty() {
+            env.insert(key.to_string(), value.to_string());
+        }
+    }
+
+    Ok(TerminalProfile {
+        id: id.clone(),
+        name: truncate_profile_name(raw_name),
+        command: raw_command.to_string(),
+        args: parse_args(args),
+        starting_directory: (!raw_cwd.is_empty()).then(|| raw_cwd.to_string()),
+        env,
+        icon,
+        hidden,
+        source,
+        color_scheme_id,
+    })
+}
+
+fn inline_form_row(
+    label: SharedString,
+    description: Option<SharedString>,
+    control: impl IntoElement,
+    theme: &Theme,
+) -> AnyElement {
+    let mut title = div().flex().flex_col().gap(px(1.0)).child(
+        div()
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.fg_primary)
+            .child(label),
+    );
+
+    if let Some(desc) = description {
+        title = title.child(
+            div()
+                .text_size(px(11.5))
+                .text_color(theme.fg_muted)
+                .child(desc),
+        );
+    }
+
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .child(title)
+        .child(control)
+        .into_any_element()
 }
 
 fn field_block(label: SharedString, control: impl IntoElement, cx: &App) -> AnyElement {
@@ -1453,5 +1312,231 @@ mod tests {
 
         overlays.update(cx, |o, cx| o.open_terminal_settings(cx));
         panel.read_with(cx, |p, _| assert!(p.draft.is_some()));
+    }
+
+    #[test]
+    fn terminal_profile_draft_validation_and_env_filtering() {
+        let id = TerminalProfileId::from("custom-test");
+
+        assert_eq!(
+            validate_terminal_profile_fields(
+                &id,
+                TerminalProfileSource::Custom,
+                "   ",
+                "/bin/zsh",
+                "",
+                "",
+                TerminalProfileIcon::Zsh,
+                None,
+                false,
+                [],
+            ),
+            Err(ProfileValidationError::EmptyName)
+        );
+
+        assert_eq!(
+            validate_terminal_profile_fields(
+                &id,
+                TerminalProfileSource::Custom,
+                "My Shell",
+                "   ",
+                "",
+                "",
+                TerminalProfileIcon::Zsh,
+                None,
+                false,
+                [],
+            ),
+            Err(ProfileValidationError::EmptyCommand)
+        );
+
+        let long_name = "a".repeat(TERMINAL_PROFILE_NAME_MAX_LEN + 10);
+
+        let built = validate_terminal_profile_fields(
+            &id,
+            TerminalProfileSource::Custom,
+            &format!("  {long_name}  "),
+            " /usr/bin/fish ",
+            "-l -c \"echo hi\"",
+            "   ",
+            TerminalProfileIcon::Fish,
+            Some("nord".into()),
+            true,
+            [("  ", "ignored"), (" FOO ", "bar")],
+        )
+        .expect("valid profile");
+
+        assert_eq!(built.name.chars().count(), TERMINAL_PROFILE_NAME_MAX_LEN);
+        assert_eq!(built.command, "/usr/bin/fish");
+        assert_eq!(built.args, vec!["-l", "-c", "echo hi"]);
+        assert_eq!(built.starting_directory, None);
+        assert_eq!(built.env.len(), 1);
+        assert_eq!(built.env.get("FOO").map(String::as_str), Some("bar"));
+        assert!(built.hidden);
+    }
+
+    #[gpui::test]
+    async fn terminal_profile_hide_return_path_cancel_and_save_failure(cx: &mut TestAppContext) {
+        init_test_app(cx);
+
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
+        let (view, visual_cx) = mount_main_view(runtime, cx);
+
+        let (store, overlays, settings_dialog, panel) = view.read_with(visual_cx, |v, app| {
+            let dlg = v.settings_dialog().clone();
+
+            (
+                v.state().clone(),
+                v.overlays().clone(),
+                dlg.clone(),
+                dlg.read(app).terminal_panel_for_test().clone(),
+            )
+        });
+
+        overlays.update(visual_cx, |o, cx| o.open_terminal_settings(cx));
+        visual_cx.run_until_parked();
+
+        let (profile_id, cmd_input, cwd_input) = panel.update(visual_cx, |p, cx| {
+            p.create_new_profile(cx);
+
+            let draft = p.draft.as_mut().unwrap();
+
+            draft
+                .name_input
+                .update(cx, |input, cx| input.set_value("Unsaved Profile", cx));
+
+            draft
+                .command_input
+                .update(cx, |input, cx| input.set_value("/bin/sh", cx));
+
+            draft
+                .cwd_input
+                .update(cx, |input, cx| input.set_value("/initial/cwd", cx));
+
+            p.scheme_select_open = true;
+
+            (
+                draft.profile_id.clone(),
+                draft.command_input.clone(),
+                draft.cwd_input.clone(),
+            )
+        });
+
+        // Leaving and returning closes popovers while keeping unsaved explicit-save draft edits.
+        settings_dialog.update(visual_cx, |dlg, cx| {
+            dlg.set_section_for_test(SettingsSection::General, cx);
+        });
+
+        visual_cx.run_until_parked();
+
+        panel.read_with(visual_cx, |p, cx| {
+            assert!(!p.scheme_select_open);
+            assert_eq!(
+                p.draft.as_ref().unwrap().name_input.read(cx).text(),
+                "Unsaved Profile"
+            );
+        });
+
+        settings_dialog.update(visual_cx, |dlg, cx| {
+            dlg.set_section_for_test(SettingsSection::Terminal, cx);
+        });
+
+        visual_cx.run_until_parked();
+
+        panel.read_with(visual_cx, |p, cx| {
+            assert_eq!(p.draft.as_ref().unwrap().profile_id, profile_id);
+            assert_eq!(
+                p.draft.as_ref().unwrap().name_input.read(cx).text(),
+                "Unsaved Profile"
+            );
+        });
+
+        // Canceling the path picker leaves command & cwd untouched without modifying store.
+        let rev_before_browse = store.read_with(visual_cx, |s, _| s.settings_revision());
+
+        panel.update(visual_cx, |p, cx| p.browse_command_path(cx));
+
+        assert!(visual_cx.did_prompt_for_paths());
+
+        visual_cx.simulate_path_prompt_response(|_| None);
+        visual_cx.run_until_parked();
+
+        assert_eq!(
+            cmd_input.read_with(visual_cx, |i, _| i.text().to_string()),
+            "/bin/sh"
+        );
+        assert_eq!(
+            store.read_with(visual_cx, |s, _| s.settings_revision()),
+            rev_before_browse
+        );
+
+        let chosen_cwd = dir.path().join("work");
+
+        panel.update(visual_cx, |p, cx| p.browse_starting_directory(cx));
+
+        assert!(visual_cx.did_prompt_for_paths());
+
+        visual_cx.simulate_path_prompt_response({
+            let chosen = chosen_cwd.clone();
+
+            move |_| Some(vec![chosen])
+        });
+
+        visual_cx.run_until_parked();
+
+        assert_eq!(
+            cwd_input.read_with(visual_cx, |i, _| i.text().to_string()),
+            chosen_cwd.to_string_lossy()
+        );
+        assert_eq!(
+            store.read_with(visual_cx, |s, _| s.settings_revision()),
+            rev_before_browse
+        );
+
+        // Save failure on empty command sets validation_error and preserves the rest of the draft.
+        cmd_input.update(visual_cx, |input, cx| input.set_value("   ", cx));
+
+        panel.update(visual_cx, |p, cx| p.save_draft(cx));
+        visual_cx.run_until_parked();
+
+        panel.read_with(visual_cx, |p, cx| {
+            let draft = p.draft.as_ref().unwrap();
+
+            assert!(draft.validation_error.is_some());
+            assert_eq!(draft.name_input.read(cx).text(), "Unsaved Profile");
+        });
+
+        assert_eq!(
+            store.read_with(visual_cx, |s, _| s.settings_revision()),
+            rev_before_browse
+        );
+
+        // Fixing command clears validation_error and persists the profile.
+        cmd_input.update(visual_cx, |input, cx| input.set_value("/bin/zsh", cx));
+
+        panel.update(visual_cx, |p, cx| p.save_draft(cx));
+        visual_cx.run_until_parked();
+
+        panel.read_with(visual_cx, |p, _| {
+            assert!(p.draft.as_ref().unwrap().validation_error.is_none());
+        });
+
+        let saved = store.read_with(visual_cx, |s, _| {
+            s.preferences()
+                .terminal
+                .profiles
+                .iter()
+                .find(|p| p.id == profile_id)
+                .cloned()
+                .expect("profile persisted")
+        });
+
+        assert_eq!(saved.name, "Unsaved Profile");
+        assert_eq!(saved.command, "/bin/zsh");
+        assert_eq!(
+            saved.starting_directory.as_deref(),
+            Some(chosen_cwd.to_string_lossy().as_ref())
+        );
     }
 }

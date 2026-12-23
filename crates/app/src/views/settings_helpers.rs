@@ -4,9 +4,10 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, App, AppContext, AsyncApp, ClickEvent, Context, Entity, FileDialogFilter,
-    Focusable, Hsla, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels,
-    SharedString, Styled, Subscription, WeakEntity, Window, div, px,
+    AnyElement, App, AppContext, AsyncApp, ClickEvent, Context, ElementId, Entity,
+    FileDialogFilter, Focusable, Hsla, InteractiveElement, IntoElement, ParentElement,
+    PathPromptOptions, Pixels, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    WeakEntity, Window, div, px,
 };
 use nmd_base::id::ProviderId;
 use nmd_chat_ui::{ImageActionNotice, ProviderIcon, ProviderLogo};
@@ -14,13 +15,17 @@ use nmd_i18n::{UiLocale, tr, translate_in_app};
 use nmd_protocol::provider::{ModelDiscoverySource, ProviderKind, ProviderStatusState};
 use nmd_protocol::terminal::TerminalPreferencesPatch;
 use nmd_ui::{
-    Button, Disableable, Icon, IconName, ModalDialog, SegmentOption, SegmentedControl, SettingRow,
-    TextInputView, Theme, ToastTone, ToggleSwitch, UiSize,
+    Button, Disableable, Icon, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG, SegmentOption,
+    SegmentedControl, Select, SelectAlign, SelectOption, SettingRow, TextInputView, Theme,
+    ToastTone, ToggleSwitch, UiSize,
 };
 
 use super::ShellOverlayState;
+use super::settings_dialog::SettingsSection;
 use crate::app_state::{AppState, ProviderModelNotice};
 use crate::utils::resolve_provider_logo;
+
+pub(super) const SETTINGS_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
 
 /// Ergonomic toast helpers on `Entity<ShellOverlayState>`.
 pub(super) trait OverlayToastExt {
@@ -193,21 +198,16 @@ pub(super) fn enum_segmented_control<T: Copy + PartialEq + 'static>(
     })
 }
 
-/// Builds a standard boolean preference `SettingRow` wired directly to an `AppState` setter.
-pub(super) fn pref_toggle_row(
+/// Builds a standard boolean `SettingRow` wired to an arbitrary toggle callback.
+pub(super) fn toggle_setting_row(
     id: &'static str,
     title: impl Into<SharedString>,
     description: Option<SharedString>,
     checked: bool,
     debug_selector: Option<&'static str>,
-    store: &Entity<AppState>,
-    setter: fn(&mut AppState, bool, &mut Context<AppState>),
+    on_toggle: impl Fn(&bool, &mut Window, &mut App) + 'static,
 ) -> SettingRow {
-    let store = store.clone();
-
-    let toggle = ToggleSwitch::new(id, checked).on_toggle(move |&checked, _window, cx| {
-        store.update(cx, |store, cx| setter(store, checked, cx));
-    });
+    let toggle = ToggleSwitch::new(id, checked).on_toggle(on_toggle);
 
     let control: AnyElement = if let Some(selector) = debug_selector {
         div()
@@ -225,6 +225,204 @@ pub(super) fn pref_toggle_row(
     }
 
     row.control(control)
+}
+
+/// Builds a standard boolean preference `SettingRow` wired directly to an `AppState` setter.
+pub(super) fn pref_toggle_row(
+    id: &'static str,
+    title: impl Into<SharedString>,
+    description: Option<SharedString>,
+    checked: bool,
+    debug_selector: Option<&'static str>,
+    store: &Entity<AppState>,
+    setter: fn(&mut AppState, bool, &mut Context<AppState>),
+) -> SettingRow {
+    let store = store.clone();
+
+    toggle_setting_row(
+        id,
+        title,
+        description,
+        checked,
+        debug_selector,
+        move |&checked, _window, cx| {
+            store.update(cx, |store, cx| setter(store, checked, cx));
+        },
+    )
+}
+
+/// Builds a right-aligned settings `Select` backed by parallel typed values and `SelectOption`s.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn value_select<T: PartialEq + 'static>(
+    id: &'static str,
+    values: Vec<T>,
+    options: Vec<SelectOption>,
+    current: &T,
+    open: bool,
+    min_width: Pixels,
+    on_open_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    on_select: impl Fn(&T, &mut Window, &mut App) + 'static,
+) -> Select {
+    let selected = values
+        .iter()
+        .position(|value| value == current)
+        .unwrap_or(0);
+
+    Select::new(id, options, selected, open)
+        .align(SelectAlign::Right)
+        .min_width(min_width)
+        .priority(SETTINGS_SELECT_PRIORITY)
+        .on_open_change(on_open_change)
+        .on_select(move |&index, window, cx| {
+            if let Some(value) = values.get(index) {
+                on_select(value, window, cx);
+            }
+        })
+}
+
+/// Creates a rounded-rectangle `TextInputView` initialized with `placeholder` and `value`.
+pub(super) fn rounded_text_input(
+    placeholder: impl Into<SharedString>,
+    value: impl AsRef<str>,
+    cx: &mut App,
+) -> Entity<TextInputView> {
+    let placeholder = placeholder.into();
+    let initial = value.as_ref().to_string();
+
+    cx.new(|cx| {
+        TextInputView::new(cx)
+            .rounded_rect()
+            .placeholder(placeholder)
+            .value(initial)
+    })
+}
+
+/// Renders a full-width path `TextInputView` paired with a secondary Browse button.
+pub(super) fn path_input_with_browse(
+    input: Entity<TextInputView>,
+    button_id: &'static str,
+    button_label: SharedString,
+    icon: Option<IconName>,
+    on_browse: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let mut button = Button::new(button_id, button_label)
+        .size(UiSize::Sm)
+        .secondary()
+        .on_click(on_browse);
+
+    if let Some(icon) = icon {
+        button = button.icon(icon);
+    }
+
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .w_full()
+        .child(div().flex_1().min_w_0().child(input))
+        .child(button)
+        .into_any_element()
+}
+
+/// Prompts for a single file (`files = true`) or directory (`files = false`) and writes it to `input`.
+pub(super) fn pick_path_into_input<V: 'static>(
+    input: Option<Entity<TextInputView>>,
+    files: bool,
+    prompt: SharedString,
+    cx: &mut Context<V>,
+) {
+    let Some(input) = input else {
+        return;
+    };
+
+    pick_single_path(
+        files,
+        !files,
+        prompt,
+        Vec::new(),
+        cx,
+        move |_this, path, cx| {
+            let text = path.to_string_lossy().into_owned();
+
+            input.update(cx, |input, cx| input.set_value(text, cx));
+        },
+    );
+}
+
+/// Renders a 30px square selectable icon chip for profile and provider icon pickers.
+pub(super) fn icon_choice_chip(
+    id: impl Into<ElementId>,
+    selected: bool,
+    content: impl IntoElement,
+    theme: &Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let hover_bg = theme.bg_control_hover;
+
+    let mut chip = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(30.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(if selected {
+            theme.accent_border
+        } else {
+            theme.border_subtle
+        })
+        .bg(if selected {
+            theme.accent_soft
+        } else {
+            theme.bg_control
+        })
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover_bg))
+        .on_click(on_click)
+        .child(content);
+
+    if selected {
+        chip = chip.text_color(theme.accent);
+    }
+
+    chip.into_any_element()
+}
+
+/// Subscribes a settings panel to active-gated `settings_revision` changes plus `Theme`/`UiLocale`.
+pub(super) fn observe_settings_section<V: 'static>(
+    store: &Entity<AppState>,
+    overlays: &Entity<ShellOverlayState>,
+    section: SettingsSection,
+    cx: &mut Context<V>,
+    mut on_settings_change: impl FnMut(&mut V, &Entity<AppState>, &mut Context<V>) + 'static,
+) -> Vec<Subscription> {
+    let overlays = overlays.clone();
+
+    let mut last_revision = store.read(cx).settings_revision();
+
+    let store_sub = cx.observe(store, move |this, store, cx| {
+        if !overlays.read(cx).is_settings_section_active(section) {
+            return;
+        }
+
+        let revision = store.read(cx).settings_revision();
+
+        if revision == last_revision {
+            return;
+        }
+
+        last_revision = revision;
+
+        on_settings_change(this, &store, cx);
+
+        cx.notify();
+    });
+
+    let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
+    let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+
+    vec![store_sub, theme_sub, locale_sub]
 }
 
 /// Opens a single-item file or directory dialog and invokes `on_pick` on the foreground executor
