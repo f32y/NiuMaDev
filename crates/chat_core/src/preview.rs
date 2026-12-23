@@ -7,6 +7,9 @@ use crate::interactions::parse_async_question_reply_message;
 
 pub const OUTLINE_PREVIEW_MAX_CHARS: usize = 240;
 
+const MAX_PREVIEW_SCAN_BYTES: usize = 16 * 1024;
+const MAX_PREVIEW_SCAN_LINES: usize = 256;
+
 pub fn truncate_preview_text(text: &str, max_chars: usize) -> String {
     truncate_chars_plain(text, max_chars)
 }
@@ -166,8 +169,17 @@ pub fn format_assistant_reply_preview(markdown: &str, max_chars: usize) -> Optio
     let mut fence_char = '\0';
     let mut lines = Vec::new();
     let mut collected = 0usize;
+    let mut scanned_bytes = 0usize;
+    let mut scanned_lines = 0usize;
 
     for raw_line in markdown.lines() {
+        scanned_lines += 1;
+        scanned_bytes = scanned_bytes.saturating_add(raw_line.len() + 1);
+
+        if scanned_lines > MAX_PREVIEW_SCAN_LINES || scanned_bytes > MAX_PREVIEW_SCAN_BYTES {
+            break;
+        }
+
         let trimmed = raw_line.trim();
 
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
@@ -319,4 +331,36 @@ pub fn build_conversation_outline_entries(items: &[(usize, &TranscriptItem)]) ->
     }
 
     entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_PREVIEW_SCAN_BYTES, MAX_PREVIEW_SCAN_LINES, format_assistant_reply_preview};
+
+    #[test]
+    fn format_assistant_reply_preview_enforces_scan_limits() {
+        let huge_blank_prefix = format!(
+            "{}\nAfter huge blanks",
+            "\n".repeat(MAX_PREVIEW_SCAN_LINES + 10)
+        );
+
+        assert_eq!(
+            format_assistant_reply_preview(&huge_blank_prefix, 120),
+            None
+        );
+
+        let huge_fence = format!(
+            "```txt\n{}\n```\nAfter huge fence",
+            "x".repeat(MAX_PREVIEW_SCAN_BYTES + 1024)
+        );
+
+        assert_eq!(format_assistant_reply_preview(&huge_fence, 120), None);
+
+        let short_fence = "```rust\nfn main() {}\n```\nVisible summary line.";
+
+        assert_eq!(
+            format_assistant_reply_preview(short_fence, 120).as_deref(),
+            Some("Visible summary line.")
+        );
+    }
 }

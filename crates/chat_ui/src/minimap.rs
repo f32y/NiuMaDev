@@ -20,7 +20,7 @@ use gpui::{
 use nmd_base::id::TranscriptItemId;
 use nmd_chat_core::{OUTLINE_PREVIEW_MAX_CHARS, format_user_message_preview};
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::chat::{OutlineEntry, TranscriptItem};
+use nmd_protocol::chat::OutlineEntry;
 use nmd_ui::{ActiveTheme, OVERLAY_PRIORITY_POPOVER, Spinner, Theme, blend_hsla};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -191,19 +191,10 @@ impl MinimapPreviewCache {
 /// Derives loaded minimap turns while reusing cached user/assistant previews for untouched rows.
 pub(crate) fn derive_loaded_minimap_turns_cached(
     rows: &[Rc<PreparedRow>],
-    items: &[TranscriptItem],
-    start_index: usize,
+    user_seq_by_id: &FxHashMap<TranscriptItemId, usize>,
     cache: &mut MinimapPreviewCache,
 ) -> Vec<MinimapTurn> {
     cache.prune_dead();
-
-    let mut seq_by_id: FxHashMap<&TranscriptItemId, usize> = FxHashMap::default();
-
-    for (offset, item) in items.iter().enumerate() {
-        if let TranscriptItem::UserMessage(user) = item {
-            seq_by_id.insert(&user.id, start_index + offset);
-        }
-    }
 
     let mut turns = Vec::new();
     let mut user_row_indices = Vec::new();
@@ -235,8 +226,7 @@ pub(crate) fn derive_loaded_minimap_turns_cached(
             });
 
         let user_preview = cache.user_preview(user_row, &user.item_id);
-
-        let seq = seq_by_id.get(&user.item_id).copied();
+        let seq = user_seq_by_id.get(&user.item_id).copied();
 
         turns.push(MinimapTurn {
             item_id: user.item_id.clone(),

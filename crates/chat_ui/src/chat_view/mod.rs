@@ -22,7 +22,7 @@ use gpui::{
     list, px,
 };
 use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId, TranscriptItemId};
-use nmd_chat_core::format_assistant_reply_preview;
+use nmd_chat_core::{format_assistant_reply_preview, truncate_preview_text};
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
     ChatPhase, ChatTurnMetrics, OutlineEntry, RewindCapabilities, TranscriptItem, UserMessageItem,
@@ -297,6 +297,8 @@ pub struct ChatView {
     hovered_message_row: Option<(SharedString, MessageActionTarget)>,
     cached_row_index_by_key: FxHashMap<SharedString, usize>,
     cached_turns_with_footer: FxHashSet<u32>,
+    cached_user_seq_by_id: FxHashMap<TranscriptItemId, usize>,
+    cached_changed_file_count: Cell<Option<usize>>,
     rows_generation: u64,
     cached_inline_plan_row_index: Option<usize>,
     cached_active_subagent_row_indices: SmallVec<[usize; 4]>,
@@ -641,6 +643,8 @@ impl ChatView {
             hovered_message_row: None,
             cached_row_index_by_key: FxHashMap::default(),
             cached_turns_with_footer: FxHashSet::default(),
+            cached_user_seq_by_id: FxHashMap::default(),
+            cached_changed_file_count: Cell::new(Some(0)),
             rows_generation: 0,
             cached_inline_plan_row_index: None,
             cached_active_subagent_row_indices: SmallVec::new(),
@@ -1152,6 +1156,18 @@ impl ChatView {
 
     /// Returns a compact plain-text preview of the latest assistant reply for Task Feed cards.
     pub fn latest_assistant_preview(&self) -> Option<String> {
+        for row in self.grouper.rows().iter().rev() {
+            if let PreparedRow::AssistantMarkdown(assistant) = row.as_ref()
+                && let Some(preview) = assistant.preview_text.as_deref()
+            {
+                let compact = truncate_preview_text(preview, 200);
+
+                if !compact.is_empty() {
+                    return Some(compact);
+                }
+            }
+        }
+
         for item in self.items.iter().rev() {
             if let TranscriptItem::AssistantMessage(msg) = item
                 && let Some(preview) = format_assistant_reply_preview(&msg.text, 200)
@@ -1165,6 +1181,10 @@ impl ChatView {
 
     /// Counts distinct edited file paths across tool diffs in the loaded transcript window.
     pub fn changed_file_count(&self) -> usize {
+        if let Some(cached) = self.cached_changed_file_count.get() {
+            return cached;
+        }
+
         let mut paths = HashSet::new();
 
         for item in &self.items {
@@ -1177,7 +1197,11 @@ impl ChatView {
             }
         }
 
-        paths.len()
+        let count = paths.len();
+
+        self.cached_changed_file_count.set(Some(count));
+
+        count
     }
 
     pub fn has_more_history(&self) -> bool {

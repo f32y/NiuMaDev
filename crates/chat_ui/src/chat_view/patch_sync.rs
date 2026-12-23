@@ -65,8 +65,7 @@ impl ChatView {
 
         let loaded = derive_loaded_minimap_turns_cached(
             self.grouper.rows(),
-            &self.items,
-            self.cursor.start_index,
+            &self.cached_user_seq_by_id,
             &mut self.minimap_preview_cache,
         );
 
@@ -106,6 +105,65 @@ impl ChatView {
         if turns_changed || active_changed {
             self.emit_minimap_state(cx);
         }
+    }
+
+    /// Updates only the final minimap turn's `assistant_preview` when no user turns changed,
+    /// avoiding full loaded/outline turn rebuilds during streaming or reply finalization.
+    fn try_update_tail_minimap_preview(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.compact_subagent_mode {
+            return true;
+        }
+
+        let Some(last_turn) = self.minimap_turns.last() else {
+            return false;
+        };
+
+        let Some(last_user_row_ix) = last_turn.row_index else {
+            return false;
+        };
+
+        let rows = self.grouper.rows();
+
+        let matches_last_user = rows.get(last_user_row_ix).is_some_and(|row| {
+            matches!(
+                row.as_ref(),
+                PreparedRow::UserMessage(user) if user.item_id == last_turn.item_id
+            )
+        });
+
+        if !matches_last_user {
+            return false;
+        }
+
+        if rows[last_user_row_ix + 1..]
+            .iter()
+            .any(|row| matches!(row.as_ref(), PreparedRow::UserMessage(_)))
+        {
+            return false;
+        }
+
+        let next_preview =
+            rows[last_user_row_ix + 1..]
+                .iter()
+                .rev()
+                .find_map(|row| match row.as_ref() {
+                    PreparedRow::AssistantMarkdown(assistant) => assistant.preview_text.clone(),
+                    _ => None,
+                });
+
+        if last_turn.assistant_preview != next_preview {
+            let mut next_turns = self.minimap_turns.to_vec();
+
+            if let Some(tail) = next_turns.last_mut() {
+                tail.assistant_preview = next_preview;
+            }
+
+            self.minimap_turns = Rc::from(next_turns);
+
+            self.emit_minimap_state(cx);
+        }
+
+        true
     }
 
     pub(super) fn apply_minimap_probe(
@@ -642,10 +700,16 @@ impl ChatView {
         self.item_bytes.reserve(self.items.len());
         self.item_versions.clear();
         self.item_versions.reserve(self.items.len());
+        self.cached_user_seq_by_id.clear();
 
         let mut total = 0usize;
 
-        for item in &self.items {
+        for (offset, item) in self.items.iter().enumerate() {
+            if let TranscriptItem::UserMessage(user) = item {
+                self.cached_user_seq_by_id
+                    .insert(user.id.clone(), self.cursor.start_index + offset);
+            }
+
             let bytes = item.estimated_bytes();
 
             total = total.saturating_add(bytes);
@@ -660,6 +724,19 @@ impl ChatView {
         }
 
         self.cached_items_bytes = total;
+
+        self.cached_changed_file_count.set(None);
+    }
+
+    fn sync_user_seq_index_from(&mut self, from_local_idx: usize) {
+        let start = self.cursor.start_index;
+
+        for (offset, item) in self.items[from_local_idx..].iter().enumerate() {
+            if let TranscriptItem::UserMessage(user) = item {
+                self.cached_user_seq_by_id
+                    .insert(user.id.clone(), start + from_local_idx + offset);
+            }
+        }
     }
 
     fn refresh_item_bytes_and_version_at(&mut self, idx: usize) {
@@ -987,7 +1064,7 @@ impl ChatView {
                         .last()
                         .is_some_and(|turn| turn.assistant_preview.is_none()));
 
-            if needs_minimap_refresh {
+            if needs_minimap_refresh && !self.try_update_tail_minimap_preview(cx) {
                 self.rebuild_minimap_turns(cx);
             }
 
@@ -1477,11 +1554,36 @@ impl ChatView {
                                 new_versions.push(self.alloc_item_version());
                             }
 
+                            let touches_tool_diffs = self.items[local_start..local_end]
+                                .iter()
+                                .chain(items.iter())
+                                .any(|item| {
+                                    matches!(
+                                        item,
+                                        TranscriptItem::ToolCall(tool)
+                                            if tool
+                                                .diffs
+                                                .as_ref()
+                                                .is_some_and(|diffs| !diffs.is_empty())
+                                    )
+                                });
+
+                            if touches_tool_diffs {
+                                self.cached_changed_file_count.set(None);
+                            }
+
                             let mut invalidated_assistant_ids: Vec<TranscriptItemId> = Vec::new();
+                            let mut removed_user_ids: Vec<TranscriptItemId> = Vec::new();
 
                             for existing in &self.items[local_start..local_end] {
-                                if let TranscriptItem::AssistantMessage(msg) = existing {
-                                    invalidated_assistant_ids.push(msg.id.clone());
+                                match existing {
+                                    TranscriptItem::AssistantMessage(msg) => {
+                                        invalidated_assistant_ids.push(msg.id.clone());
+                                    }
+                                    TranscriptItem::UserMessage(user) => {
+                                        removed_user_ids.push(user.id.clone());
+                                    }
+                                    _ => {}
                                 }
                             }
 
@@ -1495,8 +1597,22 @@ impl ChatView {
                                 self.invalidate_assistant_parse_item(&id);
                             }
 
+                            for id in removed_user_ids {
+                                self.cached_user_seq_by_id.remove(&id);
+                            }
+
+                            let incoming_has_user = items
+                                .iter()
+                                .any(|item| matches!(item, TranscriptItem::UserMessage(_)));
+
+                            let len_changed = (local_end - local_start) != items.len();
+
                             self.items
                                 .splice(local_start..local_end, items.iter().cloned());
+
+                            if incoming_has_user || (len_changed && shifts_later_user_row) {
+                                self.sync_user_seq_index_from(local_start);
+                            }
 
                             self.item_bytes.splice(local_start..local_end, new_bytes);
 
@@ -1525,17 +1641,40 @@ impl ChatView {
 
                             let removed_bytes: usize = self.item_bytes[0..overlap].iter().sum();
 
-                            let drained_assistant_ids: Vec<TranscriptItemId> = self.items
-                                [0..overlap]
-                                .iter()
-                                .filter_map(|item| match item {
-                                    TranscriptItem::AssistantMessage(msg) => Some(msg.id.clone()),
-                                    _ => None,
-                                })
-                                .collect();
+                            let mut drained_assistant_ids: Vec<TranscriptItemId> = Vec::new();
+                            let mut drained_user_ids: Vec<TranscriptItemId> = Vec::new();
+                            let mut drained_tool_diffs = false;
+
+                            for item in &self.items[0..overlap] {
+                                match item {
+                                    TranscriptItem::AssistantMessage(msg) => {
+                                        drained_assistant_ids.push(msg.id.clone());
+                                    }
+                                    TranscriptItem::UserMessage(user) => {
+                                        drained_user_ids.push(user.id.clone());
+                                    }
+                                    TranscriptItem::ToolCall(tool)
+                                        if tool
+                                            .diffs
+                                            .as_ref()
+                                            .is_some_and(|diffs| !diffs.is_empty()) =>
+                                    {
+                                        drained_tool_diffs = true;
+                                    }
+                                    _ => {}
+                                }
+                            }
+
+                            if drained_tool_diffs {
+                                self.cached_changed_file_count.set(None);
+                            }
 
                             for id in drained_assistant_ids {
                                 self.invalidate_assistant_parse_item(&id);
+                            }
+
+                            for id in drained_user_ids {
+                                self.cached_user_seq_by_id.remove(&id);
                             }
 
                             self.items.drain(0..overlap);
@@ -1548,6 +1687,9 @@ impl ChatView {
                             self.cursor.start_index = *from_index;
                             self.cursor.end_index = self.cursor.start_index + self.items.len();
                             self.cursor.total_items = self.cursor.end_index;
+
+                            self.sync_user_seq_index_from(0);
+
                             summary.items_changed = true;
                             minimap_turns_dirty = true;
                         }
@@ -2122,14 +2264,32 @@ impl ChatView {
         let mut merged_bytes = Vec::with_capacity(older_items.len() + self.item_bytes.len());
         let mut merged_versions = Vec::with_capacity(older_items.len() + self.item_versions.len());
         let mut added_bytes = 0usize;
+        let mut prepended_tool_diffs = false;
 
-        for item in &older_items {
+        for (offset, item) in older_items.iter().enumerate() {
+            match item {
+                TranscriptItem::UserMessage(user) => {
+                    self.cached_user_seq_by_id
+                        .insert(user.id.clone(), new_start_index + offset);
+                }
+                TranscriptItem::ToolCall(tool)
+                    if tool.diffs.as_ref().is_some_and(|diffs| !diffs.is_empty()) =>
+                {
+                    prepended_tool_diffs = true;
+                }
+                _ => {}
+            }
+
             let bytes = item.estimated_bytes();
 
             added_bytes = added_bytes.saturating_add(bytes);
 
             merged_bytes.push(bytes);
             merged_versions.push(self.alloc_item_version());
+        }
+
+        if prepended_tool_diffs {
+            self.cached_changed_file_count.set(None);
         }
 
         merged_bytes.append(&mut self.item_bytes);
