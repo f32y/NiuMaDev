@@ -245,6 +245,147 @@ impl SelectionSurface for PublishedFrame {
     }
 }
 
+/// Live-only `BlockList` selection surface backed purely by `PublishedFrame` with zero
+/// `BlockReader` / FFI access. Indices below `frozen_total_rows` return `None`.
+pub struct LiveBlockSurface<'a> {
+    frame: &'a PublishedFrame,
+    frozen_total_rows: usize,
+}
+
+impl<'a> LiveBlockSurface<'a> {
+    pub fn new(frame: &'a PublishedFrame, frozen_total_rows: usize) -> Self {
+        Self {
+            frame,
+            frozen_total_rows,
+        }
+    }
+}
+
+impl SelectionSurface for LiveBlockSurface<'_> {
+    fn line_count(&self) -> usize {
+        self.frozen_total_rows + self.frame.live_block_row_count()
+    }
+
+    fn line(&self, index: usize) -> Option<SelectionLine> {
+        let local_row = index.checked_sub(self.frozen_total_rows)?;
+        let row = self.frame.live_block_row(local_row)?;
+
+        Some(SelectionLine::from_snapshot_row(row, self.frame.cols))
+    }
+}
+
+/// Returns whether expanding `point` with `mode` could touch a frozen block (requiring
+/// `BlockReader::acquire` FFI) or scan more than `max_sync_rows` soft-wrapped rows.
+pub fn selection_expand_needs_async(
+    frame: &PublishedFrame,
+    frozen_lines: usize,
+    is_block_list: bool,
+    point: SelectionPoint,
+    mode: SelectionMode,
+    max_sync_rows: usize,
+) -> bool {
+    if is_block_list {
+        if point.line < frozen_lines {
+            return true;
+        }
+
+        if mode != SelectionMode::Line {
+            return false;
+        }
+
+        let total_live = frame.live_block_row_count();
+        let local = point.line - frozen_lines;
+
+        if local >= total_live {
+            return false;
+        }
+
+        let mut start = local;
+
+        while start > 0 {
+            let Some(prev) = frame.live_block_row(start - 1) else {
+                break;
+            };
+
+            if !prev.meta.wrapped {
+                break;
+            }
+
+            start -= 1;
+
+            if local - start + 1 > max_sync_rows {
+                return true;
+            }
+        }
+
+        // `expand_logical_line` checks `surface.line(start_line - 1)` when `start_line > 0`.
+        // Reaching live row 0 while frozen rows precede it would cross into the last frozen block.
+        if start == 0 && frozen_lines > 0 {
+            return true;
+        }
+
+        let mut end = local;
+
+        while end + 1 < total_live {
+            let Some(curr) = frame.live_block_row(end) else {
+                break;
+            };
+
+            if !curr.meta.wrapped {
+                break;
+            }
+
+            end += 1;
+
+            if end - start + 1 > max_sync_rows {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    if mode != SelectionMode::Line {
+        return false;
+    }
+
+    let total = frame.rows_data.len();
+
+    if point.line >= total {
+        return false;
+    }
+
+    let mut start = point.line;
+
+    while start > 0 {
+        if !frame.rows_data[start - 1].meta.wrapped {
+            break;
+        }
+
+        start -= 1;
+
+        if point.line - start + 1 > max_sync_rows {
+            return true;
+        }
+    }
+
+    let mut end = point.line;
+
+    while end + 1 < total {
+        if !frame.rows_data[end].meta.wrapped {
+            break;
+        }
+
+        end += 1;
+
+        if end - start + 1 > max_sync_rows {
+            return true;
+        }
+    }
+
+    false
+}
+
 /// Unified surface spanning every frozen block in `BlockSnapshot` followed by the
 /// live `PublishedFrame`, reading frozen rows lock-free via `BlockReader` while acquiring
 /// each frozen block's `BlockRef` at most once across sequential row reads.
@@ -610,5 +751,109 @@ mod tests {
         let range = expand_word(&surface, SelectionPoint::new(0, 8));
 
         assert_eq!(extract_selected_text(&surface, range), "src/main.rs:42");
+    }
+
+    #[test]
+    fn selection_expand_needs_async_detects_soft_wrap_into_frozen_blocks_and_long_wraps() {
+        use std::sync::Arc;
+
+        use crate::TerminalPalette;
+        use crate::frame::PublishedFrame;
+
+        let row_with_wrap = |wrapped: bool| {
+            Arc::new(SnapshotRow {
+                cells: Vec::new(),
+                meta: RowMeta {
+                    wrapped,
+                    ..RowMeta::default()
+                },
+                version: 1,
+            })
+        };
+
+        let palette = TerminalPalette::default();
+
+        // Live row 0 wraps into live row 1, which wraps into live row 2; row 3 starts a new line.
+        let mut frame = PublishedFrame::empty(80, 4, &palette);
+
+        frame.rows_data = vec![
+            row_with_wrap(true),
+            row_with_wrap(true),
+            row_with_wrap(false),
+            row_with_wrap(false),
+        ];
+
+        // In BlockList mode with 10 frozen rows, live rows are at indices 10..14.
+        // Clicking live row 11 or 12 in Line mode walks back to live row 0 and would inspect
+        // frozen row 9, so it must route to the background task.
+        assert!(selection_expand_needs_async(
+            &frame,
+            10,
+            true,
+            SelectionPoint::new(11, 0),
+            SelectionMode::Line,
+            64,
+        ));
+        assert!(selection_expand_needs_async(
+            &frame,
+            10,
+            true,
+            SelectionPoint::new(12, 0),
+            SelectionMode::Line,
+            64,
+        ));
+
+        // Live row 13 is preceded by a hard break (row 12 is not wrapped), so it stays live-only.
+        assert!(!selection_expand_needs_async(
+            &frame,
+            10,
+            true,
+            SelectionPoint::new(13, 0),
+            SelectionMode::Line,
+            64,
+        ));
+
+        // Word selection on any live row never walks across rows.
+        assert!(!selection_expand_needs_async(
+            &frame,
+            10,
+            true,
+            SelectionPoint::new(10, 0),
+            SelectionMode::Word,
+            64,
+        ));
+        assert!(selection_expand_needs_async(
+            &frame,
+            10,
+            true,
+            SelectionPoint::new(9, 0),
+            SelectionMode::Word,
+            64,
+        ));
+
+        // Long wrapped logical line (> 64 rows) in standard viewport mode also routes off-thread.
+        let mut long_rows = vec![row_with_wrap(true); 70];
+
+        long_rows.push(row_with_wrap(false));
+
+        let mut long_frame = PublishedFrame::empty(80, long_rows.len() as u16, &palette);
+
+        long_frame.rows_data = long_rows;
+
+        assert!(selection_expand_needs_async(
+            &long_frame,
+            0,
+            false,
+            SelectionPoint::new(35, 0),
+            SelectionMode::Line,
+            64,
+        ));
+
+        // `LiveBlockSurface` refuses frozen indices and reads live rows without FFI.
+        let live_surface = LiveBlockSurface::new(&frame, 10);
+
+        assert_eq!(live_surface.line_count(), 14);
+        assert!(live_surface.line(9).is_none());
+        assert!(live_surface.line(10).is_some());
     }
 }

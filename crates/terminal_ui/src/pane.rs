@@ -18,12 +18,13 @@ use gpui::{
 use nmd_protocol::terminal::TerminalPromptPosition;
 use nmd_terminal::{
     AutoScrollDir, BlockEntry, KeyAction, KeyGuardDecision, KeyInput, LinkCandidate, LinkTarget,
-    MouseAction, MouseButton, MouseEventInput, OptionAsAlt, PaneController, ProgressReport,
-    PublishedFrame, Rgb, RowLinkInput, RowSegment, SearchCache, SearchMatch, SearchMatchLocation,
-    SelectionMode, TargetPlatform, TerminalEvent, TerminalEventReceiver, TerminalKey,
-    TerminalModes, TerminalModifiers, TerminalSession, UnifiedSurface, WakeHook, WakeReceiver,
-    WakeSignal, WheelOutcome, build_search_match_index, escape_path_for_shell, expand_logical_line,
-    expand_word, extract_selected_text, parse_link_candidate, resolve_existing_file, resolve_link,
+    LiveBlockSurface, MouseAction, MouseButton, MouseEventInput, OptionAsAlt, PaneController,
+    ProgressReport, PublishedFrame, Rgb, RowLinkInput, RowSegment, SearchCache, SearchMatch,
+    SearchMatchLocation, SelectionMode, SelectionPoint, TargetPlatform, TerminalEvent,
+    TerminalEventReceiver, TerminalKey, TerminalModes, TerminalModifiers, TerminalSession,
+    UnifiedSurface, WakeHook, WakeReceiver, WakeSignal, WheelOutcome, build_search_match_index,
+    escape_path_for_shell, expand_logical_line, expand_word, extract_selected_text,
+    parse_link_candidate, resolve_existing_file, resolve_link, selection_expand_needs_async,
     wake_channel,
 };
 use nmd_ui::{ActiveTheme, Scrollbar, TextInputEvent, TextInputView};
@@ -492,12 +493,93 @@ impl TerminalPane {
         false
     }
 
+    fn extract_live_selected_text(
+        &self,
+        range: nmd_terminal::SelectionRange,
+        frame: &PublishedFrame,
+        blocks: &nmd_terminal::BlockSnapshot,
+    ) -> Option<String> {
+        let is_block_list = resolve_viewport_mode(
+            frame.alt_screen,
+            self.config.command_blocks,
+            blocks.entries().len(),
+        ) == ViewportMode::BlockList;
+
+        let text = if is_block_list {
+            let frozen_lines: usize = blocks.entries().iter().map(|entry| entry.rows).sum();
+            let surface = LiveBlockSurface::new(frame, frozen_lines);
+
+            extract_selected_text(&surface, range)
+        } else {
+            extract_selected_text(frame, range)
+        };
+
+        (!text.is_empty()).then_some(text)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_async_selection_expand(
+        &mut self,
+        frame: Arc<PublishedFrame>,
+        blocks: Arc<nmd_terminal::BlockSnapshot>,
+        is_block_list: bool,
+        point: SelectionPoint,
+        mode: SelectionMode,
+        is_drag: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.selection_expand_seq = self.selection_expand_seq.wrapping_add(1);
+
+        let seq = self.selection_expand_seq;
+        let reader = self.session.block_reader().clone();
+
+        let bg_task = cx.background_executor().spawn(async move {
+            if is_block_list {
+                let surface = UnifiedSurface::new(&blocks, &reader, &frame);
+
+                match mode {
+                    SelectionMode::Line => expand_logical_line(&surface, point),
+                    _ => expand_word(&surface, point),
+                }
+            } else {
+                match mode {
+                    SelectionMode::Line => expand_logical_line(frame.as_ref(), point),
+                    _ => expand_word(frame.as_ref(), point),
+                }
+            }
+        });
+
+        cx.spawn(async move |this, cx| {
+            let expanded = bg_task.await;
+
+            let _ = this.update(cx, |pane, cx| {
+                if pane.selection_expand_seq != seq {
+                    return;
+                }
+
+                let prev = pane.controller.selection;
+
+                if is_drag {
+                    pane.controller
+                        .apply_expanded_selection_drag(point, expanded);
+                } else {
+                    pane.controller.apply_expanded_selection_start(expanded);
+                }
+
+                if pane.controller.selection != prev {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Copies the active selection (or the visible screen plain text if nothing is selected).
     /// Selections touching frozen blocks or spanning > 64 rows are extracted off the UI thread.
     pub fn copy_selection_or_screen(&mut self, cx: &mut Context<Self>) -> bool {
         let frame = self.session.latest_frame();
 
-        if let Some(range) = self.controller.selection {
+        let text = if let Some(range) = self.controller.selection {
             let blocks = self.session.block_snapshot();
 
             if self.selection_needs_async_extract(range, &frame, &blocks) {
@@ -533,11 +615,14 @@ impl TerminalPane {
 
                 return true;
             }
-        }
 
-        let text = self
-            .extract_selected_text()
-            .unwrap_or_else(|| frame.plain_text());
+            // Reuse the validated snapshot with `LiveBlockSurface` so a concurrent freeze
+            // cannot make this synchronous branch acquire a frozen `BlockRef`.
+            self.extract_live_selected_text(range, &frame, &blocks)
+                .unwrap_or_else(|| frame.plain_text())
+        } else {
+            frame.plain_text()
+        };
 
         if text.is_empty() {
             return false;
@@ -626,10 +711,23 @@ impl TerminalPane {
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         let frame = self.session.latest_frame();
+        let blocks = self.session.block_snapshot();
 
-        with_selection_surface!(self, &frame, |surface| {
-            self.controller.select_all(surface);
-        });
+        let total_lines = if resolve_viewport_mode(
+            frame.alt_screen,
+            self.config.command_blocks,
+            blocks.entries().len(),
+        ) == ViewportMode::BlockList
+        {
+            let frozen_lines: usize = blocks.entries().iter().map(|entry| entry.rows).sum();
+
+            frozen_lines + frame.live_block_row_count()
+        } else {
+            frame.rows_data.len()
+        };
+
+        self.controller
+            .select_all_lines(total_lines, frame.cols.saturating_sub(1));
 
         cx.notify();
     }
@@ -893,7 +991,7 @@ impl TerminalPane {
             return;
         }
 
-        let Some(output) = self.extract_selected_text() else {
+        let Some(output) = self.extract_live_selected_text(range, &frame, &blocks) else {
             return;
         };
 
@@ -1765,60 +1863,50 @@ impl TerminalPane {
 
                 let frozen_lines: usize = blocks.entries().iter().map(|entry| entry.rows).sum();
 
-                let touches_frozen = is_block_list
-                    && (hit.point.line < frozen_lines
-                        || (hit.point.line == frozen_lines && mode == SelectionMode::Line));
+                let needs_async = selection_expand_needs_async(
+                    &frame,
+                    frozen_lines,
+                    is_block_list,
+                    hit.point,
+                    mode,
+                    ASYNC_COPY_ROW_THRESHOLD,
+                );
 
-                if touches_frozen {
-                    self.selection_expand_seq = self.selection_expand_seq.wrapping_add(1);
-
-                    let seq = self.selection_expand_seq;
-
+                if needs_async {
                     self.controller
                         .start_pending_expanded_selection(hit.point, mode);
 
-                    let reader = self.session.block_reader().clone();
-                    let frame_clone = Arc::clone(&frame);
-                    let point = hit.point;
-
-                    let bg_task = cx.background_executor().spawn(async move {
-                        let surface = UnifiedSurface::new(&blocks, &reader, &frame_clone);
-
-                        match mode {
-                            SelectionMode::Line => expand_logical_line(&surface, point),
-                            _ => expand_word(&surface, point),
-                        }
-                    });
-
-                    cx.spawn(async move |this, cx| {
-                        let range = bg_task.await;
-
-                        let _ = this.update(cx, |pane, cx| {
-                            if pane.selection_expand_seq != seq {
-                                return;
-                            }
-
-                            let prev = pane.controller.selection;
-
-                            pane.controller.apply_expanded_selection_start(range);
-
-                            if pane.controller.selection != prev {
-                                cx.notify();
-                            }
-                        });
-                    })
-                    .detach();
+                    self.spawn_async_selection_expand(
+                        Arc::clone(&frame),
+                        blocks,
+                        is_block_list,
+                        hit.point,
+                        mode,
+                        false,
+                        cx,
+                    );
                 } else {
                     self.selection_expand_seq = self.selection_expand_seq.wrapping_add(1);
 
-                    with_selection_surface!(self, &frame, |surface| {
+                    // Reuse the checked `frame` and `frozen_lines` snapshot without a `BlockReader`
+                    // so the synchronous UI path can never acquire or drop a native `BlockRef`.
+                    if is_block_list {
+                        let surface = LiveBlockSurface::new(&frame, frozen_lines);
+
                         self.controller.start_selection(
-                            surface,
+                            &surface,
                             hit.point,
                             event.click_count,
                             event.modifiers.alt,
                         );
-                    });
+                    } else {
+                        self.controller.start_selection(
+                            frame.as_ref(),
+                            hit.point,
+                            event.click_count,
+                            event.modifiers.alt,
+                        );
+                    }
                 }
             }
 
@@ -1867,51 +1955,38 @@ impl TerminalPane {
 
                     let frozen_lines: usize = blocks.entries().iter().map(|entry| entry.rows).sum();
 
-                    let touches_frozen = is_block_list
-                        && (hit.point.line < frozen_lines
-                            || (hit.point.line == frozen_lines && mode == SelectionMode::Line));
+                    let needs_async = selection_expand_needs_async(
+                        &frame,
+                        frozen_lines,
+                        is_block_list,
+                        hit.point,
+                        mode,
+                        ASYNC_COPY_ROW_THRESHOLD,
+                    );
 
-                    if touches_frozen {
+                    if needs_async {
                         self.controller.drag.last_point = Some(hit.point);
+
+                        self.spawn_async_selection_expand(
+                            Arc::clone(&frame),
+                            blocks,
+                            is_block_list,
+                            hit.point,
+                            mode,
+                            true,
+                            cx,
+                        );
+                    } else {
                         self.selection_expand_seq = self.selection_expand_seq.wrapping_add(1);
 
-                        let seq = self.selection_expand_seq;
-                        let reader = self.session.block_reader().clone();
-                        let frame_clone = Arc::clone(&frame);
-                        let point = hit.point;
+                        if is_block_list {
+                            let surface = LiveBlockSurface::new(&frame, frozen_lines);
 
-                        let bg_task = cx.background_executor().spawn(async move {
-                            let surface = UnifiedSurface::new(&blocks, &reader, &frame_clone);
-
-                            match mode {
-                                SelectionMode::Line => expand_logical_line(&surface, point),
-                                _ => expand_word(&surface, point),
-                            }
-                        });
-
-                        cx.spawn(async move |this, cx| {
-                            let expanded = bg_task.await;
-
-                            let _ = this.update(cx, |pane, cx| {
-                                if pane.selection_expand_seq != seq {
-                                    return;
-                                }
-
-                                let prev = pane.controller.selection;
-
-                                pane.controller
-                                    .apply_expanded_selection_drag(point, expanded);
-
-                                if pane.controller.selection != prev {
-                                    cx.notify();
-                                }
-                            });
-                        })
-                        .detach();
-                    } else {
-                        with_selection_surface!(self, &frame, |surface| {
-                            self.controller.update_selection_drag(surface, hit.point);
-                        });
+                            self.controller.update_selection_drag(&surface, hit.point);
+                        } else {
+                            self.controller
+                                .update_selection_drag(frame.as_ref(), hit.point);
+                        }
                     }
                 }
             }

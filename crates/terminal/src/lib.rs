@@ -48,8 +48,9 @@ pub use crate::pty::{
 };
 pub use crate::search::{SearchCache, SearchMatch, SearchMatchLocation, SearchOptions};
 pub use crate::selection::{
-    SelectionLine, SelectionMode, SelectionPoint, SelectionRange, SelectionSurface, UnifiedSurface,
-    expand_logical_line, expand_word, extract_selected_text,
+    LiveBlockSurface, SelectionLine, SelectionMode, SelectionPoint, SelectionRange,
+    SelectionSurface, UnifiedSurface, expand_logical_line, expand_word, extract_selected_text,
+    selection_expand_needs_async,
 };
 pub use crate::session::{
     SessionConfig, TerminalEventReceiver, TerminalMemoryStats, TerminalRuntimeRegistry,

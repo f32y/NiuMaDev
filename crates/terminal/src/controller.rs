@@ -391,9 +391,20 @@ impl PaneController {
             .line(last_line)
             .map_or(0, |line| line.cols.saturating_sub(1));
 
+        self.select_all_lines(total, last_col);
+    }
+
+    /// Selects every line using precomputed dimensions without reading any frozen block rows.
+    pub fn select_all_lines(&mut self, total_lines: usize, last_col: u16) {
+        if total_lines == 0 {
+            self.selection = None;
+
+            return;
+        }
+
         self.selection = Some(SelectionRange::new(
             SelectionPoint::new(0, 0),
-            SelectionPoint::new(last_line, last_col),
+            SelectionPoint::new(total_lines - 1, last_col),
             SelectionMode::Line,
         ));
     }
