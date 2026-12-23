@@ -12,7 +12,7 @@ use nmd_ui::{SubmitShortcut, TextAreaView, TextInputEvent, TextInputView};
 use serde_json::{Number, Value};
 
 use super::OTHER_OPTION_SENTINEL;
-use crate::{MarkdownBlock, parse_markdown_blocks};
+use crate::MarkdownBlock;
 
 /// Events forwarded from embedded inputs inside `QuestionDraftState` to `ComposerView`.
 #[derive(Clone, Debug)]
@@ -72,6 +72,9 @@ pub struct QuestionDraftState {
     focus_handle: FocusHandle,
     pub(super) fields: HashMap<String, QuestionFieldDraft>,
     pub(super) prompt_blocks: HashMap<String, Vec<MarkdownBlock>>,
+    prompt_parse_version: u64,
+    prompt_parse_scheduled: bool,
+    prompt_parse_task: Option<Task<()>>,
     pub(super) markdown_view_toggles: HashSet<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
@@ -98,17 +101,11 @@ impl QuestionDraftState {
         F: Fn(&mut V, QuestionInputCallbackEvent, &mut Context<V>) + Clone + 'static,
     {
         let mut fields = HashMap::with_capacity(prompt.questions.len());
-        let mut prompt_blocks = HashMap::with_capacity(prompt.questions.len());
         let mut subscriptions = Vec::new();
 
         let focus_handle = cx.focus_handle();
 
         for field in &prompt.questions {
-            prompt_blocks.insert(
-                field.id.clone(),
-                parse_markdown_blocks(&field.prompt, false),
-            );
-
             let draft = match field.input_kind {
                 QuestionFieldKind::SingleSelect => {
                     let selected = field
@@ -240,10 +237,52 @@ impl QuestionDraftState {
             auto_advance_task: None,
             focus_handle,
             fields,
-            prompt_blocks,
+            prompt_blocks: HashMap::new(),
+            prompt_parse_version: 0,
+            prompt_parse_scheduled: false,
+            prompt_parse_task: None,
             markdown_view_toggles: HashSet::new(),
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(super) fn is_prompt_markdown_scheduled(&self) -> bool {
+        self.prompt_parse_scheduled
+    }
+
+    pub(super) fn begin_prompt_markdown_parse(&mut self) -> u64 {
+        self.prompt_parse_version = self.prompt_parse_version.wrapping_add(1);
+        self.prompt_parse_scheduled = true;
+        self.prompt_parse_task = None;
+
+        self.prompt_parse_version
+    }
+
+    pub(super) fn set_prompt_parse_task(&mut self, task: Task<()>) {
+        self.prompt_parse_task = Some(task);
+    }
+
+    pub(super) fn apply_parsed_prompt_blocks(
+        &mut self,
+        version: u64,
+        blocks: HashMap<String, Vec<MarkdownBlock>>,
+    ) -> bool {
+        if self.prompt_parse_version != version {
+            return false;
+        }
+
+        self.prompt_parse_task = None;
+        self.prompt_blocks = blocks;
+
+        true
+    }
+
+    pub(super) fn invalidate_prompt_markdown(&mut self) {
+        self.prompt_parse_version = self.prompt_parse_version.wrapping_add(1);
+        self.prompt_parse_scheduled = false;
+        self.prompt_parse_task = None;
+
+        self.prompt_blocks.clear();
     }
 
     pub fn request_id(&self) -> &str {
@@ -1301,6 +1340,93 @@ mod tests {
                 h.events[h.events.len() - 1],
                 QuestionInputCallbackEvent::Escape
             ));
+        });
+    }
+
+    #[gpui::test]
+    fn question_drafts_are_created_lazily_and_markdown_parses_off_thread(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            nmd_ui::init(cx, WindowAppearance::Light);
+            UiLocale::init(cx, ResolvedLocale::En);
+        });
+
+        let q1 = QuestionPrompt {
+            question_request_id: "q-1".into(),
+            ..question_with_markdown("**First** question")
+        };
+
+        let q2 = QuestionPrompt {
+            question_request_id: "q-2".into(),
+            ..question_with_markdown("**Second** question")
+        };
+
+        let q3 = QuestionPrompt {
+            question_request_id: "q-3".into(),
+            ..question_with_markdown("**Third** question")
+        };
+
+        let (panel, visual) = cx.add_window_view({
+            let q1 = q1.clone();
+            let q2 = q2.clone();
+            let q3 = q3.clone();
+
+            move |_window, cx| {
+                let mut panel = PromptCardsPanel::new(PromptCardsPanelStyle::Composer, cx);
+
+                panel.sync(Vec::new(), vec![q1, q2, q3], Vec::new(), cx);
+
+                assert_eq!(panel.question_draft_count(), 1);
+                assert!(panel.has_question_draft("q-1"));
+                assert!(!panel.has_question_draft("q-2"));
+                assert!(!panel.has_question_draft("q-3"));
+                assert!(!panel.has_parsed_prompt_blocks("q-1", "f"));
+                assert!(panel.has_pending_auto_focus());
+
+                panel
+            }
+        });
+
+        visual.run_until_parked();
+
+        panel.read_with(visual, |panel, _| {
+            assert_eq!(panel.question_draft_count(), 1);
+            assert!(panel.has_parsed_prompt_blocks("q-1", "f"));
+            assert!(!panel.has_question_draft("q-2"));
+            assert!(!panel.has_question_draft("q-3"));
+        });
+
+        // Activating a hidden batch creates its draft lazily and parses off-thread.
+        panel.update(visual, |panel, cx| {
+            panel.activate_question("q-2", cx);
+
+            assert_eq!(panel.question_draft_count(), 2);
+            assert!(panel.has_question_draft("q-1"));
+            assert!(panel.has_question_draft("q-2"));
+            assert!(!panel.has_parsed_prompt_blocks("q-2", "f"));
+        });
+
+        visual.run_until_parked();
+
+        panel.read_with(visual, |panel, _| {
+            assert!(panel.has_parsed_prompt_blocks("q-2", "f"));
+            assert!(!panel.has_question_draft("q-3"));
+        });
+
+        // Removing q-1 and q-2 activates previously seen q-3 without triggering auto-focus.
+        panel.update(visual, |panel, cx| {
+            panel.sync(Vec::new(), vec![q3.clone()], Vec::new(), cx);
+
+            assert_eq!(panel.question_draft_count(), 1);
+            assert!(panel.has_question_draft("q-3"));
+            assert!(!panel.has_question_draft("q-1"));
+            assert!(!panel.has_question_draft("q-2"));
+            assert!(!panel.has_pending_auto_focus());
+        });
+
+        visual.run_until_parked();
+
+        panel.read_with(visual, |panel, _| {
+            assert!(panel.has_parsed_prompt_blocks("q-3", "f"));
         });
     }
 }

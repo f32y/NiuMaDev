@@ -14,7 +14,8 @@ use gpui::{
 use nmd_base::id::SubagentId;
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
-    PermissionDecision, PermissionPrompt, QuestionDecision, QuestionPrompt, UrlDecision, UrlPrompt,
+    PermissionDecision, PermissionPrompt, QuestionDecision, QuestionField, QuestionPrompt,
+    UrlDecision, UrlPrompt,
 };
 use nmd_ui::{ActiveTheme, AnimatedDisclosureSet, ScrollArea, Theme};
 
@@ -26,6 +27,7 @@ use super::question_state::{
 use super::url_card::{is_safe_http_url, render_url_card};
 use super::{OTHER_OPTION_SENTINEL, PlanHeightChangeFn, PromptSubagentContext};
 use crate::image_cache::ImageByteLoader;
+use crate::parse_markdown_blocks;
 
 const COMPOSER_QUESTION_DISCLOSURE_KEY: &str = "composer-question";
 const SUBAGENT_QUESTION_DISCLOSURE_KEY: &str = "subagent-sheet-question";
@@ -80,6 +82,7 @@ pub struct PromptCardsPanel {
     submitting_permissions: HashSet<String>,
     submitting_urls: HashSet<String>,
     question_drafts: HashMap<String, QuestionDraftState>,
+    seen_question_ids: HashSet<String>,
     active_question_id: Option<String>,
     pending_activate_question_id: Option<String>,
     optional_countdown_for_id: Option<String>,
@@ -111,6 +114,7 @@ impl PromptCardsPanel {
             submitting_permissions: HashSet::new(),
             submitting_urls: HashSet::new(),
             question_drafts: HashMap::new(),
+            seen_question_ids: HashSet::new(),
             active_question_id: None,
             pending_activate_question_id: None,
             optional_countdown_for_id: None,
@@ -182,16 +186,41 @@ impl PromptCardsPanel {
             return;
         }
 
-        self.submitting_permissions.retain(|id| {
-            permissions
+        if !self.submitting_permissions.is_empty() {
+            let permission_ids: HashSet<&str> = permissions
                 .iter()
-                .any(|prompt| &prompt.permission_request_id == id)
-        });
+                .map(|prompt| prompt.permission_request_id.as_str())
+                .collect();
 
-        self.submitting_urls.retain(|id| {
-            urls.iter()
-                .any(|prompt| &prompt.elicitation_request_id == id)
-        });
+            self.submitting_permissions
+                .retain(|id| permission_ids.contains(id.as_str()));
+        }
+
+        if !self.submitting_urls.is_empty() {
+            let url_ids: HashSet<&str> = urls
+                .iter()
+                .map(|prompt| prompt.elicitation_request_id.as_str())
+                .collect();
+
+            self.submitting_urls
+                .retain(|id| url_ids.contains(id.as_str()));
+        }
+
+        if !self.question_drafts.is_empty() && !questions.is_empty() {
+            let incoming_by_id: HashMap<&str, &QuestionPrompt> = questions
+                .iter()
+                .map(|prompt| (prompt.question_request_id.as_str(), prompt))
+                .collect();
+
+            for prev in &self.pending_questions {
+                if let Some(draft) = self.question_drafts.get_mut(&prev.question_request_id)
+                    && let Some(next) = incoming_by_id.get(prev.question_request_id.as_str())
+                    && !prompt_texts_equal(&prev.questions, &next.questions)
+                {
+                    draft.invalidate_prompt_markdown();
+                }
+            }
+        }
 
         self.pending_permissions = permissions;
         self.pending_questions = questions;
@@ -228,6 +257,8 @@ impl PromptCardsPanel {
             || !self.question_disclosure.is_open(&disclosure_key);
 
         self.active_question_id = Some(request_id.to_string());
+
+        self.ensure_active_question_draft(cx);
 
         if was_collapsed {
             if let Some(draft) = self.question_drafts.get_mut(request_id) {
@@ -458,14 +489,86 @@ impl PromptCardsPanel {
         }
     }
 
-    fn sync_question_draft(&mut self, cx: &mut Context<Self>) {
-        self.question_drafts.retain(|id, _| {
-            self.pending_questions
-                .iter()
-                .any(|prompt| &prompt.question_request_id == id)
+    fn ensure_active_question_draft(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = self.active_question().cloned() else {
+            return;
+        };
+
+        let request_id = prompt.question_request_id.clone();
+
+        if !self.question_drafts.contains_key(&request_id) {
+            let draft = QuestionDraftState::new(&prompt, Self::handle_question_input_event, cx);
+
+            self.question_drafts.insert(request_id.clone(), draft);
+        }
+
+        let needs_parse = self
+            .question_drafts
+            .get(&request_id)
+            .is_some_and(|draft| !draft.is_prompt_markdown_scheduled());
+
+        if needs_parse {
+            self.schedule_prompt_markdown(&prompt, cx);
+        }
+    }
+
+    fn schedule_prompt_markdown(&mut self, prompt: &QuestionPrompt, cx: &mut Context<Self>) {
+        let request_id = prompt.question_request_id.clone();
+
+        let Some(draft) = self.question_drafts.get_mut(&request_id) else {
+            return;
+        };
+
+        let version = draft.begin_prompt_markdown_parse();
+
+        let inputs: Vec<(String, String)> = prompt
+            .questions
+            .iter()
+            .filter(|field| !field.prompt.trim().is_empty())
+            .map(|field| (field.id.clone(), field.prompt.clone()))
+            .collect();
+
+        if inputs.is_empty() {
+            return;
+        }
+
+        let task = cx.spawn(async move |this, cx| {
+            let parsed = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut blocks = HashMap::with_capacity(inputs.len());
+
+                    for (field_id, text) in inputs {
+                        blocks.insert(field_id, parse_markdown_blocks(&text, false));
+                    }
+
+                    blocks
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                let Some(draft) = this.question_drafts.get_mut(&request_id) else {
+                    return;
+                };
+
+                if draft.apply_parsed_prompt_blocks(version, parsed)
+                    && this.active_question_id.as_deref() == Some(request_id.as_str())
+                {
+                    cx.notify();
+                }
+            });
         });
 
+        if let Some(draft) = self.question_drafts.get_mut(&prompt.question_request_id) {
+            draft.set_prompt_parse_task(task);
+        }
+    }
+
+    fn sync_question_draft(&mut self, cx: &mut Context<Self>) {
         if self.pending_questions.is_empty() {
+            self.question_drafts.clear();
+            self.seen_question_ids.clear();
+
             self.active_question_id = None;
             self.optional_countdown_for_id = None;
             self.optional_countdown_task = None;
@@ -478,21 +581,17 @@ impl PromptCardsPanel {
             return;
         }
 
-        let mut newly_added_ids = Vec::new();
+        let pending_ids: HashSet<&str> = self
+            .pending_questions
+            .iter()
+            .map(|prompt| prompt.question_request_id.as_str())
+            .collect();
 
-        for prompt in &self.pending_questions {
-            if !self
-                .question_drafts
-                .contains_key(&prompt.question_request_id)
-            {
-                let draft = QuestionDraftState::new(prompt, Self::handle_question_input_event, cx);
+        self.question_drafts
+            .retain(|id, _| pending_ids.contains(id.as_str()));
 
-                self.question_drafts
-                    .insert(prompt.question_request_id.clone(), draft);
-
-                newly_added_ids.push(prompt.question_request_id.clone());
-            }
-        }
+        self.seen_question_ids
+            .retain(|id| pending_ids.contains(id.as_str()));
 
         let prev_active_id = self.active_question_id.clone();
 
@@ -507,12 +606,10 @@ impl PromptCardsPanel {
             .iter()
             .find(|prompt| prompt.blocks_turn());
 
-        let pending_explicit_id = self.pending_activate_question_id.as_deref().and_then(|id| {
-            self.pending_questions
-                .iter()
-                .any(|prompt| prompt.question_request_id == id)
-                .then(|| id.to_string())
-        });
+        let pending_explicit_id = self
+            .pending_activate_question_id
+            .as_deref()
+            .and_then(|id| pending_ids.contains(id).then(|| id.to_string()));
 
         let explicit_activation = pending_explicit_id.is_some();
 
@@ -535,12 +632,18 @@ impl PromptCardsPanel {
         };
 
         let active_changed = prev_active_id.as_deref() != Some(next_active_id.as_str());
+        let is_newly_added = !self.seen_question_ids.contains(next_active_id.as_str());
 
-        let is_newly_added = newly_added_ids
-            .iter()
-            .any(|id| id == next_active_id.as_str());
+        for prompt in &self.pending_questions {
+            if !self.seen_question_ids.contains(&prompt.question_request_id) {
+                self.seen_question_ids
+                    .insert(prompt.question_request_id.clone());
+            }
+        }
 
         self.active_question_id = Some(next_active_id.clone());
+
+        self.ensure_active_question_draft(cx);
 
         if explicit_activation {
             if let Some(draft) = self.question_drafts.get_mut(&next_active_id) {
@@ -726,6 +829,8 @@ impl PromptCardsPanel {
         }
 
         self.active_question_id = Some(next_id.clone());
+
+        self.ensure_active_question_draft(cx);
 
         let collapsed = self
             .question_drafts
@@ -1215,6 +1320,31 @@ impl PromptCardsPanel {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(super) fn question_draft_count(&self) -> usize {
+        self.question_drafts.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_question_draft(&self, request_id: &str) -> bool {
+        self.question_drafts.contains_key(request_id)
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_parsed_prompt_blocks(&self, request_id: &str, field_id: &str) -> bool {
+        self.question_drafts
+            .get(request_id)
+            .is_some_and(|draft| draft.prompt_blocks.contains_key(field_id))
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_pending_auto_focus(&self) -> bool {
+        matches!(
+            self.pending_question_focus,
+            Some(QuestionFocusRequest::Auto)
+        )
+    }
+
     fn build_cards(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut cards = Vec::new();
 
@@ -1471,4 +1601,12 @@ impl Render for PromptCardsPanel {
             }
         }
     }
+}
+
+fn prompt_texts_equal(prev: &[QuestionField], next: &[QuestionField]) -> bool {
+    prev.len() == next.len()
+        && prev
+            .iter()
+            .zip(next.iter())
+            .all(|(left, right)| left.id == right.id && left.prompt == right.prompt)
 }
