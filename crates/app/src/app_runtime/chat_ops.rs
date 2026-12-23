@@ -1733,6 +1733,7 @@ impl AppRuntime {
         on_result: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
     ) {
         let runtime = self.chat_runtime();
+        let bridge = self.clone();
 
         spawn_tokio_result(
             cx,
@@ -1741,7 +1742,38 @@ impl AppRuntime {
                 let runtime = runtime.ok_or_else(|| "runtime is not ready".to_string())?;
 
                 runtime
-                    .respond_question(&chat_id, &question_request_id, decision)
+                    .respond_question_with_resume(
+                        &chat_id,
+                        &question_request_id,
+                        decision,
+                        |workspace_id, provider| {
+                            let runtime = &runtime;
+                            let chat_id = &chat_id;
+
+                            async move {
+                                let start_lock = bridge.chat_start_lock(chat_id);
+                                let _start_guard = start_lock.lock().await;
+
+                                if runtime.is_chat_live(chat_id) {
+                                    return Ok(());
+                                }
+
+                                start_or_reconnect_chat(
+                                    runtime,
+                                    &bridge.inner.db,
+                                    &bridge.inner.pending_options,
+                                    &bridge.inner.provider_option_templates,
+                                    chat_id,
+                                    &workspace_id,
+                                    &provider,
+                                    false,
+                                )
+                                .await
+                                .map(|_| ())
+                                .map_err(|err| ChatError::not_ready(err.message))
+                            }
+                        },
+                    )
                     .await
                     .map_err(|err| err.to_string())
             },

@@ -1418,9 +1418,55 @@ impl ChatRuntime {
         question_request_id: &str,
         decision: QuestionDecision,
     ) -> Result<(), ChatError> {
+        self.respond_question_with_resume(
+            chat_id,
+            question_request_id,
+            decision,
+            |workspace_id, provider| async move {
+                let mcp_servers = self.effective_mcp_servers(&workspace_id).await?;
+
+                self.resume_chat(ResumeChatRequest {
+                    chat_id: chat_id.clone(),
+                    provider,
+                    mcp_servers,
+                    allow_html_file_read: false,
+                })
+                .await?;
+
+                Ok(())
+            },
+        )
+        .await
+    }
+
+    /// Only start a dormant session for a validated async reply. Desktop callers can use
+    /// their usual startup path to apply queued model and permission changes first.
+    pub async fn respond_question_with_resume<F>(
+        &self,
+        chat_id: &ChatId,
+        question_request_id: &str,
+        decision: QuestionDecision,
+        resume: impl FnOnce(WorkspaceId, ProviderConfig) -> F,
+    ) -> Result<(), ChatError>
+    where
+        F: Future<Output = Result<(), ChatError>>,
+    {
         let active = self.require_active_chat(chat_id)?;
 
-        active.respond_question(question_request_id, decision).await
+        active
+            .respond_question_with_resume(question_request_id, decision, async {
+                let provider_id = active.provider_id();
+
+                let provider = self
+                    .db
+                    .read(move |db| db.get_provider(&provider_id))
+                    .await?
+                    .filter(|provider| provider.enabled)
+                    .ok_or_else(|| ChatError::not_ready("Chat provider is missing or disabled"))?;
+
+                resume(active.workspace_id(), provider).await
+            })
+            .await
     }
 
     pub fn reopen_async_question(

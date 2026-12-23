@@ -330,6 +330,18 @@ impl ActiveChat {
         question_request_id: &str,
         decision: QuestionDecision,
     ) -> Result<(), ChatError> {
+        self.respond_question_with_resume(question_request_id, decision, async {
+            Err(ChatError::not_ready("Chat client is hibernated"))
+        })
+        .await
+    }
+
+    pub(crate) async fn respond_question_with_resume(
+        self: &Arc<Self>,
+        question_request_id: &str,
+        decision: QuestionDecision,
+        resume: impl Future<Output = Result<(), ChatError>>,
+    ) -> Result<(), ChatError> {
         enum QuestionDispatch {
             BlockingSettled(Option<(u64, u64)>),
             AsyncDismissed,
@@ -338,6 +350,7 @@ impl ActiveChat {
                 reply_message: String,
                 item_ids: Vec<String>,
                 turn_in_flight: bool,
+                needs_resume: bool,
             },
         }
 
@@ -357,8 +370,6 @@ impl ActiveChat {
                     "Question request already resolved",
                 ));
             };
-
-            let hibernated = core.client.is_none();
 
             let pending = &mut core.pending_questions[pos];
 
@@ -410,10 +421,6 @@ impl ActiveChat {
                             QuestionDispatch::AsyncDismissed
                         }
                         QuestionDecision::Accepted { answers } => {
-                            if hibernated {
-                                return Err(ChatError::not_ready("Chat client is hibernated"));
-                            }
-
                             let source_message_id = source_message_id.clone();
 
                             let entries = build_async_question_reply_entries(
@@ -436,6 +443,7 @@ impl ActiveChat {
                                 reply_message,
                                 item_ids,
                                 turn_in_flight: core.turn_in_flight,
+                                needs_resume: core.client.is_none(),
                             }
                         }
                     }
@@ -457,11 +465,33 @@ impl ActiveChat {
                 reply_message,
                 item_ids,
                 turn_in_flight,
+                needs_resume,
             } => {
                 let _submission = QuestionSubmission {
                     chat: self,
                     request_id: question_request_id,
                 };
+
+                if needs_resume {
+                    resume.await?;
+
+                    let core = self.core.lock();
+
+                    if !core.pending_questions.iter().any(|entry| {
+                        entry.prompt.question_request_id == question_request_id
+                            && matches!(
+                                entry.channel,
+                                PendingQuestionChannel::Async {
+                                    submitting: true,
+                                    ..
+                                }
+                            )
+                    }) {
+                        return Err(ChatError::already_resolved(
+                            "Question request already resolved",
+                        ));
+                    }
+                }
 
                 if !turn_in_flight
                     || self.try_native_steer(&reply_message, &[], &[]).await?

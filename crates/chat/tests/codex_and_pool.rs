@@ -1,6 +1,7 @@
 mod common;
 
 use std::collections::{BTreeMap, HashMap};
+use std::future::pending;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -3877,7 +3878,12 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
         "deferring an async question must not emit a Cancelled Q&A receipt"
     );
 
-    // Reopen from transcript message and submit answer -> starts a new turn via `turn/start`.
+    // A historical question can be reopened without launching a client.
+    runtime.hibernate_chat(&chat_id).await;
+    runtime.attach_chat(&chat_id, None).await.unwrap();
+
+    let chat = runtime.get_active_chat(&chat_id).unwrap();
+
     runtime
         .reopen_async_question(&chat_id, "async-after-1")
         .expect("reopen async question");
@@ -3885,21 +3891,49 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
     let reopened_id = wait_for_question(&chat).await;
 
     assert_eq!(reopened_id, "async-msg:async-after-1");
+    assert!(!chat.is_live());
 
     let mut late_answers = BTreeMap::new();
 
     late_answers.insert("q_0".to_string(), json!("Yes"));
 
+    let reply = || QuestionDecision::Accepted {
+        answers: late_answers.clone(),
+    };
+
+    let failure = runtime
+        .respond_question_with_resume(&chat_id, &reopened_id, reply(), |_, _| async {
+            Err(ChatError::not_ready("Unable to resume"))
+        })
+        .await
+        .unwrap_err();
+
+    assert_eq!(failure.code(), DomainErrorCode::NotReady);
+    assert_eq!(wait_for_question(&chat).await, reopened_id);
+
+    let (started, waiting) = oneshot::channel();
+
+    let interrupted =
+        runtime.respond_question_with_resume(&chat_id, &reopened_id, reply(), |_, _| async move {
+            started.send(()).unwrap();
+
+            pending().await
+        });
+
+    tokio::select! {
+        result = interrupted => panic!("unexpected resume result: {result:?}"),
+        ready = waiting => ready.unwrap(),
+    }
+
+    assert!(!chat.is_live());
+    assert_eq!(wait_for_question(&chat).await, reopened_id);
+
     runtime
-        .respond_question(
-            &chat_id,
-            &reopened_id,
-            QuestionDecision::Accepted {
-                answers: late_answers,
-            },
-        )
+        .respond_question(&chat_id, &reopened_id, reply())
         .await
         .expect("answer reopened async question");
+
+    assert!(chat.is_live());
 
     wait_for_turns(&chat, 3, Duration::from_secs(5)).await;
     wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
