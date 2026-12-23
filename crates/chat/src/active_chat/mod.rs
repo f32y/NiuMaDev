@@ -93,6 +93,11 @@ struct BackgroundTaskSlot {
     settled_index: Option<usize>,
 }
 
+pub(super) struct AsyncQuestionSource<'a> {
+    pub(super) message_id: String,
+    pub(super) pending_request_id: Option<&'a str>,
+}
+
 struct ChatCore {
     provider_id: ProviderId,
     provider_kind: ProviderKind,
@@ -284,6 +289,17 @@ impl ChatCore {
         // arrival order within each group.
         self.pending_questions
             .sort_by_key(|entry| entry.prompt.is_async());
+    }
+
+    fn settle_async_question(&mut self, source: AsyncQuestionSource<'_>) {
+        self.answered_async_questions.insert(source.message_id);
+
+        if let Some(request_id) = source.pending_request_id {
+            self.pending_questions
+                .retain(|entry| entry.prompt.question_request_id != request_id);
+
+            self.sync_pending_slots();
+        }
     }
 
     fn sync_pending_slots(&mut self) {
@@ -1322,7 +1338,7 @@ impl ActiveChat {
         text: String,
         attachments: Vec<BlobRef>,
         references: Vec<FileReference>,
-        async_question_message_id: Option<String>,
+        async_question: Option<AsyncQuestionSource<'_>>,
     ) -> Result<(), ChatError> {
         if text.trim().is_empty() && attachments.is_empty() && references.is_empty() {
             return Err(ChatError::invalid_request("Prompt cannot be empty"));
@@ -1354,16 +1370,18 @@ impl ActiveChat {
                 core.queue.enqueue_item(QueuedPromptItem {
                     id: Uuid::new_v4().to_string(),
                     text,
-                    async_question_message_id: async_question_message_id.clone(),
+                    async_question_message_id: async_question
+                        .as_ref()
+                        .map(|source| source.message_id.clone()),
                     attachments,
                     references: refs_opt,
                     created_at_ms: now_ms(),
                     editing: None,
                 })?;
 
-                // Reserve the batch before publishing the queue, including the handoff to a turn.
-                if let Some(id) = async_question_message_id.as_ref() {
-                    core.answered_async_questions.insert(id.clone());
+                // Reserve the batch and clear its pending slot before publishing the queue.
+                if let Some(source) = async_question {
+                    core.settle_async_question(source);
                 }
 
                 core.sync_queue_slots();
@@ -1371,16 +1389,14 @@ impl ActiveChat {
 
                 None
             } else {
-                Some((text, attachments, references))
+                Some((text, attachments, references, async_question))
             }
         };
 
-        if let Some((prompt_text, prompt_attachments, prompt_refs)) = start_immediately {
-            self.start_turn(prompt_text, prompt_attachments, prompt_refs)?;
-
-            if let Some(id) = async_question_message_id {
-                self.core.lock().answered_async_questions.insert(id);
-            }
+        if let Some((prompt_text, prompt_attachments, prompt_refs, async_question)) =
+            start_immediately
+        {
+            self.start_turn(prompt_text, prompt_attachments, prompt_refs, async_question)?;
         }
 
         Ok(())
@@ -1620,6 +1636,7 @@ impl ActiveChat {
         text: String,
         attachments: Vec<BlobRef>,
         references: Vec<FileReference>,
+        async_question: Option<AsyncQuestionSource<'_>>,
     ) -> Result<(), ChatError> {
         let runtime_handle = self
             .resolve_tokio_handle()
@@ -1704,6 +1721,11 @@ impl ActiveChat {
                 .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
 
             core.publisher.replace_slot(ViewSlotPatch::LastError(None));
+
+            if let Some(source) = async_question {
+                core.settle_async_question(source);
+            }
+
             core.publisher.flush();
 
             (
@@ -1767,6 +1789,7 @@ impl ActiveChat {
         text: &str,
         attachments: &[BlobRef],
         references: &[FileReference],
+        async_question: Option<AsyncQuestionSource<'_>>,
     ) -> Result<SteerOutcome, ChatError> {
         // A waiting writer means the turn is already finishing. Never wait to steer a later turn.
         let Ok(_steer) = self.steer_barrier.try_read() else {
@@ -1850,6 +1873,11 @@ impl ActiveChat {
 
                 core.publisher.finish_streaming_blocks();
                 core.publisher.push_item(TranscriptItem::UserMessage(item));
+
+                if let Some(source) = async_question {
+                    core.settle_async_question(source);
+                }
+
                 core.publisher.flush();
             }
 

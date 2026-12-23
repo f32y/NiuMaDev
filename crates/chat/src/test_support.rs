@@ -10,7 +10,7 @@ use tokio::sync::mpsc;
 use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, LoadedSubagentHistory, PromptOutcome, PromptStopReason, PromptSubmission,
-    RewindChatOutcome, RewindChatRequest, SharedAgentClient,
+    RewindChatOutcome, RewindChatRequest, SharedAgentClient, SteerOutcome,
 };
 use crate::error::ChatError;
 use crate::runtime::{AgentClientFactory, ClientSpawnRequest};
@@ -98,6 +98,14 @@ pub trait TestAgentClient: Send + Sync {
                 usage: None,
             })
         })
+    }
+
+    fn steer_turn(
+        &self,
+        _external_chat_id: ExternalChatId,
+        _submission: PromptSubmission,
+    ) -> BoxFuture<'_, Result<SteerOutcome, ChatError>> {
+        Box::pin(async { Ok(SteerOutcome::Unsupported) })
     }
 
     fn cancel_turn(
@@ -239,6 +247,14 @@ impl<T: TestAgentClient> AgentClient for T {
         submission: PromptSubmission,
     ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
         TestAgentClient::send_prompt(self, external_chat_id, submission)
+    }
+
+    fn steer_turn(
+        &self,
+        external_chat_id: ExternalChatId,
+        submission: PromptSubmission,
+    ) -> BoxFuture<'_, Result<SteerOutcome, ChatError>> {
+        TestAgentClient::steer_turn(self, external_chat_id, submission)
     }
 
     fn cancel_turn(

@@ -8,7 +8,7 @@ use nmd_protocol::chat::{
 };
 use uuid::Uuid;
 
-use super::{ActiveChat, ChatCore};
+use super::{ActiveChat, AsyncQuestionSource, ChatCore};
 use crate::agent_client::{SharedAgentClient, SteerOutcome};
 use crate::error::ChatError;
 use crate::prompt_queue::PromptQueue;
@@ -68,6 +68,7 @@ impl ActiveChat {
             item.text,
             item.attachments,
             item.references.unwrap_or_default(),
+            None,
         );
 
         if result.is_err()
@@ -89,7 +90,11 @@ impl ActiveChat {
             item.text,
             item.attachments,
             item.references.unwrap_or_default(),
-            item.async_question_message_id,
+            item.async_question_message_id
+                .map(|message_id| AsyncQuestionSource {
+                    message_id,
+                    pending_request_id: None,
+                }),
         );
 
         if result.is_err()
@@ -345,6 +350,7 @@ impl ActiveChat {
                         &item.text,
                         &item.attachments,
                         item.references.as_deref().unwrap_or_default(),
+                        None,
                     )
                     .await
                 {
@@ -476,7 +482,7 @@ impl ActiveChat {
 
         if try_native {
             match self
-                .try_native_steer(&text, &attachments, &references)
+                .try_native_steer(&text, &attachments, &references, None)
                 .await?
             {
                 SteerOutcome::Steered => return Ok(()),

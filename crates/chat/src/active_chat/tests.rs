@@ -4233,3 +4233,207 @@ fn async_question_reply_validation_covers_all_field_kinds_and_skipped_optional_r
         DomainErrorCode::InvalidRequest
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn async_question_submission_flushes_once_across_idle_queue_and_native_steer() {
+    use std::collections::BTreeMap;
+
+    use nmd_protocol::chat::{
+        QuestionFieldKind, QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource,
+        ViewOp, ViewSlotPatch,
+    };
+    use serde_json::json;
+
+    struct ConfigurableSteerClient {
+        release: Arc<Notify>,
+        native_steer: bool,
+    }
+
+    impl TestAgentClient for ConfigurableSteerClient {
+        fn send_prompt(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
+            let release = Arc::clone(&self.release);
+
+            Box::pin(async move {
+                release.notified().await;
+
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            })
+        }
+
+        fn steer_turn(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<SteerOutcome, ChatError>> {
+            let outcome = if self.native_steer {
+                SteerOutcome::Steered
+            } else {
+                SteerOutcome::Unsupported
+            };
+
+            Box::pin(async move { Ok(outcome) })
+        }
+
+        fn cancel_turn(
+            &self,
+            _external_chat_id: ExternalChatId,
+        ) -> BoxFuture<'_, Result<(), ChatError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let make_prompt = |msg_id: &str| QuestionPrompt {
+        question_request_id: format!("async-msg:{msg_id}"),
+        source: QuestionPromptSource::AsyncMessage,
+        delivery_mode: QuestionPromptDeliveryMode::Async,
+        source_message_id: Some(msg_id.into()),
+        tool_call_id: None,
+        message: None,
+        questions: vec![QuestionField {
+            id: "q_0".into(),
+            header: None,
+            prompt: "Proceed?".into(),
+            input_kind: QuestionFieldKind::Text,
+            options: Vec::new(),
+            required: true,
+            allow_other: true,
+            other_field_id: None,
+            other_placeholder: None,
+            default_value: None,
+            min_length: None,
+            min_items: None,
+            max_items: None,
+        }],
+        subagent_id: None,
+        subagent_label: None,
+    };
+
+    for (label, start_busy, native_steer) in [
+        ("idle", false, false),
+        ("queue", true, false),
+        ("native_steer", true, true),
+    ] {
+        let dir = TempDir::new().expect("temp dir");
+        let db = Database::open_in_memory().expect("in-memory sqlite");
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
+        let ws = test_workspace("ws-flush", "ws", dir.path().to_string_lossy().into());
+
+        db.write({
+            let ws = ws.clone();
+
+            move |db| db.upsert_workspace(&ws, None)
+        })
+        .await
+        .expect("workspace");
+
+        let record = test_chat_record(
+            &format!("chat-flush-{label}"),
+            "ws-flush",
+            ProviderKind::Codex,
+            &format!("ext-flush-{label}"),
+            ws.root_path.clone(),
+            "Async flush check",
+        );
+
+        db.write({
+            let record = record.clone();
+
+            move |db| db.upsert_chat(&record)
+        })
+        .await
+        .expect("chat");
+
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
+        let release = Arc::new(Notify::new());
+
+        let client: SharedAgentClient = Arc::new(ConfigurableSteerClient {
+            release: Arc::clone(&release),
+            native_steer,
+        });
+
+        let active = ActiveChat::open_empty(ActiveChatInit {
+            record,
+            initial_items: Vec::new(),
+            initial_slots: ViewSlots {
+                phase: ChatPhase::Ready,
+                ..ViewSlots::default()
+            },
+            capabilities: ClientCapabilities::default(),
+            client: Some(client),
+            events_rx: Some(events_rx),
+            publisher_config: ViewPublisherConfig::default(),
+            db,
+            blobs,
+            thought_level_memory: None,
+            mcp_approvals: None,
+            auto_allow_mcp_in_auto_mode: false,
+        });
+
+        if start_busy {
+            active
+                .submit_prompt("busy turn".into(), vec![], vec![])
+                .expect("start busy turn");
+        }
+
+        events_tx
+            .send(ClientEvent::AsyncQuestionMessage {
+                message_id: "msg-1".into(),
+                text: "Proceed?".into(),
+                prompt: make_prompt("msg-1"),
+            })
+            .expect("emit async question");
+
+        timeout(Duration::from_secs(2), async {
+            while active
+                .attach(None)
+                .0
+                .slots
+                .pending_questions
+                .as_deref()
+                .unwrap_or_default()
+                .is_empty()
+            {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("pending question published");
+
+        let (_snap, mut rx) = active.attach(None);
+
+        let answers = BTreeMap::from([("q_0".to_string(), json!("Yes"))]);
+
+        active
+            .respond_question("async-msg:msg-1", QuestionDecision::Accepted { answers })
+            .await
+            .expect("submit async question");
+
+        let first_patch = rx
+            .try_recv()
+            .expect("submission should emit one immediate patch");
+
+        assert!(
+            rx.try_recv().is_err(),
+            "{label}: async question submission must emit a single patch without a second flush"
+        );
+
+        assert!(
+            first_patch.ops.iter().any(|op| matches!(
+                op,
+                ViewOp::ReplaceSlot {
+                    slot: ViewSlotPatch::PendingQuestions(qs)
+                } if qs.is_empty()
+            )),
+            "{label}: single patch must clear pending_questions"
+        );
+
+        release.notify_waiters();
+    }
+}

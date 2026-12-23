@@ -19,7 +19,7 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use super::{ActiveChat, ChatCore, REACTIVE_AFTER_TASK_SETTLE_MS};
+use super::{ActiveChat, AsyncQuestionSource, ChatCore, REACTIVE_AFTER_TASK_SETTLE_MS};
 use crate::agent_client::{PermissionDecision, QuestionDecision, SteerOutcome, UrlDecision};
 use crate::codex::normalize::build_codex_async_question_prompt;
 use crate::error::ChatError;
@@ -486,7 +486,17 @@ impl ActiveChat {
                 }
 
                 let steered = turn_in_flight
-                    && self.try_native_steer(&reply_message, &[], &[]).await?
+                    && self
+                        .try_native_steer(
+                            &reply_message,
+                            &[],
+                            &[],
+                            Some(AsyncQuestionSource {
+                                message_id: source_message_id.clone(),
+                                pending_request_id: Some(question_request_id),
+                            }),
+                        )
+                        .await?
                         == SteerOutcome::Steered;
 
                 if !steered {
@@ -494,22 +504,11 @@ impl ActiveChat {
                         reply_message,
                         Vec::new(),
                         Vec::new(),
-                        Some(source_message_id.clone()),
+                        Some(AsyncQuestionSource {
+                            message_id: source_message_id,
+                            pending_request_id: Some(question_request_id),
+                        }),
                     )?;
-                }
-
-                {
-                    let mut core = self.core.lock();
-
-                    core.pending_questions
-                        .retain(|entry| entry.prompt.question_request_id != question_request_id);
-
-                    if steered {
-                        core.answered_async_questions.insert(source_message_id);
-                    }
-
-                    core.sync_pending_slots();
-                    core.publisher.flush();
                 }
 
                 Ok(())
