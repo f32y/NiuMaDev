@@ -317,6 +317,14 @@ impl WorkspaceView {
                 case_sensitive,
                 before_index,
             } => {
+                if self
+                    .earlier_find_load_task
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == chat_id)
+                {
+                    self.earlier_find_load_task = None;
+                }
+
                 let bridge = self.store.read(cx).runtime().clone();
                 let target_chat = chat_id.clone();
                 let query_owned = query.clone();
@@ -374,6 +382,13 @@ impl WorkspaceView {
             } => {
                 self.earlier_find_task = None;
 
+                let reset_previous = self
+                    .earlier_find_load_task
+                    .as_ref()
+                    .is_some_and(|(id, _)| id != chat_id);
+
+                self.cancel_earlier_find_load(reset_previous, cx);
+
                 let bridge = self.store.read(cx).runtime().clone();
                 let target_chat = chat_id.clone();
                 let query_owned = query.clone();
@@ -388,7 +403,9 @@ impl WorkspaceView {
                     return;
                 };
 
-                cx.spawn(async move |_this, cx| {
+                let task_chat = target_chat.clone();
+
+                let task = cx.spawn(async move |this, cx| {
                     let result = async {
                         let summary = bridge
                             .find_earlier_chat_matches(
@@ -438,8 +455,19 @@ impl WorkspaceView {
                             });
                         }
                     }
-                })
-                .detach();
+
+                    let _ = this.update(cx, |this, _cx| {
+                        if this
+                            .earlier_find_load_task
+                            .as_ref()
+                            .is_some_and(|(id, _)| id == &target_chat)
+                        {
+                            this.earlier_find_load_task = None;
+                        }
+                    });
+                });
+
+                self.earlier_find_load_task = Some((task_chat, task));
             }
             ChatViewEvent::SlotsChanged {
                 chat_id,

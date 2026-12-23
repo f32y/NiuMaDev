@@ -145,6 +145,7 @@ pub(crate) struct WorkspaceView {
     trust_modal_open: bool,
     minimap_jump_task: Option<Task<()>>,
     earlier_find_task: Option<Task<()>>,
+    earlier_find_load_task: Option<(ChatId, Task<()>)>,
     composer_height: Pixels,
     cached_views: HashMap<ChatId, CachedChatEntry>,
     hosted_terminals: HashMap<TerminalId, HostedTerminal>,
@@ -550,6 +551,7 @@ impl WorkspaceView {
             trust_modal_open: false,
             minimap_jump_task: None,
             earlier_find_task: None,
+            earlier_find_load_task: None,
             composer_height,
             cached_views: HashMap::new(),
             hosted_terminals: HashMap::new(),
@@ -1689,6 +1691,21 @@ impl WorkspaceView {
         self.subagent_sheet.as_ref().map(|(_, sheet, _)| sheet)
     }
 
+    pub(super) fn cancel_earlier_find_load(
+        &mut self,
+        reset_pane_flag: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((prev_chat_id, _task)) = self.earlier_find_load_task.take()
+            && reset_pane_flag
+            && let Some(entry) = self.cached_views.get(&prev_chat_id)
+        {
+            entry.pane.update(cx, |pane, cx| {
+                pane.finish_earlier_find_load(false, cx);
+            });
+        }
+    }
+
     fn sync_active_chat(&mut self, entered_workspace: bool, cx: &mut Context<Self>) {
         self.prune_cached_views(cx);
 
@@ -1697,6 +1714,8 @@ impl WorkspaceView {
             self.last_git_cwd = None;
             self.minimap_jump_task = None;
             self.earlier_find_task = None;
+
+            self.cancel_earlier_find_load(true, cx);
 
             self.close_subagent_sheet(false, false, cx);
 
@@ -1741,6 +1760,9 @@ impl WorkspaceView {
             self.active_chat_id = None;
             self.minimap_jump_task = None;
             self.earlier_find_task = None;
+
+            self.cancel_earlier_find_load(true, cx);
+
             self.git_poll_task = None;
             self.right_panel_open = false;
             self.right_panel_maximized = false;
@@ -1797,6 +1819,15 @@ impl WorkspaceView {
             });
 
         let switched_chat = self.active_chat_id.as_ref() != Some(&chat_id);
+
+        if switched_chat
+            && self
+                .earlier_find_load_task
+                .as_ref()
+                .is_some_and(|(id, _)| id != &chat_id)
+        {
+            self.cancel_earlier_find_load(true, cx);
+        }
 
         let (next_right_open, next_right_maximized) = {
             let s = self.store.read(cx);
