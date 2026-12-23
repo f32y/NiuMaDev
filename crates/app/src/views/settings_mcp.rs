@@ -16,7 +16,7 @@ use nmd_chat::workspace::{
     DiscoveredExternalMcp, ExternalMcpSource, McpImportConflictStrategy, ParsedMcpImport,
     parse_mcp_config_json,
 };
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::tr;
 use nmd_storage::mcp::{
     McpKeyValueEntry, McpManagedLaunch, McpServerApproval, McpServerConfig, McpServerScope,
     McpServerTransport, McpSharedIdleShutdown, McpTransportConfig, normalize_mcp_server_key,
@@ -24,11 +24,14 @@ use nmd_storage::mcp::{
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, OVERLAY_PRIORITY_DIALOG,
     Select, SelectAlign, SelectOption, SettingGroup, SettingRow, Spinner, TextAreaView,
-    TextInputEvent, TextInputView, Theme, ToggleSwitch, UiSize, UiTone, tooltip_text,
+    TextInputEvent, TextInputView, ToggleSwitch, UiSize, UiTone, tooltip_text,
 };
 
 use super::ShellOverlayState;
-use super::settings_helpers::{OverlayToastExt, enum_segmented_control, inline_drawer_footer};
+use super::settings_dialog::SettingsSection;
+use super::settings_helpers::{
+    OverlayToastExt, enum_segmented_control, inline_drawer_footer, observe_section_theme_and_locale,
+};
 use crate::app_runtime::{McpVerifyOutcome, now_ms};
 use crate::app_state::AppState;
 
@@ -175,8 +178,11 @@ impl McpSettingsPanel {
             cx.notify();
         }));
 
-        subscriptions.push(cx.observe_global::<Theme>(|_this, cx| cx.notify()));
-        subscriptions.push(cx.observe_global::<UiLocale>(|_this, cx| cx.notify()));
+        subscriptions.extend(observe_section_theme_and_locale(
+            &overlays,
+            SettingsSection::Mcp,
+            cx,
+        ));
 
         let (always_allowed, mut approvals_rx, shared_statuses, mut shared_statuses_rx) = {
             let runtime = store.read(cx).runtime();

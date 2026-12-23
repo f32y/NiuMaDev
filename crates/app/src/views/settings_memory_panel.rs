@@ -77,8 +77,17 @@ impl MemoryDiagnosticsPanel {
         workspace: WeakEntity<WorkspaceView>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
+            if this.active {
+                cx.notify();
+            }
+        });
+
+        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
+            if this.active {
+                cx.notify();
+            }
+        });
 
         Self {
             store,

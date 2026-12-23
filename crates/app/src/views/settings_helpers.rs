@@ -389,7 +389,37 @@ pub(super) fn icon_choice_chip(
     chip.into_any_element()
 }
 
-/// Subscribes a settings panel to active-gated `settings_revision` changes plus `Theme`/`UiLocale`.
+/// Subscribes a settings panel to `Theme` and `UiLocale` updates only while `section` is active.
+pub(super) fn observe_section_theme_and_locale<V: 'static>(
+    overlays: &Entity<ShellOverlayState>,
+    section: SettingsSection,
+    cx: &mut Context<V>,
+) -> [Subscription; 2] {
+    let overlays_for_theme = overlays.clone();
+    let overlays_for_locale = overlays.clone();
+
+    let theme_sub = cx.observe_global::<Theme>(move |_this, cx| {
+        if overlays_for_theme
+            .read(cx)
+            .is_settings_section_active(section)
+        {
+            cx.notify();
+        }
+    });
+
+    let locale_sub = cx.observe_global::<UiLocale>(move |_this, cx| {
+        if overlays_for_locale
+            .read(cx)
+            .is_settings_section_active(section)
+        {
+            cx.notify();
+        }
+    });
+
+    [theme_sub, locale_sub]
+}
+
+/// Subscribes a settings panel to active-section `settings_revision`, `Theme`, and `UiLocale` changes.
 pub(super) fn observe_settings_section<V: 'static>(
     store: &Entity<AppState>,
     overlays: &Entity<ShellOverlayState>,
@@ -397,12 +427,15 @@ pub(super) fn observe_settings_section<V: 'static>(
     cx: &mut Context<V>,
     mut on_settings_change: impl FnMut(&mut V, &Entity<AppState>, &mut Context<V>) + 'static,
 ) -> Vec<Subscription> {
-    let overlays = overlays.clone();
+    let overlays_for_store = overlays.clone();
 
     let mut last_revision = store.read(cx).settings_revision();
 
     let store_sub = cx.observe(store, move |this, store, cx| {
-        if !overlays.read(cx).is_settings_section_active(section) {
+        if !overlays_for_store
+            .read(cx)
+            .is_settings_section_active(section)
+        {
             return;
         }
 
@@ -419,8 +452,7 @@ pub(super) fn observe_settings_section<V: 'static>(
         cx.notify();
     });
 
-    let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-    let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+    let [theme_sub, locale_sub] = observe_section_theme_and_locale(overlays, section, cx);
 
     vec![store_sub, theme_sub, locale_sub]
 }

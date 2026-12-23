@@ -229,10 +229,27 @@ impl ExternalSessionsSettingsPanel {
             cx.notify();
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
+        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
+            if this
+                .overlays
+                .read(cx)
+                .is_settings_section_active(super::settings_dialog::SettingsSection::Sessions)
+            {
+                cx.notify();
+            }
+        });
+
         let search_for_locale = search_input.clone();
 
-        let locale_sub = cx.observe_global::<UiLocale>(move |_this, cx| {
+        let locale_sub = cx.observe_global::<UiLocale>(move |this, cx| {
+            if !this
+                .overlays
+                .read(cx)
+                .is_settings_section_active(super::settings_dialog::SettingsSection::Sessions)
+            {
+                return;
+            }
+
             let placeholder = tr!(cx, "external_sessions.search_placeholder");
 
             search_for_locale.update(cx, |input, cx| {
@@ -313,6 +330,14 @@ impl ExternalSessionsSettingsPanel {
             self.close_popovers(cx);
 
             return;
+        }
+
+        if entering {
+            let placeholder = tr!(cx, "external_sessions.search_placeholder");
+
+            self.search_input.update(cx, |input, cx| {
+                input.set_placeholder(placeholder, cx);
+            });
         }
 
         self.target_workspace_id = resolved_ws;

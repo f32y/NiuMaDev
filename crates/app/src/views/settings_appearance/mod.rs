@@ -13,7 +13,7 @@ use gpui::{
 };
 use nmd_base::id::ThemeId;
 use nmd_chat_ui::{ActiveDiffTheme, CURATED_CODE_THEMES};
-use nmd_i18n::{ActiveLocale, ResolvedLocale, UiLocale, tr, translate_in_app};
+use nmd_i18n::{ActiveLocale, ResolvedLocale, tr, translate_in_app};
 use nmd_protocol::theme::ThemeAppearance;
 use nmd_storage::preferences::{LocalePreference, ThemePreference};
 use nmd_storage::theme::{CustomThemeFile, DiffPalettePreference, builtin_themes};
@@ -21,7 +21,7 @@ use nmd_storage::theme::{CustomThemeFile, DiffPalettePreference, builtin_themes}
 use nmd_ui::FontSelect;
 use nmd_ui::{
     ActiveTheme, Button, IconName, OVERLAY_PRIORITY_DIALOG, Select, SelectAlign, SelectOption,
-    SettingGroup, SettingRow, TextInputEvent, TextInputView, Theme, ThemeContrast, UiSize,
+    SettingGroup, SettingRow, TextInputEvent, TextInputView, ThemeContrast, UiSize,
     ensure_system_fonts_loaded, parse_css_color,
 };
 
@@ -31,7 +31,10 @@ use self::status_bar_section::StatusBarEditorSection;
 use self::typography_section::TypographyTestHandles;
 use self::typography_section::{TypographySection, TypographySectionEvent};
 use super::ShellOverlayState;
-use super::settings_helpers::{OverlayToastExt, enum_segmented_control};
+use super::settings_dialog::SettingsSection;
+use super::settings_helpers::{
+    OverlayToastExt, enum_segmented_control, observe_section_theme_and_locale,
+};
 use super::settings_terminal_appearance::TerminalAppearanceSection;
 use crate::app_state::AppState;
 
@@ -172,8 +175,8 @@ impl AppearanceSettingsPanel {
             }
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let [theme_sub, locale_sub] =
+            observe_section_theme_and_locale(&overlays, SettingsSection::Appearance, cx);
 
         Self {
             store,
@@ -216,6 +219,9 @@ impl AppearanceSettingsPanel {
         self.sync_from_store(&store, cx);
 
         self.typography
+            .update(cx, |section, cx| section.sync_from_store(&store, cx));
+
+        self.terminal_appearance
             .update(cx, |section, cx| section.sync_from_store(&store, cx));
     }
 

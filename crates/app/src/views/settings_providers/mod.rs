@@ -23,14 +23,14 @@ use nmd_chat::provider_ops::{
     parse_shell_args,
 };
 use nmd_chat_ui::ProviderLogo;
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::tr;
 use nmd_protocol::provider::{ModelDiscoverySource, ProviderApiProtocol, ProviderStatusSnapshot};
 use nmd_storage::provider::{
     DEFAULT_CUSTOM_CACHE_TTL_MINUTES, PROMPT_CACHE_TTL_MAX_MINUTES, PROMPT_CACHE_TTL_MIN_MINUTES,
     PromptCacheTtl, ProviderApiConfig, ProviderConfig, ProviderOptions,
 };
 use nmd_ui::{
-    MasterDetailLayout, OVERLAY_PRIORITY_DIALOG, TextInputEvent, TextInputView, Theme, ToastTone,
+    MasterDetailLayout, OVERLAY_PRIORITY_DIALOG, TextInputEvent, TextInputView, ToastTone,
 };
 
 use self::env_editor::{EnvDraftList, EnvEditorTarget, GlobalEnvDraft, PasteEnvDialog};
@@ -41,8 +41,10 @@ use self::wizard_modal::AddProviderWizard;
 #[cfg(test)]
 use self::wizard_modal::WizardTemplate;
 use super::ShellOverlayState;
+use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
-    SETTINGS_SELECT_PRIORITY, pick_single_path, probe_provider_and_warm_models, rounded_text_input,
+    SETTINGS_SELECT_PRIORITY, observe_section_theme_and_locale, pick_single_path,
+    probe_provider_and_warm_models, rounded_text_input,
 };
 use crate::app_state::{AppState, ProviderModelNotice};
 
@@ -262,8 +264,8 @@ impl ProvidersSettingsPanel {
             }
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let [theme_sub, locale_sub] =
+            observe_section_theme_and_locale(&overlays, SettingsSection::Providers, cx);
 
         let quit_sub = cx.on_app_quit(|this, cx| {
             this.flush_pending_saves_in_app(None, cx, false, false);

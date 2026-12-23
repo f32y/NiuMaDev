@@ -5,13 +5,15 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::tr;
 use nmd_storage::preferences::{
     DEFAULT_STATUS_BAR_ITEMS, StatusBarItemConfig, StatusBarItemId, normalize_status_bar_items,
 };
-use nmd_ui::{ActiveTheme, Button, Icon, IconName, SettingGroup, Theme, UiSize};
+use nmd_ui::{ActiveTheme, Button, Icon, IconName, SettingGroup, UiSize};
 
 use super::super::ShellOverlayState;
+use super::super::settings_dialog::SettingsSection;
+use super::super::settings_helpers::observe_section_theme_and_locale;
 use crate::app_state::AppState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,8 +102,8 @@ impl StatusBarEditorSection {
             cx.notify();
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let [theme_sub, locale_sub] =
+            observe_section_theme_and_locale(&overlays, SettingsSection::Appearance, cx);
 
         Self {
             store,

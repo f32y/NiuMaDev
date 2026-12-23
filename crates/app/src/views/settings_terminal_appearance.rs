@@ -8,7 +8,7 @@ use gpui::{
     Styled, Subscription, Window, div, px,
 };
 use nmd_base::FieldPatch;
-use nmd_i18n::{ActiveLocale, ResolvedLocale, UiLocale, tr};
+use nmd_i18n::{ActiveLocale, ResolvedLocale, tr};
 use nmd_protocol::terminal::{
     TERMINAL_COLOR_SCHEME_FOLLOW_APP, TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX,
     TERMINAL_FONT_SIZE_MIN, TERMINAL_LINE_HEIGHT_DEFAULT, TERMINAL_LINE_HEIGHT_MAX,
@@ -32,7 +32,8 @@ use nmd_ui::{
 use uuid::Uuid;
 
 use super::ShellOverlayState;
-use super::settings_helpers::patch_terminal_prefs;
+use super::settings_dialog::SettingsSection;
+use super::settings_helpers::{observe_section_theme_and_locale, patch_terminal_prefs};
 use crate::app_state::AppState;
 
 const TERMINAL_APPEARANCE_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 6;
@@ -295,6 +296,7 @@ pub(crate) struct TerminalAppearanceSection {
     font_preview_override: Option<FontChoice>,
     open_select: Option<OpenSchemeSelect>,
     schemes_cache: Option<TerminalSchemesCache>,
+    last_terminal_prefs_revision: u64,
     import_open: bool,
     import_input: Entity<TextAreaView>,
     import_error: Option<SharedString>,
@@ -339,32 +341,18 @@ impl TerminalAppearanceSection {
                 .placeholder(tr!(cx, "terminal_appearance.import_placeholder"))
         });
 
-        let mut last_terminal_prefs_revision = store.read(cx).terminal_prefs_revision();
+        let last_terminal_prefs_revision = store.read(cx).terminal_prefs_revision();
 
-        let store_sub = cx.observe(&store, move |this, store, cx| {
-            let s = store.read(cx);
-            let rev = s.terminal_prefs_revision();
-
-            if rev == last_terminal_prefs_revision {
+        let store_sub = cx.observe(&store, |this, store, cx| {
+            if !this
+                .overlays
+                .read(cx)
+                .is_settings_section_active(SettingsSection::Appearance)
+            {
                 return;
             }
 
-            last_terminal_prefs_revision = rev;
-
-            let target_font = s
-                .preferences()
-                .terminal
-                .font_family
-                .clone()
-                .map(SharedString::from);
-
-            this.font_select.update(cx, |picker, cx| {
-                picker.set_selected(target_font, cx);
-            });
-
-            if this.overlays.read(cx).is_settings_open() {
-                cx.notify();
-            }
+            this.sync_from_store(&store, cx);
         });
 
         let font_sub = cx.subscribe(
@@ -402,8 +390,8 @@ impl TerminalAppearanceSection {
             },
         );
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let [theme_sub, locale_sub] =
+            observe_section_theme_and_locale(&overlays, SettingsSection::Appearance, cx);
 
         Self {
             store,
@@ -412,6 +400,7 @@ impl TerminalAppearanceSection {
             font_preview_override: None,
             open_select: None,
             schemes_cache: None,
+            last_terminal_prefs_revision,
             import_open: false,
             import_input,
             import_error: None,
@@ -419,6 +408,33 @@ impl TerminalAppearanceSection {
             editor: None,
             _subscriptions: vec![store_sub, font_sub, theme_sub, locale_sub],
         }
+    }
+
+    pub(super) fn sync_from_store(&mut self, store: &Entity<AppState>, cx: &mut Context<Self>) {
+        let (rev, target_font) = {
+            let s = store.read(cx);
+
+            (
+                s.terminal_prefs_revision(),
+                s.preferences()
+                    .terminal
+                    .font_family
+                    .clone()
+                    .map(SharedString::from),
+            )
+        };
+
+        if rev == self.last_terminal_prefs_revision {
+            return;
+        }
+
+        self.last_terminal_prefs_revision = rev;
+
+        self.font_select.update(cx, |picker, cx| {
+            picker.set_selected(target_font, cx);
+        });
+
+        cx.notify();
     }
 
     pub fn has_active_submodal(&self, cx: &App) -> bool {

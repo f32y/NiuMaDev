@@ -205,7 +205,8 @@ impl SettingsDialog {
         let notifications_panel =
             cx.new(|cx| NotificationsSettingsPanel::new(store.clone(), overlays.clone(), cx));
 
-        let shortcuts_panel = cx.new(|cx| ShortcutsSettingsPanel::new(store.clone(), cx));
+        let shortcuts_panel =
+            cx.new(|cx| ShortcutsSettingsPanel::new(store.clone(), overlays.clone(), cx));
 
         let workspaces_panel =
             cx.new(|cx| WorkspacesSettingsPanel::new(store.clone(), overlays.clone(), cx));
@@ -304,8 +305,17 @@ impl SettingsDialog {
                 },
             );
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
+            if this.was_open {
+                cx.notify();
+            }
+        });
+
+        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
+            if this.was_open {
+                cx.notify();
+            }
+        });
 
         Self {
             store,

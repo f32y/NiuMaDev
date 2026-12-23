@@ -8,15 +8,16 @@ use gpui::{
     InteractiveElement, IntoElement, KeyDownEvent, Keystroke, OperatingSystem, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
-use nmd_i18n::{ActiveLocale, ResolvedLocale, UiLocale, tr, translate_in_app};
+use nmd_i18n::{ActiveLocale, ResolvedLocale, tr, translate_in_app};
 use nmd_storage::preferences::SendShortcut;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, Kbd, SegmentOption,
-    SegmentedControl, SettingGroup, SettingRow, TextInputEvent, TextInputView, Theme, UiSize,
-    UiTone,
+    SegmentedControl, SettingGroup, SettingRow, TextInputEvent, TextInputView, UiSize, UiTone,
 };
 
-use super::settings_helpers::eq_trimmed_ascii_lower;
+use super::ShellOverlayState;
+use super::settings_dialog::SettingsSection;
+use super::settings_helpers::{eq_trimmed_ascii_lower, observe_section_theme_and_locale};
 use crate::app_state::AppState;
 use crate::shortcuts::{
     ACTION_APP_HIDE, ACTION_APP_HIDE_OTHERS, SHORTCUT_SPECS, ShortcutCategory,
@@ -94,6 +95,7 @@ fn collect_visible_shortcut_indices(
 
 pub(crate) struct ShortcutsSettingsPanel {
     store: Entity<AppState>,
+    overlays: Entity<ShellOverlayState>,
     search_input: Entity<TextInputView>,
     recorder_focus: FocusHandle,
     filter: ShortcutFilter,
@@ -110,7 +112,11 @@ impl Focusable for ShortcutsSettingsPanel {
 }
 
 impl ShortcutsSettingsPanel {
-    pub fn new(store: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        store: Entity<AppState>,
+        overlays: Entity<ShellOverlayState>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search_input = cx.new(|cx| {
             TextInputView::new(cx)
                 .search()
@@ -126,7 +132,15 @@ impl ShortcutsSettingsPanel {
         let mut last_keybindings = store.read(cx).preferences().keybindings.clone();
         let mut last_data_revision = store.read(cx).settings_revision();
 
-        let store_sub = cx.observe(&store, move |_this, store, cx| {
+        let store_sub = cx.observe(&store, move |this, store, cx| {
+            if !this
+                .overlays
+                .read(cx)
+                .is_settings_section_active(SettingsSection::Shortcuts)
+            {
+                return;
+            }
+
             let store_ref = store.read(cx);
             let data_rev = store_ref.settings_revision();
 
@@ -145,8 +159,8 @@ impl ShortcutsSettingsPanel {
             }
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let [theme_sub, locale_sub] =
+            observe_section_theme_and_locale(&overlays, SettingsSection::Shortcuts, cx);
 
         // Intercept keystrokes before GPUI's keymap runs so recording an already-bound global
         // shortcut captures the combo instead of triggering the bound action.
@@ -172,6 +186,7 @@ impl ShortcutsSettingsPanel {
 
         Self {
             store,
+            overlays,
             search_input,
             recorder_focus: cx.focus_handle(),
             filter: ShortcutFilter::All,
@@ -760,7 +775,11 @@ fn is_action_supported_on_os(action_id: &str, os: OperatingSystem) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
     use gpui::TestAppContext;
+    use nmd_storage::preferences::ThemePreference;
     use tempfile::TempDir;
 
     use super::*;
@@ -844,5 +863,71 @@ mod tests {
                     .all(|&idx| cache.rows[idx].conflict_badge.is_some())
             );
         });
+    }
+
+    #[gpui::test]
+    async fn inactive_settings_panels_skip_theme_locale_and_store_notifications(
+        cx: &mut TestAppContext,
+    ) {
+        init_test_app(cx);
+
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
+        let (view, cx) = mount_main_view(runtime, cx);
+
+        let store = view.read_with(cx, |v, _| v.store.clone());
+        let dialog = view.read_with(cx, |v, _| v.settings_dialog().clone());
+
+        let (appearance, workspaces, providers, shortcuts, mcp, terminal, sessions) = dialog
+            .read_with(cx, |d, _| {
+                (
+                    d.appearance_panel_for_test().clone(),
+                    d.workspaces_panel_for_test().clone(),
+                    d.providers_panel_for_test().clone(),
+                    d.shortcuts_panel_for_test().clone(),
+                    d.mcp_panel_for_test().clone(),
+                    d.terminal_panel_for_test().clone(),
+                    d.sessions_panel_for_test().clone(),
+                )
+            });
+
+        let notifications = Rc::new(Cell::new(0usize));
+
+        fn count_notifies<T: 'static>(
+            counter: &Rc<Cell<usize>>,
+        ) -> impl FnMut(Entity<T>, &mut App) + 'static {
+            let counter = Rc::clone(counter);
+
+            move |_, _| {
+                counter.set(counter.get() + 1);
+            }
+        }
+
+        let _subs = cx.update(|_window, cx| {
+            vec![
+                cx.observe(&dialog, count_notifies(&notifications)),
+                cx.observe(&appearance, count_notifies(&notifications)),
+                cx.observe(&workspaces, count_notifies(&notifications)),
+                cx.observe(&providers, count_notifies(&notifications)),
+                cx.observe(&shortcuts, count_notifies(&notifications)),
+                cx.observe(&mcp, count_notifies(&notifications)),
+                cx.observe(&terminal, count_notifies(&notifications)),
+                cx.observe(&sessions, count_notifies(&notifications)),
+            ]
+        });
+
+        store.update(cx, |s, cx| {
+            s.set_theme_preference(ThemePreference::Light, cx);
+            s.toggle_locale(cx);
+            s.set_keybinding(SHORTCUT_SPECS[0].id, Some("ctrl-alt-k".to_string()), cx);
+        });
+
+        cx.run_until_parked();
+
+        assert_eq!(
+            notifications.get(),
+            0,
+            "closed settings dialog and inactive panels must not notify on theme, locale, or keybinding changes"
+        );
     }
 }

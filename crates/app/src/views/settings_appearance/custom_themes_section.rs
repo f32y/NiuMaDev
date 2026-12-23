@@ -6,13 +6,14 @@ use gpui::{
     AnyElement, AppContext, ClipboardItem, Context, Entity, FileDialogFilter, FontWeight,
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
-use nmd_i18n::{UiLocale, tr};
-use nmd_ui::{
-    ActiveTheme, Button, IconButton, IconName, SettingGroup, TextAreaView, Theme, UiSize,
-};
+use nmd_i18n::tr;
+use nmd_ui::{ActiveTheme, Button, IconButton, IconName, SettingGroup, TextAreaView, UiSize};
 
 use super::super::ShellOverlayState;
-use super::super::settings_helpers::{OverlayToastExt, pick_single_path};
+use super::super::settings_dialog::SettingsSection;
+use super::super::settings_helpers::{
+    OverlayToastExt, observe_section_theme_and_locale, pick_single_path,
+};
 use crate::app_state::AppState;
 
 const CUSTOM_THEME_TEMPLATE: &str = r##"{
@@ -85,8 +86,8 @@ impl CustomThemesSection {
             cx.notify();
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let [theme_sub, locale_sub] =
+            observe_section_theme_and_locale(&overlays, SettingsSection::Appearance, cx);
 
         Self {
             store,

@@ -5,7 +5,7 @@ use gpui::{
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled,
     Subscription, Window, div, px,
 };
-use nmd_i18n::{ActiveLocale, UiLocale, tr};
+use nmd_i18n::{ActiveLocale, tr};
 use nmd_protocol::state::{
     CHAT_FONT_SIZE_DEFAULT, CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, CHAT_FONT_SIZE_STEP,
     ChatWidthPreference, TRANSCRIPT_FONT_SIZE_DEFAULT, TRANSCRIPT_FONT_SIZE_MAX,
@@ -16,12 +16,13 @@ use nmd_storage::preferences::{
 };
 use nmd_ui::{
     ActiveTheme, FontChoice, FontSelect, FontSelectEvent, FontSelectPreset, SelectAlign,
-    SettingGroup, SettingRow, TextInputEvent, TextInputView, Theme, UiSize, ValueStepper,
+    SettingGroup, SettingRow, TextInputEvent, TextInputView, UiSize, ValueStepper,
     ui_font_display_name,
 };
 
 use super::super::ShellOverlayState;
-use super::super::settings_helpers::enum_segmented_control;
+use super::super::settings_dialog::SettingsSection;
+use super::super::settings_helpers::{enum_segmented_control, observe_section_theme_and_locale};
 use super::APPEARANCE_SELECT_PRIORITY;
 use crate::app_state::AppState;
 
@@ -307,8 +308,11 @@ impl TypographySection {
             ));
         }
 
-        subscriptions.push(cx.observe_global::<Theme>(|_this, cx| cx.notify()));
-        subscriptions.push(cx.observe_global::<UiLocale>(|_this, cx| cx.notify()));
+        subscriptions.extend(observe_section_theme_and_locale(
+            &overlays,
+            SettingsSection::Appearance,
+            cx,
+        ));
 
         Self {
             store,
