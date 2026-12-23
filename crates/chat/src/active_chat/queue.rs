@@ -58,12 +58,47 @@ fn begin_cancel_for_steer(
 }
 
 impl ActiveChat {
-    fn start_queued_item(self: &Arc<Self>, item: QueuedPromptItem) -> Result<(), ChatError> {
-        self.start_turn(
+    pub(super) fn start_queued_item(
+        self: &Arc<Self>,
+        item: QueuedPromptItem,
+    ) -> Result<(), ChatError> {
+        let async_question_message_id = item.async_question_message_id;
+
+        let result = self.start_turn(
             item.text,
             item.attachments,
             item.references.unwrap_or_default(),
-        )
+        );
+
+        if result.is_err()
+            && let Some(id) = async_question_message_id.as_deref()
+        {
+            self.core.lock().release_async_question_reservation(id);
+        }
+
+        result
+    }
+
+    fn fallback_submit_queued_item(
+        self: &Arc<Self>,
+        item: QueuedPromptItem,
+    ) -> Result<(), ChatError> {
+        let async_question_message_id = item.async_question_message_id.clone();
+
+        let result = self.submit_prompt_with_source(
+            item.text,
+            item.attachments,
+            item.references.unwrap_or_default(),
+            item.async_question_message_id,
+        );
+
+        if result.is_err()
+            && let Some(id) = async_question_message_id.as_deref()
+        {
+            self.core.lock().release_async_question_reservation(id);
+        }
+
+        result
     }
 
     fn mutate_queue_and_drain(
@@ -79,15 +114,27 @@ impl ActiveChat {
 
         // Only an explicit removal or replacement releases the reservation. Draining the
         // next item below must keep it reserved until the reply appears in the transcript.
-        let core = &mut *core;
+        let ChatCore {
+            publisher,
+            queue,
+            pending_steer,
+            answered_async_questions,
+            ..
+        } = &mut *core;
 
-        if let Some(previous) = &core.publisher.slots().queued_prompts {
+        if let Some(previous) = &publisher.slots().queued_prompts {
             for id in previous
                 .iter()
-                .filter_map(|item| item.async_question_message_id.as_ref())
+                .filter_map(|item| item.async_question_message_id.as_deref())
             {
-                if !core.queue.contains_reply(id) {
-                    core.answered_async_questions.remove(id);
+                let still_queued = queue.contains_reply(id)
+                    || pending_steer
+                        .as_ref()
+                        .and_then(|item| item.async_question_message_id.as_deref())
+                        == Some(id);
+
+                if !still_queued {
+                    answered_async_questions.remove(id);
                 }
             }
         }
@@ -302,12 +349,7 @@ impl ActiveChat {
                     .await
                 {
                     Ok(SteerOutcome::Steered) => Ok(()),
-                    Ok(SteerOutcome::NoActiveTurn) => self.submit_prompt_with_source(
-                        item.text,
-                        item.attachments,
-                        item.references.unwrap_or_default(),
-                        item.async_question_message_id,
-                    ),
+                    Ok(SteerOutcome::NoActiveTurn) => self.fallback_submit_queued_item(item),
                     Ok(SteerOutcome::Unsupported) => self.cancel_and_steer_item(item).await,
                     Err(err) => {
                         let mut core = self.core.lock();
@@ -337,7 +379,14 @@ impl ActiveChat {
         let cancel_target = {
             let mut core = self.core.lock();
 
-            let client = require_live_client(&core)?;
+            let client = match require_live_client(&core) {
+                Ok(client) => client,
+                Err(err) => {
+                    core.release_queued_item_reservation(&item);
+
+                    return Err(err);
+                }
+            };
 
             let phase = core.publisher.slots().phase;
 
@@ -364,12 +413,7 @@ impl ActiveChat {
             } else {
                 drop(core);
 
-                return self.submit_prompt_with_source(
-                    item.text,
-                    item.attachments,
-                    item.references.unwrap_or_default(),
-                    item.async_question_message_id,
-                );
+                return self.fallback_submit_queued_item(item);
             }
         };
 

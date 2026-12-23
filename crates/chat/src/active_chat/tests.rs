@@ -3844,3 +3844,218 @@ async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
     assert_eq!(sent[1].references, vec![reference]);
     assert_eq!(sent[2].text, "queued-1");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn discarded_pending_steer_and_failed_queued_start_release_async_question_reservation() {
+    use std::collections::BTreeMap;
+
+    use nmd_protocol::chat::{
+        QuestionFieldKind, QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource,
+    };
+    use serde_json::json;
+
+    struct BlockingSteerUnsupportedClient {
+        release: Arc<Notify>,
+    }
+
+    impl TestAgentClient for BlockingSteerUnsupportedClient {
+        fn send_prompt(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
+            let release = Arc::clone(&self.release);
+
+            Box::pin(async move {
+                release.notified().await;
+
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            })
+        }
+
+        fn cancel_turn(
+            &self,
+            _external_chat_id: ExternalChatId,
+        ) -> BoxFuture<'_, Result<(), ChatError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let dir = TempDir::new().expect("temp dir");
+    let db = Database::open_in_memory().expect("in-memory sqlite");
+    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
+    let ws = test_workspace("ws-async-res", "ws", dir.path().to_string_lossy().into());
+
+    db.write({
+        let ws = ws.clone();
+
+        move |db| db.upsert_workspace(&ws, None)
+    })
+    .await
+    .expect("workspace");
+
+    let record = test_chat_record(
+        "chat-async-res",
+        "ws-async-res",
+        ProviderKind::Codex,
+        "ext-async-res",
+        ws.root_path.clone(),
+        "Async reservation release",
+    );
+
+    db.write({
+        let record = record.clone();
+
+        move |db| db.upsert_chat(&record)
+    })
+    .await
+    .expect("chat");
+
+    let (events_tx, events_rx) = mpsc::unbounded_channel();
+    let release = Arc::new(Notify::new());
+
+    let client: SharedAgentClient = Arc::new(BlockingSteerUnsupportedClient {
+        release: Arc::clone(&release),
+    });
+
+    let active = ActiveChat::open_empty(ActiveChatInit {
+        record,
+        initial_items: Vec::new(),
+        initial_slots: ViewSlots {
+            phase: ChatPhase::Ready,
+            ..ViewSlots::default()
+        },
+        capabilities: ClientCapabilities::default(),
+        client: Some(client),
+        events_rx: Some(events_rx),
+        publisher_config: ViewPublisherConfig::default(),
+        db,
+        blobs,
+        thought_level_memory: None,
+        mcp_approvals: None,
+        auto_allow_mcp_in_auto_mode: false,
+    });
+
+    let field = QuestionField {
+        id: "q_0".into(),
+        header: None,
+        prompt: "Proceed?".into(),
+        input_kind: QuestionFieldKind::Text,
+        options: Vec::new(),
+        required: true,
+        allow_other: true,
+        other_field_id: None,
+        other_placeholder: None,
+        default_value: None,
+        min_length: None,
+        min_items: None,
+        max_items: None,
+    };
+
+    let prompt = QuestionPrompt {
+        question_request_id: "async-msg:msg-1".into(),
+        source: QuestionPromptSource::AsyncMessage,
+        delivery_mode: QuestionPromptDeliveryMode::Async,
+        source_message_id: Some("msg-1".into()),
+        tool_call_id: None,
+        message: None,
+        questions: vec![field],
+        subagent_id: None,
+        subagent_label: None,
+    };
+
+    active
+        .submit_prompt("start turn".into(), vec![], vec![])
+        .expect("start turn");
+
+    events_tx
+        .send(ClientEvent::AsyncQuestionMessage {
+            message_id: "msg-1".into(),
+            text: "Proceed?".into(),
+            prompt,
+        })
+        .expect("emit async question");
+
+    timeout(Duration::from_secs(2), async {
+        while active
+            .attach(None)
+            .0
+            .slots
+            .pending_questions
+            .as_deref()
+            .unwrap_or_default()
+            .is_empty()
+        {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("pending question published");
+
+    // 1. Answering while native steer is unsupported queues the reply and reserves `msg-1`.
+    let answers = BTreeMap::from([("q_0".to_string(), json!("Yes"))]);
+
+    active
+        .respond_question("async-msg:msg-1", QuestionDecision::Accepted { answers })
+        .await
+        .expect("queue async reply");
+
+    assert_eq!(
+        active.reopen_async_question("msg-1").unwrap_err().code(),
+        DomainErrorCode::AlreadyResolved
+    );
+
+    let queued_id = active
+        .attach(None)
+        .0
+        .slots
+        .queued_prompts
+        .unwrap()
+        .pop()
+        .unwrap()
+        .id;
+
+    // 2. Steering moves the queued reply into `pending_steer`; reconnect teardown discards it
+    //    and must release the reservation so `msg-1` can be reopened.
+    active
+        .steer_queued_prompt(&queued_id)
+        .await
+        .expect("begin cancel-and-steer");
+
+    assert_eq!(
+        active.reopen_async_question("msg-1").unwrap_err().code(),
+        DomainErrorCode::AlreadyResolved
+    );
+
+    active.prepare_reconnect().await;
+
+    active
+        .reopen_async_question("msg-1")
+        .expect("discarded pending steer must release reservation");
+
+    // 3. A failed `start_queued_item` (hibernated client) must also release its reservation.
+    let orphan = QueuedPromptItem {
+        id: "queued-fail".into(),
+        text: "Reply".into(),
+        async_question_message_id: Some("msg-1".into()),
+        attachments: Vec::new(),
+        references: None,
+        created_at_ms: 1,
+        editing: None,
+    };
+
+    {
+        let mut core = active.core.lock();
+
+        core.answered_async_questions.insert("msg-1".into());
+    }
+
+    assert!(active.start_queued_item(orphan).is_err());
+
+    active
+        .reopen_async_question("msg-1")
+        .expect("failed queued start must release reservation");
+}

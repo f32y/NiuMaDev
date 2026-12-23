@@ -1237,7 +1237,7 @@ impl ChatView {
         }
 
         if !self.window_visible {
-            if summary.items_changed || summary.phase_changed {
+            if summary.items_changed || summary.phase_changed || queued_answers_changed {
                 self.deferred_rows_dirty = true;
             }
 

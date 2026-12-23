@@ -115,7 +115,12 @@ impl ActiveChat {
                     let mut core = self.core.lock();
 
                     core.publisher.truncate_from_turn(target_turn);
+                    core.rebuild_answered_async_questions();
                     core.rebuild_background_task_indices();
+
+                    if core.prune_orphaned_async_questions() {
+                        core.sync_pending_slots();
+                    }
 
                     core.active_turn_started_at_ms = None;
 

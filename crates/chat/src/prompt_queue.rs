@@ -77,6 +77,12 @@ impl PromptQueue {
             .any(|item| item.async_question_message_id.as_deref() == Some(message_id))
     }
 
+    pub(crate) fn async_question_message_ids(&self) -> impl Iterator<Item = &str> {
+        self.items
+            .iter()
+            .filter_map(|item| item.async_question_message_id.as_deref())
+    }
+
     pub fn pop_next(&mut self) -> Option<QueuedPromptItem> {
         if self.paused_reason.is_some() {
             return None;

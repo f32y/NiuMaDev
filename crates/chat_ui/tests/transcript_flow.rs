@@ -5396,7 +5396,7 @@ fn discarding_queued_answer_restores_question_button_without_other_patches(
     pane.update(visual, |pane, cx| {
         pane.apply_patches_batch(
             &[ChatPatch {
-                chat_id,
+                chat_id: chat_id.clone(),
                 from_revision: 1,
                 to_revision: 2,
                 ops: vec![ViewOp::ReplaceSlot {
@@ -5405,6 +5405,55 @@ fn discarding_queued_answer_restores_question_button_without_other_patches(
             }],
             cx,
         );
+    });
+
+    visual.run_until_parked();
+
+    assert!(visual.debug_bounds("reopen-async-question-btn:q").is_some());
+
+    // Discarding a queued answer while the window is hidden must also flush on visibility restore.
+    pane.update(visual, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat_id.clone(),
+                from_revision: 2,
+                to_revision: 3,
+                ops: vec![ViewOp::ReplaceSlot {
+                    slot: ViewSlotPatch::QueuedPrompts(vec![QueuedPromptItem {
+                        id: "queued-2".into(),
+                        text: "Reply".into(),
+                        async_question_message_id: Some("q".into()),
+                        attachments: Vec::new(),
+                        references: None,
+                        created_at_ms: 1200,
+                        editing: None,
+                    }]),
+                }],
+            }],
+            cx,
+        );
+    });
+
+    visual.run_until_parked();
+
+    assert!(visual.debug_bounds("reopen-async-question-btn:q").is_none());
+
+    pane.update(visual, |pane, cx| {
+        pane.set_window_visible(false, cx);
+
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id,
+                from_revision: 3,
+                to_revision: 4,
+                ops: vec![ViewOp::ReplaceSlot {
+                    slot: ViewSlotPatch::QueuedPrompts(Vec::new()),
+                }],
+            }],
+            cx,
+        );
+
+        pane.set_window_visible(true, cx);
     });
 
     visual.run_until_parked();

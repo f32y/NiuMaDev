@@ -3769,6 +3769,23 @@ async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
     assert_eq!(inputs.len(), 2);
     assert_eq!(inputs[1][0]["text"], item.text);
 
+    // Rewinding past the queued answer turn restores the ability to reopen and re-answer.
+    runtime
+        .rewind_chat(RewindChatRequest {
+            chat_id: id.clone(),
+            provider: make_codex_provider("codex", "", true, Vec::new()),
+            target_turn: 2,
+            scope: RewindScope::ConversationOnly,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .unwrap();
+
+    reopen().unwrap();
+
+    assert_eq!(wait_for_question(&chat).await, request);
+
     runtime.shutdown().await;
 }
 

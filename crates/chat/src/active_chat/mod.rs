@@ -199,6 +199,66 @@ impl ChatCore {
         )
     }
 
+    pub(super) fn rebuild_answered_async_questions(&mut self) {
+        let mut answered = collect_answered_async_questions(self.publisher.items());
+
+        answered.extend(self.queue.async_question_message_ids().map(str::to_owned));
+
+        if let Some(id) = self
+            .pending_steer
+            .as_ref()
+            .and_then(|item| item.async_question_message_id.as_deref())
+        {
+            answered.insert(id.to_owned());
+        }
+
+        self.answered_async_questions = answered;
+    }
+
+    pub(super) fn release_async_question_reservation(&mut self, message_id: &str) {
+        let still_queued = self.queue.contains_reply(message_id)
+            || self
+                .pending_steer
+                .as_ref()
+                .and_then(|item| item.async_question_message_id.as_deref())
+                == Some(message_id);
+
+        if !still_queued {
+            self.answered_async_questions.remove(message_id);
+        }
+    }
+
+    pub(super) fn release_queued_item_reservation(&mut self, item: &QueuedPromptItem) {
+        if let Some(id) = item.async_question_message_id.as_deref() {
+            self.release_async_question_reservation(id);
+        }
+    }
+
+    pub(super) fn prune_orphaned_async_questions(&mut self) -> bool {
+        let before = self.pending_questions.len();
+        let items = self.publisher.items();
+
+        self.pending_questions.retain(|entry| {
+            if !entry.prompt.is_async() {
+                return true;
+            }
+
+            let Some(msg_id) = entry.prompt.source_message_id.as_deref() else {
+                return true;
+            };
+
+            items.iter().any(|item| {
+                matches!(
+                    item,
+                    TranscriptItem::AssistantMessage(msg)
+                        if msg.async_questions.as_ref().is_some_and(|aq| aq.message_id == msg_id)
+                )
+            })
+        });
+
+        self.pending_questions.len() != before
+    }
+
     fn prune_answered_async_questions(&mut self) -> bool {
         let before = self.pending_questions.len();
 
@@ -782,15 +842,7 @@ impl ActiveChat {
 
         thought_level_tracker.seed_if_absent(initial_model.as_deref(), initial_thought.as_deref());
 
-        let mut answered_async_questions = HashSet::new();
-
-        for item in &initial_items {
-            if let TranscriptItem::UserMessage(user) = item
-                && let Some(replies) = parse_async_question_reply_message(&user.text)
-            {
-                record_answered_async_question_replies(&mut answered_async_questions, &replies);
-            }
-        }
+        let answered_async_questions = collect_answered_async_questions(&initial_items);
 
         let mut publisher = TranscriptReducer::new(
             record.chat_id.clone(),
@@ -1488,7 +1540,11 @@ impl ActiveChat {
 
             core.tearing_down = true;
             core.closed = mark_closed;
-            core.pending_steer = None;
+
+            if let Some(steered) = core.pending_steer.take() {
+                core.release_queued_item_reservation(&steered);
+            }
+
             core.turn_in_flight = false;
             core.waiting_for_background_work = false;
             core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
@@ -1976,11 +2032,7 @@ impl ActiveChat {
         }
 
         if let Some(item) = next_queued {
-            let _ = self.start_turn(
-                item.text,
-                item.attachments,
-                item.references.unwrap_or_default(),
-            );
+            let _ = self.start_queued_item(item);
         }
     }
 
@@ -2225,11 +2277,21 @@ impl ActiveChat {
         }
 
         if let Some(item) = next_queued {
-            let _ = self.start_turn(
-                item.text,
-                item.attachments,
-                item.references.unwrap_or_default(),
-            );
+            let _ = self.start_queued_item(item);
         }
     }
+}
+
+fn collect_answered_async_questions(items: &[TranscriptItem]) -> HashSet<String> {
+    let mut answered = HashSet::new();
+
+    for item in items {
+        if let TranscriptItem::UserMessage(user) = item
+            && let Some(replies) = parse_async_question_reply_message(&user.text)
+        {
+            record_answered_async_question_replies(&mut answered, &replies);
+        }
+    }
+
+    answered
 }
