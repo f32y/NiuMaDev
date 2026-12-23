@@ -1676,6 +1676,8 @@
     "new_tab": "New side question",
     "close_tab": "Hide tab",
     "close_panel": "Close side panel",
+    "maximize_panel": "Maximize side panel",
+    "restore_panel": "Restore side panel",
     "hidden_history": "Hidden side chats (%{count})",
     "hidden_section_title": "Hidden side chats",
     "reopen_tab": "Reopen",

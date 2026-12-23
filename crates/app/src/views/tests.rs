@@ -96,6 +96,7 @@ use zip::ZipWriter;
 #[cfg(windows)]
 use zip::write::SimpleFileOptions;
 
+use super::INSET_MARGIN;
 use super::test_support::{
     click_debug, click_debug_no_park, init_test_app, mount_main_view, mount_main_view_raw,
     pump_until, wait_for_runtime, wait_until,
@@ -106,9 +107,9 @@ use crate::app_identity::{APP_WINDOWS_PACKAGE_LAYOUT, WINDOWS_EXECUTABLE_NAME};
 use crate::app_runtime::{AppRuntime, now_ms};
 use crate::app_state::{
     ActiveSurface, AppState, BackgroundViewLru, HIDDEN_PUBLISHER_COALESCE_MS,
-    MAX_CACHED_BACKGROUND_VIEWS, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, detect_os_system_locale,
-    display_chat_title, format_relative_time, next_relative_time_refresh_delay_ms,
-    parse_locale_tag,
+    MAX_CACHED_BACKGROUND_VIEWS, RIGHT_PANEL_DEFAULT_RATIO, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
+    detect_os_system_locale, display_chat_title, format_relative_time,
+    next_relative_time_refresh_delay_ms, parse_locale_tag,
 };
 use crate::menus::build_app_menus;
 use crate::shortcuts::{
@@ -23582,10 +23583,10 @@ async fn right_sidebar_toggle_btw_side_tabs_hide_reopen_delete_and_zero_sidebar_
         "creating a side chat while right panel is already open must not redraw TopbarView"
     );
 
-    // Live width drag must not redraw SidebarView (TopbarView is the main-column header so its
+    // Live ratio drag must not redraw SidebarView (TopbarView is the main-column header so its
     // PaneSlot legitimately re-layouts as the main column narrows).
     store.update(visual_cx, |s, cx| {
-        s.set_right_panel_width_live(470.0, cx);
+        s.set_right_panel_ratio_live(0.55, cx);
     });
 
     visual_cx.run_until_parked();
@@ -28408,4 +28409,345 @@ async fn side_chat_up_down_recalls_prompt_history_and_restores_draft(cx: &mut Te
         side_input.read_with(visual_cx, |i, _| i.text().to_string()),
         "side draft"
     );
+}
+
+#[gpui::test]
+async fn right_panel_wide_ratio_persistence_maximize_restore_left_inset_and_chat_width_sync(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+
+    let bridge =
+        AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open persistent test bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
+
+    // Resize the test window to a wide 1920px desktop viewport to verify removing 720px / 55% caps.
+    visual_cx.simulate_resize(size(px(1920.0), px(900.0)));
+    visual_cx.run_until_parked();
+
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let main_chat = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/nmd-right-panel-wide-test".to_string(),
+                Some("WidePanel".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let chat = store
+            .create_chat(Some(ws.id.clone()), None, Some("Wide Chat".to_string()), cx)
+            .expect("main_chat");
+
+        store.set_reduce_motion(true, cx);
+        store.set_right_panel_open(&chat.chat_id, true, cx);
+
+        chat
+    });
+
+    let _side = store
+        .update(visual_cx, |s, cx| {
+            s.create_side_chat(&main_chat.chat_id, Some("Wide Side".to_string()), cx)
+        })
+        .await
+        .expect("create side chat");
+
+    visual_cx.run_until_parked();
+
+    let sidebar = view.read_with(visual_cx, |v, _| v.sidebar().clone());
+    let sidebar_renders_before = sidebar.read_with(visual_cx, |s, _| s.render_count());
+
+    // 1. Real pointer drag on the split handle widens the right panel past both old 720px and
+    //    55% window caps, persists ratio bps without truncation, and causes zero SidebarView redraws.
+    let initial_pane_bounds = visual_cx
+        .debug_bounds("right-sidebar-pane")
+        .expect("initial right-sidebar-pane bounds");
+
+    let split_center = point(
+        initial_pane_bounds.origin.x - px(INSET_MARGIN * 0.5),
+        initial_pane_bounds.center().y,
+    );
+
+    let drag_target = point(split_center.x - px(520.0), split_center.y);
+
+    visual_cx.simulate_mouse_move(split_center, None, Modifiers::none());
+    visual_cx.simulate_mouse_down(split_center, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_move(drag_target, Some(MouseButton::Left), Modifiers::none());
+    visual_cx.simulate_mouse_up(drag_target, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let right_pane_bounds = visual_cx
+        .debug_bounds("right-sidebar-pane")
+        .expect("right-sidebar-pane bounds after drag");
+
+    let right_width_px = f32::from(right_pane_bounds.size.width);
+
+    assert!(
+        right_width_px > 1056.0,
+        "dragging split handle on 1920px window must exceed old 55% (1056px) and 720px caps, got {right_width_px}"
+    );
+    assert_eq!(
+        sidebar.read_with(visual_cx, |s, _| s.render_count()),
+        sidebar_renders_before,
+        "dragging right panel must not redraw SidebarView"
+    );
+
+    bridge.flush_db().await;
+
+    let reopened =
+        AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen persistent test bridge");
+
+    let persisted_bps = reopened
+        .hydrate_initial_state()
+        .expect("hydrate after ratio commit")
+        .persisted_app_state
+        .desktop_ui
+        .right_panel_width_bps
+        .expect("persisted ratio bps");
+
+    assert!(
+        persisted_bps > 6500,
+        "persisted ratio bps must reflect wide drag (>65%), got {persisted_bps}"
+    );
+
+    // Double-clicking the split handle resets back to the default ratio.
+    let dragged_split_center = point(
+        right_pane_bounds.origin.x - px(INSET_MARGIN * 0.5),
+        right_pane_bounds.center().y,
+    );
+
+    visual_cx.simulate_mouse_move(dragged_split_center, None, Modifiers::none());
+
+    visual_cx.simulate_event(MouseDownEvent {
+        position: dragged_split_center,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+
+    visual_cx.simulate_event(MouseUpEvent {
+        position: dragged_split_center,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 2,
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        (store.read_with(visual_cx, |s, _| s
+            .right_panel_sizing()
+            .ratio()
+            .expect("ratio after reset"))
+            - RIGHT_PANEL_DEFAULT_RATIO)
+            .abs()
+            < 0.001,
+        "double-clicking split handle must reset ratio to default"
+    );
+
+    // Commit a wide 75% ratio to exercise maximize/restore width restoration.
+    store.update(visual_cx, |s, cx| {
+        s.commit_right_panel_ratio(0.75, Some(1240.0), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let right_pane_bounds = visual_cx
+        .debug_bounds("right-sidebar-pane")
+        .expect("right-sidebar-pane bounds at 75%");
+
+    let right_width_px = f32::from(right_pane_bounds.size.width);
+
+    assert!(
+        right_width_px > 1056.0,
+        "75% ratio on 1920px window must exceed old caps, got {right_width_px}"
+    );
+
+    // 2. SideChatPane follows the global ChatWidthPreference setting and updates live.
+    let side_chat_view = view
+        .read_with(visual_cx, |v, cx| {
+            v.workspace_view()
+                .read(cx)
+                .right_sidebar()
+                .read(cx)
+                .active_side_chat_view_for_test(cx)
+        })
+        .expect("active side chat view");
+
+    let initial_pref = store.read_with(visual_cx, |s, _| s.preferences().chat_width);
+
+    assert_eq!(
+        side_chat_view.read_with(visual_cx, |v, _| v.chat_width()),
+        initial_pref
+    );
+
+    store.update(visual_cx, |s, cx| {
+        s.set_chat_width(ChatWidthPreference::Full, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        side_chat_view.read_with(visual_cx, |v, _| v.chat_width()),
+        ChatWidthPreference::Full
+    );
+
+    store.update(visual_cx, |s, cx| {
+        s.set_chat_width(ChatWidthPreference::Comfortable, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        side_chat_view.read_with(visual_cx, |v, _| v.chat_width()),
+        ChatWidthPreference::Comfortable
+    );
+
+    // 3. Clicking the top-right maximize button expands right sidebar across WorkspaceView,
+    //    hides the main topbar header, and causes zero SidebarView redraws.
+    let sidebar_renders_before_max = sidebar.read_with(visual_cx, |s, _| s.render_count());
+
+    let max_btn_bounds = visual_cx
+        .debug_bounds("right-sidebar-maximize-btn")
+        .expect("maximize button bounds");
+
+    visual_cx.simulate_click(max_btn_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        store.read_with(visual_cx, |s, _| s
+            .is_right_panel_maximized(&main_chat.chat_id)),
+        "clicking maximize button must maximize right panel"
+    );
+    assert!(
+        visual_cx.debug_bounds("topbar-main-header").is_none(),
+        "main topbar header must unmount while right panel is maximized"
+    );
+    assert_eq!(
+        sidebar.read_with(visual_cx, |s, _| s.render_count()),
+        sidebar_renders_before_max,
+        "maximizing right panel must not redraw SidebarView"
+    );
+
+    let maximized_bounds = visual_cx
+        .debug_bounds("right-sidebar-pane")
+        .expect("maximized right-sidebar-pane bounds");
+
+    assert!(
+        f32::from(maximized_bounds.size.width) > right_width_px + 250.0,
+        "maximized right panel must expand over main column (before={right_width_px}, after={})",
+        f32::from(maximized_bounds.size.width)
+    );
+
+    // 4. Collapsing the left sidebar while maximized must keep the tab strip clear of the
+    //    floating top-left cluster (no overlap).
+    store.update(visual_cx, |s, cx| s.toggle_sidebar(cx));
+    visual_cx.run_until_parked();
+
+    let left_cluster = visual_cx
+        .debug_bounds("topbar-left-cluster")
+        .expect("topbar-left-cluster bounds");
+
+    let left_inset = visual_cx
+        .debug_bounds("right-sidebar-left-inset")
+        .expect("right-sidebar-left-inset bounds");
+
+    assert!(
+        f32::from(left_inset.right()) >= f32::from(left_cluster.right()),
+        "maximized right-sidebar left inset ({}) must clear floating topbar-left-cluster ({})",
+        f32::from(left_inset.right()),
+        f32::from(left_cluster.right())
+    );
+
+    // Re-open left sidebar before testing restore.
+    store.update(visual_cx, |s, cx| s.toggle_sidebar(cx));
+    visual_cx.run_until_parked();
+
+    // 5. Clicking the maximize/restore button again restores the prior 75% split and main column.
+    let sidebar_renders_before_restore = sidebar.read_with(visual_cx, |s, _| s.render_count());
+
+    let restore_btn_bounds = visual_cx
+        .debug_bounds("right-sidebar-maximize-btn")
+        .expect("restore button bounds");
+
+    visual_cx.simulate_click(restore_btn_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        !store.read_with(visual_cx, |s, _| s
+            .is_right_panel_maximized(&main_chat.chat_id)),
+        "clicking restore button must unmaximize right panel"
+    );
+    assert!(
+        visual_cx.debug_bounds("topbar-main-header").is_some(),
+        "main topbar header must reappear after restore"
+    );
+    assert_eq!(
+        sidebar.read_with(visual_cx, |s, _| s.render_count()),
+        sidebar_renders_before_restore,
+        "restoring right panel must not redraw SidebarView"
+    );
+
+    let restored_bounds = visual_cx
+        .debug_bounds("right-sidebar-pane")
+        .expect("restored right-sidebar-pane bounds");
+
+    assert!(
+        (f32::from(restored_bounds.size.width) - right_width_px).abs() < 2.0,
+        "restored width ({}) must match prior split width ({right_width_px})",
+        f32::from(restored_bounds.size.width)
+    );
+
+    // 6. FocusOrQuoteComposer while maximized automatically restores the split so the main
+    //    composer becomes visible again.
+    store.update(visual_cx, |s, cx| {
+        s.set_right_panel_maximized(&main_chat.chat_id, true, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(store.read_with(visual_cx, |s, _| {
+        s.is_right_panel_maximized(&main_chat.chat_id)
+    }));
+
+    view.update_in(visual_cx, |main_view, window, cx| {
+        main_view.workspace_view().update(cx, |workspace, cx| {
+            workspace.focus_or_quote_composer(window, cx);
+        });
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        !store.read_with(visual_cx, |s, _| s
+            .is_right_panel_maximized(&main_chat.chat_id)),
+        "focusing main composer while maximized must auto-restore right panel"
+    );
+    assert!(visual_cx.debug_bounds("topbar-main-header").is_some());
+
+    // 7. Closing the right panel while maximized via topbar toggle resets maximized state.
+    store.update(visual_cx, |s, cx| {
+        s.set_right_panel_maximized(&main_chat.chat_id, true, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let toggle_bounds = visual_cx
+        .debug_bounds("topbar-toggle-right-sidebar")
+        .expect("topbar toggle button bounds");
+
+    visual_cx.simulate_click(toggle_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(!store.read_with(visual_cx, |s, _| s.is_right_panel_open(&main_chat.chat_id)));
+    assert!(!store.read_with(visual_cx, |s, _| {
+        s.is_right_panel_maximized(&main_chat.chat_id)
+    }));
 }

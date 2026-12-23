@@ -322,6 +322,10 @@ impl ChatView {
         turn >= latest
     }
 
+    pub fn chat_width(&self) -> ChatWidthPreference {
+        self.chat_width
+    }
+
     pub fn set_chat_width(&mut self, width: ChatWidthPreference, cx: &mut Context<Self>) {
         if self.chat_width != width {
             self.chat_width = width;

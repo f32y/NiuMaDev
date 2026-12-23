@@ -31,7 +31,11 @@ pub const SIDEBAR_MIN_WIDTH: f32 = 200.0;
 pub const SIDEBAR_MAX_WIDTH: f32 = 400.0;
 pub const RIGHT_PANEL_DEFAULT_WIDTH: f32 = 420.0;
 pub const RIGHT_PANEL_MIN_WIDTH: f32 = 300.0;
-pub const RIGHT_PANEL_MAX_WIDTH: f32 = 720.0;
+pub const MAIN_COLUMN_MIN_WIDTH: f32 = 340.0;
+pub const RIGHT_PANEL_DEFAULT_RATIO: f32 = 0.42;
+pub const RIGHT_PANEL_MIN_RATIO: f32 = 0.05;
+pub const RIGHT_PANEL_MAX_RATIO: f32 = 0.95;
+const RIGHT_PANEL_RATIO_BPS_SCALE: f32 = 10_000.0;
 pub const MAX_CACHED_BACKGROUND_VIEWS: usize = 5;
 pub const MAX_NAV_HISTORY: usize = 64;
 const PERSISTED_SIDEBAR_DEFAULT_WIDTH: u32 = 268;
@@ -39,7 +43,8 @@ const PERSISTED_SIDEBAR_MIN_WIDTH: u32 = 160;
 const PERSISTED_SIDEBAR_MAX_WIDTH: u32 = 640;
 const PERSISTED_RIGHT_PANEL_DEFAULT_WIDTH: u32 = 420;
 const PERSISTED_RIGHT_PANEL_MIN_WIDTH: u32 = 300;
-const PERSISTED_RIGHT_PANEL_MAX_WIDTH: u32 = 720;
+const PERSISTED_RIGHT_PANEL_MIN_RATIO_BPS: u16 = 500;
+const PERSISTED_RIGHT_PANEL_MAX_RATIO_BPS: u16 = 9_500;
 const CHAT_TAB_ORDER_PREFIX: &str = "chat:";
 const TERMINAL_TAB_ORDER_PREFIX: &str = "terminal:";
 
@@ -738,12 +743,122 @@ pub fn clamp_sidebar_width(width: f32) -> f32 {
     width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
 }
 
-pub fn clamp_right_panel_width(width: f32) -> f32 {
-    if !width.is_finite() {
-        return RIGHT_PANEL_DEFAULT_WIDTH;
+/// Dynamic split bounds for the workspace main column and auxiliary right panel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RightPanelSplitBounds {
+    pub split_available: f32,
+    pub min_width: f32,
+    pub max_width: f32,
+    pub default_width: f32,
+}
+
+/// Active sizing specification for the auxiliary right panel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RightPanelSizing {
+    /// Fraction of `split_available` (`0.05..=0.95`), dynamically clamped by min widths.
+    Ratio(f32),
+    /// Legacy persisted pixel width loaded from older `desktop_ui` state before ratio
+    /// persistence existed; promoted to [`Self::Ratio`] on the next user resize/reset.
+    LegacyPixels(f32),
+}
+
+impl RightPanelSizing {
+    /// Resolves the rendered width in pixels against `bounds`, preserving minimum widths on
+    /// both the main conversation column and the auxiliary right panel.
+    pub fn resolve_width(self, bounds: RightPanelSplitBounds) -> f32 {
+        let raw = match self {
+            Self::Ratio(ratio) => bounds.split_available * clamp_right_panel_ratio(ratio),
+            Self::LegacyPixels(width) => {
+                if width.is_finite() {
+                    width
+                } else {
+                    RIGHT_PANEL_DEFAULT_WIDTH
+                }
+            }
+        };
+
+        raw.clamp(bounds.min_width, bounds.max_width)
     }
 
-    width.clamp(RIGHT_PANEL_MIN_WIDTH, RIGHT_PANEL_MAX_WIDTH)
+    /// Returns whether two sizing values are indistinguishable for UI redraw deduplication.
+    pub fn approx_eq(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Ratio(a), Self::Ratio(b)) => (a - b).abs() < 0.0001,
+            (Self::LegacyPixels(a), Self::LegacyPixels(b)) => (a - b).abs() < 0.5,
+            _ => false,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn ratio(self) -> Option<f32> {
+        match self {
+            Self::Ratio(ratio) => Some(ratio),
+            Self::LegacyPixels(_) => None,
+        }
+    }
+}
+
+pub fn clamp_right_panel_ratio(ratio: f32) -> f32 {
+    if !ratio.is_finite() {
+        return RIGHT_PANEL_DEFAULT_RATIO;
+    }
+
+    ratio.clamp(RIGHT_PANEL_MIN_RATIO, RIGHT_PANEL_MAX_RATIO)
+}
+
+pub fn right_panel_ratio_to_bps(ratio: f32) -> u16 {
+    let scaled = (clamp_right_panel_ratio(ratio) * RIGHT_PANEL_RATIO_BPS_SCALE).round() as u16;
+
+    scaled.clamp(
+        PERSISTED_RIGHT_PANEL_MIN_RATIO_BPS,
+        PERSISTED_RIGHT_PANEL_MAX_RATIO_BPS,
+    )
+}
+
+pub fn right_panel_bps_to_ratio(bps: u16) -> f32 {
+    let clamped = bps.clamp(
+        PERSISTED_RIGHT_PANEL_MIN_RATIO_BPS,
+        PERSISTED_RIGHT_PANEL_MAX_RATIO_BPS,
+    );
+
+    clamp_right_panel_ratio(f32::from(clamped) / RIGHT_PANEL_RATIO_BPS_SCALE)
+}
+
+/// Resolves initial right-panel sizing from persisted `DesktopUiState`, migrating custom legacy
+/// pixel widths gracefully while letting default installations use [`RIGHT_PANEL_DEFAULT_RATIO`].
+pub fn hydrate_right_panel_sizing(
+    persisted_ratio_bps: Option<u16>,
+    legacy_width_px: u32,
+) -> RightPanelSizing {
+    if let Some(bps) = persisted_ratio_bps {
+        return RightPanelSizing::Ratio(right_panel_bps_to_ratio(bps));
+    }
+
+    if legacy_width_px != PERSISTED_RIGHT_PANEL_DEFAULT_WIDTH {
+        return RightPanelSizing::LegacyPixels((legacy_width_px as f32).max(RIGHT_PANEL_MIN_WIDTH));
+    }
+
+    RightPanelSizing::Ratio(RIGHT_PANEL_DEFAULT_RATIO)
+}
+
+/// Computes dynamic split limits from `workspace_width` (window width minus any open left
+/// sidebar and its divider).
+pub fn resolve_right_panel_split_bounds(
+    workspace_width: f32,
+    split_thickness: f32,
+    outer_right_margin: f32,
+) -> RightPanelSplitBounds {
+    let split_available = (workspace_width - split_thickness - outer_right_margin).max(0.0);
+    let min_width = RIGHT_PANEL_MIN_WIDTH;
+    let max_width = (split_available - MAIN_COLUMN_MIN_WIDTH).max(min_width);
+    let default_width = (split_available * RIGHT_PANEL_DEFAULT_RATIO).clamp(min_width, max_width);
+
+    RightPanelSplitBounds {
+        split_available,
+        min_width,
+        max_width,
+        default_width,
+    }
 }
 
 /// Resolves a persisted conversation title for UI display, falling back to the localized
@@ -836,6 +951,8 @@ pub struct DesktopUiState {
     #[serde(default = "default_right_panel_width")]
     pub right_panel_width: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_panel_width_bps: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_bounds: Option<PersistedWindowBounds>,
     #[serde(default)]
     pub onboarding_completed: bool,
@@ -853,6 +970,7 @@ impl Default for DesktopUiState {
             active_terminal_id: None,
             terminal_drawer_height: DEFAULT_TERMINAL_DRAWER_HEIGHT,
             right_panel_width: PERSISTED_RIGHT_PANEL_DEFAULT_WIDTH,
+            right_panel_width_bps: None,
             window_bounds: None,
             onboarding_completed: false,
         }
@@ -884,6 +1002,8 @@ pub struct DesktopUiStatePatch {
     pub terminal_drawer_height: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub right_panel_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_panel_width_bps: Option<u16>,
     #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
     pub window_bounds: FieldPatch<PersistedWindowBounds>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -925,10 +1045,14 @@ impl DesktopUiState {
         }
 
         if let Some(right_panel_width) = patch.right_panel_width {
-            self.right_panel_width = right_panel_width.clamp(
-                PERSISTED_RIGHT_PANEL_MIN_WIDTH,
-                PERSISTED_RIGHT_PANEL_MAX_WIDTH,
-            );
+            self.right_panel_width = right_panel_width.max(PERSISTED_RIGHT_PANEL_MIN_WIDTH);
+        }
+
+        if let Some(right_panel_width_bps) = patch.right_panel_width_bps {
+            self.right_panel_width_bps = Some(right_panel_width_bps.clamp(
+                PERSISTED_RIGHT_PANEL_MIN_RATIO_BPS,
+                PERSISTED_RIGHT_PANEL_MAX_RATIO_BPS,
+            ));
         }
 
         patch.window_bounds.apply_to(&mut self.window_bounds);
@@ -961,7 +1085,11 @@ pub(super) fn normalize_workspace_path_key(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{DesktopUiState, DesktopUiStatePatch};
+    use super::{
+        DesktopUiState, DesktopUiStatePatch, MAIN_COLUMN_MIN_WIDTH, RIGHT_PANEL_DEFAULT_RATIO,
+        RIGHT_PANEL_MIN_WIDTH, RightPanelSizing, hydrate_right_panel_sizing,
+        resolve_right_panel_split_bounds, right_panel_bps_to_ratio, right_panel_ratio_to_bps,
+    };
 
     #[test]
     fn desktop_ui_onboarding_completed_defaults_false_and_patches() {
@@ -988,5 +1116,86 @@ mod tests {
             serde_json::from_value(legacy_json).expect("deserialize legacy desktop ui");
 
         assert!(!legacy.onboarding_completed);
+    }
+
+    #[test]
+    fn right_panel_split_bounds_remove_hard_caps_and_preserve_min_widths() {
+        // 2560px monitor with 246px left sidebar open -> workspace_width = 2314px.
+        let wide = resolve_right_panel_split_bounds(2314.0, 8.0, 8.0);
+
+        assert!((wide.split_available - 2298.0).abs() < 0.01);
+        assert!((wide.min_width - RIGHT_PANEL_MIN_WIDTH).abs() < 0.01);
+        assert!((wide.max_width - (2298.0 - MAIN_COLUMN_MIN_WIDTH)).abs() < 0.01);
+        assert!(wide.max_width > 720.0);
+        assert!(wide.max_width > 2560.0 * 0.55);
+
+        let at_75 = RightPanelSizing::Ratio(0.75).resolve_width(wide);
+
+        assert!((at_75 - 2298.0 * 0.75).abs() < 0.5);
+        assert!(wide.split_available - at_75 >= MAIN_COLUMN_MIN_WIDTH);
+
+        // Extreme ratios clamp to preserve minimum widths on both sides.
+        assert_eq!(
+            RightPanelSizing::Ratio(0.95).resolve_width(wide),
+            wide.max_width
+        );
+        assert_eq!(
+            RightPanelSizing::Ratio(0.05).resolve_width(wide),
+            wide.min_width
+        );
+
+        // Narrow workspace degrades safely without panicking or inverting min/max.
+        let narrow = resolve_right_panel_split_bounds(474.0, 8.0, 8.0);
+
+        assert_eq!(narrow.max_width, narrow.min_width);
+        assert_eq!(
+            RightPanelSizing::Ratio(0.80).resolve_width(narrow),
+            RIGHT_PANEL_MIN_WIDTH
+        );
+    }
+
+    #[test]
+    fn desktop_ui_right_panel_ratio_persists_and_migrates_legacy_width() {
+        // Default legacy state (420px, no ratio) adopts the default responsive ratio.
+        assert_eq!(
+            hydrate_right_panel_sizing(None, 420),
+            RightPanelSizing::Ratio(RIGHT_PANEL_DEFAULT_RATIO)
+        );
+
+        // Customized legacy pixel state preserves the user's pixel width until resized.
+        assert_eq!(
+            hydrate_right_panel_sizing(None, 640),
+            RightPanelSizing::LegacyPixels(640.0)
+        );
+
+        // Ratio patch persists beyond 720px and clamps bps cleanly to [500, 9500].
+        let mut ui = DesktopUiState::default();
+
+        ui.apply_patch(DesktopUiStatePatch {
+            right_panel_width: Some(1520),
+            right_panel_width_bps: Some(right_panel_ratio_to_bps(0.76)),
+            ..DesktopUiStatePatch::default()
+        });
+
+        assert_eq!(ui.right_panel_width, 1520);
+        assert_eq!(ui.right_panel_width_bps, Some(7600));
+        assert_eq!(
+            hydrate_right_panel_sizing(ui.right_panel_width_bps, ui.right_panel_width),
+            RightPanelSizing::Ratio(right_panel_bps_to_ratio(7600))
+        );
+
+        ui.apply_patch(DesktopUiStatePatch {
+            right_panel_width_bps: Some(9999),
+            ..DesktopUiStatePatch::default()
+        });
+
+        assert_eq!(ui.right_panel_width_bps, Some(9500));
+
+        ui.apply_patch(DesktopUiStatePatch {
+            right_panel_width_bps: Some(10),
+            ..DesktopUiStatePatch::default()
+        });
+
+        assert_eq!(ui.right_panel_width_bps, Some(500));
     }
 }

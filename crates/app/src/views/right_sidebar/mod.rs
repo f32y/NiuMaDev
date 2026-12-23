@@ -11,22 +11,24 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Anchor, AnyWindowHandle, AppContext, Context, Entity, EventEmitter, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea, div, point, px,
+    Anchor, AnimationExt, AnyWindowHandle, AppContext, Context, Entity, EventEmitter, FocusHandle,
+    FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
+    SharedString, SpringAnimation, SpringPlayback, StatefulInteractiveElement, Styled,
+    Subscription, Window, WindowControlArea, div, point, px,
 };
 use nmd_base::id::ChatId;
 use nmd_chat_ui::ChatViewEvent;
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::state::FrameRateLimit;
 use nmd_ui::{
-    ActiveTheme, Button, ButtonVariant, ContextMenuItem, DotPulseSpinner, Icon, IconButton,
-    IconName, InsetCanvas, PopoverMenu, Theme, UiSize, tooltip_text,
+    ActiveTheme, Button, ButtonVariant, CollapsiblePaneMotion, ContextMenuItem, DotPulseSpinner,
+    Icon, IconButton, IconName, InsetCanvas, PopoverMenu, ResizableSplit, Theme, UiSize,
+    tooltip_text,
 };
 
 use self::side_chat_pane::{SideChatPane, SideChatPaneEvent, SideChatPaneInit};
 use super::settings_helpers::OverlayToastExt;
-use super::topbar_view::topbar_right_cluster_reserve_px;
+use super::topbar_view::{topbar_left_cluster_width_px, topbar_right_cluster_reserve_px};
 use super::{INSET_MARGIN, ShellOverlayState};
 use crate::app_state::{AppState, AuxTab, AuxTabKind, ChatRightPanelState, SideChatEntry};
 use crate::window::TITLEBAR_HEIGHT;
@@ -55,12 +57,16 @@ pub(crate) struct RightSidebarPane {
     parent_chat: Option<ParentChatContext>,
     panel_state: ChatRightPanelState,
     last_right_panel_revision: u64,
+    sidebar_open: bool,
+    sidebar_width_px: u32,
+    last_sidebar_width_revision: u64,
+    animate_left_inset: bool,
     side_panes: HashMap<ChatId, HostedSideChat>,
     pending_prompts: HashMap<ChatId, String>,
     pending_quotes: HashMap<ChatId, Vec<String>>,
     window_handle: AnyWindowHandle,
     window_visible: bool,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     is_fullscreen: bool,
     display_refresh_interval: Option<Duration>,
     frame_rate_limit: FrameRateLimit,
@@ -76,10 +82,22 @@ impl RightSidebarPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (last_right_panel_revision, frame_rate_limit) = {
+        let (
+            last_right_panel_revision,
+            sidebar_open,
+            sidebar_width_px,
+            last_sidebar_width_revision,
+            frame_rate_limit,
+        ) = {
             let s = store.read(cx);
 
-            (s.right_panel_revision(), s.preferences().frame_rate_limit)
+            (
+                s.right_panel_revision(),
+                s.sidebar_open(),
+                s.sidebar_width().round() as u32,
+                s.sidebar_width_revision(),
+                s.preferences().frame_rate_limit,
+            )
         };
 
         let store_sub = cx.observe(&store, |this, _store, cx| {
@@ -89,10 +107,13 @@ impl RightSidebarPane {
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
         let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
 
-        #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+        #[cfg_attr(
+            not(any(target_os = "windows", target_os = "macos")),
+            allow(unused_mut)
+        )]
         let mut subscriptions = vec![store_sub, theme_sub, locale_sub];
 
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         let is_fullscreen = {
             let is_fullscreen = window.is_fullscreen();
 
@@ -117,12 +138,16 @@ impl RightSidebarPane {
             parent_chat: None,
             panel_state: ChatRightPanelState::default(),
             last_right_panel_revision,
+            sidebar_open,
+            sidebar_width_px,
+            last_sidebar_width_revision,
+            animate_left_inset: false,
             side_panes: HashMap::new(),
             pending_prompts: HashMap::new(),
             pending_quotes: HashMap::new(),
             window_handle: window.window_handle(),
             window_visible: window.is_visible(),
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
             is_fullscreen,
             display_refresh_interval: window.refresh_interval(cx),
             frame_rate_limit,
@@ -158,6 +183,16 @@ impl RightSidebarPane {
             .unwrap_or_default();
 
         self.last_right_panel_revision = self.store.read(cx).right_panel_revision();
+
+        if next_state.maximized {
+            let s = self.store.read(cx);
+
+            self.sidebar_open = s.sidebar_open();
+            self.sidebar_width_px = s.sidebar_width().round() as u32;
+            self.last_sidebar_width_revision = s.sidebar_width_revision();
+        }
+
+        self.animate_left_inset = false;
 
         if self.panel_state != next_state {
             self.panel_state = next_state;
@@ -271,6 +306,30 @@ impl RightSidebarPane {
         false
     }
 
+    pub(crate) fn open_active_side_find(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.sync_from_store_if_needed(cx);
+
+        let Some(active_id) = self.panel_state.active_side_chat_id().cloned() else {
+            return false;
+        };
+
+        let Some(hosted) = self.side_panes.get(&active_id) else {
+            return false;
+        };
+
+        let pane = hosted.pane.clone();
+
+        pane.update(cx, |pane, cx| {
+            pane.open_find(window, cx);
+        });
+
+        true
+    }
+
     pub(crate) fn contains_focused(&self, window: &Window, cx: &gpui::App) -> bool {
         self.panel_state
             .active_side_chat_id()
@@ -360,24 +419,66 @@ impl RightSidebarPane {
 
     fn sync_from_store_if_needed(&mut self, cx: &mut Context<Self>) {
         let rev = self.store.read(cx).right_panel_revision();
+        let was_maximized = self.panel_state.maximized;
 
-        if rev == self.last_right_panel_revision {
-            return;
+        let mut changed = false;
+
+        if rev != self.last_right_panel_revision {
+            self.last_right_panel_revision = rev;
+
+            let next_state = self
+                .parent_chat
+                .as_ref()
+                .map(|parent| self.store.read(cx).right_panel_state(&parent.chat_id))
+                .unwrap_or_default();
+
+            if self.panel_state != next_state {
+                self.panel_state = next_state;
+
+                self.reconcile_hosted_panes(cx);
+
+                changed = true;
+            }
         }
 
-        self.last_right_panel_revision = rev;
+        if self.panel_state.maximized {
+            let (sidebar_open, sidebar_width_px, sidebar_width_rev) = {
+                let s = self.store.read(cx);
 
-        let next_state = self
-            .parent_chat
-            .as_ref()
-            .map(|parent| self.store.read(cx).right_panel_state(&parent.chat_id))
-            .unwrap_or_default();
+                (
+                    s.sidebar_open(),
+                    s.sidebar_width().round() as u32,
+                    s.sidebar_width_revision(),
+                )
+            };
 
-        if self.panel_state != next_state {
-            self.panel_state = next_state;
+            if !was_maximized {
+                self.sidebar_open = sidebar_open;
+                self.sidebar_width_px = sidebar_width_px;
+                self.last_sidebar_width_revision = sidebar_width_rev;
+                self.animate_left_inset = false;
+            } else {
+                if self.sidebar_open != sidebar_open {
+                    self.sidebar_open = sidebar_open;
+                    self.animate_left_inset = true;
+                    changed = true;
+                }
 
-            self.reconcile_hosted_panes(cx);
+                if sidebar_width_rev != self.last_sidebar_width_revision {
+                    self.last_sidebar_width_revision = sidebar_width_rev;
 
+                    if self.sidebar_width_px != sidebar_width_px {
+                        self.sidebar_width_px = sidebar_width_px;
+                        self.animate_left_inset = false;
+                        changed = true;
+                    }
+                }
+            }
+        } else if was_maximized {
+            self.animate_left_inset = false;
+        }
+
+        if changed {
             cx.notify();
         }
     }
@@ -767,20 +868,94 @@ impl RightSidebarPane {
             right_actions = right_actions.child(history_menu);
         }
 
+        if let Some(parent_id_max) = parent_id {
+            let is_maximized = self.panel_state.maximized;
+            let store_max = self.store.clone();
+
+            let max_icon = if is_maximized {
+                IconName::Minimize2
+            } else {
+                IconName::Maximize2
+            };
+
+            let max_tip = if is_maximized {
+                tr!(cx, "side_chat.restore_panel")
+            } else {
+                tr!(cx, "side_chat.maximize_panel")
+            };
+
+            right_actions = right_actions.child(
+                div()
+                    .id("right-sidebar-maximize-btn")
+                    .debug_selector(|| "right-sidebar-maximize-btn".to_string())
+                    .child(
+                        IconButton::new("right-sidebar-maximize-icon", max_icon)
+                            .size(UiSize::Xs)
+                            .ghost()
+                            .tooltip(tooltip_text(max_tip))
+                            .on_click(move |_ev, _window, cx| {
+                                cx.stop_propagation();
+
+                                store_max.update(cx, |store, cx| {
+                                    store.toggle_right_panel_maximized(&parent_id_max, cx);
+                                });
+                            }),
+                    ),
+            );
+        }
+
+        let left_inset_target = if self.panel_state.maximized {
+            let occupied_left = if self.sidebar_open {
+                self.sidebar_width_px as f32 + f32::from(ResizableSplit::DEFAULT_THICKNESS)
+            } else {
+                0.0
+            };
+
+            px((topbar_left_cluster_width_px(window) - occupied_left).max(0.0) + 8.0)
+        } else {
+            px(4.0)
+        };
+
+        let left_inset_playback = if self.animate_left_inset {
+            SpringPlayback::Running
+        } else {
+            SpringPlayback::Completed
+        };
+
+        let left_spacer = div()
+            .debug_selector(|| "right-sidebar-left-inset".to_string())
+            .h_full()
+            .flex_shrink_0()
+            .with_spring(
+                "right-sidebar-left-inset-spring",
+                SpringAnimation::new(CollapsiblePaneMotion::DEFAULT_SPRING)
+                    .to(left_inset_target)
+                    .with_epsilon(0.5)
+                    .playback(left_inset_playback),
+                |spacer, current_width: Pixels| spacer.w(current_width.max(px(0.0))),
+            );
+
         let right_reserve = (topbar_right_cluster_reserve_px(true, window) - INSET_MARGIN).max(4.0);
 
         let mut strip = div()
             .debug_selector(|| "right-sidebar-tab-strip".to_string())
             .flex()
             .items_center()
-            .justify_between()
-            .gap(px(4.0))
             .h(px(TITLEBAR_HEIGHT))
-            .pl(px(4.0))
             .pr(px(right_reserve))
             .flex_shrink_0()
-            .child(tabs_row)
-            .child(right_actions);
+            .child(left_spacer)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(4.0))
+                    .child(tabs_row)
+                    .child(right_actions),
+            );
 
         if cfg!(any(target_os = "macos", target_os = "windows")) {
             strip = strip.window_control_area(WindowControlArea::Drag);

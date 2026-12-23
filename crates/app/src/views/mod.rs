@@ -853,6 +853,12 @@ impl MainView {
             return;
         };
 
+        if self.store.read(cx).is_right_panel_maximized(&chat_id) {
+            self.store.update(cx, |store, cx| {
+                store.set_right_panel_maximized(&chat_id, false, cx);
+            });
+        }
+
         if let Err(err) = self
             .store
             .update(cx, |store, cx| store.toggle_chat_drawer(&chat_id, cx))
@@ -1014,6 +1020,12 @@ impl MainView {
     }
 
     fn restore_default_focus(&self, window: &mut Window, cx: &mut App) {
+        if self.workspace_view.update(cx, |workspace, cx| {
+            workspace.focus_active_side_input_if_maximized(window, cx)
+        }) {
+            return;
+        }
+
         let workspace = self.workspace_view.read(cx);
 
         if workspace.can_focus_composer_on_interaction(cx) {

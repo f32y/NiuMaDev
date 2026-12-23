@@ -6,11 +6,11 @@ pub use self::models::MAX_CACHED_BACKGROUND_VIEWS;
 pub use self::models::{
     ActiveSurface, BackgroundViewLru, ChatActivitySummary, ChatSummary, DESKTOP_UI_STATE_KEY,
     DesktopUiState, DesktopUiStatePatch, NavHistory, NavTarget, PersistedAppState,
-    RIGHT_PANEL_DEFAULT_WIDTH, RIGHT_PANEL_MAX_WIDTH, RIGHT_PANEL_MIN_WIDTH, ResolvedTabSlot,
-    SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, TerminalRuntimeState,
-    TerminalSummary, WorkspaceTabRef, clamp_right_panel_width, clamp_sidebar_width,
-    display_chat_title, format_relative_time, is_chat_busy, next_relative_time_refresh_delay_ms,
-    relative_time_bucket, resolve_workspace_tab_slots, resolve_workspace_tabs,
+    RIGHT_PANEL_DEFAULT_RATIO, ResolvedTabSlot, RightPanelSizing, SIDEBAR_DEFAULT_WIDTH,
+    SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, TerminalRuntimeState, TerminalSummary, WorkspaceTabRef,
+    clamp_sidebar_width, display_chat_title, format_relative_time, is_chat_busy,
+    next_relative_time_refresh_delay_ms, relative_time_bucket, resolve_right_panel_split_bounds,
+    resolve_workspace_tab_slots, resolve_workspace_tabs,
 };
 #[cfg(test)]
 pub use self::right_panel::AuxTabId;
@@ -72,7 +72,7 @@ use uuid::Uuid;
 
 use self::models::{
     apply_workspace_tab_order, clamp_terminal_drawer_height, count_closable_workspace_tabs,
-    normalize_workspace_path_key, partition_pinned_first,
+    hydrate_right_panel_sizing, normalize_workspace_path_key, partition_pinned_first,
 };
 use self::theme_locale::{
     contrast_from_preference, initial_system_locale, resolve_theme_from_file,
@@ -357,7 +357,7 @@ pub struct AppState {
     active_surface: ActiveSurface,
     sidebar_open: bool,
     sidebar_width: f32,
-    right_panel_width: f32,
+    right_panel_sizing: RightPanelSizing,
     right_panels: HashMap<ChatId, ChatRightPanelState>,
     drafts: HashMap<ChatId, StoredComposerDraft>,
     nav_history: NavHistory,
@@ -468,7 +468,10 @@ impl AppState {
         let sidebar_open = !ui_state.sidebar_collapsed;
 
         let sidebar_width = clamp_sidebar_width(ui_state.sidebar_width as f32);
-        let right_panel_width = clamp_right_panel_width(ui_state.right_panel_width as f32);
+
+        let right_panel_sizing =
+            hydrate_right_panel_sizing(ui_state.right_panel_width_bps, ui_state.right_panel_width);
+
         let terminal_drawer_height = clamp_terminal_drawer_height(ui_state.terminal_drawer_height);
         let window_bounds = ui_state.window_bounds;
 
@@ -640,7 +643,7 @@ impl AppState {
             active_surface: ActiveSurface::Workspace,
             sidebar_open,
             sidebar_width,
-            right_panel_width,
+            right_panel_sizing,
             right_panels: HashMap::new(),
             drafts,
             nav_history: NavHistory::new(initial_target),
@@ -904,12 +907,10 @@ impl AppState {
         self.active_surface
     }
 
-    #[cfg(test)]
     pub fn sidebar_open(&self) -> bool {
         self.sidebar_open
     }
 
-    #[cfg(test)]
     pub fn sidebar_width(&self) -> f32 {
         self.sidebar_width
     }
@@ -2639,25 +2640,69 @@ mod tests {
             );
         });
 
-        // Width drags advance only right_panel_width_revision and deduplicate identical values.
+        // Ratio drags advance only right_panel_width_revision and deduplicate identical values.
         store.update(cx, |s, cx| {
-            s.set_right_panel_width_live(480.0, cx);
+            s.set_right_panel_ratio_live(0.68, cx);
         });
 
         let width_rev_after_drag = store.read_with(cx, |s, _| {
             assert_eq!(s.data_revision(), base_data);
             assert_eq!(s.right_panel_width_revision(), base_right_width_rev + 1);
-            assert!((s.right_panel_width() - 480.0).abs() < 0.5);
+            assert!((s.right_panel_sizing().ratio().expect("ratio sizing") - 0.68).abs() < 0.001);
 
             s.right_panel_width_revision()
         });
 
         store.update(cx, |s, cx| {
-            s.set_right_panel_width_live(480.0, cx);
+            s.set_right_panel_ratio_live(0.68, cx);
         });
 
         store.read_with(cx, |s, _| {
             assert_eq!(s.right_panel_width_revision(), width_rev_after_drag);
+        });
+
+        // Maximizing/restoring isolates to right_panel_revision and resets when closing the panel.
+        let rev_before_max = store.read_with(cx, |s, _| s.right_panel_revision());
+
+        store.update(cx, |s, cx| {
+            s.toggle_right_panel_maximized(&main_chat.chat_id, cx);
+        });
+
+        store.read_with(cx, |s, _| {
+            assert!(s.is_right_panel_maximized(&main_chat.chat_id));
+            assert_eq!(s.data_revision(), base_data);
+            assert_eq!(s.settings_revision(), base_settings);
+            assert_eq!(s.chats_catalog_revision(), base_catalog);
+            assert_eq!(s.feed_revision(), base_feed);
+            assert_eq!(s.right_panel_revision(), rev_before_max + 1);
+        });
+
+        store.update(cx, |s, cx| {
+            s.set_right_panel_open(&main_chat.chat_id, false, cx);
+        });
+
+        store.read_with(cx, |s, _| {
+            assert!(!s.is_right_panel_open(&main_chat.chat_id));
+            assert!(!s.is_right_panel_maximized(&main_chat.chat_id));
+        });
+
+        // Maximizing while closed opens and maximizes in one mutation, then restores cleanly.
+        store.update(cx, |s, cx| {
+            s.set_right_panel_maximized(&main_chat.chat_id, true, cx);
+        });
+
+        store.read_with(cx, |s, _| {
+            assert!(s.is_right_panel_open(&main_chat.chat_id));
+            assert!(s.is_right_panel_maximized(&main_chat.chat_id));
+        });
+
+        store.update(cx, |s, cx| {
+            s.toggle_right_panel_maximized(&main_chat.chat_id, cx);
+        });
+
+        store.read_with(cx, |s, _| {
+            assert!(s.is_right_panel_open(&main_chat.chat_id));
+            assert!(!s.is_right_panel_maximized(&main_chat.chat_id));
         });
 
         // Runtime status updates deduplicate identical values and stay off data_revision.

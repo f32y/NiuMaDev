@@ -16,7 +16,9 @@ use nmd_chat_ui::{
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ChatPatch, ChatPhase, StoredComposerDraft, ViewSlots};
-use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
+use nmd_protocol::state::{
+    CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference, FrameRateLimit,
+};
 use nmd_storage::preferences::SendShortcut;
 use nmd_ui::{
     ActiveTheme, Button, ButtonVariant, Disableable, DotPulseSpinner, Icon, IconButton, IconName,
@@ -71,6 +73,7 @@ pub(crate) struct SideChatPane {
     confirming_delete: bool,
     promoting: bool,
     send_shortcut: SendShortcut,
+    chat_width: ChatWidthPreference,
     last_settings_revision: u64,
     window_handle: AnyWindowHandle,
     window_visible: bool,
@@ -91,6 +94,7 @@ impl SideChatPane {
         let (
             bridge,
             send_shortcut,
+            chat_width,
             auto_load_external_images,
             last_settings_revision,
             initial_draft,
@@ -100,6 +104,7 @@ impl SideChatPane {
             (
                 s.runtime().clone(),
                 s.preferences().send_shortcut,
+                s.preferences().chat_width,
                 s.preferences().auto_load_external_images,
                 s.settings_revision(),
                 s.draft_for_chat(&init.entry.chat_id)
@@ -114,12 +119,7 @@ impl SideChatPane {
         let chat_host = ChatTranscriptHost::new(cx);
 
         let chat_view = cx.new(|cx| {
-            let mut view = ChatView::new(
-                chat_id.clone(),
-                init.workspace_name,
-                ChatWidthPreference::Wide,
-                cx,
-            );
+            let mut view = ChatView::new(chat_id.clone(), init.workspace_name, chat_width, cx);
 
             view.set_workspace_root(init.workspace_root);
             view.set_image_loader(image_loader);
@@ -263,12 +263,13 @@ impl SideChatPane {
         );
 
         let store_sub = cx.observe(&store, |this, store, cx| {
-            let (settings_rev, next_shortcut, next_auto_load_external_images) = {
+            let (settings_rev, next_shortcut, next_chat_width, next_auto_load_external_images) = {
                 let s = store.read(cx);
 
                 (
                     s.settings_revision(),
                     s.preferences().send_shortcut,
+                    s.preferences().chat_width,
                     s.preferences().auto_load_external_images,
                 )
             };
@@ -285,6 +286,16 @@ impl SideChatPane {
                 this.input.update(cx, |input, cx| {
                     input.set_submit_shortcut(map_submit_shortcut(next_shortcut), cx);
                 });
+            }
+
+            if this.chat_width != next_chat_width {
+                this.chat_width = next_chat_width;
+
+                this.chat_view.update(cx, |view, cx| {
+                    view.set_chat_width(next_chat_width, cx);
+                });
+
+                cx.notify();
             }
 
             this.chat_view.update(cx, |view, cx| {
@@ -333,6 +344,7 @@ impl SideChatPane {
             confirming_delete: false,
             promoting: false,
             send_shortcut,
+            chat_width,
             last_settings_revision,
             window_handle: init.window_handle,
             window_visible: init.window_visible,
@@ -1200,15 +1212,19 @@ impl SideChatPane {
                 .child(Icon::new(IconName::ArrowUp).size(px(14.0)).color(fg))
         };
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .px(px(10.0))
-            .py(px(8.0))
-            .flex_shrink_0()
-            .border_t_1()
-            .border_color(theme.border_subtle)
+        let mut column = div().flex().flex_col().gap(px(6.0)).w_full().mx_auto();
+
+        match self.chat_width {
+            ChatWidthPreference::Comfortable => {
+                column = column.max_w(px(CHAT_WIDTH_COMFORTABLE_PX as f32));
+            }
+            ChatWidthPreference::Wide => {
+                column = column.max_w(px(CHAT_WIDTH_WIDE_PX as f32));
+            }
+            ChatWidthPreference::Full => {}
+        }
+
+        column = column
             .child(self.prompt_cards.clone())
             .when_some(self.last_error.clone(), |el, err| {
                 el.child(
@@ -1238,7 +1254,17 @@ impl SideChatPane {
                     .border_color(theme.border_subtle)
                     .child(div().flex_1().min_w_0().child(self.input.clone()))
                     .child(action_btn),
-            )
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .px(px(10.0))
+            .py(px(8.0))
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(theme.border_subtle)
+            .child(column)
     }
 }
 

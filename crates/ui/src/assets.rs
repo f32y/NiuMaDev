@@ -90,6 +90,8 @@ define_svg_enum!(
     LoaderCircle => "loader-circle",
     Lock => "lock",
     Mail => "mail",
+    Maximize2 => "maximize-2",
+    Minimize2 => "minimize-2",
     Minus => "minus",
     Monitor => "monitor",
     Moon => "moon",

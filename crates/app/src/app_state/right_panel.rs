@@ -16,7 +16,10 @@ use nmd_protocol::provider::ProviderKind;
 use nmd_storage::records::ChatRecord;
 
 use super::AppState;
-use super::models::{ChatSummary, DesktopUiStatePatch, clamp_right_panel_width};
+use super::models::{
+    ChatSummary, DesktopUiStatePatch, RightPanelSizing, clamp_right_panel_ratio,
+    right_panel_ratio_to_bps,
+};
 
 /// Stable identifier for a tab hosted inside a chat's auxiliary right panel.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -112,6 +115,7 @@ impl SideChatEntry {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChatRightPanelState {
     pub open: bool,
+    pub maximized: bool,
     pub open_tabs: Vec<AuxTab>,
     pub active_tab: Option<AuxTabId>,
     pub side_chats: Vec<SideChatEntry>,
@@ -176,14 +180,20 @@ impl AppState {
         self.right_panel_width_revision
     }
 
-    pub fn right_panel_width(&self) -> f32 {
-        self.right_panel_width
+    pub fn right_panel_sizing(&self) -> RightPanelSizing {
+        self.right_panel_sizing
     }
 
     pub fn is_right_panel_open(&self, parent_chat_id: &ChatId) -> bool {
         self.right_panels
             .get(parent_chat_id)
             .is_some_and(|panel| panel.open)
+    }
+
+    pub fn is_right_panel_maximized(&self, parent_chat_id: &ChatId) -> bool {
+        self.right_panels
+            .get(parent_chat_id)
+            .is_some_and(|panel| panel.open && panel.maximized)
     }
 
     pub fn right_panel_state(&self, parent_chat_id: &ChatId) -> ChatRightPanelState {
@@ -193,27 +203,36 @@ impl AppState {
             .unwrap_or_default()
     }
 
-    pub fn set_right_panel_width_live(&mut self, width: f32, cx: &mut Context<Self>) {
-        let clamped = clamp_right_panel_width(width);
+    pub fn set_right_panel_ratio_live(&mut self, ratio: f32, cx: &mut Context<Self>) {
+        let next = RightPanelSizing::Ratio(clamp_right_panel_ratio(ratio));
 
-        if (self.right_panel_width - clamped).abs() < 0.5 {
+        if self.right_panel_sizing.approx_eq(next) {
             return;
         }
 
-        self.right_panel_width = clamped;
+        self.right_panel_sizing = next;
         self.right_panel_width_revision = self.right_panel_width_revision.wrapping_add(1);
 
         self.notify_layout_only_if_visible(cx);
     }
 
-    pub fn commit_right_panel_width(&mut self, width: f32, cx: &mut Context<Self>) {
-        let clamped = clamp_right_panel_width(width);
-        let changed = (self.right_panel_width - clamped).abs() >= 0.5;
+    pub fn commit_right_panel_ratio(
+        &mut self,
+        ratio: f32,
+        width_hint_px: Option<f32>,
+        cx: &mut Context<Self>,
+    ) {
+        let clamped = clamp_right_panel_ratio(ratio);
+        let next = RightPanelSizing::Ratio(clamped);
+        let changed = !self.right_panel_sizing.approx_eq(next);
 
-        self.right_panel_width = clamped;
+        self.right_panel_sizing = next;
 
         self.persist_desktop_ui(DesktopUiStatePatch {
-            right_panel_width: Some(clamped.round() as u32),
+            right_panel_width: width_hint_px
+                .filter(|width| width.is_finite() && *width > 0.0)
+                .map(|width| width.round() as u32),
+            right_panel_width_bps: Some(right_panel_ratio_to_bps(clamped)),
             ..DesktopUiStatePatch::default()
         });
 
@@ -232,9 +251,12 @@ impl AppState {
     ) {
         let panel = self.right_panels.entry(parent_chat_id.clone()).or_default();
 
-        let changed = panel.open != open;
+        let next_maximized = if open { panel.maximized } else { false };
+
+        let changed = panel.open != open || panel.maximized != next_maximized;
 
         panel.open = open;
+        panel.maximized = next_maximized;
 
         if open {
             self.ensure_side_chats_loaded(parent_chat_id, cx);
@@ -249,6 +271,41 @@ impl AppState {
         let next_open = !self.is_right_panel_open(parent_chat_id);
 
         self.set_right_panel_open(parent_chat_id, next_open, cx);
+    }
+
+    pub fn set_right_panel_maximized(
+        &mut self,
+        parent_chat_id: &ChatId,
+        maximized: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = self.right_panels.entry(parent_chat_id.clone()).or_default();
+
+        let next_open = if maximized { true } else { panel.open };
+
+        let next_maximized = next_open && maximized;
+        let changed = panel.open != next_open || panel.maximized != next_maximized;
+
+        panel.open = next_open;
+        panel.maximized = next_maximized;
+
+        if next_open {
+            self.ensure_side_chats_loaded(parent_chat_id, cx);
+        }
+
+        if changed {
+            self.notify_right_panel_only(cx);
+        }
+    }
+
+    pub fn toggle_right_panel_maximized(
+        &mut self,
+        parent_chat_id: &ChatId,
+        cx: &mut Context<Self>,
+    ) {
+        let next_maximized = !self.is_right_panel_maximized(parent_chat_id);
+
+        self.set_right_panel_maximized(parent_chat_id, next_maximized, cx);
     }
 
     /// Loads persisted `ChatKind::Side` records for `parent_chat_id` once on demand.
@@ -330,6 +387,10 @@ impl AppState {
                 let side_id = entry.chat_id.clone();
                 let tab = AuxTab::side_chat(side_id.clone());
                 let panel = this.right_panels.entry(parent_id.clone()).or_default();
+
+                panel
+                    .side_chats
+                    .retain(|existing| existing.chat_id != side_id);
 
                 panel.side_chats.insert(0, entry.clone());
                 panel.open_tabs.push(tab);
@@ -472,6 +533,10 @@ impl AppState {
                 if let Some(panel) = this.right_panels.get_mut(&parent_id) {
                     panel.remove_open_tab(&AuxTabId::SideChat(side_id.clone()));
                     panel.side_chats.retain(|entry| entry.chat_id != side_id);
+
+                    if panel.open_tabs.is_empty() {
+                        panel.maximized = false;
+                    }
                 }
 
                 this.right_panel_revision = this.right_panel_revision.wrapping_add(1);
