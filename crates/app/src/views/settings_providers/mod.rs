@@ -221,7 +221,11 @@ impl ProvidersSettingsPanel {
         let mut last_revs = {
             let s = store.read(cx);
 
-            (s.settings_revision(), s.provider_model_notices_revision())
+            (
+                s.settings_revision(),
+                s.provider_model_notices_revision(),
+                s.provider_status_revision(),
+            )
         };
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
@@ -236,7 +240,11 @@ impl ProvidersSettingsPanel {
             let revs = {
                 let s = store.read(cx);
 
-                (s.settings_revision(), s.provider_model_notices_revision())
+                (
+                    s.settings_revision(),
+                    s.provider_model_notices_revision(),
+                    s.provider_status_revision(),
+                )
             };
 
             if revs == last_revs {

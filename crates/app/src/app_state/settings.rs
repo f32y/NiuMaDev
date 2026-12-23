@@ -1097,31 +1097,68 @@ impl AppState {
         })
     }
 
-    pub fn apply_provider_status(
-        &mut self,
-        snapshot: ProviderStatusSnapshot,
-        cx: &mut Context<Self>,
-    ) {
+    fn apply_provider_status_inner(&mut self, snapshot: ProviderStatusSnapshot) -> (bool, bool) {
+        let mut models_changed = false;
+
         if let Some(models) = &snapshot.discovered_models
             && !models.is_empty()
+            && self.provider_model_caches.get(&snapshot.provider_id) != Some(models)
         {
             self.provider_model_caches
                 .insert(snapshot.provider_id.clone(), models.clone());
 
-            self.providers_revision = self.providers_revision.wrapping_add(1);
+            models_changed = true;
         }
 
-        self.providers_last_checked_ms = Some(
+        let next_checked = Some(
             self.providers_last_checked_ms
                 .map_or(snapshot.checked_at_ms, |prev| {
                     prev.max(snapshot.checked_at_ms)
                 }),
         );
 
-        self.provider_statuses
-            .insert(snapshot.provider_id.clone(), snapshot);
+        let checked_changed = self.providers_last_checked_ms != next_checked;
 
-        self.notify_changed(StateChange::SETTINGS, cx);
+        self.providers_last_checked_ms = next_checked;
+
+        let status_changed = self.provider_statuses.get(&snapshot.provider_id) != Some(&snapshot);
+
+        if status_changed {
+            self.provider_statuses
+                .insert(snapshot.provider_id.clone(), snapshot);
+        }
+
+        (models_changed, status_changed || checked_changed)
+    }
+
+    fn emit_provider_status_update(
+        &mut self,
+        models_changed: bool,
+        status_changed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if models_changed {
+            self.providers_revision = self.providers_revision.wrapping_add(1);
+        }
+
+        let change = match (models_changed, status_changed) {
+            (true, true) => StateChange::SETTINGS.union(StateChange::PROVIDER_STATUS),
+            (true, false) => StateChange::SETTINGS,
+            (false, true) => StateChange::PROVIDER_STATUS,
+            (false, false) => return,
+        };
+
+        self.notify_changed(change, cx);
+    }
+
+    pub fn apply_provider_status(
+        &mut self,
+        snapshot: ProviderStatusSnapshot,
+        cx: &mut Context<Self>,
+    ) {
+        let (models_changed, status_changed) = self.apply_provider_status_inner(snapshot);
+
+        self.emit_provider_status_update(models_changed, status_changed, cx);
     }
 
     pub fn apply_provider_statuses(
@@ -1129,28 +1166,21 @@ impl AppState {
         snapshots: Vec<ProviderStatusSnapshot>,
         cx: &mut Context<Self>,
     ) {
-        for snapshot in snapshots {
-            if let Some(models) = &snapshot.discovered_models
-                && !models.is_empty()
-            {
-                self.provider_model_caches
-                    .insert(snapshot.provider_id.clone(), models.clone());
-
-                self.providers_revision = self.providers_revision.wrapping_add(1);
-            }
-
-            self.providers_last_checked_ms = Some(
-                self.providers_last_checked_ms
-                    .map_or(snapshot.checked_at_ms, |prev| {
-                        prev.max(snapshot.checked_at_ms)
-                    }),
-            );
-
-            self.provider_statuses
-                .insert(snapshot.provider_id.clone(), snapshot);
+        if snapshots.is_empty() {
+            return;
         }
 
-        self.notify_changed(StateChange::SETTINGS, cx);
+        let mut models_changed = false;
+        let mut status_changed = false;
+
+        for snapshot in snapshots {
+            let (entry_models, entry_status) = self.apply_provider_status_inner(snapshot);
+
+            models_changed |= entry_models;
+            status_changed |= entry_status;
+        }
+
+        self.emit_provider_status_update(models_changed, status_changed, cx);
     }
 
     pub fn set_provider_models_refreshing(

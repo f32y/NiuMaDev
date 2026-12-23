@@ -281,7 +281,7 @@ pub struct PendingChatJump {
 
 /// Domain mask specifying which narrow `AppState` revision counters advance on a mutation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct StateChange(u8);
+pub(super) struct StateChange(u16);
 
 impl StateChange {
     pub(super) const SETTINGS: Self = Self(1 << 0);
@@ -300,7 +300,9 @@ impl StateChange {
 
     pub(super) const PROVIDER_MODEL_NOTICES: Self = Self(1 << 7);
 
-    pub(super) const ALL: Self = Self(0b1111_1111);
+    pub(super) const PROVIDER_STATUS: Self = Self(1 << 8);
+
+    pub(super) const ALL: Self = Self(0b0001_1111_1111);
 
     pub(super) const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -330,6 +332,7 @@ pub struct AppState {
     refreshing_model_providers: HashSet<ProviderId>,
     provider_statuses: BTreeMap<ProviderId, ProviderStatusSnapshot>,
     providers_last_checked_ms: Option<u64>,
+    provider_status_revision: u64,
     providers_revision: u64,
     provider_quotas: BTreeMap<ProviderId, ProviderQuotaSnapshot>,
     in_flight_all_quotas: bool,
@@ -616,6 +619,7 @@ impl AppState {
             refreshing_model_providers: HashSet::new(),
             provider_statuses: BTreeMap::new(),
             providers_last_checked_ms: None,
+            provider_status_revision: 0,
             providers_revision: 0,
             provider_quotas: BTreeMap::new(),
             in_flight_all_quotas: false,
@@ -793,6 +797,12 @@ impl AppState {
     /// warning/error banner updates never wake unrelated shell, composer, or quota views.
     pub fn provider_model_notices_revision(&self) -> u64 {
         self.provider_model_notices_revision
+    }
+
+    /// Monotonic revision incremented when provider CLI probe statuses or last-checked timestamps
+    /// change. Isolated from `data_revision`, `settings_revision`, and `providers_revision`.
+    pub fn provider_status_revision(&self) -> u64 {
+        self.provider_status_revision
     }
 
     pub fn provider_quotas(&self) -> &BTreeMap<ProviderId, ProviderQuotaSnapshot> {
@@ -1920,9 +1930,10 @@ impl AppState {
     }
 
     fn bump_revisions(&mut self, change: StateChange) {
-        const ISOLATED_REVISIONS: u8 = StateChange::QUOTA.0
+        const ISOLATED_REVISIONS: u16 = StateChange::QUOTA.0
             | StateChange::TOKEN_USAGE.0
-            | StateChange::PROVIDER_MODEL_NOTICES.0;
+            | StateChange::PROVIDER_MODEL_NOTICES.0
+            | StateChange::PROVIDER_STATUS.0;
 
         if (change.0 & !ISOLATED_REVISIONS) != 0 {
             self.data_revision = self.data_revision.wrapping_add(1);
@@ -1951,6 +1962,10 @@ impl AppState {
         if change.contains(StateChange::PROVIDER_MODEL_NOTICES) {
             self.provider_model_notices_revision =
                 self.provider_model_notices_revision.wrapping_add(1);
+        }
+
+        if change.contains(StateChange::PROVIDER_STATUS) {
+            self.provider_status_revision = self.provider_status_revision.wrapping_add(1);
         }
     }
 
@@ -2125,10 +2140,15 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::fs;
+    use std::rc::Rc;
     use std::time::Duration;
 
     use gpui::{AppContext as _, TestAppContext, WindowAppearance};
+    use nmd_protocol::provider::{
+        DiscoveredProviderModel, ProviderStatusSnapshot, ProviderStatusState,
+    };
     use nmd_protocol::state::FrameRateLimit;
     use tempfile::TempDir;
 
@@ -2996,5 +3016,116 @@ mod tests {
 
             assert!(catalog.is_none() && !loading);
         });
+    }
+
+    #[gpui::test]
+    async fn provider_status_probes_isolate_revisions_and_skip_empty_or_unchanged_updates(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = TempDir::new().unwrap();
+        let bridge = AppRuntime::open_in_memory(dir.path()).unwrap();
+        let hydrated = bridge.hydrate_initial_state().unwrap();
+
+        let store = cx.update(|cx| {
+            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
+        });
+
+        let notify_count = Rc::new(Cell::new(0usize));
+        let notify_counter = Rc::clone(&notify_count);
+
+        let _sub = cx.update(|cx| {
+            cx.observe(&store, move |_, _| {
+                notify_counter.set(notify_counter.get() + 1);
+            })
+        });
+
+        let provider_id = store.read_with(cx, |s, _| s.providers()[0].id.clone());
+
+        let base_revs = store.read_with(cx, |s, _| {
+            (
+                s.data_revision(),
+                s.settings_revision(),
+                s.providers_revision(),
+                s.provider_status_revision(),
+            )
+        });
+
+        // Empty status batch does nothing and emits zero notifications.
+        store.update(cx, |s, cx| {
+            s.apply_provider_statuses(Vec::new(), cx);
+        });
+
+        assert_eq!(notify_count.get(), 0);
+
+        let model = DiscoveredProviderModel {
+            slug: "model-a".to_string(),
+            name: "Model A".to_string(),
+            description: None,
+            is_default: Some(true),
+            options: None,
+        };
+
+        let first_snap = ProviderStatusSnapshot {
+            provider_id: provider_id.clone(),
+            installed: true,
+            status: ProviderStatusState::Ready,
+            version: Some("1.0.0".to_string()),
+            resolved_path: Some("/bin/cli".to_string()),
+            error: None,
+            checked_at_ms: 1000,
+            discovered_models: Some(vec![model.clone()]),
+        };
+
+        // First probe with new models advances both SETTINGS/providers_revision and status revision.
+        store.update(cx, |s, cx| {
+            s.apply_provider_status(first_snap.clone(), cx);
+        });
+
+        let after_first = store.read_with(cx, |s, _| {
+            (
+                s.data_revision(),
+                s.settings_revision(),
+                s.providers_revision(),
+                s.provider_status_revision(),
+            )
+        });
+
+        assert_eq!(after_first.0, base_revs.0 + 1);
+        assert_eq!(after_first.1, base_revs.1 + 1);
+        assert_eq!(after_first.2, base_revs.2 + 1);
+        assert_eq!(after_first.3, base_revs.3 + 1);
+
+        // Identical snapshot produces zero notifications and zero revision bumps.
+        let count_before_dup = notify_count.get();
+
+        store.update(cx, |s, cx| {
+            s.apply_provider_status(first_snap.clone(), cx);
+        });
+
+        assert_eq!(notify_count.get(), count_before_dup);
+
+        // Routine re-probe with unchanged models and newer checked_at_ms bumps only status revision.
+        let routine_reprobe = ProviderStatusSnapshot {
+            checked_at_ms: 2000,
+            ..first_snap
+        };
+
+        store.update(cx, |s, cx| {
+            s.apply_provider_statuses(vec![routine_reprobe], cx);
+        });
+
+        let after_reprobe = store.read_with(cx, |s, _| {
+            (
+                s.data_revision(),
+                s.settings_revision(),
+                s.providers_revision(),
+                s.provider_status_revision(),
+            )
+        });
+
+        assert_eq!(after_reprobe.0, after_first.0);
+        assert_eq!(after_reprobe.1, after_first.1);
+        assert_eq!(after_reprobe.2, after_first.2);
+        assert_eq!(after_reprobe.3, after_first.3 + 1);
     }
 }
