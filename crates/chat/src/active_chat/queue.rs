@@ -89,21 +89,6 @@ impl ActiveChat {
         (true, popped)
     }
 
-    fn finish_native_steer(
-        self: &Arc<Self>,
-        text: String,
-        attachments: Vec<BlobRef>,
-        refs: Vec<FileReference>,
-    ) {
-        {
-            let mut core = self.core.lock();
-
-            core.push_steered_user_message(text, attachments, refs, now_ms());
-        }
-
-        self.schedule_background_checkpoint();
-    }
-
     pub fn remove_queued_prompt(self: &Arc<Self>, id: &str) -> bool {
         let (removed, next) = self.mutate_queue_and_drain(true, |q| q.remove(id));
 
@@ -293,20 +278,20 @@ impl ActiveChat {
         match plan {
             SteerPlan::StartNow(item) => self.start_queued_item(item),
             SteerPlan::TryNativeSteer(item) => {
-                let refs = item.references.clone().unwrap_or_default();
-
                 match self
-                    .try_native_steer(item.text.clone(), item.attachments.clone(), refs.clone())
+                    .try_native_steer(
+                        &item.text,
+                        &item.attachments,
+                        item.references.as_deref().unwrap_or_default(),
+                    )
                     .await
                 {
-                    Ok(SteerOutcome::Steered) => {
-                        self.finish_native_steer(item.text, item.attachments, refs);
-
-                        Ok(())
-                    }
-                    Ok(SteerOutcome::NoActiveTurn) => {
-                        self.submit_prompt(item.text, item.attachments, refs)
-                    }
+                    Ok(SteerOutcome::Steered) => Ok(()),
+                    Ok(SteerOutcome::NoActiveTurn) => self.submit_prompt(
+                        item.text,
+                        item.attachments,
+                        item.references.unwrap_or_default(),
+                    ),
                     Ok(SteerOutcome::Unsupported) => self.cancel_and_steer_item(item).await,
                     Err(err) => {
                         let mut core = self.core.lock();
@@ -430,14 +415,10 @@ impl ActiveChat {
 
         if try_native {
             match self
-                .try_native_steer(text.clone(), attachments.clone(), references.clone())
+                .try_native_steer(&text, &attachments, &references)
                 .await?
             {
-                SteerOutcome::Steered => {
-                    self.finish_native_steer(text, attachments, references);
-
-                    return Ok(());
-                }
+                SteerOutcome::Steered => return Ok(()),
                 SteerOutcome::NoActiveTurn => {
                     return self.submit_prompt(text, attachments, references);
                 }

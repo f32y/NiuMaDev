@@ -50,7 +50,7 @@ use nmd_storage::blob_store::BlobStore;
 use nmd_storage::records::{ChatRecord, ChatRecordPatch, StoredSubagentRecord};
 use parking_lot::Mutex;
 use tokio::runtime::Handle as TokioHandle;
-use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot};
+use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
 use uuid::Uuid;
@@ -345,32 +345,6 @@ impl ChatCore {
         self.has_blocking_pending_interactions()
     }
 
-    fn push_steered_user_message(
-        &mut self,
-        text: String,
-        attachments: Vec<BlobRef>,
-        references: Vec<FileReference>,
-        now: u64,
-    ) {
-        let turn = self.publisher.turn_counter().max(1);
-
-        self.publisher.finish_streaming_blocks();
-
-        let user_item = UserMessageItem {
-            id: TranscriptItemId::from(Uuid::new_v4().to_string()),
-            turn,
-            text,
-            attachments,
-            references: (!references.is_empty()).then_some(references),
-            created_at_ms: now,
-        };
-
-        self.publisher
-            .push_item(TranscriptItem::UserMessage(Box::new(user_item)));
-
-        self.publisher.flush();
-    }
-
     fn has_active_background_work(&self) -> bool {
         let has_active_bg = self
             .background_tasks
@@ -631,6 +605,8 @@ pub struct ActiveChat {
     blobs: Arc<BlobStore>,
     tokio_handle: Mutex<Option<TokioHandle>>,
     config_mutation_lock: AsyncMutex<()>,
+    // Steers may run concurrently, but must commit before this turn's status and queue drain.
+    steer_barrier: AsyncRwLock<()>,
     checkpoint_lock: AsyncMutex<()>,
     tasks: Mutex<ActiveChatTasks>,
     external_sync: Arc<ExternalSyncState>,
@@ -876,6 +852,7 @@ impl ActiveChat {
             blobs,
             tokio_handle: Mutex::new(TokioHandle::try_current().ok()),
             config_mutation_lock: AsyncMutex::new(()),
+            steer_barrier: AsyncRwLock::new(()),
             checkpoint_lock: AsyncMutex::new(()),
             tasks: Mutex::new(ActiveChatTasks::default()),
             external_sync: Arc::new(ExternalSyncState::new()),
@@ -1710,11 +1687,16 @@ impl ActiveChat {
 
     async fn try_native_steer(
         self: &Arc<Self>,
-        text: String,
-        attachments: Vec<BlobRef>,
-        references: Vec<FileReference>,
+        text: &str,
+        attachments: &[BlobRef],
+        references: &[FileReference],
     ) -> Result<SteerOutcome, ChatError> {
-        let target = {
+        // A waiting writer means the turn is already finishing. Never wait to steer a later turn.
+        let Ok(_steer) = self.steer_barrier.try_read() else {
+            return Ok(SteerOutcome::NoActiveTurn);
+        };
+
+        let (client, external_chat_id, turn) = {
             let core = self.core.lock();
 
             if core.closed {
@@ -1736,14 +1718,20 @@ impl ActiveChat {
                 return Ok(SteerOutcome::Unsupported);
             }
 
-            (client, core.external_chat_id.clone())
+            (
+                client,
+                core.external_chat_id.clone(),
+                core.publisher.turn_counter(),
+            )
         };
+
+        let created_at_ms = now_ms();
 
         let images = if attachments.is_empty() {
             Vec::new()
         } else {
             let blobs = Arc::clone(&self.blobs);
-            let prompt_attachments = attachments.clone();
+            let prompt_attachments = attachments.to_vec();
 
             spawn_blocking(move || load_prompt_images(&blobs, &prompt_attachments))
                 .await
@@ -1751,13 +1739,47 @@ impl ActiveChat {
         };
 
         let submission = PromptSubmission {
-            text,
+            text: text.to_owned(),
             images,
-            references,
+            references: references.to_vec(),
             title_prompt: None,
         };
 
-        target.0.steer_turn(target.1, submission).await
+        let outcome = client.steer_turn(external_chat_id, submission).await?;
+
+        if outcome == SteerOutcome::Steered {
+            let item = Box::new(UserMessageItem {
+                id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                turn,
+                text: text.to_owned(),
+                attachments: attachments.to_vec(),
+                references: (!references.is_empty()).then(|| references.to_vec()),
+                created_at_ms,
+            });
+
+            {
+                let mut core = self.core.lock();
+
+                // Teardown can abort the turn task independently of the completion barrier.
+                if !core.turn_in_flight
+                    || core.publisher.turn_counter() != turn
+                    || !core
+                        .client
+                        .as_ref()
+                        .is_some_and(|live| Arc::ptr_eq(live, &client))
+                {
+                    return Err(ChatError::not_ready("Steered turn is no longer active"));
+                }
+
+                core.publisher.finish_streaming_blocks();
+                core.publisher.push_item(TranscriptItem::UserMessage(item));
+                core.publisher.flush();
+            }
+
+            self.schedule_background_checkpoint();
+        }
+
+        Ok(outcome)
     }
 
     fn cancel_reactive_settle(&self) {
@@ -1950,6 +1972,8 @@ impl ActiveChat {
         let duration_ms = ended_at_ms.saturating_sub(started_at_ms);
 
         let (next_queued, clear_persisted_handoff_chat, held_for_background) = {
+            let _steers_finished = self.steer_barrier.write().await;
+
             let mut core = self.core.lock();
 
             if core.closed {

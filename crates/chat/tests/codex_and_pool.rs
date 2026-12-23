@@ -72,6 +72,7 @@ struct FakeCodexState {
     turn_start_params: Mutex<Vec<Value>>,
     turn_steer_params: Mutex<Vec<Value>>,
     reject_next_steer_error: Mutex<Option<String>>,
+    delay_steer_ack: AtomicBool,
     turn_steer_waiters: Mutex<HashMap<String, oneshot::Sender<Value>>>,
     thread_start_params: Mutex<Vec<Value>>,
     thread_resume_params: Mutex<Vec<Value>>,
@@ -107,6 +108,7 @@ impl FakeCodexState {
             turn_start_params: Mutex::new(Vec::new()),
             turn_steer_params: Mutex::new(Vec::new()),
             reject_next_steer_error: Mutex::new(None),
+            delay_steer_ack: AtomicBool::new(false),
             turn_steer_waiters: Mutex::new(HashMap::new()),
             thread_start_params: Mutex::new(Vec::new()),
             thread_resume_params: Mutex::new(Vec::new()),
@@ -558,7 +560,19 @@ fn spawn_fake_codex_server<R, W>(
                         }
 
                         if let Some(req_id) = id {
-                            send_rpc_ok(&out_tx, req_id, json!({ "turnId": expected_turn_id }));
+                            let reply = json!({ "turnId": expected_turn_id });
+
+                            if state.delay_steer_ack.load(Ordering::Relaxed) {
+                                // Let the turn/completed notification overtake the RPC response.
+                                let out_tx = out_tx.clone();
+
+                                tokio::spawn(async move {
+                                    sleep(Duration::from_millis(150)).await;
+                                    send_rpc_ok(&out_tx, req_id, reply);
+                                });
+                            } else {
+                                send_rpc_ok(&out_tx, req_id, reply);
+                            }
                         }
                     }
                 }
@@ -3534,6 +3548,101 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
     assert_eq!(resumed.attach(None).0.slots.title, "Resumed Thread Name");
 
     runtime.shutdown().await;
+}
+
+async fn assert_steer_before_completion(chat: &Arc<ActiveChat>, text: &str) {
+    wait_for_turns(chat, 2, Duration::from_secs(5)).await;
+
+    let snapshot = chat.attach(None).0;
+
+    let position = |predicate: &dyn Fn(&TranscriptItem) -> bool| {
+        snapshot
+            .items
+            .iter()
+            .position(predicate)
+            .expect("missing turn item")
+    };
+
+    let steer = position(
+        &|item| matches!(item, TranscriptItem::UserMessage(m) if m.turn == 1 && m.text == text),
+    );
+
+    let completed = position(&|item| matches!(item, TranscriptItem::TurnStatus(s) if s.turn == 1));
+
+    let next = position(
+        &|item| matches!(item, TranscriptItem::UserMessage(m) if m.turn == 2 && m.text == "next"),
+    );
+
+    assert!(steer < completed && completed < next);
+}
+
+#[tokio::test]
+async fn delayed_direct_and_queued_steers_commit_before_the_next_turn() {
+    for from_queue in [false, true] {
+        let state = FakeCodexState::new(Duration::ZERO);
+
+        state.delay_steer_ack.store(true, Ordering::Relaxed);
+
+        let (_temp, workspace_id, cwd, _pool, runtime) =
+            setup_codex_runtime(Arc::clone(&state), Duration::from_secs(60)).await;
+
+        let chat = runtime
+            .create_chat(CreateChatRequest {
+                workspace_id,
+                provider: make_codex_provider("codex", "", true, Vec::new()),
+                cwd,
+                title: Some("Steer ordering".into()),
+                mcp_servers: Vec::new(),
+                allow_html_file_read: false,
+            })
+            .await
+            .unwrap();
+
+        let id = chat.chat_id();
+
+        runtime
+            .submit_prompt(&id, "steerable_turn".into(), vec![], vec![])
+            .unwrap();
+
+        timeout(Duration::from_secs(5), async {
+            while !state.turn_steer_waiters.lock().contains_key("turn-1") {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        runtime
+            .submit_prompt(&id, "next".into(), vec![], vec![])
+            .unwrap();
+
+        if from_queue {
+            runtime
+                .submit_prompt(&id, "steer".into(), vec![], vec![])
+                .unwrap();
+
+            let snapshot = chat.attach(None).0;
+
+            let item = snapshot
+                .slots
+                .queued_prompts
+                .as_ref()
+                .unwrap()
+                .last()
+                .unwrap();
+
+            runtime.steer_queued_prompt(&id, &item.id).await.unwrap();
+        } else {
+            runtime
+                .steer_prompt(&id, "steer".into(), vec![], vec![])
+                .await
+                .unwrap();
+        }
+
+        assert_steer_before_completion(&chat, "steer").await;
+
+        runtime.shutdown().await;
+    }
 }
 
 #[tokio::test]

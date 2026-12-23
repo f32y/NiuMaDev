@@ -424,45 +424,12 @@ impl ActiveChat {
                 item_ids,
                 turn_in_flight,
             } => {
-                if turn_in_flight {
-                    match self
-                        .try_native_steer(reply_message.clone(), Vec::new(), Vec::new())
-                        .await?
-                    {
-                        SteerOutcome::Steered => {
-                            {
-                                let mut core = self.core.lock();
-
-                                core.pending_questions.retain(|entry| {
-                                    entry.prompt.question_request_id != question_request_id
-                                });
-
-                                core.record_answered_async_question_ids(&item_ids);
-                                core.answered_async_questions.insert(source_message_id);
-
-                                core.push_steered_user_message(
-                                    reply_message,
-                                    Vec::new(),
-                                    Vec::new(),
-                                    now_ms(),
-                                );
-
-                                core.sync_pending_slots();
-                                core.publisher.flush();
-                            }
-
-                            self.schedule_background_checkpoint();
-
-                            return Ok(());
-                        }
-                        SteerOutcome::NoActiveTurn | SteerOutcome::Unsupported => {}
-                    }
+                if !turn_in_flight
+                    || self.try_native_steer(&reply_message, &[], &[]).await?
+                        != SteerOutcome::Steered
+                {
+                    self.submit_prompt(reply_message, Vec::new(), Vec::new())?;
                 }
-
-                // Either the asking turn already ended, finished during steer race, or the active
-                // turn kind is not steerable: send as a normal follow-up (starts a new turn if
-                // idle, or queues if transitioning).
-                self.submit_prompt(reply_message, Vec::new(), Vec::new())?;
 
                 {
                     let mut core = self.core.lock();
