@@ -370,9 +370,11 @@ impl ComposerView {
                 .align(SelectAlign::Left)
                 .priority(OVERLAY_PRIORITY_SELECT)
                 .on_select(move |idx, _window, cx| {
-                    if let Some(provider_id) = ids.get(*idx).cloned() {
-                        this_select.update(cx, |_this, cx| {
-                            cx.emit(ComposerEvent::SelectProvider(provider_id));
+                    if let Some(provider_id) = ids.get(*idx) {
+                        this_select.update(cx, |this, cx| {
+                            if this.session.provider_id.as_ref() != Some(provider_id) {
+                                cx.emit(ComposerEvent::SelectProvider(provider_id.clone()));
+                            }
                         });
                     }
                 })

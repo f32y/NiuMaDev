@@ -293,8 +293,13 @@ impl ExternalSessionsSettingsPanel {
         .detach();
     }
 
-    /// Selects `workspace_id` (or falls back to active workspace) and starts a fresh disk scan.
-    pub fn activate(&mut self, workspace_id: Option<WorkspaceId>, cx: &mut Context<Self>) {
+    /// Refresh on entry, or when an already visible panel changes workspace.
+    pub fn activate(
+        &mut self,
+        workspace_id: Option<WorkspaceId>,
+        entering: bool,
+        cx: &mut Context<Self>,
+    ) {
         let resolved_ws = {
             let store_ref = self.store.read(cx);
 
@@ -303,6 +308,12 @@ impl ExternalSessionsSettingsPanel {
                 .or_else(|| store_ref.active_workspace_id().cloned())
                 .or_else(|| store_ref.workspaces().first().map(|ws| ws.id.clone()))
         };
+
+        if !entering && self.target_workspace_id == resolved_ws {
+            self.close_popovers(cx);
+
+            return;
+        }
 
         self.target_workspace_id = resolved_ws;
         self.open_select = None;
@@ -547,9 +558,9 @@ impl ExternalSessionsSettingsPanel {
             .expect("filtered cache populated above")
     }
 
-    fn ensure_preview_loaded(&mut self, key: &CandidateKey, cx: &mut Context<Self>) {
+    fn ensure_preview_loaded(&mut self, key: &CandidateKey, cx: &mut Context<Self>) -> bool {
         if self.preview_cache.contains_key(key) || self.preview_loading_key.as_ref() == Some(key) {
-            return;
+            return false;
         }
 
         let Some(candidate) = self
@@ -558,11 +569,11 @@ impl ExternalSessionsSettingsPanel {
             .find(|c| &candidate_key(c) == key)
             .cloned()
         else {
-            return;
+            return false;
         };
 
         let Some(file_path) = candidate.file_path.clone() else {
-            return;
+            return false;
         };
 
         self.preview_loading_key = Some(key.clone());
@@ -597,6 +608,8 @@ impl ExternalSessionsSettingsPanel {
                 });
             },
         );
+
+        true
     }
 
     fn matching_providers(
@@ -656,12 +669,17 @@ impl ExternalSessionsSettingsPanel {
     }
 
     fn select_candidate(&mut self, key: CandidateKey, cx: &mut Context<Self>) {
-        self.selected_key = Some(key.clone());
-        self.open_select = None;
+        let started_preview = self.ensure_preview_loaded(&key, cx);
+        let closed_menu = self.open_select.take().is_some();
+        let changed = self.selected_key.as_ref() != Some(&key);
 
-        self.ensure_preview_loaded(&key, cx);
+        if changed {
+            self.selected_key = Some(key);
+        }
 
-        cx.notify();
+        if changed || closed_menu || started_preview {
+            cx.notify();
+        }
     }
 
     fn toggle_checked_at(&mut self, filtered_idx: usize, shift: bool, cx: &mut Context<Self>) {
@@ -1000,7 +1018,7 @@ impl ExternalSessionsSettingsPanel {
             .and_then(|active| workspaces.iter().position(|ws| ws.id == active.id))
             .unwrap_or(0);
 
-        let workspaces_for_select = workspaces.to_vec();
+        let workspace_ids: Vec<_> = workspaces.iter().map(|ws| ws.id.clone()).collect();
 
         let ws_select = Select::new(
             "external-sessions-workspace-select",
@@ -1013,17 +1031,17 @@ impl ExternalSessionsSettingsPanel {
         .priority(SESSIONS_SELECT_PRIORITY)
         .min_width(px(176.0))
         .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-            this.open_select = open.then_some(OpenSessionsSelect::Workspace);
+            let next = open.then_some(OpenSessionsSelect::Workspace);
 
-            cx.notify();
+            if this.open_select != next {
+                this.open_select = next;
+
+                cx.notify();
+            }
         }))
         .on_select(cx.listener(move |this, &idx: &usize, _window, cx| {
-            this.open_select = None;
-
-            if let Some(ws) = workspaces_for_select.get(idx) {
-                this.target_workspace_id = Some(ws.id.clone());
-
-                this.trigger_disk_scan(cx);
+            if let Some(id) = workspace_ids.get(idx) {
+                this.activate(Some(id.clone()), false, cx);
             }
         }));
 
@@ -2113,5 +2131,172 @@ fn format_compact_size(bytes: u64) -> String {
         format!("{:.0} KB", bytes as f64 / 1024.0)
     } else {
         format!("{bytes} B")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui::TestAppContext;
+    use nmd_chat::external_sessions::ExternalScanRootsOverride;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::app_runtime::AppRuntime;
+    use crate::views::settings_dialog::SettingsSection;
+    use crate::views::test_support::{init_test_app, mount_main_view};
+
+    #[gpui::test]
+    async fn settings_sessions_scan_once_per_entry_or_workspace_change(cx: &mut TestAppContext) {
+        init_test_app(cx);
+
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
+
+        runtime.set_external_scan_roots_override(Some(ExternalScanRootsOverride {
+            claude_dirs: Some(vec![]),
+            codex_dirs: Some(vec![]),
+            antigravity_dirs: Some(vec![]),
+        }));
+
+        let (view, cx) = mount_main_view(runtime, cx);
+
+        let (store, overlays, panel) = view.read_with(cx, |v, app| {
+            (
+                v.state().clone(),
+                v.overlays().clone(),
+                v.settings_dialog()
+                    .read(app)
+                    .sessions_panel_for_test()
+                    .clone(),
+            )
+        });
+
+        let one = TempDir::new().unwrap();
+        let two = TempDir::new().unwrap();
+
+        let (first, active) = store.update(cx, |s, cx| {
+            let first = s
+                .add_workspace(one.path().to_string_lossy().into_owned(), None, cx)
+                .unwrap();
+
+            let second = s
+                .add_workspace(two.path().to_string_lossy().into_owned(), None, cx)
+                .unwrap();
+
+            s.select_workspace(&second.id, cx);
+
+            (first.id, second.id)
+        });
+
+        let scan = |p: &ExternalSessionsSettingsPanel, _: &App| {
+            (p.scan_generation, p.target_workspace_id.clone())
+        };
+
+        overlays.update(cx, |o, cx| {
+            o.open_external_sessions_settings(Some(first.clone()), cx)
+        });
+
+        cx.run_until_parked();
+
+        assert_eq!(panel.read_with(cx, scan), (1, Some(first.clone())));
+
+        overlays.update(cx, |o, cx| {
+            o.open_external_sessions_settings(Some(first.clone()), cx)
+        });
+
+        panel.update(cx, |p, cx| {
+            p.open_select = Some(OpenSessionsSelect::Workspace);
+
+            p.activate(Some(first.clone()), false, cx);
+
+            assert_eq!(p.open_select, None);
+        });
+
+        assert_eq!(panel.read_with(cx, scan), (1, Some(first.clone())));
+
+        overlays.update(cx, |o, cx| {
+            o.open_external_sessions_settings(Some(active.clone()), cx)
+        });
+
+        assert_eq!(panel.read_with(cx, scan), (2, Some(active.clone())));
+
+        panel.update(cx, |p, cx| p.trigger_disk_scan(cx));
+
+        assert_eq!(panel.read_with(cx, scan), (3, Some(active.clone())));
+
+        overlays.update(cx, |o, cx| o.open_terminal_settings(cx));
+
+        overlays.update(cx, |o, cx| {
+            o.open_external_sessions_settings(Some(first.clone()), cx)
+        });
+
+        assert_eq!(panel.read_with(cx, scan), (4, Some(first)));
+
+        overlays.update(cx, |o, cx| o.dismiss_dialogs(cx));
+        overlays.update(cx, |o, cx| o.open_settings(cx));
+
+        assert_eq!(panel.read_with(cx, scan), (5, Some(active)));
+
+        // A newer target in the same GPUI update supersedes an intermediate request.
+        overlays.update(cx, |o, cx| {
+            o.open_external_sessions_settings(Some(WorkspaceId::from("missing")), cx);
+            o.open_terminal_settings(cx);
+        });
+
+        assert_eq!(panel.read_with(cx, scan).0, 5);
+        assert!(overlays.read_with(cx, |o, _| {
+            o.is_settings_section_active(SettingsSection::Terminal)
+        }));
+    }
+
+    #[gpui::test]
+    async fn settings_sessions_reselecting_candidate_only_notifies_on_change(
+        cx: &mut TestAppContext,
+    ) {
+        init_test_app(cx);
+
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
+        let (view, cx) = mount_main_view(runtime, cx);
+
+        let panel = view.read_with(cx, |v, app| {
+            v.settings_dialog()
+                .read(app)
+                .sessions_panel_for_test()
+                .clone()
+        });
+
+        let count = Rc::new(Cell::new(0));
+        let observed = count.clone();
+
+        let _sub =
+            cx.update(|_, app| app.observe(&panel, move |_, _| observed.set(observed.get() + 1)));
+
+        let key = (ProviderKind::Codex, ExternalChatId::from("session"));
+
+        panel.update(cx, |p, cx| {
+            p.preview_loading_key = Some(key.clone());
+
+            p.select_candidate(key.clone(), cx);
+        });
+
+        assert_eq!(count.get(), 1);
+
+        panel.update(cx, |p, cx| p.select_candidate(key.clone(), cx));
+
+        assert_eq!(count.get(), 1);
+
+        panel.update(cx, |p, cx| {
+            p.open_select = Some(OpenSessionsSelect::Provider);
+
+            p.select_candidate(key, cx);
+
+            assert!(p.open_select.is_none());
+        });
+
+        assert_eq!(count.get(), 2);
     }
 }

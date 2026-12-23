@@ -2270,6 +2270,146 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn reselecting_provider_preserves_dormant_chat_options(cx: &mut TestAppContext) {
+        let dir = TempDir::new().unwrap();
+        let bridge = AppRuntime::open_in_memory(dir.path()).unwrap();
+        let initial = bridge.hydrate_initial_state().unwrap();
+
+        let store = cx.update(|cx| {
+            cx.new(|cx| AppState::hydrate(bridge.clone(), initial, WindowAppearance::Dark, cx))
+        });
+
+        store.update(cx, |s, cx| {
+            let ws = s
+                .add_workspace(dir.path().to_string_lossy().into_owned(), None, cx)
+                .unwrap();
+
+            let chat = s.create_chat(Some(ws.id), None, None, cx).unwrap();
+            let id = &chat.chat_id;
+
+            let other = s
+                .providers()
+                .iter()
+                .find(|p| p.id != chat.provider_id)
+                .unwrap()
+                .id
+                .clone();
+
+            s.chats[0].last_mode_id = Some("plan".into());
+            s.chats[0].last_model_id = Some("model".into());
+            s.chats[0].last_thought_level = Some("high".into());
+
+            bridge.queue_pending_mode(id, "plan".into());
+
+            for persisted in [false, true] {
+                if persisted {
+                    assert!(s.ensure_chat_persisted(id));
+                }
+
+                let before = s.chats[0].clone();
+                let revisions = (s.chats_catalog_revision(), s.feed_revision());
+
+                assert!(!s.switch_chat_provider(id, &chat.provider_id, cx).unwrap());
+                assert_eq!(s.chats[0], before);
+                assert_eq!((s.chats_catalog_revision(), s.feed_revision()), revisions);
+                assert!(bridge.pending_chat_options(id).is_some());
+            }
+
+            assert!(s.switch_chat_provider(id, &other, cx).unwrap());
+            assert_eq!(s.chats[0].provider_id, other);
+            assert!(s.chats[0].last_mode_id.is_none());
+            assert!(s.chats[0].last_model_id.is_none());
+            assert!(s.chats[0].last_thought_level.is_none());
+            assert!(bridge.pending_chat_options(id).is_none());
+        });
+    }
+
+    #[gpui::test]
+    async fn normalized_workspace_and_title_edits_only_publish_real_changes(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = TempDir::new().unwrap();
+        let bridge = AppRuntime::open_in_memory(dir.path()).unwrap();
+        let initial = bridge.hydrate_initial_state().unwrap();
+
+        let store = cx.update(|cx| {
+            cx.new(|cx| AppState::hydrate(bridge.clone(), initial, WindowAppearance::Dark, cx))
+        });
+
+        store.update(cx, |s, cx| {
+            let ws = s
+                .add_workspace(
+                    dir.path().to_string_lossy().into_owned(),
+                    Some("Repo".into()),
+                    cx,
+                )
+                .unwrap();
+
+            let chat = s
+                .create_chat(Some(ws.id.clone()), None, Some("Auto title".into()), cx)
+                .unwrap();
+
+            let term = s
+                .create_terminal_tab(Some(ws.id.clone()), None, None, cx)
+                .unwrap();
+
+            let revisions = |s: &AppState| {
+                (
+                    s.data_revision(),
+                    s.settings_revision(),
+                    s.chats_catalog_revision(),
+                    s.feed_revision(),
+                )
+            };
+
+            let before = revisions(s);
+
+            let mut same = ws.clone();
+
+            same.name = " Repo ".into();
+            same.updated_at_ms = 0;
+            same.additional_dirs = vec![ws.root_path.clone(), " ".into()];
+
+            assert_eq!(s.update_workspace(same, cx).unwrap(), ws);
+
+            s.rename_chat(&chat.chat_id, None, cx).unwrap();
+            s.rename_terminal(&term.id, Some(" "), cx).unwrap();
+
+            assert_eq!(revisions(s), before);
+
+            // An explicit title matching the automatic title still pins it.
+            s.rename_chat(&chat.chat_id, Some("Auto title"), cx)
+                .unwrap();
+
+            let record = s.chats[0].to_local_chat_record();
+
+            assert_eq!(record.custom_title.as_deref(), Some("Auto title"));
+            assert!(super::ChatSummary::from(record).has_custom_title);
+
+            s.rename_terminal(&term.id, Some("Console"), cx).unwrap();
+
+            let pinned = revisions(s);
+
+            assert_ne!(pinned, before);
+
+            s.rename_chat(&chat.chat_id, Some(" Auto\n title "), cx)
+                .unwrap();
+
+            s.rename_terminal(&term.id, Some(" Console "), cx).unwrap();
+
+            assert_eq!(revisions(s), pinned);
+
+            s.rename_chat(&chat.chat_id, None, cx).unwrap();
+            s.rename_terminal(&term.id, None, cx).unwrap();
+
+            assert!(!s.chats[0].has_custom_title);
+            assert_eq!(s.chats[0].title, "Auto title");
+            assert!(s.terminals[0].custom_title.is_none());
+            assert_ne!(revisions(s), pinned);
+        });
+    }
+
+    #[gpui::test]
     async fn quota_updates_advance_only_quota_revision_and_deduplicate(cx: &mut TestAppContext) {
         use nmd_base::id::ProviderId;
         use nmd_protocol::provider::ProviderKind;

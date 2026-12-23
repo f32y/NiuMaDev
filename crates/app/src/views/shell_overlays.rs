@@ -127,16 +127,19 @@ impl ActiveDialog {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(super) enum SettingsTarget {
+    Section(SettingsSection),
+    Provider(ProviderId),
+    Workspace(WorkspaceId),
+    Sessions(Option<WorkspaceId>),
+}
+
 /// Root-level modal, confirmation, and toast coordinator shared by shell panes.
 pub(crate) struct ShellOverlayState {
     pub(super) active_dialog: AnimatedPresence<ActiveDialog>,
     active_settings_section: Cell<SettingsSection>,
-    settings_provider_request: Option<(u64, ProviderId)>,
-    settings_workspace_request: Option<(u64, WorkspaceId)>,
-    settings_sessions_request: Option<(u64, Option<WorkspaceId>)>,
-    settings_terminal_request: Option<u64>,
-    settings_usage_request: Option<u64>,
-    settings_token_stats_request: Option<u64>,
+    settings_request: Option<(u64, SettingsTarget)>,
     terminal_command_request: Option<(u64, TerminalControlCommand)>,
     settings_request_seq: u64,
     pub(super) confirm_delete: AnimatedPresence<ConfirmTarget>,
@@ -152,12 +155,7 @@ impl ShellOverlayState {
         Self {
             active_dialog: AnimatedPresence::closed(),
             active_settings_section: Cell::new(SettingsSection::General),
-            settings_provider_request: None,
-            settings_workspace_request: None,
-            settings_sessions_request: None,
-            settings_terminal_request: None,
-            settings_usage_request: None,
-            settings_token_stats_request: None,
+            settings_request: None,
             terminal_command_request: None,
             settings_request_seq: 0,
             confirm_delete: AnimatedPresence::closed(),
@@ -258,34 +256,8 @@ impl ShellOverlayState {
         }
     }
 
-    pub fn settings_provider_request(&self) -> Option<(u64, &ProviderId)> {
-        self.settings_provider_request
-            .as_ref()
-            .map(|(seq, id)| (*seq, id))
-    }
-
-    pub fn settings_workspace_request(&self) -> Option<(u64, &WorkspaceId)> {
-        self.settings_workspace_request
-            .as_ref()
-            .map(|(seq, id)| (*seq, id))
-    }
-
-    pub fn settings_sessions_request(&self) -> Option<(u64, Option<&WorkspaceId>)> {
-        self.settings_sessions_request
-            .as_ref()
-            .map(|(seq, id)| (*seq, id.as_ref()))
-    }
-
-    pub fn settings_terminal_request(&self) -> Option<u64> {
-        self.settings_terminal_request
-    }
-
-    pub fn settings_usage_request(&self) -> Option<u64> {
-        self.settings_usage_request
-    }
-
-    pub fn settings_token_stats_request(&self) -> Option<u64> {
-        self.settings_token_stats_request
+    pub(super) fn settings_request(&self) -> Option<&(u64, SettingsTarget)> {
+        self.settings_request.as_ref()
     }
 
     pub fn terminal_command_request(&self) -> Option<(u64, &TerminalControlCommand)> {
@@ -314,40 +286,26 @@ impl ShellOverlayState {
         self.active_dialog.open(dialog, cx);
     }
 
-    pub fn open_terminal_settings(&mut self, cx: &mut Context<Self>) {
+    fn open_settings_target(&mut self, target: SettingsTarget, cx: &mut Context<Self>) {
         if self.is_first_launch_onboarding_open() {
             return;
         }
 
-        let seq = self.next_request_seq();
-
-        self.settings_terminal_request = Some(seq);
+        self.settings_request = Some((self.next_request_seq(), target));
 
         self.open_dialog(ActiveDialog::Settings, false, cx);
+    }
+
+    pub fn open_terminal_settings(&mut self, cx: &mut Context<Self>) {
+        self.open_settings_target(SettingsTarget::Section(SettingsSection::Terminal), cx);
     }
 
     pub fn open_usage_settings(&mut self, cx: &mut Context<Self>) {
-        if self.is_first_launch_onboarding_open() {
-            return;
-        }
-
-        let seq = self.next_request_seq();
-
-        self.settings_usage_request = Some(seq);
-
-        self.open_dialog(ActiveDialog::Settings, false, cx);
+        self.open_settings_target(SettingsTarget::Section(SettingsSection::Usage), cx);
     }
 
     pub fn open_token_stats_settings(&mut self, cx: &mut Context<Self>) {
-        if self.is_first_launch_onboarding_open() {
-            return;
-        }
-
-        let seq = self.next_request_seq();
-
-        self.settings_token_stats_request = Some(seq);
-
-        self.open_dialog(ActiveDialog::Settings, false, cx);
+        self.open_settings_target(SettingsTarget::Section(SettingsSection::TokenStats), cx);
     }
 
     fn request_terminal_command(&mut self, cmd: TerminalControlCommand, cx: &mut Context<Self>) {
@@ -426,6 +384,8 @@ impl ShellOverlayState {
     }
 
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_request = None;
+
         self.open_dialog(ActiveDialog::Settings, true, cx);
     }
 
@@ -444,27 +404,11 @@ impl ShellOverlayState {
     }
 
     pub fn open_provider_settings(&mut self, provider_id: ProviderId, cx: &mut Context<Self>) {
-        if self.is_first_launch_onboarding_open() {
-            return;
-        }
-
-        let seq = self.next_request_seq();
-
-        self.settings_provider_request = Some((seq, provider_id));
-
-        self.open_dialog(ActiveDialog::Settings, false, cx);
+        self.open_settings_target(SettingsTarget::Provider(provider_id), cx);
     }
 
     pub fn open_workspace_settings(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {
-        if self.is_first_launch_onboarding_open() {
-            return;
-        }
-
-        let seq = self.next_request_seq();
-
-        self.settings_workspace_request = Some((seq, workspace_id));
-
-        self.open_dialog(ActiveDialog::Settings, false, cx);
+        self.open_settings_target(SettingsTarget::Workspace(workspace_id), cx);
     }
 
     pub fn open_external_sessions_settings(
@@ -472,15 +416,7 @@ impl ShellOverlayState {
         workspace_id: Option<WorkspaceId>,
         cx: &mut Context<Self>,
     ) {
-        if self.is_first_launch_onboarding_open() {
-            return;
-        }
-
-        let seq = self.next_request_seq();
-
-        self.settings_sessions_request = Some((seq, workspace_id));
-
-        self.open_dialog(ActiveDialog::Settings, false, cx);
+        self.open_settings_target(SettingsTarget::Sessions(workspace_id), cx);
     }
 
     pub fn open_image_lightbox(&mut self, request: ImageLightboxRequest, cx: &mut Context<Self>) {

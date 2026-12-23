@@ -6,6 +6,7 @@ use anyhow::{Context as _, Result, bail};
 use gpui::{Context, Task};
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
+use nmd_chat::agent_client::normalize_chat_title;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{ChatPhase, StoredComposerDraft};
 use nmd_protocol::workspace::{ChatLifecycle, ExternalChatSyncState, ExternalChatSyncStatus};
@@ -265,14 +266,26 @@ impl AppState {
             bail!("conversation not found");
         };
 
-        let (custom, live_effective_title, updated_at_ms) = if self.chats[pos].persisted {
-            self.runtime.rename_chat(chat_id, raw_title)
+        let chat = &self.chats[pos];
+
+        let custom = raw_title
+            .map(normalize_chat_title)
+            .filter(|title| !title.is_empty());
+
+        if chat.has_custom_title.then_some(chat.title.as_str()) == custom.as_deref() {
+            return Ok(());
+        }
+
+        let (live_effective_title, updated_at_ms) = if chat.persisted {
+            self.runtime.rename_chat(chat_id, custom.as_deref())
         } else {
             self.runtime
-                .apply_live_chat_custom_title(chat_id, raw_title)
+                .apply_live_chat_custom_title(chat_id, custom.as_deref())
         };
 
         let slot = &mut self.chats[pos];
+
+        slot.has_custom_title = custom.is_some();
 
         if let Some(custom_title) = custom {
             slot.title = custom_title;
@@ -1242,6 +1255,8 @@ impl AppState {
                 .find(|chat| chat.chat_id == summary.chat_id)
             {
                 existing.title = summary.title;
+                existing.auto_title = summary.auto_title;
+                existing.has_custom_title = summary.has_custom_title;
                 existing.provider_id = summary.provider_id;
                 existing.provider_kind = summary.provider_kind;
                 existing.hibernated = summary.hibernated;
@@ -1829,6 +1844,10 @@ impl AppState {
 
         chat.title = trimmed.to_string();
 
+        if !chat.has_custom_title {
+            chat.auto_title.clone_from(&chat.title);
+        }
+
         true
     }
 
@@ -1950,32 +1969,39 @@ impl AppState {
         chat_id: &ChatId,
         provider_id: &ProviderId,
         cx: &mut Context<Self>,
-    ) -> Result<()> {
-        let Some(provider) = self.provider_by_id(provider_id).cloned() else {
+    ) -> Result<bool> {
+        let Some(pos) = self.chats.iter().position(|chat| &chat.chat_id == chat_id) else {
+            bail!("conversation not found");
+        };
+
+        if &self.chats[pos].provider_id == provider_id {
+            return Ok(false);
+        }
+
+        let Some(provider) = self.provider_by_id(provider_id) else {
             bail!("provider not found");
         };
 
         let provider_kind = provider.kind();
-        let now = now_ms();
 
-        if self.is_chat_persisted(chat_id) {
-            self.runtime.update_chat_provider(chat_id, &provider);
+        if self.chats[pos].persisted {
+            self.runtime.update_chat_provider(chat_id, provider);
         } else {
             self.runtime
-                .update_unpersisted_chat_provider(chat_id, &provider);
+                .update_unpersisted_chat_provider(chat_id, provider);
         }
 
-        if let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) {
-            chat.provider_id = provider.id;
-            chat.provider_kind = provider_kind;
-            chat.last_mode_id = None;
-            chat.last_model_id = None;
-            chat.last_thought_level = None;
-            chat.updated_at_ms = now;
-        }
+        let chat = &mut self.chats[pos];
+
+        chat.provider_id = provider_id.clone();
+        chat.provider_kind = provider_kind;
+        chat.last_mode_id = None;
+        chat.last_model_id = None;
+        chat.last_thought_level = None;
+        chat.updated_at_ms = now_ms();
 
         self.notify_changed(StateChange::CHATS_CATALOG.union(StateChange::FEED), cx);
 
-        Ok(())
+        Ok(true)
     }
 }

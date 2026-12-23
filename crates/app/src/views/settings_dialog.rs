@@ -46,6 +46,7 @@ use super::settings_terminal::TerminalSettingsPanel;
 use super::settings_token_stats::TokenStatsSettingsPanel;
 use super::settings_usage::UsageSettingsPanel;
 use super::settings_workspaces::WorkspacesSettingsPanel;
+use super::shell_overlays::SettingsTarget;
 use super::workspace_view::WorkspaceView;
 #[cfg(windows)]
 use crate::app_identity::APP_SHELL_INTEGRATION_SPEC;
@@ -165,12 +166,7 @@ pub(crate) struct SettingsDialog {
     scroll_handle: ScrollHandle,
     section: SettingsSection,
     frame_rate_select_open: bool,
-    applied_provider_request_seq: u64,
-    applied_workspace_request_seq: u64,
-    applied_sessions_request_seq: u64,
-    applied_terminal_request_seq: u64,
-    applied_usage_request_seq: u64,
-    applied_token_stats_request_seq: u64,
+    applied_settings_request_seq: u64,
     was_open: bool,
     #[cfg(windows)]
     windows_context_menu_enabled: bool,
@@ -255,158 +251,45 @@ impl SettingsDialog {
         });
 
         let overlay_sub = cx.observe(&overlays, |this, overlays, cx| {
-            let (
-                is_open,
-                provider_request,
-                workspace_request,
-                sessions_request,
-                terminal_request,
-                usage_request,
-                token_stats_request,
-            ) = {
-                let state = overlays.read(cx);
+            let state = overlays.read(cx);
 
-                (
-                    state.is_settings_open(),
-                    state
-                        .settings_provider_request()
-                        .map(|(seq, id)| (seq, id.clone())),
-                    state
-                        .settings_workspace_request()
-                        .map(|(seq, id)| (seq, id.clone())),
-                    state
-                        .settings_sessions_request()
-                        .map(|(seq, id)| (seq, id.cloned())),
-                    state.settings_terminal_request(),
-                    state.settings_usage_request(),
-                    state.settings_token_stats_request(),
-                )
-            };
+            if state.is_settings_open() {
+                if let Some((seq, target)) = state.settings_request()
+                    && *seq != this.applied_settings_request_seq
+                {
+                    this.applied_settings_request_seq = *seq;
 
-            let mut applied_target = false;
+                    this.navigate_to(target.clone(), cx);
+                } else if !this.was_open {
+                    this.select_section(this.section, cx);
+                }
 
-            if is_open
-                && let Some((seq, provider_id)) = provider_request
-                && seq != this.applied_provider_request_seq
-            {
-                this.applied_provider_request_seq = seq;
+                this.was_open = true;
+            } else if this.was_open {
+                this.was_open = false;
 
-                this.select_section(SettingsSection::Providers, cx);
+                this.close_all_transient_popovers(cx);
 
-                this.providers_panel.update(cx, |panel, cx| {
-                    panel.select_provider(provider_id, cx);
-                });
+                this.providers_panel
+                    .update(cx, |panel, cx| panel.flush_pending_saves(cx));
 
-                applied_target = true;
-            }
+                if this.section == SettingsSection::Notifications {
+                    this.notifications_panel
+                        .update(cx, |panel, cx| panel.flush_pending_saves(cx));
+                }
 
-            if is_open
-                && let Some((seq, workspace_id)) = workspace_request
-                && seq != this.applied_workspace_request_seq
-            {
-                this.applied_workspace_request_seq = seq;
+                this.remote_panel
+                    .update(cx, |panel, _cx| panel.on_deactivated());
 
-                this.select_section(SettingsSection::Workspaces, cx);
-
-                this.workspaces_panel.update(cx, |panel, cx| {
-                    panel.select_workspace(workspace_id, cx);
-                });
-
-                applied_target = true;
-            }
-
-            if is_open
-                && let Some((seq, workspace_id)) = sessions_request
-                && seq != this.applied_sessions_request_seq
-            {
-                this.applied_sessions_request_seq = seq;
-
-                this.select_section(SettingsSection::Sessions, cx);
-
-                this.sessions_panel.update(cx, |panel, cx| {
-                    panel.activate(workspace_id, cx);
-                });
-
-                applied_target = true;
-            }
-
-            if is_open
-                && let Some(seq) = terminal_request
-                && seq != this.applied_terminal_request_seq
-            {
-                this.applied_terminal_request_seq = seq;
-
-                this.select_section(SettingsSection::Terminal, cx);
-
-                this.terminal_panel
-                    .update(cx, |panel, cx| panel.on_activated(cx));
-
-                applied_target = true;
-            }
-
-            if is_open
-                && let Some(seq) = usage_request
-                && seq != this.applied_usage_request_seq
-            {
-                this.applied_usage_request_seq = seq;
-
-                this.select_section(SettingsSection::Usage, cx);
+                this.memory_panel
+                    .update(cx, |panel, _cx| panel.on_deactivated());
 
                 this.usage_panel
-                    .update(cx, |panel, cx| panel.on_activated(cx));
+                    .update(cx, |panel, _cx| panel.on_deactivated());
 
-                applied_target = true;
-            }
+                this.token_stats_panel
+                    .update(cx, |panel, _cx| panel.on_deactivated());
 
-            if is_open
-                && let Some(seq) = token_stats_request
-                && seq != this.applied_token_stats_request_seq
-            {
-                this.applied_token_stats_request_seq = seq;
-
-                let was_token_stats = this.section == SettingsSection::TokenStats;
-
-                this.select_section(SettingsSection::TokenStats, cx);
-
-                if was_token_stats {
-                    this.token_stats_panel
-                        .update(cx, |panel, cx| panel.on_activated(cx));
-                }
-
-                applied_target = true;
-            }
-
-            if this.was_open != is_open {
-                let was_open = this.was_open;
-
-                this.was_open = is_open;
-
-                if was_open && !is_open {
-                    this.close_all_transient_popovers(cx);
-
-                    this.providers_panel
-                        .update(cx, |panel, cx| panel.flush_pending_saves(cx));
-
-                    if this.section == SettingsSection::Notifications {
-                        this.notifications_panel
-                            .update(cx, |panel, cx| panel.flush_pending_saves(cx));
-                    }
-
-                    this.remote_panel
-                        .update(cx, |panel, _cx| panel.on_deactivated());
-
-                    this.memory_panel
-                        .update(cx, |panel, _cx| panel.on_deactivated());
-
-                    this.usage_panel
-                        .update(cx, |panel, _cx| panel.on_deactivated());
-
-                    this.token_stats_panel
-                        .update(cx, |panel, _cx| panel.on_deactivated());
-                }
-
-                cx.notify();
-            } else if applied_target {
                 cx.notify();
             }
         });
@@ -444,12 +327,7 @@ impl SettingsDialog {
             scroll_handle: ScrollHandle::new(),
             section: SettingsSection::General,
             frame_rate_select_open: false,
-            applied_provider_request_seq: 0,
-            applied_workspace_request_seq: 0,
-            applied_sessions_request_seq: 0,
-            applied_terminal_request_seq: 0,
-            applied_usage_request_seq: 0,
-            applied_token_stats_request_seq: 0,
+            applied_settings_request_seq: 0,
             was_open: false,
             #[cfg(windows)]
             windows_context_menu_enabled: false,
@@ -473,15 +351,7 @@ impl SettingsDialog {
     pub fn focus_on_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         ensure_system_fonts_loaded(cx, false);
 
-        self.overlays
-            .read(cx)
-            .set_active_settings_section(self.section);
-
-        self.activate_section_panel(self.section, cx);
-
         window.focus(&self.focus_handle, cx);
-
-        cx.notify();
     }
 
     fn activate_section_panel(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
@@ -505,10 +375,6 @@ impl SettingsDialog {
             SettingsSection::TokenStats => {
                 self.token_stats_panel
                     .update(cx, |panel, cx| panel.on_activated(cx));
-            }
-            SettingsSection::Sessions => {
-                self.sessions_panel
-                    .update(cx, |panel, cx| panel.activate(None, cx));
             }
             SettingsSection::Workspaces => {
                 self.workspaces_panel
@@ -568,11 +434,7 @@ impl SettingsDialog {
             .update(cx, |panel, cx| panel.close_transient_popovers(cx));
     }
 
-    fn select_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
-        if self.section == section {
-            return;
-        }
-
+    fn leave_section(&mut self, cx: &mut Context<Self>) {
         if self.section == SettingsSection::Providers {
             self.providers_panel
                 .update(cx, |panel, cx| panel.flush_pending_saves(cx));
@@ -603,17 +465,65 @@ impl SettingsDialog {
                 .update(cx, |panel, _cx| panel.on_deactivated());
         }
 
-        if self.was_open {
-            self.close_all_transient_popovers(cx);
+        self.close_all_transient_popovers(cx);
+    }
+
+    fn select_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+        if self.was_open && self.section == section {
+            return;
         }
 
-        self.section = section;
+        self.navigate_to(SettingsTarget::Section(section), cx);
+    }
 
-        self.overlays.read(cx).set_active_settings_section(section);
+    fn navigate_to(&mut self, target: SettingsTarget, cx: &mut Context<Self>) {
+        let section = match &target {
+            SettingsTarget::Section(section) => *section,
+            SettingsTarget::Provider(_) => SettingsSection::Providers,
+            SettingsTarget::Workspace(_) => SettingsSection::Workspaces,
+            SettingsTarget::Sessions(_) => SettingsSection::Sessions,
+        };
 
-        self.activate_section_panel(section, cx);
+        let entering = !self.was_open || self.section != section;
 
-        cx.notify();
+        if entering {
+            if self.was_open {
+                self.leave_section(cx);
+            }
+
+            self.section = section;
+
+            self.overlays.read(cx).set_active_settings_section(section);
+
+            cx.notify();
+        }
+
+        // Resolve the workspace before starting the single scan for this navigation.
+        if section == SettingsSection::Sessions {
+            let workspace = match target {
+                SettingsTarget::Sessions(id) => id,
+                _ => None,
+            };
+
+            self.sessions_panel
+                .update(cx, |panel, cx| panel.activate(workspace, entering, cx));
+
+            return;
+        }
+
+        if entering {
+            self.activate_section_panel(section, cx);
+        }
+
+        match target {
+            SettingsTarget::Provider(id) => self
+                .providers_panel
+                .update(cx, |panel, cx| panel.select_provider(id, cx)),
+            SettingsTarget::Workspace(id) => self
+                .workspaces_panel
+                .update(cx, |panel, cx| panel.select_workspace(id, cx)),
+            _ => {}
+        }
     }
 
     #[cfg(test)]
@@ -663,6 +573,11 @@ impl SettingsDialog {
     #[cfg(test)]
     pub(crate) fn terminal_panel_for_test(&self) -> &Entity<TerminalSettingsPanel> {
         &self.terminal_panel
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sessions_panel_for_test(&self) -> &Entity<ExternalSessionsSettingsPanel> {
+        &self.sessions_panel
     }
 
     #[cfg(test)]

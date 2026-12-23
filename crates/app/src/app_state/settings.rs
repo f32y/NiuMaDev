@@ -438,7 +438,6 @@ impl AppState {
         }
 
         updated.name = trimmed_name;
-        updated.updated_at_ms = now_ms();
 
         let mut deduped_dirs = Vec::new();
         let mut seen = HashSet::new();
@@ -455,9 +454,21 @@ impl AppState {
 
         updated.additional_dirs = deduped_dirs;
 
+        let existing = self.workspaces.iter_mut().find(|ws| ws.id == updated.id);
+
+        if let Some(current) = existing.as_deref() {
+            updated.updated_at_ms = current.updated_at_ms;
+
+            if *current == updated {
+                return Ok(updated);
+            }
+        }
+
+        updated.updated_at_ms = now_ms();
+
         self.runtime.upsert_workspace(&updated);
 
-        if let Some(slot) = self.workspaces.iter_mut().find(|ws| ws.id == updated.id) {
+        if let Some(slot) = existing {
             *slot = updated.clone();
         } else {
             self.workspaces.push(updated.clone());

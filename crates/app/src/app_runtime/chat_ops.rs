@@ -165,20 +165,16 @@ impl AppRuntime {
         &self,
         chat_id: &ChatId,
         custom_title: Option<&str>,
-    ) -> (Option<String>, Option<String>, u64) {
-        let normalized = custom_title
-            .map(normalize_chat_title)
-            .filter(|value| !value.is_empty());
-
+    ) -> (Option<String>, u64) {
         let now = now_ms();
 
         let live_effective_title = self
             .inner
             .chat_runtime
             .get_active_chat(chat_id)
-            .map(|active| active.apply_custom_title(normalized.as_deref()));
+            .map(|active| active.apply_custom_title(custom_title));
 
-        (normalized, live_effective_title, now)
+        (live_effective_title, now)
     }
 
     pub fn fork_local_chat(
@@ -266,12 +262,11 @@ impl AppRuntime {
         &self,
         chat_id: &ChatId,
         custom_title: Option<&str>,
-    ) -> (Option<String>, Option<String>, u64) {
-        let (normalized, live_effective_title, now) =
-            self.apply_live_chat_custom_title(chat_id, custom_title);
+    ) -> (Option<String>, u64) {
+        let (live_effective_title, now) = self.apply_live_chat_custom_title(chat_id, custom_title);
 
         let chat_id_write = chat_id.clone();
-        let custom_for_write = normalized.clone();
+        let custom_for_write = custom_title.map(str::to_owned);
 
         self.inner.db.write_detached(move |db| {
             let _ = rename_chat_in_db(db, &chat_id_write, custom_for_write.as_deref())?;
@@ -286,7 +281,7 @@ impl AppRuntime {
                 chat_id: chat_id.clone(),
             });
 
-        (normalized, live_effective_title, now)
+        (live_effective_title, now)
     }
 
     pub fn update_chat_provider(&self, chat_id: &ChatId, provider: &ProviderConfig) {

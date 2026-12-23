@@ -1299,6 +1299,7 @@ mod tests {
             cwd: "/tmp/ws".to_string(),
             auto_title: "Chat".to_string(),
             title: "Chat".to_string(),
+            has_custom_title: false,
             phase: ChatPhase::Ready,
             hibernated: false,
             pinned: false,

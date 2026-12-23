@@ -788,21 +788,21 @@ impl WorkspacesSettingsPanel {
                     .min_width(px(176.0))
                     .priority(WORKSPACES_SELECT_PRIORITY)
                     .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                        this.open_select = open.then_some(OpenWorkspaceSelect::Provider);
+                        let next = open.then_some(OpenWorkspaceSelect::Provider);
 
-                        cx.notify();
+                        if this.open_select != next {
+                            this.open_select = next;
+
+                            cx.notify();
+                        }
                     }))
                     .on_select(cx.listener(
                         move |this, &sel_idx: &usize, _window, cx| {
-                            this.open_select = None;
-
-                            let next_provider = provider_values.get(sel_idx).cloned().flatten();
-
-                            this.mutate_workspace(&ws_for_prov_sel, cx, |target| {
-                                if target.default_provider_id != next_provider {
-                                    target.default_provider_id = next_provider;
-                                }
-                            });
+                            if let Some(next_provider) = provider_values.get(sel_idx) {
+                                this.mutate_workspace(&ws_for_prov_sel, cx, |target| {
+                                    target.default_provider_id.clone_from(next_provider);
+                                });
+                            }
                         },
                     )),
                 ),

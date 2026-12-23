@@ -126,6 +126,21 @@ pub(crate) struct ProvidersSettingsPanel {
     _subscriptions: Vec<Subscription>,
 }
 
+impl ProviderDraft {
+    fn custom_cache_ttl(&self, cx: &App) -> PromptCacheTtl {
+        let minutes = self
+            .cache_minutes_input
+            .read(cx)
+            .text()
+            .trim()
+            .parse::<u32>()
+            .unwrap_or(DEFAULT_CUSTOM_CACHE_TTL_MINUTES)
+            .clamp(PROMPT_CACHE_TTL_MIN_MINUTES, PROMPT_CACHE_TTL_MAX_MINUTES);
+
+        PromptCacheTtl::Custom { minutes }
+    }
+}
+
 impl ProvidersSettingsPanel {
     pub fn new(
         store: Entity<AppState>,
@@ -570,16 +585,7 @@ impl ProvidersSettingsPanel {
         }
 
         if let Some(PromptCacheTtl::Custom { .. }) = config.prompt_cache_ttl {
-            let parsed = draft
-                .cache_minutes_input
-                .read(cx)
-                .text()
-                .trim()
-                .parse::<u32>()
-                .unwrap_or(DEFAULT_CUSTOM_CACHE_TTL_MINUTES)
-                .clamp(PROMPT_CACHE_TTL_MIN_MINUTES, PROMPT_CACHE_TTL_MAX_MINUTES);
-
-            config.prompt_cache_ttl = Some(PromptCacheTtl::Custom { minutes: parsed });
+            config.prompt_cache_ttl = Some(draft.custom_cache_ttl(cx));
         }
     }
 
@@ -695,6 +701,34 @@ impl ProvidersSettingsPanel {
                 }
             });
         });
+    }
+
+    fn set_active_select(&mut self, next: Option<ActiveSelectMenu>, cx: &mut Context<Self>) {
+        if self.active_select != next {
+            self.active_select = next;
+
+            cx.notify();
+        }
+    }
+
+    fn select_cache_ttl(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(draft) = &mut self.provider_draft else {
+            return;
+        };
+
+        let next = match index {
+            0 => None,
+            1 => Some(PromptCacheTtl::FiveMinutes),
+            2 => Some(PromptCacheTtl::OneHour),
+            3 => Some(draft.custom_cache_ttl(cx)),
+            _ => return,
+        };
+
+        if draft.base.prompt_cache_ttl != next {
+            draft.base.prompt_cache_ttl = next;
+
+            self.save_discrete_provider_change(cx);
+        }
     }
 
     pub(super) fn set_draft_api_protocol(
@@ -1540,5 +1574,98 @@ impl Render for ProvidersSettingsPanel {
         }
 
         layout
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui::TestAppContext;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::app_runtime::AppRuntime;
+    use crate::views::test_support::{init_test_app, mount_main_view};
+
+    #[gpui::test]
+    async fn provider_default_reselection_skips_save_and_preserves_unset_fields(
+        cx: &mut TestAppContext,
+    ) {
+        init_test_app(cx);
+
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
+        let (view, cx) = mount_main_view(runtime, cx);
+
+        let panel = view.read_with(cx, |v, app| {
+            v.settings_dialog()
+                .read(app)
+                .providers_panel_for_test()
+                .clone()
+        });
+
+        let count = Rc::new(Cell::new(0));
+        let observed = count.clone();
+
+        let _sub =
+            cx.update(|_, app| app.observe(&panel, move |_, _| observed.set(observed.get() + 1)));
+
+        panel.update(cx, |p, cx| {
+            let draft = p.provider_draft.as_mut().unwrap();
+
+            draft.base.models = None;
+            draft.base.prompt_cache_ttl = Some(PromptCacheTtl::FiveMinutes);
+
+            p.select_model_default(&None, |s| &mut s.default_model, cx);
+
+            assert!(p.provider_draft.as_ref().unwrap().base.models.is_none());
+
+            let models = p
+                .provider_draft
+                .as_mut()
+                .unwrap()
+                .base
+                .models
+                .get_or_insert_default();
+
+            models.default_model = Some("model".into());
+            models.default_thought_level = Some("high".into());
+
+            p.select_model_default(&Some("model".into()), |s| &mut s.default_model, cx);
+            p.select_model_default(&Some("high".into()), |s| &mut s.default_thought_level, cx);
+            p.select_model_default(&None, |s| &mut s.default_mode, cx);
+            p.select_cache_ttl(1, cx);
+        });
+
+        assert_eq!(count.get(), 0);
+
+        panel.update(cx, |p, cx| {
+            p.active_select = Some(ActiveSelectMenu::Permission);
+
+            p.select_model_default(&None, |s| &mut s.default_mode, cx);
+
+            assert!(p.active_select.is_none());
+        });
+
+        assert_eq!(count.get(), 1);
+
+        panel.update(cx, |p, cx| {
+            p.select_model_default(&Some("auto".into()), |s| &mut s.default_mode, cx);
+
+            let models = p
+                .provider_draft
+                .as_ref()
+                .unwrap()
+                .base
+                .models
+                .as_ref()
+                .unwrap();
+
+            assert_eq!(models.default_mode.as_deref(), Some("auto"));
+        });
+
+        assert_eq!(count.get(), 2);
     }
 }

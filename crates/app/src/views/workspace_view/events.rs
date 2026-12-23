@@ -868,7 +868,8 @@ impl WorkspaceView {
                 });
 
                 match result {
-                    Ok(()) => {
+                    Ok(false) => {}
+                    Ok(true) => {
                         let had_auth_state = if let Some(state) = self.chat_states.get_mut(&chat_id)
                         {
                             let had =

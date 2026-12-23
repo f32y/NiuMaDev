@@ -294,6 +294,17 @@ impl TerminalSettingsPanel {
     }
 
     fn select_profile(&mut self, profile_id: TerminalProfileId, cx: &mut Context<Self>) {
+        if self.selected_profile_id.as_ref() == Some(&profile_id)
+            && self
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.profile_id == profile_id)
+        {
+            self.close_transient_popovers(cx);
+
+            return;
+        }
+
         let profile = self
             .store
             .read(cx)
@@ -301,14 +312,15 @@ impl TerminalSettingsPanel {
             .into_iter()
             .find(|p| p.id == profile_id);
 
-        self.scheme_select_open = false;
-
         if let Some(profile) = profile {
+            self.scheme_select_open = false;
             self.selected_profile_id = Some(profile.id.clone());
             self.draft = Some(ProfileDraft::from_profile(&profile, cx));
-        }
 
-        cx.notify();
+            cx.notify();
+        } else {
+            self.close_transient_popovers(cx);
+        }
     }
 
     #[cfg(test)]
@@ -1372,4 +1384,74 @@ fn truncate_profile_name(raw: &str) -> String {
         .chars()
         .take(TERMINAL_PROFILE_NAME_MAX_LEN)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::app_runtime::AppRuntime;
+    use crate::views::test_support::{init_test_app, mount_main_view};
+
+    #[gpui::test]
+    async fn terminal_profile_reselection_keeps_unsaved_draft(cx: &mut TestAppContext) {
+        init_test_app(cx);
+
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
+        let (view, cx) = mount_main_view(runtime, cx);
+
+        let (overlays, panel) = view.read_with(cx, |v, app| {
+            (
+                v.overlays().clone(),
+                v.settings_dialog()
+                    .read(app)
+                    .terminal_panel_for_test()
+                    .clone(),
+            )
+        });
+
+        overlays.update(cx, |o, cx| o.open_terminal_settings(cx));
+
+        panel.update(cx, |p, cx| {
+            p.create_new_profile(cx);
+
+            let draft = p.draft.as_mut().unwrap();
+            let id = draft.profile_id.clone();
+            let name = draft.name_input.clone();
+
+            name.update(cx, |input, cx| input.set_value("Unsaved", cx));
+
+            draft.icon = TerminalProfileIcon::Fish;
+
+            draft.push_env_row("KEY".into(), "VALUE".into(), cx);
+
+            p.scheme_select_open = true;
+
+            p.select_profile(id.clone(), cx);
+
+            assert!(!p.scheme_select_open);
+
+            let draft = p.draft.as_ref().unwrap();
+
+            assert_eq!(draft.name_input.entity_id(), name.entity_id());
+            assert_eq!(draft.name_input.read(cx).text(), "Unsaved");
+            assert_eq!(draft.icon, TerminalProfileIcon::Fish);
+            assert_eq!(
+                draft.env_rows.last().unwrap().value_input.read(cx).text(),
+                "VALUE"
+            );
+
+            p.draft = None;
+
+            p.select_profile(id.clone(), cx);
+
+            assert_eq!(p.draft.as_ref().unwrap().profile_id, id);
+        });
+
+        overlays.update(cx, |o, cx| o.open_terminal_settings(cx));
+        panel.read_with(cx, |p, _| assert!(p.draft.is_some()));
+    }
 }

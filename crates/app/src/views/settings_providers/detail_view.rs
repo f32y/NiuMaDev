@@ -11,10 +11,7 @@ use nmd_chat::provider_ops::{
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::tr;
 use nmd_protocol::provider::ProviderStatusState;
-use nmd_storage::provider::{
-    DEFAULT_CUSTOM_CACHE_TTL_MINUTES, PROMPT_CACHE_TTL_MAX_MINUTES, PROMPT_CACHE_TTL_MIN_MINUTES,
-    PromptCacheTtl, ProviderOptions,
-};
+use nmd_storage::provider::{PromptCacheTtl, ProviderOptions};
 use nmd_ui::{
     ActiveTheme, Badge, Button, ConfirmDialog, Disableable, Divider, Icon, IconButton, IconName,
     RailSectionLabel, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
@@ -676,13 +673,10 @@ impl ProvidersSettingsPanel {
                         .min_width(px(184.0))
                         .priority(PROVIDERS_SELECT_PRIORITY)
                         .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                            let next = open.then_some(ActiveSelectMenu::ApiProtocol);
-
-                            if this.active_select != next {
-                                this.active_select = next;
-
-                                cx.notify();
-                            }
+                            this.set_active_select(
+                                open.then_some(ActiveSelectMenu::ApiProtocol),
+                                cx,
+                            );
                         }))
                         .on_select(cx.listener(
                             move |this, &index: &usize, _window, cx| {
@@ -854,19 +848,17 @@ impl ProvidersSettingsPanel {
                 .warn_highlight(selected_perm_is_full)
                 .priority(PROVIDERS_SELECT_PRIORITY)
                 .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                    this.active_select = open.then_some(ActiveSelectMenu::Permission);
-
-                    cx.notify();
+                    this.set_active_select(open.then_some(ActiveSelectMenu::Permission), cx);
                 }))
                 .on_select(cx.listener(
                     move |this, &index: &usize, _window, cx| {
-                        this.active_select = None;
-
-                        let chosen = perm_values.get(index).cloned().flatten();
-
-                        this.mutate_model_settings(cx, |settings| {
-                            settings.default_mode = chosen;
-                        });
+                        if let Some(chosen) = perm_values.get(index) {
+                            this.select_model_default(
+                                chosen,
+                                |settings| &mut settings.default_mode,
+                                cx,
+                            );
+                        }
                     },
                 )),
             ),
@@ -990,27 +982,7 @@ impl ProvidersSettingsPanel {
                     ttl_index,
                 )
                 .on_select(cx.listener(|this, &index, _window, cx| {
-                    if let Some(draft) = &mut this.provider_draft {
-                        let parsed_custom = draft
-                            .cache_minutes_input
-                            .read(cx)
-                            .text()
-                            .trim()
-                            .parse::<u32>()
-                            .unwrap_or(DEFAULT_CUSTOM_CACHE_TTL_MINUTES)
-                            .clamp(PROMPT_CACHE_TTL_MIN_MINUTES, PROMPT_CACHE_TTL_MAX_MINUTES);
-
-                        draft.base.prompt_cache_ttl = match index {
-                            1 => Some(PromptCacheTtl::FiveMinutes),
-                            2 => Some(PromptCacheTtl::OneHour),
-                            3 => Some(PromptCacheTtl::Custom {
-                                minutes: parsed_custom,
-                            }),
-                            _ => None,
-                        };
-
-                        this.save_discrete_provider_change(cx);
-                    }
+                    this.select_cache_ttl(index, cx);
                 })),
             ),
         );

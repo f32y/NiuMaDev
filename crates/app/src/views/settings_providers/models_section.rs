@@ -88,6 +88,31 @@ impl Render for DraggedModelPreview {
 }
 
 impl ProvidersSettingsPanel {
+    pub(super) fn select_model_default(
+        &mut self,
+        chosen: &Option<String>,
+        field: fn(&mut ProviderModelSettings) -> &mut Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(draft) = &mut self.provider_draft
+            && (draft.base.models.is_some() || chosen.is_some())
+        {
+            let current = field(draft.base.models.get_or_insert_default());
+
+            if current != chosen {
+                current.clone_from(chosen);
+
+                self.active_select = None;
+
+                self.save_discrete_provider_change(cx);
+
+                return;
+            }
+        }
+
+        self.set_active_select(None, cx);
+    }
+
     pub(super) fn mutate_model_settings(
         &mut self,
         cx: &mut Context<Self>,
@@ -313,19 +338,17 @@ impl ProvidersSettingsPanel {
                         .min_width(px(200.0))
                         .priority(PROVIDERS_SELECT_PRIORITY)
                         .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                            this.active_select = open.then_some(ActiveSelectMenu::Model);
-
-                            cx.notify();
+                            this.set_active_select(open.then_some(ActiveSelectMenu::Model), cx);
                         }))
                         .on_select(cx.listener(
                             move |this, &index: &usize, _window, cx| {
-                                this.active_select = None;
-
-                                let chosen = model_slugs.get(index).cloned().flatten();
-
-                                this.mutate_model_settings(cx, |settings| {
-                                    settings.default_model = chosen;
-                                });
+                                if let Some(chosen) = model_slugs.get(index) {
+                                    this.select_model_default(
+                                        chosen,
+                                        |settings| &mut settings.default_model,
+                                        cx,
+                                    );
+                                }
                             },
                         )),
                     ),
@@ -354,19 +377,17 @@ impl ProvidersSettingsPanel {
                         .min_width(px(164.0))
                         .priority(PROVIDERS_SELECT_PRIORITY)
                         .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                            this.active_select = open.then_some(ActiveSelectMenu::Effort);
-
-                            cx.notify();
+                            this.set_active_select(open.then_some(ActiveSelectMenu::Effort), cx);
                         }))
                         .on_select(cx.listener(
                             move |this, &index: &usize, _window, cx| {
-                                this.active_select = None;
-
-                                let chosen = effort_values.get(index).cloned().flatten();
-
-                                this.mutate_model_settings(cx, |settings| {
-                                    settings.default_thought_level = chosen;
-                                });
+                                if let Some(chosen) = effort_values.get(index) {
+                                    this.select_model_default(
+                                        chosen,
+                                        |settings| &mut settings.default_thought_level,
+                                        cx,
+                                    );
+                                }
                             },
                         )),
                     ),

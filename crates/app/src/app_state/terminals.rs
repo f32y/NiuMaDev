@@ -179,11 +179,19 @@ impl AppState {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         let normalized = normalize_terminal_custom_title(raw_title);
+        let terminal = self.terminals.iter_mut().find(|t| &t.id == terminal_id);
+
+        if terminal
+            .as_ref()
+            .is_some_and(|term| term.custom_title == normalized)
+        {
+            return Ok(());
+        }
 
         self.runtime
             .rename_terminal(terminal_id, normalized.as_deref());
 
-        if let Some(term) = self.terminals.iter_mut().find(|t| &t.id == terminal_id) {
+        if let Some(term) = terminal {
             term.custom_title = normalized;
             term.updated_at_ms = now_ms();
         }

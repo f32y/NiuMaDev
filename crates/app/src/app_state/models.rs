@@ -211,6 +211,8 @@ pub struct ChatSummary {
     pub cwd: String,
     pub auto_title: String,
     pub title: String,
+    /// An explicit title may have exactly the same text as the automatic title.
+    pub has_custom_title: bool,
     pub phase: ChatPhase,
     pub hibernated: bool,
     pub pinned: bool,
@@ -239,9 +241,6 @@ impl ChatSummary {
 
     /// Reconstructs the initial SQLite `ChatRecord` for an unpersisted local main chat.
     pub fn to_local_chat_record(&self) -> ChatRecord {
-        let custom_title =
-            (!self.title.is_empty() && self.title != self.auto_title).then(|| self.title.clone());
-
         ChatRecord {
             chat_id: self.chat_id.clone(),
             workspace_id: self.workspace_id.clone(),
@@ -250,7 +249,7 @@ impl ChatSummary {
             external_chat_id: ExternalChatId::from(format!("local-{}", self.chat_id.as_str())),
             cwd: self.cwd.clone(),
             title: self.auto_title.clone(),
-            custom_title,
+            custom_title: self.has_custom_title.then(|| self.title.clone()),
             lifecycle: ChatLifecycle::Open,
             hibernated: self.hibernated,
             pinned: self.pinned,
@@ -288,6 +287,9 @@ impl From<ChatRecord> for ChatSummary {
             cwd: record.cwd,
             auto_title: record.title,
             title,
+            has_custom_title: record
+                .custom_title
+                .is_some_and(|title| !title.trim().is_empty()),
             phase: ChatPhase::Idle,
             hibernated: record.hibernated,
             pinned: record.pinned,
