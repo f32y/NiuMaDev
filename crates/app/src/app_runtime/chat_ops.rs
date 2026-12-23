@@ -12,10 +12,11 @@ use nmd_base::FieldPatch;
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, WorkspaceId};
 use nmd_chat::agent_client::normalize_chat_title;
+use nmd_chat::error::ChatError;
 use nmd_chat::host_events::HostEvent;
 use nmd_chat::load_background_task_output_blocking;
 use nmd_chat::provider_ops::{PendingChatOptions, sanitize_endpoint_for_log};
-use nmd_chat::runtime::{RewindChatRequest, rename_chat_in_db};
+use nmd_chat::runtime::{ChatRuntime, RewindChatRequest, rename_chat_in_db};
 use nmd_chat::thought_level_memory::ModelThoughtLevelMemory;
 use nmd_chat_ui::{PreparsedTranscriptMarkdown, preparse_transcript_markdown};
 #[cfg(test)]
@@ -1392,44 +1393,64 @@ impl AppRuntime {
         );
     }
 
-    pub fn remove_queued_prompt(&self, chat_id: &ChatId, item_id: &str, cx: &App) {
+    fn spawn_chat_runtime(&self, cx: &App, op: impl FnOnce(Arc<ChatRuntime>) + Send + 'static) {
         let Some(runtime) = self.chat_runtime() else {
             return;
         };
 
+        Tokio::spawn(cx, async move { op(runtime) }).detach();
+    }
+
+    fn spawn_chat_runtime_or_default<T: Default + Send + 'static>(
+        &self,
+        cx: &mut App,
+        join_err_label: &'static str,
+        op: impl FnOnce(Arc<ChatRuntime>) -> result::Result<T, ChatError> + Send + 'static,
+        on_result: impl FnOnce(Result<T, String>, &mut AsyncApp) + 'static,
+    ) {
+        let runtime = self.chat_runtime();
+
+        spawn_tokio_result(
+            cx,
+            join_err_label,
+            async move {
+                let Some(runtime) = runtime else {
+                    return Ok(T::default());
+                };
+
+                match op(runtime) {
+                    Ok(value) => Ok(value),
+                    Err(err) if err.code() == DomainErrorCode::NotFound => Ok(T::default()),
+                    Err(err) => Err(err.to_string()),
+                }
+            },
+            on_result,
+        );
+    }
+
+    pub fn remove_queued_prompt(&self, chat_id: &ChatId, item_id: &str, cx: &App) {
         let chat_id = chat_id.clone();
         let item_id = item_id.to_string();
 
-        Tokio::spawn(cx, async move {
-            let _ = runtime.remove_queued_prompt(&chat_id, &item_id);
-        })
-        .detach();
+        self.spawn_chat_runtime(cx, move |rt| {
+            let _ = rt.remove_queued_prompt(&chat_id, &item_id);
+        });
     }
 
     pub fn pause_queue(&self, chat_id: &ChatId, cx: &App) {
-        let Some(runtime) = self.chat_runtime() else {
-            return;
-        };
-
         let chat_id = chat_id.clone();
 
-        Tokio::spawn(cx, async move {
-            let _ = runtime.pause_queue(&chat_id);
-        })
-        .detach();
+        self.spawn_chat_runtime(cx, move |rt| {
+            let _ = rt.pause_queue(&chat_id);
+        });
     }
 
     pub fn clear_queue(&self, chat_id: &ChatId, cx: &App) {
-        let Some(runtime) = self.chat_runtime() else {
-            return;
-        };
-
         let chat_id = chat_id.clone();
 
-        Tokio::spawn(cx, async move {
-            let _ = runtime.clear_queue(&chat_id);
-        })
-        .detach();
+        self.spawn_chat_runtime(cx, move |rt| {
+            let _ = rt.clear_queue(&chat_id);
+        });
     }
 
     pub fn set_queued_prompt_editing(
@@ -1440,22 +1461,10 @@ impl AppRuntime {
         cx: &mut App,
         on_result: impl FnOnce(Result<bool, String>, &mut AsyncApp) + 'static,
     ) {
-        let runtime = self.chat_runtime();
-
-        spawn_tokio_result(
+        self.spawn_chat_runtime_or_default(
             cx,
             "Set queued prompt editing task failed",
-            async move {
-                let Some(runtime) = runtime else {
-                    return Ok(false);
-                };
-
-                match runtime.set_queued_prompt_editing(&chat_id, &item_id, editing) {
-                    Ok(updated) => Ok(updated),
-                    Err(err) if err.code() == DomainErrorCode::NotFound => Ok(false),
-                    Err(err) => Err(err.to_string()),
-                }
-            },
+            move |rt| rt.set_queued_prompt_editing(&chat_id, &item_id, editing),
             on_result,
         );
     }
@@ -1471,44 +1480,21 @@ impl AppRuntime {
         cx: &mut App,
         on_result: impl FnOnce(Result<bool, String>, &mut AsyncApp) + 'static,
     ) {
-        let runtime = self.chat_runtime();
-
-        spawn_tokio_result(
+        self.spawn_chat_runtime_or_default(
             cx,
             "Update queued prompt task failed",
-            async move {
-                let Some(runtime) = runtime else {
-                    return Ok(false);
-                };
-
-                match runtime.update_queued_prompt(
-                    &chat_id,
-                    &item_id,
-                    text,
-                    attachments,
-                    references,
-                ) {
-                    Ok(updated) => Ok(updated),
-                    Err(err) if err.code() == DomainErrorCode::NotFound => Ok(false),
-                    Err(err) => Err(err.to_string()),
-                }
-            },
+            move |rt| rt.update_queued_prompt(&chat_id, &item_id, text, attachments, references),
             on_result,
         );
     }
 
     pub fn move_queued_prompt(&self, chat_id: &ChatId, item_id: &str, delta: isize, cx: &App) {
-        let Some(runtime) = self.chat_runtime() else {
-            return;
-        };
-
         let chat_id = chat_id.clone();
         let item_id = item_id.to_string();
 
-        Tokio::spawn(cx, async move {
-            let _ = runtime.move_queued_prompt(&chat_id, &item_id, delta);
-        })
-        .detach();
+        self.spawn_chat_runtime(cx, move |rt| {
+            let _ = rt.move_queued_prompt(&chat_id, &item_id, delta);
+        });
     }
 
     pub fn steer_queued_prompt(
@@ -1542,22 +1528,10 @@ impl AppRuntime {
         cx: &mut App,
         on_result: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
     ) {
-        let runtime = self.chat_runtime();
-
-        spawn_tokio_result(
+        self.spawn_chat_runtime_or_default(
             cx,
             "Resume queue task failed",
-            async move {
-                let Some(runtime) = runtime else {
-                    return Ok(());
-                };
-
-                match runtime.resume_queue(&chat_id) {
-                    Ok(()) => Ok(()),
-                    Err(err) if err.code() == DomainErrorCode::NotFound => Ok(()),
-                    Err(err) => Err(err.to_string()),
-                }
-            },
+            move |rt| rt.resume_queue(&chat_id),
             on_result,
         );
     }

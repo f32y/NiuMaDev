@@ -1654,3 +1654,177 @@ async fn foreground_runtime_chat_ops_execute_on_tokio_without_main_thread_runtim
 
     assert!(promoted.is_some());
 }
+
+#[gpui::test]
+async fn desktop_queue_ops_map_not_found_and_validation_errors(cx: &mut gpui::TestAppContext) {
+    use std::sync::atomic::Ordering;
+
+    use nmd_base::id::BlobId;
+    use nmd_protocol::chat::{BlobRef, FileReference, FileReferenceKind};
+    use nmd_storage::records::WorkspaceConfig;
+    use tokio::sync::oneshot;
+
+    cx.background_executor.allow_parking();
+    cx.update(gpui_tokio::init);
+
+    let temp = TempDir::new().expect("temp dir");
+    let runtime = AppRuntime::open_in_memory(temp.path()).expect("open runtime");
+    let hydrated = runtime.hydrate_initial_state().expect("hydrate");
+    let provider = hydrated.providers.into_iter().next().expect("provider");
+
+    let ws = WorkspaceConfig {
+        id: WorkspaceId::from("ws-desk-q"),
+        name: "Desk Q".into(),
+        root_path: temp.path().to_string_lossy().into_owned(),
+        additional_dirs: Vec::new(),
+        trust_policy: None,
+        pinned: false,
+        temporary: false,
+        default_provider_id: None,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
+
+    runtime.upsert_workspace(&ws);
+
+    let missing_chat = ChatId::from("chat-missing-queue");
+
+    // 1. Before runtime services are ready (chat_runtime() == None), update swallows to Ok(false)
+    //    while steer surfaces "Chat is not running".
+    let (not_ready_upd_tx, not_ready_upd_rx) = oneshot::channel();
+    let (not_ready_steer_tx, not_ready_steer_rx) = oneshot::channel();
+
+    cx.update(|cx| {
+        runtime.update_queued_prompt(
+            missing_chat.clone(),
+            "item-1".into(),
+            "text".into(),
+            Vec::new(),
+            Vec::new(),
+            cx,
+            move |res, _| {
+                let _ = not_ready_upd_tx.send(res);
+            },
+        );
+
+        runtime.steer_queued_prompt(missing_chat.clone(), "item-1".into(), cx, move |res, _| {
+            let _ = not_ready_steer_tx.send(res);
+        });
+    });
+
+    cx.run_until_parked();
+
+    assert_eq!(not_ready_upd_rx.await.unwrap(), Ok(false));
+    assert_eq!(
+        not_ready_steer_rx.await.unwrap(),
+        Err("Chat is not running".to_string())
+    );
+
+    // Enable chat_runtime() so subsequent calls exercise ChatRuntime error mapping.
+    runtime
+        .inner
+        .runtime_services_ready
+        .store(true, Ordering::Release);
+
+    // 2. Desktop swallows NotFound -> Ok(false) / Ok(()) on update/edit/resume, but NOT on steer.
+    let (upd_tx, upd_rx) = oneshot::channel();
+    let (edit_tx, edit_rx) = oneshot::channel();
+    let (res_tx, res_rx) = oneshot::channel();
+    let (steer_tx, steer_rx) = oneshot::channel();
+
+    cx.update(|cx| {
+        runtime.update_queued_prompt(
+            missing_chat.clone(),
+            "item-1".into(),
+            "text".into(),
+            vec![BlobRef {
+                blob_id: BlobId::from("b1"),
+                media_type: "image/png".into(),
+                byte_length: 4,
+            }],
+            vec![FileReference {
+                relative_path: "a.rs".into(),
+                absolute_path: format!("{}/a.rs", ws.root_path),
+                kind: FileReferenceKind::File,
+            }],
+            cx,
+            move |res, _| {
+                let _ = upd_tx.send(res);
+            },
+        );
+
+        runtime.set_queued_prompt_editing(
+            missing_chat.clone(),
+            "item-1".into(),
+            true,
+            cx,
+            move |res, _| {
+                let _ = edit_tx.send(res);
+            },
+        );
+
+        runtime.resume_queue(missing_chat.clone(), cx, move |res, _| {
+            let _ = res_tx.send(res);
+        });
+
+        runtime.steer_queued_prompt(missing_chat.clone(), "item-1".into(), cx, move |res, _| {
+            let _ = steer_tx.send(res);
+        });
+    });
+
+    cx.run_until_parked();
+
+    assert_eq!(upd_rx.await.unwrap(), Ok(false));
+    assert_eq!(edit_rx.await.unwrap(), Ok(false));
+    assert_eq!(res_rx.await.unwrap(), Ok(()));
+    assert!(steer_rx.await.unwrap().is_err());
+
+    // 3. Attached chat: InvalidRequest (empty update) surfaces as Err, missing item returns Ok(false).
+    let chat = runtime.create_local_chat(&ws.id, &provider, ws.root_path.clone(), None);
+    let chat_for_db = chat.clone();
+
+    runtime
+        .db_for_test()
+        .write(move |db| db.upsert_chat(&chat_for_db))
+        .await
+        .expect("persist chat");
+
+    let _ = cx
+        .update(|cx| runtime.attach_chat(&chat.chat_id, DEFAULT_HISTORY_TAIL_SIZE, cx))
+        .await
+        .expect("attach");
+
+    let (empty_tx, empty_rx) = oneshot::channel();
+    let (miss_tx, miss_rx) = oneshot::channel();
+
+    cx.update(|cx| {
+        runtime.update_queued_prompt(
+            chat.chat_id.clone(),
+            "item-1".into(),
+            "   ".into(),
+            Vec::new(),
+            Vec::new(),
+            cx,
+            move |res, _| {
+                let _ = empty_tx.send(res);
+            },
+        );
+
+        runtime.update_queued_prompt(
+            chat.chat_id.clone(),
+            "item-missing".into(),
+            "valid".into(),
+            Vec::new(),
+            Vec::new(),
+            cx,
+            move |res, _| {
+                let _ = miss_tx.send(res);
+            },
+        );
+    });
+
+    cx.run_until_parked();
+
+    assert!(empty_rx.await.unwrap().is_err());
+    assert_eq!(miss_rx.await.unwrap(), Ok(false));
+}

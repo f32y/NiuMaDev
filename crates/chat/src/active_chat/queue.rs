@@ -8,67 +8,134 @@ use nmd_protocol::chat::{
 };
 use uuid::Uuid;
 
-use super::ActiveChat;
+use super::{ActiveChat, ChatCore};
 use crate::agent_client::{SharedAgentClient, SteerOutcome};
 use crate::error::ChatError;
+use crate::prompt_queue::PromptQueue;
 use crate::time::now_ms;
 
+fn validate_prompt_non_empty(
+    text: &str,
+    attachments: &[BlobRef],
+    references: &[FileReference],
+) -> Result<(), ChatError> {
+    if text.trim().is_empty() && attachments.is_empty() && references.is_empty() {
+        return Err(ChatError::invalid_request("Prompt cannot be empty"));
+    }
+
+    Ok(())
+}
+
+fn require_live_client(core: &ChatCore) -> Result<SharedAgentClient, ChatError> {
+    if core.closed {
+        return Err(ChatError::not_ready("Chat is closed"));
+    }
+
+    core.client
+        .clone()
+        .ok_or_else(|| ChatError::not_ready("Chat client is hibernated"))
+}
+
+fn begin_cancel_for_steer(
+    core: &mut ChatCore,
+    item: QueuedPromptItem,
+    sync_queue: bool,
+) -> ExternalChatId {
+    core.cancel_blocking_pending_interactions();
+
+    core.pending_steer = Some(item);
+
+    core.publisher
+        .replace_slot(ViewSlotPatch::Phase(ChatPhase::Cancelling));
+
+    if sync_queue {
+        core.sync_queue_slots();
+    }
+
+    core.publisher.flush();
+
+    core.external_chat_id.clone()
+}
+
 impl ActiveChat {
-    pub fn remove_queued_prompt(self: &Arc<Self>, id: &str) -> bool {
-        let (removed, next) = {
-            let mut core = self.core.lock();
+    fn start_queued_item(self: &Arc<Self>, item: QueuedPromptItem) -> Result<(), ChatError> {
+        self.start_turn(
+            item.text,
+            item.attachments,
+            item.references.unwrap_or_default(),
+        )
+    }
 
-            let removed = core.queue.remove(id);
+    fn mutate_queue_and_drain(
+        &self,
+        allow_drain: bool,
+        mutate: impl FnOnce(&mut PromptQueue) -> bool,
+    ) -> (bool, Option<QueuedPromptItem>) {
+        let mut core = self.core.lock();
 
-            if !removed {
-                return false;
-            }
+        if !mutate(&mut core.queue) {
+            return (false, None);
+        }
 
-            let popped = if core.is_ready_for_turn() {
-                core.queue.pop_next()
-            } else {
-                None
-            };
-
-            core.sync_queue_slots();
-            core.publisher.flush();
-
-            (true, popped)
+        let popped = if allow_drain && core.is_ready_for_turn() {
+            core.queue.pop_next()
+        } else {
+            None
         };
 
+        core.sync_queue_slots();
+        core.publisher.flush();
+
+        (true, popped)
+    }
+
+    fn finish_native_steer(
+        self: &Arc<Self>,
+        text: String,
+        attachments: Vec<BlobRef>,
+        refs: Vec<FileReference>,
+    ) {
+        {
+            let mut core = self.core.lock();
+
+            core.push_steered_user_message(text, attachments, refs, now_ms());
+        }
+
+        self.schedule_background_checkpoint();
+    }
+
+    pub fn remove_queued_prompt(self: &Arc<Self>, id: &str) -> bool {
+        let (removed, next) = self.mutate_queue_and_drain(true, |q| q.remove(id));
+
         if let Some(item) = next {
-            let _ = self.start_turn(
-                item.text,
-                item.attachments,
-                item.references.unwrap_or_default(),
-            );
+            let _ = self.start_queued_item(item);
         }
 
         removed
     }
 
     pub fn pause_queue(&self) {
-        let mut core = self.core.lock();
+        self.mutate_queue_and_drain(false, |q| {
+            if q.is_empty() {
+                return false;
+            }
 
-        if core.queue.is_empty() {
-            return;
-        }
+            q.pause(QueuePauseReason::Manual);
 
-        core.queue.pause(QueuePauseReason::Manual);
-        core.sync_queue_slots();
-        core.publisher.flush();
+            true
+        });
     }
 
     pub fn clear_queue(&self) {
-        let mut core = self.core.lock();
+        self.mutate_queue_and_drain(false, |q| {
+            if q.is_empty() && q.paused_reason().is_none() {
+                return false;
+            }
 
-        if core.queue.is_empty() && core.queue.paused_reason().is_none() {
-            return;
-        }
+            q.clear();
 
-        core.queue.clear();
-        core.sync_queue_slots();
-        core.publisher.flush();
+            true
+        });
     }
 
     pub fn set_queued_prompt_editing(
@@ -76,33 +143,10 @@ impl ActiveChat {
         id: &str,
         editing: bool,
     ) -> Result<bool, ChatError> {
-        let (updated, next) = {
-            let mut core = self.core.lock();
-
-            let updated = core.queue.set_editing(id, editing);
-
-            if !updated {
-                return Ok(false);
-            }
-
-            let popped = if !editing && core.is_ready_for_turn() {
-                core.queue.pop_next()
-            } else {
-                None
-            };
-
-            core.sync_queue_slots();
-            core.publisher.flush();
-
-            (true, popped)
-        };
+        let (updated, next) = self.mutate_queue_and_drain(!editing, |q| q.set_editing(id, editing));
 
         if let Some(item) = next {
-            self.start_turn(
-                item.text,
-                item.attachments,
-                item.references.unwrap_or_default(),
-            )?;
+            self.start_queued_item(item)?;
         }
 
         Ok(updated)
@@ -143,54 +187,23 @@ impl ActiveChat {
         attachments: Vec<BlobRef>,
         references: Vec<FileReference>,
     ) -> Result<bool, ChatError> {
-        if text.trim().is_empty() && attachments.is_empty() && references.is_empty() {
-            return Err(ChatError::invalid_request("Prompt cannot be empty"));
-        }
+        validate_prompt_non_empty(&text, &attachments, &references)?;
 
-        let (updated, next) = {
-            let mut core = self.core.lock();
+        let refs_opt = (!references.is_empty()).then_some(references);
 
-            let refs_opt = (!references.is_empty()).then_some(references);
-            let updated = core.queue.update_item(id, text, attachments, refs_opt);
-
-            if !updated {
-                return Ok(false);
-            }
-
-            let popped = if core.is_ready_for_turn() {
-                core.queue.pop_next()
-            } else {
-                None
-            };
-
-            core.sync_queue_slots();
-            core.publisher.flush();
-
-            (true, popped)
-        };
+        let (updated, next) =
+            self.mutate_queue_and_drain(true, |q| q.update_item(id, text, attachments, refs_opt));
 
         if let Some(item) = next {
-            self.start_turn(
-                item.text,
-                item.attachments,
-                item.references.unwrap_or_default(),
-            )?;
+            self.start_queued_item(item)?;
         }
 
         Ok(updated)
     }
 
     pub fn move_queued_prompt(&self, id: &str, delta: isize) -> bool {
-        let mut core = self.core.lock();
-
-        let moved = core.queue.move_item(id, delta);
-
-        if moved {
-            core.sync_queue_slots();
-            core.publisher.flush();
-        }
-
-        moved
+        self.mutate_queue_and_drain(false, |q| q.move_item(id, delta))
+            .0
     }
 
     /// Sends a queued prompt immediately. Uses native mid-turn steering (e.g. Codex `turn/steer`)
@@ -209,13 +222,7 @@ impl ActiveChat {
         let plan = {
             let mut core = self.core.lock();
 
-            if core.closed {
-                return Err(ChatError::not_ready("Chat is closed"));
-            }
-
-            let Some(client) = core.client.clone() else {
-                return Err(ChatError::not_ready("Chat client is hibernated"));
-            };
+            let client = require_live_client(&core)?;
 
             if core.queue.is_editing(id) {
                 return Err(ChatError::busy(
@@ -264,19 +271,11 @@ impl ActiveChat {
 
                         SteerPlan::TryNativeSteer(item)
                     } else {
-                        core.cancel_blocking_pending_interactions();
-
-                        core.pending_steer = Some(item);
-
-                        core.publisher
-                            .replace_slot(ViewSlotPatch::Phase(ChatPhase::Cancelling));
-
-                        core.sync_queue_slots();
-                        core.publisher.flush();
+                        let external_chat_id = begin_cancel_for_steer(&mut core, item, true);
 
                         SteerPlan::CancelThenRun {
                             client,
-                            external_chat_id: core.external_chat_id.clone(),
+                            external_chat_id,
                         }
                     }
                 }
@@ -292,11 +291,7 @@ impl ActiveChat {
         };
 
         match plan {
-            SteerPlan::StartNow(item) => self.start_turn(
-                item.text,
-                item.attachments,
-                item.references.unwrap_or_default(),
-            ),
+            SteerPlan::StartNow(item) => self.start_queued_item(item),
             SteerPlan::TryNativeSteer(item) => {
                 let refs = item.references.clone().unwrap_or_default();
 
@@ -305,18 +300,7 @@ impl ActiveChat {
                     .await
                 {
                     Ok(SteerOutcome::Steered) => {
-                        {
-                            let mut core = self.core.lock();
-
-                            core.push_steered_user_message(
-                                item.text,
-                                item.attachments,
-                                refs,
-                                now_ms(),
-                            );
-                        }
-
-                        self.schedule_background_checkpoint();
+                        self.finish_native_steer(item.text, item.attachments, refs);
 
                         Ok(())
                     }
@@ -352,13 +336,7 @@ impl ActiveChat {
         let cancel_target = {
             let mut core = self.core.lock();
 
-            if core.closed {
-                return Err(ChatError::not_ready("Chat is closed"));
-            }
-
-            let Some(client) = core.client.clone() else {
-                return Err(ChatError::not_ready("Chat client is hibernated"));
-            };
+            let client = require_live_client(&core)?;
 
             let phase = core.publisher.slots().phase;
 
@@ -376,23 +354,12 @@ impl ActiveChat {
                     self.cancel_reactive_settle();
                     self.cancel_background_work_poller();
 
-                    return self.start_turn(
-                        item.text,
-                        item.attachments,
-                        item.references.unwrap_or_default(),
-                    );
+                    return self.start_queued_item(item);
                 }
 
-                core.pending_steer = Some(item);
+                let external_chat_id = begin_cancel_for_steer(&mut core, item, false);
 
-                core.cancel_blocking_pending_interactions();
-
-                core.publisher
-                    .replace_slot(ViewSlotPatch::Phase(ChatPhase::Cancelling));
-
-                core.publisher.flush();
-
-                Some((client, core.external_chat_id.clone()))
+                Some((client, external_chat_id))
             } else {
                 drop(core);
 
@@ -449,20 +416,11 @@ impl ActiveChat {
         attachments: Vec<BlobRef>,
         references: Vec<FileReference>,
     ) -> Result<(), ChatError> {
-        if text.trim().is_empty() && attachments.is_empty() && references.is_empty() {
-            return Err(ChatError::invalid_request("Prompt cannot be empty"));
-        }
+        validate_prompt_non_empty(&text, &attachments, &references)?;
 
         let try_native = {
             let core = self.core.lock();
-
-            if core.closed {
-                return Err(ChatError::not_ready("Chat is closed"));
-            }
-
-            if core.client.is_none() {
-                return Err(ChatError::not_ready("Chat client is hibernated"));
-            }
+            let _ = require_live_client(&core)?;
 
             core.turn_in_flight
                 && core.publisher.slots().phase == ChatPhase::Prompting
@@ -476,13 +434,7 @@ impl ActiveChat {
                 .await?
             {
                 SteerOutcome::Steered => {
-                    {
-                        let mut core = self.core.lock();
-
-                        core.push_steered_user_message(text, attachments, references, now_ms());
-                    }
-
-                    self.schedule_background_checkpoint();
+                    self.finish_native_steer(text, attachments, references);
 
                     return Ok(());
                 }
@@ -506,33 +458,14 @@ impl ActiveChat {
     }
 
     pub fn resume_queue(self: &Arc<Self>) -> Result<(), ChatError> {
-        let next = {
-            let mut core = self.core.lock();
+        let (_, next) = self.mutate_queue_and_drain(true, |q| {
+            q.resume();
 
-            core.queue.resume();
-            core.sync_queue_slots();
-
-            let popped = if core.is_ready_for_turn() {
-                core.queue.pop_next()
-            } else {
-                None
-            };
-
-            if popped.is_some() {
-                core.sync_queue_slots();
-            }
-
-            core.publisher.flush();
-
-            popped
-        };
+            true
+        });
 
         if let Some(item) = next {
-            self.start_turn(
-                item.text,
-                item.attachments,
-                item.references.unwrap_or_default(),
-            )?;
+            self.start_queued_item(item)?;
         }
 
         Ok(())

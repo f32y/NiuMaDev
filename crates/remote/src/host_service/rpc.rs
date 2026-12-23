@@ -489,11 +489,8 @@ impl RemoteHostService {
             } => {
                 let current_idx = rt
                     .chat_slots(&chat_id)
-                    .and_then(|slots| {
-                        slots
-                            .queued_prompts
-                            .and_then(|list| list.iter().position(|entry| entry.id == item_id))
-                    })
+                    .and_then(|slots| slots.queued_prompts)
+                    .and_then(|list| list.iter().position(|entry| entry.id == item_id))
                     .unwrap_or(target_index as usize);
 
                 let delta = target_index as isize - current_idx as isize;

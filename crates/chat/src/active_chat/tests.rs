@@ -3642,3 +3642,205 @@ async fn cancelling_subagent_history_load_releases_in_flight_slot_and_non_tokio_
         &["from ui thread".to_string()]
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
+    use nmd_base::error::DomainErrorCode;
+    use nmd_protocol::chat::{FileReference, FileReferenceKind};
+
+    struct CapturingQueueClient {
+        release_turn: Arc<Notify>,
+        submissions: Arc<Mutex<Vec<PromptSubmission>>>,
+    }
+
+    impl TestAgentClient for CapturingQueueClient {
+        fn send_prompt(
+            &self,
+            _external_chat_id: ExternalChatId,
+            submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
+            let release_turn = Arc::clone(&self.release_turn);
+            let submissions = Arc::clone(&self.submissions);
+
+            Box::pin(async move {
+                let first = {
+                    let mut guard = submissions.lock();
+
+                    guard.push(submission);
+
+                    guard.len() == 1
+                };
+
+                if first {
+                    release_turn.notified().await;
+                }
+
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            })
+        }
+    }
+
+    let dir = TempDir::new().expect("temp dir");
+    let db = Database::open_in_memory().expect("in-memory db");
+    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+    let attachment = blobs.put(b"fake-png-bytes", "image/png").expect("put blob");
+
+    let ws = test_workspace("ws-queue-edge", "Queue", dir.path().display().to_string());
+    let ws_seed = ws.clone();
+
+    db.write(move |db| db.upsert_workspace(&ws_seed, None))
+        .await
+        .expect("insert ws");
+
+    let record = test_chat_record(
+        "chat-queue-edge",
+        &ws.id,
+        ProviderKind::Codex,
+        "ext-queue-edge",
+        ws.root_path.clone(),
+        "Queue edge",
+    );
+
+    let rec_seed = record.clone();
+
+    db.write(move |db| db.upsert_chat(&rec_seed))
+        .await
+        .expect("insert chat");
+
+    let release_turn = Arc::new(Notify::new());
+    let submissions = Arc::new(Mutex::new(Vec::new()));
+
+    let client: SharedAgentClient = Arc::new(CapturingQueueClient {
+        release_turn: Arc::clone(&release_turn),
+        submissions: Arc::clone(&submissions),
+    });
+
+    let (_events_tx, events_rx) = mpsc::unbounded_channel();
+
+    let active = ActiveChat::open(ActiveChatInit {
+        record,
+        initial_items: Vec::new(),
+        initial_slots: ViewSlots {
+            phase: ChatPhase::Ready,
+            ..ViewSlots::default()
+        },
+        capabilities: ClientCapabilities::default(),
+        client: Some(client),
+        events_rx: Some(events_rx),
+        publisher_config: ViewPublisherConfig {
+            coalesce_ms: 0,
+            ..ViewPublisherConfig::default()
+        },
+        db,
+        blobs,
+        thought_level_memory: None,
+        mcp_approvals: None,
+        auto_allow_mcp_in_auto_mode: false,
+    })
+    .await;
+
+    // Start turn 1 (blocked until notified) and enqueue two items.
+    active
+        .submit_prompt("turn-1".into(), Vec::new(), Vec::new())
+        .expect("start turn 1");
+
+    active
+        .submit_prompt("queued-1".into(), Vec::new(), Vec::new())
+        .expect("enqueue 1");
+
+    active
+        .submit_prompt("queued-2".into(), Vec::new(), Vec::new())
+        .expect("enqueue 2");
+
+    let (snap, _) = active.attach(None);
+    let rev_before = snap.cursor.revision;
+    let items = snap.slots.queued_prompts.expect("queued");
+    let id1 = items[0].id.clone();
+    let id2 = items[1].id.clone();
+
+    // 1. Invalid empty update returns InvalidRequest and publishes zero patches.
+    let err = active
+        .update_queued_prompt(&id1, "   ".into(), Vec::new(), Vec::new())
+        .expect_err("empty update must fail");
+
+    assert_eq!(err.code(), DomainErrorCode::InvalidRequest);
+    assert_eq!(active.attach(None).0.cursor.revision, rev_before);
+
+    // 2. Missing item update returns Ok(false) and publishes zero patches.
+    assert!(
+        !active
+            .update_queued_prompt("missing", "ok".into(), Vec::new(), Vec::new())
+            .expect("missing update")
+    );
+    assert_eq!(active.attach(None).0.cursor.revision, rev_before);
+
+    // 3. No-op move (delta=0 / out-of-bounds / missing) returns false and publishes zero patches.
+    assert!(!active.move_queued_prompt(&id1, 0));
+    assert!(!active.move_queued_prompt(&id1, -1));
+    assert!(!active.move_queued_prompt("missing", 1));
+    assert_eq!(active.attach(None).0.cursor.revision, rev_before);
+
+    // 4. Valid move reorders queue and lock blocks steering + auto-drain after turn 1 finishes.
+    assert!(active.move_queued_prompt(&id2, -1));
+    assert!(active.set_queued_prompt_editing(&id2, true).expect("lock"));
+
+    let steer_err = active
+        .steer_queued_prompt(&id2)
+        .await
+        .expect_err("steering locked item must fail");
+
+    assert_eq!(steer_err.code(), DomainErrorCode::Busy);
+    assert!(active.steer_queued_prompt("missing").await.is_ok());
+
+    release_turn.notify_one();
+
+    for _ in 0..50 {
+        if active.phase() == ChatPhase::Ready {
+            break;
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    assert_eq!(active.phase(), ChatPhase::Ready);
+    assert_eq!(submissions.lock().len(), 1);
+
+    // 5. Updating locked front item with attachment + reference unlocks and starts turn 2,
+    //    then auto-drains turn 3 in reordered order.
+    let reference = FileReference {
+        relative_path: "src/lib.rs".into(),
+        absolute_path: format!("{}/src/lib.rs", ws.root_path),
+        kind: FileReferenceKind::File,
+    };
+
+    assert!(
+        active
+            .update_queued_prompt(
+                &id2,
+                "updated-2".into(),
+                vec![attachment],
+                vec![reference.clone()],
+            )
+            .expect("update and drain")
+    );
+
+    for _ in 0..80 {
+        if submissions.lock().len() >= 3 && active.phase() == ChatPhase::Ready {
+            break;
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    let sent = submissions.lock();
+
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[1].text, "updated-2");
+    assert_eq!(sent[1].images.len(), 1);
+    assert_eq!(sent[1].images[0].media_type, "image/png");
+    assert_eq!(sent[1].references, vec![reference]);
+    assert_eq!(sent[2].text, "queued-1");
+}
