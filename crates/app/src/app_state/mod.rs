@@ -1626,8 +1626,9 @@ impl AppState {
             .position(|ws| normalize_workspace_path_key(&ws.root_path) == normalized_target)
         {
             let existing_id = self.workspaces[existing_idx].id.clone();
+            let promoted = !temporary && self.workspaces[existing_idx].temporary;
 
-            if !temporary && self.workspaces[existing_idx].temporary {
+            if promoted {
                 let now = now_ms();
 
                 self.runtime.activate_workspace(&existing_id, now);
@@ -1637,8 +1638,13 @@ impl AppState {
             }
 
             let existing = self.workspaces[existing_idx].clone();
+            let selection_changed = self.apply_workspace_selection(&existing.id);
 
-            self.select_workspace(&existing.id, cx);
+            if promoted {
+                self.notify_changed(StateChange::SETTINGS.union(StateChange::FEED), cx);
+            } else if selection_changed {
+                self.notify_changed(StateChange::FEED, cx);
+            }
 
             return Ok(existing);
         }
@@ -3290,5 +3296,76 @@ mod tests {
             store.read_with(cx, |s, _| s.settings_revision()),
             base_settings_rev
         );
+    }
+
+    #[gpui::test]
+    async fn select_workspace_skips_redundant_notify_and_temporary_promotion_still_notifies(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = TempDir::new().unwrap();
+        let bridge = AppRuntime::open_in_memory(dir.path()).unwrap();
+        let hydrated = bridge.hydrate_initial_state().unwrap();
+
+        let store = cx.update(|cx| {
+            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
+        });
+
+        let ws_path = dir.path().to_string_lossy().into_owned();
+
+        let temp_ws = store.update(cx, |s, cx| {
+            s.add_workspace_with_mode(ws_path.clone(), None, true, cx)
+                .unwrap()
+        });
+
+        let notify_count = Rc::new(Cell::new(0usize));
+        let notify_counter = Rc::clone(&notify_count);
+
+        let _sub = cx.update(|cx| {
+            cx.observe(&store, move |_, _| {
+                notify_counter.set(notify_counter.get() + 1);
+            })
+        });
+
+        let base_revs = store.read_with(cx, |s, _| {
+            (s.data_revision(), s.settings_revision(), s.feed_revision())
+        });
+
+        // Re-selecting the already active workspace and first tab emits no notification.
+        store.update(cx, |s, cx| {
+            s.select_workspace(&temp_ws.id, cx);
+        });
+
+        assert_eq!(notify_count.get(), 0);
+        assert_eq!(
+            store.read_with(cx, |s, _| (
+                s.data_revision(),
+                s.settings_revision(),
+                s.feed_revision()
+            )),
+            base_revs
+        );
+
+        // Promoting the already selected temporary workspace via add_workspace still notifies.
+        let promoted = store.update(cx, |s, cx| {
+            s.add_workspace(ws_path.clone(), None, cx).unwrap()
+        });
+
+        assert!(!promoted.temporary);
+        assert_eq!(notify_count.get(), 1);
+
+        let after_promote = store.read_with(cx, |s, _| {
+            (s.data_revision(), s.settings_revision(), s.feed_revision())
+        });
+
+        assert_eq!(after_promote.0, base_revs.0 + 1);
+        assert_eq!(after_promote.1, base_revs.1 + 1);
+        assert_eq!(after_promote.2, base_revs.2 + 1);
+
+        // Re-adding an already permanent active workspace emits no notification.
+        store.update(cx, |s, cx| {
+            s.add_workspace(ws_path, None, cx).unwrap();
+        });
+
+        assert_eq!(notify_count.get(), 1);
     }
 }

@@ -39,37 +39,49 @@ impl AppState {
         });
     }
 
-    pub fn select_workspace(&mut self, workspace_id: &WorkspaceId, cx: &mut Context<Self>) {
+    pub(super) fn apply_workspace_selection(&mut self, workspace_id: &WorkspaceId) -> bool {
         if !self.workspaces.iter().any(|ws| &ws.id == workspace_id) {
-            return;
+            return false;
         }
 
         let first_tab = self.workspace_tabs(workspace_id).into_iter().next();
 
+        let (target_chat_id, target_terminal_id) = match first_tab {
+            Some(WorkspaceTabRef::Chat(chat_id)) => (Some(chat_id), None),
+            Some(WorkspaceTabRef::Terminal(term_id)) => (None, Some(term_id)),
+            None => (None, None),
+        };
+
+        let same_target = self.active_surface == ActiveSurface::Workspace
+            && self.active_workspace_id.as_ref() == Some(workspace_id)
+            && self.active_chat_id == target_chat_id
+            && self.active_terminal_id == target_terminal_id;
+
+        if same_target {
+            return target_chat_id.is_some() && self.clear_foreground_chat_unread();
+        }
+
         self.active_workspace_id = Some(workspace_id.clone());
         self.active_surface = ActiveSurface::Workspace;
+        self.active_chat_id = target_chat_id.clone();
+        self.active_terminal_id = target_terminal_id;
 
-        match first_tab {
-            Some(WorkspaceTabRef::Chat(chat_id)) => {
-                self.active_chat_id = Some(chat_id.clone());
-                self.active_terminal_id = None;
-                self.last_evicted_chat_id = self.background_views.touch(chat_id);
+        if let Some(chat_id) = target_chat_id {
+            self.last_evicted_chat_id = self.background_views.touch(chat_id);
 
-                self.clear_foreground_chat_unread();
-            }
-            Some(WorkspaceTabRef::Terminal(term_id)) => {
-                self.active_chat_id = None;
-                self.active_terminal_id = Some(term_id);
-            }
-            None => {
-                self.active_chat_id = None;
-                self.active_terminal_id = None;
-            }
+            self.clear_foreground_chat_unread();
         }
 
         self.nav_history.push(self.current_nav_target());
         self.persist_active_selection(false);
-        self.notify_changed(StateChange::FEED, cx);
+
+        true
+    }
+
+    pub fn select_workspace(&mut self, workspace_id: &WorkspaceId, cx: &mut Context<Self>) {
+        if self.apply_workspace_selection(workspace_id) {
+            self.notify_changed(StateChange::FEED, cx);
+        }
     }
 
     pub fn select_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
