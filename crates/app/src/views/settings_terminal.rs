@@ -4,13 +4,14 @@
 use std::collections::BTreeMap;
 
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, OperatingSystem,
-    ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription, Window, div, px,
+    AnyElement, App, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
+    OperatingSystem, ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription,
+    Window, div, px,
 };
 use gpui_tokio::Tokio;
 use nmd_base::FieldPatch;
 use nmd_base::id::TerminalProfileId;
-use nmd_i18n::tr;
+use nmd_i18n::{ActiveLocale, ResolvedLocale, tr};
 use nmd_protocol::terminal::{
     TERMINAL_COLOR_SCHEME_FOLLOW_APP, TERMINAL_PROFILE_NAME_MAX_LEN, TerminalProfile,
     TerminalProfileIcon, TerminalProfileSource, TerminalPromptPosition,
@@ -19,7 +20,7 @@ use nmd_terminal::{
     detect_terminal_profiles, format_args, parse_args, resolve_effective_default_profile,
 };
 use nmd_terminal_ui::terminal_profile_icon;
-use nmd_terminal_ui::terminal_theme::list_all_terminal_color_schemes;
+use nmd_terminal_ui::terminal_theme::collect_unique_terminal_color_schemes;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, MasterDetailLayout,
     RailItem, SelectOption, SettingGroup, SettingRow, TextInputView, Theme, ToggleSwitch, UiSize,
@@ -161,12 +162,22 @@ impl ProfileDraft {
     }
 }
 
+struct ProfileSchemeSelectCache {
+    settings_revision: u64,
+    locale: ResolvedLocale,
+    bg_canvas: Hsla,
+    fg_primary: Hsla,
+    values: Vec<Option<String>>,
+    options: Vec<SelectOption>,
+}
+
 pub(crate) struct TerminalSettingsPanel {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     selected_profile_id: Option<TerminalProfileId>,
     draft: Option<ProfileDraft>,
     scheme_select_open: bool,
+    scheme_cache: Option<ProfileSchemeSelectCache>,
     scanning: bool,
     rail_scroll: ScrollHandle,
     detail_scroll: ScrollHandle,
@@ -207,6 +218,7 @@ impl TerminalSettingsPanel {
             selected_profile_id,
             draft,
             scheme_select_open: false,
+            scheme_cache: None,
             scanning: false,
             rail_scroll: ScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
@@ -668,6 +680,62 @@ impl TerminalSettingsPanel {
         group.into_any_element()
     }
 
+    fn ensure_profile_scheme_cache(&mut self, cx: &App) {
+        let settings_revision = self.store.read(cx).settings_revision();
+        let locale = cx.ui_locale();
+        let theme = cx.theme();
+        let bg_canvas = theme.bg_canvas;
+        let fg_primary = theme.fg_primary;
+
+        if let Some(cache) = &self.scheme_cache
+            && cache.settings_revision == settings_revision
+            && cache.locale == locale
+            && cache.bg_canvas == bg_canvas
+            && cache.fg_primary == fg_primary
+        {
+            return;
+        }
+
+        let store_ref = self.store.read(cx);
+
+        let schemes =
+            collect_unique_terminal_color_schemes(&store_ref.preferences().terminal.color_schemes);
+
+        let mut values: Vec<Option<String>> = Vec::with_capacity(schemes.len() + 2);
+
+        values.push(None);
+        values.push(Some(TERMINAL_COLOR_SCHEME_FOLLOW_APP.to_string()));
+
+        let mut options = Vec::with_capacity(schemes.len() + 2);
+
+        options.push(SelectOption::new(tr!(
+            cx,
+            "terminal_settings.profile_scheme_inherit"
+        )));
+
+        options.push(SelectOption::new(tr!(
+            cx,
+            "terminal_appearance.follow_app_theme"
+        )));
+
+        for scheme in schemes {
+            let bg = parse_css_color(&scheme.background).unwrap_or(bg_canvas);
+            let fg = parse_css_color(&scheme.foreground).unwrap_or(fg_primary);
+
+            values.push(Some(scheme.id.clone()));
+            options.push(SelectOption::new(scheme.name.clone()).leading_split_color(bg, fg));
+        }
+
+        self.scheme_cache = Some(ProfileSchemeSelectCache {
+            settings_revision,
+            locale,
+            bg_canvas,
+            fg_primary,
+            values,
+            options,
+        });
+    }
+
     fn render_profiles_section(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let store_ref = self.store.read(cx);
@@ -683,9 +751,6 @@ impl TerminalSettingsPanel {
                 .iter()
                 .any(|p| &p.id == id && p.source == TerminalProfileSource::Detected)
         });
-
-        let custom_schemes = store_ref.preferences().terminal.color_schemes.clone();
-        let all_schemes = list_all_terminal_color_schemes(&custom_schemes);
 
         let toolbar_left = div()
             .text_size(px(13.0))
@@ -895,23 +960,11 @@ impl TerminalSettingsPanel {
                 ));
             }
 
-            let mut scheme_values: Vec<Option<String>> =
-                vec![None, Some(TERMINAL_COLOR_SCHEME_FOLLOW_APP.to_string())];
-
-            let mut scheme_options = vec![
-                SelectOption::new(tr!(cx, "terminal_settings.profile_scheme_inherit")),
-                SelectOption::new(tr!(cx, "terminal_appearance.follow_app_theme")),
-            ];
-
-            for scheme in &all_schemes {
-                let bg = parse_css_color(&scheme.background).unwrap_or(theme.bg_canvas);
-                let fg = parse_css_color(&scheme.foreground).unwrap_or(theme.fg_primary);
-
-                scheme_values.push(Some(scheme.id.clone()));
-
-                scheme_options
-                    .push(SelectOption::new(scheme.name.clone()).leading_split_color(bg, fg));
-            }
+            let (scheme_values, scheme_options) = self
+                .scheme_cache
+                .as_ref()
+                .map(|cache| (cache.values.clone(), cache.options.clone()))
+                .unwrap_or_default();
 
             let scheme_select = value_select(
                 "terminal-profile-scheme-select",
@@ -1119,6 +1172,8 @@ impl TerminalSettingsPanel {
 
 impl Render for TerminalSettingsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_profile_scheme_cache(cx);
+
         div()
             .debug_selector(|| "settings-terminal-panel".to_string())
             .flex()

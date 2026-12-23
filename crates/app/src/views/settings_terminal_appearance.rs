@@ -3,12 +3,12 @@
 use std::fs;
 
 use gpui::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Entity, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, PathPromptOptions, Render, SharedString, Styled, Subscription,
-    Window, div, px,
+    AnyElement, App, AppContext, ClipboardItem, Context, Entity, FontWeight, Hsla,
+    InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render, SharedString,
+    Styled, Subscription, Window, div, px,
 };
 use nmd_base::FieldPatch;
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::{ActiveLocale, ResolvedLocale, UiLocale, tr};
 use nmd_protocol::terminal::{
     TERMINAL_COLOR_SCHEME_FOLLOW_APP, TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX,
     TERMINAL_FONT_SIZE_MIN, TERMINAL_LINE_HEIGHT_DEFAULT, TERMINAL_LINE_HEIGHT_MAX,
@@ -19,9 +19,9 @@ use nmd_protocol::terminal::{
 use nmd_protocol::theme::ThemeAppearance;
 use nmd_terminal_ui::resolve_terminal_color_scheme;
 use nmd_terminal_ui::terminal_theme::{
-    TerminalColorSchemeImport, builtin_terminal_color_schemes, create_custom_terminal_color_scheme,
-    export_terminal_color_scheme_to_json, list_all_terminal_color_schemes,
-    parse_terminal_color_scheme_import,
+    TerminalColorSchemeImport, builtin_terminal_color_schemes,
+    collect_unique_terminal_color_schemes, create_custom_terminal_color_scheme,
+    export_terminal_color_scheme_to_json, parse_terminal_color_scheme_import,
 };
 use nmd_ui::{
     ActiveTheme, Badge, Button, FontChoice, FontSelect, FontSelectEvent, FontSelectPreset,
@@ -208,12 +208,93 @@ impl SchemeEditorState {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct ParsedTerminalPreviewColors {
+    bg: Hsla,
+    fg: Hsla,
+    cursor: Hsla,
+    selection: Hsla,
+    green: Hsla,
+    red: Hsla,
+    blue: Hsla,
+    yellow: Hsla,
+    cyan: Hsla,
+    purple: Hsla,
+}
+
+impl ParsedTerminalPreviewColors {
+    fn from_scheme(scheme: &TerminalColorScheme, theme: &Theme) -> Self {
+        Self {
+            bg: parse_css_color(&scheme.background).unwrap_or(theme.bg_canvas),
+            fg: parse_css_color(&scheme.foreground).unwrap_or(theme.fg_primary),
+            cursor: parse_css_color(&scheme.cursor_color).unwrap_or(theme.accent),
+            selection: parse_css_color(&scheme.selection_background).unwrap_or(theme.accent_soft),
+            green: parse_css_color(&scheme.green).unwrap_or(theme.ok),
+            red: parse_css_color(&scheme.red).unwrap_or(theme.danger),
+            blue: parse_css_color(&scheme.blue).unwrap_or(theme.accent),
+            yellow: parse_css_color(&scheme.yellow).unwrap_or(theme.warn),
+            cyan: parse_css_color(&scheme.cyan).unwrap_or(theme.accent),
+            purple: parse_css_color(&scheme.purple).unwrap_or(theme.accent),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct TerminalSchemesThemeKey {
+    is_dark: bool,
+    bg_canvas: Hsla,
+    fg_primary: Hsla,
+    ok: Hsla,
+    danger: Hsla,
+    accent: Hsla,
+    accent_soft: Hsla,
+    warn: Hsla,
+}
+
+impl TerminalSchemesThemeKey {
+    fn from_theme(theme: &Theme) -> Self {
+        Self {
+            is_dark: theme.is_dark(),
+            bg_canvas: theme.bg_canvas,
+            fg_primary: theme.fg_primary,
+            ok: theme.ok,
+            danger: theme.danger,
+            accent: theme.accent,
+            accent_soft: theme.accent_soft,
+            warn: theme.warn,
+        }
+    }
+}
+
+struct CachedCustomSchemeChip {
+    id: String,
+    name: SharedString,
+    bg: Hsla,
+    fg: Hsla,
+    accent: Hsla,
+    red: Hsla,
+}
+
+struct TerminalSchemesCache {
+    settings_revision: u64,
+    locale: ResolvedLocale,
+    theme_key: TerminalSchemesThemeKey,
+    scheme_ids: Vec<String>,
+    scheme_options: Vec<SelectOption>,
+    light_selected_idx: usize,
+    dark_selected_idx: usize,
+    active_scheme: TerminalColorScheme,
+    active_preview_colors: ParsedTerminalPreviewColors,
+    custom_chips: Vec<CachedCustomSchemeChip>,
+}
+
 pub(crate) struct TerminalAppearanceSection {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     font_select: Entity<FontSelect>,
     font_preview_override: Option<FontChoice>,
     open_select: Option<OpenSchemeSelect>,
+    schemes_cache: Option<TerminalSchemesCache>,
     import_open: bool,
     import_input: Entity<TextAreaView>,
     import_error: Option<SharedString>,
@@ -330,6 +411,7 @@ impl TerminalAppearanceSection {
             font_select,
             font_preview_override: None,
             open_select: None,
+            schemes_cache: None,
             import_open: false,
             import_input,
             import_error: None,
@@ -439,11 +521,9 @@ impl TerminalAppearanceSection {
             ThemeAppearance::Light
         };
 
-        let profiles = store_ref.merged_terminal_profiles();
-
         if let Some(resolved) = resolve_terminal_color_scheme(
             &store_ref.preferences().terminal,
-            &profiles,
+            &[],
             None,
             ui_appearance,
         ) {
@@ -913,9 +993,100 @@ impl TerminalAppearanceSection {
             .into_any_element()
     }
 
+    fn ensure_schemes_cache(&mut self, cx: &App) {
+        let settings_revision = self.store.read(cx).settings_revision();
+        let locale = cx.ui_locale();
+        let theme = cx.theme();
+        let theme_key = TerminalSchemesThemeKey::from_theme(theme);
+
+        if let Some(cache) = &self.schemes_cache
+            && cache.settings_revision == settings_revision
+            && cache.locale == locale
+            && cache.theme_key == theme_key
+        {
+            return;
+        }
+
+        let active_scheme = self.active_preview_scheme(cx);
+        let active_preview_colors = ParsedTerminalPreviewColors::from_scheme(&active_scheme, theme);
+
+        let store_ref = self.store.read(cx);
+        let prefs = &store_ref.preferences().terminal;
+        let all_schemes = collect_unique_terminal_color_schemes(&prefs.color_schemes);
+
+        let mut scheme_ids = Vec::with_capacity(all_schemes.len() + 1);
+        let mut scheme_options = Vec::with_capacity(all_schemes.len() + 1);
+
+        scheme_ids.push(TERMINAL_COLOR_SCHEME_FOLLOW_APP.to_string());
+
+        scheme_options.push(
+            SelectOption::new(tr!(cx, "terminal_appearance.follow_app_theme"))
+                .leading_split_color(theme.bg_canvas, theme.fg_primary),
+        );
+
+        for scheme in all_schemes {
+            let bg = parse_css_color(&scheme.background).unwrap_or(theme.bg_canvas);
+            let fg = parse_css_color(&scheme.foreground).unwrap_or(theme.fg_primary);
+
+            scheme_ids.push(scheme.id.clone());
+            scheme_options.push(SelectOption::new(scheme.name.clone()).leading_split_color(bg, fg));
+        }
+
+        let light_selected_idx = scheme_ids
+            .iter()
+            .position(|id| id == &prefs.light_scheme_id)
+            .unwrap_or(0);
+
+        let dark_selected_idx = scheme_ids
+            .iter()
+            .position(|id| id == &prefs.dark_scheme_id)
+            .unwrap_or(0);
+
+        let custom_chips = prefs
+            .color_schemes
+            .iter()
+            .map(|custom| CachedCustomSchemeChip {
+                id: custom.id.clone(),
+                name: SharedString::from(custom.name.clone()),
+                bg: parse_css_color(&custom.background).unwrap_or(theme.bg_canvas),
+                fg: parse_css_color(&custom.foreground).unwrap_or(theme.fg_primary),
+                accent: parse_css_color(&custom.green).unwrap_or(theme.ok),
+                red: parse_css_color(&custom.red).unwrap_or(theme.danger),
+            })
+            .collect();
+
+        self.schemes_cache = Some(TerminalSchemesCache {
+            settings_revision,
+            locale,
+            theme_key,
+            scheme_ids,
+            scheme_options,
+            light_selected_idx,
+            dark_selected_idx,
+            active_scheme,
+            active_preview_colors,
+            custom_chips,
+        });
+    }
+
     fn render_mock_terminal_preview(
         &self,
         scheme: &TerminalColorScheme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let colors = ParsedTerminalPreviewColors::from_scheme(scheme, cx.theme());
+
+        self.render_mock_terminal_preview_colors(
+            SharedString::from(scheme.name.clone()),
+            colors,
+            cx,
+        )
+    }
+
+    fn render_mock_terminal_preview_colors(
+        &self,
+        scheme_name: SharedString,
+        colors: ParsedTerminalPreviewColors,
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -929,16 +1100,18 @@ impl TerminalAppearanceSection {
             .map(|n| SharedString::from(n.to_string()))
             .unwrap_or_else(|| self.store.read(cx).default_mono_font_family().clone());
 
-        let bg = parse_css_color(&scheme.background).unwrap_or(theme.bg_canvas);
-        let fg = parse_css_color(&scheme.foreground).unwrap_or(theme.fg_primary);
-        let cursor = parse_css_color(&scheme.cursor_color).unwrap_or(theme.accent);
-        let selection = parse_css_color(&scheme.selection_background).unwrap_or(theme.accent_soft);
-        let green = parse_css_color(&scheme.green).unwrap_or(theme.ok);
-        let red = parse_css_color(&scheme.red).unwrap_or(theme.danger);
-        let blue = parse_css_color(&scheme.blue).unwrap_or(theme.accent);
-        let yellow = parse_css_color(&scheme.yellow).unwrap_or(theme.warn);
-        let cyan = parse_css_color(&scheme.cyan).unwrap_or(theme.accent);
-        let purple = parse_css_color(&scheme.purple).unwrap_or(theme.accent);
+        let ParsedTerminalPreviewColors {
+            bg,
+            fg,
+            cursor,
+            selection,
+            green,
+            red,
+            blue,
+            yellow,
+            cyan,
+            purple,
+        } = colors;
 
         let mut swatch_bar = div().flex().items_center().gap(px(4.0));
 
@@ -977,7 +1150,7 @@ impl TerminalAppearanceSection {
                             .text_size(px(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(fg.opacity(0.8))
-                            .child(scheme.name.clone()),
+                            .child(scheme_name),
                     )
                     .child(swatch_bar),
             )
@@ -1021,31 +1194,15 @@ impl TerminalAppearanceSection {
 
     fn render_schemes_card(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let prefs = self.store.read(cx).preferences().terminal.clone();
-        let all_schemes = list_all_terminal_color_schemes(&prefs.color_schemes);
 
-        let mut scheme_ids = vec![TERMINAL_COLOR_SCHEME_FOLLOW_APP.to_string()];
-
-        let mut scheme_options = vec![
-            SelectOption::new(tr!(cx, "terminal_appearance.follow_app_theme"))
-                .leading_split_color(theme.bg_canvas, theme.fg_primary),
-        ];
-
-        for scheme in &all_schemes {
-            let bg = parse_css_color(&scheme.background).unwrap_or(theme.bg_canvas);
-            let fg = parse_css_color(&scheme.foreground).unwrap_or(theme.fg_primary);
-
-            scheme_ids.push(scheme.id.clone());
-            scheme_options.push(SelectOption::new(scheme.name.clone()).leading_split_color(bg, fg));
-        }
+        let Some(cache) = &self.schemes_cache else {
+            return div().into_any_element();
+        };
 
         let build_scheme_select = |id: &'static str,
                                    slot: OpenSchemeSelect,
-                                   selected_id: &str,
-                                   options: Vec<SelectOption>,
-                                   ids: Vec<String>| {
-            let selected_idx = ids.iter().position(|s| s == selected_id).unwrap_or(0);
-
+                                   selected_idx: usize,
+                                   options: Vec<SelectOption>| {
             Select::new(id, options, selected_idx, self.open_select == Some(slot))
                 .align(SelectAlign::Right)
                 .min_width(px(196.0))
@@ -1056,7 +1213,12 @@ impl TerminalAppearanceSection {
                     cx.notify();
                 }))
                 .on_select(cx.listener(move |this, idx: &usize, _window, cx| {
-                    if let Some(scheme_id) = ids.get(*idx).cloned() {
+                    if let Some(scheme_id) = this
+                        .schemes_cache
+                        .as_ref()
+                        .and_then(|cache| cache.scheme_ids.get(*idx))
+                        .cloned()
+                    {
                         this.open_select = None;
 
                         patch_terminal_prefs(&this.store, cx, |p| match slot {
@@ -1070,21 +1232,16 @@ impl TerminalAppearanceSection {
         let light_select = build_scheme_select(
             "settings-terminal-light-scheme",
             OpenSchemeSelect::Light,
-            &prefs.light_scheme_id,
-            scheme_options.clone(),
-            scheme_ids.clone(),
+            cache.light_selected_idx,
+            cache.scheme_options.clone(),
         );
 
         let dark_select = build_scheme_select(
             "settings-terminal-dark-scheme",
             OpenSchemeSelect::Dark,
-            &prefs.dark_scheme_id,
-            scheme_options,
-            scheme_ids,
+            cache.dark_selected_idx,
+            cache.scheme_options.clone(),
         );
-
-        let active_scheme = self.active_preview_scheme(cx);
-        let export_active = active_scheme.clone();
 
         let mut body = div()
             .flex()
@@ -1092,7 +1249,11 @@ impl TerminalAppearanceSection {
             .gap(px(12.0))
             .px(px(16.0))
             .py(px(12.0))
-            .child(self.render_mock_terminal_preview(&active_scheme, cx))
+            .child(self.render_mock_terminal_preview_colors(
+                SharedString::from(cache.active_scheme.name.clone()),
+                cache.active_preview_colors,
+                cx,
+            ))
             .child(
                 div()
                     .flex()
@@ -1135,11 +1296,15 @@ impl TerminalAppearanceSection {
                         .size(UiSize::Xs)
                         .secondary()
                         .icon(IconName::Download)
-                        .on_click(cx.listener(
-                            move |this, _ev, _window, cx| {
-                                this.export_scheme_to_clipboard(&export_active, cx);
-                            },
-                        )),
+                        .on_click(cx.listener(|this, _ev, _window, cx| {
+                            let scheme = this
+                                .schemes_cache
+                                .as_ref()
+                                .map(|cache| cache.active_scheme.clone())
+                                .unwrap_or_else(|| this.active_preview_scheme(cx));
+
+                            this.export_scheme_to_clipboard(&scheme, cx);
+                        })),
                     ),
             );
 
@@ -1225,7 +1390,7 @@ impl TerminalAppearanceSection {
         }
 
         if let Some(editor) = &self.editor {
-            body = body.child(self.render_scheme_editor(editor, &active_scheme, cx));
+            body = body.child(self.render_scheme_editor(editor, &cache.active_scheme, cx));
         }
 
         body = body.child(
@@ -1236,7 +1401,7 @@ impl TerminalAppearanceSection {
                 .child(tr!(cx, "terminal_appearance.custom_schemes_heading")),
         );
 
-        if prefs.color_schemes.is_empty() {
+        if cache.custom_chips.is_empty() {
             body = body.child(
                 div()
                     .text_size(px(12.0))
@@ -1246,15 +1411,11 @@ impl TerminalAppearanceSection {
         } else {
             let mut chips = div().flex().items_center().flex_wrap().gap(px(8.0));
 
-            for (idx, custom) in prefs.color_schemes.iter().enumerate() {
-                let bg = parse_css_color(&custom.background).unwrap_or(theme.bg_canvas);
-                let fg = parse_css_color(&custom.foreground).unwrap_or(theme.fg_primary);
-                let accent = parse_css_color(&custom.green).unwrap_or(theme.ok);
-                let red = parse_css_color(&custom.red).unwrap_or(theme.danger);
-                let scheme_edit = custom.clone();
-                let scheme_export = custom.clone();
-                let scheme_id_del = custom.id.clone();
-                let scheme_name_del = custom.name.clone();
+            for (idx, chip) in cache.custom_chips.iter().enumerate() {
+                let scheme_id_edit = chip.id.clone();
+                let scheme_id_export = chip.id.clone();
+                let scheme_id_del = chip.id.clone();
+                let scheme_name_del = chip.name.to_string();
 
                 chips = chips.child(
                     div()
@@ -1273,24 +1434,36 @@ impl TerminalAppearanceSection {
                                 .flex()
                                 .items_center()
                                 .gap(px(2.0))
-                                .child(div().size(px(8.0)).rounded(px(2.0)).bg(bg))
-                                .child(div().size(px(8.0)).rounded(px(2.0)).bg(fg))
-                                .child(div().size(px(8.0)).rounded(px(2.0)).bg(accent))
-                                .child(div().size(px(8.0)).rounded(px(2.0)).bg(red)),
+                                .child(div().size(px(8.0)).rounded(px(2.0)).bg(chip.bg))
+                                .child(div().size(px(8.0)).rounded(px(2.0)).bg(chip.fg))
+                                .child(div().size(px(8.0)).rounded(px(2.0)).bg(chip.accent))
+                                .child(div().size(px(8.0)).rounded(px(2.0)).bg(chip.red)),
                         )
                         .child(
                             div()
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.fg_primary)
-                                .child(custom.name.clone()),
+                                .child(chip.name.clone()),
                         )
                         .child(
                             IconButton::new(("terminal-scheme-edit", idx), IconName::Pencil)
                                 .size(UiSize::Xs)
                                 .ghost()
                                 .on_click(cx.listener(move |this, _ev, _window, cx| {
-                                    this.open_edit_scheme_editor(&scheme_edit, cx);
+                                    let scheme = this
+                                        .store
+                                        .read(cx)
+                                        .preferences()
+                                        .terminal
+                                        .color_schemes
+                                        .iter()
+                                        .find(|entry| entry.id == scheme_id_edit)
+                                        .cloned();
+
+                                    if let Some(scheme) = scheme {
+                                        this.open_edit_scheme_editor(&scheme, cx);
+                                    }
                                 })),
                         )
                         .child(
@@ -1298,7 +1471,19 @@ impl TerminalAppearanceSection {
                                 .size(UiSize::Xs)
                                 .ghost()
                                 .on_click(cx.listener(move |this, _ev, _window, cx| {
-                                    this.export_scheme_to_clipboard(&scheme_export, cx);
+                                    let scheme = this
+                                        .store
+                                        .read(cx)
+                                        .preferences()
+                                        .terminal
+                                        .color_schemes
+                                        .iter()
+                                        .find(|entry| entry.id == scheme_id_export)
+                                        .cloned();
+
+                                    if let Some(scheme) = scheme {
+                                        this.export_scheme_to_clipboard(&scheme, cx);
+                                    }
                                 })),
                         )
                         .child(
@@ -1532,6 +1717,8 @@ impl TerminalAppearanceSection {
 
 impl Render for TerminalAppearanceSection {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_schemes_cache(cx);
+
         div()
             .flex()
             .flex_col()

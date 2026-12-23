@@ -46,6 +46,7 @@ pub struct ResolveTerminalColorSchemeParams<'a> {
 }
 
 static BUILTIN_SCHEMES: OnceLock<Vec<TerminalColorScheme>> = OnceLock::new();
+static BUILTIN_SCHEME_IDS: OnceLock<HashSet<&'static str>> = OnceLock::new();
 
 pub fn builtin_terminal_color_schemes() -> &'static [TerminalColorScheme] {
     BUILTIN_SCHEMES
@@ -53,30 +54,63 @@ pub fn builtin_terminal_color_schemes() -> &'static [TerminalColorScheme] {
         .as_slice()
 }
 
-pub fn list_all_terminal_color_schemes(
-    custom_schemes: &[TerminalColorScheme],
-) -> Vec<TerminalColorScheme> {
+fn builtin_scheme_ids() -> &'static HashSet<&'static str> {
+    BUILTIN_SCHEME_IDS.get_or_init(|| {
+        builtin_terminal_color_schemes()
+            .iter()
+            .map(|scheme| scheme.id.as_str())
+            .collect()
+    })
+}
+
+/// Borrows all unique terminal color schemes in display order (built-ins first, then custom
+/// schemes whose IDs do not collide with built-ins or earlier custom entries) without cloning.
+pub fn collect_unique_terminal_color_schemes<'a>(
+    custom_schemes: &'a [TerminalColorScheme],
+) -> Vec<&'a TerminalColorScheme> {
     let builtins = builtin_terminal_color_schemes();
 
-    let mut result = Vec::with_capacity(builtins.len() + custom_schemes.len());
-    let mut seen: HashSet<&str> = HashSet::with_capacity(builtins.len() + custom_schemes.len());
-
-    for scheme in builtins {
-        seen.insert(scheme.id.as_str());
-        result.push(scheme.clone());
+    if custom_schemes.is_empty() {
+        return builtins.iter().collect();
     }
 
+    let builtin_ids = builtin_scheme_ids();
+
+    let mut result = Vec::with_capacity(builtins.len() + custom_schemes.len());
+
+    result.extend(builtins.iter());
+
+    let mut seen_custom: HashSet<&'a str> = HashSet::with_capacity(custom_schemes.len());
+
     for scheme in custom_schemes {
-        if seen.insert(scheme.id.as_str()) {
-            let mut normalized = scheme.clone();
+        let id = scheme.id.as_str();
 
-            normalized.source = TerminalColorSchemeSource::Custom;
-
-            result.push(normalized);
+        if !builtin_ids.contains(id) && seen_custom.insert(id) {
+            result.push(scheme);
         }
     }
 
     result
+}
+
+pub fn list_all_terminal_color_schemes(
+    custom_schemes: &[TerminalColorScheme],
+) -> Vec<TerminalColorScheme> {
+    let builtins_len = builtin_terminal_color_schemes().len();
+
+    collect_unique_terminal_color_schemes(custom_schemes)
+        .into_iter()
+        .enumerate()
+        .map(|(idx, scheme)| {
+            let mut cloned = scheme.clone();
+
+            if idx >= builtins_len {
+                cloned.source = TerminalColorSchemeSource::Custom;
+            }
+
+            cloned
+        })
+        .collect()
 }
 
 fn is_follow_app_scheme_id(id: &str) -> bool {
@@ -894,5 +928,26 @@ mod tests {
             parse_terminal_color_scheme_import("not a theme", None, || "id".into()),
             Err(TerminalColorSchemeImportError::UnrecognizedFormat)
         );
+    }
+
+    #[test]
+    fn collect_unique_terminal_color_schemes_dedups_builtins_and_customs_in_order() {
+        let builtins = builtin_terminal_color_schemes();
+        let colliding = create_custom_terminal_color_scheme(&builtins[0], &builtins[0].id, "Dup");
+        let custom_a = create_custom_terminal_color_scheme(&builtins[0], "custom:a", "Custom A");
+
+        let custom_a_dup =
+            create_custom_terminal_color_scheme(&builtins[0], "custom:a", "Custom A 2");
+
+        let custom_b = create_custom_terminal_color_scheme(&builtins[0], "custom:b", "Custom B");
+
+        let custom = [colliding, custom_a, custom_a_dup, custom_b];
+        let collected = collect_unique_terminal_color_schemes(&custom);
+
+        assert_eq!(collected.len(), builtins.len() + 2);
+        assert_eq!(collected[0].id, builtins[0].id);
+        assert_eq!(collected[builtins.len()].id, "custom:a");
+        assert_eq!(collected[builtins.len()].name, "Custom A");
+        assert_eq!(collected[builtins.len() + 1].id, "custom:b");
     }
 }

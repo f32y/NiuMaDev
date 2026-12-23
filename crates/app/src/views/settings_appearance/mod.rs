@@ -5,13 +5,15 @@ mod custom_themes_section;
 mod status_bar_section;
 mod typography_section;
 
+use std::sync::OnceLock;
+
 use gpui::{
-    AnyElement, AppContext, Context, Entity, FocusHandle, Focusable, Hsla, InteractiveElement,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, Hsla, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
 use nmd_base::id::ThemeId;
 use nmd_chat_ui::{ActiveDiffTheme, CURATED_CODE_THEMES};
-use nmd_i18n::{UiLocale, tr, translate_in_app};
+use nmd_i18n::{ActiveLocale, ResolvedLocale, UiLocale, tr, translate_in_app};
 use nmd_protocol::theme::ThemeAppearance;
 use nmd_storage::preferences::{LocalePreference, ThemePreference};
 use nmd_storage::theme::{CustomThemeFile, DiffPalettePreference, builtin_themes};
@@ -53,6 +55,36 @@ enum OpenAppearanceSelect {
     DiffPalette,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct AppearanceSwatchThemeKey {
+    bg_canvas: Hsla,
+    bg_panel: Hsla,
+    bg_code: Hsla,
+    accent: Hsla,
+    ok: Hsla,
+    danger: Hsla,
+    warn: Hsla,
+    diff_add_fg: Hsla,
+    diff_del_fg: Hsla,
+}
+
+struct AppearanceSelectCache {
+    settings_revision: u64,
+    locale: ResolvedLocale,
+    theme_key: AppearanceSwatchThemeKey,
+    theme_ids: Vec<ThemeId>,
+    light_theme_options: Vec<SelectOption>,
+    dark_theme_options: Vec<SelectOption>,
+    light_index: usize,
+    dark_index: usize,
+    code_theme_ids: Vec<String>,
+    code_theme_options: Vec<SelectOption>,
+    code_theme_index: usize,
+    diff_palette_options: Vec<SelectOption>,
+    accent_options: Vec<SelectOption>,
+    selected_accent_index: usize,
+}
+
 pub(crate) struct AppearanceSettingsPanel {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
@@ -61,6 +93,7 @@ pub(crate) struct AppearanceSettingsPanel {
     custom_accent_open: bool,
     accent_hex_input: Entity<TextInputView>,
     last_synced_accent: Option<String>,
+    select_cache: Option<AppearanceSelectCache>,
     custom_themes: Entity<CustomThemesSection>,
     typography: Entity<TypographySection>,
     terminal_appearance: Entity<TerminalAppearanceSection>,
@@ -150,6 +183,7 @@ impl AppearanceSettingsPanel {
             custom_accent_open: false,
             accent_hex_input,
             last_synced_accent: initial_accent,
+            select_cache: None,
             custom_themes,
             typography,
             terminal_appearance,
@@ -349,21 +383,42 @@ impl AppearanceSettingsPanel {
         cx.notify();
     }
 
-    fn render_theme_section(&self, cx: &Context<Self>) -> AnyElement {
+    fn ensure_select_cache(&mut self, cx: &App) {
+        let settings_revision = self.store.read(cx).settings_revision();
+        let locale = cx.ui_locale();
         let theme = cx.theme();
+        let diff_theme = cx.diff_theme();
+
+        let theme_key = AppearanceSwatchThemeKey {
+            bg_canvas: theme.bg_canvas,
+            bg_panel: theme.bg_panel,
+            bg_code: theme.bg_code,
+            accent: theme.accent,
+            ok: theme.ok,
+            danger: theme.danger,
+            warn: theme.warn,
+            diff_add_fg: diff_theme.add_fg,
+            diff_del_fg: diff_theme.del_fg,
+        };
+
+        if let Some(cache) = &self.select_cache
+            && cache.settings_revision == settings_revision
+            && cache.locale == locale
+            && cache.theme_key == theme_key
+        {
+            return;
+        }
+
         let store = self.store.read(cx);
         let prefs = store.preferences();
-        let custom_themes = store.custom_themes().to_vec();
-
-        let theme_pref = prefs.theme;
-        let contrast = store.contrast();
-        let locale_pref = prefs.locale;
-
+        let custom_themes = store.custom_themes();
         let builtins = builtin_themes();
 
-        let mut theme_ids: Vec<ThemeId> = Vec::new();
-        let mut light_theme_options: Vec<SelectOption> = Vec::new();
-        let mut dark_theme_options: Vec<SelectOption> = Vec::new();
+        let total_themes = builtins.len() + custom_themes.len();
+
+        let mut theme_ids: Vec<ThemeId> = Vec::with_capacity(total_themes);
+        let mut light_theme_options: Vec<SelectOption> = Vec::with_capacity(total_themes);
+        let mut dark_theme_options: Vec<SelectOption> = Vec::with_capacity(total_themes);
 
         let mut push_theme = |file: &CustomThemeFile, label: SharedString| {
             let (light_l, light_r) =
@@ -390,7 +445,7 @@ impl AppearanceSettingsPanel {
             push_theme(builtin, label);
         }
 
-        for custom in &custom_themes {
+        for custom in custom_themes {
             push_theme(custom, SharedString::from(custom.name.clone()));
         }
 
@@ -404,20 +459,25 @@ impl AppearanceSettingsPanel {
             .position(|id| id == &prefs.dark_theme_id)
             .unwrap_or(0);
 
-        let light_theme_ids = theme_ids.clone();
-        let dark_theme_ids = theme_ids;
+        let mut code_theme_ids: Vec<String> = Vec::with_capacity(CURATED_CODE_THEMES.len() + 1);
 
-        let mut code_theme_ids: Vec<String> = vec!["follow-theme".to_string()];
+        let mut code_theme_options: Vec<SelectOption> =
+            Vec::with_capacity(CURATED_CODE_THEMES.len() + 1);
 
         let (follow_code_l, follow_code_r) = order_light_dark(theme.bg_code, theme.accent);
 
-        let mut code_theme_options: Vec<SelectOption> = vec![
+        code_theme_ids.push("follow-theme".to_string());
+
+        code_theme_options.push(
             SelectOption::new(tr!(cx, "settings.follow_theme"))
                 .leading_split_color(follow_code_l, follow_code_r),
-        ];
+        );
 
-        for &(id, label) in CURATED_CODE_THEMES {
-            let (code_l, code_r) = code_theme_split_swatch(id, theme.bg_code, theme.accent);
+        let static_code_swatches = curated_code_theme_swatches();
+
+        for (idx, &(id, label)) in CURATED_CODE_THEMES.iter().enumerate() {
+            let (code_l, code_r) = static_code_swatches[idx]
+                .unwrap_or_else(|| order_light_dark(theme.bg_code, theme.accent));
 
             code_theme_ids.push(id.to_string());
             code_theme_options.push(SelectOption::new(label).leading_split_color(code_l, code_r));
@@ -428,36 +488,24 @@ impl AppearanceSettingsPanel {
             .position(|id| id.eq_ignore_ascii_case(&prefs.code_theme))
             .unwrap_or(0);
 
-        let diff_palettes = [
-            DiffPalettePreference::FollowTheme,
-            DiffPalettePreference::GithubClassic,
-            DiffPalettePreference::HighContrast,
-            DiffPalettePreference::ColorblindSafe,
-        ];
-
-        let diff_theme = cx.diff_theme();
+        let static_diff = static_diff_palette_swatches();
 
         let diff_palette_options = vec![
             SelectOption::new(tr!(cx, "settings.follow_theme"))
                 .leading_split_color(diff_theme.add_fg, diff_theme.del_fg),
             SelectOption::new(tr!(cx, "settings.diff_github_classic")).leading_split_color(
-                parse_css_color("#16a34a").unwrap_or(theme.ok),
-                parse_css_color("#dc2626").unwrap_or(theme.danger),
+                static_diff[0].0.unwrap_or(theme.ok),
+                static_diff[0].1.unwrap_or(theme.danger),
             ),
             SelectOption::new(tr!(cx, "settings.diff_high_contrast")).leading_split_color(
-                parse_css_color("#22c55e").unwrap_or(theme.ok),
-                parse_css_color("#f43f5e").unwrap_or(theme.danger),
+                static_diff[1].0.unwrap_or(theme.ok),
+                static_diff[1].1.unwrap_or(theme.danger),
             ),
             SelectOption::new(tr!(cx, "settings.diff_colorblind_safe")).leading_split_color(
-                parse_css_color("#2563eb").unwrap_or(theme.accent),
-                parse_css_color("#ea580c").unwrap_or(theme.warn),
+                static_diff[2].0.unwrap_or(theme.accent),
+                static_diff[2].1.unwrap_or(theme.warn),
             ),
         ];
-
-        let diff_palette_index = diff_palettes
-            .iter()
-            .position(|&palette| palette == prefs.diff_palette)
-            .unwrap_or(0);
 
         let active_accent = prefs.accent_color.as_deref();
         let resolved_appearance = store.resolved_appearance();
@@ -510,8 +558,10 @@ impl AppearanceSettingsPanel {
             SelectOption::new(tr!(cx, "settings.follow_theme")).leading_color(theme_default_accent),
         );
 
-        for &(hex, label_key) in ACCENT_PRESETS {
-            let color = parse_css_color(hex).unwrap_or(theme.accent);
+        let preset_colors = static_accent_preset_colors();
+
+        for (idx, &(hex, label_key)) in ACCENT_PRESETS.iter().enumerate() {
+            let color = preset_colors[idx].unwrap_or(theme.accent);
 
             accent_options.push(
                 SelectOption::new(translate_in_app(cx, label_key))
@@ -534,6 +584,50 @@ impl AppearanceSettingsPanel {
 
         accent_options.push(custom_option);
 
+        self.select_cache = Some(AppearanceSelectCache {
+            settings_revision,
+            locale,
+            theme_key,
+            theme_ids,
+            light_theme_options,
+            dark_theme_options,
+            light_index,
+            dark_index,
+            code_theme_ids,
+            code_theme_options,
+            code_theme_index,
+            diff_palette_options,
+            accent_options,
+            selected_accent_index,
+        });
+    }
+
+    fn render_theme_section(&self, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+
+        let Some(cache) = &self.select_cache else {
+            return div().into_any_element();
+        };
+
+        let store = self.store.read(cx);
+        let prefs = store.preferences();
+
+        let theme_pref = prefs.theme;
+        let contrast = store.contrast();
+        let locale_pref = prefs.locale;
+
+        let diff_palettes = [
+            DiffPalettePreference::FollowTheme,
+            DiffPalettePreference::GithubClassic,
+            DiffPalettePreference::HighContrast,
+            DiffPalettePreference::ColorblindSafe,
+        ];
+
+        let diff_palette_index = diff_palettes
+            .iter()
+            .position(|&palette| palette == prefs.diff_palette)
+            .unwrap_or(0);
+
         let store_appearance = self.store.clone();
         let store_contrast = self.store.clone();
         let store_locale = self.store.clone();
@@ -542,8 +636,8 @@ impl AppearanceSettingsPanel {
             .render_appearance_select(
                 "settings-accent-select",
                 OpenAppearanceSelect::AccentColor,
-                accent_options,
-                selected_accent_index,
+                cache.accent_options.clone(),
+                cache.selected_accent_index,
                 move |this, index, window, cx| {
                     if index == 0 {
                         this.custom_accent_open = false;
@@ -645,10 +739,15 @@ impl AppearanceSettingsPanel {
                 self.render_appearance_select(
                     "settings-light-theme-select",
                     OpenAppearanceSelect::LightTheme,
-                    light_theme_options,
-                    light_index,
+                    cache.light_theme_options.clone(),
+                    cache.light_index,
                     move |this, index, _window, cx| {
-                        if let Some(theme_id) = light_theme_ids.get(index).cloned() {
+                        if let Some(theme_id) = this
+                            .select_cache
+                            .as_ref()
+                            .and_then(|cache| cache.theme_ids.get(index))
+                            .cloned()
+                        {
                             this.store
                                 .update(cx, |store, cx| store.set_light_theme_id(theme_id, cx));
                         }
@@ -660,10 +759,15 @@ impl AppearanceSettingsPanel {
                 self.render_appearance_select(
                     "settings-dark-theme-select",
                     OpenAppearanceSelect::DarkTheme,
-                    dark_theme_options,
-                    dark_index,
+                    cache.dark_theme_options.clone(),
+                    cache.dark_index,
                     move |this, index, _window, cx| {
-                        if let Some(theme_id) = dark_theme_ids.get(index).cloned() {
+                        if let Some(theme_id) = this
+                            .select_cache
+                            .as_ref()
+                            .and_then(|cache| cache.theme_ids.get(index))
+                            .cloned()
+                        {
                             this.store
                                 .update(cx, |store, cx| store.set_dark_theme_id(theme_id, cx));
                         }
@@ -708,12 +812,17 @@ impl AppearanceSettingsPanel {
                 self.render_appearance_select(
                     "settings-code-theme-select",
                     OpenAppearanceSelect::CodeTheme,
-                    code_theme_options,
-                    code_theme_index,
+                    cache.code_theme_options.clone(),
+                    cache.code_theme_index,
                     move |this, index, _window, cx| {
-                        if let Some(theme_id) = code_theme_ids.get(index) {
+                        if let Some(theme_id) = this
+                            .select_cache
+                            .as_ref()
+                            .and_then(|cache| cache.code_theme_ids.get(index))
+                            .cloned()
+                        {
                             this.store
-                                .update(cx, |store, cx| store.set_code_theme(theme_id, cx));
+                                .update(cx, |store, cx| store.set_code_theme(&theme_id, cx));
                         }
                     },
                     cx,
@@ -723,7 +832,7 @@ impl AppearanceSettingsPanel {
                 self.render_appearance_select(
                     "settings-diff-palette-select",
                     OpenAppearanceSelect::DiffPalette,
-                    diff_palette_options,
+                    cache.diff_palette_options.clone(),
                     diff_palette_index,
                     move |this, index, _window, cx| {
                         if let Some(&palette) = diff_palettes.get(index) {
@@ -740,6 +849,8 @@ impl AppearanceSettingsPanel {
 
 impl Render for AppearanceSettingsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_select_cache(cx);
+
         div()
             .track_focus(&self.focus_handle)
             .flex()
@@ -786,33 +897,60 @@ fn theme_split_swatch(
     order_light_dark(surface, accent)
 }
 
-fn code_theme_split_swatch(id: &str, fallback_light: Hsla, fallback_dark: Hsla) -> (Hsla, Hsla) {
-    let pair = match id {
-        "github-light" => Some(("#ffffff", "#24292e")),
-        "one-half-light" => Some(("#fafafa", "#383a42")),
-        "one-half-dark" => Some(("#61afef", "#282c34")),
-        "catppuccin-latte" => Some(("#eff1f5", "#8839ef")),
-        "catppuccin-frappe" => Some(("#ca9ee6", "#303446")),
-        "catppuccin-macchiato" => Some(("#c6a0f6", "#24273a")),
-        "catppuccin-mocha" => Some(("#cba6f7", "#1e1e2e")),
-        "nord" => Some(("#88c0d0", "#2e3440")),
-        "dracula" => Some(("#bd93f9", "#282a36")),
-        "gruvbox-light" => Some(("#fbf1c7", "#98971a")),
-        "gruvbox-dark" => Some(("#fabd2f", "#282828")),
-        "solarized-light" => Some(("#fdf6e3", "#268bd2")),
-        "solarized-dark" => Some(("#2aa198", "#002b36")),
-        "monokai" => Some(("#a6e22e", "#272822")),
-        "zenburn" => Some(("#f0dfaf", "#3f3f3f")),
-        _ => None,
-    };
+fn curated_code_theme_swatches() -> &'static [Option<(Hsla, Hsla)>] {
+    static SWATCHES: OnceLock<Vec<Option<(Hsla, Hsla)>>> = OnceLock::new();
 
-    match pair {
-        Some((light_hex, dark_hex)) => {
-            let l = parse_css_color(light_hex).unwrap_or(fallback_light);
-            let r = parse_css_color(dark_hex).unwrap_or(fallback_dark);
+    SWATCHES.get_or_init(|| {
+        CURATED_CODE_THEMES
+            .iter()
+            .map(|&(id, _)| {
+                let (light_hex, dark_hex) = match id {
+                    "github-light" => ("#ffffff", "#24292e"),
+                    "one-half-light" => ("#fafafa", "#383a42"),
+                    "one-half-dark" => ("#61afef", "#282c34"),
+                    "catppuccin-latte" => ("#eff1f5", "#8839ef"),
+                    "catppuccin-frappe" => ("#ca9ee6", "#303446"),
+                    "catppuccin-macchiato" => ("#c6a0f6", "#24273a"),
+                    "catppuccin-mocha" => ("#cba6f7", "#1e1e2e"),
+                    "nord" => ("#88c0d0", "#2e3440"),
+                    "dracula" => ("#bd93f9", "#282a36"),
+                    "gruvbox-light" => ("#fbf1c7", "#98971a"),
+                    "gruvbox-dark" => ("#fabd2f", "#282828"),
+                    "solarized-light" => ("#fdf6e3", "#268bd2"),
+                    "solarized-dark" => ("#2aa198", "#002b36"),
+                    "monokai" => ("#a6e22e", "#272822"),
+                    "zenburn" => ("#f0dfaf", "#3f3f3f"),
+                    _ => return None,
+                };
 
-            order_light_dark(l, r)
-        }
-        None => order_light_dark(fallback_light, fallback_dark),
-    }
+                let l = parse_css_color(light_hex)?;
+                let r = parse_css_color(dark_hex)?;
+
+                Some(order_light_dark(l, r))
+            })
+            .collect()
+    })
+}
+
+fn static_diff_palette_swatches() -> &'static [(Option<Hsla>, Option<Hsla>); 3] {
+    static SWATCHES: OnceLock<[(Option<Hsla>, Option<Hsla>); 3]> = OnceLock::new();
+
+    SWATCHES.get_or_init(|| {
+        [
+            (parse_css_color("#16a34a"), parse_css_color("#dc2626")),
+            (parse_css_color("#22c55e"), parse_css_color("#f43f5e")),
+            (parse_css_color("#2563eb"), parse_css_color("#ea580c")),
+        ]
+    })
+}
+
+fn static_accent_preset_colors() -> &'static [Option<Hsla>] {
+    static COLORS: OnceLock<Vec<Option<Hsla>>> = OnceLock::new();
+
+    COLORS.get_or_init(|| {
+        ACCENT_PRESETS
+            .iter()
+            .map(|&(hex, _)| parse_css_color(hex))
+            .collect()
+    })
 }
