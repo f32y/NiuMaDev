@@ -928,9 +928,9 @@ impl AppRuntime {
         self.inner
             .db
             .read(move |db| {
-                let map = db.list_provider_model_caches()?;
-
-                Ok(map.get(&provider_id).cloned().unwrap_or_default())
+                Ok(db
+                    .get_provider_model_cache(&provider_id)?
+                    .unwrap_or_default())
             })
             .await
             .unwrap_or_default()

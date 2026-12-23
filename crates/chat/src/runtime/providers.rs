@@ -377,7 +377,7 @@ impl ChatRuntime {
 
                 let provider_secrets = db.resolve_provider_secrets(&provider, &cipher)?;
                 let global_env = db.resolve_global_env(&cipher)?;
-                let cached_models = db.list_provider_model_caches()?.remove(&pid);
+                let cached_models = db.get_provider_model_cache(&pid)?;
 
                 Ok(Some((
                     provider,
@@ -651,7 +651,7 @@ impl ChatRuntime {
         let pid = provider_id.clone();
 
         self.db
-            .read(move |db| Ok(db.list_provider_model_caches()?.remove(&pid)))
+            .read(move |db| db.get_provider_model_cache(&pid))
             .await
             .ok()
             .flatten()
@@ -702,9 +702,9 @@ impl ChatRuntime {
                 if preserve_existing
                     && db
                         .read()
-                        .list_provider_model_caches()
+                        .get_provider_model_cache(&pid)
                         .ok()
-                        .and_then(|mut caches| caches.remove(&pid))
+                        .flatten()
                         .is_some_and(|existing| !existing.is_empty())
                 {
                     return Ok(());

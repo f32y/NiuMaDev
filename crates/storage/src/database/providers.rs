@@ -154,6 +154,26 @@ impl DbRead<'_> {
         Ok(providers)
     }
 
+    pub fn get_provider_model_cache(
+        &self,
+        provider_id: &ProviderId,
+    ) -> Result<Option<Vec<DiscoveredProviderModel>>, StorageError> {
+        let mut statement = self.raw().prepare_cached(
+            "SELECT models_json FROM provider_model_cache WHERE provider_id = ?1",
+        )?;
+
+        let raw: Option<String> = statement
+            .query_row([provider_id.as_str()], |row| row.get(0))
+            .optional()?;
+
+        Ok(raw.map(|models_json| {
+            parse_validated_array_json::<DiscoveredProviderModel>(
+                Some(&models_json),
+                "provider_model_cache.models_json",
+            )
+        }))
+    }
+
     pub fn list_provider_model_caches(
         &self,
     ) -> Result<BTreeMap<ProviderId, Vec<DiscoveredProviderModel>>, StorageError> {

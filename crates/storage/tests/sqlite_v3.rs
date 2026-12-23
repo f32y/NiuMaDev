@@ -214,6 +214,21 @@ fn provider_deletion_cascades_secrets_and_nulls_workspace_and_chat_refs() {
         )
         .unwrap();
 
+        let single_cached = db
+            .read()
+            .get_provider_model_cache(&provider.id)
+            .unwrap()
+            .expect("cached models for provider");
+
+        assert_eq!(single_cached.len(), 1);
+        assert_eq!(single_cached[0].slug, "claude-opus-4-6");
+        assert!(
+            db.read()
+                .get_provider_model_cache(&ProviderId::from("missing-provider"))
+                .unwrap()
+                .is_none()
+        );
+
         // Verify secret decryption with matching AAD succeeds.
         let resolved = db
             .read()
@@ -243,6 +258,12 @@ fn provider_deletion_cascades_secrets_and_nulls_workspace_and_chat_refs() {
                 .is_empty()
         );
         assert!(db.read().list_provider_model_caches().unwrap().is_empty());
+        assert!(
+            db.read()
+                .get_provider_model_cache(&provider.id)
+                .unwrap()
+                .is_none()
+        );
 
         let ws_after = db.read().get_workspace(&ws.id).unwrap().unwrap();
         let chat_after = db.read().get_chat(&chat.chat_id).unwrap().unwrap();

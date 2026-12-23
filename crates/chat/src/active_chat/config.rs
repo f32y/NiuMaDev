@@ -363,8 +363,7 @@ impl ActiveChat {
                     let settings = provider.and_then(|p| p.models);
 
                     let cached = db
-                        .list_provider_model_caches()?
-                        .remove(&provider_id_read)
+                        .get_provider_model_cache(&provider_id_read)?
                         .unwrap_or_default();
 
                     Ok((settings, has_custom, cached))
