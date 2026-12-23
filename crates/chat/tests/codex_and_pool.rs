@@ -3550,6 +3550,79 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
     runtime.shutdown().await;
 }
 
+#[tokio::test]
+async fn async_question_rejects_duplicate_answers_and_allows_retry() {
+    let state = FakeCodexState::new(Duration::ZERO);
+
+    let (_temp, workspace_id, cwd, _pool, runtime) =
+        setup_codex_runtime(Arc::clone(&state), Duration::from_secs(60)).await;
+
+    let chat = runtime
+        .create_chat(CreateChatRequest {
+            workspace_id,
+            provider: make_codex_provider("codex", "", true, Vec::new()),
+            cwd,
+            title: Some("Question retry".into()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .unwrap();
+
+    let chat_id = chat.chat_id();
+
+    runtime
+        .submit_prompt(&chat_id, "async_question_mid_turn".into(), vec![], vec![])
+        .unwrap();
+
+    let q_id = wait_for_question(&chat).await;
+
+    let answer = || {
+        let answers = BTreeMap::from([
+            ("q_0".to_string(), json!("Staging")),
+            ("q_1".to_string(), json!("Friday")),
+        ]);
+
+        runtime.respond_question(&chat_id, &q_id, QuestionDecision::Accepted { answers })
+    };
+
+    *state.reject_next_steer_error.lock() = Some("Try again".into());
+
+    assert!(answer().await.is_err());
+    assert_eq!(wait_for_question(&chat).await, q_id);
+
+    state.delay_steer_ack.store(true, Ordering::Relaxed);
+
+    runtime
+        .submit_prompt(&chat_id, "next".into(), vec![], vec![])
+        .unwrap();
+
+    let (first, second) = tokio::join!(biased; answer(), answer());
+
+    first.unwrap();
+
+    assert_eq!(second.unwrap_err().code(), DomainErrorCode::Busy);
+
+    let steers = state.turn_steer_params.lock().clone();
+
+    assert_eq!(steers.len(), 1);
+    assert_eq!(steers[0]["expectedTurnId"], json!("turn-1"));
+
+    assert_steer_before_completion(&chat, steers[0]["input"][0]["text"].as_str().unwrap()).await;
+
+    assert!(
+        chat.attach(None)
+            .0
+            .slots
+            .pending_questions
+            .as_deref()
+            .unwrap_or_default()
+            .is_empty()
+    );
+
+    runtime.shutdown().await;
+}
+
 async fn assert_steer_before_completion(chat: &Arc<ActiveChat>, text: &str) {
     wait_for_turns(chat, 2, Duration::from_secs(5)).await;
 

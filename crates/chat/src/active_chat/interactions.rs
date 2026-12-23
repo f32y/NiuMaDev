@@ -34,12 +34,37 @@ pub(super) struct PendingPermission {
 
 pub(super) enum PendingQuestionChannel {
     Blocking(oneshot::Sender<QuestionDecision>),
-    Async { source_message_id: String },
+    Async {
+        source_message_id: String,
+        submitting: bool,
+    },
 }
 
 pub(super) struct PendingQuestion {
     pub(super) prompt: QuestionPrompt,
     pub(super) channel: PendingQuestionChannel,
+}
+
+// Keep the prompt published while the submission is in flight. Dropping the future or
+// returning an error must also release the reservation so the same draft can be retried.
+struct QuestionSubmission<'a> {
+    chat: &'a ActiveChat,
+    request_id: &'a str,
+}
+
+impl Drop for QuestionSubmission<'_> {
+    fn drop(&mut self) {
+        let mut core = self.chat.core.lock();
+
+        if let Some(entry) = core
+            .pending_questions
+            .iter_mut()
+            .find(|entry| entry.prompt.question_request_id == self.request_id)
+            && let PendingQuestionChannel::Async { submitting, .. } = &mut entry.channel
+        {
+            *submitting = false;
+        }
+    }
 }
 
 impl PendingQuestion {
@@ -319,6 +344,10 @@ impl ActiveChat {
         let dispatch = {
             let mut core = self.core.lock();
 
+            if core.closed {
+                return Err(ChatError::not_ready("Chat is closed"));
+            }
+
             let Some(pos) = core
                 .pending_questions
                 .iter()
@@ -329,7 +358,11 @@ impl ActiveChat {
                 ));
             };
 
-            match &core.pending_questions[pos].channel {
+            let hibernated = core.client.is_none();
+
+            let pending = &mut core.pending_questions[pos];
+
+            match &mut pending.channel {
                 PendingQuestionChannel::Blocking(_) => {
                     let pending = core.pending_questions.remove(pos);
 
@@ -354,7 +387,16 @@ impl ActiveChat {
                         core.reactive_settle_plan(REACTIVE_AFTER_TASK_SETTLE_MS),
                     )
                 }
-                PendingQuestionChannel::Async { source_message_id } => {
+                PendingQuestionChannel::Async {
+                    source_message_id,
+                    submitting,
+                } => {
+                    if *submitting {
+                        return Err(ChatError::busy(
+                            "Question response is already being submitted",
+                        ));
+                    }
+
                     match decision {
                         QuestionDecision::Cancelled | QuestionDecision::Declined => {
                             // Dismissing/deferring an async question hides the floating card
@@ -368,11 +410,7 @@ impl ActiveChat {
                             QuestionDispatch::AsyncDismissed
                         }
                         QuestionDecision::Accepted { answers } => {
-                            if core.closed {
-                                return Err(ChatError::not_ready("Chat is closed"));
-                            }
-
-                            if core.client.is_none() {
+                            if hibernated {
                                 return Err(ChatError::not_ready("Chat client is hibernated"));
                             }
 
@@ -380,7 +418,7 @@ impl ActiveChat {
 
                             let entries = build_async_question_reply_entries(
                                 &source_message_id,
-                                &core.pending_questions[pos].prompt,
+                                &pending.prompt,
                                 &answers,
                             );
 
@@ -396,6 +434,8 @@ impl ActiveChat {
                                 .collect();
 
                             let reply_message = format_async_question_reply_message(&entries);
+
+                            *submitting = true;
 
                             QuestionDispatch::AsyncSubmit {
                                 source_message_id,
@@ -424,6 +464,11 @@ impl ActiveChat {
                 item_ids,
                 turn_in_flight,
             } => {
+                let _submission = QuestionSubmission {
+                    chat: self,
+                    request_id: question_request_id,
+                };
+
                 if !turn_in_flight
                     || self.try_native_steer(&reply_message, &[], &[]).await?
                         != SteerOutcome::Steered
@@ -493,6 +538,7 @@ impl ActiveChat {
                     prompt,
                     channel: PendingQuestionChannel::Async {
                         source_message_id: attachment.message_id,
+                        submitting: false,
                     },
                 },
             );

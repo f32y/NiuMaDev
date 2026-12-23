@@ -677,6 +677,7 @@ impl ActiveChat {
                             prompt,
                             channel: PendingQuestionChannel::Async {
                                 source_message_id: message_id,
+                                submitting: false,
                             },
                         });
 
