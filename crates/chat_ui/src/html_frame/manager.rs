@@ -29,9 +29,11 @@ use nmd_protocol::chat::{
     HtmlRenderAppearance, HtmlRenderHeightDecision, HtmlRenderHeightGovernor, HtmlRenderRef,
     HtmlRenderTheme, clamp_html_render_height, html_render_theme_fragment,
     html_render_theme_update_script, html_render_url, inject_html_render_bootstrap,
+    parse_html_bridge_message,
 };
 use nmd_ui::{ActiveTheme, Theme};
 use rustc_hash::FxHashMap;
+use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 use super::backend::{
@@ -1065,10 +1067,7 @@ fn begin_instance_create_for_preview(
     request_gen: u64,
     window_handle: AnyWindowHandle,
     cx: &mut App,
-) -> Option<(
-    PendingBackendCreate,
-    mpsc::UnboundedReceiver<HtmlBridgeMessage>,
-)> {
+) -> Option<(PendingBackendCreate, mpsc::UnboundedReceiver<String>)> {
     if !cx.has_global::<GlobalHtmlWebViewManager>() {
         return None;
     }
@@ -1139,7 +1138,7 @@ fn finish_instance_attach_for_preview(
         <<ActiveWebViewBackend as PlatformWebViewBackend>::Runtime as PlatformWebViewRuntime>::Pending,
         WebViewCreateError,
     >,
-    bridge_rx: mpsc::UnboundedReceiver<HtmlBridgeMessage>,
+    bridge_rx: mpsc::UnboundedReceiver<String>,
     window_handle: AnyWindowHandle,
     cx: &mut App,
 ) {
@@ -1287,14 +1286,62 @@ fn fail_html_preview(key: &HtmlFrameKey, request_gen: u64, err: WebViewCreateErr
     notify_chat_view_row(&notify_target.0, &notify_target.1, cx);
 }
 
+enum PreparedHtmlBridgeMessage {
+    SizeChanged {
+        height: f64,
+    },
+    OpenLink {
+        url: String,
+    },
+    OpenImage {
+        images: Vec<ImageGalleryItem>,
+        index: usize,
+    },
+}
+
+fn prepare_bridge_message_off_thread(raw_json: &str) -> Option<PreparedHtmlBridgeMessage> {
+    let value = serde_json::from_str::<Value>(raw_json).ok()?;
+
+    match parse_html_bridge_message(&value)? {
+        HtmlBridgeMessage::SizeChanged { height } => {
+            Some(PreparedHtmlBridgeMessage::SizeChanged { height })
+        }
+        HtmlBridgeMessage::OpenLink { url } => Some(PreparedHtmlBridgeMessage::OpenLink { url }),
+        HtmlBridgeMessage::OpenImage { images, index } => {
+            Some(PreparedHtmlBridgeMessage::OpenImage {
+                images: bridge_images_to_gallery(images),
+                index,
+            })
+        }
+    }
+}
+
 fn spawn_bridge_listener(
     key: HtmlFrameKey,
     request_gen: u64,
-    mut rx: mpsc::UnboundedReceiver<HtmlBridgeMessage>,
+    mut raw_rx: mpsc::UnboundedReceiver<String>,
     cx: &mut App,
 ) -> Task<()> {
+    let bg = cx.background_executor().clone();
+
+    let (parsed_tx, mut parsed_rx) = mpsc::unbounded();
+
+    // Parse raw WebView JSON, validate data URIs, and precompute `ContentDigest` strictly in FIFO
+    // order on a background task so native callbacks and the UI thread stay non-blocking.
+    let parser_task = bg.spawn(async move {
+        while let Some(raw_json) = raw_rx.next().await {
+            if let Some(prepared) = prepare_bridge_message_off_thread(&raw_json)
+                && parsed_tx.unbounded_send(prepared).is_err()
+            {
+                break;
+            }
+        }
+    });
+
     cx.spawn(async move |cx| {
-        while let Some(msg) = rx.next().await {
+        let _parser_task = parser_task;
+
+        while let Some(msg) = parsed_rx.next().await {
             let keep_going = cx.update(|cx| handle_bridge_message(&key, request_gen, msg, cx));
 
             if !keep_going {
@@ -1307,7 +1354,7 @@ fn spawn_bridge_listener(
 fn handle_bridge_message(
     key: &HtmlFrameKey,
     request_gen: u64,
-    msg: HtmlBridgeMessage,
+    msg: PreparedHtmlBridgeMessage,
     cx: &mut App,
 ) -> bool {
     if !cx.has_global::<GlobalHtmlWebViewManager>() {
@@ -1315,10 +1362,10 @@ fn handle_bridge_message(
     }
 
     match msg {
-        HtmlBridgeMessage::SizeChanged { height } => {
+        PreparedHtmlBridgeMessage::SizeChanged { height } => {
             apply_reported_height(key, request_gen, height, cx)
         }
-        HtmlBridgeMessage::OpenLink { url } => {
+        PreparedHtmlBridgeMessage::OpenLink { url } => {
             let chat_view = {
                 let mgr = cx.global_mut::<GlobalHtmlWebViewManager>();
 
@@ -1350,7 +1397,7 @@ fn handle_bridge_message(
 
             true
         }
-        HtmlBridgeMessage::OpenImage { images, index } => {
+        PreparedHtmlBridgeMessage::OpenImage { images, index } => {
             let chat_view = {
                 let mgr = cx.global::<GlobalHtmlWebViewManager>();
 
@@ -1365,14 +1412,12 @@ fn handle_bridge_message(
                 entry.chat_view.clone()
             };
 
-            let gallery = bridge_images_to_gallery(&images);
-
-            if !gallery.is_empty() {
-                let initial_index = index.min(gallery.len().saturating_sub(1));
+            if !images.is_empty() {
+                let initial_index = index.min(images.len().saturating_sub(1));
 
                 let _ = chat_view.update(cx, |_, cx| {
                     cx.emit(ChatViewEvent::OpenImageLightbox(ImageLightboxRequest {
-                        images: gallery,
+                        images,
                         initial_index,
                     }));
                 });
@@ -1383,12 +1428,12 @@ fn handle_bridge_message(
     }
 }
 
-fn bridge_images_to_gallery(images: &[HtmlBridgeImageItem]) -> Vec<ImageGalleryItem> {
+fn bridge_images_to_gallery(images: Vec<HtmlBridgeImageItem>) -> Vec<ImageGalleryItem> {
     images
-        .iter()
+        .into_iter()
         .map(|entry| ImageGalleryItem {
-            source: ImageSourceRef::data_uri(entry.src.clone()),
-            label: SharedString::from(entry.name.clone()),
+            source: ImageSourceRef::data_uri(entry.src),
+            label: SharedString::from(entry.name),
             alt: None,
             authored_width_px: None,
             authored_height_px: None,
@@ -2006,5 +2051,62 @@ mod tests {
         assert!(unrelated_file.exists());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepares_webview_bridge_messages_and_gallery_digests_off_thread() {
+        use serde_json::json;
+
+        use crate::cache_util::ContentDigest;
+        use crate::image_cache::ImageSourceRef;
+
+        let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+        let raw_open_image = json!({
+            "jsonrpc": "2.0",
+            "method": "nmd/html-open-image",
+            "params": {
+                "src": png,
+                "name": "Chart 1",
+                "index": 1,
+                "images": [
+                    { "src": png, "name": "Chart 0" },
+                    { "src": png, "name": "Chart 1" }
+                ]
+            }
+        })
+        .to_string();
+
+        let Some(PreparedHtmlBridgeMessage::OpenImage { images, index }) =
+            prepare_bridge_message_off_thread(&raw_open_image)
+        else {
+            panic!("expected prepared OpenImage message");
+        };
+
+        assert_eq!(index, 1);
+        assert_eq!(images.len(), 2);
+        assert_eq!(images[1].label.as_ref(), "Chart 1");
+        assert_eq!(
+            images[1].source,
+            ImageSourceRef::DataUri {
+                uri: SharedString::from(png),
+                digest: ContentDigest::of_str(png),
+            }
+        );
+
+        let raw_size = r#"{"jsonrpc":"2.0","method":"nmd/html-size","params":{"height":420}}"#;
+
+        assert!(matches!(
+            prepare_bridge_message_off_thread(raw_size),
+            Some(PreparedHtmlBridgeMessage::SizeChanged { height })
+                if (height - 420.0).abs() < f64::EPSILON
+        ));
+        assert!(prepare_bridge_message_off_thread("not json").is_none());
+        assert!(
+            prepare_bridge_message_off_thread(
+                r#"{"jsonrpc":"2.0","method":"nmd/html-open-link","params":{"url":"javascript:alert(1)"}}"#
+            )
+            .is_none()
+        );
     }
 }

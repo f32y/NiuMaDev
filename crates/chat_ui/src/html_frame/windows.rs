@@ -20,7 +20,6 @@ use gpui::{
 };
 use nmd_protocol::chat::{
     HTML_RENDER_RESPONSE_HEADERS, HTML_RENDER_SCHEME, is_allowed_html_frame_navigation,
-    parse_html_bridge_message,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -914,11 +913,8 @@ fn configure_composition_controller(
                 }
             };
 
-            if let Some(raw_text) = raw_text
-                && let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw_text)
-                && let Some(parsed) = parse_html_bridge_message(&value)
-            {
-                let _ = bridge_tx.unbounded_send(parsed);
+            if let Some(raw_text) = raw_text {
+                let _ = bridge_tx.unbounded_send(raw_text);
             }
         }
 

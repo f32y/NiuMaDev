@@ -16,8 +16,7 @@ use futures::channel::mpsc;
 use gpui::{App, BackgroundExecutor, Hsla, NativeView, SharedString, Window};
 use nmd_base::id::HtmlRenderId;
 use nmd_protocol::chat::{
-    HTML_RENDER_RESPONSE_HEADERS, HTML_RENDER_SCHEME, HtmlBridgeMessage,
-    is_allowed_html_frame_navigation, parse_html_bridge_message,
+    HTML_RENDER_RESPONSE_HEADERS, HTML_RENDER_SCHEME, is_allowed_html_frame_navigation,
 };
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
@@ -340,10 +339,7 @@ impl PlatformWebViewInstance for MacWebViewInstance {
 
         if let Some(bridge) = self.bridge_handler.take() {
             unsafe {
-                drop_boxed_ivar::<mpsc::UnboundedSender<HtmlBridgeMessage>>(
-                    &bridge,
-                    BRIDGE_SENDER_IVAR,
-                );
+                drop_boxed_ivar::<mpsc::UnboundedSender<String>>(&bridge, BRIDGE_SENDER_IVAR);
             }
         }
     }
@@ -864,7 +860,7 @@ fn reset_nav_delegate_initial_load(delegate: &AnyObject) {
 
 const BRIDGE_SENDER_IVAR: &CStr = c"nmd_bridge_sender";
 
-fn create_bridge_handler(sender: mpsc::UnboundedSender<HtmlBridgeMessage>) -> Retained<AnyObject> {
+fn create_bridge_handler(sender: mpsc::UnboundedSender<String>) -> Retained<AnyObject> {
     static CLASS: OnceLock<&'static AnyClass> = OnceLock::new();
 
     let cls = *CLASS.get_or_init(|| {
@@ -900,7 +896,7 @@ fn create_bridge_handler(sender: mpsc::UnboundedSender<HtmlBridgeMessage>) -> Re
                     return;
                 }
 
-                let sender = &*raw.cast::<mpsc::UnboundedSender<HtmlBridgeMessage>>();
+                let sender = &*raw.cast::<mpsc::UnboundedSender<String>>();
                 let body: *mut AnyObject = msg_send![message, body];
 
                 if body.is_null() {
@@ -917,22 +913,13 @@ fn create_bridge_handler(sender: mpsc::UnboundedSender<HtmlBridgeMessage>) -> Re
                     return;
                 };
 
-                let Ok(value) = serde_json::from_str::<serde_json::Value>(&json_str) else {
-                    return;
-                };
-
-                if let Some(parsed) = parse_html_bridge_message(&value) {
-                    let _ = sender.unbounded_send(parsed);
-                }
+                let _ = sender.unbounded_send(json_str);
             }
         }
 
         extern "C" fn dealloc_bridge(this: &AnyObject, _: Sel) {
             unsafe {
-                drop_boxed_ivar::<mpsc::UnboundedSender<HtmlBridgeMessage>>(
-                    this,
-                    BRIDGE_SENDER_IVAR,
-                );
+                drop_boxed_ivar::<mpsc::UnboundedSender<String>>(this, BRIDGE_SENDER_IVAR);
 
                 let _: () = msg_send![super(this, class!(NSObject)), dealloc];
             }

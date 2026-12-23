@@ -12,7 +12,7 @@ use std::sync::Arc;
 use futures::channel::{mpsc, oneshot};
 use gpui::{App, BackgroundExecutor, Hsla, NativeView, SharedString, Window};
 use nmd_base::id::HtmlRenderId;
-use nmd_protocol::chat::{HtmlBridgeMessage, parse_html_render_request_url};
+use nmd_protocol::chat::parse_html_render_request_url;
 use rustc_hash::FxHashMap;
 
 /// UI-thread content-addressed registry of prepared HTML documents served by custom URL scheme
@@ -178,7 +178,7 @@ pub(crate) struct WebViewCreateParams {
     pub(crate) initial_url: String,
     pub(crate) background: Hsla,
     pub(crate) allow_internal_scroll: bool,
-    pub(crate) bridge_tx: mpsc::UnboundedSender<HtmlBridgeMessage>,
+    pub(crate) bridge_tx: mpsc::UnboundedSender<String>,
     pub(crate) documents: Rc<HtmlDocumentRegistry>,
 }
 
