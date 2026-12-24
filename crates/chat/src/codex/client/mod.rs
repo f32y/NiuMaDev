@@ -4,6 +4,7 @@ mod notifications;
 mod settings;
 
 use std::collections::{HashMap, HashSet};
+use std::mem;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -47,6 +48,7 @@ const MAX_COMMAND_OUTPUT_TAIL_BYTES: usize = 65_536;
 const STEER_TURN_ID_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
 
 struct ActiveCodexTurn {
+    local_seq: u64,
     thread_id: String,
     turn_id: Option<String>,
     turn_id_tx: watch::Sender<Option<String>>,
@@ -78,6 +80,7 @@ struct CodexClientState {
     active_cwd: String,
     active_workspace_roots: Vec<String>,
     config: CodexConfigSnapshot,
+    next_turn_seq: u64,
     active_turn: Option<ActiveCodexTurn>,
     last_turn_usage: Option<ContextUsage>,
     last_compaction: Option<(Option<String>, CodexCompactionSource)>,
@@ -85,7 +88,7 @@ struct CodexClientState {
     streamed_reasoning_items: HashSet<String>,
     seen_async_question_items: HashSet<String>,
     command_output_tails: HashMap<String, String>,
-    skills_by_name: HashMap<String, SlashCommand>,
+    skills_by_name: Arc<HashMap<String, SlashCommand>>,
     pending_server_requests: PendingInteractionMap<JsonRpcId>,
     child_threads: HashMap<String, ChildThreadState>,
 }
@@ -122,6 +125,7 @@ impl CodexClient {
                 current_effort: None,
                 allow_bypass_permissions: server.allow_bypass_permissions(),
             },
+            next_turn_seq: 0,
             active_turn: None,
             last_turn_usage: None,
             last_compaction: None,
@@ -129,7 +133,7 @@ impl CodexClient {
             streamed_reasoning_items: HashSet::new(),
             seen_async_question_items: HashSet::new(),
             command_output_tails: HashMap::new(),
-            skills_by_name: HashMap::new(),
+            skills_by_name: Arc::new(HashMap::new()),
             pending_server_requests: PendingInteractionMap::new(),
             child_threads: HashMap::new(),
         }));
@@ -412,17 +416,16 @@ impl CodexClient {
 
         let skills = normalize_codex_skills(&response);
 
-        {
-            let mut guard = self.state.lock();
+        let mut skills_map = HashMap::with_capacity(skills.len());
 
-            guard.skills_by_name.clear();
-
-            for skill in &skills {
-                guard
-                    .skills_by_name
-                    .insert(skill.name.to_ascii_lowercase(), skill.clone());
-            }
+        for skill in &skills {
+            skills_map.insert(skill.name.to_ascii_lowercase(), skill.clone());
         }
+
+        let next_skills = Arc::new(skills_map);
+        let prev_skills = mem::replace(&mut self.state.lock().skills_by_name, next_skills);
+
+        drop(prev_skills);
 
         skills
     }
@@ -619,7 +622,7 @@ impl AgentClient for CodexClient {
             let thread_id = external_chat_id.as_str().to_string();
             let title_prompt = submission.title_prompt.clone();
 
-            let turn_params = {
+            let (mode_id, roots, current_model, current_effort, skills) = {
                 let guard = self.state.lock();
 
                 if guard.closed {
@@ -634,10 +637,6 @@ impl AgentClient for CodexClient {
                     return Err(ChatError::busy("Codex turn is already in progress"));
                 }
 
-                let preset = get_codex_mode_preset(&guard.config.mode_id)
-                    .or_else(|| get_codex_mode_preset(CODEX_DEFAULT_MODE_ID))
-                    .expect("default Codex mode preset exists");
-
                 let roots = if !guard.active_workspace_roots.is_empty() {
                     guard.active_workspace_roots.clone()
                 } else if !guard.active_cwd.is_empty() {
@@ -646,59 +645,80 @@ impl AgentClient for CodexClient {
                     Vec::new()
                 };
 
-                let mut params = Map::new();
-
-                params.insert("threadId".to_string(), Value::String(thread_id.clone()));
-
-                params.insert(
-                    "input".to_string(),
-                    Value::Array(map_prompt_to_codex_inputs(
-                        &submission,
-                        &guard.skills_by_name,
-                    )),
-                );
-
-                params.insert(
-                    "approvalPolicy".to_string(),
-                    Value::String(preset.approval_policy.to_string()),
-                );
-
-                params.insert(
-                    "approvalsReviewer".to_string(),
-                    Value::String(preset.approvals_reviewer.to_string()),
-                );
-
-                params.insert(
-                    "sandboxPolicy".to_string(),
-                    build_codex_sandbox_policy(preset.sandbox_mode, &roots),
-                );
-
-                if let Some(ref model) = guard.config.current_model {
-                    params.insert("model".to_string(), Value::String(model.clone()));
-                }
-
-                if let Some(ref effort) = guard.config.current_effort {
-                    params.insert("effort".to_string(), Value::String(effort.clone()));
-                }
-
-                if preset.collaboration_mode == "plan"
-                    && let Some(ref model) = guard.config.current_model
-                {
-                    params.insert(
-                        "collaborationMode".to_string(),
-                        json!({
-                            "mode": "plan",
-                            "settings": {
-                                "model": model,
-                                "reasoning_effort": guard.config.current_effort,
-                                "developer_instructions": Value::Null,
-                            }
-                        }),
-                    );
-                }
-
-                Value::Object(params)
+                (
+                    guard.config.mode_id.clone(),
+                    roots,
+                    guard.config.current_model.clone(),
+                    guard.config.current_effort.clone(),
+                    Arc::clone(&guard.skills_by_name),
+                )
             };
+
+            let preset = get_codex_mode_preset(&mode_id)
+                .or_else(|| get_codex_mode_preset(CODEX_DEFAULT_MODE_ID))
+                .expect("default Codex mode preset exists");
+
+            let mut params = Map::new();
+
+            params.insert("threadId".to_string(), Value::String(thread_id.clone()));
+
+            params.insert(
+                "input".to_string(),
+                Value::Array(map_prompt_to_codex_inputs(&submission, &skills)),
+            );
+
+            params.insert(
+                "approvalPolicy".to_string(),
+                Value::String(preset.approval_policy.to_string()),
+            );
+
+            params.insert(
+                "approvalsReviewer".to_string(),
+                Value::String(preset.approvals_reviewer.to_string()),
+            );
+
+            params.insert(
+                "sandboxPolicy".to_string(),
+                build_codex_sandbox_policy(preset.sandbox_mode, &roots),
+            );
+
+            if let Some(ref model) = current_model {
+                params.insert("model".to_string(), Value::String(model.clone()));
+            }
+
+            if let Some(ref effort) = current_effort {
+                params.insert("effort".to_string(), Value::String(effort.clone()));
+            }
+
+            if preset.collaboration_mode == "plan"
+                && let Some(ref model) = current_model
+            {
+                params.insert(
+                    "collaborationMode".to_string(),
+                    json!({
+                        "mode": "plan",
+                        "settings": {
+                            "model": model,
+                            "reasoning_effort": current_effort,
+                            "developer_instructions": Value::Null,
+                        }
+                    }),
+                );
+            }
+
+            let turn_params = Value::Object(params);
+
+            {
+                let guard = self.state.lock();
+
+                if guard.closed {
+                    return Err(ChatError::not_ready("Codex client is closed"));
+                }
+
+                if guard.active_turn.is_some() {
+                    return Err(ChatError::busy("Codex turn is already in progress"));
+                }
+            }
 
             let pending_call = self
                 .server
@@ -726,10 +746,13 @@ impl AgentClient for CodexClient {
                     guard.command_output_tails.clear();
 
                     guard.last_turn_usage = None;
+                    guard.next_turn_seq = guard.next_turn_seq.wrapping_add(1);
 
+                    let local_seq = guard.next_turn_seq;
                     let (turn_id_tx, _turn_id_rx) = watch::channel(None);
 
                     guard.active_turn = Some(ActiveCodexTurn {
+                        local_seq,
                         thread_id: thread_id.clone(),
                         turn_id: None,
                         turn_id_tx,
@@ -857,7 +880,7 @@ impl AgentClient for CodexClient {
         submission: PromptSubmission,
     ) -> BoxFuture<'_, Result<SteerOutcome, ChatError>> {
         Box::pin(async move {
-            let (thread_id, initial_turn_id, mut turn_id_rx, input_items) = {
+            let (thread_id, local_seq, initial_turn_id, mut turn_id_rx, skills) = {
                 let guard = self.state.lock();
 
                 if guard.closed {
@@ -882,15 +905,16 @@ impl AgentClient for CodexClient {
                     turn.thread_id.clone()
                 };
 
-                let input = map_prompt_to_codex_inputs(&submission, &guard.skills_by_name);
-
                 (
                     thread_id,
+                    turn.local_seq,
                     turn.turn_id.clone(),
                     turn.turn_id_tx.subscribe(),
-                    input,
+                    Arc::clone(&guard.skills_by_name),
                 )
             };
+
+            let input_items = map_prompt_to_codex_inputs(&submission, &skills);
 
             if input_items.is_empty() {
                 return Err(ChatError::invalid_request("Prompt cannot be empty"));
@@ -922,6 +946,28 @@ impl AgentClient for CodexClient {
                 }
             };
 
+            {
+                let guard = self.state.lock();
+
+                if guard.closed {
+                    return Err(ChatError::not_ready("Codex client is closed"));
+                }
+
+                let Some(turn) = guard
+                    .active_turn
+                    .as_ref()
+                    .filter(|turn| turn.local_seq == local_seq && !turn.cancel_requested)
+                else {
+                    return Ok(SteerOutcome::NoActiveTurn);
+                };
+
+                if let Some(tid) = turn.turn_id.as_ref()
+                    && !tid.is_empty()
+                {
+                    expected_turn_id = tid.clone();
+                }
+            }
+
             for attempt in 0..2 {
                 let params = json!({
                     "threadId": thread_id,
@@ -948,7 +994,9 @@ impl AgentClient for CodexClient {
                                     .lock()
                                     .active_turn
                                     .as_ref()
-                                    .filter(|turn| !turn.cancel_requested)
+                                    .filter(|turn| {
+                                        turn.local_seq == local_seq && !turn.cancel_requested
+                                    })
                                     .and_then(|turn| turn.turn_id.clone())
                                     .filter(|tid| !tid.is_empty() && tid != &expected_turn_id);
 

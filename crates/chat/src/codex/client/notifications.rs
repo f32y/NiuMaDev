@@ -1220,6 +1220,7 @@ mod tests {
                 current_effort: None,
                 allow_bypass_permissions: false,
             },
+            next_turn_seq: 0,
             active_turn: None,
             last_turn_usage: None,
             last_compaction: None,
@@ -1227,7 +1228,7 @@ mod tests {
             streamed_reasoning_items: HashSet::new(),
             seen_async_question_items: HashSet::new(),
             command_output_tails: HashMap::new(),
-            skills_by_name: HashMap::new(),
+            skills_by_name: Arc::new(HashMap::new()),
             pending_server_requests: PendingInteractionMap::new(),
             child_threads: HashMap::new(),
         }))
