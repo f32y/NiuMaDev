@@ -183,7 +183,7 @@ pub fn open_main_window(started_at: Instant, cx: &mut App) -> Task<Result<Window
             HydratedShellState,
             Option<PersistedWindowBounds>,
         )> = if let Some(bridge) = existing_runtime {
-            match bridge.rehydrate_shell_state().await {
+            match bridge.rehydrate_shell_state(cx.background_executor()).await {
                 Ok(hydrated) => {
                     let bounds = hydrated.persisted_app_state.desktop_ui.window_bounds;
 

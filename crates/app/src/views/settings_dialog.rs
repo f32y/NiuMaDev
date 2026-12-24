@@ -638,7 +638,10 @@ impl SettingsDialog {
         let bridge = self.store.read(cx).runtime().clone();
 
         cx.spawn(async move |this, cx| {
-            let snapshot = bridge.storage_diagnostics_snapshot().await.ok();
+            let snapshot = bridge
+                .storage_diagnostics_snapshot(cx.background_executor())
+                .await
+                .ok();
 
             let _ = this.update(cx, |this, cx| {
                 this.memory_snapshot = snapshot.as_ref().and_then(|s| s.memory);
@@ -718,7 +721,7 @@ impl SettingsDialog {
         let bridge = self.store.read(cx).runtime().clone();
 
         cx.spawn(async move |this, cx| {
-            let res = bridge.prune_orphan_blobs().await;
+            let res = bridge.prune_orphan_blobs_on(cx.background_executor()).await;
 
             let _ = this.update(cx, |this, cx| {
                 this.run_maintenance_action(

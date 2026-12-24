@@ -24,7 +24,9 @@ use gpui::{App, AsyncApp, BackgroundExecutor, Global};
 use gpui_tokio::Tokio;
 use nmd_base::FieldPatch;
 use nmd_base::error::DomainErrorCode;
-use nmd_base::id::{ChatId, DeviceId, ProviderId, SubagentId, TerminalId, ThemeId, WorkspaceId};
+use nmd_base::id::{
+    BlobId, ChatId, DeviceId, ProviderId, SubagentId, TerminalId, ThemeId, WorkspaceId,
+};
 use nmd_chat::error::ChatError;
 #[cfg(test)]
 use nmd_chat::external_sessions::ExternalScanRootsOverride;
@@ -46,6 +48,7 @@ use nmd_chat_ui::{
     PreparsedHistoryItems, detect_media_type_from_bytes_and_path,
     is_blocked_network_or_device_path, local_file_stamp_from_metadata,
 };
+use nmd_platform::blocking::run_blocking;
 use nmd_platform::dirs;
 use nmd_platform::memory::{MemorySnapshot, read_process_memory};
 use nmd_platform::path::expand_leading_tilde;
@@ -203,7 +206,6 @@ struct AppRuntimeInner {
     has_custom_client_factory: bool,
     chat_runtime: Arc<ChatRuntime>,
     runtime_services_ready: AtomicBool,
-    background_executor: OnceLock<BackgroundExecutor>,
     remote_image_client: OnceLock<reqwest::Client>,
     terminal_registry: OnceLock<Arc<TerminalRuntimeRegistry>>,
     remote_host: Mutex<Option<RemoteHostService>>,
@@ -592,12 +594,17 @@ impl AppRuntime {
         self.inner.db.shutdown().await;
     }
 
-    async fn run_on_bg<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> T {
-        if let Some(bg) = self.inner.background_executor.get() {
-            bg.spawn(async move { work() }).await
-        } else {
-            work()
+    async fn run_blocking_in_runtime<T: Send + 'static>(
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T> {
+        #[cfg(test)]
+        if TokioHandle::try_current().is_err() {
+            return Ok(work());
         }
+
+        run_blocking(work)
+            .await
+            .map_err(|err| anyhow::anyhow!("blocking task failed: {err}"))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -661,7 +668,6 @@ impl AppRuntime {
                 has_custom_client_factory,
                 chat_runtime,
                 runtime_services_ready: AtomicBool::new(false),
-                background_executor: OnceLock::new(),
                 remote_image_client: OnceLock::new(),
                 terminal_registry: OnceLock::new(),
                 remote_host: Mutex::new(None),
@@ -1006,11 +1012,6 @@ impl AppRuntime {
         cx: &mut App,
         on_finished: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
     ) {
-        let _ = self
-            .inner
-            .background_executor
-            .set(cx.background_executor().clone());
-
         if self.inner.runtime_services_ready.load(Ordering::Acquire) {
             cx.spawn(async move |cx| {
                 on_finished(Ok(()), cx);
@@ -1088,23 +1089,30 @@ impl AppRuntime {
             .context("startup hydration state was already consumed")
     }
 
-    /// Asynchronously re-hydrates persisted shell state after flushing pending writes without
-    /// re-opening SQLite or re-reading OS keyring secrets (used by macOS `on_reopen` and tests).
-    pub async fn rehydrate_shell_state(&self) -> Result<HydratedShellState> {
+    async fn rehydrate_shell_state_db(&self) -> Result<HydratedShellState> {
         let _ = self.inner.db.flush().await;
 
         let cipher = Arc::clone(&self.inner.cipher);
 
-        let mut state = self
+        Ok(self
             .inner
             .db
             .read(move |db| hydrate_shell_state_from_db(db, &cipher))
-            .await?;
+            .await?)
+    }
+
+    /// Asynchronously re-hydrates persisted shell state after flushing pending writes without
+    /// re-opening SQLite or re-reading OS keyring secrets (used by macOS `on_reopen`).
+    pub async fn rehydrate_shell_state(
+        &self,
+        bg: &BackgroundExecutor,
+    ) -> Result<HydratedShellState> {
+        let mut state = self.rehydrate_shell_state_db().await?;
 
         let inner = Arc::clone(&self.inner);
 
-        state.custom_themes = self
-            .run_on_bg(move || inner.themes.list_custom_themes())
+        state.custom_themes = bg
+            .spawn(async move { inner.themes.list_custom_themes() })
             .await;
 
         Ok(state)
@@ -1113,7 +1121,11 @@ impl AppRuntime {
     /// Asynchronously re-hydrates persisted state after flushing pending writes (used by tests).
     #[cfg(test)]
     pub async fn rehydrate_state_for_test(&self) -> Result<HydratedShellState> {
-        self.rehydrate_shell_state().await
+        let mut state = self.rehydrate_shell_state_db().await?;
+
+        state.custom_themes = self.inner.themes.list_custom_themes();
+
+        Ok(state)
     }
 
     /// Re-populates the cached startup hydration snapshot after tests seed SQLite directly before
@@ -1168,15 +1180,18 @@ impl AppRuntime {
         });
     }
 
-    pub async fn storage_diagnostics_snapshot(&self) -> Result<StorageDiagnosticsSnapshot> {
+    pub async fn storage_diagnostics_snapshot(
+        &self,
+        bg: &BackgroundExecutor,
+    ) -> Result<StorageDiagnosticsSnapshot> {
         let _ = self.inner.db.flush().await;
 
         let db = self.inner.db.read(|db| db.get_storage_stats()).await?;
         let blobs_store = Arc::clone(&self.inner.blobs);
         let runtime = self.clone();
 
-        let (blobs, active_terminal_ptys, terminal_blocks_bytes, memory) = self
-            .run_on_bg(move || {
+        let (blobs, active_terminal_ptys, terminal_blocks_bytes, memory) = bg
+            .spawn(async move {
                 let blobs = blobs_store.get_stats();
                 let (active_terminal_ptys, terminal_blocks_bytes) = runtime.terminal_diagnostics();
                 let memory = read_process_memory();
@@ -1199,10 +1214,11 @@ impl AppRuntime {
     pub(crate) async fn sample_tab_memory(
         &self,
         input: MainThreadMemoryInput,
+        bg: &BackgroundExecutor,
     ) -> TabMemorySnapshot {
         let runtime = self.clone();
 
-        self.run_on_bg(move || sample_tab_memory_blocking(&runtime, input))
+        bg.spawn(async move { sample_tab_memory_blocking(&runtime, input) })
             .await
     }
 
@@ -1353,19 +1369,29 @@ impl AppRuntime {
             .await?)
     }
 
-    pub async fn prune_orphan_blobs(&self) -> Result<BlobPruneResult> {
+    async fn load_referenced_blob_ids(&self) -> Result<HashSet<BlobId>> {
         let _ = self.inner.db.flush().await;
 
-        let referenced = self
+        Ok(self
             .inner
             .db
             .read(|db| db.list_referenced_blob_ids())
-            .await?;
+            .await?)
+    }
 
+    pub async fn prune_orphan_blobs(&self) -> Result<BlobPruneResult> {
+        let referenced = self.load_referenced_blob_ids().await?;
         let blobs_store = Arc::clone(&self.inner.blobs);
 
-        let result = self
-            .run_on_bg(move || blobs_store.prune_unreferenced(&referenced, 0))
+        Self::run_blocking_in_runtime(move || blobs_store.prune_unreferenced(&referenced, 0)).await
+    }
+
+    pub async fn prune_orphan_blobs_on(&self, bg: &BackgroundExecutor) -> Result<BlobPruneResult> {
+        let referenced = self.load_referenced_blob_ids().await?;
+        let blobs_store = Arc::clone(&self.inner.blobs);
+
+        let result = bg
+            .spawn(async move { blobs_store.prune_unreferenced(&referenced, 0) })
             .await;
 
         Ok(result)

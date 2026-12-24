@@ -9752,8 +9752,10 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
 
     visual_cx.run_until_parked();
 
+    let bg = visual_cx.read(|cx| cx.background_executor().clone());
+
     let diag_before = bridge
-        .storage_diagnostics_snapshot()
+        .storage_diagnostics_snapshot(&bg)
         .await
         .expect("diagnostics snapshot before prune");
 
@@ -9761,14 +9763,14 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
     assert!(diag_before.db.workspace_count >= 1);
 
     let prune_result = bridge
-        .prune_orphan_blobs()
+        .prune_orphan_blobs_on(&bg)
         .await
         .expect("prune orphan blobs");
 
     assert!(prune_result.pruned_count >= 1);
 
     let diag_after = bridge
-        .storage_diagnostics_snapshot()
+        .storage_diagnostics_snapshot(&bg)
         .await
         .expect("diagnostics snapshot after prune");
 

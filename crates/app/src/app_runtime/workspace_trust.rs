@@ -12,14 +12,12 @@ use nmd_chat::workspace::{
     approve_workspace_scripts_and_pre_trust, prepare_workspace_pre_trust,
     resolve_agent_trust_preset, should_pre_trust_workspace,
 };
-use nmd_platform::blocking::run_blocking;
 use nmd_protocol::trust::{
     RepoScriptApprovalMode, RepoScriptFileDigest, WorkspaceTrustApproveResult,
     WorkspaceTrustPrepareResult,
 };
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::WorkspaceConfig;
-use tokio::runtime::Handle;
 
 use super::{AppRuntime, now_ms};
 
@@ -34,6 +32,8 @@ impl AppRuntime {
             && resolve_agent_trust_preset(provider.kind()).is_some()
     }
 
+    /// Evaluates repository script trust for `workspace`. Callers must run this off the UI thread
+    /// (for example inside `cx.background_spawn`) because script scanning performs filesystem I/O.
     pub async fn prepare_workspace_trust(
         &self,
         workspace: &WorkspaceConfig,
@@ -53,21 +53,18 @@ impl AppRuntime {
             .flatten();
 
         let env_opts = self.trust_env_options_for_provider(provider).await;
-        let workspace = workspace.clone();
-        let provider_kind = provider.kind();
 
-        self.run_on_background(move || {
-            prepare_workspace_pre_trust(
-                &workspace,
-                provider_kind,
-                global_auto_pre_trust,
-                stored_trust.as_ref(),
-                &env_opts,
-            )
-        })
-        .await
+        prepare_workspace_pre_trust(
+            workspace,
+            provider.kind(),
+            global_auto_pre_trust,
+            stored_trust.as_ref(),
+            &env_opts,
+        )
     }
 
+    /// Applies repository script approval and writes native agent trust config. Callers must run
+    /// this off the UI thread (for example inside `cx.background_spawn`).
     pub async fn approve_workspace_trust(
         &self,
         workspace: &WorkspaceConfig,
@@ -90,32 +87,24 @@ impl AppRuntime {
             .flatten();
 
         let env_opts = self.trust_env_options_for_provider(provider).await;
-        let workspace = workspace.clone();
-        let provider_kind = provider.kind();
         let timestamp_ms = now_ms();
 
-        let (result, to_persist) = self
-            .run_on_background(move || {
-                let mut to_persist = None;
+        let mut to_persist = None;
 
-                let result = approve_workspace_scripts_and_pre_trust(
-                    &workspace,
-                    Some(provider_kind),
-                    global_auto_pre_trust,
-                    existing.as_ref(),
-                    bundle_hash,
-                    files,
-                    mode,
-                    timestamp_ms,
-                    |record| {
-                        to_persist = Some(record.clone());
-                    },
-                    &env_opts,
-                );
-
-                (result, to_persist)
-            })
-            .await;
+        let result = approve_workspace_scripts_and_pre_trust(
+            workspace,
+            Some(provider.kind()),
+            global_auto_pre_trust,
+            existing.as_ref(),
+            bundle_hash,
+            files,
+            mode,
+            timestamp_ms,
+            |record| {
+                to_persist = Some(record.clone());
+            },
+            &env_opts,
+        );
 
         if let Some(record) = to_persist {
             let _ = self
@@ -126,23 +115,6 @@ impl AppRuntime {
         }
 
         result
-    }
-
-    async fn run_on_background<T: Send + 'static>(
-        &self,
-        f: impl FnOnce() -> T + Send + 'static,
-    ) -> T {
-        if let Some(bg) = self.inner.background_executor.get() {
-            return bg.spawn(async move { f() }).await;
-        }
-
-        if Handle::try_current().is_ok() {
-            return run_blocking(f)
-                .await
-                .expect("workspace trust blocking task must not panic");
-        }
-
-        f()
     }
 
     pub(super) async fn trust_env_options_for_provider(

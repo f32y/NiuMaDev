@@ -133,7 +133,9 @@ impl MemoryDiagnosticsPanel {
         let runtime = self.store.read(cx).runtime().clone();
 
         self.sample_task = Some(cx.spawn(async move |this, cx| {
-            let snapshot = runtime.sample_tab_memory(input).await;
+            let snapshot = runtime
+                .sample_tab_memory(input, cx.background_executor())
+                .await;
 
             let _ = this.update(cx, |this, cx| {
                 if this.sample_gen != generation {
