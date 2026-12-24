@@ -16,6 +16,7 @@ use nmd_updater::UpdateDownloadProgress;
 
 use super::ShellOverlayState;
 use super::onboarding_dialog::OnboardingMode;
+use super::settings_helpers::format_compact_byte_size;
 use crate::APP_ICON_ASSET_PATH;
 use crate::app_identity::{GITHUB_RELEASES_URL, GITHUB_THIRD_PARTY_LICENSES_URL};
 use crate::app_state::AppState;
@@ -784,10 +785,13 @@ fn format_timestamp(ts_ms: u64) -> String {
 }
 
 pub(crate) fn format_progress_bytes(progress: UpdateDownloadProgress) -> String {
-    let transferred = format_megabytes(progress.transferred);
+    let transferred = format_compact_byte_size(progress.transferred);
 
     let total_part = if progress.total > 0.0 {
-        format!("{transferred} / {}", format_megabytes(progress.total))
+        format!(
+            "{transferred} / {}",
+            format_compact_byte_size(progress.total)
+        )
     } else {
         transferred
     };
@@ -795,22 +799,9 @@ pub(crate) fn format_progress_bytes(progress: UpdateDownloadProgress) -> String 
     if progress.bytes_per_second >= 1024.0 {
         format!(
             "{total_part} · {}/s",
-            format_megabytes(progress.bytes_per_second)
+            format_compact_byte_size(progress.bytes_per_second)
         )
     } else {
         total_part
-    }
-}
-
-fn format_megabytes(bytes: f64) -> String {
-    const KIB: f64 = 1024.0;
-    const MIB: f64 = 1024.0 * 1024.0;
-
-    if bytes >= MIB {
-        format!("{:.1} MB", bytes / MIB)
-    } else if bytes >= KIB {
-        format!("{:.0} KB", bytes / KIB)
-    } else {
-        format!("{:.0} B", bytes.max(0.0))
     }
 }

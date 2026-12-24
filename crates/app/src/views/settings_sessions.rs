@@ -27,6 +27,7 @@ use nmd_ui::{
 };
 
 use super::ShellOverlayState;
+use super::settings_helpers::format_compact_byte_size;
 use crate::app_runtime::now_ms;
 use crate::app_state::{AppState, format_relative_time};
 use crate::utils::resolve_provider_logo;
@@ -1553,7 +1554,9 @@ impl ExternalSessionsSettingsPanel {
                         count = count
                     ));
                 } else if let Some(size_bytes) = candidate.file_size_bytes {
-                    meta_row = meta_row.child("·").child(format_compact_size(size_bytes));
+                    meta_row = meta_row
+                        .child("·")
+                        .child(format_compact_byte_size(size_bytes as f64));
                 }
 
                 if let Some(branch) = candidate.git_branch.as_deref() {
@@ -2147,16 +2150,6 @@ impl Render for ExternalSessionsSettingsPanel {
 
 fn candidate_key(candidate: &ExternalChatCandidate) -> CandidateKey {
     (candidate.provider_kind, candidate.external_chat_id.clone())
-}
-
-fn format_compact_size(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else if bytes >= 1024 {
-        format!("{:.0} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{bytes} B")
-    }
 }
 
 #[cfg(test)]

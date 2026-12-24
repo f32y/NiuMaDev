@@ -788,3 +788,43 @@ pub(super) fn eq_trimmed_ascii_lower(raw: &str, cached_lower: &str) -> bool {
             .zip(cached_lower.bytes())
             .all(|(lhs, rhs)| lhs.to_ascii_lowercase() == rhs)
 }
+
+/// Formats a byte count using integer bytes, integer KB, and one-decimal MB.
+///
+/// Unlike `nmd_base::format::format_byte_size` (which formats KB with one decimal place and
+/// scales up to GB), settings progress bars and session badges keep whole-number KB to reduce
+/// width jitter on live download rates and compact metadata rows.
+pub(super) fn format_compact_byte_size(bytes: f64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+
+    if !bytes.is_finite() || bytes <= 0.0 {
+        return "0 B".to_string();
+    }
+
+    if bytes >= MIB {
+        format!("{:.1} MB", bytes / MIB)
+    } else if bytes >= KIB {
+        format!("{:.0} KB", bytes / KIB)
+    } else {
+        format!("{bytes:.0} B")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_compact_byte_size;
+
+    #[test]
+    fn format_compact_byte_size_formats_bounds_and_units() {
+        assert_eq!(format_compact_byte_size(0.0), "0 B");
+        assert_eq!(format_compact_byte_size(-12.5), "0 B");
+        assert_eq!(format_compact_byte_size(f64::NAN), "0 B");
+        assert_eq!(format_compact_byte_size(f64::INFINITY), "0 B");
+        assert_eq!(format_compact_byte_size(512.0), "512 B");
+        assert_eq!(format_compact_byte_size(1024.0), "1 KB");
+        assert_eq!(format_compact_byte_size(2560.0), "2 KB");
+        assert_eq!(format_compact_byte_size(1024.0 * 1024.0), "1.0 MB");
+        assert_eq!(format_compact_byte_size(1.5 * 1024.0 * 1024.0), "1.5 MB");
+    }
+}
