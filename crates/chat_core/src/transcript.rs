@@ -11,6 +11,16 @@ use crate::interactions::{
 const MAX_FOCUS_LABEL_CHARS: usize = 120;
 const MAX_THOUGHT_HEADLINE_CHARS: usize = 72;
 
+/// Returns whether `ch` is a valid leading boundary before an inline `@` mention or `$` skill
+/// token, shared between composer popup detection and provider skill submission parsing.
+pub fn is_inline_sigil_boundary(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '(' | '[' | '{' | '"' | '\'' | ':' | ',' | '，' | '、' | '（' | '：'
+        )
+}
+
 fn collapse_whitespace_bounded(text: &str, max_chars: usize) -> String {
     let bounded = collapse_whitespace_truncated(text, max_chars.saturating_add(2));
 

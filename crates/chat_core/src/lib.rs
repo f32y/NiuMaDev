@@ -20,8 +20,8 @@ pub use self::preview::{
 };
 pub use self::transcript::{
     extract_focus_label, extract_focus_label_from_value, extract_thought_headline,
-    is_internal_progress_tool, normalize_focus_label_text, normalize_update_focus_tool,
-    push_prompt_history_dedup, push_prompt_history_entry,
+    is_inline_sigil_boundary, is_internal_progress_tool, normalize_focus_label_text,
+    normalize_update_focus_tool, push_prompt_history_dedup, push_prompt_history_entry,
 };
 
 pub mod diff;

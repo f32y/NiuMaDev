@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use nmd_chat_core::is_inline_sigil_boundary;
 use nmd_protocol::chat::SlashCommand;
 use nmd_storage::mcp::{McpServerConfig, McpTransportConfig};
 use serde_json::{Map, Value, json};
@@ -78,14 +79,6 @@ pub fn normalize_codex_skills(response: &Value) -> Vec<SlashCommand> {
     }
 
     skills
-}
-
-fn is_valid_codex_skill_boundary(ch: char) -> bool {
-    ch.is_whitespace()
-        || matches!(
-            ch,
-            '(' | '[' | '{' | '"' | '\'' | ':' | ',' | '，' | '、' | '（' | '：'
-        )
 }
 
 fn lookup_codex_skill<'a>(
@@ -198,7 +191,7 @@ pub fn extract_codex_skill_inputs(
             || normalized_text[..dollar_idx]
                 .chars()
                 .next_back()
-                .is_some_and(is_valid_codex_skill_boundary);
+                .is_some_and(is_inline_sigil_boundary);
 
         if boundary_ok && !after_dollar.is_empty() {
             let token_len = after_dollar

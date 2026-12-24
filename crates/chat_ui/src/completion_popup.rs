@@ -8,6 +8,7 @@ use gpui::{
     ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
     anchored, deferred, div, point, px,
 };
+use nmd_chat_core::is_inline_sigil_boundary;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{FileReference, FileReferenceKind, SlashCommand, SlashCommandKind};
 use nmd_ui::{ActiveTheme, FileIcon, OVERLAY_PRIORITY_POPOVER, Scrollbar};
@@ -187,7 +188,7 @@ fn find_inline_sigil_trigger(
     if rel > 0 {
         let prev_char = line_prefix[..rel].chars().next_back()?;
 
-        if !is_valid_mention_boundary(prev_char) {
+        if !is_inline_sigil_boundary(prev_char) {
             return None;
         }
     }
@@ -724,14 +725,6 @@ fn split_display_path(relative: &str) -> (&str, &str) {
         Some((dir, base)) if !base.is_empty() => (base, dir),
         _ => (relative, ""),
     }
-}
-
-fn is_valid_mention_boundary(ch: char) -> bool {
-    ch.is_whitespace()
-        || matches!(
-            ch,
-            '(' | '[' | '{' | '"' | '\'' | ':' | ',' | '，' | '、' | '（' | '：'
-        )
 }
 
 #[cfg(test)]
