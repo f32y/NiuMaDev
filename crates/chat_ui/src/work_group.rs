@@ -15,6 +15,7 @@ use nmd_ui::{
     IconName, ShimmerText, Theme, render_rotating_chevron,
 };
 
+use crate::chat_find::FindSegmentKey;
 use crate::diff_card::{
     DiffCardRenderContext, diff_body_toggle_key, render_diff_card, render_diff_quick_actions,
     render_diff_stat_counts,
@@ -34,7 +35,7 @@ use crate::image_cache::{
     resolve_local_image_gallery_item,
 };
 use crate::plan_card::{render_plan_chip_reveal, render_plan_progress_chip};
-use crate::selection::SelectionRenderContext;
+use crate::selection::{FindSegmentLookup, SelectionRenderContext};
 use crate::stream_fade::{StreamFadeLookup, StreamFadeSpec};
 
 const INITIAL_INPUT_PREVIEW_LINES: usize = 12;
@@ -281,9 +282,10 @@ pub fn render_work_group(
             .pt(px(4.0))
             .pl(px(8.0));
 
-        for group in &row.semantic_groups {
+        for (group_idx, group) in row.semantic_groups.iter().enumerate() {
             tree = tree.child(render_semantic_group(
                 group,
+                group_idx,
                 typo,
                 ctx,
                 theme,
@@ -406,8 +408,10 @@ pub fn render_work_group(
     root.into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_semantic_group(
     group: &SemanticWorkGroup,
+    group_idx: usize,
     typo: WorkGroupTypography,
     ctx: &WorkGroupRenderContext<'_>,
     theme: &Theme,
@@ -464,9 +468,11 @@ fn render_semantic_group(
             .pt(px(3.0))
             .pl(px(12.0));
 
-        for step in &group.steps {
+        for (step_idx, step) in group.steps.iter().enumerate() {
             steps_col = steps_col.child(render_work_step(
                 step,
+                group_idx,
+                step_idx,
                 typo,
                 ctx,
                 theme,
@@ -496,8 +502,11 @@ fn render_semantic_group(
     container.into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_work_step(
     step: &WorkStep,
+    group_idx: usize,
+    step_idx: usize,
     typo: WorkGroupTypography,
     ctx: &WorkGroupRenderContext<'_>,
     theme: &Theme,
@@ -521,7 +530,16 @@ fn render_work_step(
                     });
 
                 sel_ctx
-                    .wrap_streaming_text(text.clone(), Vec::new(), Vec::new(), None, fade_spec)
+                    .wrap_streaming_text(
+                        text.clone(),
+                        Vec::new(),
+                        Vec::new(),
+                        None,
+                        fade_spec,
+                        Some(FindSegmentLookup::Full(FindSegmentKey::work_thought(
+                            group_idx, step_idx,
+                        ))),
+                    )
                     .into_any_element()
             } else {
                 text.clone().into_any_element()
@@ -1214,6 +1232,7 @@ fn render_selectable_mono_text(
                 StyledText::new(display_text.clone()),
                 display_text,
                 Vec::new(),
+                None,
                 None,
             )
             .into_any_element()

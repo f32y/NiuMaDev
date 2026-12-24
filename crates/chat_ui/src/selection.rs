@@ -21,7 +21,7 @@ use nmd_protocol::chat::NoticeType;
 use nmd_ui::{AnimatedDisclosureSet, DisclosureMountSnapshot};
 use rustc_hash::FxHashMap;
 
-use crate::chat_find::RowFindHighlights;
+use crate::chat_find::{FindSegmentKey, RowFindHighlights};
 use crate::grouper::{PreparedRow, WorkStep};
 use crate::markdown::{
     INITIAL_VISIBLE_CODE_LINES, INITIAL_VISIBLE_TABLE_ROWS, ListItemBlock, MarkdownBlock,
@@ -693,10 +693,28 @@ impl SelectionRegistry {
     }
 }
 
+/// Selects whether a segment looks up full-text or truncated-preview find highlights.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FindSegmentLookup {
+    Full(FindSegmentKey),
+    Preview(FindSegmentKey),
+}
+
+/// Selection and in-chat find status for a rasterized/non-text block (display math, Mermaid
+/// diagram, inline HTML preview).
+pub struct NonTextSegmentState {
+    pub is_selected: bool,
+    pub has_find_match: bool,
+    pub is_active_find: bool,
+    /// Populated only when `is_active_find` is `true` so callers can report card bounds for
+    /// viewport centering with zero overhead on non-active blocks.
+    pub active_rect_out: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
+}
+
 /// In-chat find highlight parameters threaded through `SelectionRenderContext` for a matching row.
 pub struct FindHighlightSpec {
     pub row_highlights: Arc<RowFindHighlights>,
-    pub active_ordinal_in_row: Option<usize>,
+    pub active_match: Option<(FindSegmentKey, usize)>,
     pub match_bg: Hsla,
     pub active_match_bg: Hsla,
     pub active_rect_out: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -772,7 +790,6 @@ pub struct SelectionRenderContext<'a> {
     pub registry: Rc<RefCell<SelectionRegistry>>,
     find: Option<FindHighlightSpec>,
     next_segment: Cell<u32>,
-    next_find_ordinal: Cell<usize>,
 }
 
 impl<'a> SelectionRenderContext<'a> {
@@ -791,7 +808,6 @@ impl<'a> SelectionRenderContext<'a> {
             registry,
             find: None,
             next_segment: Cell::new(0),
-            next_find_ordinal: Cell::new(0),
         }
     }
 
@@ -801,31 +817,48 @@ impl<'a> SelectionRenderContext<'a> {
         self
     }
 
-    fn collect_find_paint(&self, text: &str) -> Option<FindPaintConfig> {
+    fn collect_find_paint(
+        &self,
+        lookup: Option<FindSegmentLookup>,
+        rendered_len: usize,
+    ) -> Option<FindPaintConfig> {
         let spec = self.find.as_ref()?;
+        let lookup = lookup?;
 
-        if text.is_empty() {
-            return None;
-        }
+        let (segment_key, use_preview) = match lookup {
+            FindSegmentLookup::Full(key) => (key, false),
+            FindSegmentLookup::Preview(key) => (key, true),
+        };
 
-        let raw_ranges = spec.row_highlights.ranges_for_text(text)?;
+        let seg = spec.row_highlights.get(segment_key)?;
+
+        let (raw_ranges, base_match_index) = if use_preview {
+            let preview = seg.preview.as_ref()?;
+
+            (preview.ranges.as_ref(), preview.base_match_index)
+        } else {
+            (seg.full_ranges.as_ref(), 0)
+        };
 
         if raw_ranges.is_empty() {
             return None;
         }
 
-        let mut ordinal = self.next_find_ordinal.get();
         let mut ranges = Vec::with_capacity(raw_ranges.len());
 
-        for range in raw_ranges {
-            let is_active = spec.active_ordinal_in_row == Some(ordinal);
+        for (local_idx, range) in raw_ranges.iter().enumerate() {
+            if range.end > rendered_len {
+                continue;
+            }
+
+            let is_active = spec.active_match == Some((segment_key, base_match_index + local_idx));
 
             ranges.push((range.clone(), is_active));
-
-            ordinal += 1;
         }
 
-        self.next_find_ordinal.set(ordinal);
+        if ranges.is_empty() {
+            return None;
+        }
 
         Some(FindPaintConfig {
             ranges,
@@ -835,10 +868,14 @@ impl<'a> SelectionRenderContext<'a> {
         })
     }
 
-    /// Advances segment and find-ordinal counters for a rasterized block (e.g. rendered display
-    /// math) so subsequent paragraphs retain exact selection and find indices.
-    /// Returns `(is_selected, has_find_match, is_active_find_match)`.
-    pub fn reserve_non_text_segment(&self, searchable_text: &str) -> (bool, bool, bool) {
+    /// Advances the selection segment counter and looks up find status for a rasterized/preview
+    /// block (display math, Mermaid diagram, HTML preview) so subsequent paragraphs retain exact
+    /// selection indices and active non-text hits can report card bounds for centering.
+    pub fn reserve_non_text_segment(
+        &self,
+        find_key: FindSegmentKey,
+        searchable_text: &str,
+    ) -> NonTextSegmentState {
         let segment_index = self.next_segment.get();
 
         self.next_segment.set(segment_index + 1);
@@ -850,33 +887,39 @@ impl<'a> SelectionRenderContext<'a> {
 
         let mut has_find_match = false;
         let mut is_active_find = false;
+        let mut active_rect_out = None;
 
         if let Some(spec) = self.find.as_ref()
             && !searchable_text.is_empty()
-            && let Some(raw_ranges) = spec.row_highlights.ranges_for_text(searchable_text)
-            && !raw_ranges.is_empty()
+            && let Some(seg) = spec.row_highlights.get(find_key)
+            && !seg.full_ranges.is_empty()
         {
             has_find_match = true;
 
-            let mut ordinal = self.next_find_ordinal.get();
-
-            for _ in raw_ranges {
-                if spec.active_ordinal_in_row == Some(ordinal) {
-                    is_active_find = true;
-                }
-
-                ordinal += 1;
+            if let Some((active_key, active_idx)) = spec.active_match
+                && active_key == find_key
+                && active_idx < seg.full_ranges.len()
+            {
+                is_active_find = true;
+                active_rect_out = Some(Rc::clone(&spec.active_rect_out));
             }
-
-            self.next_find_ordinal.set(ordinal);
         }
 
-        (is_selected, has_find_match, is_active_find)
+        NonTextSegmentState {
+            is_selected,
+            has_find_match,
+            is_active_find,
+            active_rect_out,
+        }
     }
 
     /// Allocates a monotonic segment index and projects active selection/find state onto a
     /// custom text element without duplicating `SelectionRenderContext` bookkeeping.
-    pub(crate) fn allocate_text_binding(&self, text: &str) -> TextSelectionBinding {
+    pub(crate) fn allocate_text_binding(
+        &self,
+        text: &str,
+        find_lookup: Option<FindSegmentLookup>,
+    ) -> TextSelectionBinding {
         let segment_index = self.next_segment.get();
 
         self.next_segment.set(segment_index + 1);
@@ -885,7 +928,7 @@ impl<'a> SelectionRenderContext<'a> {
             .selection
             .and_then(|sel| sel.range_for_segment(self.row_index, segment_index, text.len()));
 
-        let find_paint = self.collect_find_paint(text);
+        let find_paint = self.collect_find_paint(find_lookup, text.len());
 
         TextSelectionBinding {
             segment_id: TextSegmentId {
@@ -900,8 +943,18 @@ impl<'a> SelectionRenderContext<'a> {
         }
     }
 
-    pub fn wrap_plain_text(&self, text: SharedString) -> SelectableTextElement {
-        self.wrap_text(StyledText::new(text.clone()), text, Vec::new(), None)
+    pub fn wrap_plain_text(
+        &self,
+        text: SharedString,
+        find_lookup: Option<FindSegmentLookup>,
+    ) -> SelectableTextElement {
+        self.wrap_text(
+            StyledText::new(text.clone()),
+            text,
+            Vec::new(),
+            None,
+            find_lookup,
+        )
     }
 
     pub fn wrap_text(
@@ -910,6 +963,7 @@ impl<'a> SelectionRenderContext<'a> {
         text: SharedString,
         links: Vec<(Range<usize>, SharedString)>,
         code_language: Option<SharedString>,
+        find_lookup: Option<FindSegmentLookup>,
     ) -> SelectableTextElement {
         let segment_index = self.next_segment.get();
 
@@ -919,7 +973,7 @@ impl<'a> SelectionRenderContext<'a> {
             .selection
             .and_then(|sel| sel.range_for_segment(self.row_index, segment_index, text.len()));
 
-        let find_paint = self.collect_find_paint(text.as_ref());
+        let find_paint = self.collect_find_paint(find_lookup, text.len());
 
         SelectableTextElement {
             styled_text,
@@ -949,6 +1003,7 @@ impl<'a> SelectionRenderContext<'a> {
         links: Vec<(Range<usize>, SharedString)>,
         code_language: Option<SharedString>,
         stream_fade: Option<StreamFadeSpec<'_>>,
+        find_lookup: Option<FindSegmentLookup>,
     ) -> SelectableTextElement {
         self.wrap_streaming_text_inner(
             text,
@@ -956,6 +1011,7 @@ impl<'a> SelectionRenderContext<'a> {
             links,
             code_language,
             stream_fade,
+            find_lookup,
         )
     }
 
@@ -966,13 +1022,14 @@ impl<'a> SelectionRenderContext<'a> {
         links: Vec<(Range<usize>, SharedString)>,
         code_language: Option<SharedString>,
         stream_fade: Option<StreamFadeSpec<'_>>,
+        find_lookup: Option<FindSegmentLookup>,
     ) -> SelectableTextElement {
         let source = match base_highlights {
             Some(spans) => HighlightSource::Borrowed(spans),
             None => HighlightSource::Owned(Vec::new()),
         };
 
-        self.wrap_streaming_text_inner(text, source, links, code_language, stream_fade)
+        self.wrap_streaming_text_inner(text, source, links, code_language, stream_fade, find_lookup)
     }
 
     fn wrap_streaming_text_inner(
@@ -982,6 +1039,7 @@ impl<'a> SelectionRenderContext<'a> {
         links: Vec<(Range<usize>, SharedString)>,
         code_language: Option<SharedString>,
         stream_fade: Option<StreamFadeSpec<'_>>,
+        find_lookup: Option<FindSegmentLookup>,
     ) -> SelectableTextElement {
         let segment_index = self.next_segment.get();
 
@@ -991,7 +1049,7 @@ impl<'a> SelectionRenderContext<'a> {
             .selection
             .and_then(|sel| sel.range_for_segment(self.row_index, segment_index, text.len()));
 
-        let find_paint = self.collect_find_paint(text.as_ref());
+        let find_paint = self.collect_find_paint(find_lookup, text.len());
 
         let resolved_fade = stream_fade.map(|spec| match spec {
             StreamFadeSpec::Auto(binding) => StreamFadeConfig {

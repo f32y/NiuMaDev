@@ -1,15 +1,16 @@
 //! GPUI Markdown block renderer for headings, paragraphs, code/Mermaid blocks, tables, and footnotes.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, EntityId, FontStyle, FontWeight, HighlightStyle, Hsla,
+    AnyElement, App, Bounds, ClickEvent, EntityId, FontStyle, FontWeight, HighlightStyle, Hsla,
     InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, Pixels, SharedString,
     StatefulInteractiveElement, StrikethroughStyle, Styled, StyledImage, StyledText,
-    UnderlineStyle, Window, div, img, px, transparent_black,
+    UnderlineStyle, Window, canvas, div, img, px, transparent_black,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::BlobRef;
@@ -27,6 +28,7 @@ use super::{
     footnote_child_block_idx, list_item_child_block_idx,
 };
 use crate::cache_util::ContentDigest;
+use crate::chat_find::FindSegmentKey;
 use crate::diff_stats::short_display_path;
 use crate::highlight::{HighlightRequest, peek_or_queue_code_highlight_with_digest};
 use crate::html_frame::{
@@ -43,7 +45,7 @@ use crate::mermaid::{
     MermaidCacheEntry, MermaidLightboxRequest, MermaidOpenHandler, MermaidRenderRequest,
     is_mermaid_language, peek_or_queue_mermaid,
 };
-use crate::selection::SelectionRenderContext;
+use crate::selection::{FindSegmentLookup, NonTextSegmentState, SelectionRenderContext};
 use crate::stream_fade::{StreamFadeBinding, StreamFadeSpec};
 
 pub type CodeBlockActionHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
@@ -143,16 +145,25 @@ pub(crate) fn render_markdown_block_iter<'a>(
         });
 
         column = column.child(render_markdown_block(
-            block, idx, block_fade, ctx, theme, pending, cx,
+            block,
+            idx,
+            FindSegmentKey::markdown_root(idx),
+            block_fade,
+            ctx,
+            theme,
+            pending,
+            cx,
         ));
     }
 
     column.into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_markdown_block(
     block: &MarkdownBlock,
     block_idx: usize,
+    segment_key: FindSegmentKey,
     fade: Option<StreamFadeBinding<'_>>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
@@ -182,6 +193,7 @@ fn render_markdown_block(
                     spans,
                     font_size,
                     theme.fg_primary,
+                    segment_key,
                     fade,
                     ctx,
                     theme,
@@ -198,6 +210,7 @@ fn render_markdown_block(
                 spans,
                 chat_size,
                 theme.fg_primary,
+                segment_key,
                 fade,
                 ctx,
                 theme,
@@ -222,6 +235,7 @@ fn render_markdown_block(
                 line_count: *line_count,
                 is_closed: *is_closed,
                 block_idx,
+                segment_key,
                 fade,
             };
 
@@ -247,6 +261,7 @@ fn render_markdown_block(
             *is_closed,
             *content_digest,
             block_idx,
+            segment_key,
             fade,
             ctx,
             theme,
@@ -307,6 +322,7 @@ fn render_markdown_block(
                                 &item.spans,
                                 chat_size,
                                 theme.fg_primary,
+                                segment_key.list_item_spans(item_idx),
                                 fade,
                                 ctx,
                                 theme,
@@ -319,6 +335,7 @@ fn render_markdown_block(
                     body = body.child(render_markdown_block(
                         child,
                         list_item_child_block_idx(block_idx, item_idx, child_idx),
+                        segment_key.list_item_child(item_idx, child_idx),
                         fade,
                         ctx,
                         theme,
@@ -355,6 +372,7 @@ fn render_markdown_block(
                 inner = inner.child(render_markdown_block(
                     child,
                     blockquote_child_block_idx(block_idx, idx),
+                    segment_key.blockquote_child(idx),
                     fade,
                     ctx,
                     theme,
@@ -376,6 +394,7 @@ fn render_markdown_block(
             rows,
             col_min_widths_bits,
             block_idx,
+            segment_key,
             fade,
             ctx,
             theme,
@@ -413,7 +432,7 @@ fn render_markdown_block(
             cx,
         ),
         MarkdownBlock::Footnotes(items) => {
-            render_footnotes(items, block_idx, fade, ctx, theme, pending, cx)
+            render_footnotes(items, block_idx, segment_key, fade, ctx, theme, pending, cx)
         }
         MarkdownBlock::ThematicBreak => div()
             .w_full()
@@ -980,6 +999,7 @@ fn render_selectable_spans(
     spans: &StyledSpans,
     font_size_px: f32,
     fg_color: Hsla,
+    segment_key: FindSegmentKey,
     fade: Option<StreamFadeBinding<'_>>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
@@ -1008,9 +1028,12 @@ fn render_selectable_spans(
         if !resolved_maths.is_empty() {
             let links = collect_span_links(spans);
 
-            let selection = ctx
-                .selection
-                .map(|sel| sel.allocate_text_binding(spans.text.as_ref()));
+            let selection = ctx.selection.map(|sel| {
+                sel.allocate_text_binding(
+                    spans.text.as_ref(),
+                    Some(FindSegmentLookup::Full(segment_key)),
+                )
+            });
 
             return InlineMathTextElement::new(
                 spans.text.clone(),
@@ -1042,6 +1065,7 @@ fn render_selectable_spans(
             links,
             None,
             fade.map(StreamFadeSpec::Auto),
+            Some(FindSegmentLookup::Full(segment_key)),
         )
         .into_any_element()
 }
@@ -1244,6 +1268,7 @@ struct CodeBlockInput<'a> {
     line_count: usize,
     is_closed: bool,
     block_idx: usize,
+    segment_key: FindSegmentKey,
     fade: Option<StreamFadeBinding<'a>>,
 }
 
@@ -1432,7 +1457,19 @@ fn render_html_code_block(
             theme,
         );
 
-        return render_card_shell(theme.bg_canvas, None, Some(header), body, None, theme);
+        let non_text = ctx
+            .selection
+            .map(|sel| sel.reserve_non_text_segment(input.segment_key, input.code.as_ref()));
+
+        return render_non_text_card_shell(
+            theme.bg_canvas,
+            None,
+            Some(header),
+            body,
+            None,
+            non_text,
+            theme,
+        );
     }
 
     let wrap_btn = render_code_wrap_button(
@@ -1628,6 +1665,12 @@ fn render_mermaid_block(
         );
     }
 
+    let non_text = ctx
+        .selection
+        .map(|sel| sel.reserve_non_text_segment(input.segment_key, input.code.as_ref()));
+
+    let stage_bg = non_text_surface_bg(non_text.as_ref(), theme);
+
     let stage: AnyElement = match cache_entry {
         Some(MermaidCacheEntry::Ready(diagram)) => {
             let (draw_w, draw_h) = compute_inline_display_size(
@@ -1654,7 +1697,7 @@ fn render_mermaid_block(
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(theme.bg_panel)
+                .bg(stage_bg)
                 .cursor_pointer()
                 .child(
                     img(Arc::clone(&diagram.render_image))
@@ -1678,7 +1721,7 @@ fn render_mermaid_block(
             .items_center()
             .justify_center()
             .gap(px(8.0))
-            .bg(theme.bg_panel)
+            .bg(stage_bg)
             .child(Spinner::new().size(px(15.0)).color(theme.fg_muted))
             .child(
                 div()
@@ -1690,12 +1733,13 @@ fn render_mermaid_block(
         Some(MermaidCacheEntry::Failed(_)) => unreachable!("handled above"),
     };
 
-    render_card_shell(
+    render_non_text_card_shell(
         theme.bg_panel,
         Some(card_debug_id),
         Some(header),
         stage,
         None,
+        non_text,
         theme,
     )
 }
@@ -1707,6 +1751,7 @@ fn render_math_block(
     is_closed: bool,
     content_digest: ContentDigest,
     block_idx: usize,
+    segment_key: FindSegmentKey,
     fade: Option<StreamFadeBinding<'_>>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
@@ -1723,6 +1768,7 @@ fn render_math_block(
     if !is_closed {
         return render_muted_math_source(
             latex,
+            segment_key,
             theme.bg_code,
             px(10.0),
             fade.map(StreamFadeSpec::Auto),
@@ -1742,6 +1788,7 @@ fn render_math_block(
         line_count: line_count.max(1),
         is_closed: true,
         block_idx,
+        segment_key,
         fade: None,
     };
 
@@ -1838,10 +1885,13 @@ fn render_math_block(
 
     match cache_entry {
         Some(MathCacheEntry::Ready(rendered)) => {
-            let (is_selected, has_find_match, is_active_find) =
-                ctx.selection.map_or((false, false, false), |sel| {
-                    sel.reserve_non_text_segment(latex.as_ref())
-                });
+            let non_text = ctx
+                .selection
+                .map(|sel| sel.reserve_non_text_segment(segment_key, latex.as_ref()));
+
+            let border_color = non_text_find_border_color(non_text.as_ref(), theme);
+            let card_bg = non_text_surface_bg(non_text.as_ref(), theme);
+            let active_rect_out = non_text.and_then(|state| state.active_rect_out);
 
             let hover_group = SharedString::from(format!("{block_key}-hover"));
             let card_debug_id = format!("{}-math-card-{block_idx}", ctx.row_key);
@@ -1902,18 +1952,8 @@ fn render_math_block(
                 .w_full()
                 .rounded(px(10.0))
                 .border_1()
-                .border_color(if is_active_find {
-                    theme.accent
-                } else if has_find_match {
-                    theme.warn
-                } else {
-                    theme.border_subtle
-                })
-                .bg(if is_selected {
-                    theme.accent.opacity(0.14)
-                } else {
-                    theme.bg_panel
-                })
+                .border_color(border_color)
+                .bg(card_bg)
                 .overflow_hidden()
                 .child(
                     HorizontalScrollArea::new(SharedString::from(format!("{block_key}-scroll")))
@@ -1935,12 +1975,8 @@ fn render_math_block(
                 )
                 .child(toolbar);
 
-            if has_find_match && !is_selected {
-                card = card.bg(if is_active_find {
-                    theme.accent_soft
-                } else {
-                    theme.warn_soft
-                });
+            if let Some(rect_out) = active_rect_out {
+                card = card.child(active_find_rect_probe(rect_out));
             }
 
             card.into_any_element()
@@ -1960,9 +1996,89 @@ fn render_math_block(
         None => {
             // Rendering in background: show muted source text without any spinner animation
             // so zero animation frames are scheduled while waiting for the batch to complete.
-            render_muted_math_source(latex, theme.bg_panel, px(12.0), None, ctx, theme)
+            render_muted_math_source(
+                latex,
+                segment_key,
+                theme.bg_panel,
+                px(12.0),
+                None,
+                ctx,
+                theme,
+            )
         }
     }
+}
+
+fn non_text_find_border_color(non_text: Option<&NonTextSegmentState>, theme: &Theme) -> Hsla {
+    match non_text {
+        Some(state) if state.is_active_find => theme.accent,
+        Some(state) if state.has_find_match => theme.warn,
+        _ => theme.border_subtle,
+    }
+}
+
+fn non_text_surface_bg(non_text: Option<&NonTextSegmentState>, theme: &Theme) -> Hsla {
+    match non_text {
+        Some(state) if state.is_selected => theme.accent.opacity(0.14),
+        Some(state) if state.is_active_find => theme.accent_soft,
+        Some(state) if state.has_find_match => theme.warn_soft,
+        _ => theme.bg_panel,
+    }
+}
+
+fn active_find_rect_probe(rect_out: Rc<Cell<Option<Bounds<Pixels>>>>) -> AnyElement {
+    canvas(
+        move |bounds, _window, _cx| {
+            rect_out.set(Some(bounds));
+        },
+        |_bounds, _state, _window, _cx| {},
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
+fn render_non_text_card_shell(
+    bg: Hsla,
+    debug_id: Option<String>,
+    header: Option<AnyElement>,
+    body: AnyElement,
+    footer: Option<AnyElement>,
+    non_text: Option<NonTextSegmentState>,
+    theme: &Theme,
+) -> AnyElement {
+    let border_color = non_text_find_border_color(non_text.as_ref(), theme);
+    let active_rect_out = non_text.and_then(|state| state.active_rect_out);
+
+    let mut card = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(border_color)
+        .bg(bg)
+        .overflow_hidden();
+
+    if let Some(debug_id) = debug_id {
+        card = card.debug_selector(move || debug_id.clone());
+    }
+
+    if let Some(header) = header {
+        card = card.child(header);
+    }
+
+    card = card.child(body);
+
+    if let Some(footer) = footer {
+        card = card.child(footer);
+    }
+
+    if let Some(rect_out) = active_rect_out {
+        card = card.relative().child(active_find_rect_probe(rect_out));
+    }
+
+    card.into_any_element()
 }
 
 fn attach_stop_prop_click<E: StatefulInteractiveElement>(
@@ -1988,31 +2104,7 @@ fn render_card_shell(
     footer: Option<AnyElement>,
     theme: &Theme,
 ) -> AnyElement {
-    let mut card = div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(bg)
-        .overflow_hidden();
-
-    if let Some(debug_id) = debug_id {
-        card = card.debug_selector(move || debug_id.clone());
-    }
-
-    if let Some(header) = header {
-        card = card.child(header);
-    }
-
-    card = card.child(body);
-
-    if let Some(footer) = footer {
-        card = card.child(footer);
-    }
-
-    card.into_any_element()
+    render_non_text_card_shell(bg, debug_id, header, body, footer, None, theme)
 }
 
 fn render_code_card_header(
@@ -2185,6 +2277,7 @@ fn render_fallback_code_card(
 
 fn render_muted_math_source(
     latex: &SharedString,
+    segment_key: FindSegmentKey,
     bg: Hsla,
     pad_y: Pixels,
     fade: Option<StreamFadeSpec<'_>>,
@@ -2195,7 +2288,14 @@ fn render_muted_math_source(
 
     let text_el: AnyElement = if let Some(sel_ctx) = ctx.selection {
         sel_ctx
-            .wrap_streaming_text(latex.clone(), Vec::new(), Vec::new(), None, fade)
+            .wrap_streaming_text(
+                latex.clone(),
+                Vec::new(),
+                Vec::new(),
+                None,
+                fade,
+                Some(FindSegmentLookup::Full(segment_key)),
+            )
             .into_any_element()
     } else {
         StyledText::new(latex.clone()).into_any_element()
@@ -2439,30 +2539,33 @@ fn render_code_body_section(
             0
         };
 
-    let (visible_code, visible_digest): (SharedString, Option<ContentDigest>) = if hidden_lines > 0
-    {
-        if let Some(preview) = input.collapsed_preview {
-            (preview.clone(), input.collapsed_digest)
+    let (visible_code, visible_digest, using_preview): (SharedString, Option<ContentDigest>, bool) =
+        if hidden_lines > 0 {
+            if let Some(preview) = input.collapsed_preview {
+                (preview.clone(), input.collapsed_digest, true)
+            } else if let Some(preview) = build_collapsed_code_preview(input.code, input.line_count)
+            {
+                (preview, None, true)
+            } else {
+                (input.code.clone(), None, false)
+            }
+        } else if streaming_hidden_lines > 0 {
+            if let Some(tail) = input
+                .collapsed_preview
+                .cloned()
+                .or_else(|| build_streaming_code_tail_preview(input.code, input.line_count))
+            {
+                (tail, None, true)
+            } else {
+                (input.code.clone(), None, false)
+            }
         } else {
-            let preview = build_collapsed_code_preview(input.code, input.line_count)
-                .unwrap_or_else(|| input.code.clone());
-
-            (preview, None)
-        }
-    } else if streaming_hidden_lines > 0 {
-        let tail = input
-            .collapsed_preview
-            .cloned()
-            .or_else(|| build_streaming_code_tail_preview(input.code, input.line_count))
-            .unwrap_or_else(|| input.code.clone());
-
-        (tail, None)
-    } else {
-        (
-            input.code.clone(),
-            input.is_closed.then_some(input.content_digest),
-        )
-    };
+            (
+                input.code.clone(),
+                input.is_closed.then_some(input.content_digest),
+                false,
+            )
+        };
 
     let highlighted_runs = peek_or_queue_code_highlight_with_digest(
         input.language,
@@ -2477,6 +2580,12 @@ fn render_code_body_section(
         .then_some(input.fade)
         .flatten();
 
+    let find_lookup = if using_preview {
+        FindSegmentLookup::Preview(input.segment_key)
+    } else {
+        FindSegmentLookup::Full(input.segment_key)
+    };
+
     let code_body_el: AnyElement = if let Some(sel_ctx) = ctx.selection {
         sel_ctx
             .wrap_streaming_text_shared(
@@ -2485,6 +2594,7 @@ fn render_code_body_section(
                 Vec::new(),
                 input.language.cloned(),
                 code_fade.map(StreamFadeSpec::Auto),
+                Some(find_lookup),
             )
             .into_any_element()
     } else if let Some(runs) = highlighted_runs
@@ -2612,6 +2722,7 @@ fn render_table(
     rows: &[Vec<StyledSpans>],
     col_min_widths_bits: &[u32],
     block_idx: usize,
+    segment_key: FindSegmentKey,
     fade: Option<StreamFadeBinding<'_>>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
@@ -2637,11 +2748,12 @@ fn render_table(
 
     let mut header_cells = Vec::with_capacity(headers.len());
 
-    for cell in headers {
+    for (col_idx, cell) in headers.iter().enumerate() {
         header_cells.push(render_selectable_spans(
             cell,
             12.5,
             theme.fg_primary,
+            segment_key.table_header(col_idx),
             fade,
             ctx,
             theme,
@@ -2651,14 +2763,15 @@ fn render_table(
 
     let mut body_rows = Vec::with_capacity(visible_rows.len());
 
-    for row in visible_rows {
+    for (row_idx, row) in visible_rows.iter().enumerate() {
         let mut cells = Vec::with_capacity(row.len());
 
-        for cell in row {
+        for (col_idx, cell) in row.iter().enumerate() {
             cells.push(render_selectable_spans(
                 cell,
                 13.0,
                 theme.fg_primary,
+                segment_key.table_cell(row_idx, col_idx),
                 fade,
                 ctx,
                 theme,
@@ -2707,9 +2820,11 @@ fn render_table(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_footnotes(
     items: &[FootnoteItem],
     block_idx: usize,
+    segment_key: FindSegmentKey,
     fade: Option<StreamFadeBinding<'_>>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
@@ -2735,6 +2850,8 @@ fn render_footnotes(
         let mut body = div().flex().flex_col().gap(px(4.0)).flex_1().min_w_0();
 
         for (child_idx, child) in item.blocks.iter().enumerate() {
+            let child_seg_key = segment_key.footnote_child(item_idx, child_idx);
+
             let child_el = match child {
                 MarkdownBlock::Paragraph(spans) => div()
                     .w_full()
@@ -2745,6 +2862,7 @@ fn render_footnotes(
                         spans,
                         footnote_size,
                         theme.fg_secondary,
+                        child_seg_key,
                         fade,
                         ctx,
                         theme,
@@ -2754,6 +2872,7 @@ fn render_footnotes(
                 other => render_markdown_block(
                     other,
                     footnote_child_block_idx(block_idx, item_idx, child_idx),
+                    child_seg_key,
                     fade,
                     ctx,
                     theme,

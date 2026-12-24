@@ -91,6 +91,45 @@ impl ChatView {
         self.toggle_disclosure_entry(key, |this| &mut this.expanded_work_groups, false, true, cx);
     }
 
+    /// Opens a `WorkGroup` and/or its inner `semantic_group` immediately for in-chat Find without
+    /// stealing keyboard focus from `FindBar` or playing an enter spring that shifts target bounds.
+    pub(super) fn open_work_group_for_find(
+        &mut self,
+        row_key: &SharedString,
+        work_key: Option<&SharedString>,
+        semantic_group_id: Option<&SharedString>,
+    ) -> bool {
+        let mut changed = false;
+
+        if let Some(key) = work_key
+            && !self.expanded_work_groups.is_open(key)
+        {
+            self.expanded_work_groups.open_immediately(key.clone());
+
+            changed = true;
+        }
+
+        if let Some(group_id) = semantic_group_id
+            && !self.semantic_groups.is_open(group_id)
+        {
+            self.semantic_groups.open_immediately(group_id.clone());
+
+            changed = true;
+        }
+
+        if changed {
+            if self.is_turn_active() {
+                self.list_state.pause_following_tail();
+            }
+
+            self.rows_generation = self.rows_generation.wrapping_add(1);
+
+            self.remeasure_row_by_key(row_key);
+        }
+
+        changed
+    }
+
     pub(super) fn toggle_plan_chip(&mut self, key: SharedString, cx: &mut Context<Self>) {
         self.toggle_disclosure_entry(key, |this| &mut this.expanded_plan_chips, false, true, cx);
     }

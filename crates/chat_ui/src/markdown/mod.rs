@@ -6,7 +6,7 @@ pub use self::table::{
     TABLE_RESIZE_MAX_COL_WIDTH, TABLE_RESIZE_MIN_COL_WIDTH, TableColResizeHandler, TableColWidths,
 };
 
-pub(crate) use self::parser::build_streaming_code_tail_preview;
+pub(crate) use self::parser::{build_collapsed_code_preview, build_streaming_code_tail_preview};
 pub(crate) use self::render::{collect_message_image_gallery, render_markdown_block_iter};
 
 mod inline_math;

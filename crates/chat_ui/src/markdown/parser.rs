@@ -808,7 +808,7 @@ fn count_code_lines(code: &str) -> usize {
     }
 }
 
-pub(super) fn build_collapsed_code_preview(code: &str, line_count: usize) -> Option<SharedString> {
+pub(crate) fn build_collapsed_code_preview(code: &str, line_count: usize) -> Option<SharedString> {
     if line_count <= INITIAL_VISIBLE_CODE_LINES {
         return None;
     }

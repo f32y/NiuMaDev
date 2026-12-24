@@ -21,6 +21,7 @@ use crate::artifact_card::{
 use crate::background_task_card::{
     BackgroundTaskCardRenderContext, render_background_task_group_row,
 };
+use crate::chat_find::FindSegmentKey;
 use crate::diff_summary::{TurnFooterRenderContext, render_turn_footer};
 use crate::grouper::{
     ForkBannerInfo, NoticeRow, PreparedRow, QuestionAnswerRow, format_elapsed_duration,
@@ -37,7 +38,7 @@ use crate::math::MathRenderRequest;
 use crate::mermaid::MermaidRenderRequest;
 use crate::minimap::MINIMAP_MIN_TURNS;
 use crate::plan_card::{render_plan_card, render_standalone_plan_chip};
-use crate::selection::SelectionRenderContext;
+use crate::selection::{FindSegmentLookup, SelectionRenderContext};
 use crate::stream_fade::StreamFadeLookup;
 use crate::subagent_card::{SubagentCardRenderContext, render_subagent_group_row};
 use crate::user_bubble::{UserBubbleRenderContext, render_user_bubble, user_bubble_expand_key};
@@ -732,6 +733,7 @@ fn render_notice_row(
                 notice.message.clone(),
                 Vec::new(),
                 None,
+                Some(FindSegmentLookup::Full(FindSegmentKey::notice_message())),
             )
             .into_any_element()
     } else {
@@ -879,7 +881,10 @@ fn render_question_answer_row(
             if !entry.question.is_empty() {
                 let q_el: AnyElement = if let Some(sel_ctx) = selection {
                     sel_ctx
-                        .wrap_plain_text(SharedString::from(entry.question.clone()))
+                        .wrap_plain_text(
+                            SharedString::from(entry.question.clone()),
+                            Some(FindSegmentLookup::Full(FindSegmentKey::qa_question(idx))),
+                        )
                         .into_any_element()
                 } else {
                     entry.question.clone().into_any_element()
@@ -905,7 +910,10 @@ fn render_question_answer_row(
             let (answer_fg, answer_el): (_, AnyElement) = if !entry.answer.is_empty() {
                 let a_el: AnyElement = if let Some(sel_ctx) = selection {
                     sel_ctx
-                        .wrap_plain_text(SharedString::from(entry.answer.clone()))
+                        .wrap_plain_text(
+                            SharedString::from(entry.answer.clone()),
+                            Some(FindSegmentLookup::Full(FindSegmentKey::qa_answer(idx))),
+                        )
                         .into_any_element()
                 } else {
                     entry.answer.clone().into_any_element()

@@ -265,6 +265,7 @@ impl ChatView {
         let rows = self.grouper.rows();
 
         self.rows_generation = self.rows_generation.wrapping_add(1);
+        self.find_content_generation = self.find_content_generation.wrapping_add(1);
 
         self.cached_row_index_by_key.clear();
         self.cached_row_index_by_key.reserve(rows.len());
@@ -843,6 +844,7 @@ impl ChatView {
             if let Some(update) = fast_update {
                 if !matches!(update, GrouperUpdate::NoChange) {
                     self.rows_generation = self.rows_generation.wrapping_add(1);
+                    self.find_content_generation = self.find_content_generation.wrapping_add(1);
                 }
 
                 return update;
@@ -1076,6 +1078,7 @@ impl ChatView {
             let applied_update = if let Some(update) = update {
                 if !matches!(update, GrouperUpdate::NoChange) {
                     self.rows_generation = self.rows_generation.wrapping_add(1);
+                    self.find_content_generation = self.find_content_generation.wrapping_add(1);
                 }
 
                 update

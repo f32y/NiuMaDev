@@ -302,6 +302,7 @@ pub struct ChatView {
     cached_user_seq_by_id: FxHashMap<TranscriptItemId, usize>,
     cached_changed_file_count: Cell<Option<usize>>,
     rows_generation: u64,
+    find_content_generation: u64,
     cached_inline_plan_row_index: Option<usize>,
     cached_active_subagent_row_indices: SmallVec<[usize; 4]>,
     cached_latest_action_row_index: Option<usize>,
@@ -475,6 +476,10 @@ impl ChatView {
                 entity.update(cx, |this, cx| {
                     if scrollbar_dragging || is_following_tail {
                         this.pinned_jump_turn = None;
+                    }
+
+                    if scrollbar_dragging {
+                        this.clear_find_pending_center();
                     }
 
                     let mut should_notify = this.reconcile_scroll_chrome(
@@ -652,6 +657,7 @@ impl ChatView {
             cached_user_seq_by_id: FxHashMap::default(),
             cached_changed_file_count: Cell::new(Some(0)),
             rows_generation: 0,
+            find_content_generation: 0,
             cached_inline_plan_row_index: None,
             cached_active_subagent_row_indices: SmallVec::new(),
             cached_latest_action_row_index: None,
@@ -1636,7 +1642,7 @@ impl Render for ChatView {
         {
             let read_probe = Rc::clone(&self.frame_probe);
             let read_find_rect = Rc::clone(&self.find.active_rect);
-            let find_pending_center = self.find.pending_center;
+            let find_pending_center = self.find.center_state.is_some();
             let list_handle = self.list_state.clone();
             let weak_probe = cx.weak_entity();
 

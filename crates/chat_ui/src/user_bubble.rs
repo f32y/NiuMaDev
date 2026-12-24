@@ -23,6 +23,7 @@ use nmd_ui::{
     SurfaceRim, schedule_view_frame_tick, tooltip_text,
 };
 
+use crate::chat_find::FindSegmentKey;
 use crate::diff_summary::format_exact_timestamp;
 use crate::grouper::UserRow;
 use crate::image_cache::{
@@ -30,7 +31,7 @@ use crate::image_cache::{
     ImageLightboxRequest, ImageLoadTier, ImageOpenHandler, attach_image_context_menu,
     compute_inline_display_size_with_authored, peek_image_dimensions, peek_or_queue_image,
 };
-use crate::selection::{SelectionRenderContext, TextSelectionBinding};
+use crate::selection::{FindSegmentLookup, SelectionRenderContext, TextSelectionBinding};
 
 /// Maximum number of wrapped visual lines shown in a collapsed user bubble.
 pub const USER_BUBBLE_MAX_COLLAPSED_LINES: usize = 7;
@@ -166,9 +167,12 @@ pub fn render_user_bubble(
         }
 
         if !row.text.is_empty() {
-            let selection_binding = ctx
-                .selection
-                .map(|sel_ctx| sel_ctx.allocate_text_binding(row.text.as_ref()));
+            let selection_binding = ctx.selection.map(|sel_ctx| {
+                sel_ctx.allocate_text_binding(
+                    row.text.as_ref(),
+                    Some(FindSegmentLookup::Full(FindSegmentKey::user_text())),
+                )
+            });
 
             let expand_label = tr!(cx, "chat.show_more");
             let collapse_label = tr!(cx, "chat.collapse_content");
