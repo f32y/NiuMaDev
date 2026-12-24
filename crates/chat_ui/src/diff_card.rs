@@ -17,6 +17,12 @@ use crate::highlight::{HighlightRequest, peek_or_queue_diff_highlight};
 
 pub type DiffCardToggleHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
+/// Builds the namespaced `markdown_view_toggles` key for expanding a diff card beyond its
+/// initial line cap while preserving `card_key` for element IDs and debug selectors.
+pub fn diff_body_toggle_key(card_key: &str) -> SharedString {
+    SharedString::from(format!("{card_key}-diff-body"))
+}
+
 /// Callbacks and expansion state for rendering one `DiffCard`.
 pub struct DiffCardRenderContext {
     pub card_key: SharedString,
@@ -68,7 +74,7 @@ pub fn render_diff_card(
 
     if total_lines > INITIAL_VISIBLE_DIFF_LINES {
         let remaining = total_lines - INITIAL_VISIBLE_DIFF_LINES;
-        let toggle_key = ctx.card_key.clone();
+        let toggle_key = diff_body_toggle_key(ctx.card_key.as_ref());
         let selector_key = ctx.card_key.clone();
 
         let (label, icon, selector_prefix) = if ctx.expanded_all {

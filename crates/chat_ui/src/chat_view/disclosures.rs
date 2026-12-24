@@ -10,6 +10,7 @@ use nmd_ui::AnimatedDisclosureSet;
 
 use super::{ChatView, ChatViewEvent};
 use crate::background_task_card::{BackgroundTaskOutputState, PreformattedInlineOutput};
+use crate::diff_card::diff_body_toggle_key;
 use crate::diff_summary::INITIAL_VISIBLE_DIFF_FILES;
 use crate::grouper::{GrouperUpdate, PreparedRow};
 use crate::html_frame::{
@@ -330,7 +331,7 @@ impl ChatView {
     }
 
     pub fn toggle_diff_body(&mut self, card_key: SharedString, cx: &mut Context<Self>) {
-        self.toggle_key_set(card_key, |this| &mut this.expanded_diff_bodies, cx);
+        self.toggle_markdown_view(diff_body_toggle_key(card_key.as_ref()), cx);
     }
 
     pub(super) fn toggle_code_block(&mut self, block_key: SharedString, cx: &mut Context<Self>) {

@@ -16,7 +16,8 @@ use nmd_ui::{
 };
 
 use crate::diff_card::{
-    DiffCardRenderContext, render_diff_card, render_diff_quick_actions, render_diff_stat_counts,
+    DiffCardRenderContext, diff_body_toggle_key, render_diff_card, render_diff_quick_actions,
+    render_diff_stat_counts,
 };
 use crate::diff_theme::ActiveDiffTheme;
 use crate::grouper::{
@@ -86,7 +87,6 @@ pub struct WorkGroupRenderContext<'a> {
     pub expanded_plan_chips: &'a AnimatedDisclosureSet,
     pub semantic_groups: &'a AnimatedDisclosureSet,
     pub expanded_steps: &'a AnimatedDisclosureSet,
-    pub expanded_diff_bodies: &'a HashSet<SharedString>,
     pub markdown_view_toggles: Option<&'a HashSet<SharedString>>,
     pub selection: Option<&'a SelectionRenderContext<'a>>,
     pub stream_fade: Option<StreamFadeLookup<'a>>,
@@ -94,7 +94,7 @@ pub struct WorkGroupRenderContext<'a> {
     pub on_toggle_plan_chip: Option<WorkToggleHandler>,
     pub on_toggle_semantic_group: Option<WorkToggleHandler>,
     pub on_toggle_step: Option<WorkToggleHandler>,
-    pub on_toggle_diff_body: Option<WorkToggleHandler>,
+    pub on_toggle_markdown_view: Option<WorkToggleHandler>,
     pub on_copy_output: Option<WorkCopyHandler>,
     pub on_open_file: Option<WorkCopyHandler>,
     pub on_reveal_file: Option<WorkCopyHandler>,
@@ -919,10 +919,14 @@ fn render_work_step(
             let mut col = div().flex().flex_col().w_full().child(row);
 
             if is_mounted {
+                let diff_toggle_key = diff_body_toggle_key(id.as_ref());
+
                 let diff_ctx = DiffCardRenderContext {
                     card_key: id.clone(),
-                    expanded_all: ctx.expanded_diff_bodies.contains(id),
-                    on_toggle_expand_all: ctx.on_toggle_diff_body.as_ref().map(Rc::clone),
+                    expanded_all: ctx
+                        .markdown_view_toggles
+                        .is_some_and(|set| set.contains(&diff_toggle_key)),
+                    on_toggle_expand_all: ctx.on_toggle_markdown_view.as_ref().map(Rc::clone),
                 };
 
                 let body = div().w_full().pt(px(4.0)).child(

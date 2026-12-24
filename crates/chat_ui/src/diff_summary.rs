@@ -16,7 +16,8 @@ use nmd_ui::{
 };
 
 use crate::diff_card::{
-    DiffCardRenderContext, render_diff_card, render_diff_quick_actions, render_diff_stat_counts,
+    DiffCardRenderContext, diff_body_toggle_key, render_diff_card, render_diff_quick_actions,
+    render_diff_stat_counts,
 };
 use crate::diff_stats::split_display_file_path;
 use crate::diff_theme::ActiveDiffTheme;
@@ -39,12 +40,12 @@ pub struct TurnFooterRenderContext<'a> {
     pub expanded_diff_footers: &'a AnimatedDisclosureSet,
     pub expanded_diff_file_lists: &'a HashSet<SharedString>,
     pub expanded_diff_files: &'a AnimatedDisclosureSet,
-    pub expanded_diff_bodies: &'a HashSet<SharedString>,
+    pub markdown_view_toggles: Option<&'a HashSet<SharedString>>,
     pub on_toggle_footer: Option<KeyToggleHandler>,
     pub on_review_footer: Option<KeyToggleHandler>,
     pub on_show_all_files: Option<KeyToggleHandler>,
     pub on_toggle_file: Option<KeyToggleHandler>,
-    pub on_toggle_diff_body: Option<KeyToggleHandler>,
+    pub on_toggle_markdown_view: Option<KeyToggleHandler>,
     pub on_copy: Option<CopyTextHandler>,
     pub on_copy_turn: Option<ForkTurnHandler>,
     pub on_open_file: Option<CopyTextHandler>,
@@ -341,10 +342,14 @@ fn render_diff_summary_card(
             file_list = file_list.child(file_header);
 
             if file_mounted {
+                let diff_toggle_key = diff_body_toggle_key(file_key.as_ref());
+
                 let diff_ctx = DiffCardRenderContext {
                     card_key: file_key.clone(),
-                    expanded_all: ctx.expanded_diff_bodies.contains(&file_key),
-                    on_toggle_expand_all: ctx.on_toggle_diff_body.as_ref().map(Rc::clone),
+                    expanded_all: ctx
+                        .markdown_view_toggles
+                        .is_some_and(|set| set.contains(&diff_toggle_key)),
+                    on_toggle_expand_all: ctx.on_toggle_markdown_view.as_ref().map(Rc::clone),
                 };
 
                 let diff_selector = file_key.clone();
