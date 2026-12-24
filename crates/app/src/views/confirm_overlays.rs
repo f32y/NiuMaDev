@@ -4,8 +4,8 @@
 use std::fmt::Display;
 
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Styled, Window, div, px,
+    App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    OperatingSystem, ParentElement, SharedString, Styled, Window, div, px,
 };
 use nmd_base::id::{ChatId, WorkspaceId};
 use nmd_i18n::tr;
@@ -21,7 +21,7 @@ use super::overlay_host_view::ShellOverlayHostView;
 use super::settings_helpers::OverlayToastExt;
 use super::shell_overlays::{ConfirmTarget, ShellOverlayState};
 use crate::app_runtime::AppRuntime;
-use crate::app_state::AppState;
+use crate::app_state::{AppState, WorkspaceRemovalMode};
 
 impl ShellOverlayHostView {
     #[allow(clippy::too_many_arguments)]
@@ -107,25 +107,16 @@ impl ShellOverlayHostView {
                     cx,
                 )
                 .into_any_element(),
-            ConfirmTarget::DeleteWorkspace { workspace_id, name } => self
-                .build_confirm_dialog(
-                    "confirm-delete-workspace",
-                    tr!(cx, "confirm.delete_workspace_title", name = name),
-                    tr!(cx, "confirm.delete_workspace_message"),
-                    tr!(cx, "common.delete"),
-                    ConfirmTone::Danger,
-                    is_open,
-                    false,
-                    None,
-                    focus,
-                    move |_window, cx| {
-                        let res = store.update(cx, |s, cx| s.delete_workspace(&workspace_id, cx));
-
-                        finish_confirm_result(&overlays, res, None, "Remove failed", cx);
-                    },
-                    cx,
-                )
-                .into_any_element(),
+            ConfirmTarget::DeleteWorkspace { workspace_id, name } => render_delete_workspace_modal(
+                is_open,
+                workspace_id,
+                name,
+                focus,
+                store,
+                overlays,
+                cx,
+            )
+            .into_any_element(),
             ConfirmTarget::HibernateChat { chat_id, title } => self
                 .build_confirm_dialog(
                     "confirm-hibernate-chat",
@@ -731,6 +722,143 @@ fn format_rewind_success_toast(outcome: &RewindChatOutcome, cx: &App) -> SharedS
             _ => tr!(cx, "chat.rewound_both_toast", turn = turn),
         },
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_delete_workspace_modal(
+    is_open: bool,
+    workspace_id: WorkspaceId,
+    name: String,
+    focus_handle: Option<FocusHandle>,
+    store: Entity<AppState>,
+    overlays: Entity<ShellOverlayState>,
+    cx: &App,
+) -> ModalDialog {
+    let theme = cx.theme();
+    let is_windows = cx.platform_info().os == OperatingSystem::Windows;
+
+    let store_with_data = store.clone();
+    let overlays_with_data = overlays.clone();
+    let ws_with_data = workspace_id.clone();
+
+    let delete_with_data_btn = Button::new(
+        ("confirm-delete-workspace", 11usize),
+        tr!(cx, "confirm.delete_workspace_with_data"),
+    )
+    .danger()
+    .on_click(move |_event, _window, cx| {
+        let res = store_with_data.update(cx, |s, cx| {
+            s.remove_workspace(&ws_with_data, WorkspaceRemovalMode::DeleteWithData, cx)
+        });
+
+        finish_confirm_result(&overlays_with_data, res, None, "Remove failed", cx);
+    });
+
+    let overlays_keep_data = overlays.clone();
+
+    let delete_only_btn = Button::new(
+        ("confirm-delete-workspace", 12usize),
+        tr!(cx, "confirm.delete_workspace_only"),
+    )
+    .warning()
+    .on_click(move |_event, _window, cx| {
+        let res = store.update(cx, |s, cx| {
+            s.remove_workspace(&workspace_id, WorkspaceRemovalMode::RemoveOnly, cx)
+        });
+
+        finish_confirm_result(&overlays_keep_data, res, None, "Remove failed", cx);
+    });
+
+    let overlays_cancel = overlays.clone();
+
+    let cancel_btn = Button::new(
+        ("confirm-delete-workspace", 10usize),
+        tr!(cx, "common.cancel"),
+    )
+    .secondary()
+    .on_click(move |_event, _window, cx| {
+        overlays_cancel.update(cx, |o, cx| o.dismiss_confirm(cx));
+    });
+
+    let delete_with_data_slot = div()
+        .debug_selector(|| "confirm-ok:confirm-delete-workspace".to_string())
+        .child(delete_with_data_btn);
+
+    let delete_only_slot = div()
+        .debug_selector(|| "confirm-keep-data:confirm-delete-workspace".to_string())
+        .child(delete_only_btn);
+
+    let cancel_slot = div()
+        .debug_selector(|| "confirm-cancel:confirm-delete-workspace".to_string())
+        .rounded_full()
+        .p(px(1.5))
+        .border_1()
+        .border_color(theme.accent_border)
+        .child(cancel_btn);
+
+    let footer = if is_windows {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(delete_with_data_slot)
+            .child(delete_only_slot)
+            .child(cancel_slot)
+    } else {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(cancel_slot)
+            .child(delete_only_slot)
+            .child(delete_with_data_slot)
+    };
+
+    let body = div()
+        .text_size(px(13.0))
+        .line_height(px(19.0))
+        .text_color(theme.fg_secondary)
+        .child(tr!(cx, "confirm.delete_workspace_message"));
+
+    let overlays_close = overlays.clone();
+    let overlays_enter = overlays;
+
+    let mut modal = ModalDialog::new("confirm-delete-workspace")
+        .width(px(620.0))
+        .open(is_open)
+        .priority(OVERLAY_PRIORITY_CONFIRM)
+        .title(tr!(cx, "confirm.delete_workspace_title", name = name))
+        .header_icon(
+            div()
+                .debug_selector(|| "confirm-tone-icon:confirm-delete-workspace".to_string())
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .size(px(32.0))
+                .rounded(px(9.0))
+                .bg(theme.danger_soft)
+                .child(
+                    Icon::new(IconName::CircleAlert)
+                        .size(px(16.0))
+                        .color(theme.danger),
+                ),
+        )
+        .body(body)
+        .footer(footer)
+        .on_close(move |_window, cx| {
+            overlays_close.update(cx, |o, cx| o.dismiss_confirm(cx));
+        })
+        // Destructive dialogs default Enter to Cancel so pressing Enter cannot delete data by mistake.
+        .on_enter(move |_window, cx| {
+            overlays_enter.update(cx, |o, cx| o.dismiss_confirm(cx));
+        });
+
+    if let Some(handle) = focus_handle {
+        modal = modal.focus_handle(handle);
+    }
+
+    modal
 }
 
 #[allow(clippy::too_many_arguments)]

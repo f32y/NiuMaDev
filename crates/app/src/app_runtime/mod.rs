@@ -30,6 +30,7 @@ use nmd_base::id::{
 use nmd_chat::error::ChatError;
 #[cfg(test)]
 use nmd_chat::external_sessions::ExternalScanRootsOverride;
+use nmd_chat::host_events::HostEvent;
 #[cfg(test)]
 use nmd_chat::provider_ops::OnboardingHarnessCandidate;
 use nmd_chat::provider_ops::PendingChatOptions;
@@ -53,8 +54,8 @@ use nmd_platform::dirs;
 use nmd_platform::memory::{MemorySnapshot, read_process_memory};
 use nmd_platform::path::expand_leading_tilde;
 use nmd_protocol::chat::{
-    BlobRef, ChatConfigOption, ChatPatch, ConversationOutline, FileReference, SubagentSummary,
-    TranscriptItem,
+    BlobRef, ChatConfigOption, ChatPatch, ConversationOutline, FileReference, StoredComposerDraft,
+    SubagentSummary, TranscriptItem,
 };
 use nmd_protocol::provider::DiscoveredProviderModel;
 use nmd_protocol::workspace::{ChatType, WorkspaceGitBranch};
@@ -157,6 +158,7 @@ pub struct OpenedSubagent {
 #[derive(Clone, Debug)]
 pub struct HydratedShellState {
     pub workspaces: Vec<WorkspaceConfig>,
+    pub removed_workspaces: Vec<WorkspaceConfig>,
     pub providers: Vec<ProviderConfig>,
     pub global_env: Vec<ProviderEnvVar>,
     pub provider_model_caches: BTreeMap<ProviderId, Vec<DiscoveredProviderModel>>,
@@ -164,6 +166,17 @@ pub struct HydratedShellState {
     pub terminals: Vec<TerminalRecord>,
     pub persisted_app_state: PersistedAppState,
     pub custom_themes: Vec<CustomThemeFile>,
+    pub mcp_servers: Vec<McpServerConfig>,
+    pub repo_script_trusts: Vec<RepoScriptTrustRecord>,
+}
+
+/// Persisted child records re-hydrated when a previously soft-removed workspace is added again.
+#[derive(Clone, Debug)]
+pub struct RestoredWorkspaceData {
+    pub workspace_id: WorkspaceId,
+    pub chats: Vec<ChatRecord>,
+    pub terminals: Vec<TerminalRecord>,
+    pub drafts: BTreeMap<ChatId, StoredComposerDraft>,
     pub mcp_servers: Vec<McpServerConfig>,
     pub repo_script_trusts: Vec<RepoScriptTrustRecord>,
 }
@@ -395,6 +408,7 @@ fn hydrate_shell_state_from_db(
     cipher: &SecretCipher,
 ) -> Result<HydratedShellState, StorageError> {
     let workspaces = db.list_workspaces()?;
+    let removed_workspaces = db.list_removed_workspaces()?;
     let providers = db.list_providers_redacted()?;
     let global_env = db.get_global_env_redacted()?;
     let provider_model_caches = db.list_provider_model_caches()?;
@@ -413,6 +427,7 @@ fn hydrate_shell_state_from_db(
 
     Ok(HydratedShellState {
         workspaces,
+        removed_workspaces,
         providers,
         global_env,
         provider_model_caches,
@@ -1410,11 +1425,55 @@ impl AppRuntime {
             .invalidate(Some(&workspace.id));
     }
 
-    pub fn delete_workspace(&self, workspace_id: &WorkspaceId) {
+    fn teardown_workspace_runtime(
+        &self,
+        workspace_id: &WorkspaceId,
+        chats: Vec<(ChatId, bool)>,
+        cx: &App,
+    ) {
         self.inner
             .chat_runtime
             .file_index()
             .invalidate(Some(workspace_id));
+
+        if chats.is_empty() {
+            return;
+        }
+
+        {
+            let mut pending = self.inner.pending_options.lock();
+
+            for (chat_id, _) in &chats {
+                pending.remove(chat_id);
+            }
+        }
+
+        {
+            let mut start_locks = self.inner.chat_start_locks.lock();
+
+            for (chat_id, _) in &chats {
+                start_locks.remove(chat_id);
+            }
+        }
+
+        if let Some(runtime) = self.chat_runtime() {
+            Tokio::handle(cx).spawn(async move {
+                for (target, persist_checkpoint) in chats {
+                    runtime
+                        .close_chat_without_db(&target, persist_checkpoint)
+                        .await;
+                }
+            });
+        }
+    }
+
+    pub fn delete_workspace(&self, workspace_id: &WorkspaceId, chat_ids: Vec<ChatId>, cx: &App) {
+        let teardown_targets: Vec<(ChatId, bool)> = chat_ids
+            .iter()
+            .map(|chat_id| (chat_id.clone(), false))
+            .collect();
+
+        self.teardown_workspace_runtime(workspace_id, teardown_targets, cx);
 
         let workspace_id = workspace_id.clone();
 
@@ -1423,6 +1482,95 @@ impl AppRuntime {
 
             Ok(())
         });
+
+        let host_events = self.inner.chat_runtime.host_events();
+
+        host_events.emit(HostEvent::WorkspacesChanged);
+
+        for chat_id in chat_ids {
+            host_events.emit(HostEvent::ChatDeleted { chat_id });
+        }
+    }
+
+    pub fn remove_workspace_keep_data(
+        &self,
+        workspace_id: &WorkspaceId,
+        chats: Vec<(ChatId, bool)>,
+        removed_at_ms: u64,
+        cx: &App,
+    ) {
+        // Checkpoint persisted live chats to SQLite before tearing down processes.
+        self.teardown_workspace_runtime(workspace_id, chats, cx);
+
+        let workspace_id = workspace_id.clone();
+
+        self.inner.db.write_detached(move |db| {
+            let _ = db.remove_workspace_keep_data(&workspace_id, removed_at_ms)?;
+
+            Ok(())
+        });
+
+        self.inner
+            .chat_runtime
+            .host_events()
+            .emit(HostEvent::WorkspacesChanged);
+    }
+
+    pub async fn restore_workspace_and_hydrate(
+        &self,
+        workspace: WorkspaceConfig,
+    ) -> Result<RestoredWorkspaceData> {
+        let cipher = Arc::clone(&self.inner.cipher);
+        let ws_write = workspace.clone();
+
+        let restored = self
+            .inner
+            .db
+            .write(move |db| {
+                let _ = db.restore_workspace(&ws_write)?;
+
+                let rx = db.read();
+
+                let chats = rx.list_chats(&ChatListFilter {
+                    workspace_id: Some(ws_write.id.clone()),
+                    include_archived: false,
+                    chat_type: Some(ChatType::Main),
+                    parent_chat_id: None,
+                })?;
+
+                let terminals = rx.list_workspace_terminals(&ws_write.id)?;
+                let drafts = rx.list_workspace_drafts(&ws_write.id)?;
+
+                let mcp_servers =
+                    sort_mcp_servers(&rx.list_workspace_mcp_servers(&ws_write.id, &cipher)?);
+
+                let repo_script_trusts = rx.list_workspace_repo_script_trusts(
+                    &ws_write.id,
+                    Some(WORKSPACE_PRETRUST_TARGET_KEY),
+                )?;
+
+                Ok(RestoredWorkspaceData {
+                    workspace_id: ws_write.id,
+                    chats,
+                    terminals,
+                    drafts,
+                    mcp_servers,
+                    repo_script_trusts,
+                })
+            })
+            .await?;
+
+        self.inner
+            .chat_runtime
+            .file_index()
+            .invalidate(Some(&workspace.id));
+
+        self.inner
+            .chat_runtime
+            .host_events()
+            .emit(HostEvent::WorkspacesChanged);
+
+        Ok(restored)
     }
 
     pub fn activate_workspace(&self, workspace_id: &WorkspaceId, updated_at_ms: u64) {

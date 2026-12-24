@@ -301,6 +301,7 @@ fn search_workspaces(
     let mut stmt = conn.prepare_cached(
         "SELECT id, name, root_path
          FROM workspaces
+         WHERE removed_at_ms IS NULL
          ORDER BY sort_order ASC, created_at_ms ASC",
     )?;
 
@@ -508,7 +509,11 @@ fn load_candidate_chats(
     conn: &Connection,
     query: &GlobalSearchQuery,
 ) -> Result<Vec<ChatMetaRow>, StorageError> {
-    let mut clauses = vec!["c.chat_kind = 'main'".to_string()];
+    let mut clauses = vec![
+        "c.chat_kind = 'main'".to_string(),
+        "w.removed_at_ms IS NULL".to_string(),
+    ];
+
     let mut values: Vec<SqlValue> = Vec::new();
 
     append_chat_filter_clauses(query, &mut clauses, &mut values);

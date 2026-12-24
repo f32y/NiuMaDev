@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
-use nmd_base::id::{ChatId, is_valid_sha256_hex};
+use nmd_base::id::{ChatId, WorkspaceId, is_valid_sha256_hex};
 use nmd_protocol::chat::StoredComposerDraft;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Rows, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -18,6 +18,29 @@ pub const MCP_APPROVALS_STATE_KEY: &str = "mcp_approvals";
 
 const DRAFT_MEDIA_SOURCE_KIND: &str = "draft";
 const DRAFT_MEDIA_SOURCE_KEY: &str = "draft";
+
+fn collect_draft_rows(
+    rows: &mut Rows<'_>,
+) -> Result<BTreeMap<ChatId, StoredComposerDraft>, StorageError> {
+    let mut drafts = BTreeMap::new();
+
+    while let Some(row) = rows.next()? {
+        let chat_id: String = row.get(0)?;
+        let raw: String = row.get(1)?;
+
+        match serde_json::from_str::<StoredComposerDraft>(&raw) {
+            Ok(draft) if !draft.is_empty() => {
+                drafts.insert(ChatId::from(chat_id), draft);
+            }
+            Ok(_) => {}
+            Err(error) => {
+                warn!(chat_id = %chat_id, %error, "ignoring corrupted chat_drafts.draft_json");
+            }
+        }
+    }
+
+    Ok(drafts)
+}
 
 impl DbRead<'_> {
     pub fn get_draft(&self, chat_id: &ChatId) -> Result<Option<StoredComposerDraft>, StorageError> {
@@ -74,29 +97,33 @@ impl DbRead<'_> {
     }
 
     pub fn list_drafts(&self) -> Result<BTreeMap<ChatId, StoredComposerDraft>, StorageError> {
-        let mut statement = self
-            .raw()
-            .prepare_cached("SELECT chat_id, draft_json FROM chat_drafts")?;
+        let mut statement = self.raw().prepare_cached(
+            "SELECT d.chat_id, d.draft_json
+             FROM chat_drafts d
+             JOIN chats c ON c.chat_id = d.chat_id
+             JOIN workspaces w ON w.id = c.workspace_id
+             WHERE w.removed_at_ms IS NULL",
+        )?;
 
         let mut rows = statement.query([])?;
-        let mut drafts = BTreeMap::new();
 
-        while let Some(row) = rows.next()? {
-            let chat_id: String = row.get(0)?;
-            let raw: String = row.get(1)?;
+        collect_draft_rows(&mut rows)
+    }
 
-            match serde_json::from_str::<StoredComposerDraft>(&raw) {
-                Ok(draft) if !draft.is_empty() => {
-                    drafts.insert(ChatId::from(chat_id), draft);
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    warn!(chat_id = %chat_id, %error, "ignoring corrupted chat_drafts.draft_json");
-                }
-            }
-        }
+    pub fn list_workspace_drafts(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Result<BTreeMap<ChatId, StoredComposerDraft>, StorageError> {
+        let mut statement = self.raw().prepare_cached(
+            "SELECT d.chat_id, d.draft_json
+             FROM chat_drafts d
+             JOIN chats c ON c.chat_id = d.chat_id
+             WHERE c.workspace_id = ?1",
+        )?;
 
-        Ok(drafts)
+        let mut rows = statement.query([workspace_id.as_str()])?;
+
+        collect_draft_rows(&mut rows)
     }
 
     /// Reads a JSON object entry from `app_state`, deep-merging it over `fallback` and salvaging

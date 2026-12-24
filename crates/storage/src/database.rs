@@ -259,7 +259,7 @@ impl<'conn> DbRead<'conn> {
     pub fn get_storage_stats(&self) -> Result<StorageStats, StorageError> {
         let workspace_count: i64 = self
             .raw()
-            .prepare_cached("SELECT COUNT(*) FROM workspaces")?
+            .prepare_cached("SELECT COUNT(*) FROM workspaces WHERE removed_at_ms IS NULL")?
             .query_row([], |row| row.get(0))?;
 
         let open_chat_count: i64 = self

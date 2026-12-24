@@ -9,6 +9,10 @@ use crate::records::{TerminalPlacement, TerminalRecord};
 const TERMINAL_SELECT_COLUMNS: &str = "id, workspace_id, chat_id, profile_id, cwd, shell,
   title, custom_title, hibernated, drawer_open, created_at_ms, updated_at_ms";
 
+const TERMINAL_SELECT_COLUMNS_ALIASED: &str =
+    "t.id, t.workspace_id, t.chat_id, t.profile_id, t.cwd, t.shell,
+  t.title, t.custom_title, t.hibernated, t.drawer_open, t.created_at_ms, t.updated_at_ms";
+
 fn map_terminal_row(row: &Row<'_>) -> SqliteResult<TerminalRecord> {
     let id: String = row.get(0)?;
     let workspace_id: String = row.get(1)?;
@@ -51,7 +55,11 @@ fn map_terminal_row(row: &Row<'_>) -> SqliteResult<TerminalRecord> {
 impl DbRead<'_> {
     pub fn list_terminals(&self) -> Result<Vec<TerminalRecord>, StorageError> {
         let sql = format!(
-            "SELECT {TERMINAL_SELECT_COLUMNS} FROM terminals ORDER BY created_at_ms ASC, id ASC"
+            "SELECT {TERMINAL_SELECT_COLUMNS_ALIASED}
+             FROM terminals t
+             JOIN workspaces w ON w.id = t.workspace_id
+             WHERE w.removed_at_ms IS NULL
+             ORDER BY t.created_at_ms ASC, t.id ASC"
         );
 
         let mut statement = self.raw().prepare_cached(&sql)?;

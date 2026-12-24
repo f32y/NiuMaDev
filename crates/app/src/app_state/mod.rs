@@ -45,6 +45,7 @@ use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ProviderId, TerminalId, TranscriptItemId, WorkspaceId};
 use nmd_chat::quota::is_subscription_quota_provider;
 use nmd_chat::usage::RefreshTokenUsageOptions;
+use nmd_chat::workspace::sort_mcp_servers;
 use nmd_i18n::{ResolvedLocale, UiLocale};
 use nmd_platform::fonts::probe_installed_font_families;
 use nmd_protocol::chat::StoredComposerDraft;
@@ -79,7 +80,7 @@ use self::models::{
 use self::theme_locale::{
     contrast_from_preference, initial_system_locale, resolve_theme_from_file,
 };
-use crate::app_runtime::{AppRuntime, HydratedShellState, now_ms};
+use crate::app_runtime::{AppRuntime, HydratedShellState, RestoredWorkspaceData, now_ms};
 use crate::menus::refresh_app_menus;
 #[cfg(test)]
 use crate::notifications::DesktopNotificationSink;
@@ -330,10 +331,18 @@ pub enum ProviderModelNotice {
     FetchError(String),
 }
 
+/// Controls whether removing a workspace also purges its persisted SQLite records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceRemovalMode {
+    DeleteWithData,
+    RemoveOnly,
+}
+
 /// Top-level GPUI metadata store backing the desktop shell.
 pub struct AppState {
     runtime: AppRuntime,
     workspaces: Vec<WorkspaceConfig>,
+    removed_workspaces: Vec<WorkspaceConfig>,
     providers: Vec<ProviderConfig>,
     global_env: Vec<ProviderEnvVar>,
     provider_model_caches: BTreeMap<ProviderId, Vec<DiscoveredProviderModel>>,
@@ -435,6 +444,8 @@ impl AppState {
         let mut workspaces = hydrated.workspaces;
 
         partition_pinned_first(&mut workspaces, |ws| ws.pinned);
+
+        let removed_workspaces = hydrated.removed_workspaces;
 
         let providers = hydrated.providers;
         let global_env = hydrated.global_env;
@@ -622,6 +633,7 @@ impl AppState {
         let store = Self {
             runtime,
             workspaces,
+            removed_workspaces,
             providers,
             global_env,
             provider_model_caches,
@@ -1651,36 +1663,62 @@ impl AppState {
             return Ok(existing);
         }
 
-        let derived_name = raw_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| {
-                Path::new(&trimmed_path)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .filter(|name| !name.trim().is_empty())
-                    .unwrap_or("Workspace")
-                    .to_string()
-            });
-
         let now = now_ms();
 
-        let workspace = WorkspaceConfig {
-            id: WorkspaceId::from(Uuid::new_v4().to_string()),
-            name: derived_name,
-            root_path: trimmed_path,
-            additional_dirs: Vec::new(),
-            trust_policy: None,
-            default_provider_id: None,
-            temporary,
-            pinned: false,
-            created_at_ms: now,
-            updated_at_ms: now,
+        let (workspace, restored_from_removed) = if let Some(removed_idx) = self
+            .removed_workspaces
+            .iter()
+            .position(|ws| normalize_workspace_path_key(&ws.root_path) == normalized_target)
+        {
+            let mut workspace = self.removed_workspaces.remove(removed_idx);
+
+            if let Some(explicit_name) = raw_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                workspace.name = explicit_name.to_string();
+            }
+
+            workspace.root_path = trimmed_path;
+            workspace.temporary = temporary;
+            workspace.pinned = false;
+            workspace.updated_at_ms = now;
+
+            (workspace, true)
+        } else {
+            let derived_name = raw_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    Path::new(&trimmed_path)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .filter(|name| !name.trim().is_empty())
+                        .unwrap_or("Workspace")
+                        .to_string()
+                });
+
+            let workspace = WorkspaceConfig {
+                id: WorkspaceId::from(Uuid::new_v4().to_string()),
+                name: derived_name,
+                root_path: trimmed_path,
+                additional_dirs: Vec::new(),
+                trust_policy: None,
+                default_provider_id: None,
+                temporary,
+                pinned: false,
+                created_at_ms: now,
+                updated_at_ms: now,
+            };
+
+            self.runtime.upsert_workspace(&workspace);
+
+            (workspace, false)
         };
 
-        self.runtime.upsert_workspace(&workspace);
         self.workspaces.push(workspace.clone());
 
         self.active_workspace_id = Some(workspace.id.clone());
@@ -1704,12 +1742,207 @@ impl AppState {
             cx,
         );
 
+        if restored_from_removed {
+            let bridge = self.runtime.clone();
+            let ws_restore = workspace.clone();
+
+            let restore_task = gpui_tokio::Tokio::spawn(cx, async move {
+                bridge.restore_workspace_and_hydrate(ws_restore).await
+            });
+
+            cx.spawn(async move |this, cx| {
+                if let Ok(Ok(restored)) = restore_task.await {
+                    let _ = this.update(cx, |this, cx| {
+                        this.apply_restored_workspace_data(restored, cx);
+                    });
+                }
+            })
+            .detach();
+        }
+
         Ok(workspace)
+    }
+
+    fn apply_restored_workspace_data(
+        &mut self,
+        restored: RestoredWorkspaceData,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws_root) = self
+            .workspaces
+            .iter()
+            .find(|ws| ws.id == restored.workspace_id)
+            .map(|ws| ws.root_path.clone())
+        else {
+            return;
+        };
+
+        let mut added_chats = false;
+
+        if !restored.chats.is_empty() {
+            let existing_chat_ids: HashSet<ChatId> =
+                self.chats.iter().map(|c| c.chat_id.clone()).collect();
+
+            for record in restored.chats {
+                if !existing_chat_ids.contains(&record.chat_id) {
+                    self.chats.push(ChatSummary::from(record));
+
+                    added_chats = true;
+                }
+            }
+        }
+
+        let mut added_terminals = false;
+
+        if !restored.terminals.is_empty() {
+            let existing_term_ids: HashSet<TerminalId> =
+                self.terminals.iter().map(|t| t.id.clone()).collect();
+
+            for record in restored.terminals {
+                if !existing_term_ids.contains(&record.id) {
+                    let mut summary = TerminalSummary::from(record);
+
+                    if !ws_root.trim().is_empty() {
+                        summary.cwd = ws_root.clone();
+                    }
+
+                    self.terminals.push(summary);
+
+                    added_terminals = true;
+                }
+            }
+        }
+
+        let mut added_drafts = false;
+
+        for (chat_id, draft) in restored.drafts {
+            if !draft.is_empty() && !self.drafts.contains_key(&chat_id) {
+                self.drafts.insert(chat_id, draft);
+
+                added_drafts = true;
+            }
+        }
+
+        let mut added_mcp = false;
+
+        if !restored.mcp_servers.is_empty() {
+            let existing_mcp_ids: HashSet<_> =
+                self.mcp_servers.iter().map(|s| s.id.clone()).collect();
+
+            for server in restored.mcp_servers {
+                if !existing_mcp_ids.contains(&server.id) {
+                    self.mcp_servers.push(server);
+
+                    added_mcp = true;
+                }
+            }
+
+            if added_mcp {
+                self.mcp_servers = sort_mcp_servers(&self.mcp_servers);
+            }
+        }
+
+        let mut added_trusts = false;
+
+        for trust in restored.repo_script_trusts {
+            let exists = self.repo_script_trusts.iter().any(|existing| {
+                existing.workspace_id == trust.workspace_id
+                    && existing.target_key == trust.target_key
+            });
+
+            if !exists {
+                self.repo_script_trusts.push(trust);
+
+                added_trusts = true;
+            }
+        }
+
+        if added_chats || added_terminals {
+            apply_workspace_tab_order(
+                &mut self.chats,
+                &self.terminals,
+                &self.workspaces,
+                &mut self.workspace_tab_order,
+            );
+        }
+
+        let mut selection_updated = false;
+
+        if (added_chats || added_terminals)
+            && self.active_workspace_id.as_ref() == Some(&restored.workspace_id)
+            && self.active_chat_id.is_none()
+            && self.active_terminal_id.is_none()
+        {
+            self.active_chat_id = self
+                .chats
+                .iter()
+                .find(|chat| chat.workspace_id == restored.workspace_id)
+                .map(|chat| chat.chat_id.clone());
+
+            if let Some(chat_id) = &self.active_chat_id {
+                if self
+                    .chats
+                    .iter()
+                    .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
+                {
+                    self.background_views.touch(chat_id.clone());
+                }
+
+                selection_updated = true;
+            } else {
+                self.active_terminal_id = self
+                    .terminals
+                    .iter()
+                    .find(|term| {
+                        term.workspace_id == restored.workspace_id && term.is_workspace_tab()
+                    })
+                    .map(|term| term.id.clone());
+
+                selection_updated = self.active_terminal_id.is_some();
+            }
+        }
+
+        if selection_updated {
+            self.persist_desktop_ui(DesktopUiStatePatch {
+                active_chat_id: FieldPatch::from_option(self.active_chat_id.clone()),
+                active_terminal_id: FieldPatch::from_option(self.active_terminal_id.clone()),
+                ..DesktopUiStatePatch::default()
+            });
+        }
+
+        let mut changes = StateChange::EMPTY;
+
+        if added_mcp || added_trusts {
+            changes = changes.union(StateChange::SETTINGS);
+        }
+
+        if added_chats || added_drafts || selection_updated {
+            changes = changes
+                .union(StateChange::CHATS_CATALOG)
+                .union(StateChange::FEED);
+        }
+
+        if added_terminals {
+            changes = changes.union(StateChange::TERMINALS);
+        }
+
+        if !changes.is_empty() {
+            self.notify_changed(changes, cx);
+        }
     }
 
     pub fn delete_workspace(
         &mut self,
         workspace_id: &WorkspaceId,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        self.remove_workspace(workspace_id, WorkspaceRemovalMode::DeleteWithData, cx)
+    }
+
+    pub fn remove_workspace(
+        &mut self,
+        workspace_id: &WorkspaceId,
+        mode: WorkspaceRemovalMode,
         cx: &mut Context<Self>,
     ) -> Result<()> {
         let removed_terminal_ids: Vec<TerminalId> = self
@@ -1732,11 +1965,51 @@ impl AppState {
             .map(|chat| (chat.chat_id.clone(), chat.persisted))
             .collect();
 
-        self.runtime.delete_workspace(workspace_id);
+        let removed_workspace = self
+            .workspaces
+            .iter()
+            .position(|ws| &ws.id == workspace_id)
+            .map(|idx| self.workspaces.remove(idx));
 
-        self.workspaces.retain(|ws| &ws.id != workspace_id);
+        match mode {
+            WorkspaceRemovalMode::DeleteWithData => {
+                self.removed_workspaces.retain(|ws| &ws.id != workspace_id);
+
+                let chat_ids: Vec<ChatId> = deleted_chats
+                    .iter()
+                    .map(|(chat_id, _)| chat_id.clone())
+                    .collect();
+
+                self.runtime.delete_workspace(workspace_id, chat_ids, cx);
+            }
+            WorkspaceRemovalMode::RemoveOnly => {
+                let now = now_ms();
+
+                if let Some(mut ws) = removed_workspace {
+                    ws.pinned = false;
+                    ws.temporary = false;
+                    ws.updated_at_ms = now;
+
+                    self.removed_workspaces
+                        .retain(|existing| existing.id != ws.id);
+
+                    self.removed_workspaces.push(ws);
+                }
+
+                self.runtime.remove_workspace_keep_data(
+                    workspace_id,
+                    deleted_chats.clone(),
+                    now,
+                    cx,
+                );
+            }
+        }
+
         self.uncollapse_workspace(workspace_id);
         self.workspace_tab_order.remove(workspace_id);
+
+        self.mcp_servers
+            .retain(|server| server.workspace_id.as_ref() != Some(workspace_id));
 
         self.repo_script_trusts
             .retain(|record| &record.workspace_id != workspace_id);
@@ -1751,7 +2024,7 @@ impl AppState {
 
             if !persisted {
                 self.runtime.discard_unpersisted_chat(chat_id, cx);
-            } else {
+            } else if mode == WorkspaceRemovalMode::DeleteWithData {
                 self.runtime.cancel_pending_draft_write(chat_id);
             }
 

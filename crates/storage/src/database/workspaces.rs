@@ -25,6 +25,9 @@ pub struct TemporaryWorkspacePurge {
     pub terminal_ids: Vec<TerminalId>,
 }
 
+const REPO_SCRIPT_TRUST_COLUMNS_ALIASED: &str = "t.workspace_id, t.target_key, t.latest_hash,
+  t.previous_hashes_json, t.always_trust, t.approved_files_json, t.approved_at_ms, t.updated_at_ms";
+
 const REPO_SCRIPT_TRUST_COLUMNS: &str = "workspace_id, target_key, latest_hash,
   previous_hashes_json, always_trust, approved_files_json, approved_at_ms, updated_at_ms";
 
@@ -98,7 +101,24 @@ impl DbRead<'_> {
         let sql = format!(
             "SELECT {WORKSPACE_SELECT_COLUMNS}
              FROM workspaces
+             WHERE removed_at_ms IS NULL
              ORDER BY pinned DESC, sort_order ASC, created_at_ms ASC"
+        );
+
+        let mut statement = self.raw().prepare_cached(&sql)?;
+
+        let rows = statement.query_map([], map_workspace_row)?;
+
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn list_removed_workspaces(&self) -> Result<Vec<WorkspaceConfig>, StorageError> {
+        let sql = format!(
+            "SELECT {WORKSPACE_SELECT_COLUMNS}
+             FROM workspaces
+             WHERE removed_at_ms IS NOT NULL
+             ORDER BY removed_at_ms DESC, updated_at_ms DESC"
         );
 
         let mut statement = self.raw().prepare_cached(&sql)?;
@@ -155,10 +175,11 @@ impl DbRead<'_> {
     ) -> Result<Vec<RepoScriptTrustRecord>, StorageError> {
         if let Some(target_key) = target_key {
             let sql = format!(
-                "SELECT {REPO_SCRIPT_TRUST_COLUMNS}
-                 FROM repo_script_trust
-                 WHERE target_key = ?1
-                 ORDER BY updated_at_ms DESC, workspace_id ASC, target_key ASC"
+                "SELECT {REPO_SCRIPT_TRUST_COLUMNS_ALIASED}
+                 FROM repo_script_trust t
+                 JOIN workspaces w ON w.id = t.workspace_id
+                 WHERE w.removed_at_ms IS NULL AND t.target_key = ?1
+                 ORDER BY t.updated_at_ms DESC, t.workspace_id ASC, t.target_key ASC"
             );
 
             let mut statement = self.raw().prepare_cached(&sql)?;
@@ -171,14 +192,56 @@ impl DbRead<'_> {
         }
 
         let sql = format!(
-            "SELECT {REPO_SCRIPT_TRUST_COLUMNS}
-             FROM repo_script_trust
-             ORDER BY updated_at_ms DESC, workspace_id ASC, target_key ASC"
+            "SELECT {REPO_SCRIPT_TRUST_COLUMNS_ALIASED}
+             FROM repo_script_trust t
+             JOIN workspaces w ON w.id = t.workspace_id
+             WHERE w.removed_at_ms IS NULL
+             ORDER BY t.updated_at_ms DESC, t.workspace_id ASC, t.target_key ASC"
         );
 
         let mut statement = self.raw().prepare_cached(&sql)?;
 
         let rows = statement.query_map([], map_repo_script_trust_row)?;
+
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn list_workspace_repo_script_trusts(
+        &self,
+        workspace_id: &WorkspaceId,
+        target_key: Option<&str>,
+    ) -> Result<Vec<RepoScriptTrustRecord>, StorageError> {
+        if let Some(target_key) = target_key {
+            let sql = format!(
+                "SELECT {REPO_SCRIPT_TRUST_COLUMNS}
+                 FROM repo_script_trust
+                 WHERE workspace_id = ?1 AND target_key = ?2
+                 ORDER BY updated_at_ms DESC, target_key ASC"
+            );
+
+            let mut statement = self.raw().prepare_cached(&sql)?;
+
+            let rows = statement.query_map(
+                params![workspace_id.as_str(), target_key],
+                map_repo_script_trust_row,
+            )?;
+
+            return rows
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(StorageError::from);
+        }
+
+        let sql = format!(
+            "SELECT {REPO_SCRIPT_TRUST_COLUMNS}
+             FROM repo_script_trust
+             WHERE workspace_id = ?1
+             ORDER BY updated_at_ms DESC, target_key ASC"
+        );
+
+        let mut statement = self.raw().prepare_cached(&sql)?;
+
+        let rows = statement.query_map([workspace_id.as_str()], map_repo_script_trust_row)?;
 
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
@@ -208,7 +271,9 @@ impl DbWrite<'_> {
                     Some(order) => order,
                     None => {
                         let mut statement = self.raw().prepare_cached(
-                            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM workspaces",
+                            "SELECT COALESCE(MAX(sort_order), -1) + 1
+                             FROM workspaces
+                             WHERE removed_at_ms IS NULL",
                         )?;
 
                         statement.query_row([], |row| row.get(0))?
@@ -280,7 +345,9 @@ impl DbWrite<'_> {
     pub fn reorder_workspaces(&mut self, ordered_ids: &[WorkspaceId]) -> Result<(), StorageError> {
         let existing_ids: Vec<String> = {
             let mut statement = self.raw().prepare_cached(
-                "SELECT id FROM workspaces ORDER BY pinned DESC, sort_order ASC, created_at_ms ASC",
+                "SELECT id FROM workspaces
+                 WHERE removed_at_ms IS NULL
+                 ORDER BY pinned DESC, sort_order ASC, created_at_ms ASC",
             )?;
 
             let rows = statement.query_map([], |row| row.get(0))?;
@@ -342,6 +409,67 @@ impl DbWrite<'_> {
         self.incremental_vacuum(200);
 
         Ok(chat_ids)
+    }
+
+    /// Soft-removes a workspace from active views while preserving all child rows
+    /// (conversations, transcripts, drafts, terminals, MCP servers, and trust records).
+    pub fn remove_workspace_keep_data(
+        &mut self,
+        workspace_id: &WorkspaceId,
+        removed_at_ms: u64,
+    ) -> Result<bool, StorageError> {
+        let mut statement = self.raw().prepare_cached(
+            "UPDATE workspaces
+             SET removed_at_ms = ?1, pinned = 0, temporary = 0, updated_at_ms = ?1
+             WHERE id = ?2 AND removed_at_ms IS NULL",
+        )?;
+
+        let affected =
+            statement.execute(params![u64_to_i64(removed_at_ms), workspace_id.as_str(),])?;
+
+        Ok(affected > 0)
+    }
+
+    /// Restores a previously soft-removed workspace back into active views, placing it at
+    /// the end of the active sort order while keeping its original ID and child data intact.
+    pub fn restore_workspace(&mut self, workspace: &WorkspaceConfig) -> Result<bool, StorageError> {
+        let next_sort_order: i64 = {
+            let mut statement = self.raw().prepare_cached(
+                "SELECT COALESCE(MAX(sort_order), -1) + 1
+                 FROM workspaces
+                 WHERE removed_at_ms IS NULL",
+            )?;
+
+            statement.query_row([], |row| row.get(0))?
+        };
+
+        let root_path_key = normalize_workspace_path_key(&workspace.root_path);
+
+        let mut statement = self.raw().prepare_cached(
+            "UPDATE workspaces
+             SET name = ?1,
+                 root_path = ?2,
+                 root_path_key = ?3,
+                 temporary = ?4,
+                 pinned = ?5,
+                 sort_order = ?6,
+                 updated_at_ms = ?7,
+                 removed_at_ms = NULL
+             WHERE id = ?8",
+        )?;
+
+        let affected = statement.execute(params![
+            workspace.name,
+            workspace.root_path,
+            root_path_key,
+            i64::from(workspace.temporary),
+            i64::from(workspace.pinned),
+            next_sort_order,
+            u64_to_i64(workspace.updated_at_ms),
+            workspace.id.as_str(),
+        ])?;
+
+        Ok(affected > 0)
     }
 
     pub fn set_workspace_temporary(

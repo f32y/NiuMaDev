@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::StorageError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 11;
+pub const CURRENT_SCHEMA_VERSION: u32 = 12;
 
 pub const SEARCH_INDEX_BACKFILL_STATE_KEY: &str = "search_index_backfill_v1";
 
@@ -81,7 +81,8 @@ CREATE TABLE workspaces (
   pinned               INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
   sort_order           INTEGER NOT NULL DEFAULT 0,
   created_at_ms        INTEGER NOT NULL,
-  updated_at_ms        INTEGER NOT NULL
+  updated_at_ms        INTEGER NOT NULL,
+  removed_at_ms        INTEGER
 );
 
 CREATE INDEX idx_workspaces_sort
@@ -601,6 +602,12 @@ const MIGRATIONS: &[MigrationStep] = &[
         disable_foreign_keys: false,
         apply: apply_v10_to_v11_migration,
     },
+    MigrationStep {
+        from_version: 11,
+        target_version: 12,
+        disable_foreign_keys: false,
+        apply: apply_v11_to_v12_migration,
+    },
 ];
 
 pub(crate) fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
@@ -941,6 +948,14 @@ fn apply_v9_to_v10_migration(conn: &Connection) -> Result<(), StorageError> {
 fn apply_v10_to_v11_migration(conn: &Connection) -> Result<(), StorageError> {
     if !has_column(conn, "remote_host_config", "relay_fallback_url")? {
         conn.execute_batch("ALTER TABLE remote_host_config ADD COLUMN relay_fallback_url TEXT;")?;
+    }
+
+    Ok(())
+}
+
+fn apply_v11_to_v12_migration(conn: &Connection) -> Result<(), StorageError> {
+    if !has_column(conn, "workspaces", "removed_at_ms")? {
+        conn.execute_batch("ALTER TABLE workspaces ADD COLUMN removed_at_ms INTEGER;")?;
     }
 
     Ok(())

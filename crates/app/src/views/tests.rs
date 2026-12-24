@@ -29420,3 +29420,182 @@ async fn async_and_optional_question_cards_lifecycle_and_focus(cx: &mut TestAppC
 
     assert_eq!(*optional_decision.lock(), Some(QuestionDecision::Declined));
 }
+
+#[gpui::test]
+async fn delete_workspace_dialog_offers_three_horizontal_actions_and_keep_data_restores_on_readd(
+    cx: &mut TestAppContext,
+) {
+    use nmd_protocol::chat::StoredComposerDraft;
+
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+
+    let (store, overlays) =
+        view.read_with(visual_cx, |v, _| (v.state().clone(), v.overlays().clone()));
+
+    let ws_path = temp_dir
+        .path()
+        .join("keep-data-ws")
+        .to_string_lossy()
+        .into_owned();
+
+    let (ws, chat, term) = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(ws_path.clone(), Some("Keep Data WS".to_string()), cx)
+            .expect("add workspace");
+
+        let chat = store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Preserved Task".to_string()),
+                cx,
+            )
+            .expect("create chat");
+
+        store.ensure_chat_persisted(&chat.chat_id);
+
+        store.save_chat_draft(
+            &chat.chat_id,
+            StoredComposerDraft {
+                text: "keep this draft".to_string(),
+                ..StoredComposerDraft::default()
+            },
+        );
+
+        let term = store
+            .create_terminal_tab(Some(ws.id.clone()), None, None, cx)
+            .expect("create workspace terminal");
+
+        (ws, chat, term)
+    });
+
+    visual_cx.run_until_parked();
+
+    // 1. Open delete workspace dialog and verify all three action buttons align horizontally.
+    overlays.update(visual_cx, |o, cx| {
+        o.confirm_delete_workspace(ws.id.clone(), ws.name.clone(), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let with_data_bounds = visual_cx
+        .debug_bounds("confirm-ok:confirm-delete-workspace")
+        .expect("Delete this workspace and its data button must render");
+
+    let keep_data_bounds = visual_cx
+        .debug_bounds("confirm-keep-data:confirm-delete-workspace")
+        .expect("Delete this workspace button must render");
+
+    let cancel_bounds = visual_cx
+        .debug_bounds("confirm-cancel:confirm-delete-workspace")
+        .expect("Cancel button must render");
+
+    assert!(
+        (f32::from(with_data_bounds.center().y) - f32::from(keep_data_bounds.center().y)).abs()
+            <= 2.0
+            && (f32::from(keep_data_bounds.center().y) - f32::from(cancel_bounds.center().y)).abs()
+                <= 2.0,
+        "three workspace delete actions must be laid out horizontally: with_data={with_data_bounds:?}, keep_data={keep_data_bounds:?}, cancel={cancel_bounds:?}"
+    );
+
+    let mut xs = [with_data_bounds, keep_data_bounds, cancel_bounds];
+
+    xs.sort_by(|a, b| f32::from(a.origin.x).total_cmp(&f32::from(b.origin.x)));
+
+    assert!(
+        xs[0].right() <= xs[1].left() && xs[1].right() <= xs[2].left(),
+        "horizontal delete dialog buttons must not overlap: {xs:?}"
+    );
+
+    // 2. Clicking Cancel keeps the workspace and its chat intact.
+    click_debug(visual_cx, "confirm-cancel:confirm-delete-workspace");
+
+    store.read_with(visual_cx, |s, _| {
+        assert_eq!(s.workspaces().len(), 1);
+        assert_eq!(s.chats().len(), 1);
+    });
+
+    // 3. Clicking "Delete this workspace" removes it from active views while preserving DB rows.
+    overlays.update(visual_cx, |o, cx| {
+        o.confirm_delete_workspace(ws.id.clone(), ws.name.clone(), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    click_debug(visual_cx, "confirm-keep-data:confirm-delete-workspace");
+
+    store.read_with(visual_cx, |s, _| {
+        assert!(s.workspaces().is_empty());
+        assert!(s.chats().is_empty());
+        assert!(s.terminals().is_empty());
+        assert!(s.draft_for_chat(&chat.chat_id).is_none());
+    });
+
+    let hydrated_removed = bridge
+        .rehydrate_state_for_test()
+        .await
+        .expect("rehydrate after keep-data remove");
+
+    assert!(hydrated_removed.workspaces.is_empty());
+    assert_eq!(hydrated_removed.removed_workspaces.len(), 1);
+    assert_eq!(hydrated_removed.removed_workspaces[0].id, ws.id);
+    assert!(hydrated_removed.chats.is_empty());
+    assert!(hydrated_removed.terminals.is_empty());
+
+    // 4. Re-adding the same folder restores the original workspace ID and rehydrates saved data.
+    let restored_ws = store.update(visual_cx, |s, cx| {
+        s.add_workspace(ws_path.clone(), None, cx)
+            .expect("re-add previously removed workspace")
+    });
+
+    assert_eq!(
+        restored_ws.id, ws.id,
+        "re-adding a keep-data removed workspace must reuse its original ID"
+    );
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
+                s.chats().iter().any(|c| c.chat_id == chat.chat_id)
+                    && s.terminals().iter().any(|t| t.id == term.id)
+                    && s.draft_for_chat(&chat.chat_id)
+                        .is_some_and(|d| d.text == "keep this draft")
+            })
+        })
+        .await,
+        "re-adding workspace must restore preserved chats, terminals, and drafts"
+    );
+
+    // 5. Clicking "Delete this workspace and its data" permanently purges SQLite rows.
+    overlays.update(visual_cx, |o, cx| {
+        o.confirm_delete_workspace(ws.id.clone(), ws.name.clone(), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    click_debug(visual_cx, "confirm-ok:confirm-delete-workspace");
+
+    let hydrated_deleted = bridge
+        .rehydrate_state_for_test()
+        .await
+        .expect("rehydrate after delete with data");
+
+    assert!(hydrated_deleted.workspaces.is_empty());
+    assert!(hydrated_deleted.removed_workspaces.is_empty());
+    assert!(hydrated_deleted.chats.is_empty());
+
+    let fresh_ws = store.update(visual_cx, |s, cx| {
+        s.add_workspace(ws_path, None, cx)
+            .expect("add workspace after full delete")
+    });
+
+    assert_ne!(
+        fresh_ws.id, ws.id,
+        "re-adding after deleting with data must create a brand-new workspace ID"
+    );
+}

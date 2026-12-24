@@ -2025,3 +2025,256 @@ fn get_recent_user_prompts_dedups_consecutive_and_respects_limit() {
     })
     .unwrap();
 }
+
+#[test]
+fn v11_to_v12_migration_adds_workspaces_removed_at_ms() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("migrate-v11-v12.sqlite");
+
+    {
+        let (db, ()) = Database::open_and_hydrate(&db_path, |db| {
+            let ws = make_workspace("ws-v11", "/tmp/ws-v11", None);
+
+            db.upsert_workspace(&ws, Some(0))?;
+
+            Ok(())
+        })
+        .unwrap();
+
+        drop(db);
+
+        // Simulate a v11 database before workspaces.removed_at_ms existed.
+        let raw = Connection::open(&db_path).unwrap();
+
+        raw.execute_batch(
+            "ALTER TABLE workspaces DROP COLUMN removed_at_ms; PRAGMA user_version = 11;",
+        )
+        .unwrap();
+    }
+
+    let _ = Database::open_and_hydrate(&db_path, |db| {
+        assert_eq!(db.read().schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+
+        let workspaces = db.read().list_workspaces().unwrap();
+
+        assert_eq!(workspaces.len(), 1);
+        assert_eq!(workspaces[0].id, WorkspaceId::from("ws-v11"));
+        assert!(db.read().list_removed_workspaces().unwrap().is_empty());
+
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn remove_workspace_keep_data_hides_and_restores_all_child_records() {
+    use nmd_storage::records::{GlobalSearchQuery, GlobalSearchScope};
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("keep-data-workspace.sqlite");
+    let cipher = SecretCipher::new(&[0x5Au8; 32]);
+
+    let _ = Database::open_and_hydrate(&db_path, |db| {
+        let mut ws = make_workspace("ws-keep", "/tmp/keep-data-repo", Some("prov-1"));
+
+        ws.name = "Keep Data Repo".to_string();
+
+        let provider = make_claude_provider("prov-1");
+
+        db.upsert_provider(&provider, 1_000)?;
+        db.upsert_workspace(&ws, Some(0))?;
+
+        let mut chat = make_chat("chat-keep", "ws-keep", Some("prov-1"));
+
+        chat.title = "Preserved Conversation".to_string();
+
+        db.upsert_chat(&chat)?;
+
+        let blob_id = BlobId::from("a".repeat(64));
+
+        db.append_transcript_items(
+            &chat.chat_id,
+            0,
+            &[TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from("u-keep"),
+                turn: 1,
+                text: "unique_preserved_needle in workspace transcript".to_string(),
+                attachments: vec![BlobRef {
+                    blob_id: blob_id.clone(),
+                    media_type: "image/png".to_string(),
+                    byte_length: 128,
+                }],
+                references: None,
+                created_at_ms: 1_000,
+            }))],
+        )?;
+
+        db.set_draft(
+            &chat.chat_id,
+            &StoredComposerDraft {
+                text: "unsent draft text".to_string(),
+                ..StoredComposerDraft::default()
+            },
+            1_100,
+        )?;
+
+        db.upsert_terminal(&TerminalRecord {
+            id: TerminalId::from("term-keep"),
+            workspace_id: ws.id.clone(),
+            placement: TerminalPlacement::WorkspaceTab,
+            profile_id: Some(TerminalProfileId::from("default")),
+            cwd: ws.root_path.clone(),
+            shell: "pwsh".to_string(),
+            title: "Shell".to_string(),
+            custom_title: None,
+            hibernated: false,
+            created_at_ms: 1_000,
+            updated_at_ms: 1_000,
+        })?;
+
+        db.upsert_mcp_server(
+            &McpServerConfig {
+                id: McpServerId::from("mcp-global"),
+                name: "global-mcp".to_string(),
+                scope: McpServerScope::Global,
+                workspace_id: None,
+                enabled: true,
+                updated_at_ms: 1_000,
+                transport: McpTransportConfig::Stdio {
+                    command: "npx".to_string(),
+                    args: vec![],
+                    env: vec![],
+                    share_via_http: false,
+                },
+            },
+            &cipher,
+        )?;
+
+        db.upsert_mcp_server(
+            &McpServerConfig {
+                id: McpServerId::from("mcp-ws"),
+                name: "workspace-mcp".to_string(),
+                scope: McpServerScope::Workspace,
+                workspace_id: Some(ws.id.clone()),
+                enabled: true,
+                updated_at_ms: 1_000,
+                transport: McpTransportConfig::Stdio {
+                    command: "node".to_string(),
+                    args: vec![],
+                    env: vec![],
+                    share_via_http: false,
+                },
+            },
+            &cipher,
+        )?;
+
+        db.upsert_repo_script_trust(&RepoScriptTrustRecord {
+            workspace_id: ws.id.clone(),
+            target_key: "workspace-pretrust-scripts".to_string(),
+            latest_hash: Some("hash-1".to_string()),
+            previous_hashes: vec![],
+            always_trust: true,
+            approved_files: vec![],
+            approved_at_ms: 1_000,
+            updated_at_ms: 1_000,
+        })?;
+
+        // 1. Soft-remove keeping database data.
+        assert!(db.remove_workspace_keep_data(&ws.id, 9_000)?);
+        assert!(!db.remove_workspace_keep_data(&ws.id, 9_500)?);
+
+        // Active views and global search hide the removed workspace and its child records.
+        assert!(db.read().list_workspaces()?.is_empty());
+        assert_eq!(db.read().list_removed_workspaces()?.len(), 1);
+        assert!(db.read().list_chats(&ChatListFilter::default())?.is_empty());
+        assert!(db.read().list_terminals()?.is_empty());
+        assert!(db.read().list_drafts()?.is_empty());
+        assert!(db.read().list_repo_script_trusts(None)?.is_empty());
+
+        let active_mcp = db.read().list_mcp_servers(&cipher)?;
+
+        assert_eq!(active_mcp.len(), 1);
+        assert_eq!(active_mcp[0].id, McpServerId::from("mcp-global"));
+
+        let stats = db.read().get_storage_stats()?;
+
+        assert_eq!(stats.workspace_count, 0);
+        assert_eq!(stats.transcript_item_count, 1);
+
+        // Blobs referenced by preserved transcripts stay protected from orphan GC.
+        assert!(db.read().list_referenced_blob_ids()?.contains(&blob_id));
+
+        let hidden_search = db.read().global_search(&GlobalSearchQuery {
+            raw_query: "unique_preserved_needle".to_string(),
+            scope: GlobalSearchScope::All,
+            ..GlobalSearchQuery::default()
+        })?;
+
+        assert!(hidden_search.workspaces.is_empty());
+        assert!(hidden_search.conversations.is_empty());
+
+        // Targeted workspace reads still see every preserved record.
+        assert_eq!(
+            db.read()
+                .list_chats(&ChatListFilter {
+                    workspace_id: Some(ws.id.clone()),
+                    include_archived: true,
+                    ..ChatListFilter::default()
+                })?
+                .len(),
+            1
+        );
+        assert_eq!(db.read().list_workspace_terminals(&ws.id)?.len(), 1);
+        assert_eq!(db.read().list_workspace_drafts(&ws.id)?.len(), 1);
+        assert_eq!(
+            db.read().list_workspace_mcp_servers(&ws.id, &cipher)?.len(),
+            1
+        );
+        assert_eq!(
+            db.read()
+                .list_workspace_repo_script_trusts(&ws.id, None)?
+                .len(),
+            1
+        );
+
+        // 2. Restore the workspace and verify all child data & search immediately reappear.
+        let mut restored_ws = ws.clone();
+
+        restored_ws.name = "Restored Repo".to_string();
+        restored_ws.updated_at_ms = 10_000;
+
+        assert!(db.restore_workspace(&restored_ws)?);
+
+        let active_workspaces = db.read().list_workspaces()?;
+
+        assert_eq!(active_workspaces.len(), 1);
+        assert_eq!(active_workspaces[0].id, ws.id);
+        assert_eq!(active_workspaces[0].name, "Restored Repo");
+        assert!(db.read().list_removed_workspaces()?.is_empty());
+        assert_eq!(db.read().list_chats(&ChatListFilter::default())?.len(), 1);
+        assert_eq!(db.read().list_terminals()?.len(), 1);
+        assert_eq!(db.read().list_drafts()?.len(), 1);
+        assert_eq!(db.read().list_mcp_servers(&cipher)?.len(), 2);
+        assert_eq!(db.read().list_repo_script_trusts(None)?.len(), 1);
+
+        let restored_search = db.read().global_search(&GlobalSearchQuery {
+            raw_query: "unique_preserved_needle".to_string(),
+            scope: GlobalSearchScope::All,
+            ..GlobalSearchQuery::default()
+        })?;
+
+        assert_eq!(restored_search.conversations.len(), 1);
+        assert_eq!(restored_search.conversations[0].chat_id, chat.chat_id);
+
+        // 3. Hard delete purges everything permanently.
+        let deleted_chats = db.delete_workspace(&ws.id)?;
+
+        assert_eq!(deleted_chats, vec![chat.chat_id]);
+        assert!(db.read().list_workspaces()?.is_empty());
+        assert!(db.read().list_removed_workspaces()?.is_empty());
+        assert!(db.read().list_referenced_blob_ids()?.is_empty());
+
+        Ok(())
+    })
+    .unwrap();
+}

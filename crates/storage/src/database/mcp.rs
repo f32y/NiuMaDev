@@ -294,32 +294,11 @@ fn assemble_mcp_server(
 }
 
 impl DbRead<'_> {
-    pub fn list_mcp_servers(
+    fn hydrate_mcp_servers(
         &self,
+        raw_rows: Vec<RawMcpServerRow>,
         cipher: &SecretCipher,
     ) -> Result<Vec<McpServerConfig>, StorageError> {
-        let raw_rows: Vec<RawMcpServerRow> = {
-            let mut statement = self.raw().prepare_cached(
-                "SELECT id, name, scope, workspace_id, config_json, enabled, updated_at_ms
-                 FROM mcp_servers
-                 ORDER BY updated_at_ms DESC, id ASC",
-            )?;
-
-            let mapped = statement.query_map([], |row| {
-                Ok(RawMcpServerRow {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    scope: row.get(2)?,
-                    workspace_id: row.get(3)?,
-                    config_json: row.get(4)?,
-                    enabled: row.get(5)?,
-                    updated_at_ms: row.get(6)?,
-                })
-            })?;
-
-            mapped.collect::<Result<Vec<_>, _>>()?
-        };
-
         if raw_rows.is_empty() {
             return Ok(Vec::new());
         }
@@ -360,6 +339,68 @@ impl DbRead<'_> {
         }
 
         Ok(servers)
+    }
+
+    pub fn list_mcp_servers(
+        &self,
+        cipher: &SecretCipher,
+    ) -> Result<Vec<McpServerConfig>, StorageError> {
+        let raw_rows: Vec<RawMcpServerRow> = {
+            let mut statement = self.raw().prepare_cached(
+                "SELECT m.id, m.name, m.scope, m.workspace_id, m.config_json, m.enabled, m.updated_at_ms
+                 FROM mcp_servers m
+                 LEFT JOIN workspaces w ON w.id = m.workspace_id
+                 WHERE m.scope = 'global' OR w.removed_at_ms IS NULL
+                 ORDER BY m.updated_at_ms DESC, m.id ASC",
+            )?;
+
+            let mapped = statement.query_map([], |row| {
+                Ok(RawMcpServerRow {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    scope: row.get(2)?,
+                    workspace_id: row.get(3)?,
+                    config_json: row.get(4)?,
+                    enabled: row.get(5)?,
+                    updated_at_ms: row.get(6)?,
+                })
+            })?;
+
+            mapped.collect::<Result<Vec<_>, _>>()?
+        };
+
+        self.hydrate_mcp_servers(raw_rows, cipher)
+    }
+
+    pub fn list_workspace_mcp_servers(
+        &self,
+        workspace_id: &WorkspaceId,
+        cipher: &SecretCipher,
+    ) -> Result<Vec<McpServerConfig>, StorageError> {
+        let raw_rows: Vec<RawMcpServerRow> = {
+            let mut statement = self.raw().prepare_cached(
+                "SELECT id, name, scope, workspace_id, config_json, enabled, updated_at_ms
+                 FROM mcp_servers
+                 WHERE scope = 'workspace' AND workspace_id = ?1
+                 ORDER BY updated_at_ms DESC, id ASC",
+            )?;
+
+            let mapped = statement.query_map([workspace_id.as_str()], |row| {
+                Ok(RawMcpServerRow {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    scope: row.get(2)?,
+                    workspace_id: row.get(3)?,
+                    config_json: row.get(4)?,
+                    enabled: row.get(5)?,
+                    updated_at_ms: row.get(6)?,
+                })
+            })?;
+
+            mapped.collect::<Result<Vec<_>, _>>()?
+        };
+
+        self.hydrate_mcp_servers(raw_rows, cipher)
     }
 }
 

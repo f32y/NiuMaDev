@@ -115,6 +115,11 @@ impl DbRead<'_> {
         if let Some(workspace_id) = &filter.workspace_id {
             clauses.push("workspace_id = ?".to_string());
             values.push(SqlValue::Text(workspace_id.as_str().to_string()));
+        } else {
+            clauses.push(
+                "workspace_id IN (SELECT id FROM workspaces WHERE removed_at_ms IS NULL)"
+                    .to_string(),
+            );
         }
 
         if !filter.include_archived {
