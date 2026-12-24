@@ -202,6 +202,48 @@ pub struct ChatRuntime {
     debug_log_dir: Option<PathBuf>,
 }
 
+/// Constructs a default `ChatRecord` for a newly created local conversation without persisting it.
+pub fn new_local_chat_record(
+    workspace_id: &WorkspaceId,
+    provider: &ProviderConfig,
+    cwd: String,
+    title: Option<&str>,
+) -> ChatRecord {
+    let now = now_ms();
+    let chat_id = ChatId::from(Uuid::new_v4().to_string());
+    let resolved_title = title.map(normalize_chat_title).unwrap_or_default();
+
+    ChatRecord {
+        chat_id: chat_id.clone(),
+        workspace_id: workspace_id.clone(),
+        provider_id: Some(provider.id.clone()),
+        provider_kind: provider.kind(),
+        external_chat_id: ExternalChatId::from(format!("local-{}", chat_id.as_str())),
+        cwd,
+        title: resolved_title,
+        custom_title: None,
+        lifecycle: ChatLifecycle::Open,
+        hibernated: false,
+        pinned: false,
+        chat_kind: ChatKind::Main,
+        parent_chat_id: None,
+        forked_from_turn: None,
+        forked_from_item_id: None,
+        pending_handoff_text: None,
+        tab_order: now as i64,
+        last_mode_id: None,
+        last_model_id: None,
+        last_thought_level: None,
+        usage: None,
+        plan: Vec::new(),
+        backend_meta: ChatBackendMeta::default(),
+        created_at_ms: now,
+        updated_at_ms: now,
+        last_activity_at_ms: None,
+        archived_at_ms: None,
+    }
+}
+
 impl ChatRuntime {
     /// Synchronously constructs an `ChatRuntime` backed by the `Database` actor handle, stores,
     /// and workspace caches without performing any blocking database I/O.
@@ -934,44 +976,7 @@ impl ChatRuntime {
         cwd: String,
         title: Option<String>,
     ) -> Result<ChatRecord, ChatError> {
-        let now = now_ms();
-        let chat_id = ChatId::from(Uuid::new_v4().to_string());
-
-        let resolved_title = title
-            .as_deref()
-            .map(normalize_chat_title)
-            .unwrap_or_default();
-
-        let record = ChatRecord {
-            chat_id: chat_id.clone(),
-            workspace_id: workspace_id.clone(),
-            provider_id: Some(provider.id.clone()),
-            provider_kind: provider.kind(),
-            external_chat_id: ExternalChatId::from(format!("local-{}", chat_id.as_str())),
-            cwd,
-            title: resolved_title,
-            custom_title: None,
-            lifecycle: ChatLifecycle::Open,
-            hibernated: false,
-            pinned: false,
-            chat_kind: ChatKind::Main,
-            parent_chat_id: None,
-            forked_from_turn: None,
-            forked_from_item_id: None,
-            pending_handoff_text: None,
-            tab_order: now as i64,
-            last_mode_id: None,
-            last_model_id: None,
-            last_thought_level: None,
-            usage: None,
-            plan: Vec::new(),
-            backend_meta: ChatBackendMeta::default(),
-            created_at_ms: now,
-            updated_at_ms: now,
-            last_activity_at_ms: None,
-            archived_at_ms: None,
-        };
-
+        let record = new_local_chat_record(workspace_id, provider, cwd, title.as_deref());
         let record_for_write = record.clone();
 
         self.db

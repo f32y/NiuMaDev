@@ -10,21 +10,19 @@ use gpui::{App, AsyncApp};
 use gpui_tokio::Tokio;
 use nmd_base::FieldPatch;
 use nmd_base::error::DomainErrorCode;
-use nmd_base::id::{BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, WorkspaceId};
-use nmd_chat::agent_client::normalize_chat_title;
+use nmd_base::id::{BackgroundTaskId, ChatId, ProviderId, SubagentId, WorkspaceId};
 use nmd_chat::error::ChatError;
 use nmd_chat::host_events::HostEvent;
 use nmd_chat::load_background_task_output_blocking;
 use nmd_chat::provider_ops::{PendingChatOptions, sanitize_endpoint_for_log};
-use nmd_chat::runtime::{ChatRuntime, RewindChatRequest, rename_chat_in_db};
+use nmd_chat::runtime::{ChatRuntime, RewindChatRequest, new_local_chat_record, rename_chat_in_db};
 use nmd_chat_ui::{PreparsedChatSnapshot, PreparsedHistoryItems};
 #[cfg(test)]
 use nmd_protocol::chat::TranscriptItem;
 use nmd_protocol::chat::{
-    ArtifactStatus, BackgroundTask, BackgroundTaskOutputSnapshot, BlobRef, ChatBackendMeta,
-    ChatConfigOption, ChatPhase, FileReference, PermissionDecision, QuestionDecision,
-    RewindChatOutcome, RewindScope, StoredComposerDraft, SubagentStopOutcome, UrlDecision,
-    is_thought_level_option_id,
+    ArtifactStatus, BackgroundTask, BackgroundTaskOutputSnapshot, BlobRef, ChatConfigOption,
+    ChatPhase, FileReference, PermissionDecision, QuestionDecision, RewindChatOutcome, RewindScope,
+    StoredComposerDraft, SubagentStopOutcome, UrlDecision, is_thought_level_option_id,
 };
 use nmd_protocol::provider::DiscoveredProviderModel;
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
@@ -33,7 +31,6 @@ use nmd_storage::records::{ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRe
 use nmd_storage::{CoalesceKey, DbRead, StorageError};
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::{debug, warn};
-use uuid::Uuid;
 
 use super::session_startup::{
     PreStartChatOptions, find_config_option_value, flush_pending_options_after_start,
@@ -58,43 +55,7 @@ impl AppRuntime {
             .map(|m| m.custom_models.iter().map(|c| c.slug.as_str()).collect())
             .unwrap_or_default();
 
-        let now = now_ms();
-        let chat_id = ChatId::from(Uuid::new_v4().to_string());
-
-        let resolved_title = title
-            .as_deref()
-            .map(normalize_chat_title)
-            .unwrap_or_default();
-
-        let record = ChatRecord {
-            chat_id: chat_id.clone(),
-            workspace_id: workspace_id.clone(),
-            provider_id: Some(provider.id.clone()),
-            provider_kind: provider.kind(),
-            external_chat_id: ExternalChatId::from(format!("local-{}", chat_id.as_str())),
-            cwd,
-            title: resolved_title,
-            custom_title: None,
-            lifecycle: ChatLifecycle::Open,
-            hibernated: false,
-            pinned: false,
-            chat_kind: ChatKind::Main,
-            parent_chat_id: None,
-            forked_from_turn: None,
-            forked_from_item_id: None,
-            pending_handoff_text: None,
-            tab_order: now as i64,
-            last_mode_id: None,
-            last_model_id: None,
-            last_thought_level: None,
-            usage: None,
-            plan: Vec::new(),
-            backend_meta: ChatBackendMeta::default(),
-            created_at_ms: now,
-            updated_at_ms: now,
-            last_activity_at_ms: None,
-            archived_at_ms: None,
-        };
+        let record = new_local_chat_record(workspace_id, provider, cwd, title.as_deref());
 
         self.inner
             .chat_runtime
@@ -444,38 +405,17 @@ impl AppRuntime {
             })
             .or(saved_thought_level);
 
-        let now = now_ms();
-        let new_chat_id = ChatId::from(Uuid::new_v4().to_string());
+        let mut record = new_local_chat_record(&workspace_id, provider, cwd, None);
 
-        let record = ChatRecord {
-            chat_id: new_chat_id.clone(),
-            workspace_id,
-            provider_id: Some(provider.id.clone()),
-            provider_kind: provider.kind(),
-            external_chat_id: ExternalChatId::from(format!("local-{}", new_chat_id.as_str())),
-            cwd,
-            title: String::new(),
-            custom_title: None,
-            lifecycle: ChatLifecycle::Open,
-            hibernated: false,
-            pinned: false,
-            chat_kind: ChatKind::Main,
-            parent_chat_id: None,
-            forked_from_turn: None,
-            forked_from_item_id: None,
-            pending_handoff_text: None,
-            tab_order: old_unpersisted_tab_order.unwrap_or(now as i64),
-            last_mode_id: inherited_mode.clone(),
-            last_model_id: inherited_model.clone(),
-            last_thought_level: inherited_thought.clone(),
-            usage: None,
-            plan: Vec::new(),
-            backend_meta: ChatBackendMeta::default(),
-            created_at_ms: now,
-            updated_at_ms: now,
-            last_activity_at_ms: None,
-            archived_at_ms: None,
-        };
+        let now = record.created_at_ms;
+
+        if let Some(tab_order) = old_unpersisted_tab_order {
+            record.tab_order = tab_order;
+        }
+
+        record.last_mode_id = inherited_mode.clone();
+        record.last_model_id = inherited_model.clone();
+        record.last_thought_level = inherited_thought.clone();
 
         let mut next_pending = PendingChatOptions::default();
 
