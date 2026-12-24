@@ -21,6 +21,7 @@ use nmd_protocol::trust::{
     RepoScriptApprovalMode, RepoScriptFileDigest, RepoScriptFileStatus,
     WorkspaceTrustDisabledReason, WorkspaceTrustPolicy, WorkspaceTrustPrepareResult,
 };
+use nmd_protocol::workspace::WorkspaceType;
 use nmd_storage::Database;
 use nmd_storage::mcp::{McpServerScope, McpTransportConfig};
 use nmd_storage::records::WorkspaceConfig;
@@ -36,6 +37,8 @@ fn make_workspace(id: &str, root: PathBuf, additional_dirs: Vec<String>) -> Work
         additional_dirs,
         trust_policy: Some(WorkspaceTrustPolicy::PreTrust),
         default_provider_id: None,
+        workspace_type: WorkspaceType::Standard,
+        bot_id: None,
         temporary: false,
         pinned: false,
         created_at_ms: 1,

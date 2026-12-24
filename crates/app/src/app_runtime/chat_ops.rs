@@ -195,6 +195,7 @@ impl AppRuntime {
                     include_archived: false,
                     chat_type: Some(ChatType::Side),
                     parent_chat_id: Some(parent_chat_id),
+                    ..ChatListFilter::default()
                 })
             })
             .await?)
@@ -520,6 +521,7 @@ impl AppRuntime {
                     include_archived: true,
                     chat_type: Some(ChatType::Main),
                     parent_chat_id: None,
+                    ..ChatListFilter::default()
                 })
             })
             .await?)
@@ -1781,6 +1783,7 @@ fn is_chat_empty_in_db_read(
         include_archived: true,
         chat_type: Some(ChatType::Side),
         parent_chat_id: Some(chat_id.clone()),
+        ..ChatListFilter::default()
     })?;
 
     Ok(side_chats.is_empty())

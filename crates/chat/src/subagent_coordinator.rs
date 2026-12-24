@@ -1523,7 +1523,7 @@ mod tests {
     use nmd_base::id::{ExternalChatId, WorkspaceId};
     use nmd_protocol::chat::{ChatBackendMeta, SubagentStreamEvent};
     use nmd_protocol::provider::ProviderType;
-    use nmd_protocol::workspace::{ChatLifecycle, ChatType};
+    use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
     use nmd_storage::records::{ChatRecord, WorkspaceConfig};
     use tempfile::TempDir;
 
@@ -1545,6 +1545,8 @@ mod tests {
                     additional_dirs: Vec::new(),
                     default_provider_id: None,
                     trust_policy: Default::default(),
+                    workspace_type: WorkspaceType::Standard,
+                    bot_id: None,
                     temporary: false,
                     pinned: false,
                     created_at_ms: 1,

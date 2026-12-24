@@ -11,7 +11,7 @@ use nmd_protocol::chat::{
     MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, PermissionOptionType, PlanStepStatus,
     QuestionAnswerOutcome, QuestionField, ToolCallStatus, ToolCallType, ViewOp,
 };
-use nmd_protocol::workspace::{ChatLifecycle, ChatType};
+use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
 use nmd_storage::records::WorkspaceConfig;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -34,6 +34,8 @@ fn test_workspace(id: &str, name: &str, root_path: String) -> WorkspaceConfig {
         additional_dirs: Vec::new(),
         trust_policy: None,
         default_provider_id: None,
+        workspace_type: WorkspaceType::Standard,
+        bot_id: None,
         temporary: false,
         pinned: false,
         created_at_ms: 0,
@@ -1447,6 +1449,8 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
         additional_dirs: Vec::new(),
         trust_policy: None,
         default_provider_id: None,
+        workspace_type: WorkspaceType::Standard,
+        bot_id: None,
         temporary: false,
         pinned: false,
         created_at_ms: 1,
@@ -2417,6 +2421,8 @@ async fn context_compacted_client_event_emits_deduplicated_notice() {
         additional_dirs: Vec::new(),
         trust_policy: None,
         default_provider_id: None,
+        workspace_type: WorkspaceType::Standard,
+        bot_id: None,
         temporary: false,
         pinned: false,
         created_at_ms: 1,
@@ -2552,6 +2558,8 @@ async fn continuing_conversation_dismisses_pending_artifact_review_while_explici
         additional_dirs: Vec::new(),
         trust_policy: None,
         default_provider_id: None,
+        workspace_type: WorkspaceType::Standard,
+        bot_id: None,
         temporary: false,
         pinned: false,
         created_at_ms: 1,
@@ -2835,6 +2843,8 @@ async fn turn_status_persists_completed_plan_and_clears_slot_on_next_turn() {
         additional_dirs: Vec::new(),
         trust_policy: None,
         default_provider_id: None,
+        workspace_type: WorkspaceType::Standard,
+        bot_id: None,
         temporary: false,
         pinned: false,
         created_at_ms: 1,
@@ -3093,6 +3103,8 @@ async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snap
         additional_dirs: Vec::new(),
         trust_policy: None,
         default_provider_id: None,
+        workspace_type: WorkspaceType::Standard,
+        bot_id: None,
         temporary: false,
         pinned: false,
         created_at_ms: 1,
@@ -3340,6 +3352,8 @@ async fn sync_provider_updates_identity_and_model_switch_serializes_before_turn(
         additional_dirs: Vec::new(),
         trust_policy: None,
         default_provider_id: None,
+        workspace_type: WorkspaceType::Standard,
+        bot_id: None,
         temporary: false,
         pinned: false,
         created_at_ms: 1,

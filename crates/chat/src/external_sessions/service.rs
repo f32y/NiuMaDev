@@ -988,6 +988,7 @@ fn build_existing_chat_index(
             include_archived: true,
             chat_type: None,
             parent_chat_id: None,
+            ..ChatListFilter::default()
         })
         .unwrap_or_default();
 

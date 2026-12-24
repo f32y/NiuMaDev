@@ -38,7 +38,9 @@ mod tests {
     use nmd_base::FieldPatch;
     use nmd_base::id::{ExternalChatId, ProviderId, WorkspaceId};
     use nmd_protocol::chat::{ToolCallStatus, ToolCallType, TranscriptItem};
-    use nmd_protocol::workspace::{ChatLifecycle, ExternalChatSource, ExternalChatSyncState};
+    use nmd_protocol::workspace::{
+        ChatLifecycle, ExternalChatSource, ExternalChatSyncState, WorkspaceType,
+    };
     use nmd_storage::Database;
     use nmd_storage::blob_store::BlobStore;
     use nmd_storage::external_db::{
@@ -63,6 +65,8 @@ mod tests {
             additional_dirs: Vec::new(),
             trust_policy: None,
             default_provider_id: None,
+            workspace_type: WorkspaceType::Standard,
+            bot_id: None,
             temporary: false,
             pinned: false,
             created_at_ms: 1_000,

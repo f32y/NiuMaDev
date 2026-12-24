@@ -3,8 +3,8 @@ use std::path::PathBuf;
 
 use nmd_base::FieldPatch;
 use nmd_base::id::{
-    ChatId, DeviceId, ExternalChatId, ProviderId, TerminalId, TerminalProfileId, TranscriptItemId,
-    WorkspaceId,
+    BotId, ChatId, DeviceId, ExternalChatId, ProviderId, TerminalId, TerminalProfileId,
+    TranscriptItemId, WorkspaceId,
 };
 use nmd_base::utils::is_false;
 use nmd_protocol::chat::{
@@ -13,7 +13,7 @@ use nmd_protocol::chat::{
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushType};
 use nmd_protocol::trust::{RepoScriptFileDigest, WorkspaceTrustPolicy};
-use nmd_protocol::workspace::{ChatLifecycle, ChatType, ExternalChatSource};
+use nmd_protocol::workspace::{ChatLifecycle, ChatType, ExternalChatSource, WorkspaceType};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +28,10 @@ pub struct WorkspaceConfig {
     pub trust_policy: Option<WorkspaceTrustPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_provider_id: Option<ProviderId>,
+    #[serde(default)]
+    pub workspace_type: WorkspaceType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<BotId>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub temporary: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -184,6 +188,7 @@ pub struct ChatRecordPatch {
 pub struct ChatListFilter {
     pub workspace_id: Option<WorkspaceId>,
     pub include_archived: bool,
+    pub include_bot_homes: bool,
     pub chat_type: Option<ChatType>,
     pub parent_chat_id: Option<ChatId>,
 }

@@ -1380,6 +1380,7 @@ mod path_normalization_tests {
         use nmd_protocol::trust::{
             RepoScriptApprovalMode, WorkspaceTrustPolicy, WorkspaceTrustPrepareResult,
         };
+        use nmd_protocol::workspace::WorkspaceType;
         use nmd_storage::records::WorkspaceConfig;
         use tempfile::TempDir;
 
@@ -1409,6 +1410,8 @@ mod path_normalization_tests {
             additional_dirs: Vec::new(),
             trust_policy: Some(WorkspaceTrustPolicy::PreTrust),
             default_provider_id: None,
+            workspace_type: WorkspaceType::Standard,
+            bot_id: None,
             temporary: false,
             pinned: false,
             created_at_ms: 1,

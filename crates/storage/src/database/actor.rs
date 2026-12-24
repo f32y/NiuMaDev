@@ -842,6 +842,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use nmd_base::id::{ChatId, WorkspaceId};
+    use nmd_protocol::workspace::WorkspaceType;
     use tempfile::tempdir;
     use tokio::time;
 
@@ -862,6 +863,8 @@ mod tests {
             additional_dirs: Vec::new(),
             trust_policy: None,
             default_provider_id: None,
+            workspace_type: WorkspaceType::Standard,
+            bot_id: None,
             temporary: false,
             pinned: false,
             created_at_ms: 1,

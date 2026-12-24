@@ -150,7 +150,9 @@ pub(super) fn delete_search_docs_for_temporary_workspaces(
         "DELETE FROM transcript_search_docs
          WHERE chat_id IN (
            SELECT chat_id FROM chats
-           WHERE workspace_id IN (SELECT id FROM workspaces WHERE temporary = 1)
+           WHERE workspace_id IN (
+             SELECT id FROM workspaces WHERE temporary = 1 AND workspace_type = 'standard'
+           )
          )",
     )?
     .execute([])?;
@@ -301,7 +303,7 @@ fn search_workspaces(
     let mut stmt = conn.prepare_cached(
         "SELECT id, name, root_path
          FROM workspaces
-         WHERE removed_at_ms IS NULL
+         WHERE removed_at_ms IS NULL AND workspace_type = 'standard'
          ORDER BY sort_order ASC, created_at_ms ASC",
     )?;
 

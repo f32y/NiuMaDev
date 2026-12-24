@@ -15,7 +15,7 @@ use nmd_protocol::chat::{
     QuestionAnswerRequestType, ToolCallItem, ToolCallStatus, ToolCallType, TranscriptItem,
     TurnOutcome, TurnStatusItem, UserMessageItem,
 };
-use nmd_protocol::workspace::ChatLifecycle;
+use nmd_protocol::workspace::{ChatLifecycle, WorkspaceType};
 use nmd_remote::RemoteHostService;
 use nmd_remote_core::protocol::RemoteHostConfigPatch;
 use nmd_storage::Database;
@@ -108,6 +108,8 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
             additional_dirs: Vec::new(),
             trust_policy: None,
             default_provider_id: Some(provider.id.clone()),
+            workspace_type: WorkspaceType::Standard,
+            bot_id: None,
             temporary: false,
             pinned: false,
             created_at_ms: 100,
@@ -121,6 +123,8 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
             additional_dirs: Vec::new(),
             trust_policy: None,
             default_provider_id: Some(provider.id.clone()),
+            workspace_type: WorkspaceType::Standard,
+            bot_id: None,
             temporary: true,
             pinned: false,
             created_at_ms: 110,

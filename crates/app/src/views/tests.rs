@@ -60,7 +60,7 @@ use nmd_protocol::terminal::{
     TerminalPreferencesPatch, TerminalProfile, TerminalProfileIcon, TerminalProfileSource,
 };
 use nmd_protocol::trust::{WorkspaceTrustPolicy, WorkspaceTrustPrepareResult};
-use nmd_protocol::workspace::{ChatLifecycle, ChatType};
+use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
 use nmd_storage::Database;
 use nmd_storage::mcp::{
     McpManagedLaunch, McpServerConfig, McpServerScope, McpSharedIdleShutdown, McpTransportConfig,
@@ -1128,6 +1128,8 @@ async fn find_in_chat_shortcut_opens_find_bar_and_loads_earlier_history_matches(
                     additional_dirs: Vec::new(),
                     trust_policy: None,
                     default_provider_id: None,
+                    workspace_type: WorkspaceType::Standard,
+                    bot_id: None,
                     temporary: false,
                     pinned: false,
                     created_at_ms: 1_000,
@@ -9797,6 +9799,8 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
                 additional_dirs: Vec::new(),
                 trust_policy: None,
                 default_provider_id: None,
+                workspace_type: WorkspaceType::Standard,
+                bot_id: None,
                 temporary: false,
                 pinned: false,
                 created_at_ms: now,
@@ -21335,6 +21339,8 @@ async fn onboarding_fresh_vs_existing_user_hydration(cx: &mut TestAppContext) {
         additional_dirs: Vec::new(),
         trust_policy: None,
         default_provider_id: None,
+        workspace_type: WorkspaceType::Standard,
+        bot_id: None,
         temporary: false,
         pinned: false,
         created_at_ms: 1,
@@ -27975,6 +27981,8 @@ async fn composer_up_down_recalls_chat_history_preserves_draft_and_avoids_comple
                     additional_dirs: Vec::new(),
                     trust_policy: None,
                     default_provider_id: None,
+                    workspace_type: WorkspaceType::Standard,
+                    bot_id: None,
                     temporary: false,
                     pinned: false,
                     created_at_ms: 1_000,
@@ -28279,6 +28287,8 @@ async fn side_chat_up_down_recalls_prompt_history_and_restores_draft(cx: &mut Te
                     additional_dirs: Vec::new(),
                     trust_policy: None,
                     default_provider_id: None,
+                    workspace_type: WorkspaceType::Standard,
+                    bot_id: None,
                     temporary: false,
                     pinned: false,
                     created_at_ms: 1_000,

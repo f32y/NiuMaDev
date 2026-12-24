@@ -32,6 +32,7 @@ use nmd_protocol::chat::{
     ChatPhase, QuestionPromptDeliveryMode, QuestionPromptSource, QueuePauseReason, RewindScope,
     SlashCommandType, ToolCallStatus, ToolDiffChangeType, TranscriptItem, TurnOutcome,
 };
+use nmd_protocol::workspace::WorkspaceType;
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
@@ -3028,6 +3029,8 @@ async fn codex_forwards_workspace_additional_dirs_to_thread_and_sandbox_policy()
         ],
         trust_policy: None,
         default_provider_id: None,
+        workspace_type: WorkspaceType::Standard,
+        bot_id: None,
         temporary: false,
         pinned: false,
         created_at_ms: 1,
@@ -3179,6 +3182,8 @@ async fn codex_sticky_thought_level_persists_across_switches_chats_and_invalidat
         additional_dirs: Vec::new(),
         trust_policy: None,
         default_provider_id: None,
+        workspace_type: WorkspaceType::Standard,
+        bot_id: None,
         temporary: false,
         pinned: false,
         created_at_ms: 1,

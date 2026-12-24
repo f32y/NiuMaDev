@@ -7,6 +7,7 @@ use std::time::Duration;
 use nmd_base::FieldPatch;
 use nmd_base::id::WorkspaceId;
 use nmd_chat::runtime::{ChatRuntime, ChatRuntimeConfig};
+use nmd_protocol::workspace::WorkspaceType;
 use nmd_remote::{
     ClientHostEvent, ClientIdentityMeta, ClientSecretStore, HostConnectionState, NetworkPreference,
     PairedHostStore, RemoteHostClient, RemoteHostService, pair_with_uri,
@@ -48,6 +49,8 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
         additional_dirs: Vec::new(),
         trust_policy: None,
         default_provider_id: Some(provider.id.clone()),
+        workspace_type: WorkspaceType::Standard,
+        bot_id: None,
         temporary: false,
         pinned: false,
         created_at_ms: 100,
@@ -784,6 +787,8 @@ async fn v3_queue_rpc_replay_covers_errors_reorder_fallback_and_edit_clear() {
         additional_dirs: Vec::new(),
         trust_policy: None,
         default_provider_id: Some(provider.id.clone()),
+        workspace_type: WorkspaceType::Standard,
+        bot_id: None,
         temporary: false,
         pinned: false,
         created_at_ms: 100,

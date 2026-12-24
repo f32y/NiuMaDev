@@ -417,6 +417,7 @@ fn hydrate_shell_state_from_db(
         include_archived: false,
         chat_type: Some(ChatType::Main),
         parent_chat_id: None,
+        ..ChatListFilter::default()
     })?;
 
     let terminals = db.list_terminals()?;
@@ -1535,6 +1536,7 @@ impl AppRuntime {
                     include_archived: false,
                     chat_type: Some(ChatType::Main),
                     parent_chat_id: None,
+                    ..ChatListFilter::default()
                 })?;
 
                 let terminals = rx.list_workspace_terminals(&ws_write.id)?;

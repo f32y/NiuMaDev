@@ -26,6 +26,7 @@ use nmd_protocol::chat::{
     ChatPhase, FileReference, FileReferenceType, PermissionOptionType, QueuePauseReason,
     RewindScope, SlashCommandType, ToolCallStatus, ToolDiffChangeType, TranscriptItem, TurnOutcome,
 };
+use nmd_protocol::workspace::WorkspaceType;
 use nmd_storage::blob_store::{BlobStore, MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGE_BLOB_BYTES};
 use nmd_storage::provider::{ClaudeProviderOptions, ProviderConfig, ProviderOptions};
 use nmd_storage::records::WorkspaceConfig;
@@ -1942,6 +1943,8 @@ async fn claude_forwards_workspace_additional_dirs_across_lifecycle_and_rewind()
                 ],
                 trust_policy: None,
                 default_provider_id: None,
+                workspace_type: WorkspaceType::Standard,
+                bot_id: None,
                 temporary: false,
                 pinned: false,
                 created_at_ms: 1,

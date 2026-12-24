@@ -1,9 +1,11 @@
 pub use self::actor::{CoalesceKey, Database};
+pub use self::bots::{DEFAULT_BOT_AUTOMATION_RUNS_RETENTION, DEFAULT_BOT_MEMORY_HISTORY_RETENTION};
 pub use self::workspaces::{TemporaryWorkspacePurge, normalize_workspace_path_key};
 
 mod actor;
 mod app_state;
 mod background_tasks;
+mod bots;
 mod chats;
 mod external_cache;
 mod mcp;
@@ -259,7 +261,9 @@ impl<'conn> DbRead<'conn> {
     pub fn get_storage_stats(&self) -> Result<StorageStats, StorageError> {
         let workspace_count: i64 = self
             .raw()
-            .prepare_cached("SELECT COUNT(*) FROM workspaces WHERE removed_at_ms IS NULL")?
+            .prepare_cached(
+                "SELECT COUNT(*) FROM workspaces WHERE removed_at_ms IS NULL AND workspace_type = 'standard'",
+            )?
             .query_row([], |row| row.get(0))?;
 
         let open_chat_count: i64 = self

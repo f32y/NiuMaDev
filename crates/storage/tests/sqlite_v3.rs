@@ -17,7 +17,7 @@ use nmd_protocol::chat::{
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderType};
 use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushType};
 use nmd_protocol::trust::{RepoScriptFileDigest, WorkspaceTrustPolicy};
-use nmd_protocol::workspace::{ChatLifecycle, ChatType, ExternalChatSource};
+use nmd_protocol::workspace::{ChatLifecycle, ChatType, ExternalChatSource, WorkspaceType};
 use nmd_storage::mcp::{
     McpKeyValueEntry, McpManagedLaunch, McpServerConfig, McpServerScope, McpTransportConfig,
 };
@@ -98,6 +98,8 @@ fn make_workspace(id: &str, path: &str, default_provider: Option<&str>) -> Works
         additional_dirs: vec!["/extra/dir".to_string()],
         trust_policy: Some(WorkspaceTrustPolicy::PreTrust),
         default_provider_id: default_provider.map(ProviderId::from),
+        workspace_type: WorkspaceType::Standard,
+        bot_id: None,
         temporary: false,
         pinned: false,
         created_at_ms: 100,

@@ -111,6 +111,14 @@ define_id!(DeviceId);
 
 define_id!(ClientId);
 
+define_id!(BotId);
+
+define_id!(BotItemId);
+
+define_id!(BotAutomationId);
+
+define_id!(BotAutomationRunId);
+
 pub fn is_valid_sha256_hex(value: &str) -> bool {
     value.len() == 64
         && value

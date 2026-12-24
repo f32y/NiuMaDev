@@ -1911,6 +1911,7 @@ mod tests {
 
     #[tokio::test]
     async fn attach_chat_preserves_live_chat_and_lifecycle_state_prunes_cleanly() {
+        use nmd_protocol::workspace::WorkspaceType;
         use nmd_storage::records::WorkspaceConfig;
         use tempfile::TempDir;
 
@@ -1930,6 +1931,8 @@ mod tests {
             additional_dirs: Vec::new(),
             trust_policy: Default::default(),
             default_provider_id: None,
+            workspace_type: WorkspaceType::Standard,
+            bot_id: None,
             temporary: false,
             pinned: false,
             created_at_ms: 1,

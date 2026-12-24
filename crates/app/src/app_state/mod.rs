@@ -55,7 +55,7 @@ use nmd_protocol::state::FrameRateLimit;
 use nmd_protocol::terminal::TerminalProfile;
 use nmd_protocol::theme::ThemeAppearance;
 use nmd_protocol::token_usage::{TokenUsageSnapshot, TokenUsageStatus};
-use nmd_protocol::workspace::ExternalChatSyncStatus;
+use nmd_protocol::workspace::{ExternalChatSyncStatus, WorkspaceType};
 use nmd_storage::mcp::McpServerConfig;
 use nmd_storage::preferences::{
     AppPreferences, AppPreferencesPatch, LocalePreference, ThemePreference,
@@ -1708,6 +1708,8 @@ impl AppState {
                 additional_dirs: Vec::new(),
                 trust_policy: None,
                 default_provider_id: None,
+                workspace_type: WorkspaceType::Standard,
+                bot_id: None,
                 temporary,
                 pinned: false,
                 created_at_ms: now,

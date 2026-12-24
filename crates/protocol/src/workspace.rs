@@ -60,6 +60,34 @@ impl ChatLifecycle {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceType {
+    #[default]
+    Standard,
+    BotHome,
+}
+
+impl WorkspaceType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::BotHome => "bot_home",
+        }
+    }
+
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw {
+            Some("bot_home") => Self::BotHome,
+            _ => Self::Standard,
+        }
+    }
+
+    pub const fn is_bot_home(self) -> bool {
+        matches!(self, Self::BotHome)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ChatType {
     #[default]

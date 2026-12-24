@@ -4,6 +4,7 @@ use nmd_base::FieldPatch;
 use nmd_base::id::{BackgroundTaskId, ExternalChatId};
 use nmd_chat::load_background_task_output_blocking;
 use nmd_protocol::chat::{BackgroundTask, ConfigSelectOption};
+use nmd_protocol::workspace::WorkspaceType;
 use nmd_storage::provider::{
     AcpProviderOptions, AntigravityProviderOptions, ProviderModelSettings, ProviderOptions,
 };
@@ -345,6 +346,8 @@ async fn startup_model_switch_failure_aborts_explicit_and_default_models_but_tol
         additional_dirs: Vec::new(),
         trust_policy: None,
         default_provider_id: None,
+        workspace_type: WorkspaceType::Standard,
+        bot_id: None,
         temporary: false,
         pinned: false,
         created_at_ms: 1,
@@ -712,6 +715,8 @@ async fn startup_preserves_prestart_thought_level_when_provider_has_default_mode
         additional_dirs: Vec::new(),
         trust_policy: None,
         default_provider_id: None,
+        workspace_type: WorkspaceType::Standard,
+        bot_id: None,
         temporary: false,
         pinned: false,
         created_at_ms: 1,
@@ -1039,6 +1044,8 @@ async fn startup_forces_claude_placeholder_effort_sync_and_preserves_custom_acp_
         additional_dirs: Vec::new(),
         trust_policy: None,
         default_provider_id: None,
+        workspace_type: WorkspaceType::Standard,
+        bot_id: None,
         temporary: false,
         pinned: false,
         created_at_ms: 1,
@@ -1302,6 +1309,8 @@ fn open_at_migrates_legacy_niumadev_sqlite() {
                     additional_dirs: Vec::new(),
                     trust_policy: None,
                     default_provider_id: None,
+                    workspace_type: WorkspaceType::Standard,
+                    bot_id: None,
                     temporary: false,
                     pinned: false,
                     created_at_ms: 1,
@@ -1352,6 +1361,8 @@ fn open_at_keeps_existing_nmd_sqlite_when_legacy_also_exists() {
                     additional_dirs: Vec::new(),
                     trust_policy: None,
                     default_provider_id: None,
+                    workspace_type: WorkspaceType::Standard,
+                    bot_id: None,
                     temporary: false,
                     pinned: false,
                     created_at_ms: 1,
@@ -1520,6 +1531,8 @@ async fn foreground_runtime_chat_ops_execute_on_tokio_without_main_thread_runtim
         root_path: temp.path().to_string_lossy().into_owned(),
         additional_dirs: Vec::new(),
         trust_policy: None,
+        workspace_type: WorkspaceType::Standard,
+        bot_id: None,
         pinned: false,
         temporary: false,
         default_provider_id: None,
@@ -1677,6 +1690,8 @@ async fn desktop_queue_ops_map_not_found_and_validation_errors(cx: &mut gpui::Te
         root_path: temp.path().to_string_lossy().into_owned(),
         additional_dirs: Vec::new(),
         trust_policy: None,
+        workspace_type: WorkspaceType::Standard,
+        bot_id: None,
         pinned: false,
         temporary: false,
         default_provider_id: None,

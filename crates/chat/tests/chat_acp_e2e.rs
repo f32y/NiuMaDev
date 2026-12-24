@@ -37,6 +37,7 @@ use nmd_protocol::chat::{
     AssistantMessageItem, ChatPhase, ContextUsage, PermissionOptionType, QueuePauseReason,
     TranscriptItem, TurnOutcome, ViewOp, ViewSlotPatch, ViewSlots,
 };
+use nmd_protocol::workspace::WorkspaceType;
 use nmd_storage::html_render_store::HtmlRenderStore;
 use nmd_storage::provider::{AntigravityProviderOptions, ProviderConfig, ProviderOptions};
 use nmd_storage::records::WorkspaceConfig;
@@ -2796,6 +2797,8 @@ async fn acp_forwards_workspace_additional_dirs_when_advertised_and_omits_otherw
                 ],
                 trust_policy: None,
                 default_provider_id: None,
+                workspace_type: WorkspaceType::Standard,
+                bot_id: None,
                 temporary: false,
                 pinned: false,
                 created_at_ms: 1,

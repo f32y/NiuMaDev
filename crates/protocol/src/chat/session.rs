@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::transcript::{BlobRef, FileReference, TurnOutcome};
+use crate::bot::BotSessionMeta;
 use crate::provider::ProviderType;
 use crate::workspace::ExternalChatSource;
 
@@ -64,6 +65,8 @@ pub struct ChatBackendMeta {
     pub last_turn_metrics: Option<ChatTurnMetrics>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_import: Option<ExternalImportMeta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_session: Option<BotSessionMeta>,
 }
 
 impl ChatBackendMeta {
@@ -72,6 +75,7 @@ impl ChatBackendMeta {
             && self.pending_native_fork.is_none()
             && self.last_turn_metrics.is_none()
             && self.external_import.is_none()
+            && self.bot_session.is_none()
     }
 }
 

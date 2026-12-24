@@ -9,6 +9,7 @@ use nmd_base::id::{ProviderId, WorkspaceId};
 use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::runtime::{AgentClientFactory, ChatRuntime, ChatRuntimeConfig};
 use nmd_protocol::chat::{ChatPhase, TranscriptItem, ViewSlots};
+use nmd_protocol::workspace::WorkspaceType;
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
@@ -58,6 +59,8 @@ pub async fn start_runtime_env(
         additional_dirs: Vec::new(),
         trust_policy: None,
         default_provider_id: default_provider_id.map(ProviderId::from),
+        workspace_type: WorkspaceType::Standard,
+        bot_id: None,
         temporary: false,
         pinned: false,
         created_at_ms: 1,

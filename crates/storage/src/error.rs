@@ -26,6 +26,10 @@ pub enum StorageError {
     Json(#[from] JsonError),
     #[error("invalid storage input: {0}")]
     InvalidInput(String),
+    #[error("storage version conflict: {0}")]
+    Conflict(String),
+    #[error("storage record not found: {0}")]
+    NotFound(String),
     #[error("secret encryption failed: {0}")]
     Crypto(String),
     #[error("incompatible database schema: {0}")]
@@ -43,6 +47,14 @@ impl StorageError {
                 ..
             }
         )
+    }
+
+    pub fn is_conflict(&self) -> bool {
+        matches!(self, Self::Conflict(_))
+    }
+
+    pub fn is_not_found(&self) -> bool {
+        matches!(self, Self::NotFound(_))
     }
 }
 

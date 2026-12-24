@@ -4,7 +4,7 @@ use nmd_protocol::chat::{
     TurnStatusItem, UserMessageItem,
 };
 use nmd_protocol::provider::ProviderType;
-use nmd_protocol::workspace::{ChatLifecycle, ChatType};
+use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
 use nmd_storage::Database;
 use nmd_storage::records::{
     ChatDeleteOptions, ChatRecord, GlobalSearchQuery, GlobalSearchScope, SearchMatchSource,
@@ -21,6 +21,8 @@ fn make_workspace(id: &str, name: &str, path: &str, ts: u64) -> WorkspaceConfig 
         additional_dirs: Vec::new(),
         trust_policy: None,
         default_provider_id: None,
+        workspace_type: WorkspaceType::Standard,
+        bot_id: None,
         temporary: false,
         pinned: false,
         created_at_ms: ts,

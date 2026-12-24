@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::StorageError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 12;
+pub const CURRENT_SCHEMA_VERSION: u32 = 13;
 
 pub const SEARCH_INDEX_BACKFILL_STATE_KEY: &str = "search_index_backfill_v1";
 
@@ -30,6 +30,12 @@ const REQUIRED_CORE_TABLES: &[&str] = &[
     "external_chat_cache",
     "remote_host_config",
     "remote_paired_devices",
+    "bots",
+    "bot_items",
+    "bot_item_events",
+    "bot_automations",
+    "bot_automation_runs",
+    "bot_memory_history",
 ];
 
 const V3_BASELINE_SCHEMA_SQL: &str = r#"
@@ -77,6 +83,8 @@ CREATE TABLE workspaces (
   additional_dirs_json TEXT NOT NULL DEFAULT '[]',
   trust_policy         TEXT CHECK (trust_policy IS NULL OR trust_policy IN ('pre-trust', 'agent-asks')),
   default_provider_id  TEXT REFERENCES providers(id) ON DELETE SET NULL,
+  workspace_type       TEXT NOT NULL DEFAULT 'standard' CHECK (workspace_type IN ('standard', 'bot_home')),
+  bot_id               TEXT,
   temporary            INTEGER NOT NULL DEFAULT 0 CHECK (temporary IN (0, 1)),
   pinned               INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
   sort_order           INTEGER NOT NULL DEFAULT 0,
@@ -429,6 +437,125 @@ WHEN old.search_text != new.search_text BEGIN
 END;
 "#;
 
+const V12_TO_V13_BOT_TABLES_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS bots (
+  id                     TEXT PRIMARY KEY,
+  name                   TEXT NOT NULL,
+  slug                   TEXT NOT NULL UNIQUE,
+  workspace_id           TEXT NOT NULL UNIQUE REFERENCES workspaces(id) ON DELETE CASCADE,
+  provider_id            TEXT NOT NULL REFERENCES providers(id) ON DELETE RESTRICT,
+  model_override         TEXT,
+  thought_level_override TEXT,
+  permission_mode        TEXT,
+  avatar_emoji           TEXT,
+  avatar_color           TEXT,
+  home_chat_id           TEXT REFERENCES chats(chat_id) ON DELETE SET NULL,
+  first_run              INTEGER NOT NULL DEFAULT 1 CHECK (first_run IN (0, 1)),
+  paused                 INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1)),
+  sort_order             INTEGER NOT NULL DEFAULT 0,
+  config_json            TEXT NOT NULL DEFAULT '{}',
+  created_at_ms          INTEGER NOT NULL,
+  updated_at_ms          INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_bots_sort
+  ON bots(sort_order ASC, created_at_ms ASC);
+
+CREATE TABLE IF NOT EXISTS bot_items (
+  id                TEXT PRIMARY KEY,
+  bot_id            TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+  number            INTEGER NOT NULL,
+  origin_chat_id    TEXT REFERENCES chats(chat_id) ON DELETE SET NULL,
+  title             TEXT NOT NULL,
+  description       TEXT NOT NULL DEFAULT '',
+  done_means        TEXT NOT NULL DEFAULT '',
+  status            TEXT NOT NULL CHECK (status IN ('planned', 'working', 'waiting', 'needs_you', 'done', 'canceled')),
+  wait_note         TEXT,
+  question_json     TEXT,
+  links_json        TEXT NOT NULL DEFAULT '[]',
+  version           INTEGER NOT NULL DEFAULT 1,
+  last_activity_ms  INTEGER NOT NULL,
+  created_at_ms     INTEGER NOT NULL,
+  updated_at_ms     INTEGER NOT NULL,
+  UNIQUE (bot_id, number)
+);
+
+CREATE INDEX IF NOT EXISTS idx_bot_items_bot_status
+  ON bot_items(bot_id, status, updated_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS bot_item_events (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id       TEXT NOT NULL REFERENCES bot_items(id) ON DELETE CASCADE,
+  event_type    TEXT NOT NULL,
+  actor_type    TEXT NOT NULL CHECK (actor_type IN ('owner', 'bot', 'system')),
+  payload_json  TEXT NOT NULL DEFAULT '{}',
+  created_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_bot_item_events_item
+  ON bot_item_events(item_id, id ASC);
+
+CREATE TABLE IF NOT EXISTS bot_automations (
+  id                       TEXT PRIMARY KEY,
+  bot_id                   TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+  name                     TEXT NOT NULL,
+  prompt                   TEXT NOT NULL,
+  schedule_json            TEXT NOT NULL,
+  timezone                 TEXT,
+  target_mode_json         TEXT NOT NULL,
+  precheck_json            TEXT,
+  enabled                  INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  once                     INTEGER NOT NULL DEFAULT 0 CHECK (once IN (0, 1)),
+  missed_run_grace_ms      INTEGER NOT NULL DEFAULT 1800000,
+  next_run_at_ms           INTEGER,
+  last_run_at_ms           INTEGER,
+  created_at_ms            INTEGER NOT NULL,
+  updated_at_ms            INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_bot_automations_due
+  ON bot_automations(enabled, next_run_at_ms ASC);
+
+CREATE INDEX IF NOT EXISTS idx_bot_automations_bot
+  ON bot_automations(bot_id, created_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS bot_automation_runs (
+  id                 TEXT PRIMARY KEY,
+  automation_id      TEXT NOT NULL REFERENCES bot_automations(id) ON DELETE CASCADE,
+  bot_id             TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+  trigger_type       TEXT NOT NULL CHECK (trigger_type IN ('scheduled', 'manual', 'catch_up')),
+  status             TEXT NOT NULL,
+  scheduled_for_ms   INTEGER NOT NULL,
+  started_at_ms      INTEGER,
+  finished_at_ms     INTEGER,
+  chat_id            TEXT REFERENCES chats(chat_id) ON DELETE SET NULL,
+  precheck_json      TEXT,
+  summary_text       TEXT,
+  error_text         TEXT,
+  created_at_ms      INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_bot_automation_runs_auto
+  ON bot_automation_runs(automation_id, created_at_ms DESC);
+
+CREATE INDEX IF NOT EXISTS idx_bot_automation_runs_bot
+  ON bot_automation_runs(bot_id, created_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS bot_memory_history (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  bot_id         TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+  author_type    TEXT NOT NULL CHECK (author_type IN ('owner', 'bot', 'system')),
+  author_chat_id TEXT,
+  summary        TEXT NOT NULL,
+  before_text    TEXT NOT NULL,
+  after_text     TEXT NOT NULL,
+  created_at_ms  INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_bot_memory_history_bot
+  ON bot_memory_history(bot_id, id DESC);
+"#;
+
 const V7_TO_V8_MIGRATION_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS transcript_search_docs (
   doc_id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -608,6 +735,12 @@ const MIGRATIONS: &[MigrationStep] = &[
         disable_foreign_keys: false,
         apply: apply_v11_to_v12_migration,
     },
+    MigrationStep {
+        from_version: 12,
+        target_version: 13,
+        disable_foreign_keys: false,
+        apply: apply_v12_to_v13_migration,
+    },
 ];
 
 pub(crate) fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
@@ -731,6 +864,7 @@ fn run_transaction(
 
 fn apply_baseline_schema(conn: &Connection) -> Result<(), StorageError> {
     conn.execute_batch(V3_BASELINE_SCHEMA_SQL)?;
+    conn.execute_batch(V12_TO_V13_BOT_TABLES_SQL)?;
     conn.pragma_update(None, "user_version", i64::from(CURRENT_SCHEMA_VERSION))?;
 
     Ok(())
@@ -957,6 +1091,22 @@ fn apply_v11_to_v12_migration(conn: &Connection) -> Result<(), StorageError> {
     if !has_column(conn, "workspaces", "removed_at_ms")? {
         conn.execute_batch("ALTER TABLE workspaces ADD COLUMN removed_at_ms INTEGER;")?;
     }
+
+    Ok(())
+}
+
+fn apply_v12_to_v13_migration(conn: &Connection) -> Result<(), StorageError> {
+    if !has_column(conn, "workspaces", "workspace_type")? {
+        conn.execute_batch(
+            "ALTER TABLE workspaces ADD COLUMN workspace_type TEXT NOT NULL DEFAULT 'standard' CHECK (workspace_type IN ('standard', 'bot_home'));",
+        )?;
+    }
+
+    if !has_column(conn, "workspaces", "bot_id")? {
+        conn.execute_batch("ALTER TABLE workspaces ADD COLUMN bot_id TEXT;")?;
+    }
+
+    conn.execute_batch(V12_TO_V13_BOT_TABLES_SQL)?;
 
     Ok(())
 }

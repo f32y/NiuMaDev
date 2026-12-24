@@ -12,6 +12,7 @@ use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use nmd_base::id::ProviderId;
 use nmd_protocol::provider::{ModelOptionDescriptor, ProviderApiProtocol};
+use nmd_protocol::workspace::WorkspaceType;
 use nmd_storage::provider::{
     AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
     DshProviderOptions, ProviderApiConfig, ProviderConfig, ProviderEnvVar, ProviderOptions,
@@ -821,6 +822,8 @@ async fn runtime_refresh_uses_endpoint_falls_back_on_404_and_preserves_cache_acr
                 additional_dirs: Vec::new(),
                 trust_policy: None,
                 default_provider_id: Some(provider_ok.id.clone()),
+                workspace_type: WorkspaceType::Standard,
+                bot_id: None,
                 temporary: false,
                 pinned: false,
                 created_at_ms: 0,
