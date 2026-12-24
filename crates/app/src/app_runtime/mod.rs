@@ -20,7 +20,7 @@ use std::time::Duration;
 use std::{fs, result};
 
 use anyhow::{Context as _, Result};
-use gpui::{App, AsyncApp, BackgroundExecutor, Global};
+use gpui::{App, AppContext, AsyncApp, BackgroundExecutor, Global};
 use gpui_tokio::Tokio;
 use nmd_base::FieldPatch;
 use nmd_base::error::DomainErrorCode;
@@ -272,7 +272,7 @@ fn spawn_bg<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
     on_result: impl FnOnce(T, &mut AsyncApp) + 'static,
 ) {
-    let task = cx.background_executor().spawn(async move { work() });
+    let task = cx.background_spawn(async move { work() });
 
     cx.spawn(async move |cx| {
         on_result(task.await, cx);

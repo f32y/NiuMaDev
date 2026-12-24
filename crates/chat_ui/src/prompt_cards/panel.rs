@@ -7,9 +7,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, Window,
-    div, px,
+    AnyElement, App, AppContext, Context, EventEmitter, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Pixels, Render, SharedString, Styled, Subscription,
+    Task, Window, div, px,
 };
 use nmd_base::id::SubagentId;
 use nmd_i18n::{UiLocale, tr};
@@ -534,8 +534,7 @@ impl PromptCardsPanel {
 
         let task = cx.spawn(async move |this, cx| {
             let parsed = cx
-                .background_executor()
-                .spawn(async move {
+                .background_spawn(async move {
                     let mut blocks = HashMap::with_capacity(inputs.len());
 
                     for (field_id, text) in inputs {

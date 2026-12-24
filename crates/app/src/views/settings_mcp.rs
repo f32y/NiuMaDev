@@ -799,8 +799,9 @@ impl McpSettingsPanel {
 
         cx.spawn(async move |this, cx| {
             let parsed = cx
-                .background_executor()
-                .spawn(async move { parse_mcp_config_json(&raw, scope, workspace_id, now) })
+                .background_spawn(
+                    async move { parse_mcp_config_json(&raw, scope, workspace_id, now) },
+                )
                 .await;
 
             let _ = this.update(cx, |this, cx| {

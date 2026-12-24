@@ -140,7 +140,7 @@ impl CustomThemesSection {
             }],
             cx,
             move |_this, path, cx| {
-                let import_task = cx.background_executor().spawn(async move {
+                let import_task = cx.background_spawn(async move {
                     let raw = fs::read_to_string(&path).map_err(|err| err.to_string())?;
 
                     bridge
@@ -190,9 +190,9 @@ impl CustomThemesSection {
 
         let bridge = self.store.read(cx).runtime().clone();
 
-        let import_task = cx
-            .background_executor()
-            .spawn(async move { bridge.import_custom_theme(&raw).map_err(|e| e.to_string()) });
+        let import_task = cx.background_spawn(async move {
+            bridge.import_custom_theme(&raw).map_err(|e| e.to_string())
+        });
 
         cx.spawn(async move |weak, cx| {
             let result = import_task.await;
@@ -296,7 +296,7 @@ impl CustomThemesSection {
                 .on_click(move |_event, _window, cx| {
                     let dir = themes_dir.clone();
 
-                    let create_task = cx.background_executor().spawn(async move {
+                    let create_task = cx.background_spawn(async move {
                         let _ = fs::create_dir_all(&dir);
 
                         dir
@@ -320,9 +320,8 @@ impl CustomThemesSection {
                         let bridge = this.store.read(cx).runtime().clone();
                         let store = this.store.clone();
 
-                        let list_task = cx
-                            .background_executor()
-                            .spawn(async move { bridge.list_custom_themes() });
+                        let list_task =
+                            cx.background_spawn(async move { bridge.list_custom_themes() });
 
                         cx.spawn(async move |_weak, cx| {
                             let themes = list_task.await;
@@ -434,7 +433,7 @@ impl CustomThemesSection {
                                     let delete_id = theme_id.clone();
                                     let deleted_name = theme_name.clone();
 
-                                    let delete_task = cx.background_executor().spawn({
+                                    let delete_task = cx.background_spawn({
                                         let delete_id = delete_id.clone();
 
                                         async move {

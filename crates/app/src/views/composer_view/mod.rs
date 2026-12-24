@@ -812,8 +812,7 @@ impl ComposerView {
 
         cx.spawn(async move |this, cx| {
             let (loaded, missing) = cx
-                .background_executor()
-                .spawn(async move {
+                .background_spawn(async move {
                     let mut loaded = Vec::new();
                     let mut missing = HashSet::new();
 

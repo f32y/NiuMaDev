@@ -19,8 +19,8 @@ use std::{fs, mem, process};
 use futures::StreamExt as _;
 use futures::channel::{mpsc, oneshot};
 use gpui::{
-    AnyWindowHandle, App, BorrowAppContext, EntityId, Global, Hsla, NativeView, Rgba, SharedString,
-    Task, WeakEntity,
+    AnyWindowHandle, App, AppContext, BorrowAppContext, EntityId, Global, Hsla, NativeView, Rgba,
+    SharedString, Task, WeakEntity,
 };
 use nmd_base::id::{ChatId, HtmlRenderId};
 use nmd_base::time::now_ms;
@@ -832,7 +832,7 @@ pub fn open_html_preview(
         });
     }
 
-    let bg_task = cx.background_executor().spawn(async move {
+    let bg_task = cx.background_spawn(async move {
         let prepared = prepare_html_payload_off_thread(&source, loader.as_ref());
         let backend_ready = ActiveWebViewBackend::prepare_off_thread(temp_dir.as_deref());
 

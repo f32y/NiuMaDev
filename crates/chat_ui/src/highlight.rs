@@ -15,8 +15,8 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 use gpui::{
-    App, EntityId, FontStyle, FontWeight, HighlightStyle, Hsla, Rgba, SharedString, Task,
-    WeakEntity,
+    App, AppContext, EntityId, FontStyle, FontWeight, HighlightStyle, Hsla, Rgba, SharedString,
+    Task, WeakEntity,
 };
 use nmd_ui::Theme;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -907,7 +907,7 @@ fn spawn_highlight_batch(
 
     let guard = HighlightInFlightBatchGuard::new(generation, queued_keys);
 
-    let bg_task = cx.background_executor().spawn(async move {
+    let bg_task = cx.background_spawn(async move {
         let engine = HIGHLIGHT_ENGINE.get_or_init(HighlightEngine::load);
 
         let mut finished = Vec::with_capacity(queued.len());

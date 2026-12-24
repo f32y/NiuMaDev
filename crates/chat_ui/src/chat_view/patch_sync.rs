@@ -4,7 +4,7 @@ use std::mem;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{AnyWindowHandle, Context, FollowMode, SharedString};
+use gpui::{AnyWindowHandle, AppContext, Context, FollowMode, SharedString};
 use nmd_base::id::{BackgroundTaskId, TranscriptItemId};
 use nmd_chat_core::truncate_preview_text;
 use nmd_protocol::chat::{
@@ -454,9 +454,8 @@ impl ChatView {
 
         let owned_parts: Vec<String> = parts.into_iter().map(str::to_owned).collect();
 
-        let bg_task = cx
-            .background_executor()
-            .spawn(async move { SharedString::from(owned_parts.join("\n\n")) });
+        let bg_task =
+            cx.background_spawn(async move { SharedString::from(owned_parts.join("\n\n")) });
 
         cx.spawn(async move |this, cx| {
             let joined = bg_task.await;
@@ -964,7 +963,7 @@ impl ChatView {
 
         slot.pending_followup = None;
 
-        let bg_task = cx.background_executor().spawn(async move { job.run() });
+        let bg_task = cx.background_spawn(async move { job.run() });
 
         cx.spawn(async move |this, cx| {
             let parsed = bg_task.await;

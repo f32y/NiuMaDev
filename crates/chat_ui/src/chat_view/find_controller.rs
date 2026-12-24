@@ -694,12 +694,11 @@ impl ChatView {
                     prepared
                 };
 
-            let result =
-                cx.background_executor()
-                    .spawn(async move {
-                        compute_find_index(snapshot, &query, &query_lower, case_sensitive)
-                    })
-                    .await;
+            let result = cx
+                .background_spawn(async move {
+                    compute_find_index(snapshot, &query, &query_lower, case_sensitive)
+                })
+                .await;
 
             let _ = this.update(cx, |this, cx| {
                 if !this.find.open || this.find.search_seq != seq {

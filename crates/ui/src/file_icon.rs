@@ -14,8 +14,8 @@ use std::mem;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, DevicePixels, EntityId, IntoElement, ObjectFit, Pixels, RenderImage,
-    RenderOnce, Styled, StyledImage, SvgRenderer, SvgSize, Window, div, img, px, size,
+    AnyElement, App, AppContext, DevicePixels, EntityId, IntoElement, ObjectFit, Pixels,
+    RenderImage, RenderOnce, Styled, StyledImage, SvgRenderer, SvgSize, Window, div, img, px, size,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -167,9 +167,7 @@ fn flush_pending_file_icons(cx: &mut App) {
 
     let svg_renderer = cx.svg_renderer();
 
-    let bg_task = cx
-        .background_executor()
-        .spawn(async move { rasterize_icon_batch(&batch, &svg_renderer) });
+    let bg_task = cx.background_spawn(async move { rasterize_icon_batch(&batch, &svg_renderer) });
 
     cx.spawn(async move |cx| {
         let rendered = bg_task.await;

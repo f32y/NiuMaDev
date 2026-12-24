@@ -38,7 +38,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-use gpui::{App, BorrowAppContext, Context, Global, SharedString, Task, WindowAppearance};
+use gpui::{
+    App, AppContext, BorrowAppContext, Context, Global, SharedString, Task, WindowAppearance,
+};
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ProviderId, TerminalId, TranscriptItemId, WorkspaceId};
 use nmd_chat::quota::is_subscription_quota_provider;
@@ -147,7 +149,7 @@ pub fn probe_platform_default_fonts_async(cx: &mut App) {
         return;
     }
 
-    let bg_task = cx.background_executor().spawn(async move {
+    let bg_task = cx.background_spawn(async move {
         let mut candidates: Vec<&'static str> = Vec::with_capacity(
             DEFAULT_UI_FONT_CANDIDATES.len() + DEFAULT_MONO_FONT_CANDIDATES.len() + 2,
         );

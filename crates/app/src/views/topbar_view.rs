@@ -490,8 +490,7 @@ impl TopbarView {
         cx.spawn(async move |_this, cx| match load_fut.await {
             Ok(items) => {
                 let markdown = cx
-                    .background_executor()
-                    .spawn(async move { format_chat_as_markdown(&meta, &items) })
+                    .background_spawn(async move { format_chat_as_markdown(&meta, &items) })
                     .await;
 
                 cx.update(|cx| {
@@ -554,8 +553,7 @@ impl TopbarView {
             };
 
             let (markdown, default_dir) = cx
-                .background_executor()
-                .spawn(async move {
+                .background_spawn(async move {
                     let default_dir =
                         resolve_export_directory(workspace_root.as_deref(), meta.cwd.as_deref());
 
@@ -592,8 +590,7 @@ impl TopbarView {
             let write_path = target_path.clone();
 
             let write_result = cx
-                .background_executor()
-                .spawn(async move { fs::write(&write_path, markdown) })
+                .background_spawn(async move { fs::write(&write_path, markdown) })
                 .await;
 
             match write_result {

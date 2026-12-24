@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Entity, Subscription, Task};
+use gpui::{AppContext, Context, Entity, Subscription, Task};
 use gpui_tokio::Tokio;
 use nmd_protocol::state::UpdateChannel;
 #[cfg(target_os = "linux")]
@@ -721,8 +721,9 @@ impl UpdaterController {
 
         self._op_task = Some(cx.spawn(async move |this, cx| {
             let writable = cx
-                .background_executor()
-                .spawn(async move { check_install_dir_writable(install_dir, has_install_hook) })
+                .background_spawn(async move {
+                    check_install_dir_writable(install_dir, has_install_hook)
+                })
                 .await;
 
             let _ = this.update(cx, |controller, cx| {
@@ -1100,10 +1101,9 @@ impl UpdaterController {
 
         self._op_task = Some(cx.spawn(async move |this, cx| {
             let writable = cx
-                .background_executor()
-                .spawn(
-                    async move { check_install_dir_writable(probe_install_dir, has_install_hook) },
-                )
+                .background_spawn(async move {
+                    check_install_dir_writable(probe_install_dir, has_install_hook)
+                })
                 .await;
 
             let op_seq = match this.update(cx, |controller, cx| {
@@ -1135,8 +1135,7 @@ impl UpdaterController {
             bridge.flush_db().await;
 
             let result = cx
-                .background_executor()
-                .spawn(async move {
+                .background_spawn(async move {
                     if let Some(hook) = install_hook {
                         return hook(&archive_path, &install_dir);
                     }

@@ -533,7 +533,7 @@ impl TerminalPane {
         let seq = self.selection_expand_seq;
         let reader = self.session.block_reader().clone();
 
-        let bg_task = cx.background_executor().spawn(async move {
+        let bg_task = cx.background_spawn(async move {
             if is_block_list {
                 let surface = UnifiedSurface::new(&blocks, &reader, &frame);
 
@@ -589,8 +589,7 @@ impl TerminalPane {
 
                 cx.spawn(async move |_weak, cx| {
                     let text = cx
-                        .background_executor()
-                        .spawn(async move {
+                        .background_spawn(async move {
                             if resolve_viewport_mode(
                                 frame.alt_screen,
                                 command_blocks,
@@ -636,10 +635,7 @@ impl TerminalPane {
 
         if frame.rows_data.len() > ASYNC_COPY_ROW_THRESHOLD {
             cx.spawn(async move |_weak, cx| {
-                let text = cx
-                    .background_executor()
-                    .spawn(async move { frame.plain_text() })
-                    .await;
+                let text = cx.background_spawn(async move { frame.plain_text() }).await;
 
                 if !text.is_empty() {
                     cx.update(|cx| {
@@ -905,8 +901,7 @@ impl TerminalPane {
 
                 cx.spawn(async move |_weak, cx| {
                     let output = cx
-                        .background_executor()
-                        .spawn(async move {
+                        .background_spawn(async move {
                             let block_ref = reader.acquire(handle)?;
 
                             block_ref.format_plain().ok()
@@ -944,8 +939,7 @@ impl TerminalPane {
 
                 cx.spawn(async move |weak, cx| {
                     let output = cx
-                        .background_executor()
-                        .spawn(async move {
+                        .background_spawn(async move {
                             reader
                                 .acquire(handle)
                                 .and_then(|block_ref| block_ref.format_plain().ok())
@@ -987,8 +981,7 @@ impl TerminalPane {
 
             cx.spawn(async move |weak, cx| {
                 let output = cx
-                    .background_executor()
-                    .spawn(async move {
+                    .background_spawn(async move {
                         if resolve_viewport_mode(
                             frame.alt_screen,
                             command_blocks,
@@ -1191,8 +1184,7 @@ impl TerminalPane {
 
                 cx.spawn(async move |weak, cx| {
                     let decoded = cx
-                        .background_executor()
-                        .spawn(async move { decode_delta_added(&added) })
+                        .background_spawn(async move { decode_delta_added(&added) })
                         .await;
 
                     let _ = weak.update(cx, |this, cx| {
@@ -1246,8 +1238,7 @@ impl TerminalPane {
 
         cx.spawn(async move |weak, cx| {
             let (row_results, img_results) = cx
-                .background_executor()
-                .spawn(async move {
+                .background_spawn(async move {
                     let palette = reader.palette();
 
                     let mut decoded_rows: Vec<DecodedFrozenBlockRows> =
@@ -1458,8 +1449,7 @@ impl TerminalPane {
 
         cx.spawn(async move |weak, cx| {
             let (mut cache, matches, match_index) = cx
-                .background_executor()
-                .spawn(async move {
+                .background_spawn(async move {
                     let matches = cache.search(&query, options, &blocks, &reader, &frame);
                     let index = Arc::new(build_search_match_index(&matches));
 
@@ -2442,8 +2432,7 @@ impl TerminalPane {
 
             self.link_probe_task = Some(cx.spawn(async move |weak, cx| {
                 let next_link = cx
-                    .background_executor()
-                    .spawn(async move {
+                    .background_spawn(async move {
                         Self::resolve_frozen_link_blocking(
                             hit,
                             block_id,
@@ -2498,8 +2487,7 @@ impl TerminalPane {
 
                     self.link_probe_task = Some(cx.spawn(async move |weak, cx| {
                         let resolved = cx
-                            .background_executor()
-                            .spawn(async move {
+                            .background_spawn(async move {
                                 resolve_existing_file(&raw_path, workspace_root.as_deref())
                             })
                             .await;
@@ -2570,8 +2558,7 @@ impl TerminalPane {
 
             cx.spawn(async move |weak, cx| {
                 let resolved = cx
-                    .background_executor()
-                    .spawn(async move {
+                    .background_spawn(async move {
                         Self::resolve_frozen_link_blocking(
                             hit,
                             block_id,
@@ -2627,8 +2614,7 @@ impl TerminalPane {
 
                 cx.spawn(async move |weak, cx| {
                     let resolved = cx
-                        .background_executor()
-                        .spawn(async move {
+                        .background_spawn(async move {
                             resolve_existing_file(&raw_path, workspace_root.as_deref())
                         })
                         .await;

@@ -6,7 +6,7 @@ use std::result;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
-use gpui::{App, AsyncApp};
+use gpui::{App, AppContext, AsyncApp};
 use gpui_tokio::Tokio;
 use nmd_base::FieldPatch;
 use nmd_base::error::DomainErrorCode;
@@ -702,10 +702,7 @@ impl AppRuntime {
         let dir_check = if inner.has_custom_client_factory {
             None
         } else {
-            Some(
-                cx.background_executor()
-                    .spawn(async move { Path::new(&cwd).is_dir() }),
-            )
+            Some(cx.background_spawn(async move { Path::new(&cwd).is_dir() }))
         };
 
         cx.spawn(async move |cx| {
@@ -1651,8 +1648,7 @@ impl AppRuntime {
                 .map(|chat| chat.external_chat_id.as_str().to_string());
 
             let snapshot = cx
-                .background_executor()
-                .spawn(async move {
+                .background_spawn(async move {
                     load_background_task_output_blocking(chat_id, task, external_chat_id.as_deref())
                 })
                 .await;

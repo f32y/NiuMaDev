@@ -755,8 +755,9 @@ impl SettingsDialog {
 
         cx.spawn(async move |this, cx| {
             let registered = cx
-                .background_executor()
-                .spawn(async move { is_shell_integration_registered(&APP_SHELL_INTEGRATION_SPEC) })
+                .background_spawn(async move {
+                    is_shell_integration_registered(&APP_SHELL_INTEGRATION_SPEC)
+                })
                 .await;
 
             let _ = this.update(cx, |this, cx| {
@@ -789,8 +790,7 @@ impl SettingsDialog {
 
         cx.spawn(async move |this, cx| {
             let (result, registered) = cx
-                .background_executor()
-                .spawn(async move {
+                .background_spawn(async move {
                     let result = if enabled {
                         register_shell_integration(&APP_SHELL_INTEGRATION_SPEC)
                     } else {

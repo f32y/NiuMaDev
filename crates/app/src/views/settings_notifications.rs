@@ -250,8 +250,7 @@ impl NotificationsSettingsPanel {
 
         cx.spawn(async move |this, cx| {
             let tz = cx
-                .background_executor()
-                .spawn(async move { resolve_local_timezone() })
+                .background_spawn(async move { resolve_local_timezone() })
                 .await;
 
             let _ = this.update(cx, |this, cx| {

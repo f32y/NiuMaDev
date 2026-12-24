@@ -4,8 +4,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px, svg,
+    AnyElement, App, AppContext, ClickEvent, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    svg,
 };
 use nmd_i18n::{reveal_file_label, tr};
 use nmd_ui::{ActiveTheme, Icon, IconName, Theme, tooltip_text};
@@ -257,10 +258,9 @@ pub(crate) fn render_diff_quick_actions(
                     window
                         .spawn(cx, async move |cx| {
                             let patch = cx
-                                .background_executor()
-                                .spawn(
-                                    async move { SharedString::from(file_bg.to_unified_patch()) },
-                                )
+                                .background_spawn(async move {
+                                    SharedString::from(file_bg.to_unified_patch())
+                                })
                                 .await;
 
                             let _ = cx.update(|window, cx| {

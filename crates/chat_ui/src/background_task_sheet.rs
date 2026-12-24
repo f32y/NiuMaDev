@@ -5,8 +5,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AsyncApp, ClickEvent, Context, EventEmitter, FocusHandle, Focusable,
-    FollowMode, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
+    AnyElement, App, AppContext, AsyncApp, ClickEvent, Context, EventEmitter, FocusHandle,
+    Focusable, FollowMode, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledText,
     Subscription, Task, Window, div, list, px,
 };
@@ -285,8 +285,7 @@ impl BackgroundTaskSheet {
 
         self.flatten_task = Some(cx.spawn(async move |this, cx| {
             let next_lines = cx
-                .background_executor()
-                .spawn(async move { flatten_output_lines(&snapshot) })
+                .background_spawn(async move { flatten_output_lines(&snapshot) })
                 .await;
 
             let _ = this.update(cx, |this, cx| {

@@ -5,7 +5,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, Image, ImageFormat, PathPromptOptions, SharedString,
+    AnyElement, AppContext, ClipboardItem, Context, Image, ImageFormat, PathPromptOptions,
+    SharedString,
 };
 use nmd_base::id::ChatId;
 use nmd_chat_ui::{
@@ -234,8 +235,7 @@ impl ComposerView {
 
         cx.spawn(async move |this, cx| {
             let outcome = cx
-                .background_executor()
-                .spawn(async move {
+                .background_spawn(async move {
                     let prepared = prepare_image_bytes_for_attachment(
                         raw_bytes,
                         Some(declared_media_type),
@@ -303,8 +303,7 @@ impl ComposerView {
                 let probe_path = path.clone();
 
                 let probe = cx
-                    .background_executor()
-                    .spawn(async move { inspect_external_path(&probe_path) })
+                    .background_spawn(async move { inspect_external_path(&probe_path) })
                     .await;
 
                 match probe {
@@ -348,8 +347,7 @@ impl ComposerView {
                         let store_bridge = bridge.clone();
 
                         let store_result = cx
-                            .background_executor()
-                            .spawn(async move {
+                            .background_spawn(async move {
                                 let blob = store_bridge
                                     .store_image_blob(&prepared.bytes, prepared.media_type)
                                     .map_err(|err| err.to_string())?;

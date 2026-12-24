@@ -329,9 +329,9 @@ impl WorkspaceView {
         let bg_id = term_id.clone();
         let bg_registry = Arc::clone(&registry);
 
-        let bg_task = cx
-            .background_executor()
-            .spawn(async move { bg_registry.spawn_local_for(bg_id, token, session_config) });
+        let bg_task = cx.background_spawn(async move {
+            bg_registry.spawn_local_for(bg_id, token, session_config)
+        });
 
         cx.spawn(async move |this, cx| {
             let result = bg_task.await;

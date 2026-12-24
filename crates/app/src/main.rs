@@ -30,7 +30,7 @@ use std::process::ExitCode;
 use std::rc::Rc;
 use std::time::Instant;
 
-use gpui::{App, AssetSource, Result, SharedString, WindowAppearance, frame_stats};
+use gpui::{App, AppContext, AssetSource, Result, SharedString, WindowAppearance, frame_stats};
 use gpui_platform::application;
 use mimalloc::MiMalloc;
 use nmd_chat::builtin_mcp::{MCP_BRIDGE_TOKEN_ENV, parse_mcp_bridge_url_arg, run_mcp_stdio_bridge};
@@ -220,12 +220,11 @@ fn run_application(started_at: Instant, data_dir: PathBuf) {
 
         let updates_dir = data_dir.join("updates");
 
-        cx.background_executor()
-            .spawn(async move {
-                cleanup_startup_update(Some(&updates_dir));
-                nmd_chat_ui::cleanup_stale_html_webview_temp_dirs(&html_temp_dir);
-            })
-            .detach();
+        cx.background_spawn(async move {
+            cleanup_startup_update(Some(&updates_dir));
+            nmd_chat_ui::cleanup_stale_html_webview_temp_dirs(&html_temp_dir);
+        })
+        .detach();
 
         cx.set_smooth_wheel_scrolling(true);
 

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gpui::{App, Context, SharedString, Task, WeakEntity};
+use gpui::{App, AppContext, Context, SharedString, Task, WeakEntity};
 use nmd_base::id::{BackgroundTaskId, ChatId};
 use nmd_base::path::normalize_local_path;
 use nmd_chat::drivers::driver_for_kind;
@@ -100,8 +100,7 @@ pub(crate) fn fetch_background_task_output_into_pane(
         async_cx
             .spawn(async move |cx| {
                 let output = cx
-                    .background_executor()
-                    .spawn(async move {
+                    .background_spawn(async move {
                         let combined: String = snapshot
                             .chunks
                             .iter()

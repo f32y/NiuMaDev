@@ -6,8 +6,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Context, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, SharedString, Window, px,
+    App, AppContext, Bounds, Context, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, SharedString, Window, px,
 };
 use nmd_base::path::{is_local_absolute_path, normalize_local_path, relative_path_within_root};
 use nmd_ui::is_primary_modifier;
@@ -119,7 +119,7 @@ impl ChatView {
         let seq = self.selection_extract_seq;
         let expected_gen = self.rows_generation;
 
-        let bg_task = cx.background_executor().spawn(async move { job.run() });
+        let bg_task = cx.background_spawn(async move { job.run() });
 
         cx.spawn(async move |this, cx| {
             let extracted = bg_task.await;

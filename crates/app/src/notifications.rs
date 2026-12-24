@@ -7,6 +7,8 @@ pub use nmd_platform::notifications::subscribe_notification_activations;
 use std::rc::Rc;
 
 use gpui::App;
+#[cfg(any(windows, not(test)))]
+use gpui::AppContext;
 use nmd_base::format::truncate_chars_bounded as truncate_chars;
 use nmd_base::id::ChatId;
 use nmd_platform::notifications;
@@ -91,11 +93,10 @@ pub fn format_notification_payload(notification: &DesktopNotification) -> Option
 pub fn warm_os_notification_identity(cx: &App) {
     #[cfg(windows)]
     {
-        cx.background_executor()
-            .spawn(async {
-                notifications::ensure_os_notification_identity();
-            })
-            .detach();
+        cx.background_spawn(async {
+            notifications::ensure_os_notification_identity();
+        })
+        .detach();
     }
 
     #[cfg(not(windows))]
@@ -128,11 +129,10 @@ pub fn submit_os_notification(notification: DesktopNotification, cx: &App) {
 
     #[cfg(not(windows))]
     {
-        cx.background_executor()
-            .spawn(async move {
-                notifications::deliver_os_notification(os_notification);
-            })
-            .detach();
+        cx.background_spawn(async move {
+            notifications::deliver_os_notification(os_notification);
+        })
+        .detach();
     }
 }
 

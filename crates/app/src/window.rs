@@ -193,8 +193,7 @@ pub fn open_main_window(started_at: Instant, cx: &mut App) -> Task<Result<Window
             }
         } else {
             let bridge = cx
-                .background_executor()
-                .spawn(async move {
+                .background_spawn(async move {
                     AppRuntime::open_default().unwrap_or_else(|_| {
                         let fallback = env::temp_dir().join("niumadev-fallback");
 

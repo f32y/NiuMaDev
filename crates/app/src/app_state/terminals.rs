@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use gpui::Context;
+use gpui::{AppContext, Context};
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_protocol::terminal::{
@@ -735,13 +735,12 @@ impl AppState {
                 .flatten();
 
             if let Some((bridge, entries)) = batch {
-                cx.background_executor()
-                    .spawn(async move {
-                        for (id, title, cwd, shell) in entries {
-                            bridge.update_terminal_meta(&id, &title, &cwd, &shell);
-                        }
-                    })
-                    .await;
+                cx.background_spawn(async move {
+                    for (id, title, cwd, shell) in entries {
+                        bridge.update_terminal_meta(&id, &title, &cwd, &shell);
+                    }
+                })
+                .await;
             }
         }));
     }

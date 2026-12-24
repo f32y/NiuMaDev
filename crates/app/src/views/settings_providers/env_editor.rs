@@ -677,8 +677,7 @@ impl ProvidersSettingsPanel {
 
         let task = cx.spawn(async move |this, cx| {
             let (parsed, secret_count) = cx
-                .background_executor()
-                .spawn(async move {
+                .background_spawn(async move {
                     let parsed = parse_dotenv(&raw);
 
                     let secret_count = parsed

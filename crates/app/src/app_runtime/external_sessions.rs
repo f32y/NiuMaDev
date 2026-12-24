@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
-use gpui::{App, AsyncApp};
+use gpui::{App, AppContext, AsyncApp};
 use gpui_tokio::Tokio;
 use nmd_base::id::{ChatId, ExternalChatId};
 #[cfg(test)]
@@ -49,7 +49,7 @@ impl AppRuntime {
 
         let bridge = self.clone();
 
-        let task = cx.background_executor().spawn(async move {
+        let task = cx.background_spawn(async move {
             let scan_now = now_ms();
             let _ = db.flush().await;
 
@@ -321,7 +321,7 @@ impl AppRuntime {
         let db = self.inner.db.clone();
         let bridge = self.clone();
 
-        let task = cx.background_executor().spawn(async move {
+        let task = cx.background_spawn(async move {
             let check_now = now_ms();
 
             let records: Vec<ChatRecord> = db

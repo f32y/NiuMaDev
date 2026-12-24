@@ -518,8 +518,7 @@ impl MainView {
                             let check_path = path.clone();
 
                             let is_dir = cx
-                                .background_executor()
-                                .spawn(async move { check_path.is_dir() })
+                                .background_spawn(async move { check_path.is_dir() })
                                 .await;
 
                             Some((path, is_dir))

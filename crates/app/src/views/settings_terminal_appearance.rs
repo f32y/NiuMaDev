@@ -769,8 +769,7 @@ impl TerminalAppearanceSection {
 
         cx.spawn(async move |this, cx| {
             let parsed = cx
-                .background_executor()
-                .spawn(async move {
+                .background_spawn(async move {
                     parse_terminal_color_scheme_import(&raw, fallback_name.as_deref(), || {
                         format!("imported-{}", Uuid::new_v4())
                     })
@@ -891,8 +890,7 @@ impl TerminalAppearanceSection {
                 .map(str::to_string);
 
             let parsed = cx
-                .background_executor()
-                .spawn(async move {
+                .background_spawn(async move {
                     let content = fs::read_to_string(&path).map_err(|err| err.to_string())?;
 
                     parse_terminal_color_scheme_import(&content, fallback.as_deref(), || {
