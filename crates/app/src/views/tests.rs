@@ -29609,3 +29609,292 @@ async fn delete_workspace_dialog_offers_three_horizontal_actions_and_keep_data_r
         "re-adding after deleting with data must create a brand-new workspace ID"
     );
 }
+
+#[gpui::test]
+async fn settings_chat_recap_panel_loads_metrics_across_day_week_and_month(
+    cx: &mut TestAppContext,
+) {
+    use nmd_base::id::ToolCallId;
+    use nmd_protocol::chat::{
+        AssistantMessageItem, ThoughtItem, ToolCallItem, ToolCallStatus, ToolCallType,
+        TranscriptItem, UserMessageItem,
+    };
+    use nmd_protocol::chat_recap::RecapGranularity;
+
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let ws_dir = TempDir::new().expect("workspace dir");
+    let ws_path = ws_dir.path().to_string_lossy().to_string();
+    let now = now_ms();
+
+    {
+        let ws_path_seed = ws_path.clone();
+
+        let (db, ()) = Database::open_and_hydrate(temp_dir.path().join("nmd.sqlite"), move |db| {
+            let ws = WorkspaceConfig {
+                id: WorkspaceId::from("ws-recap"),
+                name: "RecapRepo".to_string(),
+                root_path: ws_path_seed.clone(),
+                additional_dirs: Vec::new(),
+                trust_policy: None,
+                default_provider_id: None,
+                workspace_type: WorkspaceType::Standard,
+                bot_id: None,
+                temporary: false,
+                pinned: false,
+                created_at_ms: now,
+                updated_at_ms: now,
+            };
+
+            db.upsert_workspace(&ws, None)?;
+
+            let chat_a = ChatRecord {
+                chat_id: ChatId::from("chat-recap-a"),
+                workspace_id: ws.id.clone(),
+                provider_id: None,
+                provider_type: ProviderType::Claude,
+                external_chat_id: ExternalChatId::from("ext-recap-a"),
+                cwd: ws_path_seed.clone(),
+                title: "Implement Chat Recap".to_string(),
+                custom_title: None,
+                lifecycle: ChatLifecycle::Open,
+                hibernated: false,
+                pinned: false,
+                chat_type: ChatType::Main,
+                parent_chat_id: None,
+                forked_from_turn: None,
+                forked_from_item_id: None,
+                pending_handoff_text: None,
+                tab_order: 0,
+                last_mode_id: None,
+                last_model_id: Some("claude-sonnet-4-5".to_string()),
+                last_thought_level: None,
+                usage: None,
+                plan: Vec::new(),
+                backend_meta: ChatBackendMeta::default(),
+                created_at_ms: now,
+                updated_at_ms: now,
+                last_activity_at_ms: Some(now),
+                archived_at_ms: None,
+            };
+
+            let chat_b = ChatRecord {
+                chat_id: ChatId::from("chat-recap-b"),
+                workspace_id: ws.id.clone(),
+                provider_id: None,
+                provider_type: ProviderType::Codex,
+                external_chat_id: ExternalChatId::from("ext-recap-b"),
+                cwd: ws_path_seed,
+                title: "Verify storage tests".to_string(),
+                custom_title: None,
+                lifecycle: ChatLifecycle::Closed,
+                hibernated: false,
+                pinned: false,
+                chat_type: ChatType::Main,
+                parent_chat_id: None,
+                forked_from_turn: None,
+                forked_from_item_id: None,
+                pending_handoff_text: None,
+                tab_order: 1,
+                last_mode_id: None,
+                last_model_id: Some("gpt-5.3-codex".to_string()),
+                last_thought_level: None,
+                usage: None,
+                plan: Vec::new(),
+                backend_meta: ChatBackendMeta::default(),
+                created_at_ms: now,
+                updated_at_ms: now,
+                last_activity_at_ms: Some(now),
+                archived_at_ms: None,
+            };
+
+            db.upsert_chat(&chat_a)?;
+            db.upsert_chat(&chat_b)?;
+
+            db.append_transcript_items(
+                &chat_a.chat_id,
+                0,
+                &[
+                    TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                        id: TranscriptItemId::from("u-a1"),
+                        turn: 1,
+                        text: "你好世界".to_string(),
+                        attachments: Vec::new(),
+                        references: None,
+                        created_at_ms: now,
+                    })),
+                    TranscriptItem::Thought(Box::new(ThoughtItem {
+                        id: TranscriptItemId::from("th-a1"),
+                        turn: 1,
+                        text: "思考文本不计入输出".to_string(),
+                        streaming: false,
+                        created_at_ms: now,
+                    })),
+                    TranscriptItem::ToolCall(Box::new(ToolCallItem {
+                        id: TranscriptItemId::from("tc-a1"),
+                        turn: 1,
+                        tool_call_id: ToolCallId::from("call-a1"),
+                        name: "edit_file".to_string(),
+                        title: "Edit file".to_string(),
+                        tool_type: ToolCallType::Edit,
+                        status: ToolCallStatus::Completed,
+                        locations: Vec::new(),
+                        diffs: None,
+                        images: None,
+                        html_render: None,
+                        input_text: None,
+                        output_text: None,
+                        exit_code: None,
+                        created_at_ms: now,
+                    })),
+                    TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                        id: TranscriptItemId::from("a-a1"),
+                        turn: 1,
+                        text: "已完成实现".to_string(),
+                        images: None,
+                        async_questions: None,
+                        streaming: false,
+                        created_at_ms: now,
+                    })),
+                ],
+            )?;
+
+            db.append_transcript_items(
+                &chat_b.chat_id,
+                0,
+                &[
+                    TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                        id: TranscriptItemId::from("u-b1"),
+                        turn: 1,
+                        text: "check".to_string(),
+                        attachments: Vec::new(),
+                        references: None,
+                        created_at_ms: now,
+                    })),
+                    TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                        id: TranscriptItemId::from("a-b1"),
+                        turn: 1,
+                        text: "passed!".to_string(),
+                        images: None,
+                        async_questions: None,
+                        streaming: false,
+                        created_at_ms: now,
+                    })),
+                ],
+            )?;
+
+            Ok(())
+        })
+        .expect("open sqlite");
+
+        drop(db);
+    }
+
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge, cx);
+
+    let (overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
+        (v.overlays.clone(), v.settings_dialog.clone())
+    });
+
+    overlays.update(visual_cx, |o, cx| {
+        o.open_settings(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    settings_dialog.update(visual_cx, |dlg, cx| {
+        dlg.set_section_for_test(SettingsSection::ChatRecap, cx);
+    });
+
+    let panel =
+        settings_dialog.read_with(visual_cx, |dlg, _| dlg.chat_recap_panel_for_test().clone());
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            panel.read_with(vcx, |p, _| p.snapshot_for_test().is_some())
+        })
+        .await,
+        "ChatRecapSettingsPanel should load snapshot asynchronously"
+    );
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("settings-chat-recap-section")
+            .is_some()
+    );
+    assert!(visual_cx.debug_bounds("chat-recap-kpi:prompts").is_some());
+    assert!(visual_cx.debug_bounds("chat-recap-kpi:tools").is_some());
+    assert!(visual_cx.debug_bounds("chat-recap-kpi:sessions").is_some());
+    assert!(
+        visual_cx
+            .debug_bounds("chat-recap-kpi:top-harness")
+            .is_some()
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("chat-recap-kpi:input-chars")
+            .is_some()
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("chat-recap-kpi:output-chars")
+            .is_some()
+    );
+
+    panel.read_with(visual_cx, |p, _| {
+        let snap = p.snapshot_for_test().expect("loaded week snapshot");
+
+        assert_eq!(snap.granularity, RecapGranularity::Week);
+        assert_eq!(snap.buckets.len(), 7);
+        assert_eq!(snap.summary.prompt_count, 2);
+        assert_eq!(snap.summary.tool_call_count, 1);
+        assert_eq!(snap.summary.active_session_count, 2);
+        assert_eq!(snap.summary.input_chars, 9); // "你好世界" (4) + "check" (5)
+        assert_eq!(snap.summary.output_chars, 12); // "已完成实现" (5) + "passed!" (7)
+        assert_eq!(snap.summary.thought_chars, 9);
+    });
+
+    // Switch to Day (24 hourly buckets) and Month (28..31 daily buckets).
+    panel.update(visual_cx, |p, cx| {
+        p.set_granularity_for_test(RecapGranularity::Day, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            panel.read_with(vcx, |p, _| {
+                p.snapshot_for_test()
+                    .is_some_and(|s| s.granularity == RecapGranularity::Day)
+            })
+        })
+        .await
+    );
+
+    panel.read_with(visual_cx, |p, _| {
+        assert_eq!(p.snapshot_for_test().unwrap().buckets.len(), 24);
+    });
+
+    panel.update(visual_cx, |p, cx| {
+        p.set_granularity_for_test(RecapGranularity::Month, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            panel.read_with(vcx, |p, _| {
+                p.snapshot_for_test()
+                    .is_some_and(|s| s.granularity == RecapGranularity::Month)
+            })
+        })
+        .await
+    );
+
+    panel.read_with(visual_cx, |p, _| {
+        let len = p.snapshot_for_test().unwrap().buckets.len();
+
+        assert!((28..=31).contains(&len));
+    });
+}

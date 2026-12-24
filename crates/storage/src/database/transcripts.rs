@@ -10,6 +10,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use tracing::warn;
 
+use super::recap::{
+    copy_recap_stats_prefix, delete_recap_stats_from_seq, replace_recap_stats_for_chat,
+    upsert_recap_stats_for_item,
+};
 use super::search::{
     copy_search_docs_prefix, delete_search_docs_for_chat, delete_search_docs_from_seq,
     upsert_search_doc_for_item,
@@ -575,6 +579,7 @@ impl DbWrite<'_> {
             )?;
 
             upsert_search_doc_for_item(tx.raw(), chat_id, seq, &sanitized)?;
+            upsert_recap_stats_for_item(tx.raw(), chat_id, seq, &sanitized)?;
 
             Ok(())
         })
@@ -628,6 +633,7 @@ impl DbWrite<'_> {
                 )?;
 
                 upsert_search_doc_for_item(tx.raw(), chat_id, seq, &sanitized)?;
+                upsert_recap_stats_for_item(tx.raw(), chat_id, seq, &sanitized)?;
             }
 
             Ok(())
@@ -685,6 +691,8 @@ impl DbWrite<'_> {
                 upsert_search_doc_for_item(tx.raw(), chat_id, seq, &sanitized)?;
             }
 
+            replace_recap_stats_for_chat(tx.raw(), chat_id, items)?;
+
             Ok(())
         })
     }
@@ -712,6 +720,7 @@ impl DbWrite<'_> {
                     .execute(params![chat_id.as_str(), from_seq_i64])?;
 
                 delete_search_docs_from_seq(tx.raw(), chat_id, from_seq_i64)?;
+                delete_recap_stats_from_seq(tx.raw(), chat_id, from_seq_i64)?;
 
                 tx.raw()
                     .prepare_cached(
@@ -765,6 +774,7 @@ impl DbWrite<'_> {
                     )?;
 
                     upsert_search_doc_for_item(tx.raw(), chat_id, *seq, &sanitized)?;
+                    upsert_recap_stats_for_item(tx.raw(), chat_id, *seq, &sanitized)?;
                 }
             }
 
@@ -786,6 +796,7 @@ impl DbWrite<'_> {
                 .execute(params![chat_id.as_str(), from_seq])?;
 
             delete_search_docs_from_seq(tx.raw(), chat_id, from_seq)?;
+            delete_recap_stats_from_seq(tx.raw(), chat_id, from_seq)?;
 
             tx.raw()
                 .prepare_cached(
@@ -846,6 +857,7 @@ impl DbWrite<'_> {
             ])?;
 
             copy_search_docs_prefix(tx.raw(), source_chat_id, target_chat_id, max_seq_inclusive)?;
+            copy_recap_stats_prefix(tx.raw(), source_chat_id, target_chat_id, max_seq_inclusive)?;
 
             Ok(copied)
         })

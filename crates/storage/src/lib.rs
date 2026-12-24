@@ -1,7 +1,7 @@
 pub use crate::database::{
     CoalesceKey, DEFAULT_BOT_AUTOMATION_RUNS_RETENTION, DEFAULT_BOT_MEMORY_HISTORY_RETENTION,
-    Database, DbRead, DbWrite, TemporaryWorkspacePurge, migrate_file_if_needed,
-    normalize_workspace_path_key,
+    Database, DbRead, DbWrite, RecapBackfillProgress, TemporaryWorkspacePurge,
+    migrate_file_if_needed, normalize_workspace_path_key,
 };
 pub use crate::error::{DatabaseErrorType, StorageError};
 pub use crate::migrations::CURRENT_SCHEMA_VERSION;
@@ -21,4 +21,5 @@ pub mod utils;
 
 mod database;
 mod migrations;
+mod recap_extract;
 mod search_extract;

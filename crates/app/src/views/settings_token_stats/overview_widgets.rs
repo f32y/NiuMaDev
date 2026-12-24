@@ -11,7 +11,7 @@ use nmd_ui::{ActiveTheme, Card, Icon, IconName, Theme, tooltip_text};
 
 use crate::views::token_stats_helpers::{
     TokenAgentSummaryRow, TokenHeatmapDay, TokenHeatmapIntensity, TokenStatsTotals,
-    format_integer_tokens, format_short_date_label, format_usd_cost,
+    format_integer_tokens, format_short_date_label, format_usd_cost, heatmap_intensity_colors,
 };
 
 pub(super) fn render_stat_card(
@@ -101,16 +101,6 @@ pub(super) fn render_stat_card(
         .into_any_element()
 }
 
-fn intensity_colors(intensity: TokenHeatmapIntensity, theme: &Theme) -> (Hsla, Hsla) {
-    match intensity {
-        TokenHeatmapIntensity::Zero => (theme.bg_control.opacity(0.55), theme.border_subtle),
-        TokenHeatmapIntensity::One => (theme.accent.opacity(0.22), theme.accent.opacity(0.30)),
-        TokenHeatmapIntensity::Two => (theme.accent.opacity(0.45), theme.accent.opacity(0.50)),
-        TokenHeatmapIntensity::Three => (theme.accent.opacity(0.70), theme.accent.opacity(0.72)),
-        TokenHeatmapIntensity::Four => (theme.accent, theme.accent),
-    }
-}
-
 pub(super) fn render_daily_intensity_grid(
     days: &[TokenHeatmapDay],
     best_day: Option<&TokenHeatmapDay>,
@@ -198,7 +188,7 @@ pub(super) fn render_daily_intensity_grid(
         let mut row = div().flex().items_center().gap(px(4.0)).w_full();
 
         for (col_idx, day) in chunk.iter().enumerate() {
-            let (fill, border) = intensity_colors(day.intensity, theme);
+            let (fill, border) = heatmap_intensity_colors(day.intensity, theme);
 
             let base_tip = tr!(
                 cx,
@@ -245,7 +235,7 @@ pub(super) fn render_daily_intensity_grid(
     let mut swatches = div().flex().items_center().gap(px(3.0));
 
     for level in levels {
-        let (fill, border) = intensity_colors(level, theme);
+        let (fill, border) = heatmap_intensity_colors(level, theme);
 
         swatches = swatches.child(
             div()

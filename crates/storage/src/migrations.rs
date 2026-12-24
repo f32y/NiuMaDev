@@ -2,9 +2,10 @@ use rusqlite::Connection;
 
 use crate::error::StorageError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 13;
+pub const CURRENT_SCHEMA_VERSION: u32 = 14;
 
 pub const SEARCH_INDEX_BACKFILL_STATE_KEY: &str = "search_index_backfill_v1";
+pub const RECAP_STATS_BACKFILL_STATE_KEY: &str = "recap_stats_backfill_v1";
 
 const REQUIRED_CORE_TABLES: &[&str] = &[
     "providers",
@@ -18,6 +19,7 @@ const REQUIRED_CORE_TABLES: &[&str] = &[
     "chats",
     "deleted_chats",
     "transcript_items",
+    "transcript_item_stats",
     "transcript_search_docs",
     "transcript_search_fts",
     "transcript_media_refs",
@@ -556,6 +558,38 @@ CREATE INDEX IF NOT EXISTS idx_bot_memory_history_bot
   ON bot_memory_history(bot_id, id DESC);
 "#;
 
+const V13_TO_V14_RECAP_STATS_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS transcript_item_stats (
+  chat_id             TEXT NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
+  seq                 INTEGER NOT NULL,
+  turn                INTEGER NOT NULL DEFAULT 0,
+  kind                TEXT NOT NULL,
+  created_at_ms       INTEGER NOT NULL,
+  is_fork_inherited   INTEGER NOT NULL DEFAULT 0 CHECK (is_fork_inherited IN (0, 1)),
+  char_count          INTEGER NOT NULL DEFAULT 0,
+  attachment_count    INTEGER NOT NULL DEFAULT 0,
+  file_ref_count      INTEGER NOT NULL DEFAULT 0,
+  tool_name           TEXT,
+  tool_type           TEXT,
+  tool_status         TEXT,
+  diff_added_lines    INTEGER NOT NULL DEFAULT 0,
+  diff_deleted_lines  INTEGER NOT NULL DEFAULT 0,
+  diff_file_count     INTEGER NOT NULL DEFAULT 0,
+  turn_outcome        TEXT,
+  turn_duration_ms    INTEGER NOT NULL DEFAULT 0,
+  subagent_tool_count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (chat_id, seq)
+);
+
+CREATE INDEX IF NOT EXISTS idx_item_stats_created_kind
+  ON transcript_item_stats(created_at_ms, kind)
+  WHERE is_fork_inherited = 0;
+
+CREATE INDEX IF NOT EXISTS idx_item_stats_chat_created
+  ON transcript_item_stats(chat_id, created_at_ms)
+  WHERE is_fork_inherited = 0;
+"#;
+
 const V7_TO_V8_MIGRATION_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS transcript_search_docs (
   doc_id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -741,6 +775,12 @@ const MIGRATIONS: &[MigrationStep] = &[
         disable_foreign_keys: false,
         apply: apply_v12_to_v13_migration,
     },
+    MigrationStep {
+        from_version: 13,
+        target_version: 14,
+        disable_foreign_keys: false,
+        apply: apply_v13_to_v14_migration,
+    },
 ];
 
 pub(crate) fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
@@ -865,6 +905,7 @@ fn run_transaction(
 fn apply_baseline_schema(conn: &Connection) -> Result<(), StorageError> {
     conn.execute_batch(V3_BASELINE_SCHEMA_SQL)?;
     conn.execute_batch(V12_TO_V13_BOT_TABLES_SQL)?;
+    conn.execute_batch(V13_TO_V14_RECAP_STATS_SQL)?;
     conn.pragma_update(None, "user_version", i64::from(CURRENT_SCHEMA_VERSION))?;
 
     Ok(())
@@ -1107,6 +1148,26 @@ fn apply_v12_to_v13_migration(conn: &Connection) -> Result<(), StorageError> {
     }
 
     conn.execute_batch(V12_TO_V13_BOT_TABLES_SQL)?;
+
+    Ok(())
+}
+
+fn apply_v13_to_v14_migration(conn: &Connection) -> Result<(), StorageError> {
+    conn.execute_batch(V13_TO_V14_RECAP_STATS_SQL)?;
+
+    let existing_items: i64 =
+        conn.query_row("SELECT COUNT(*) FROM transcript_items", [], |row| {
+            row.get(0)
+        })?;
+
+    let backfill_done = if existing_items > 0 { "false" } else { "true" };
+
+    conn.execute(
+        "INSERT INTO app_state (key, value_json, updated_at_ms)
+         VALUES (?1, ?2, 0)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+        rusqlite::params![RECAP_STATS_BACKFILL_STATE_KEY, backfill_done],
+    )?;
 
     Ok(())
 }

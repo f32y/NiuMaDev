@@ -56,6 +56,7 @@ use nmd_protocol::chat::{
     BlobRef, ChatConfigOption, ChatPatch, ConversationOutline, FileReference, StoredComposerDraft,
     SubagentSummary, TranscriptItem,
 };
+use nmd_protocol::chat_recap::{ChatRecapQuery, ChatRecapSnapshot};
 use nmd_protocol::provider::DiscoveredProviderModel;
 use nmd_protocol::workspace::{ChatType, WorkspaceGitBranch};
 use nmd_remote::RemoteHostService;
@@ -212,6 +213,7 @@ struct AppRuntimeInner {
     trust_agent_home: Option<PathBuf>,
     db: Database,
     search_backfill_started: AtomicBool,
+    recap_backfill_started: AtomicBool,
     blobs: Arc<BlobStore>,
     themes: ThemeStore,
     cipher: Arc<SecretCipher>,
@@ -677,6 +679,7 @@ impl AppRuntime {
                 trust_agent_home,
                 db,
                 search_backfill_started: AtomicBool::new(false),
+                recap_backfill_started: AtomicBool::new(false),
                 blobs,
                 themes,
                 cipher,
@@ -970,6 +973,65 @@ impl AppRuntime {
             .await?)
     }
 
+    /// Queries local Chat Recap statistics off-thread on the WAL read-only pool.
+    pub async fn query_chat_recap(&self, query: ChatRecapQuery) -> Result<ChatRecapSnapshot> {
+        Ok(self
+            .inner
+            .db
+            .read(move |db| db.query_chat_recap(&query))
+            .await?)
+    }
+
+    /// Starts the one-time background incremental Chat Recap stats backfill for pre-v14 databases.
+    pub fn start_recap_stats_backfill(&self, cx: &App) {
+        if self
+            .inner
+            .recap_backfill_started
+            .swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+
+        let db = self.inner.db.clone();
+        let bg = cx.background_executor().clone();
+        let timer_bg = bg.clone();
+
+        bg.spawn(async move {
+            const BACKFILL_BATCH_SIZE: usize = 120;
+
+            loop {
+                let pending = match db.read(|db| db.is_recap_stats_backfill_pending()).await {
+                    Ok(pending) => pending,
+                    Err(error) => {
+                        warn!(%error, "background chat recap backfill check failed");
+
+                        break;
+                    }
+                };
+
+                if !pending {
+                    break;
+                }
+
+                match db
+                    .write(|db| db.backfill_recap_stats_batch(BACKFILL_BATCH_SIZE))
+                    .await
+                {
+                    Ok(progress) if progress.done => break,
+                    Ok(_) => {
+                        timer_bg.timer(Duration::from_millis(25)).await;
+                    }
+                    Err(error) => {
+                        warn!(%error, "background chat recap backfill failed");
+
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
     /// Starts the one-time background incremental search-index backfill for pre-v8 databases.
     pub fn start_search_index_backfill(&self, cx: &App) {
         if self
@@ -1037,6 +1099,7 @@ impl AppRuntime {
         }
 
         self.start_search_index_backfill(cx);
+        self.start_recap_stats_backfill(cx);
 
         let bridge = self.clone();
         let runtime = Arc::clone(&self.inner.chat_runtime);

@@ -20,6 +20,7 @@ mod resume_session_dialog;
 mod right_sidebar;
 mod settings_about;
 mod settings_appearance;
+mod settings_chat_recap;
 mod settings_dialog;
 mod settings_helpers;
 mod settings_mcp;

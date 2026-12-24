@@ -1,5 +1,6 @@
 pub mod bot;
 pub mod chat;
+pub mod chat_recap;
 pub mod provider;
 pub mod quota;
 pub mod remote;

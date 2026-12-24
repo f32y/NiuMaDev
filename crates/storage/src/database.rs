@@ -1,5 +1,6 @@
 pub use self::actor::{CoalesceKey, Database};
 pub use self::bots::{DEFAULT_BOT_AUTOMATION_RUNS_RETENTION, DEFAULT_BOT_MEMORY_HISTORY_RETENTION};
+pub use self::recap::RecapBackfillProgress;
 pub use self::workspaces::{TemporaryWorkspacePurge, normalize_workspace_path_key};
 
 mod actor;
@@ -10,6 +11,7 @@ mod chats;
 mod external_cache;
 mod mcp;
 mod providers;
+mod recap;
 mod remote;
 mod search;
 mod subagents;

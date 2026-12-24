@@ -34,6 +34,7 @@ use tracing::warn;
 use super::ShellOverlayState;
 use super::settings_about::AboutSettingsPanel;
 use super::settings_appearance::AppearanceSettingsPanel;
+use super::settings_chat_recap::ChatRecapSettingsPanel;
 use super::settings_helpers::{OverlayToastExt, enum_segmented_control, pref_toggle_row};
 use super::settings_mcp::McpSettingsPanel;
 use super::settings_memory_panel::MemoryDiagnosticsPanel;
@@ -69,6 +70,7 @@ pub(crate) enum SettingsSection {
     Providers,
     Sessions,
     Mcp,
+    ChatRecap,
     TokenStats,
     Usage,
     Diagnostics,
@@ -90,6 +92,7 @@ impl SettingsSection {
         Self::Providers,
         Self::Sessions,
         Self::Mcp,
+        Self::ChatRecap,
         Self::TokenStats,
         Self::Usage,
     ];
@@ -99,7 +102,12 @@ impl SettingsSection {
     const fn is_agent_child(self) -> bool {
         matches!(
             self,
-            Self::Providers | Self::Sessions | Self::Mcp | Self::TokenStats | Self::Usage
+            Self::Providers
+                | Self::Sessions
+                | Self::Mcp
+                | Self::ChatRecap
+                | Self::TokenStats
+                | Self::Usage
         )
     }
 
@@ -118,6 +126,7 @@ impl SettingsSection {
             Self::Remote => IconName::Globe,
             Self::Providers => IconName::Layers,
             Self::Usage => IconName::Gauge,
+            Self::ChatRecap => IconName::CalendarDays,
             Self::TokenStats => IconName::BarChart3,
             Self::Sessions => IconName::History,
             Self::Mcp => IconName::Wrench,
@@ -137,6 +146,7 @@ impl SettingsSection {
             Self::Remote => tr!(cx, "settings.remote"),
             Self::Providers => tr!(cx, "settings.providers"),
             Self::Usage => tr!(cx, "settings.usage"),
+            Self::ChatRecap => tr!(cx, "settings.chat_recap"),
             Self::TokenStats => tr!(cx, "settings.token_stats"),
             Self::Sessions => tr!(cx, "settings.sessions"),
             Self::Mcp => tr!(cx, "settings.mcp"),
@@ -157,6 +167,7 @@ pub(crate) struct SettingsDialog {
     remote_panel: Entity<RemoteSettingsPanel>,
     providers_panel: Entity<ProvidersSettingsPanel>,
     usage_panel: Entity<UsageSettingsPanel>,
+    chat_recap_panel: Entity<ChatRecapSettingsPanel>,
     token_stats_panel: Entity<TokenStatsSettingsPanel>,
     sessions_panel: Entity<ExternalSessionsSettingsPanel>,
     mcp_panel: Entity<McpSettingsPanel>,
@@ -221,6 +232,9 @@ impl SettingsDialog {
             cx.new(|cx| ProvidersSettingsPanel::new(store.clone(), overlays.clone(), cx));
 
         let usage_panel = cx.new(|cx| UsageSettingsPanel::new(store.clone(), overlays.clone(), cx));
+
+        let chat_recap_panel =
+            cx.new(|cx| ChatRecapSettingsPanel::new(store.clone(), overlays.clone(), cx));
 
         let token_stats_panel = cx.new(|cx| TokenStatsSettingsPanel::new(store.clone(), cx));
 
@@ -290,6 +304,9 @@ impl SettingsDialog {
                 this.usage_panel
                     .update(cx, |panel, _cx| panel.on_deactivated());
 
+                this.chat_recap_panel
+                    .update(cx, |panel, _cx| panel.on_deactivated());
+
                 this.token_stats_panel
                     .update(cx, |panel, _cx| panel.on_deactivated());
 
@@ -330,6 +347,7 @@ impl SettingsDialog {
             remote_panel,
             providers_panel,
             usage_panel,
+            chat_recap_panel,
             token_stats_panel,
             sessions_panel,
             mcp_panel,
@@ -382,6 +400,10 @@ impl SettingsDialog {
             }
             SettingsSection::Usage => {
                 self.usage_panel
+                    .update(cx, |panel, cx| panel.on_activated(cx));
+            }
+            SettingsSection::ChatRecap => {
+                self.chat_recap_panel
                     .update(cx, |panel, cx| panel.on_activated(cx));
             }
             SettingsSection::TokenStats => {
@@ -439,6 +461,9 @@ impl SettingsDialog {
         self.sessions_panel
             .update(cx, |panel, cx| panel.close_popovers(cx));
 
+        self.chat_recap_panel
+            .update(cx, |panel, cx| panel.close_popovers(cx));
+
         self.token_stats_panel
             .update(cx, |panel, cx| panel.close_popovers(cx));
 
@@ -469,6 +494,11 @@ impl SettingsDialog {
 
         if self.section == SettingsSection::Usage {
             self.usage_panel
+                .update(cx, |panel, _cx| panel.on_deactivated());
+        }
+
+        if self.section == SettingsSection::ChatRecap {
+            self.chat_recap_panel
                 .update(cx, |panel, _cx| panel.on_deactivated());
         }
 
@@ -600,6 +630,11 @@ impl SettingsDialog {
     #[cfg(test)]
     pub(crate) fn notifications_panel_for_test(&self) -> &Entity<NotificationsSettingsPanel> {
         &self.notifications_panel
+    }
+
+    #[cfg(test)]
+    pub(crate) fn chat_recap_panel_for_test(&self) -> &Entity<ChatRecapSettingsPanel> {
+        &self.chat_recap_panel
     }
 
     #[cfg(test)]
@@ -1363,6 +1398,7 @@ impl Render for SettingsDialog {
                 SettingsSection::Terminal => self.terminal_panel.clone().into_any_element(),
                 SettingsSection::Remote => self.remote_panel.clone().into_any_element(),
                 SettingsSection::Usage => self.usage_panel.clone().into_any_element(),
+                SettingsSection::ChatRecap => self.chat_recap_panel.clone().into_any_element(),
                 SettingsSection::TokenStats => self.token_stats_panel.clone().into_any_element(),
                 SettingsSection::Mcp => self.mcp_panel.clone().into_any_element(),
                 SettingsSection::Diagnostics => self.render_diagnostics(cx),
