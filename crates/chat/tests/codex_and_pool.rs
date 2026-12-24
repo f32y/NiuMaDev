@@ -1528,6 +1528,7 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
             title: Some("Chat A".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         }),
         runtime.create_chat(CreateChatRequest {
             workspace_id: workspace_id.clone(),
@@ -1536,6 +1537,7 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
             title: Some("Chat B".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         }),
         runtime.create_chat(CreateChatRequest {
             workspace_id: workspace_id.clone(),
@@ -1544,6 +1546,7 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
             title: Some("Chat C".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         }),
     );
 
@@ -1744,6 +1747,7 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
             provider,
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_context: None,
         })
         .await
         .expect("resume chat");
@@ -1771,6 +1775,7 @@ async fn codex_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
             title: Some("A".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create A");
@@ -1783,6 +1788,7 @@ async fn codex_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
             title: Some("B".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create B");
@@ -1848,6 +1854,7 @@ async fn codex_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
             title: Some("C".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create C");
@@ -1868,6 +1875,7 @@ async fn codex_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
             title: Some("D".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create D after crash");
@@ -1908,6 +1916,7 @@ async fn codex_approvals_user_input_elicitation_cancel_and_auth_error() {
             title: Some("Interactive".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create chat");
@@ -2097,6 +2106,7 @@ async fn codex_config_mutations_serialized_and_pool_key_isolation() {
             title: Some("Restricted".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create restricted chat");
@@ -2109,6 +2119,7 @@ async fn codex_config_mutations_serialized_and_pool_key_isolation() {
             title: Some("Other Home".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create second pool chat");
@@ -2488,6 +2499,7 @@ async fn codex_native_rewind_uses_thread_revert_and_falls_back_to_rollback() {
             title: Some("Codex Rewind".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create codex chat");
@@ -3073,6 +3085,7 @@ async fn codex_forwards_workspace_additional_dirs_to_thread_and_sandbox_policy()
             title: Some("Codex Additional Dirs".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: true,
+            bot_session: None,
         })
         .await
         .expect("create codex chat");
@@ -3144,6 +3157,7 @@ async fn codex_forwards_workspace_additional_dirs_to_thread_and_sandbox_policy()
             provider,
             mcp_servers: Vec::new(),
             allow_html_file_read: true,
+            bot_context: None,
         })
         .await
         .expect("resume codex chat");
@@ -3234,6 +3248,7 @@ async fn codex_sticky_thought_level_persists_across_switches_chats_and_invalidat
             title: Some("Chat A".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create chat A");
@@ -3279,6 +3294,7 @@ async fn codex_sticky_thought_level_persists_across_switches_chats_and_invalidat
             title: Some("Chat B".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create chat B");
@@ -3361,6 +3377,7 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
             title: None,
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create untitled Codex chat");
@@ -3509,6 +3526,7 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
             title: None,
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create second Codex chat");
@@ -3537,6 +3555,7 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
             provider,
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_context: None,
         })
         .await
         .expect("resume chat2");
@@ -3571,6 +3590,7 @@ async fn async_question_rejects_incomplete_and_duplicate_answers_and_allows_retr
             title: Some("Question retry".into()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .unwrap();
@@ -3674,6 +3694,7 @@ async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
             title: Some("Queued answers".into()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .unwrap();
@@ -3838,6 +3859,7 @@ async fn delayed_direct_and_queued_steers_commit_before_the_next_turn() {
                 title: Some("Steer ordering".into()),
                 mcp_servers: Vec::new(),
                 allow_html_file_read: false,
+                bot_session: None,
             })
             .await
             .unwrap();
@@ -3906,6 +3928,7 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
             title: Some("Async Q".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create chat");
@@ -4139,6 +4162,7 @@ async fn codex_native_mid_turn_steer_and_optional_user_input() {
             title: Some("Steer & Optional".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create chat");

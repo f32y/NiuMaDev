@@ -6,8 +6,9 @@ pub use self::bridge::{
     resolve_mcp_bridge_binary, run_mcp_stdio_bridge,
 };
 pub use self::builtin::{
-    BuiltinMcpEndpoint, BuiltinMcpGrant, BuiltinMcpServer, HTML_RENDER_MAX_SOURCE_BYTES,
-    HTML_RENDER_MCP_SERVER_NAME, HTML_RENDER_TOOL_NAME, html_render_tool_definition,
+    BotMcpContext, BuiltinMcpEndpoint, BuiltinMcpGrant, BuiltinMcpServer, BuiltinToolProvider,
+    HTML_RENDER_MAX_SOURCE_BYTES, HTML_RENDER_MCP_SERVER_NAME, HTML_RENDER_TOOL_NAME,
+    html_render_tool_definition,
 };
 pub use self::http_rpc::{
     MAX_MCP_REQUEST_BODY_BYTES, is_loopback_http_url, post_mcp_loopback_request,

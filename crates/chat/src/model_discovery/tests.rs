@@ -842,6 +842,7 @@ async fn runtime_refresh_uses_endpoint_falls_back_on_404_and_preserves_cache_acr
             title: None,
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create chat");

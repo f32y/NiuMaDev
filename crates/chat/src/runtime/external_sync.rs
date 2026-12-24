@@ -258,6 +258,7 @@ impl ChatRuntime {
                     provider: provider_cfg,
                     mcp_servers,
                     allow_html_file_read: false,
+                    bot_context: None,
                 })
                 .await;
         }

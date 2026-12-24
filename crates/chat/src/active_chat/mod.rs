@@ -36,6 +36,7 @@ use nmd_chat_core::{
     is_async_question_message_answered, parse_async_question_reply_message,
     record_answered_async_question_id, record_answered_async_question_replies,
 };
+use nmd_protocol::bot::BotSessionMeta;
 use nmd_protocol::chat::{
     ArtifactItem, ArtifactStatus, ArtifactType, BackgroundTask, BackgroundTaskStatus, BlobRef,
     ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline, FileReference,
@@ -48,7 +49,7 @@ use nmd_protocol::provider::ProviderType;
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::records::{ChatRecord, ChatRecordPatch, StoredSubagentRecord};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -66,9 +67,9 @@ use self::external_sync::ExternalSyncState;
 use self::inline_images::{is_duplicate_error_text, load_prompt_images};
 use self::interactions::{PendingPermission, PendingQuestion, PendingUrl};
 use crate::agent_client::{
-    ClientCapabilities, ClientEvent, ClientSessionPolicy, OwnedProcessTree, PermissionDecision,
-    PromptOutcome, PromptStopReason, PromptSubmission, SharedAgentClient, SteerOutcome,
-    UrlDecision, is_nameable_prompt_text, normalize_chat_title,
+    BoxFuture, ClientCapabilities, ClientEvent, ClientSessionPolicy, OwnedProcessTree,
+    PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission, SharedAgentClient,
+    SteerOutcome, UrlDecision, is_nameable_prompt_text, normalize_chat_title,
 };
 use crate::drivers::driver_for_kind;
 use crate::error::ChatError;
@@ -640,6 +641,28 @@ enum ReactiveSettleAction {
     Schedule { epoch: u64, delay_ms: u64 },
 }
 
+/// Extension trait injecting an optional invisible prompt prefix ahead of each agent prompt
+/// submission while keeping the user transcript message unmodified.
+pub trait PromptInjector: Send + Sync + 'static {
+    fn prepare_prompt_prefix<'a>(
+        &'a self,
+        chat_id: &'a ChatId,
+        workspace_id: &'a WorkspaceId,
+        user_text: &'a str,
+    ) -> BoxFuture<'a, Option<String>>;
+
+    /// Invoked off-lock when a turn settles so stateful injectors can commit or roll back
+    /// speculative delivery state before the next turn runs.
+    fn on_turn_finished<'a>(
+        &'a self,
+        _chat_id: &'a ChatId,
+        _workspace_id: &'a WorkspaceId,
+        _outcome: TurnOutcome,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
 pub struct ActiveChatInit {
     pub record: ChatRecord,
     pub initial_items: Vec<TranscriptItem>,
@@ -653,6 +676,7 @@ pub struct ActiveChatInit {
     pub thought_level_memory: Option<Arc<Mutex<ModelThoughtLevelMemory>>>,
     pub mcp_approvals: Option<Arc<Mutex<McpApprovalStore>>>,
     pub auto_allow_mcp_in_auto_mode: bool,
+    pub prompt_injector: Option<Arc<dyn PromptInjector>>,
 }
 
 struct EventPump {
@@ -676,9 +700,11 @@ pub struct ActiveChat {
     chat_id: ChatId,
     workspace_id: WorkspaceId,
     cwd: String,
+    bot_session: Option<BotSessionMeta>,
     core: Mutex<ChatCore>,
     db: Database,
     blobs: Arc<BlobStore>,
+    prompt_injector: RwLock<Option<Arc<dyn PromptInjector>>>,
     tokio_handle: Mutex<Option<TokioHandle>>,
     config_mutation_lock: AsyncMutex<()>,
     // Steers may run concurrently, but must commit before this turn's status and queue drain.
@@ -743,6 +769,7 @@ impl ActiveChat {
             thought_level_memory,
             mcp_approvals,
             auto_allow_mcp_in_auto_mode,
+            prompt_injector,
         } = init;
 
         let mut initial_items = initial_items;
@@ -916,13 +943,17 @@ impl ActiveChat {
             closed: false,
         });
 
+        let bot_session = record.backend_meta.bot_session.clone();
+
         let active = Arc::new(Self {
             chat_id: record.chat_id,
             workspace_id: record.workspace_id,
             cwd: record.cwd,
+            bot_session,
             core,
             db,
             blobs,
+            prompt_injector: RwLock::new(prompt_injector),
             tokio_handle: Mutex::new(TokioHandle::try_current().ok()),
             config_mutation_lock: AsyncMutex::new(()),
             steer_barrier: AsyncRwLock::new(()),
@@ -1501,9 +1532,27 @@ impl ActiveChat {
 
         if settled_background_wait {
             self.checkpoint_to_storage().await;
+
+            if let Some(injector) = self.prompt_injector() {
+                injector
+                    .on_turn_finished(&self.chat_id, &self.workspace_id, TurnOutcome::Cancelled)
+                    .await;
+            }
         }
 
         client.cancel_turn(external_chat_id).await
+    }
+
+    pub fn bot_session(&self) -> Option<&BotSessionMeta> {
+        self.bot_session.as_ref()
+    }
+
+    pub fn set_prompt_injector(&self, injector: Option<Arc<dyn PromptInjector>>) {
+        *self.prompt_injector.write() = injector;
+    }
+
+    fn prompt_injector(&self) -> Option<Arc<dyn PromptInjector>> {
+        self.prompt_injector.read().clone()
     }
 
     pub fn transcript_item_count(&self) -> usize {
@@ -1666,6 +1715,7 @@ impl ActiveChat {
 
         let started_at_ms = now_ms();
         let prompt_attachments = attachments.clone();
+        let raw_user_text = text.clone();
 
         let (client, external_chat_id, submission_text, title_prompt, has_active_bg_work) = {
             let mut core = self.core.lock();
@@ -1762,6 +1812,22 @@ impl ActiveChat {
             let config_barrier = active.config_mutation_lock.lock().await;
 
             drop(config_barrier);
+
+            let injected_prefix = if let Some(injector) = active.prompt_injector() {
+                injector
+                    .prepare_prompt_prefix(&active.chat_id, &active.workspace_id, &raw_user_text)
+                    .await
+            } else {
+                None
+            };
+
+            let submission_text = match injected_prefix.as_deref().map(str::trim) {
+                Some(prefix) if !prefix.is_empty() && !submission_text.trim().is_empty() => {
+                    format!("{prefix}\n\n{submission_text}")
+                }
+                Some(prefix) if !prefix.is_empty() => prefix.to_string(),
+                _ => submission_text,
+            };
 
             // Decode and Base64-encode prompt image blobs off Tokio workers so disk I/O and
             // encoding never stall concurrent UI reads, event pumps, or other sessions.
@@ -2072,6 +2138,12 @@ impl ActiveChat {
                 .await;
         }
 
+        if let Some(injector) = self.prompt_injector() {
+            injector
+                .on_turn_finished(&self.chat_id, &self.workspace_id, TurnOutcome::Completed)
+                .await;
+        }
+
         if let Some(item) = next_queued {
             let _ = self.start_queued_item(item);
         }
@@ -2085,7 +2157,7 @@ impl ActiveChat {
         let ended_at_ms = now_ms();
         let duration_ms = ended_at_ms.saturating_sub(started_at_ms);
 
-        let (next_queued, clear_persisted_handoff_chat, held_for_background) = {
+        let (next_queued, clear_persisted_handoff_chat, held_for_background, settled_outcome) = {
             let _steers_finished = self.steer_barrier.write().await;
 
             let mut core = self.core.lock();
@@ -2129,7 +2201,7 @@ impl ActiveChat {
 
                 core.publisher.flush();
 
-                (None, None, true)
+                (None, None, true, None)
             } else {
                 core.waiting_for_background_work = false;
                 core.active_turn_started_at_ms = None;
@@ -2291,7 +2363,7 @@ impl ActiveChat {
                     next
                 };
 
-                (popped, clear_handoff_chat, false)
+                (popped, clear_handoff_chat, false, Some(turn_outcome))
             }
         };
 
@@ -2314,6 +2386,14 @@ impl ActiveChat {
 
                     db.update_chat(&chat_id, &patch)
                 })
+                .await;
+        }
+
+        if let Some(outcome) = settled_outcome
+            && let Some(injector) = self.prompt_injector()
+        {
+            injector
+                .on_turn_finished(&self.chat_id, &self.workspace_id, outcome)
                 .await;
         }
 

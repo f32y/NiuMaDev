@@ -5,12 +5,13 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use nmd_base::error::DomainErrorCode;
-use nmd_base::id::{ChatId, ExternalChatId, ProviderId, WorkspaceId};
+use nmd_base::id::{BotId, ChatId, ExternalChatId, ProviderId, WorkspaceId};
+use nmd_protocol::bot::BotSessionMode;
 use nmd_protocol::chat::{
     ChatBackendMeta, ChatPatch, ChatPhase, ChatSnapshot, TranscriptItem, ViewSlots,
 };
 use nmd_protocol::provider::ProviderType;
-use nmd_protocol::workspace::{ChatLifecycle, ChatType, ExternalChatSyncState};
+use nmd_protocol::workspace::{ChatLifecycle, ChatType, ExternalChatSyncState, WorkspaceType};
 use nmd_storage::CoalesceKey;
 use nmd_storage::mcp::McpServerConfig;
 use nmd_storage::provider::{ProviderConfig, ProviderOptions};
@@ -33,7 +34,7 @@ use crate::error::ChatError;
 use crate::external_sessions::{inspect_chat_external_sync, resolve_resume_cwd};
 use crate::handoff::{DEFAULT_HANDOFF_CHAR_BUDGET, build_fork_handoff_digest};
 use crate::host_events::HostEvent;
-use crate::mcp::{BuiltinMcpGrant, HTML_RENDER_MCP_SERVER_NAME};
+use crate::mcp::{BotMcpContext, BuiltinMcpGrant, HTML_RENDER_MCP_SERVER_NAME};
 use crate::provider_ops::provider_has_custom_endpoint;
 use crate::time::now_ms;
 
@@ -64,20 +65,27 @@ impl ChatRuntime {
         resolve_provider_debug_log_path(self.debug_log_dir.as_deref(), provider, now_ms())
     }
 
-    pub(super) async fn resolve_workspace_additional_dirs(
+    pub(super) async fn resolve_workspace_session_context(
         &self,
         workspace_id: &WorkspaceId,
         cwd: &str,
-    ) -> Result<Vec<String>, ChatError> {
+    ) -> Result<(Vec<String>, Option<BotId>), ChatError> {
         let ws_id = workspace_id.clone();
 
         let Some(workspace) = self.db.read(move |db| db.get_workspace(&ws_id)).await? else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         };
 
-        Ok(sanitize_additional_dirs(cwd, &workspace.additional_dirs))
+        let additional_dirs = sanitize_additional_dirs(cwd, &workspace.additional_dirs);
+
+        let bot_id = (workspace.workspace_type == WorkspaceType::BotHome)
+            .then_some(workspace.bot_id)
+            .flatten();
+
+        Ok((additional_dirs, bot_id))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn prepare_chat_mcp_servers(
         &self,
         provider: &ProviderConfig,
@@ -85,6 +93,7 @@ impl ChatRuntime {
         cwd: &str,
         additional_dirs: &[String],
         allow_html_file_read: bool,
+        bot_context: Option<BotMcpContext>,
         user_servers: Vec<McpServerConfig>,
     ) -> Result<Vec<McpServerConfig>, ChatError> {
         let mut resolved_user_servers = Vec::with_capacity(user_servers.len());
@@ -141,13 +150,22 @@ impl ChatRuntime {
             chat_id: chat_id.clone(),
             workspace_roots,
             allow_file_read: allow_html_file_read,
+            bot_context,
         };
 
         // DSH mounts MCP servers once when launching its shared web server, so concurrent chats
         // sharing the same workspace reuse one scoped token to keep process pooling intact.
         let endpoint = if matches!(provider.options, ProviderOptions::Dsh(_)) {
             let roots_key = build_workspace_roots(cwd, additional_dirs).join("\0");
-            let scope_key = format!("dsh:{roots_key}:file_read={allow_html_file_read}");
+
+            let scope_key = match &grant.bot_context {
+                Some(ctx) => format!(
+                    "dsh:{roots_key}:file_read={allow_html_file_read}:bot={}:mode={}",
+                    ctx.bot_id.as_str(),
+                    ctx.mode.as_str()
+                ),
+                None => format!("dsh:{roots_key}:file_read={allow_html_file_read}"),
+            };
 
             mcp_server.issue_shared_grant(&scope_key, grant)?
         } else {
@@ -170,6 +188,7 @@ impl ChatRuntime {
         cwd: &str,
         provider: &ProviderConfig,
         allow_html_file_read: bool,
+        bot_context: Option<BotMcpContext>,
         mcp_servers: Vec<McpServerConfig>,
         record_resume_auth: bool,
     ) -> Result<
@@ -184,9 +203,16 @@ impl ChatRuntime {
     > {
         let (env_overrides, unset_env) = self.resolve_provider_env(provider).await?;
 
-        let additional_dirs = self
-            .resolve_workspace_additional_dirs(workspace_id, cwd)
+        let (additional_dirs, workspace_bot_id) = self
+            .resolve_workspace_session_context(workspace_id, cwd)
             .await?;
+
+        let effective_bot_context = bot_context.or_else(|| {
+            workspace_bot_id.map(|bot_id| BotMcpContext {
+                bot_id,
+                mode: BotSessionMode::Normal,
+            })
+        });
 
         let merged_mcp = self
             .prepare_chat_mcp_servers(
@@ -195,6 +221,7 @@ impl ChatRuntime {
                 cwd,
                 &additional_dirs,
                 allow_html_file_read,
+                effective_bot_context,
                 mcp_servers,
             )
             .await?;
@@ -275,6 +302,8 @@ impl ChatRuntime {
         provider: &ProviderConfig,
         monitoring_enabled: bool,
     ) -> Arc<ActiveChat> {
+        let prompt_injector = self.prompt_injector.read().clone();
+
         let active = ActiveChat::open(ActiveChatInit {
             record,
             initial_items,
@@ -288,6 +317,7 @@ impl ChatRuntime {
             thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
             mcp_approvals: Some(Arc::clone(&self.mcp_approvals)),
             auto_allow_mcp_in_auto_mode: provider_auto_allow_mcp_in_auto_mode(provider),
+            prompt_injector,
         })
         .await;
 
@@ -303,6 +333,7 @@ impl ChatRuntime {
         request: CreateChatRequest,
     ) -> Result<Arc<ActiveChat>, ChatError> {
         let chat_id = ChatId::from(Uuid::new_v4().to_string());
+        let bot_context = request.bot_session.as_ref().map(BotMcpContext::from);
 
         let (client, events_rx, init_outcome, additional_dirs, merged_mcp) = self
             .spawn_and_init_chat_client(
@@ -311,6 +342,7 @@ impl ChatRuntime {
                 &request.cwd,
                 &request.provider,
                 request.allow_html_file_read,
+                bot_context,
                 request.mcp_servers,
                 false,
             )
@@ -359,7 +391,10 @@ impl ChatRuntime {
             last_thought_level: None,
             usage: None,
             plan: Vec::new(),
-            backend_meta: ChatBackendMeta::default(),
+            backend_meta: ChatBackendMeta {
+                bot_session: request.bot_session,
+                ..ChatBackendMeta::default()
+            },
             created_at_ms: now,
             updated_at_ms: now,
             last_activity_at_ms: None,
@@ -446,6 +481,14 @@ impl ChatRuntime {
                 ChatError::not_found(format!("Chat {} not found", request.chat_id.as_str()))
             })?;
 
+        let bot_context = request.bot_context.or_else(|| {
+            record
+                .backend_meta
+                .bot_session
+                .as_ref()
+                .map(BotMcpContext::from)
+        });
+
         let (client, events_rx, init_outcome, additional_dirs, merged_mcp) = self
             .spawn_and_init_chat_client(
                 &request.chat_id,
@@ -453,6 +496,7 @@ impl ChatRuntime {
                 &record.cwd,
                 &request.provider,
                 request.allow_html_file_read,
+                bot_context,
                 request.mcp_servers,
                 true,
             )
@@ -788,6 +832,7 @@ impl ChatRuntime {
             thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
             mcp_approvals: Some(Arc::clone(&self.mcp_approvals)),
             auto_allow_mcp_in_auto_mode: provider_auto_allow_mcp_in_auto_mode(provider),
+            prompt_injector: self.prompt_injector.read().clone(),
         });
 
         let handle = self.resolve_tokio_handle();
@@ -862,6 +907,8 @@ impl ChatRuntime {
             ..ViewSlots::default()
         };
 
+        let prompt_injector = self.prompt_injector.read().clone();
+
         let dormant = ActiveChat::open(ActiveChatInit {
             record,
             initial_items: persisted_items,
@@ -875,6 +922,7 @@ impl ChatRuntime {
             thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
             mcp_approvals: Some(Arc::clone(&self.mcp_approvals)),
             auto_allow_mcp_in_auto_mode,
+            prompt_injector,
         })
         .await;
 

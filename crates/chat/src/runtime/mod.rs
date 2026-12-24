@@ -27,6 +27,7 @@ use nmd_base::id::{
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_platform::path::resolve_home_dir;
 use nmd_platform::timezone::resolve_local_timezone;
+use nmd_protocol::bot::{BotSessionMeta, BotSessionMode};
 use nmd_protocol::chat::{
     ArtifactStatus, BlobRef, ChatBackendMeta, ChatPatch, ChatSnapshot, ConversationOutline,
     FileReference, MCP_ALLOW_ALWAYS_OPTION_ID, RewindScope, StoredComposerDraft,
@@ -47,7 +48,7 @@ use nmd_storage::records::{
     ChatListFilter, ChatRecord, ChatRecordPatch, TranscriptPage, WorkspaceConfig,
 };
 use nmd_storage::secret_cipher::SecretCipher;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{OnceCell, broadcast, watch};
 use tokio::time::timeout;
@@ -55,7 +56,7 @@ use uuid::Uuid;
 
 use self::fork::{LocalForkOptions, fork_local_chat_in_db_with_options};
 use self::sessions::ChatLifecycleState;
-use crate::active_chat::{ActiveChat, RewindChatOutcome};
+use crate::active_chat::{ActiveChat, PromptInjector, RewindChatOutcome};
 use crate::agent_client::{
     BoxFuture, ClaudeUsageProbeData, PermissionDecision, QuestionDecision, UrlDecision,
     normalize_chat_title,
@@ -65,10 +66,11 @@ use crate::client_factory::{
 };
 use crate::diff_builder::ensure_items_diffs_precomputed;
 use crate::error::ChatError;
-use crate::host_events::{HostEvent, HostEventBus, spawn_chat_event_observer};
+use crate::host_events::{HostAttentionEvent, HostEvent, HostEventBus, spawn_chat_event_observer};
+use crate::mcp::builtin::SharedBuiltinToolProviders;
 use crate::mcp::{
-    BuiltinMcpServer, SharedMcpActorRunner, SharedMcpService, SharedMcpStatus,
-    discover_mcp_bridge_binary,
+    BotMcpContext, BuiltinMcpServer, BuiltinToolProvider, SharedMcpActorRunner, SharedMcpService,
+    SharedMcpStatus, discover_mcp_bridge_binary,
 };
 use crate::mcp_approvals::McpApprovalStore;
 use crate::provider_ops::{EffectiveProviderEnv, apply_driver_dir_env, apply_resolved_env};
@@ -140,6 +142,7 @@ pub struct CreateChatRequest {
     pub title: Option<String>,
     pub mcp_servers: Vec<McpServerConfig>,
     pub allow_html_file_read: bool,
+    pub bot_session: Option<BotSessionMeta>,
 }
 
 #[derive(Clone, Debug)]
@@ -148,6 +151,7 @@ pub struct ResumeChatRequest {
     pub provider: ProviderConfig,
     pub mcp_servers: Vec<McpServerConfig>,
     pub allow_html_file_read: bool,
+    pub bot_context: Option<BotMcpContext>,
 }
 
 #[derive(Clone, Debug)]
@@ -177,6 +181,8 @@ pub struct ChatRuntime {
     html_renders: Arc<HtmlRenderStore>,
     cipher: Arc<SecretCipher>,
     mcp_server: OnceCell<Arc<BuiltinMcpServer>>,
+    builtin_tool_providers: SharedBuiltinToolProviders,
+    prompt_injector: RwLock<Option<Arc<dyn PromptInjector>>>,
     client_factory: Arc<dyn AgentClientFactory>,
     active_chats: Mutex<HashMap<ChatId, Arc<ActiveChat>>>,
     chat_lifecycle_states: Mutex<HashMap<ChatId, ChatLifecycleState>>,
@@ -304,6 +310,8 @@ impl ChatRuntime {
             html_renders,
             cipher: config.cipher,
             mcp_server: OnceCell::new(),
+            builtin_tool_providers: Arc::new(RwLock::new(Vec::new())),
+            prompt_injector: RwLock::new(None),
             client_factory,
             active_chats: Mutex::new(HashMap::new()),
             chat_lifecycle_states: Mutex::new(HashMap::new()),
@@ -447,10 +455,36 @@ impl ChatRuntime {
     async fn ensure_mcp_server(&self) -> Result<Arc<BuiltinMcpServer>, ChatError> {
         let server = self
             .mcp_server
-            .get_or_try_init(|| BuiltinMcpServer::start(Arc::clone(&self.html_renders)))
+            .get_or_try_init(|| {
+                BuiltinMcpServer::start_with_providers(
+                    Arc::clone(&self.html_renders),
+                    Arc::clone(&self.builtin_tool_providers),
+                )
+            })
             .await?;
 
         Ok(Arc::clone(server))
+    }
+
+    /// Registers an additional built-in MCP tool provider exposed through the loopback MCP server.
+    pub fn register_builtin_tool_provider(&self, provider: Arc<dyn BuiltinToolProvider>) {
+        self.builtin_tool_providers.write().push(provider);
+    }
+
+    /// Sets or clears the optional invisible prompt injector for all current and future chats.
+    pub fn set_prompt_injector(&self, injector: Option<Arc<dyn PromptInjector>>) {
+        *self.prompt_injector.write() = injector.clone();
+
+        let chats: Vec<Arc<ActiveChat>> = self.active_chats.lock().values().cloned().collect();
+
+        for chat in chats {
+            chat.set_prompt_injector(injector.clone());
+        }
+    }
+
+    /// Publishes an attention event onto the host event bus (desktop alerts and remote push).
+    pub fn emit_attention(&self, event: HostAttentionEvent) {
+        self.host_events.emit(HostEvent::Attention(Box::new(event)));
     }
 
     pub(super) fn ensure_shared_mcp_actor_started(&self) {
@@ -1363,6 +1397,7 @@ impl ChatRuntime {
                     provider: request.provider.clone(),
                     mcp_servers: request.mcp_servers.clone(),
                     allow_html_file_read: request.allow_html_file_read,
+                    bot_context: None,
                 })
                 .await?
             }
@@ -1371,9 +1406,16 @@ impl ChatRuntime {
         let active_cwd = active.cwd();
         let active_workspace_id = active.workspace_id();
 
-        let additional_dirs = self
-            .resolve_workspace_additional_dirs(&active_workspace_id, &active_cwd)
+        let (additional_dirs, workspace_bot_id) = self
+            .resolve_workspace_session_context(&active_workspace_id, &active_cwd)
             .await?;
+
+        let bot_context = active.bot_session().map(BotMcpContext::from).or_else(|| {
+            workspace_bot_id.map(|bot_id| BotMcpContext {
+                bot_id,
+                mode: BotSessionMode::Normal,
+            })
+        });
 
         let merged_mcp = self
             .prepare_chat_mcp_servers(
@@ -1382,6 +1424,7 @@ impl ChatRuntime {
                 &active_cwd,
                 &additional_dirs,
                 request.allow_html_file_read,
+                bot_context,
                 request.mcp_servers,
             )
             .await?;
@@ -1446,6 +1489,7 @@ impl ChatRuntime {
                     provider,
                     mcp_servers,
                     allow_html_file_read: false,
+                    bot_context: None,
                 })
                 .await?;
 
@@ -2082,6 +2126,7 @@ mod tests {
                 dir.path().to_string_lossy().as_ref(),
                 &[],
                 false,
+                None,
                 vec![broken_shared, healthy_plain],
             )
             .await
@@ -2100,6 +2145,176 @@ mod tests {
 
         assert_eq!(status.state, SharedMcpState::Failed);
         assert!(status.detail.as_deref().is_some_and(|d| !d.is_empty()));
+
+        runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn runtime_hooks_connect_builtin_tool_provider_bot_home_and_attention() {
+        use nmd_base::id::BotId;
+        use nmd_protocol::workspace::WorkspaceType;
+        use nmd_storage::mcp::McpTransportConfig;
+        use rmcp::model::{CallToolResult, JsonObject, Tool};
+        use serde_json::{Map, Value, json};
+        use tempfile::TempDir;
+
+        use crate::host_events::HostAttentionType;
+        use crate::mcp::{BuiltinMcpGrant, HTML_RENDER_MCP_SERVER_NAME, post_mcp_loopback_request};
+
+        struct PingProvider;
+
+        impl BuiltinToolProvider for PingProvider {
+            fn list_tools(&self, grant: &BuiltinMcpGrant) -> Vec<Tool> {
+                if grant.bot_context.is_none() {
+                    return Vec::new();
+                }
+
+                let mut schema = JsonObject::new();
+
+                schema.insert("type".to_string(), json!("object"));
+
+                vec![Tool::new("bot_ping", "Ping bot", Arc::new(schema))]
+            }
+
+            fn call_tool<'a>(
+                &'a self,
+                name: &'a str,
+                _args: Map<String, Value>,
+                grant: &'a BuiltinMcpGrant,
+            ) -> BoxFuture<'a, Option<CallToolResult>> {
+                Box::pin(async move {
+                    if name != "bot_ping" {
+                        return None;
+                    }
+
+                    let ctx = grant.bot_context.as_ref()?;
+
+                    Some(CallToolResult::structured(json!({
+                        "pong": ctx.bot_id.as_str(),
+                        "mode": ctx.mode.as_str(),
+                    })))
+                })
+            }
+        }
+
+        let dir = TempDir::new().expect("temp dir");
+        let db = Database::open_in_memory().expect("in-memory sqlite");
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+
+        let html_renders =
+            Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
+
+        let runtime = ChatRuntime::new(ChatRuntimeConfig::new(db, blobs, html_renders));
+
+        // Registering a tool provider before `start_services()` must take effect once the server starts.
+        runtime.register_builtin_tool_provider(Arc::new(PingProvider));
+        runtime.start_services().await.expect("start services");
+
+        let bot_id = BotId::from("bot-runtime-test");
+        let ws_id = WorkspaceId::from("ws-bot-home");
+
+        let ws = WorkspaceConfig {
+            id: ws_id.clone(),
+            name: "Bot Home".to_string(),
+            root_path: dir.path().to_string_lossy().into_owned(),
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: None,
+            workspace_type: WorkspaceType::BotHome,
+            bot_id: Some(bot_id.clone()),
+            temporary: false,
+            pinned: false,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        };
+
+        runtime
+            .upsert_workspace(&ws, None)
+            .await
+            .expect("save bot ws");
+
+        let (_dirs, resolved_bot_id) = runtime
+            .resolve_workspace_session_context(&ws_id, &ws.root_path)
+            .await
+            .expect("resolve context");
+
+        assert_eq!(resolved_bot_id, Some(bot_id.clone()));
+
+        let provider = default_builtin_providers()
+            .into_iter()
+            .next()
+            .expect("builtin provider");
+
+        let merged = runtime
+            .prepare_chat_mcp_servers(
+                &provider,
+                &ChatId::from("chat-bot-1"),
+                &ws.root_path,
+                &[],
+                false,
+                Some(BotMcpContext {
+                    bot_id: bot_id.clone(),
+                    mode: BotSessionMode::Normal,
+                }),
+                Vec::new(),
+            )
+            .await
+            .expect("prepare mcp servers");
+
+        let builtin = merged
+            .iter()
+            .find(|s| s.name == HTML_RENDER_MCP_SERVER_NAME)
+            .expect("builtin mcp config");
+
+        let McpTransportConfig::Http { url, headers, .. } = &builtin.transport else {
+            panic!("expected http builtin mcp transport");
+        };
+
+        let token = headers
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case("authorization"))
+            .and_then(|h| h.value.strip_prefix("Bearer "))
+            .expect("bearer header");
+
+        let call_resp = post_mcp_loopback_request(
+            url,
+            token,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "bot_ping", "arguments": {} }
+            }),
+        )
+        .await
+        .expect("call bot_ping");
+
+        assert_eq!(
+            call_resp["result"]["structuredContent"]["pong"],
+            json!("bot-runtime-test")
+        );
+
+        let mut events_rx = runtime.subscribe_host_events();
+
+        runtime.emit_attention(HostAttentionEvent {
+            chat_id: ChatId::from("chat-bot-1"),
+            workspace_id: ws_id,
+            chat_title: "Scout".to_string(),
+            ty: HostAttentionType::QuestionAsked,
+            title: "Scout · Needs you".to_string(),
+            body: "Approve deploy?".to_string(),
+            at_ms: 42,
+        });
+
+        let received = events_rx.try_recv().expect("attention event");
+
+        match received {
+            HostEvent::Attention(att) => {
+                assert_eq!(att.ty, HostAttentionType::QuestionAsked);
+                assert_eq!(att.body, "Approve deploy?");
+            }
+            other => panic!("unexpected host event: {other:?}"),
+        }
 
         runtime.shutdown().await;
     }

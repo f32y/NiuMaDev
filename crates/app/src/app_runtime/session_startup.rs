@@ -273,6 +273,7 @@ pub(super) async fn start_or_reconnect_chat(
         provider: provider.clone(),
         mcp_servers,
         allow_html_file_read: false,
+        bot_context: None,
     };
 
     let started = if force_reconnect {

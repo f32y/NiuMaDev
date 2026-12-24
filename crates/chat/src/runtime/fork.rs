@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ExternalChatId, TranscriptItemId};
+use nmd_protocol::bot::BotSessionMeta;
 use nmd_protocol::chat::{
     ChatBackendMeta, ChatPhase, PendingNativeFork, TranscriptItem, ViewSlots,
 };
@@ -19,7 +20,18 @@ use crate::active_chat::ActiveChat;
 use crate::agent_client::normalize_chat_title;
 use crate::error::ChatError;
 use crate::handoff::{DEFAULT_HANDOFF_CHAR_BUDGET, build_fork_handoff_digest};
+use crate::mcp::BotMcpContext;
 use crate::time::now_ms;
+
+fn forked_bot_session_meta(source: Option<&BotSessionMeta>) -> Option<BotSessionMeta> {
+    source.map(|meta| BotSessionMeta {
+        bot_id: meta.bot_id.clone(),
+        mode: meta.mode,
+        is_home_chat: false,
+        automation_id: None,
+        automation_run_id: None,
+    })
+}
 
 impl ChatRuntime {
     pub(super) async fn is_pending_native_fork_eligible(
@@ -110,6 +122,11 @@ impl ChatRuntime {
 
         let new_chat_id = ChatId::from(Uuid::new_v4().to_string());
 
+        let forked_bot_session =
+            forked_bot_session_meta(source_record.backend_meta.bot_session.as_ref());
+
+        let bot_context = forked_bot_session.as_ref().map(BotMcpContext::from);
+
         let (client, events_rx, init_outcome, additional_dirs, merged_mcp) = self
             .spawn_and_init_chat_client(
                 &new_chat_id,
@@ -117,6 +134,7 @@ impl ChatRuntime {
                 &source_record.cwd,
                 &request.provider,
                 request.allow_html_file_read,
+                bot_context,
                 request.mcp_servers,
                 false,
             )
@@ -222,7 +240,10 @@ impl ChatRuntime {
             } else {
                 source_record.plan
             },
-            backend_meta: ChatBackendMeta::default(),
+            backend_meta: ChatBackendMeta {
+                bot_session: forked_bot_session,
+                ..ChatBackendMeta::default()
+            },
             created_at_ms: now,
             updated_at_ms: now,
             last_activity_at_ms: (max_seq_i64 >= 0).then_some(now),
@@ -445,6 +466,7 @@ pub(super) fn fork_local_chat_in_db_with_options(
             is_truncated,
             options.allow_native_fork,
         ),
+        bot_session: forked_bot_session_meta(source.backend_meta.bot_session.as_ref()),
         ..ChatBackendMeta::default()
     };
 

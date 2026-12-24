@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use nmd_base::id::{ChatId, WorkspaceId};
+use nmd_base::id::{ChatId, TranscriptItemId, WorkspaceId};
 use nmd_chat_core::format_assistant_reply_preview;
 use nmd_protocol::chat::{
-    ArtifactStatus, ChatPatch, ChatPhase, TranscriptItem, ViewOp, ViewSlotPatch,
+    ArtifactStatus, ChatPatch, ChatPhase, TranscriptItem, TurnOutcome, ViewOp, ViewSlotPatch,
 };
 use nmd_protocol::provider::ProviderStatusSnapshot;
 use nmd_protocol::quota::ProviderQuotaSnapshot;
@@ -56,8 +56,18 @@ pub enum HostEvent {
     ProvidersChanged,
     ProviderStatus(Box<ProviderStatusSnapshot>),
     ProviderQuotas(Vec<ProviderQuotaSnapshot>),
-    ChatSummaryChanged { chat_id: ChatId },
-    ChatDeleted { chat_id: ChatId },
+    ChatSummaryChanged {
+        chat_id: ChatId,
+    },
+    ChatDeleted {
+        chat_id: ChatId,
+    },
+    TurnSettled {
+        chat_id: ChatId,
+        workspace_id: WorkspaceId,
+        outcome: TurnOutcome,
+        assistant_text: String,
+    },
     Attention(Box<HostAttentionEvent>),
 }
 
@@ -143,8 +153,10 @@ pub(crate) fn spawn_chat_event_observer(
 
     let mut last_error = initial_snapshot.slots.last_error.clone();
 
-    let mut latest_assistant_text =
-        extract_latest_assistant_text_opt(&initial_snapshot.items).unwrap_or_default();
+    let (mut latest_assistant_item_id, mut latest_assistant_text) =
+        extract_latest_assistant_opt(&initial_snapshot.items)
+            .map(|(id, text)| (Some(id), text))
+            .unwrap_or_else(|| (None, String::new()));
 
     handle.spawn(async move {
         loop {
@@ -163,6 +175,7 @@ pub(crate) fn spawn_chat_event_observer(
                             seen_urls: &mut seen_urls,
                             seen_review_artifact: &mut seen_review_artifact,
                             last_error: &mut last_error,
+                            latest_assistant_item_id: &mut latest_assistant_item_id,
                             latest_assistant_text: &mut latest_assistant_text,
                         },
                     );
@@ -186,6 +199,7 @@ struct ObserverState<'a> {
     seen_urls: &'a mut Vec<String>,
     seen_review_artifact: &'a mut Option<String>,
     last_error: &'a mut Option<String>,
+    latest_assistant_item_id: &'a mut Option<TranscriptItemId>,
     latest_assistant_text: &'a mut String,
 }
 
@@ -198,15 +212,36 @@ fn process_patch(
 ) {
     let mut summary_dirty = false;
     let mut next_phase: Option<ChatPhase> = None;
+    let mut settled_outcome: Option<TurnOutcome> = None;
 
     for op in &patch.ops {
         match op {
-            ViewOp::AppendText { delta, .. } => {
-                state.latest_assistant_text.push_str(delta);
+            ViewOp::AppendText { item_id, delta } => {
+                if state.latest_assistant_item_id.as_ref() == Some(item_id) {
+                    state.latest_assistant_text.push_str(delta);
+                }
             }
-            ViewOp::SpliceItems { items, .. } => {
-                if let Some(text) = extract_latest_assistant_text_opt(items) {
-                    *state.latest_assistant_text = text;
+            ViewOp::SpliceItems {
+                delete_count,
+                items,
+                ..
+            } => {
+                for item in items {
+                    match item {
+                        TranscriptItem::UserMessage(_) => {
+                            *state.latest_assistant_item_id = None;
+
+                            state.latest_assistant_text.clear();
+                        }
+                        TranscriptItem::AssistantMessage(msg) => {
+                            *state.latest_assistant_item_id = Some(msg.id.clone());
+                            *state.latest_assistant_text = msg.text.clone();
+                        }
+                        TranscriptItem::TurnStatus(status) if *delete_count == 0 => {
+                            settled_outcome = Some(status.status);
+                        }
+                        _ => {}
+                    }
                 }
             }
             ViewOp::SetStreaming { .. } => {}
@@ -361,6 +396,8 @@ fn process_patch(
         }
     }
 
+    let mut phase_inferred_outcome: Option<TurnOutcome> = None;
+
     if let Some(phase_after) = next_phase {
         let prev = *state.phase;
 
@@ -368,6 +405,20 @@ fn process_patch(
 
         if prev != phase_after {
             let chat_label = display_title(state.title);
+
+            if matches!(
+                prev,
+                ChatPhase::Prompting | ChatPhase::AwaitingPermission | ChatPhase::Cancelling
+            ) {
+                phase_inferred_outcome = match phase_after {
+                    ChatPhase::Ready if prev == ChatPhase::Cancelling => {
+                        Some(TurnOutcome::Cancelled)
+                    }
+                    ChatPhase::Ready => Some(TurnOutcome::Completed),
+                    ChatPhase::Error | ChatPhase::AuthRequired => Some(TurnOutcome::Error),
+                    _ => None,
+                };
+            }
 
             if matches!(prev, ChatPhase::Prompting | ChatPhase::AwaitingPermission)
                 && phase_after == ChatPhase::Ready
@@ -404,6 +455,15 @@ fn process_patch(
         }
     }
 
+    if let Some(outcome) = settled_outcome.or(phase_inferred_outcome) {
+        bus.emit(HostEvent::TurnSettled {
+            chat_id: chat_id.clone(),
+            workspace_id: workspace_id.clone(),
+            outcome,
+            assistant_text: state.latest_assistant_text.clone(),
+        });
+    }
+
     if summary_dirty {
         bus.emit(HostEvent::ChatSummaryChanged {
             chat_id: chat_id.clone(),
@@ -421,10 +481,14 @@ fn display_title(title: &str) -> &str {
     }
 }
 
-fn extract_latest_assistant_text_opt(items: &[TranscriptItem]) -> Option<String> {
+fn extract_latest_assistant_opt(items: &[TranscriptItem]) -> Option<(TranscriptItemId, String)> {
     for item in items.iter().rev() {
-        if let TranscriptItem::AssistantMessage(msg) = item {
-            return Some(msg.text.clone());
+        match item {
+            TranscriptItem::AssistantMessage(msg) => {
+                return Some((msg.id.clone(), msg.text.clone()));
+            }
+            TranscriptItem::UserMessage(_) => return None,
+            _ => {}
         }
     }
 
@@ -436,7 +500,9 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use nmd_protocol::chat::ChatPatch;
+    use nmd_protocol::chat::{
+        AssistantMessageItem, ChatPatch, ThoughtItem, TurnStatusItem, UserMessageItem,
+    };
     use tokio::task::yield_now;
     use tokio::time::timeout;
 
@@ -470,6 +536,7 @@ mod tests {
                 let mut seen_urls = Vec::new();
                 let mut seen_review_artifact = None;
                 let mut last_error = None;
+                let mut latest_assistant_item_id = None;
                 let mut latest_assistant_text = String::new();
 
                 while let Ok(patch) = patch_rx.recv().await {
@@ -486,6 +553,7 @@ mod tests {
                             seen_urls: &mut seen_urls,
                             seen_review_artifact: &mut seen_review_artifact,
                             last_error: &mut last_error,
+                            latest_assistant_item_id: &mut latest_assistant_item_id,
                             latest_assistant_text: &mut latest_assistant_text,
                         },
                     );
@@ -533,5 +601,219 @@ mod tests {
         }
 
         assert!(got_turn_finished);
+    }
+
+    #[test]
+    fn process_patch_emits_turn_settled_accurately_and_ignores_thought_deltas() {
+        let bus = HostEventBus::new();
+
+        let mut rx = bus.subscribe();
+
+        let chat_id = ChatId::from("chat-settle");
+        let workspace_id = WorkspaceId::from("ws-bot");
+
+        let mut phase = ChatPhase::Idle;
+        let mut title = "Scout".to_string();
+        let mut seen_permissions = Vec::new();
+        let mut seen_questions = Vec::new();
+        let mut seen_urls = Vec::new();
+        let mut seen_review_artifact = None;
+        let mut last_error = None;
+        let mut latest_assistant_item_id = None;
+        let mut latest_assistant_text = String::new();
+
+        macro_rules! feed {
+            ($ops:expr) => {
+                process_patch(
+                    &ChatPatch {
+                        chat_id: chat_id.clone(),
+                        from_revision: 0,
+                        to_revision: 1,
+                        ops: $ops,
+                    },
+                    &chat_id,
+                    &workspace_id,
+                    &bus,
+                    &mut ObserverState {
+                        phase: &mut phase,
+                        title: &mut title,
+                        seen_permissions: &mut seen_permissions,
+                        seen_questions: &mut seen_questions,
+                        seen_urls: &mut seen_urls,
+                        seen_review_artifact: &mut seen_review_artifact,
+                        last_error: &mut last_error,
+                        latest_assistant_item_id: &mut latest_assistant_item_id,
+                        latest_assistant_text: &mut latest_assistant_text,
+                    },
+                );
+            };
+        }
+
+        let drain_settled =
+            |rx: &mut broadcast::Receiver<HostEvent>| -> Vec<(TurnOutcome, String)> {
+                let mut out = Vec::new();
+
+                while let Ok(ev) = rx.try_recv() {
+                    if let HostEvent::TurnSettled {
+                        chat_id: cid,
+                        workspace_id: wid,
+                        outcome,
+                        assistant_text,
+                    } = ev
+                    {
+                        assert_eq!(cid, chat_id);
+                        assert_eq!(wid, workspace_id);
+
+                        out.push((outcome, assistant_text));
+                    }
+                }
+
+                out
+            };
+
+        // Idle -> Ready (session open) must not emit TurnSettled.
+        feed!(vec![ViewOp::ReplaceSlot {
+            slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+        }]);
+
+        assert!(drain_settled(&mut rx).is_empty());
+
+        // Turn 1: UserMessage + Prompting, AssistantMessage + AppendText, Thought + AppendText, TurnStatus(Completed) + Ready.
+        let asst_id = TranscriptItemId::from("asst-1");
+        let thought_id = TranscriptItemId::from("thought-1");
+
+        feed!(vec![
+            ViewOp::SpliceItems {
+                from_index: 0,
+                delete_count: 0,
+                items: vec![TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                    id: TranscriptItemId::from("user-1"),
+                    turn: 1,
+                    text: "Hi".to_string(),
+                    attachments: Vec::new(),
+                    references: None,
+                    created_at_ms: 1,
+                }))],
+            },
+            ViewOp::ReplaceSlot {
+                slot: ViewSlotPatch::Phase(ChatPhase::Prompting),
+            },
+        ]);
+
+        feed!(vec![
+            ViewOp::SpliceItems {
+                from_index: 1,
+                delete_count: 0,
+                items: vec![
+                    TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                        id: asst_id.clone(),
+                        turn: 1,
+                        text: "Hello".to_string(),
+                        images: None,
+                        async_questions: None,
+                        streaming: true,
+                        created_at_ms: 2,
+                    })),
+                    TranscriptItem::Thought(Box::new(ThoughtItem {
+                        id: thought_id.clone(),
+                        turn: 1,
+                        text: "secret reasoning".to_string(),
+                        streaming: true,
+                        created_at_ms: 2,
+                    })),
+                ],
+            },
+            ViewOp::AppendText {
+                item_id: asst_id,
+                delta: " world".to_string(),
+            },
+            ViewOp::AppendText {
+                item_id: thought_id,
+                delta: " ignored".to_string(),
+            },
+        ]);
+
+        feed!(vec![
+            ViewOp::SpliceItems {
+                from_index: 3,
+                delete_count: 0,
+                items: vec![TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                    id: TranscriptItemId::from("ts-1"),
+                    turn: 1,
+                    status: TurnOutcome::Completed,
+                    started_at_ms: 1,
+                    ended_at_ms: 3,
+                    duration_ms: 2,
+                    plan: None,
+                    created_at_ms: 3,
+                }))],
+            },
+            ViewOp::ReplaceSlot {
+                slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+            },
+        ]);
+
+        assert_eq!(
+            drain_settled(&mut rx),
+            vec![(TurnOutcome::Completed, "Hello world".to_string())]
+        );
+
+        // Turn 2: New UserMessage clears previous assistant text; disconnect emits Error with empty text.
+        feed!(vec![
+            ViewOp::SpliceItems {
+                from_index: 4,
+                delete_count: 0,
+                items: vec![TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                    id: TranscriptItemId::from("user-2"),
+                    turn: 2,
+                    text: "Run".to_string(),
+                    attachments: Vec::new(),
+                    references: None,
+                    created_at_ms: 4,
+                }))],
+            },
+            ViewOp::ReplaceSlot {
+                slot: ViewSlotPatch::Phase(ChatPhase::Prompting),
+            },
+        ]);
+
+        feed!(vec![ViewOp::ReplaceSlot {
+            slot: ViewSlotPatch::Phase(ChatPhase::Error),
+        }]);
+
+        assert_eq!(
+            drain_settled(&mut rx),
+            vec![(TurnOutcome::Error, String::new())]
+        );
+
+        // Turn 3: Cancelled turn via TurnStatus(Cancelled).
+        feed!(vec![ViewOp::ReplaceSlot {
+            slot: ViewSlotPatch::Phase(ChatPhase::Prompting),
+        },]);
+
+        feed!(vec![
+            ViewOp::SpliceItems {
+                from_index: 5,
+                delete_count: 0,
+                items: vec![TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                    id: TranscriptItemId::from("ts-3"),
+                    turn: 3,
+                    status: TurnOutcome::Cancelled,
+                    started_at_ms: 5,
+                    ended_at_ms: 6,
+                    duration_ms: 1,
+                    plan: None,
+                    created_at_ms: 6,
+                }))],
+            },
+            ViewOp::ReplaceSlot {
+                slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+            },
+        ]);
+
+        assert_eq!(
+            drain_settled(&mut rx),
+            vec![(TurnOutcome::Cancelled, String::new())]
+        );
     }
 }

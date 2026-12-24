@@ -174,6 +174,7 @@ impl RemoteHostService {
                         title,
                         mcp_servers,
                         allow_html_file_read: true,
+                        bot_session: None,
                     })
                     .await
                     .map_err(chat_err)?;
@@ -208,6 +209,7 @@ impl RemoteHostService {
                     provider,
                     mcp_servers,
                     allow_html_file_read: true,
+                    bot_context: None,
                 })
                 .await
                 .map_err(chat_err)?;
@@ -958,6 +960,7 @@ impl RemoteHostService {
             provider,
             mcp_servers,
             allow_html_file_read: true,
+            bot_context: None,
         })
         .await
         .map_err(chat_err)?;

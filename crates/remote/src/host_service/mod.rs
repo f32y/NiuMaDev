@@ -372,6 +372,7 @@ impl RemoteHostService {
                 self.inner.unread_chats.lock().remove(&chat_id);
                 self.broadcast_event(RemoteEvent::ChatDeleted { chat_id });
             }
+            HostEvent::TurnSettled { .. } => {}
             HostEvent::Attention(attention) => {
                 self.inner
                     .unread_chats

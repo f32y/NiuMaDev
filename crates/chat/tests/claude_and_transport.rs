@@ -1139,6 +1139,7 @@ async fn claude_client_full_stream_json_e2e_diffs_config_resume_and_fork() {
             title: Some("Claude E2E".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: true,
+            bot_session: None,
         })
         .await
         .expect("create claude chat");
@@ -1307,6 +1308,7 @@ async fn claude_client_full_stream_json_e2e_diffs_config_resume_and_fork() {
             provider: harness.provider.clone(),
             mcp_servers: Vec::new(),
             allow_html_file_read: true,
+            bot_context: None,
         })
         .await
         .expect("resume claude chat");
@@ -1383,6 +1385,7 @@ async fn claude_client_can_use_tool_ask_user_question_url_elicitation_and_interr
             title: None,
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create chat");
@@ -1617,6 +1620,7 @@ async fn claude_client_handles_large_image_attachment_and_file_references() {
             title: None,
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create chat");
@@ -1666,6 +1670,7 @@ async fn claude_client_teardown_while_permission_and_turn_awaiting_completes_cle
             title: None,
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create chat");
@@ -1703,6 +1708,7 @@ async fn claude_native_rewind_supports_files_only_and_conversation_plus_files() 
             title: Some("Claude Rewind".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create claude chat");
@@ -1974,6 +1980,7 @@ async fn claude_forwards_workspace_additional_dirs_across_lifecycle_and_rewind()
             title: Some("Claude Additional Dirs".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: true,
+            bot_session: None,
         })
         .await
         .expect("create claude chat");
@@ -2058,6 +2065,7 @@ async fn claude_forwards_workspace_additional_dirs_across_lifecycle_and_rewind()
             provider: harness.provider.clone(),
             mcp_servers: Vec::new(),
             allow_html_file_read: true,
+            bot_context: None,
         })
         .await
         .expect("resume claude chat");
@@ -2086,6 +2094,7 @@ async fn claude_generates_session_title_skips_slash_retries_short_and_syncs_rena
             title: None,
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create untitled Claude chat");
@@ -2207,6 +2216,7 @@ async fn claude_title_generation_falls_back_to_provisional_title_on_null_or_erro
             title: None,
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create untitled chat for null fallback");
@@ -2260,6 +2270,7 @@ async fn claude_title_generation_falls_back_to_provisional_title_on_null_or_erro
             title: None,
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create untitled chat for error fallback");
@@ -2320,6 +2331,7 @@ async fn claude_explicit_effort_survives_early_and_delayed_system_init_frames() 
             title: Some("Early init race".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create early-init chat");
@@ -2391,6 +2403,7 @@ async fn claude_explicit_effort_survives_early_and_delayed_system_init_frames() 
             title: Some("Delayed init effort".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create delayed-init chat");
@@ -2444,6 +2457,7 @@ async fn claude_explicit_effort_survives_early_and_delayed_system_init_frames() 
             title: Some("Unset init effort".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create default-init chat");

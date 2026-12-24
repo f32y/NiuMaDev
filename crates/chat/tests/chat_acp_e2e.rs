@@ -792,6 +792,7 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
             title: Some("E2E Chat".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: true,
+            bot_session: None,
         })
         .await
         .expect("create chat");
@@ -956,6 +957,7 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
             provider: harness.provider.clone(),
             mcp_servers: Vec::new(),
             allow_html_file_read: true,
+            bot_context: None,
         })
         .await
         .expect("resume chat");
@@ -1006,6 +1008,7 @@ async fn permission_and_form_elicitation_roundtrip() {
             title: None,
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create chat");
@@ -1133,6 +1136,7 @@ async fn prompt_queue_auto_drain_cancel_pause_and_resume() {
             title: None,
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create chat");
@@ -1367,6 +1371,7 @@ async fn builtin_mcp_security_checks_and_stdio_bridge_binary() {
             chat_id: chat_id.clone(),
             workspace_roots: vec![workspace_dir.clone()],
             allow_file_read: true,
+            bot_context: None,
         })
         .expect("issue grant");
 
@@ -1375,6 +1380,7 @@ async fn builtin_mcp_security_checks_and_stdio_bridge_binary() {
             chat_id: ChatId::from("chat-mcp-ro"),
             workspace_roots: vec![workspace_dir.clone()],
             allow_file_read: false,
+            bot_context: None,
         })
         .expect("issue read-only grant");
 
@@ -1680,6 +1686,7 @@ async fn acp_client_side_full_access_auto_approves_and_survives_mode_roundtrip()
             title: Some("ACP Full Access".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create chat");
@@ -1846,6 +1853,7 @@ async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
             title: Some("Design Spec".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create chat");
@@ -1901,6 +1909,7 @@ async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
             provider: harness.provider.clone(),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_context: None,
         })
         .await
         .expect("resume forked chat");
@@ -2029,6 +2038,7 @@ async fn fork_local_chat_prefers_native_fork_for_latest_turn_and_clears_handoff(
             title: Some("Native Fork Source".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create source chat");
@@ -2072,6 +2082,7 @@ async fn fork_local_chat_prefers_native_fork_for_latest_turn_and_clears_handoff(
             provider: harness.provider.clone(),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_context: None,
         })
         .await
         .expect("resume forked chat via native fork");
@@ -2149,6 +2160,7 @@ async fn fork_local_chat_falls_back_to_handoff_when_harness_lacks_fork() {
             title: Some("No Fork Harness".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create source chat");
@@ -2181,6 +2193,7 @@ async fn fork_local_chat_falls_back_to_handoff_when_harness_lacks_fork() {
             provider: harness.provider.clone(),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_context: None,
         })
         .await
         .expect("resume forked chat without native fork support");
@@ -2241,6 +2254,7 @@ async fn fork_local_chat_falls_back_to_handoff_when_native_fork_fails() {
             title: Some("Failing Native Fork".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create source chat");
@@ -2280,6 +2294,7 @@ async fn fork_local_chat_falls_back_to_handoff_when_native_fork_fails() {
             provider: harness.provider.clone(),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_context: None,
         })
         .await
         .expect("resume falls back after native fork error");
@@ -2350,6 +2365,7 @@ async fn fork_local_chat_skips_native_fork_when_parent_chat_diverges() {
             title: Some("Diverging Parent".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create source chat");
@@ -2395,6 +2411,7 @@ async fn fork_local_chat_skips_native_fork_when_parent_chat_diverges() {
             provider: harness.provider.clone(),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_context: None,
         })
         .await
         .expect("resume forked chat after parent diverged");
@@ -2457,6 +2474,7 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
             title: Some("Queued Controls".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create chat");
@@ -2653,6 +2671,7 @@ async fn queued_prompt_editing_blocks_auto_drain_until_unlocked() {
             title: Some("Edit Lock Auto Drain".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create chat");
@@ -2818,6 +2837,7 @@ async fn acp_forwards_workspace_additional_dirs_when_advertised_and_omits_otherw
             title: Some("Additional Dirs ACP".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: true,
+            bot_session: None,
         })
         .await
         .expect("create acp chat");
@@ -2851,6 +2871,7 @@ async fn acp_forwards_workspace_additional_dirs_when_advertised_and_omits_otherw
             provider: harness.provider.clone(),
             mcp_servers: Vec::new(),
             allow_html_file_read: true,
+            bot_context: None,
         })
         .await
         .expect("resume acp chat");
@@ -2877,6 +2898,7 @@ async fn acp_forwards_workspace_additional_dirs_when_advertised_and_omits_otherw
             title: Some("No Cap ACP".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create chat without additionalDirectories cap");
@@ -2907,6 +2929,7 @@ async fn acp_session_info_update_updates_and_locks_title_across_manual_rename() 
             title: None,
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create untitled ACP chat");
@@ -3014,6 +3037,7 @@ async fn create_side_chat_branches_clean_transcript_with_side_handoff_and_promot
             title: Some("Main Design".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create main chat");

@@ -13,6 +13,7 @@ mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
+use std::mem::take;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -25,11 +26,12 @@ use hyper::body::Incoming;
 use hyper::server::conn::http1::Builder as Http1ServerBuilder;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use nmd_base::id::{ChatId, HtmlRenderId, McpServerId};
+use nmd_base::id::{BotId, ChatId, HtmlRenderId, McpServerId};
+use nmd_protocol::bot::{BotSessionMeta, BotSessionMode};
 use nmd_storage::html_render_store::HtmlRenderStore;
 use nmd_storage::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
-use parking_lot::Mutex;
-use rmcp::model::{CallToolResult, ContentBlock};
+use parking_lot::{Mutex, RwLock};
+use rmcp::model::{CallToolResult, ContentBlock, Tool};
 use serde_json::{Map, Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -42,6 +44,7 @@ use super::http_rpc::{
     build_json_response, constant_time_eq, generate_bearer_token, is_allowed_host, json_rpc_error,
     json_rpc_result, parse_bearer_header, parse_json_rpc_message, read_mcp_post_json,
 };
+use crate::agent_client::BoxFuture;
 use crate::error::ChatError;
 
 pub const HTML_RENDER_MCP_SERVER_NAME: &str = "niumadev_ui";
@@ -50,12 +53,43 @@ const MCP_PATH: &str = "/mcp";
 const DEFAULT_MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 const MAX_RENDERS_PER_SESSION: usize = 100;
 
+/// Bot identity and session execution mode attached to a built-in MCP grant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotMcpContext {
+    pub bot_id: BotId,
+    pub mode: BotSessionMode,
+}
+
+impl From<&BotSessionMeta> for BotMcpContext {
+    fn from(meta: &BotSessionMeta) -> Self {
+        Self {
+            bot_id: meta.bot_id.clone(),
+            mode: meta.mode,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct BuiltinMcpGrant {
     pub chat_id: ChatId,
     pub workspace_roots: Vec<PathBuf>,
     pub allow_file_read: bool,
+    pub bot_context: Option<BotMcpContext>,
 }
+
+/// Extension trait for registering additional built-in MCP tools alongside `html_render`.
+pub trait BuiltinToolProvider: Send + Sync + 'static {
+    fn list_tools(&self, grant: &BuiltinMcpGrant) -> Vec<Tool>;
+
+    fn call_tool<'a>(
+        &'a self,
+        name: &'a str,
+        args: Map<String, Value>,
+        grant: &'a BuiltinMcpGrant,
+    ) -> BoxFuture<'a, Option<CallToolResult>>;
+}
+
+pub(crate) type SharedBuiltinToolProviders = Arc<RwLock<Vec<Arc<dyn BuiltinToolProvider>>>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuiltinMcpEndpoint {
@@ -195,18 +229,26 @@ impl GrantStore {
     }
 }
 
-/// Loopback-only HTTP MCP server exposing the built-in `html_render` tool with per-chat
+/// Loopback-only HTTP MCP server exposing built-in UI and runtime tools with per-chat
 /// 256-bit Bearer tokens, Origin/Host checks, and bounded request bodies.
 pub struct BuiltinMcpServer {
     port: u16,
     url: String,
     grants: Arc<Mutex<GrantStore>>,
+    tool_providers: SharedBuiltinToolProviders,
     shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
     accept_task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl BuiltinMcpServer {
     pub async fn start(html_renders: Arc<HtmlRenderStore>) -> Result<Arc<Self>, ChatError> {
+        Self::start_with_providers(html_renders, Arc::new(RwLock::new(Vec::new()))).await
+    }
+
+    pub(crate) async fn start_with_providers(
+        html_renders: Arc<HtmlRenderStore>,
+        tool_providers: SharedBuiltinToolProviders,
+    ) -> Result<Arc<Self>, ChatError> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let url = format!("http://127.0.0.1:{port}{MCP_PATH}");
@@ -216,6 +258,7 @@ impl BuiltinMcpServer {
 
         let loop_grants = Arc::clone(&grants);
         let loop_renders = Arc::clone(&html_renders);
+        let loop_providers = Arc::clone(&tool_providers);
 
         let task = tokio::spawn(async move {
             loop {
@@ -231,9 +274,17 @@ impl BuiltinMcpServer {
 
                         let conn_grants = Arc::clone(&loop_grants);
                         let conn_renders = Arc::clone(&loop_renders);
+                        let conn_providers = Arc::clone(&loop_providers);
 
                         tokio::spawn(async move {
-                            let _ = handle_connection(stream, port, conn_grants, conn_renders).await;
+                            let _ = handle_connection(
+                                stream,
+                                port,
+                                conn_grants,
+                                conn_renders,
+                                conn_providers,
+                            )
+                            .await;
                         });
                     }
                 }
@@ -244,9 +295,14 @@ impl BuiltinMcpServer {
             port,
             url,
             grants,
+            tool_providers,
             shutdown_tx: Mutex::new(Some(shutdown_tx)),
             accept_task: Mutex::new(Some(task)),
         }))
+    }
+
+    pub fn register_tool_provider(&self, provider: Arc<dyn BuiltinToolProvider>) {
+        self.tool_providers.write().push(provider);
     }
 
     pub fn url(&self) -> &str {
@@ -309,16 +365,19 @@ async fn handle_connection(
     listening_port: u16,
     grants: Arc<Mutex<GrantStore>>,
     html_renders: Arc<HtmlRenderStore>,
+    tool_providers: SharedBuiltinToolProviders,
 ) -> Result<(), ChatError> {
     let io = TokioIo::new(stream);
 
     let service = service_fn(move |req: Request<Incoming>| {
         let grants = Arc::clone(&grants);
         let html_renders = Arc::clone(&html_renders);
+        let tool_providers = Arc::clone(&tool_providers);
 
         async move {
             Ok::<Response<Full<Bytes>>, Infallible>(
-                handle_http_request(req, listening_port, grants, html_renders).await,
+                handle_http_request(req, listening_port, grants, html_renders, tool_providers)
+                    .await,
             )
         }
     });
@@ -340,6 +399,7 @@ async fn handle_http_request(
     listening_port: u16,
     grants: Arc<Mutex<GrantStore>>,
     html_renders: Arc<HtmlRenderStore>,
+    tool_providers: SharedBuiltinToolProviders,
 ) -> Response<Full<Bytes>> {
     if req.headers().contains_key(ORIGIN) || !is_allowed_host(req.headers(), listening_port) {
         return build_json_response(StatusCode::FORBIDDEN, &json!({ "error": "Forbidden" }));
@@ -373,7 +433,9 @@ async fn handle_http_request(
         let mut replies = Vec::new();
 
         for item in batch {
-            if let Some(reply) = dispatch_json_rpc(&item, &grant, &grants, &html_renders).await {
+            if let Some(reply) =
+                dispatch_json_rpc(&item, &grant, &grants, &html_renders, &tool_providers).await
+            {
                 replies.push(reply);
             }
         }
@@ -385,7 +447,7 @@ async fn handle_http_request(
         };
     }
 
-    match dispatch_json_rpc(&body_json, &grant, &grants, &html_renders).await {
+    match dispatch_json_rpc(&body_json, &grant, &grants, &html_renders, &tool_providers).await {
         Some(reply) => build_json_response(StatusCode::OK, &reply),
         None => build_empty_response(StatusCode::ACCEPTED, None),
     }
@@ -396,6 +458,7 @@ async fn dispatch_json_rpc(
     grant: &BuiltinMcpGrant,
     grants: &Arc<Mutex<GrantStore>>,
     html_renders: &Arc<HtmlRenderStore>,
+    tool_providers: &SharedBuiltinToolProviders,
 ) -> Option<Value> {
     let message = match parse_json_rpc_message(raw) {
         Ok(message) => message,
@@ -427,11 +490,27 @@ async fn dispatch_json_rpc(
         }
         "ping" => Some(json_rpc_result(req_id, json!({}))),
         "tools/list" => {
-            let tool = html_render_tool_definition();
+            if grant
+                .bot_context
+                .as_ref()
+                .is_some_and(|ctx| !ctx.mode.allows_any_tools())
+            {
+                return Some(json_rpc_result(req_id, json!({ "tools": [] })));
+            }
 
-            Some(json_rpc_result(req_id, json!({ "tools": [tool] })))
+            let mut tools = vec![html_render_tool_definition()];
+
+            let providers = tool_providers.read().clone();
+
+            for provider in &providers {
+                tools.extend(provider.list_tools(grant));
+            }
+
+            Some(json_rpc_result(req_id, json!({ "tools": tools })))
         }
-        "tools/call" => Some(handle_tools_call(req_id, params, grant, grants, html_renders).await),
+        "tools/call" => Some(
+            handle_tools_call(req_id, params, grant, grants, html_renders, tool_providers).await,
+        ),
         other => Some(json_rpc_error(
             req_id,
             -32601,
@@ -446,6 +525,7 @@ async fn handle_tools_call(
     grant: &BuiltinMcpGrant,
     grants: &Arc<Mutex<GrantStore>>,
     html_renders: &Arc<HtmlRenderStore>,
+    tool_providers: &SharedBuiltinToolProviders,
 ) -> Value {
     let Some(params_obj) = params.and_then(Value::as_object) else {
         return json_rpc_error(req_id, -32602, "Invalid tools/call parameters");
@@ -455,7 +535,43 @@ async fn handle_tools_call(
         return json_rpc_error(req_id, -32602, "Invalid tools/call parameters");
     };
 
+    if grant
+        .bot_context
+        .as_ref()
+        .is_some_and(|ctx| !ctx.mode.allows_any_tools())
+    {
+        let result = CallToolResult::error(vec![ContentBlock::text(
+            "Tool calls are disabled for this reply-only session.",
+        )]);
+
+        return json_rpc_result(req_id, serde_json::to_value(result).unwrap_or(Value::Null));
+    }
+
+    let mut args = params_obj
+        .get("arguments")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_else(Map::new);
+
     if tool_name != HTML_RENDER_TOOL_NAME {
+        let providers = tool_providers.read().clone();
+        let provider_count = providers.len();
+
+        for (index, provider) in providers.into_iter().enumerate() {
+            let call_args = if index + 1 < provider_count {
+                args.clone()
+            } else {
+                take(&mut args)
+            };
+
+            if let Some(result) = provider.call_tool(tool_name, call_args, grant).await {
+                return json_rpc_result(
+                    req_id,
+                    serde_json::to_value(result).unwrap_or(Value::Null),
+                );
+            }
+        }
+
         let error_result = CallToolResult::error(vec![ContentBlock::text(format!(
             "Unknown tool: {tool_name}"
         ))]);
@@ -465,12 +581,6 @@ async fn handle_tools_call(
             serde_json::to_value(error_result).unwrap_or(Value::Null),
         );
     }
-
-    let args = params_obj
-        .get("arguments")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_else(Map::new);
 
     if grants.lock().is_render_quota_reached(&grant.chat_id) {
         let result = CallToolResult::error(vec![ContentBlock::text(format!(

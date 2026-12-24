@@ -152,6 +152,7 @@ async fn finish_turn_drains_enqueued_client_events_before_turn_status() {
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
+        prompt_injector: None,
     })
     .await;
 
@@ -469,6 +470,7 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
+        prompt_injector: None,
     })
     .await;
 
@@ -622,6 +624,7 @@ async fn active_chat_open_hydrates_last_model_activity_and_error_turn_preserves_
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
+        prompt_injector: None,
     })
     .await;
 
@@ -757,6 +760,7 @@ async fn background_task_keeps_phase_prompting_until_reactive_followup_settles()
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
+        prompt_injector: None,
     })
     .await;
 
@@ -894,6 +898,7 @@ async fn background_wait_cancel_and_daemon_task_return_to_ready() {
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
+        prompt_injector: None,
     })
     .await;
 
@@ -951,6 +956,7 @@ async fn background_wait_cancel_and_daemon_task_return_to_ready() {
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
+        prompt_injector: None,
     })
     .await;
 
@@ -1095,6 +1101,7 @@ async fn active_chat_multi_step_tool_turn_tracks_step_decode_time_excluding_ttft
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
+        prompt_injector: None,
     })
     .await;
 
@@ -1285,6 +1292,7 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
+        prompt_injector: None,
     })
     .await;
 
@@ -1496,6 +1504,7 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
+        prompt_injector: None,
     })
     .await;
 
@@ -1652,6 +1661,7 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
         thought_level_memory: None,
         mcp_approvals: Some(Arc::clone(&mcp_approvals)),
         auto_allow_mcp_in_auto_mode: false,
+        prompt_injector: None,
     })
     .await;
 
@@ -1991,6 +2001,7 @@ async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle()
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
+        prompt_injector: None,
     })
     .await;
 
@@ -2457,6 +2468,7 @@ async fn context_compacted_client_event_emits_deduplicated_notice() {
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
+        prompt_injector: None,
     })
     .await;
 
@@ -2598,6 +2610,7 @@ async fn continuing_conversation_dismisses_pending_artifact_review_while_explici
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
+        prompt_injector: None,
     })
     .await;
 
@@ -2884,6 +2897,7 @@ async fn turn_status_persists_completed_plan_and_clears_slot_on_next_turn() {
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
+        prompt_injector: None,
     })
     .await;
 
@@ -3144,6 +3158,7 @@ async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snap
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
+        prompt_injector: None,
     })
     .await;
 
@@ -3384,6 +3399,7 @@ async fn sync_provider_updates_identity_and_model_switch_serializes_before_turn(
         thought_level_memory: Some(Arc::clone(&memory)),
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
+        prompt_injector: None,
     })
     .await;
 
@@ -3592,6 +3608,7 @@ async fn cancelling_subagent_history_load_releases_in_flight_slot_and_non_tokio_
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
+        prompt_injector: None,
     })
     .await;
 
@@ -3753,6 +3770,7 @@ async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
+        prompt_injector: None,
     })
     .await;
 
@@ -3951,6 +3969,7 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
+        prompt_injector: None,
     });
 
     let field = QuestionField {
@@ -4388,6 +4407,7 @@ async fn async_question_submission_flushes_once_across_idle_queue_and_native_ste
             thought_level_memory: None,
             mcp_approvals: None,
             auto_allow_mcp_in_auto_mode: false,
+            prompt_injector: None,
         });
 
         if start_busy {
@@ -4480,6 +4500,7 @@ async fn is_live_and_set_coalesce_ms_are_lock_free_and_track_client_lifecycle() 
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
+        prompt_injector: None,
     });
 
     assert!(!active.is_live());
@@ -4526,4 +4547,214 @@ async fn is_live_and_set_coalesce_ms_are_lock_free_and_track_client_lifecycle() 
     .expect("disconnect should clear is_live");
 
     assert!(active.core.lock().client.is_none());
+}
+
+struct RecordingPromptClient {
+    events_tx: mpsc::UnboundedSender<ClientEvent>,
+    submissions: Arc<Mutex<Vec<PromptSubmission>>>,
+    fail_next: Arc<AtomicBool>,
+}
+
+impl TestAgentClient for RecordingPromptClient {
+    fn send_prompt(
+        &self,
+        _external_chat_id: ExternalChatId,
+        submission: PromptSubmission,
+    ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
+        let events_tx = self.events_tx.clone();
+        let submissions = Arc::clone(&self.submissions);
+        let should_fail = self.fail_next.swap(false, Ordering::AcqRel);
+
+        Box::pin(async move {
+            submissions.lock().push(submission);
+
+            if should_fail {
+                return Err(ChatError::internal("simulated prompt failure"));
+            }
+
+            let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+                delta: "Ack".to_string(),
+            });
+
+            Ok(PromptOutcome {
+                stop_reason: PromptStopReason::EndTurn,
+                usage: None,
+            })
+        })
+    }
+}
+
+struct SequencePromptInjector {
+    prefixes: Mutex<Vec<Option<String>>>,
+    settled_outcomes: Arc<Mutex<Vec<TurnOutcome>>>,
+    settled_notify: Arc<Notify>,
+}
+
+impl PromptInjector for SequencePromptInjector {
+    fn prepare_prompt_prefix<'a>(
+        &'a self,
+        _chat_id: &'a ChatId,
+        _workspace_id: &'a WorkspaceId,
+        _user_text: &'a str,
+    ) -> BoxFuture<'a, Option<String>> {
+        let next = {
+            let mut queue = self.prefixes.lock();
+
+            if queue.is_empty() {
+                None
+            } else {
+                queue.remove(0)
+            }
+        };
+
+        Box::pin(async move { next })
+    }
+
+    fn on_turn_finished<'a>(
+        &'a self,
+        _chat_id: &'a ChatId,
+        _workspace_id: &'a WorkspaceId,
+        outcome: TurnOutcome,
+    ) -> BoxFuture<'a, ()> {
+        let settled_outcomes = Arc::clone(&self.settled_outcomes);
+        let settled_notify = Arc::clone(&self.settled_notify);
+
+        Box::pin(async move {
+            settled_outcomes.lock().push(outcome);
+            settled_notify.notify_one();
+        })
+    }
+}
+
+#[tokio::test]
+async fn prompt_injector_prepends_invisible_prefix_and_reports_outcomes() {
+    let dir = TempDir::new().expect("temp dir");
+    let db = Database::open_in_memory().expect("in-memory sqlite");
+    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
+    let (events_tx, events_rx) = mpsc::unbounded_channel();
+    let submissions = Arc::new(Mutex::new(Vec::new()));
+    let fail_next = Arc::new(AtomicBool::new(false));
+
+    let client: SharedAgentClient = Arc::new(RecordingPromptClient {
+        events_tx,
+        submissions: Arc::clone(&submissions),
+        fail_next: Arc::clone(&fail_next),
+    });
+
+    let settled_outcomes = Arc::new(Mutex::new(Vec::new()));
+    let settled_notify = Arc::new(Notify::new());
+
+    let prompt_injector: Arc<dyn PromptInjector> = Arc::new(SequencePromptInjector {
+        prefixes: Mutex::new(vec![
+            Some("[BOT PREAMBLE]".to_string()),
+            None,
+            Some("[RETRY PREFIX]".to_string()),
+        ]),
+        settled_outcomes: Arc::clone(&settled_outcomes),
+        settled_notify: Arc::clone(&settled_notify),
+    });
+
+    let record = test_chat_record(
+        "chat-prefix",
+        "ws-bot",
+        ProviderType::Codex,
+        "ext-prefix",
+        dir.path().to_string_lossy().to_string(),
+        "",
+    );
+
+    let active = ActiveChat::open(ActiveChatInit {
+        record,
+        initial_items: Vec::new(),
+        initial_slots: ViewSlots {
+            phase: ChatPhase::Ready,
+            ..ViewSlots::default()
+        },
+        capabilities: ClientCapabilities::default(),
+        client: Some(client),
+        events_rx: Some(events_rx),
+        publisher_config: ViewPublisherConfig {
+            coalesce_ms: 0,
+            ..ViewPublisherConfig::default()
+        },
+        db,
+        blobs,
+        thought_level_memory: None,
+        mcp_approvals: None,
+        auto_allow_mcp_in_auto_mode: false,
+        prompt_injector: Some(prompt_injector),
+    })
+    .await;
+
+    // Turn 1: invisible prefix prepended to PromptSubmission while transcript & title_prompt stay clean.
+    active
+        .submit_prompt("Hello bot".to_string(), Vec::new(), Vec::new())
+        .expect("submit turn 1");
+
+    timeout(Duration::from_secs(2), settled_notify.notified())
+        .await
+        .expect("turn 1 settled");
+
+    {
+        let sent = submissions.lock();
+
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].text, "[BOT PREAMBLE]\n\nHello bot");
+        assert_eq!(sent[0].title_prompt.as_deref(), Some("Hello bot"));
+    }
+
+    let (snapshot, _) = active.attach(None);
+
+    let user_texts: Vec<&str> = snapshot
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TranscriptItem::UserMessage(msg) => Some(msg.text.as_str()),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(user_texts, vec!["Hello bot"]);
+    assert_eq!(*settled_outcomes.lock(), vec![TurnOutcome::Completed]);
+
+    // Turn 2: None prefix leaves user text unchanged.
+    active
+        .submit_prompt("Second message".to_string(), Vec::new(), Vec::new())
+        .expect("submit turn 2");
+
+    timeout(Duration::from_secs(2), settled_notify.notified())
+        .await
+        .expect("turn 2 settled");
+
+    {
+        let sent = submissions.lock();
+
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1].text, "Second message");
+    }
+
+    assert_eq!(
+        *settled_outcomes.lock(),
+        vec![TurnOutcome::Completed, TurnOutcome::Completed]
+    );
+
+    // Turn 3: Failed turn reports TurnOutcome::Error to on_turn_finished.
+    fail_next.store(true, Ordering::Release);
+
+    active
+        .submit_prompt("Will fail".to_string(), Vec::new(), Vec::new())
+        .expect("submit turn 3");
+
+    timeout(Duration::from_secs(2), settled_notify.notified())
+        .await
+        .expect("turn 3 settled");
+
+    assert_eq!(
+        *settled_outcomes.lock(),
+        vec![
+            TurnOutcome::Completed,
+            TurnOutcome::Completed,
+            TurnOutcome::Error
+        ]
+    );
 }

@@ -1652,6 +1652,7 @@ async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() 
             title: Some("DSH A".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         }),
         runtime.create_chat(CreateChatRequest {
             workspace_id: workspace_id.clone(),
@@ -1660,6 +1661,7 @@ async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() 
             title: Some("DSH B".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         }),
         runtime.create_chat(CreateChatRequest {
             workspace_id: workspace_id.clone(),
@@ -1668,6 +1670,7 @@ async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() 
             title: Some("DSH C".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         }),
     );
 
@@ -1870,6 +1873,7 @@ async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() 
             provider,
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_context: None,
         })
         .await
         .expect("resume chat");
@@ -1897,6 +1901,7 @@ async fn dsh_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
             title: Some("A".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create A");
@@ -1909,6 +1914,7 @@ async fn dsh_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
             title: Some("B".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create B");
@@ -1965,6 +1971,7 @@ async fn dsh_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
             title: Some("C".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create C");
@@ -1985,6 +1992,7 @@ async fn dsh_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
             title: Some("D".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create D");
@@ -2025,6 +2033,7 @@ async fn dsh_waterfall_approvals_questions_cancel_slash_cmd_and_auth_error() {
             title: Some("Interactive".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create chat");
@@ -2247,6 +2256,7 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
             title: Some("Restricted".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create A");
@@ -2259,6 +2269,7 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
             title: Some("Alt".to_string()),
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create B");
@@ -2446,6 +2457,7 @@ async fn dsh_forwards_mcp_servers_to_pool_and_isolates_by_fingerprint() {
             title: Some("MCP A".to_string()),
             mcp_servers: vec![user_stdio.clone()],
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create A");
@@ -2458,6 +2470,7 @@ async fn dsh_forwards_mcp_servers_to_pool_and_isolates_by_fingerprint() {
             title: Some("MCP B".to_string()),
             mcp_servers: vec![user_stdio.clone()],
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create B");
@@ -2555,6 +2568,7 @@ async fn dsh_forwards_mcp_servers_to_pool_and_isolates_by_fingerprint() {
             title: Some("MCP C".to_string()),
             mcp_servers: vec![user_stdio, extra_http],
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create C");
@@ -2598,6 +2612,7 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
             title: None,
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create untitled DSH chat");
@@ -2722,6 +2737,7 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
             title: None,
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_session: None,
         })
         .await
         .expect("create second DSH chat");
@@ -2750,6 +2766,7 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
             provider,
             mcp_servers: Vec::new(),
             allow_html_file_read: false,
+            bot_context: None,
         })
         .await
         .expect("resume chat2");
