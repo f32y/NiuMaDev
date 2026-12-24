@@ -152,14 +152,6 @@ impl ViewPublisher {
         &self.chat_id
     }
 
-    pub fn config(&self) -> ViewPublisherConfig {
-        self.config
-    }
-
-    pub fn set_coalesce_ms(&mut self, coalesce_ms: u64) {
-        self.config.coalesce_ms = coalesce_ms;
-    }
-
     pub fn revision(&self) -> u64 {
         self.revision
     }
