@@ -2,6 +2,12 @@
 //! guard, dynamic prompt injection, built-in MCP tool handlers, and single-owner actor service.
 
 pub use self::error::{BotError, BotResult};
+pub use self::extensions::{
+    BotBackgroundMaintenance, BotMaintenanceType, BotWorkerDispatcher, BotWorkerHandle,
+    BotWorkerSpec, ExternalConnector, ExternalConversationRouter, ExternalThreadAddress,
+    InboundExternalMessage, NoopBotBackgroundMaintenance, NoopBotWorkerDispatcher,
+    OutboundExternalMessage,
+};
 pub use self::home::{
     AGENTS_FILE_NAME, BotHomeFiles, CLAUDE_FILE_NAME, MEMORY_FILE_NAME, MEMORY_TOPICS_DIR,
     SKILLS_DIR, SOUL_FILE_NAME, allocate_unique_slug, extract_specialty_preview,
@@ -15,8 +21,10 @@ pub use self::items::{
     validate_item_update,
 };
 pub use self::mcp_tools::{
-    BOT_ITEM_ADD_TOOL_NAME, BOT_ITEM_LIST_TOOL_NAME, BOT_ITEM_SHOW_TOOL_NAME,
-    BOT_ITEM_UPDATE_TOOL_NAME, BOT_MEMORY_FORGET_TOOL_NAME, BotMcpToolProvider,
+    BOT_AUTOMATION_CREATE_TOOL_NAME, BOT_AUTOMATION_LIST_TOOL_NAME,
+    BOT_AUTOMATION_UPDATE_TOOL_NAME, BOT_ITEM_ADD_TOOL_NAME, BOT_ITEM_LIST_TOOL_NAME,
+    BOT_ITEM_SHOW_TOOL_NAME, BOT_ITEM_UPDATE_TOOL_NAME, BOT_MEMORY_FORGET_TOOL_NAME,
+    BotMcpToolProvider,
 };
 pub use self::memory_guard::{
     BotMemoryGuard, MemoryForgetOutcome, MemoryReconcileOutcome, normalize_memory_line_key,
@@ -25,15 +33,33 @@ pub use self::preamble::{
     MAX_INLINE_MEMORY_LINES, MEMORY_FENCE_END, MEMORY_FENCE_START, build_bot_context_update,
     build_bot_preamble, build_fenced_memory_block,
 };
-pub use self::service::{BotRuntimeService, BotServiceConfig, CreateBotInput, MemoryForgetResult};
+pub use self::precheck::{MAX_PRECHECK_OUTPUT_BYTES, precheck_passed, run_precheck};
+pub use self::schedule::{
+    MAX_JITTER_SECS, MIN_JITTER_INTERVAL_MS, ScheduleTimezone, compute_deterministic_jitter_ms,
+    compute_next_run_at_ms, describe_schedule, parse_schedule_timezone, parse_strict_5field_cron,
+    schedule_to_cron_expression, validate_schedule,
+};
+pub use self::scheduler::{
+    AutomationPrecheckRunner, AutomationRunDispatcher, AutomationSchedulerConfig,
+    AutomationSchedulerService, ChatRuntimeAutomationDispatcher, DEFAULT_SCHEDULER_TICK_INTERVAL,
+    ProcessPrecheckRunner, SchedulerClock, SystemSchedulerClock, format_automation_prompt,
+};
+pub use self::service::{
+    BotRuntimeService, BotServiceConfig, CreateBotAutomationRequest, CreateBotInput,
+    MemoryForgetResult, UpdateBotAutomationRequest,
+};
 pub use self::turn_context::BotTurnContext;
 
 pub mod error;
+pub mod extensions;
 pub mod home;
 pub mod items;
 pub mod mcp_tools;
 pub mod memory_guard;
 pub mod preamble;
+pub mod precheck;
+pub mod schedule;
+pub mod scheduler;
 pub mod service;
 pub mod turn_context;
 

@@ -4,22 +4,29 @@
 use std::sync::Arc;
 
 use nmd_base::FieldPatch;
+use nmd_base::id::{BotAutomationId, ChatId};
 use nmd_chat::agent_client::BoxFuture;
 use nmd_chat::mcp::{BuiltinMcpGrant, BuiltinToolProvider};
 use nmd_protocol::bot::{
-    BotActorType, BotItemLink, BotItemLinkType, BotItemQuestion, BotItemStatus,
+    BotActorType, BotAutomationPrecheck, BotAutomationSchedule, BotAutomationTargetMode,
+    BotItemLink, BotItemLinkType, BotItemQuestion, BotItemStatus,
+    DEFAULT_BOT_PRECHECK_TIMEOUT_SECS,
 };
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool, ToolAnnotations};
 use serde_json::{Map, Value, json};
 
 use crate::items::{BotItemRef, CreateBotItemRequest, UpdateBotItemRequest};
-use crate::service::BotRuntimeService;
+use crate::schedule::describe_schedule;
+use crate::service::{BotRuntimeService, CreateBotAutomationRequest, UpdateBotAutomationRequest};
 
 pub const BOT_MEMORY_FORGET_TOOL_NAME: &str = "bot_memory_forget";
 pub const BOT_ITEM_ADD_TOOL_NAME: &str = "bot_item_add";
 pub const BOT_ITEM_UPDATE_TOOL_NAME: &str = "bot_item_update";
 pub const BOT_ITEM_LIST_TOOL_NAME: &str = "bot_item_list";
 pub const BOT_ITEM_SHOW_TOOL_NAME: &str = "bot_item_show";
+pub const BOT_AUTOMATION_CREATE_TOOL_NAME: &str = "bot_automation_create";
+pub const BOT_AUTOMATION_LIST_TOOL_NAME: &str = "bot_automation_list";
+pub const BOT_AUTOMATION_UPDATE_TOOL_NAME: &str = "bot_automation_update";
 
 const DEFAULT_ITEM_LIST_LIMIT: usize = 50;
 const MAX_ITEM_LIST_LIMIT: usize = 200;
@@ -289,6 +296,207 @@ fn bot_item_show_tool_definition() -> Tool {
     tool
 }
 
+fn schedule_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Schedule object tagged by `type`: `hourly` ({minute}), `daily` ({hour, minute}), `weekdays` ({hour, minute}), `weekly` ({day_of_week, hour, minute}), `cron` ({expression}), or `once` ({runAtMs})."
+    })
+}
+
+fn precheck_schema() -> Value {
+    json!({
+        "type": ["object", "null"],
+        "description": "Optional shell command checked before scheduled runs ({ command, timeout_secs? }). Exit 0 runs the prompt; non-zero skips."
+    })
+}
+
+fn bot_automation_create_tool_definition() -> Tool {
+    let mut tool = Tool::new(
+        BOT_AUTOMATION_CREATE_TOOL_NAME,
+        "Create a recurring scheduled automation or one-shot reminder owned by this Bot.",
+        schema_from_value(json!({
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Short automation label."
+                },
+                "prompt": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Instructions executed when the schedule triggers."
+                },
+                "schedule": schedule_schema(),
+                "timezone": {
+                    "type": "string",
+                    "description": "Optional timezone (`local`, `UTC`, or `±HH:MM`). Defaults to host local timezone."
+                },
+                "target_mode": {
+                    "description": "Where runs execute: `new_chat`, `home_chat`, or `{ type: \"specificChat\", chatId: \"...\" }`."
+                },
+                "precheck": precheck_schema(),
+                "enabled": {
+                    "type": "boolean",
+                    "default": true
+                },
+                "missed_run_grace_ms": {
+                    "type": "integer",
+                    "minimum": 0
+                }
+            },
+            "required": ["name", "prompt", "schedule"],
+            "additionalProperties": false
+        })),
+    );
+
+    tool.title = Some("Create Bot Automation".to_string());
+
+    tool.annotations = Some(
+        ToolAnnotations::with_title("Create Bot Automation")
+            .read_only(false)
+            .destructive(false)
+            .idempotent(false)
+            .open_world(false),
+    );
+
+    tool
+}
+
+fn bot_automation_list_tool_definition() -> Tool {
+    let mut tool = Tool::new(
+        BOT_AUTOMATION_LIST_TOOL_NAME,
+        "List scheduled automations and one-shot reminders configured for this Bot.",
+        schema_from_value(json!({
+            "type": "object",
+            "properties": {
+                "include_disabled": {
+                    "type": "boolean",
+                    "default": true
+                }
+            },
+            "additionalProperties": false
+        })),
+    );
+
+    tool.title = Some("List Bot Automations".to_string());
+
+    tool.annotations = Some(
+        ToolAnnotations::with_title("List Bot Automations")
+            .read_only(true)
+            .destructive(false)
+            .idempotent(true)
+            .open_world(false),
+    );
+
+    tool
+}
+
+fn bot_automation_update_tool_definition() -> Tool {
+    let mut tool = Tool::new(
+        BOT_AUTOMATION_UPDATE_TOOL_NAME,
+        "Pause, resume, edit, or delete an existing Bot automation by `automation_id`.",
+        schema_from_value(json!({
+            "type": "object",
+            "properties": {
+                "automation_id": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "name": { "type": "string" },
+                "prompt": { "type": "string" },
+                "schedule": schedule_schema(),
+                "timezone": { "type": ["string", "null"] },
+                "target_mode": {},
+                "precheck": precheck_schema(),
+                "enabled": { "type": "boolean" },
+                "missed_run_grace_ms": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "delete": {
+                    "type": "boolean",
+                    "default": false
+                }
+            },
+            "required": ["automation_id"],
+            "additionalProperties": false
+        })),
+    );
+
+    tool.title = Some("Update Bot Automation".to_string());
+
+    tool.annotations = Some(
+        ToolAnnotations::with_title("Update Bot Automation")
+            .read_only(false)
+            .destructive(false)
+            .idempotent(false)
+            .open_world(false),
+    );
+
+    tool
+}
+
+fn parse_target_mode_arg(raw: &Value) -> Result<BotAutomationTargetMode, String> {
+    if let Some(shorthand) = raw.as_str() {
+        return match shorthand.trim() {
+            "new_chat" | "newChat" => Ok(BotAutomationTargetMode::NewChat),
+            "home_chat" | "homeChat" => Ok(BotAutomationTargetMode::HomeChat),
+            other => Err(format!(
+                "Invalid target_mode `{other}`; expected `new_chat`, `home_chat`, or object."
+            )),
+        };
+    }
+
+    if let Some(obj) = raw.as_object()
+        && obj.get("type").and_then(Value::as_str) == Some("specific_chat")
+        && let Some(chat_id) = obj
+            .get("chat_id")
+            .or_else(|| obj.get("chatId"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+    {
+        return Ok(BotAutomationTargetMode::SpecificChat {
+            chat_id: ChatId::from(chat_id.to_string()),
+        });
+    }
+
+    serde_json::from_value::<BotAutomationTargetMode>(raw.clone())
+        .map_err(|err| format!("Invalid `target_mode`: {err}"))
+}
+
+fn parse_precheck_value(raw: &Value) -> Result<Option<BotAutomationPrecheck>, String> {
+    if raw.is_null() {
+        return Ok(None);
+    }
+
+    let Some(obj) = raw.as_object() else {
+        return Err("`precheck` must be an object or null.".to_string());
+    };
+
+    let Some(command) = obj
+        .get("command")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+    else {
+        return Err("`precheck.command` must be a non-empty string.".to_string());
+    };
+
+    let timeout_secs = obj
+        .get("timeout_secs")
+        .or_else(|| obj.get("timeoutSecs"))
+        .and_then(Value::as_u64)
+        .map(|secs| secs.min(u64::from(u32::MAX)) as u32)
+        .unwrap_or(DEFAULT_BOT_PRECHECK_TIMEOUT_SECS);
+
+    Ok(Some(BotAutomationPrecheck {
+        command: command.to_string(),
+        timeout_secs,
+    }))
+}
+
 fn parse_status_arg(args: &Map<String, Value>, key: &str) -> Result<Option<BotItemStatus>, String> {
     let Some(raw) = args.get(key) else {
         return Ok(None);
@@ -404,12 +612,15 @@ impl BuiltinToolProvider for BotMcpToolProvider {
         let mut tools = vec![
             bot_item_list_tool_definition(),
             bot_item_show_tool_definition(),
+            bot_automation_list_tool_definition(),
         ];
 
         if ctx.mode.allows_writes() {
             tools.push(bot_memory_forget_tool_definition());
             tools.push(bot_item_add_tool_definition());
             tools.push(bot_item_update_tool_definition());
+            tools.push(bot_automation_create_tool_definition());
+            tools.push(bot_automation_update_tool_definition());
         }
 
         tools
@@ -709,6 +920,218 @@ impl BuiltinToolProvider for BotMcpToolProvider {
                         Ok(detail) => Some(CallToolResult::structured(json!({
                             "item": detail.item,
                             "events": detail.events,
+                        }))),
+                        Err(error) => Some(tool_err(error.to_string())),
+                    }
+                }
+                BOT_AUTOMATION_CREATE_TOOL_NAME => {
+                    if !ctx.mode.allows_writes() {
+                        return Some(tool_err(
+                            "bot_automation_create is not allowed in read-only or reply-only mode.",
+                        ));
+                    }
+
+                    let Some(name) = args
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|val| !val.is_empty())
+                    else {
+                        return Some(tool_err("`name` must be a non-empty string."));
+                    };
+
+                    let Some(prompt) = args
+                        .get("prompt")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|val| !val.is_empty())
+                    else {
+                        return Some(tool_err("`prompt` must be a non-empty string."));
+                    };
+
+                    let Some(schedule_val) = args.get("schedule") else {
+                        return Some(tool_err("`schedule` is required."));
+                    };
+
+                    let schedule: BotAutomationSchedule =
+                        match serde_json::from_value(schedule_val.clone()) {
+                            Ok(sched) => sched,
+                            Err(err) => {
+                                return Some(tool_err(format!("Invalid `schedule`: {err}")));
+                            }
+                        };
+
+                    let target_mode = match args.get("target_mode") {
+                        Some(raw) => match parse_target_mode_arg(raw) {
+                            Ok(mode) => mode,
+                            Err(msg) => return Some(tool_err(msg)),
+                        },
+                        None => BotAutomationTargetMode::NewChat,
+                    };
+
+                    let precheck = match args.get("precheck") {
+                        Some(raw) => match parse_precheck_value(raw) {
+                            Ok(val) => val,
+                            Err(msg) => return Some(tool_err(msg)),
+                        },
+                        None => None,
+                    };
+
+                    let enabled = args.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+
+                    let request = CreateBotAutomationRequest {
+                        bot_id: ctx.bot_id.clone(),
+                        name: name.to_string(),
+                        prompt: prompt.to_string(),
+                        schedule,
+                        timezone: args
+                            .get("timezone")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        target_mode,
+                        precheck,
+                        enabled,
+                        missed_run_grace_ms: args
+                            .get("missed_run_grace_ms")
+                            .and_then(Value::as_u64),
+                    };
+
+                    match self.service.create_automation(request).await {
+                        Ok(automation) => {
+                            let desc = describe_schedule(&automation.schedule);
+
+                            Some(CallToolResult::structured(json!({
+                                "id": automation.id.as_str(),
+                                "nextRunAtMs": automation.next_run_at_ms,
+                                "scheduleDescription": desc,
+                                "automation": automation,
+                                "message": format!("Created automation `{}` ({desc}).", automation.name),
+                            })))
+                        }
+                        Err(error) => Some(tool_err(error.to_string())),
+                    }
+                }
+                BOT_AUTOMATION_LIST_TOOL_NAME => {
+                    let include_disabled = args
+                        .get("include_disabled")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+
+                    match self
+                        .service
+                        .list_automations(Some(ctx.bot_id.clone()), include_disabled)
+                        .await
+                    {
+                        Ok(automations) => Some(CallToolResult::structured(json!({
+                            "count": automations.len(),
+                            "automations": automations,
+                        }))),
+                        Err(error) => Some(tool_err(error.to_string())),
+                    }
+                }
+                BOT_AUTOMATION_UPDATE_TOOL_NAME => {
+                    if !ctx.mode.allows_writes() {
+                        return Some(tool_err(
+                            "bot_automation_update is not allowed in read-only or reply-only mode.",
+                        ));
+                    }
+
+                    let Some(auto_id_raw) = args
+                        .get("automation_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|val| !val.is_empty())
+                    else {
+                        return Some(tool_err("`automation_id` must be a non-empty string."));
+                    };
+
+                    let automation_id = BotAutomationId::from(auto_id_raw.to_string());
+
+                    // Ensure the target automation belongs to the caller's Bot before mutating.
+                    let owned_by_bot = self
+                        .service
+                        .list_automations(Some(ctx.bot_id.clone()), true)
+                        .await
+                        .ok()
+                        .is_some_and(|list| list.iter().any(|entry| entry.id == automation_id));
+
+                    if !owned_by_bot {
+                        return Some(tool_err(format!(
+                            "Automation `{auto_id_raw}` not found for this Bot."
+                        )));
+                    }
+
+                    if args.get("delete").and_then(Value::as_bool).unwrap_or(false) {
+                        return match self.service.delete_automation(automation_id).await {
+                            Ok(deleted) => Some(CallToolResult::structured(json!({
+                                "deleted": deleted,
+                                "automationId": auto_id_raw,
+                            }))),
+                            Err(error) => Some(tool_err(error.to_string())),
+                        };
+                    }
+
+                    let schedule = match args.get("schedule") {
+                        Some(val) => {
+                            match serde_json::from_value::<BotAutomationSchedule>(val.clone()) {
+                                Ok(sched) => Some(sched),
+                                Err(err) => {
+                                    return Some(tool_err(format!("Invalid `schedule`: {err}")));
+                                }
+                            }
+                        }
+                        None => None,
+                    };
+
+                    let timezone = match args.get("timezone") {
+                        None => FieldPatch::Unchanged,
+                        Some(Value::Null) => FieldPatch::Clear,
+                        Some(Value::String(text)) => FieldPatch::Set(text.clone()),
+                        Some(_) => {
+                            return Some(tool_err("`timezone` must be a string or null."));
+                        }
+                    };
+
+                    let target_mode = match args.get("target_mode") {
+                        Some(raw) => match parse_target_mode_arg(raw) {
+                            Ok(mode) => Some(mode),
+                            Err(msg) => return Some(tool_err(msg)),
+                        },
+                        None => None,
+                    };
+
+                    let precheck = match args.get("precheck") {
+                        None => FieldPatch::Unchanged,
+                        Some(raw) => match parse_precheck_value(raw) {
+                            Ok(Some(val)) => FieldPatch::Set(val),
+                            Ok(None) => FieldPatch::Clear,
+                            Err(msg) => return Some(tool_err(msg)),
+                        },
+                    };
+
+                    let request = UpdateBotAutomationRequest {
+                        automation_id,
+                        name: args.get("name").and_then(Value::as_str).map(str::to_string),
+                        prompt: args
+                            .get("prompt")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        schedule,
+                        timezone,
+                        target_mode,
+                        precheck,
+                        enabled: args.get("enabled").and_then(Value::as_bool),
+                        missed_run_grace_ms: args
+                            .get("missed_run_grace_ms")
+                            .and_then(Value::as_u64),
+                    };
+
+                    match self.service.update_automation(request).await {
+                        Ok(automation) => Some(CallToolResult::structured(json!({
+                            "id": automation.id.as_str(),
+                            "nextRunAtMs": automation.next_run_at_ms,
+                            "automation": automation,
+                            "message": format!("Updated automation `{}`.", automation.name),
                         }))),
                         Err(error) => Some(tool_err(error.to_string())),
                     }

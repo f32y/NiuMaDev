@@ -9,6 +9,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+chrono.workspace = true
+croner.workspace = true
 nmd_base.workspace = true
 nmd_chat.workspace = true
 nmd_platform.workspace = true
@@ -22,6 +24,9 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 nmd_chat = { workspace = true, features = ["test-support"] }

@@ -6,14 +6,17 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use nmd_base::id::{BotId, BotItemId, ChatId, ProviderId, WorkspaceId};
+use nmd_base::FieldPatch;
+use nmd_base::id::{BotAutomationId, BotId, BotItemId, ChatId, ProviderId, WorkspaceId};
 use nmd_base::time::now_ms;
 use nmd_chat::ChatRuntime;
 use nmd_chat::host_events::HostEvent;
 use nmd_protocol::bot::{
-    BotActorType, BotAutomationsSnapshot, BotCatalogSnapshot, BotItemCreateInput, BotItemRecord,
-    BotItemStatus, BotItemUpdateInput, BotItemsSnapshot, BotMemoryHistoryEntry, BotRecord,
-    BotRecordPatch, BotSummary,
+    BotActorType, BotAutomationPatch, BotAutomationPrecheck, BotAutomationRecord,
+    BotAutomationRunRecord, BotAutomationSchedule, BotAutomationTargetMode, BotAutomationsSnapshot,
+    BotCatalogSnapshot, BotItemCreateInput, BotItemRecord, BotItemStatus, BotItemUpdateInput,
+    BotItemsSnapshot, BotMemoryHistoryEntry, BotRecord, BotRecordPatch, BotSummary,
+    DEFAULT_BOT_MISSED_RUN_GRACE_MS,
 };
 use nmd_protocol::chat::TurnOutcome;
 use nmd_protocol::workspace::WorkspaceType;
@@ -39,6 +42,8 @@ use crate::items::{
 };
 use crate::mcp_tools::BotMcpToolProvider;
 use crate::memory_guard::BotMemoryGuard;
+use crate::precheck::{MAX_PRECHECK_TIMEOUT_SECS, MIN_PRECHECK_TIMEOUT_SECS};
+use crate::schedule::{compute_next_run_at_ms, validate_schedule};
 use crate::turn_context::BotTurnContext;
 
 /// Startup configuration for `BotRuntimeService`.
@@ -66,6 +71,34 @@ pub struct CreateBotInput {
 pub struct MemoryForgetResult {
     pub removed_lines: Vec<String>,
     pub history_entry: Option<BotMemoryHistoryEntry>,
+}
+
+/// Request payload for creating a scheduled Bot automation or one-shot reminder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateBotAutomationRequest {
+    pub bot_id: BotId,
+    pub name: String,
+    pub prompt: String,
+    pub schedule: BotAutomationSchedule,
+    pub timezone: Option<String>,
+    pub target_mode: BotAutomationTargetMode,
+    pub precheck: Option<BotAutomationPrecheck>,
+    pub enabled: bool,
+    pub missed_run_grace_ms: Option<u64>,
+}
+
+/// Request payload for updating an existing Bot automation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateBotAutomationRequest {
+    pub automation_id: BotAutomationId,
+    pub name: Option<String>,
+    pub prompt: Option<String>,
+    pub schedule: Option<BotAutomationSchedule>,
+    pub timezone: FieldPatch<String>,
+    pub target_mode: Option<BotAutomationTargetMode>,
+    pub precheck: FieldPatch<BotAutomationPrecheck>,
+    pub enabled: Option<bool>,
+    pub missed_run_grace_ms: Option<u64>,
 }
 
 enum BotCommand {
@@ -136,6 +169,28 @@ enum BotCommand {
         answer_text: String,
         expected_version: Option<u64>,
         reply: oneshot::Sender<BotResult<AnswerBotItemResult>>,
+    },
+    CreateAutomation {
+        request: CreateBotAutomationRequest,
+        reply: oneshot::Sender<BotResult<BotAutomationRecord>>,
+    },
+    UpdateAutomation {
+        request: UpdateBotAutomationRequest,
+        reply: oneshot::Sender<BotResult<BotAutomationRecord>>,
+    },
+    DeleteAutomation {
+        automation_id: BotAutomationId,
+        reply: oneshot::Sender<BotResult<bool>>,
+    },
+    ListAutomations {
+        bot_id: Option<BotId>,
+        include_disabled: bool,
+        reply: oneshot::Sender<BotResult<Vec<BotAutomationRecord>>>,
+    },
+    ListAutomationRuns {
+        automation_id: BotAutomationId,
+        limit: usize,
+        reply: oneshot::Sender<BotResult<Vec<BotAutomationRunRecord>>>,
     },
     RefreshSnapshots {
         reply: oneshot::Sender<BotResult<()>>,
@@ -395,6 +450,56 @@ impl BotRuntimeService {
         .await
     }
 
+    pub async fn create_automation(
+        &self,
+        request: CreateBotAutomationRequest,
+    ) -> BotResult<BotAutomationRecord> {
+        self.request(|reply| BotCommand::CreateAutomation { request, reply })
+            .await
+    }
+
+    pub async fn update_automation(
+        &self,
+        request: UpdateBotAutomationRequest,
+    ) -> BotResult<BotAutomationRecord> {
+        self.request(|reply| BotCommand::UpdateAutomation { request, reply })
+            .await
+    }
+
+    pub async fn delete_automation(&self, automation_id: BotAutomationId) -> BotResult<bool> {
+        self.request(|reply| BotCommand::DeleteAutomation {
+            automation_id,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn list_automations(
+        &self,
+        bot_id: Option<BotId>,
+        include_disabled: bool,
+    ) -> BotResult<Vec<BotAutomationRecord>> {
+        self.request(|reply| BotCommand::ListAutomations {
+            bot_id,
+            include_disabled,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn list_automation_runs(
+        &self,
+        automation_id: BotAutomationId,
+        limit: usize,
+    ) -> BotResult<Vec<BotAutomationRunRecord>> {
+        self.request(|reply| BotCommand::ListAutomationRuns {
+            automation_id,
+            limit,
+            reply,
+        })
+        .await
+    }
+
     pub async fn refresh_snapshots(&self) -> BotResult<()> {
         self.request(|reply| BotCommand::RefreshSnapshots { reply })
             .await
@@ -561,6 +666,36 @@ impl BotActor {
                             let _ = reply.send(
                                 self.handle_answer_item(item_ref, answer_text, expected_version)
                                     .await,
+                            );
+                        }
+                        BotCommand::CreateAutomation { request, reply } => {
+                            let _ = reply.send(self.handle_create_automation(request).await);
+                        }
+                        BotCommand::UpdateAutomation { request, reply } => {
+                            let _ = reply.send(self.handle_update_automation(request).await);
+                        }
+                        BotCommand::DeleteAutomation {
+                            automation_id,
+                            reply,
+                        } => {
+                            let _ = reply.send(self.handle_delete_automation(automation_id).await);
+                        }
+                        BotCommand::ListAutomations {
+                            bot_id,
+                            include_disabled,
+                            reply,
+                        } => {
+                            let _ = reply.send(
+                                self.handle_list_automations(bot_id, include_disabled).await,
+                            );
+                        }
+                        BotCommand::ListAutomationRuns {
+                            automation_id,
+                            limit,
+                            reply,
+                        } => {
+                            let _ = reply.send(
+                                self.handle_list_automation_runs(automation_id, limit).await,
                             );
                         }
                         BotCommand::RefreshSnapshots { reply } => {
@@ -1282,6 +1417,282 @@ impl BotActor {
         self.refresh_catalog_snapshot().await
     }
 
+    async fn handle_create_automation(
+        &mut self,
+        request: CreateBotAutomationRequest,
+    ) -> BotResult<BotAutomationRecord> {
+        let _ = self.require_bot(&request.bot_id).await?;
+
+        let name = request.name.trim().to_string();
+
+        if name.is_empty() {
+            return Err(BotError::InvalidInput(
+                "Automation name cannot be empty".to_string(),
+            ));
+        }
+
+        let prompt = request.prompt.trim().to_string();
+
+        if prompt.is_empty() {
+            return Err(BotError::InvalidInput(
+                "Automation prompt cannot be empty".to_string(),
+            ));
+        }
+
+        let timezone = normalize_opt_string(request.timezone);
+
+        validate_schedule(&request.schedule, timezone.as_deref())?;
+
+        let precheck = sanitize_precheck(request.precheck)?;
+        let now = now_ms();
+        let id = BotAutomationId::from(Uuid::new_v4().to_string());
+        let once = request.schedule.is_once();
+
+        let next_run_at_ms = if request.enabled {
+            compute_next_run_at_ms(&id, &request.schedule, timezone.as_deref(), now)?
+        } else {
+            None
+        };
+
+        let record = BotAutomationRecord {
+            id,
+            bot_id: request.bot_id,
+            name,
+            prompt,
+            schedule: request.schedule,
+            timezone,
+            target_mode: request.target_mode,
+            precheck,
+            enabled: request.enabled,
+            once,
+            missed_run_grace_ms: request
+                .missed_run_grace_ms
+                .unwrap_or(DEFAULT_BOT_MISSED_RUN_GRACE_MS),
+            next_run_at_ms,
+            last_run_at_ms: None,
+            created_at_ms: now,
+            updated_at_ms: now,
+        };
+
+        let record_write = record.clone();
+
+        self.db
+            .write(move |db| db.upsert_bot_automation(&record_write))
+            .await?;
+
+        self.refresh_automations_and_catalog_snapshots().await?;
+
+        Ok(record)
+    }
+
+    async fn handle_update_automation(
+        &mut self,
+        request: UpdateBotAutomationRequest,
+    ) -> BotResult<BotAutomationRecord> {
+        let id_read = request.automation_id.clone();
+
+        let Some(existing) = self
+            .db
+            .read(move |db| db.get_bot_automation(&id_read))
+            .await?
+        else {
+            return Err(BotError::NotFound(format!(
+                "Bot automation `{}` not found",
+                request.automation_id.as_str()
+            )));
+        };
+
+        let next_name = match request.name {
+            Some(raw) => {
+                let trimmed = raw.trim().to_string();
+
+                if trimmed.is_empty() {
+                    return Err(BotError::InvalidInput(
+                        "Automation name cannot be empty".to_string(),
+                    ));
+                }
+
+                Some(trimmed)
+            }
+            None => None,
+        };
+
+        let next_prompt = match request.prompt {
+            Some(raw) => {
+                let trimmed = raw.trim().to_string();
+
+                if trimmed.is_empty() {
+                    return Err(BotError::InvalidInput(
+                        "Automation prompt cannot be empty".to_string(),
+                    ));
+                }
+
+                Some(trimmed)
+            }
+            None => None,
+        };
+
+        let mut effective_tz = existing.timezone.clone();
+
+        let tz_patch = match request.timezone {
+            FieldPatch::Unchanged => FieldPatch::Unchanged,
+            FieldPatch::Clear => {
+                effective_tz = None;
+
+                FieldPatch::Clear
+            }
+            FieldPatch::Set(raw) => match normalize_opt_string(Some(raw)) {
+                Some(clean) => {
+                    effective_tz = Some(clean.clone());
+
+                    FieldPatch::Set(clean)
+                }
+                None => {
+                    effective_tz = None;
+
+                    FieldPatch::Clear
+                }
+            },
+        };
+
+        let effective_schedule = request.schedule.as_ref().unwrap_or(&existing.schedule);
+
+        validate_schedule(effective_schedule, effective_tz.as_deref())?;
+
+        let precheck_patch = match request.precheck {
+            FieldPatch::Unchanged => FieldPatch::Unchanged,
+            FieldPatch::Clear => FieldPatch::Clear,
+            FieldPatch::Set(pre) => match sanitize_precheck(Some(pre))? {
+                Some(clean) => FieldPatch::Set(clean),
+                None => FieldPatch::Clear,
+            },
+        };
+
+        let effective_enabled = request.enabled.unwrap_or(existing.enabled);
+
+        let schedule_or_tz_changed =
+            request.schedule.is_some() || !matches!(tz_patch, FieldPatch::Unchanged);
+
+        let enabled_changed = request.enabled.is_some_and(|val| val != existing.enabled);
+
+        let now = now_ms();
+
+        let next_run_patch = if !effective_enabled {
+            FieldPatch::Clear
+        } else if schedule_or_tz_changed || enabled_changed || existing.next_run_at_ms.is_none() {
+            let next_run = compute_next_run_at_ms(
+                &existing.id,
+                effective_schedule,
+                effective_tz.as_deref(),
+                now,
+            )?;
+
+            FieldPatch::from_option(next_run)
+        } else {
+            FieldPatch::Unchanged
+        };
+
+        let once_patch = request.schedule.as_ref().map(|sched| sched.is_once());
+
+        let patch = BotAutomationPatch {
+            name: next_name,
+            prompt: next_prompt,
+            schedule: request.schedule,
+            timezone: tz_patch,
+            target_mode: request.target_mode,
+            precheck: precheck_patch,
+            enabled: request.enabled,
+            once: once_patch,
+            missed_run_grace_ms: request.missed_run_grace_ms,
+            next_run_at_ms: next_run_patch,
+            last_run_at_ms: FieldPatch::Unchanged,
+        };
+
+        let id_write = request.automation_id.clone();
+
+        let updated = self
+            .db
+            .write(move |db| db.update_bot_automation(&id_write, patch, now))
+            .await
+            .map_err(map_storage_error)?;
+
+        self.refresh_automations_and_catalog_snapshots().await?;
+
+        Ok(updated)
+    }
+
+    async fn handle_delete_automation(
+        &mut self,
+        automation_id: BotAutomationId,
+    ) -> BotResult<bool> {
+        let deleted = self
+            .db
+            .write(move |db| db.delete_bot_automation(&automation_id))
+            .await?;
+
+        if deleted {
+            self.refresh_automations_and_catalog_snapshots().await?;
+        }
+
+        Ok(deleted)
+    }
+
+    async fn handle_list_automations(
+        &self,
+        bot_id: Option<BotId>,
+        include_disabled: bool,
+    ) -> BotResult<Vec<BotAutomationRecord>> {
+        if let Some(ref bot_id) = bot_id {
+            let _ = self.require_bot(bot_id).await?;
+        }
+
+        let mut automations = self
+            .db
+            .read(move |db| db.list_bot_automations(bot_id.as_ref()))
+            .await?;
+
+        if !include_disabled {
+            automations.retain(|entry| entry.enabled);
+        }
+
+        Ok(automations)
+    }
+
+    async fn handle_list_automation_runs(
+        &self,
+        automation_id: BotAutomationId,
+        limit: usize,
+    ) -> BotResult<Vec<BotAutomationRunRecord>> {
+        let runs = self
+            .db
+            .read(move |db| db.list_bot_automation_runs(&automation_id, limit))
+            .await?;
+
+        Ok(runs)
+    }
+
+    async fn refresh_automations_and_catalog_snapshots(&mut self) -> BotResult<()> {
+        let (automations, recent_runs) = self
+            .db
+            .read(|db| {
+                let automations = db.list_bot_automations(None)?;
+                let recent_runs = db.list_recent_bot_automation_runs(None, 200)?;
+
+                Ok((automations, recent_runs))
+            })
+            .await?;
+
+        publish_if_changed(
+            &self.automations_tx,
+            BotAutomationsSnapshot {
+                automations,
+                recent_runs,
+            },
+        );
+
+        self.refresh_catalog_snapshot().await
+    }
+
     async fn handle_turn_settled(
         &mut self,
         chat_id: ChatId,
@@ -1549,6 +1960,28 @@ fn publish_if_changed<T: PartialEq>(tx: &watch::Sender<Arc<T>>, next: T) {
 fn normalize_opt_string(raw: Option<String>) -> Option<String> {
     raw.map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
+}
+
+fn sanitize_precheck(
+    raw: Option<BotAutomationPrecheck>,
+) -> BotResult<Option<BotAutomationPrecheck>> {
+    let Some(mut precheck) = raw else {
+        return Ok(None);
+    };
+
+    precheck.command = precheck.command.trim().to_string();
+
+    if precheck.command.is_empty() {
+        return Err(BotError::InvalidInput(
+            "Precheck command cannot be empty".to_string(),
+        ));
+    }
+
+    precheck.timeout_secs = precheck
+        .timeout_secs
+        .clamp(MIN_PRECHECK_TIMEOUT_SECS, MAX_PRECHECK_TIMEOUT_SECS);
+
+    Ok(Some(precheck))
 }
 
 fn map_storage_error(err: StorageError) -> BotError {

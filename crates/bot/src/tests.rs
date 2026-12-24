@@ -1,9 +1,14 @@
 use std::fs;
+use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use chrono::{TimeZone, Utc};
 use nmd_base::FieldPatch;
-use nmd_base::id::{BotId, ChatId, ExternalChatId, ProviderId, WorkspaceId};
+use nmd_base::id::{
+    BotAutomationId, BotAutomationRunId, BotId, ChatId, ExternalChatId, ProviderId, WorkspaceId,
+};
 use nmd_chat::active_chat::PromptInjector;
 use nmd_chat::agent_client::{
     BoxFuture, ClientCapabilities, ClientEvent, PromptOutcome, PromptStopReason, PromptSubmission,
@@ -19,23 +24,25 @@ use nmd_chat::runtime::{
 use nmd_chat::test_support::TestAgentClient;
 use nmd_chat::{ChatError, ChatRuntime};
 use nmd_protocol::bot::{
-    BotActorType, BotItemEventType, BotItemLink, BotItemLinkType, BotItemQuestion, BotItemStatus,
-    BotRecord, BotRecordPatch, BotSessionMode,
+    BotActorType, BotAutomationPrecheck, BotAutomationPrecheckResult, BotAutomationRecord,
+    BotAutomationRunRecord, BotAutomationRunStatus, BotAutomationSchedule, BotAutomationTargetMode,
+    BotAutomationTriggerType, BotItemEventType, BotItemLink, BotItemLinkType, BotItemQuestion,
+    BotItemStatus, BotRecord, BotRecordPatch, BotSessionMode,
 };
 use nmd_protocol::chat::{ChatBackendMeta, TurnOutcome};
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
-use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
 use nmd_storage::records::ChatRecord;
 use nmd_storage::secret_cipher::SecretCipher;
+use nmd_storage::{DEFAULT_BOT_AUTOMATION_RUNS_RETENTION, Database};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::{Notify, mpsc};
 use tokio::time::{sleep, timeout};
 
-use crate::error::BotError;
+use crate::error::{BotError, BotResult};
 use crate::home::{
     AGENTS_FILE_NAME, BotHomeFiles, CLAUDE_FILE_NAME, MEMORY_FILE_NAME, MEMORY_TOPICS_DIR,
     SKILLS_DIR, SOUL_FILE_NAME, allocate_unique_slug, atomic_write_text, extract_specialty_preview,
@@ -47,13 +54,23 @@ use crate::items::{
     validate_item_create,
 };
 use crate::mcp_tools::{
-    BOT_ITEM_ADD_TOOL_NAME, BOT_ITEM_LIST_TOOL_NAME, BOT_ITEM_SHOW_TOOL_NAME,
-    BOT_ITEM_UPDATE_TOOL_NAME, BOT_MEMORY_FORGET_TOOL_NAME,
+    BOT_AUTOMATION_CREATE_TOOL_NAME, BOT_AUTOMATION_LIST_TOOL_NAME,
+    BOT_AUTOMATION_UPDATE_TOOL_NAME, BOT_ITEM_ADD_TOOL_NAME, BOT_ITEM_LIST_TOOL_NAME,
+    BOT_ITEM_SHOW_TOOL_NAME, BOT_ITEM_UPDATE_TOOL_NAME, BOT_MEMORY_FORGET_TOOL_NAME,
 };
 use crate::memory_guard::{BotMemoryGuard, normalize_memory_line_key};
 use crate::preamble::{
     BotContextUpdateInput, MAX_INLINE_MEMORY_LINES, MEMORY_FENCE_END, MEMORY_FENCE_START,
     build_bot_context_update, build_bot_preamble, build_fenced_memory_block,
+};
+use crate::precheck::{MAX_PRECHECK_OUTPUT_BYTES, precheck_passed, run_precheck};
+use crate::schedule::{
+    MAX_JITTER_SECS, compute_deterministic_jitter_ms, compute_next_run_at_ms, describe_schedule,
+    parse_schedule_timezone, validate_schedule,
+};
+use crate::scheduler::{
+    AutomationPrecheckRunner, AutomationRunDispatcher, AutomationSchedulerConfig,
+    AutomationSchedulerService, SchedulerClock,
 };
 use crate::service::{BotRuntimeService, BotServiceConfig, CreateBotInput};
 
@@ -530,6 +547,7 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
             HTML_RENDER_TOOL_NAME,
             BOT_ITEM_LIST_TOOL_NAME,
             BOT_ITEM_SHOW_TOOL_NAME,
+            BOT_AUTOMATION_LIST_TOOL_NAME,
         ]
     );
 
@@ -543,9 +561,12 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
             HTML_RENDER_TOOL_NAME,
             BOT_ITEM_LIST_TOOL_NAME,
             BOT_ITEM_SHOW_TOOL_NAME,
+            BOT_AUTOMATION_LIST_TOOL_NAME,
             BOT_MEMORY_FORGET_TOOL_NAME,
             BOT_ITEM_ADD_TOOL_NAME,
             BOT_ITEM_UPDATE_TOOL_NAME,
+            BOT_AUTOMATION_CREATE_TOOL_NAME,
+            BOT_AUTOMATION_UPDATE_TOOL_NAME,
         ]
     );
 
@@ -1145,6 +1166,711 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
     assert!(next_prefix.contains("Owner answered Bot Item #2"));
     assert!(next_prefix.contains("Answer: Go"));
 
+    service.shutdown().await;
+    chat_runtime.shutdown().await;
+}
+
+#[test]
+fn schedule_cron_presets_once_leap_year_and_deterministic_jitter() {
+    assert!(parse_schedule_timezone(None).is_ok());
+    assert!(parse_schedule_timezone(Some("UTC")).is_ok());
+    assert!(parse_schedule_timezone(Some("+08:00")).is_ok());
+    assert!(parse_schedule_timezone(Some("-0530")).is_ok());
+    assert!(parse_schedule_timezone(Some("Mars/Olympus")).is_err());
+
+    // Strict 5-field cron rejects 6-field sub-minute schedules.
+    assert!(
+        validate_schedule(
+            &BotAutomationSchedule::Cron {
+                expression: "*/5 * * * * *".to_string()
+            },
+            Some("UTC")
+        )
+        .is_err()
+    );
+
+    assert!(validate_schedule(&BotAutomationSchedule::Hourly { minute: 60 }, None).is_err());
+    assert!(
+        validate_schedule(
+            &BotAutomationSchedule::Weekly {
+                day_of_week: 7,
+                hour: 9,
+                minute: 0
+            },
+            None
+        )
+        .is_err()
+    );
+
+    // Leap year boundary: 2026-01-15 -> next Feb 29 at 09:00 UTC is 2028-02-29 09:00 UTC (+ jitter).
+    let auto_id = BotAutomationId::from("auto-leap");
+
+    let after_ms = Utc
+        .with_ymd_and_hms(2026, 1, 15, 0, 0, 0)
+        .single()
+        .expect("valid dt")
+        .timestamp_millis() as u64;
+
+    let expected_base = Utc
+        .with_ymd_and_hms(2028, 2, 29, 9, 0, 0)
+        .single()
+        .expect("leap dt")
+        .timestamp_millis() as u64;
+
+    let leap_sched = BotAutomationSchedule::Cron {
+        expression: "0 9 29 2 *".to_string(),
+    };
+
+    let next_leap = compute_next_run_at_ms(&auto_id, &leap_sched, Some("UTC"), after_ms)
+        .expect("compute leap")
+        .expect("some leap occurrence");
+
+    let jitter = next_leap.saturating_sub(expected_base);
+
+    assert!(jitter <= MAX_JITTER_SECS * 1000);
+    assert_eq!(jitter % 1000, 0);
+
+    // Deterministic jitter stays identical across repeated calculations.
+    let next_leap_again = compute_next_run_at_ms(&auto_id, &leap_sched, Some("UTC"), after_ms)
+        .expect("compute leap again")
+        .expect("some");
+
+    assert_eq!(next_leap, next_leap_again);
+
+    // Frequent schedules (< 15m interval) and Once reminders use 0 jitter.
+    let fast_sched = BotAutomationSchedule::Cron {
+        expression: "*/5 * * * *".to_string(),
+    };
+
+    let fast_jitter =
+        compute_deterministic_jitter_ms(&auto_id, &fast_sched, 1_000_000, Some(1_300_000));
+
+    assert_eq!(fast_jitter, 0);
+
+    let once_sched = BotAutomationSchedule::Once {
+        run_at_ms: after_ms + 60_000,
+    };
+
+    assert_eq!(
+        compute_next_run_at_ms(&auto_id, &once_sched, Some("UTC"), after_ms).expect("once future"),
+        Some(after_ms + 60_000)
+    );
+    assert_eq!(
+        compute_next_run_at_ms(&auto_id, &once_sched, Some("UTC"), after_ms + 60_000)
+            .expect("once elapsed"),
+        None
+    );
+
+    assert_eq!(
+        describe_schedule(&BotAutomationSchedule::Weekdays {
+            hour: 8,
+            minute: 30
+        }),
+        "Weekdays at 08:30"
+    );
+}
+
+#[tokio::test]
+async fn precheck_runner_handles_pass_fail_tail_truncation_and_timeout_kill() {
+    let dir = TempDir::new().expect("temp dir");
+
+    let ok_res = run_precheck(
+        &BotAutomationPrecheck {
+            command: "echo precheck-ready".to_string(),
+            timeout_secs: 10,
+        },
+        dir.path(),
+    )
+    .await;
+
+    assert!(precheck_passed(&ok_res));
+    assert!(ok_res.stdout.contains("precheck-ready"));
+
+    let fail_res = run_precheck(
+        &BotAutomationPrecheck {
+            command: "exit 3".to_string(),
+            timeout_secs: 10,
+        },
+        dir.path(),
+    )
+    .await;
+
+    assert!(!precheck_passed(&fail_res));
+    assert_eq!(fail_res.exit_code, Some(3));
+
+    // Produce > 8 KiB of stdout via a temp file to verify bounded tail capture cleanly.
+    let big_file = dir.path().join("big.txt");
+
+    fs::write(&big_file, format!("{}TAIL_MARKER\n", "A".repeat(12_000))).expect("write big file");
+
+    let big_cmd = if cfg!(windows) {
+        "type big.txt"
+    } else {
+        "cat big.txt"
+    };
+
+    let trunc_res = run_precheck(
+        &BotAutomationPrecheck {
+            command: big_cmd.to_string(),
+            timeout_secs: 15,
+        },
+        dir.path(),
+    )
+    .await;
+
+    assert!(precheck_passed(&trunc_res));
+    assert!(trunc_res.truncated);
+    assert!(trunc_res.stdout.len() <= MAX_PRECHECK_OUTPUT_BYTES);
+    assert!(trunc_res.stdout.contains("TAIL_MARKER"));
+
+    // Timeout kills a long-running precheck command promptly.
+    let sleep_cmd = if cfg!(windows) {
+        "ping -n 10 127.0.0.1 >nul"
+    } else {
+        "sleep 10"
+    };
+
+    let timeout_res = run_precheck(
+        &BotAutomationPrecheck {
+            command: sleep_cmd.to_string(),
+            timeout_secs: 1,
+        },
+        dir.path(),
+    )
+    .await;
+
+    assert!(!precheck_passed(&timeout_res));
+    assert!(timeout_res.timed_out);
+}
+
+struct ManualClock(AtomicU64);
+
+impl ManualClock {
+    fn new(now: u64) -> Self {
+        Self(AtomicU64::new(now))
+    }
+
+    fn set(&self, now: u64) {
+        self.0.store(now, Ordering::Release);
+    }
+}
+
+impl SchedulerClock for ManualClock {
+    fn now_ms(&self) -> u64 {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+struct TogglePrecheckRunner {
+    should_pass: AtomicBool,
+}
+
+impl AutomationPrecheckRunner for TogglePrecheckRunner {
+    fn run<'a>(
+        &'a self,
+        precheck: &'a BotAutomationPrecheck,
+        _cwd: &'a Path,
+    ) -> BoxFuture<'a, BotAutomationPrecheckResult> {
+        let pass = self.should_pass.load(Ordering::Acquire);
+        let command = precheck.command.clone();
+
+        Box::pin(async move {
+            BotAutomationPrecheckResult {
+                command,
+                exit_code: Some(if pass { 0 } else { 1 }),
+                timed_out: false,
+                duration_ms: 5,
+                stdout: if pass {
+                    "changes detected".to_string()
+                } else {
+                    String::new()
+                },
+                stderr: String::new(),
+                truncated: false,
+                error: None,
+            }
+        })
+    }
+}
+
+struct MockAutomationDispatcher {
+    dispatched: Arc<Mutex<Vec<(BotAutomationId, BotAutomationRunId, ChatId)>>>,
+    notify: Arc<Notify>,
+}
+
+impl AutomationRunDispatcher for MockAutomationDispatcher {
+    fn dispatch<'a>(
+        &'a self,
+        _bot: &'a BotRecord,
+        automation: &'a BotAutomationRecord,
+        run: &'a BotAutomationRunRecord,
+        _precheck: Option<&'a BotAutomationPrecheckResult>,
+    ) -> BoxFuture<'a, BotResult<ChatId>> {
+        let dispatched = Arc::clone(&self.dispatched);
+        let notify = Arc::clone(&self.notify);
+        let auto_id = automation.id.clone();
+        let run_id = run.id.clone();
+
+        Box::pin(async move {
+            let chat_id = ChatId::from(format!("chat-run-{}", run_id.as_str()));
+
+            dispatched.lock().push((auto_id, run_id, chat_id.clone()));
+            notify.notify_one();
+
+            Ok(chat_id)
+        })
+    }
+}
+
+#[tokio::test]
+async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e() {
+    let (_dir, db, chat_runtime, service, provider_id) = start_test_bot_stack().await;
+
+    let created = service
+        .create_bot(CreateBotInput {
+            name: "CronBot".to_string(),
+            description: Some("Runs scheduled audits.".to_string()),
+            provider_id: provider_id.clone(),
+            model_override: None,
+            thought_level_override: None,
+            permission_mode: None,
+            avatar_emoji: None,
+            avatar_color: None,
+        })
+        .await
+        .expect("create bot");
+
+    let bot_id = created.bot.id.clone();
+    let ws_id = created.bot.workspace_id.clone();
+    let base_now = 1_767_225_600_000u64; // 2026-01-01 00:00:00 UTC
+
+    let clock = Arc::new(ManualClock::new(base_now));
+
+    let precheck_runner = Arc::new(TogglePrecheckRunner {
+        should_pass: AtomicBool::new(false),
+    });
+
+    let dispatched = Arc::new(Mutex::new(Vec::new()));
+    let dispatch_notify = Arc::new(Notify::new());
+
+    let dispatcher = Arc::new(MockAutomationDispatcher {
+        dispatched: Arc::clone(&dispatched),
+        notify: Arc::clone(&dispatch_notify),
+    });
+
+    // Seed 3 automations directly with controlled `next_run_at_ms` relative to `base_now` BEFORE
+    // starting scheduler so startup recovery covers:
+    //  a) leftover Running run -> Failed("Interrupted by host restart")
+    //  b) overdue within grace (5 min overdue, grace 30 min) -> ONE CatchUp run (precheck fails -> SkippedPrecheck)
+    //  c) overdue beyond grace (60 min overdue, grace 10 min) -> Failed("Missed scheduled run beyond grace window")
+    let auto_catchup_id = BotAutomationId::from("auto-catchup");
+    let auto_missed_id = BotAutomationId::from("auto-missed");
+    let auto_once_id = BotAutomationId::from("auto-once");
+
+    let auto_catchup = BotAutomationRecord {
+        id: auto_catchup_id.clone(),
+        bot_id: bot_id.clone(),
+        name: "Catch-up Check".to_string(),
+        prompt: "Check repo".to_string(),
+        schedule: BotAutomationSchedule::Hourly { minute: 0 },
+        timezone: Some("UTC".to_string()),
+        target_mode: BotAutomationTargetMode::NewChat,
+        precheck: Some(BotAutomationPrecheck {
+            command: "git status".to_string(),
+            timeout_secs: 30,
+        }),
+        enabled: true,
+        once: false,
+        missed_run_grace_ms: 30 * 60 * 1000,
+        next_run_at_ms: Some(base_now - 5 * 60 * 1000),
+        last_run_at_ms: None,
+        created_at_ms: base_now - 3_600_000,
+        updated_at_ms: base_now - 3_600_000,
+    };
+
+    let auto_missed = BotAutomationRecord {
+        id: auto_missed_id.clone(),
+        bot_id: bot_id.clone(),
+        name: "Expired Catch-up".to_string(),
+        prompt: "Expired task".to_string(),
+        schedule: BotAutomationSchedule::Daily { hour: 0, minute: 0 },
+        timezone: Some("UTC".to_string()),
+        target_mode: BotAutomationTargetMode::NewChat,
+        precheck: None,
+        enabled: true,
+        once: false,
+        missed_run_grace_ms: 10 * 60 * 1000,
+        next_run_at_ms: Some(base_now - 60 * 60 * 1000),
+        last_run_at_ms: None,
+        created_at_ms: base_now - 7_200_000,
+        updated_at_ms: base_now - 7_200_000,
+    };
+
+    let auto_once = BotAutomationRecord {
+        id: auto_once_id.clone(),
+        bot_id: bot_id.clone(),
+        name: "One-shot Reminder".to_string(),
+        prompt: "Remind me to ship".to_string(),
+        schedule: BotAutomationSchedule::Once {
+            run_at_ms: base_now + 60_000,
+        },
+        timezone: Some("UTC".to_string()),
+        target_mode: BotAutomationTargetMode::NewChat,
+        precheck: None,
+        enabled: true,
+        once: true,
+        missed_run_grace_ms: 30 * 60 * 1000,
+        next_run_at_ms: Some(base_now + 60_000),
+        last_run_at_ms: None,
+        created_at_ms: base_now,
+        updated_at_ms: base_now,
+    };
+
+    let stale_run = BotAutomationRunRecord {
+        id: BotAutomationRunId::from("run-stale-interrupted"),
+        automation_id: auto_missed_id.clone(),
+        bot_id: bot_id.clone(),
+        trigger_type: BotAutomationTriggerType::Scheduled,
+        status: BotAutomationRunStatus::Running,
+        scheduled_for_ms: base_now - 90_000,
+        started_at_ms: Some(base_now - 90_000),
+        finished_at_ms: None,
+        chat_id: None,
+        precheck: None,
+        summary_text: None,
+        error_text: None,
+        created_at_ms: base_now - 90_000,
+    };
+
+    {
+        let a1 = auto_catchup.clone();
+        let a2 = auto_missed.clone();
+        let a3 = auto_once.clone();
+        let sr = stale_run.clone();
+
+        db.write(move |db| {
+            db.upsert_bot_automation(&a1)?;
+            db.upsert_bot_automation(&a2)?;
+            db.upsert_bot_automation(&a3)?;
+            db.create_bot_automation_run(&sr, DEFAULT_BOT_AUTOMATION_RUNS_RETENTION)?;
+
+            Ok(())
+        })
+        .await
+        .expect("seed automations");
+    }
+
+    let scheduler = AutomationSchedulerService::start(AutomationSchedulerConfig {
+        db: db.clone(),
+        chat_runtime: Arc::clone(&chat_runtime),
+        bot_service: service.clone(),
+        tick_interval: Duration::from_secs(3600),
+        clock: Some(Arc::clone(&clock) as Arc<dyn SchedulerClock>),
+        precheck_runner: Some(Arc::clone(&precheck_runner) as Arc<dyn AutomationPrecheckRunner>),
+        dispatcher: Some(Arc::clone(&dispatcher) as Arc<dyn AutomationRunDispatcher>),
+    })
+    .await
+    .expect("start scheduler");
+
+    // Wait briefly for the catch-up precheck worker task to settle as SkippedPrecheck.
+    let mut catchup_skipped = false;
+
+    for _ in 0..40 {
+        let runs = service
+            .list_automation_runs(auto_catchup_id.clone(), 10)
+            .await
+            .expect("list catchup runs");
+
+        if runs
+            .iter()
+            .any(|r| r.status == BotAutomationRunStatus::SkippedPrecheck)
+        {
+            catchup_skipped = true;
+
+            break;
+        }
+
+        sleep(Duration::from_millis(20)).await;
+    }
+
+    assert!(
+        catchup_skipped,
+        "catch-up within grace with failing precheck should record SkippedPrecheck"
+    );
+    assert!(dispatched.lock().is_empty());
+
+    // Verify stale run was marked Failed on startup AND expired catch-up was marked Failed.
+    let missed_runs = service
+        .list_automation_runs(auto_missed_id.clone(), 10)
+        .await
+        .expect("list missed runs");
+
+    assert!(missed_runs.iter().any(|r| {
+        r.id == stale_run.id
+            && r.status == BotAutomationRunStatus::Failed
+            && r.error_text
+                .as_deref()
+                .is_some_and(|msg| msg.contains("restart"))
+    }));
+    assert!(missed_runs.iter().any(|r| {
+        r.trigger_type == BotAutomationTriggerType::CatchUp
+            && r.status == BotAutomationRunStatus::Failed
+            && r.error_text
+                .as_deref()
+                .is_some_and(|msg| msg.contains("grace"))
+    }));
+
+    // Both recovered recurring automations advanced strictly past `base_now`.
+    let autos = service
+        .list_automations(Some(bot_id.clone()), true)
+        .await
+        .expect("list autos");
+
+    for id in [&auto_catchup_id, &auto_missed_id] {
+        let rec = autos.iter().find(|a| &a.id == id).expect("auto exists");
+
+        assert!(rec.next_run_at_ms.is_some_and(|t| t > base_now));
+    }
+
+    // 2. Manual `run_now` bypasses the failing precheck and enforces serial lane.
+    let manual_run = scheduler
+        .run_now(auto_catchup_id.clone())
+        .await
+        .expect("manual run_now");
+
+    assert_eq!(manual_run.trigger_type, BotAutomationTriggerType::Manual);
+
+    // Concurrent second `run_now` on the same automation is rejected by serial lane.
+    let conflict = scheduler.run_now(auto_catchup_id.clone()).await;
+
+    assert!(matches!(conflict, Err(BotError::Conflict(_))));
+
+    timeout(Duration::from_secs(2), dispatch_notify.notified())
+        .await
+        .expect("manual run dispatched");
+
+    let run_chat_id = dispatched.lock()[0].2.clone();
+
+    // Wait briefly so SchedulerActor handles WorkerOutcome::Dispatched and registers `chat_id`.
+    for _ in 0..40 {
+        let runs = service
+            .list_automation_runs(auto_catchup_id.clone(), 10)
+            .await
+            .expect("runs");
+
+        if runs
+            .iter()
+            .any(|r| r.id == manual_run.id && r.chat_id.as_ref() == Some(&run_chat_id))
+        {
+            break;
+        }
+
+        sleep(Duration::from_millis(20)).await;
+    }
+
+    // Emit TurnSettled -> marks run Succeeded with assistant summary and frees the serial lane.
+    chat_runtime.host_events().emit(HostEvent::TurnSettled {
+        chat_id: run_chat_id,
+        workspace_id: ws_id.clone(),
+        outcome: TurnOutcome::Completed,
+        assistant_text: "All 12 checks passed.".to_string(),
+    });
+
+    let mut succeeded = false;
+
+    for _ in 0..40 {
+        let runs = service
+            .list_automation_runs(auto_catchup_id.clone(), 10)
+            .await
+            .expect("runs");
+
+        if runs.iter().any(|r| {
+            r.id == manual_run.id
+                && r.status == BotAutomationRunStatus::Succeeded
+                && r.summary_text.as_deref() == Some("All 12 checks passed.")
+        }) {
+            succeeded = true;
+
+            break;
+        }
+
+        sleep(Duration::from_millis(20)).await;
+    }
+
+    assert!(succeeded, "TurnSettled should complete automation run");
+
+    // 3. Advance clock to trigger Once reminder -> runs once and auto-disables!
+    clock.set(base_now + 60_000);
+    scheduler.tick_now().await.expect("tick once");
+
+    timeout(Duration::from_secs(2), dispatch_notify.notified())
+        .await
+        .expect("once reminder dispatched");
+
+    let once_after = service
+        .list_automations(Some(bot_id.clone()), true)
+        .await
+        .expect("list autos")
+        .into_iter()
+        .find(|a| a.id == auto_once_id)
+        .expect("once auto");
+
+    assert!(!once_after.enabled);
+    assert_eq!(once_after.next_run_at_ms, None);
+
+    // 4. Pause bot -> due recurring automation skips with SkippedUnavailable.
+    service
+        .update_bot(
+            bot_id.clone(),
+            BotRecordPatch {
+                paused: Some(true),
+                ..BotRecordPatch::default()
+            },
+        )
+        .await
+        .expect("pause bot");
+
+    let next_catchup_due = service
+        .list_automations(Some(bot_id.clone()), true)
+        .await
+        .expect("list autos")
+        .into_iter()
+        .find(|a| a.id == auto_catchup_id)
+        .and_then(|a| a.next_run_at_ms)
+        .expect("next due");
+
+    clock.set(next_catchup_due + 1_000);
+    scheduler.tick_now().await.expect("tick paused");
+
+    let paused_runs = service
+        .list_automation_runs(auto_catchup_id.clone(), 10)
+        .await
+        .expect("runs after pause");
+
+    assert!(
+        paused_runs
+            .iter()
+            .any(|r| r.status == BotAutomationRunStatus::SkippedUnavailable)
+    );
+
+    // 5. MCP `bot_automation_create` / `bot_automation_list` / `bot_automation_update` + delete!
+    let home_dir = service.bot_home_dir(&created.bot.slug).expect("home");
+    let mcp_server = chat_runtime.mcp_server().expect("mcp server");
+
+    let normal_ep = mcp_server
+        .issue_grant(BuiltinMcpGrant {
+            chat_id: ChatId::from("chat-auto-mcp"),
+            workspace_roots: vec![home_dir],
+            allow_file_read: false,
+            bot_context: Some(BotMcpContext {
+                bot_id: bot_id.clone(),
+                mode: BotSessionMode::Normal,
+            }),
+        })
+        .expect("normal grant");
+
+    let mcp_create = post_mcp_loopback_request(
+        &normal_ep.url,
+        &normal_ep.token,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": {
+                "name": BOT_AUTOMATION_CREATE_TOOL_NAME,
+                "arguments": {
+                    "name": "Weekday Standup Digest",
+                    "prompt": "Summarize open PRs.",
+                    "schedule": { "type": "weekdays", "hour": 9, "minute": 0 },
+                    "timezone": "UTC",
+                    "target_mode": "home_chat"
+                }
+            }
+        }),
+    )
+    .await
+    .expect("mcp create automation");
+
+    assert_ne!(mcp_create["result"]["isError"], json!(true));
+
+    let mcp_auto_id = mcp_create["result"]["structuredContent"]["id"]
+        .as_str()
+        .expect("auto id")
+        .to_string();
+
+    let mcp_list = post_mcp_loopback_request(
+        &normal_ep.url,
+        &normal_ep.token,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "tools/call",
+            "params": {
+                "name": BOT_AUTOMATION_LIST_TOOL_NAME,
+                "arguments": { "include_disabled": false }
+            }
+        }),
+    )
+    .await
+    .expect("mcp list automations");
+
+    assert!(
+        mcp_list["result"]["structuredContent"]["automations"]
+            .as_array()
+            .expect("array")
+            .iter()
+            .any(|a| a["id"] == json!(mcp_auto_id))
+    );
+
+    let mcp_pause = post_mcp_loopback_request(
+        &normal_ep.url,
+        &normal_ep.token,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "tools/call",
+            "params": {
+                "name": BOT_AUTOMATION_UPDATE_TOOL_NAME,
+                "arguments": {
+                    "automation_id": mcp_auto_id,
+                    "enabled": false
+                }
+            }
+        }),
+    )
+    .await
+    .expect("mcp pause automation");
+
+    assert_eq!(
+        mcp_pause["result"]["structuredContent"]["automation"]["enabled"],
+        json!(false)
+    );
+
+    let mcp_delete = post_mcp_loopback_request(
+        &normal_ep.url,
+        &normal_ep.token,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 23,
+            "method": "tools/call",
+            "params": {
+                "name": BOT_AUTOMATION_UPDATE_TOOL_NAME,
+                "arguments": {
+                    "automation_id": mcp_auto_id,
+                    "delete": true
+                }
+            }
+        }),
+    )
+    .await
+    .expect("mcp delete automation");
+
+    assert_eq!(
+        mcp_delete["result"]["structuredContent"]["deleted"],
+        json!(true)
+    );
+
+    scheduler.shutdown().await;
     service.shutdown().await;
     chat_runtime.shutdown().await;
 }

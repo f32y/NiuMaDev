@@ -73,6 +73,7 @@ bitflags = "2"
 bytes = "1.12"
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+croner = { version = "5.1", default-features = false, features = ["std", "chrono"] }
 embed-resource = "3.0.12"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 futures = "0.3"
