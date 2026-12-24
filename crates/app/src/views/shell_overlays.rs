@@ -4,7 +4,7 @@
 use std::cell::Cell;
 
 use gpui::{AppContext, Context, Entity, SharedString};
-use nmd_base::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
+use nmd_base::id::{BotId, ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_chat_ui::{ImageLightboxRequest, LightboxPayload, MermaidLightboxRequest};
 use nmd_protocol::chat::{BlobRef, FileReference, RewindCapabilities, RewindScope};
 use nmd_ui::{AnimatedPresence, OverlayMotion, ToastQueue, ToastTone};
@@ -20,6 +20,10 @@ pub(super) enum ConfirmTarget {
     },
     DeleteWorkspace {
         workspace_id: WorkspaceId,
+        name: String,
+    },
+    DeleteBot {
+        bot_id: BotId,
         name: String,
     },
     HibernateChat {
@@ -91,6 +95,7 @@ pub(crate) enum TerminalControlCommand {
 #[derive(Clone, Debug)]
 pub(super) enum ActiveDialog {
     AddWorkspace,
+    BotForm(Option<BotId>),
     QuickSearch,
     ResumeSession {
         workspace_id: WorkspaceId,
@@ -105,6 +110,7 @@ pub(super) enum ActiveDialog {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ActiveDialogType {
     AddWorkspace,
+    BotForm,
     QuickSearch,
     ResumeSession,
     ProjectHistory,
@@ -117,6 +123,7 @@ impl ActiveDialog {
     pub(super) const fn ty(&self) -> ActiveDialogType {
         match self {
             Self::AddWorkspace => ActiveDialogType::AddWorkspace,
+            Self::BotForm(_) => ActiveDialogType::BotForm,
             Self::QuickSearch => ActiveDialogType::QuickSearch,
             Self::ResumeSession { .. } => ActiveDialogType::ResumeSession,
             Self::ProjectHistory(_) => ActiveDialogType::ProjectHistory,
@@ -351,6 +358,14 @@ impl ShellOverlayState {
         self.open_dialog(ActiveDialog::AddWorkspace, true, cx);
     }
 
+    pub fn open_create_bot(&mut self, cx: &mut Context<Self>) {
+        self.open_dialog(ActiveDialog::BotForm(None), true, cx);
+    }
+
+    pub fn open_edit_bot(&mut self, bot_id: BotId, cx: &mut Context<Self>) {
+        self.open_dialog(ActiveDialog::BotForm(Some(bot_id)), true, cx);
+    }
+
     pub fn open_quick_search(&mut self, cx: &mut Context<Self>) {
         self.open_dialog(ActiveDialog::QuickSearch, true, cx);
     }
@@ -464,7 +479,11 @@ impl ShellOverlayState {
         cx: &mut Context<Self>,
     ) {
         let should_close_dialog = match self.current_dialog().map(ActiveDialog::ty) {
-            Some(ActiveDialogType::AddWorkspace | ActiveDialogType::QuickSearch) => true,
+            Some(
+                ActiveDialogType::AddWorkspace
+                | ActiveDialogType::BotForm
+                | ActiveDialogType::QuickSearch,
+            ) => true,
             Some(ActiveDialogType::Settings | ActiveDialogType::ImageLightbox) => {
                 close_settings_and_lightbox
             }
@@ -495,6 +514,10 @@ impl ShellOverlayState {
             false,
             cx,
         );
+    }
+
+    pub fn confirm_delete_bot(&mut self, bot_id: BotId, name: String, cx: &mut Context<Self>) {
+        self.open_confirm(ConfirmTarget::DeleteBot { bot_id, name }, false, cx);
     }
 
     pub fn confirm_hibernate_chat(

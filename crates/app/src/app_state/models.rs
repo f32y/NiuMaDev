@@ -6,11 +6,12 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use gpui::{App, SharedString};
 use nmd_base::FieldPatch;
 use nmd_base::id::{
-    ChatId, ExternalChatId, ProviderId, TerminalId, TerminalProfileId, TranscriptItemId,
+    BotId, ChatId, ExternalChatId, ProviderId, TerminalId, TerminalProfileId, TranscriptItemId,
     WorkspaceId,
 };
 use nmd_i18n::tr;
 use nmd_platform::path::normalize_path_for_compare;
+use nmd_protocol::bot::{BotSessionMeta, BotSessionMode};
 use nmd_protocol::chat::{ChatBackendMeta, ChatPhase, StoredComposerDraft};
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::terminal::{
@@ -227,6 +228,7 @@ pub struct ChatSummary {
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     pub last_activity_at_ms: Option<u64>,
+    pub bot_id: Option<BotId>,
     /// `false` for freshly created local chats kept purely in memory until first persistence trigger.
     pub persisted: bool,
 }
@@ -264,7 +266,16 @@ impl ChatSummary {
             last_thought_level: self.last_thought_level.clone(),
             usage: None,
             plan: Vec::new(),
-            backend_meta: ChatBackendMeta::default(),
+            backend_meta: ChatBackendMeta {
+                bot_session: self.bot_id.clone().map(|bot_id| BotSessionMeta {
+                    bot_id,
+                    mode: BotSessionMode::Normal,
+                    is_home_chat: false,
+                    automation_id: None,
+                    automation_run_id: None,
+                }),
+                ..ChatBackendMeta::default()
+            },
             created_at_ms: self.created_at_ms,
             updated_at_ms: self.updated_at_ms,
             last_activity_at_ms: self.last_activity_at_ms,
@@ -276,6 +287,12 @@ impl ChatSummary {
 impl From<ChatRecord> for ChatSummary {
     fn from(record: ChatRecord) -> Self {
         let title = record.effective_title().to_string();
+
+        let bot_id = record
+            .backend_meta
+            .bot_session
+            .as_ref()
+            .map(|session| session.bot_id.clone());
 
         Self {
             chat_id: record.chat_id,
@@ -304,6 +321,7 @@ impl From<ChatRecord> for ChatSummary {
             created_at_ms: record.created_at_ms,
             updated_at_ms: record.updated_at_ms,
             last_activity_at_ms: record.last_activity_at_ms,
+            bot_id,
             persisted: true,
         }
     }

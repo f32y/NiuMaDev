@@ -10,7 +10,7 @@ use std::cmp::Reverse;
 
 use anyhow::{Result, anyhow};
 use gpui::{Context, Task};
-use nmd_base::id::{ChatId, ProviderId, TranscriptItemId, WorkspaceId};
+use nmd_base::id::{BotId, ChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::provider::ProviderType;
 use nmd_storage::records::ChatRecord;
@@ -25,12 +25,14 @@ use super::models::{
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum AuxTabId {
     SideChat(ChatId),
+    BotPanel(BotId),
 }
 
 /// Content discriminator for a tab hosted inside a chat's auxiliary right panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuxTabType {
     SideChat { side_chat_id: ChatId },
+    BotPanel { bot_id: BotId },
 }
 
 /// One open tab entry in a chat's auxiliary right panel tab strip.
@@ -45,6 +47,13 @@ impl AuxTab {
         Self {
             id: AuxTabId::SideChat(side_chat_id.clone()),
             ty: AuxTabType::SideChat { side_chat_id },
+        }
+    }
+
+    pub fn bot_panel(bot_id: BotId) -> Self {
+        Self {
+            id: AuxTabId::BotPanel(bot_id.clone()),
+            ty: AuxTabType::BotPanel { bot_id },
         }
     }
 }
@@ -133,6 +142,14 @@ impl ChatRightPanelState {
     pub fn active_side_chat_id(&self) -> Option<&ChatId> {
         match self.active_tab.as_ref()? {
             AuxTabId::SideChat(chat_id) => Some(chat_id),
+            AuxTabId::BotPanel(_) => None,
+        }
+    }
+
+    pub fn active_bot_panel_id(&self) -> Option<&BotId> {
+        match self.active_tab.as_ref()? {
+            AuxTabId::BotPanel(bot_id) => Some(bot_id),
+            AuxTabId::SideChat(_) => None,
         }
     }
 
@@ -149,7 +166,7 @@ impl ChatRightPanelState {
     }
 
     /// Removes `tab_id` from `open_tabs` and advances `active_tab` to an adjacent tab when needed.
-    fn remove_open_tab(&mut self, tab_id: &AuxTabId) -> bool {
+    pub(super) fn remove_open_tab(&mut self, tab_id: &AuxTabId) -> bool {
         let Some(idx) = self.open_tabs.iter().position(|tab| &tab.id == tab_id) else {
             return false;
         };
@@ -270,7 +287,71 @@ impl AppState {
     pub fn toggle_right_panel(&mut self, parent_chat_id: &ChatId, cx: &mut Context<Self>) {
         let next_open = !self.is_right_panel_open(parent_chat_id);
 
+        if next_open {
+            let needs_default_bot_tab = self
+                .right_panels
+                .get(parent_chat_id)
+                .is_none_or(|panel| panel.open_tabs.is_empty());
+
+            if needs_default_bot_tab && let Some(bot_id) = self.chat_bot_id(parent_chat_id) {
+                self.open_bot_panel_tab(parent_chat_id, bot_id, cx);
+
+                return;
+            }
+        }
+
         self.set_right_panel_open(parent_chat_id, next_open, cx);
+    }
+
+    /// Opens or activates a `BotPanel` tab inside `parent_chat_id`'s right panel, advancing
+    /// `right_panel_revision` without emitting `cx.notify()` so compound mutations can coalesce.
+    pub(super) fn open_bot_panel_tab_inner(
+        &mut self,
+        parent_chat_id: &ChatId,
+        bot_id: BotId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let tab_id = AuxTabId::BotPanel(bot_id.clone());
+        let panel = self.right_panels.entry(parent_chat_id.clone()).or_default();
+
+        let mut changed = false;
+
+        if !panel.is_tab_open(&tab_id) {
+            panel.open_tabs.push(AuxTab::bot_panel(bot_id));
+
+            changed = true;
+        }
+
+        if panel.active_tab.as_ref() != Some(&tab_id) {
+            panel.active_tab = Some(tab_id);
+            changed = true;
+        }
+
+        if !panel.open {
+            panel.open = true;
+            changed = true;
+        }
+
+        self.ensure_side_chats_loaded(parent_chat_id, cx);
+
+        if changed {
+            self.right_panel_revision = self.right_panel_revision.wrapping_add(1);
+        }
+
+        changed
+    }
+
+    /// Opens or activates a `BotPanel` tab inside `parent_chat_id`'s right panel without
+    /// advancing unrelated shell revision counters.
+    pub fn open_bot_panel_tab(
+        &mut self,
+        parent_chat_id: &ChatId,
+        bot_id: BotId,
+        cx: &mut Context<Self>,
+    ) {
+        if self.open_bot_panel_tab_inner(parent_chat_id, bot_id, cx) && self.window_visible {
+            cx.notify();
+        }
     }
 
     pub fn set_right_panel_maximized(

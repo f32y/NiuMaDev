@@ -449,10 +449,7 @@ impl TopbarView {
             .cloned()
             .context("Conversation not found")?;
 
-        let workspace = store
-            .workspaces()
-            .iter()
-            .find(|ws| ws.id == chat.workspace_id);
+        let workspace = store.workspace_by_id(&chat.workspace_id);
 
         let provider_name = store
             .provider_by_id(&chat.provider_id)
@@ -736,6 +733,41 @@ impl Render for TopbarView {
             } else if let Some(chat_id) = slice.chat_id.clone()
                 && !slice.active_chat_hibernated
             {
+                if let Some(bot_id) = slice.active_chat_bot_id.clone() {
+                    let store_bot_panel = self.store.clone();
+                    let chat_id_bot = chat_id.clone();
+                    let hover_bg = theme.bg_control;
+                    let bot_icon_color = theme.accent;
+                    let bot_tip = tr!(cx, "bot.open_panel");
+
+                    main_controls = main_controls.child(
+                        div()
+                            .id("topbar-open-bot-panel")
+                            .debug_selector(|| "topbar-open-bot-panel".to_string())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(28.0))
+                            .rounded(px(7.0))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg))
+                            .tooltip(tooltip_text(bot_tip))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_ev, _window, cx| {
+                                cx.stop_propagation();
+
+                                store_bot_panel.update(cx, |store, cx| {
+                                    store.open_bot_panel_tab(&chat_id_bot, bot_id.clone(), cx);
+                                });
+                            })
+                            .child(
+                                Icon::new(IconName::Bot)
+                                    .size(px(15.0))
+                                    .color(bot_icon_color),
+                            ),
+                    );
+                }
+
                 let store_drawer = self.store.clone();
                 let drawer_open = slice.active_chat_drawer_open;
                 let drawer_tip = tr!(cx, "terminal.toggle_drawer");

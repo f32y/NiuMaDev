@@ -117,6 +117,83 @@ impl ShellOverlayHostView {
                 cx,
             )
             .into_any_element(),
+            ConfirmTarget::DeleteBot { bot_id, name } => {
+                let remove_home = self.overlays.read(cx).confirm_dont_ask_again();
+                let overlays_cancel = self.overlays.clone();
+                let overlays_check = self.overlays.clone();
+                let overlays_confirm = overlays.clone();
+                let store_confirm = store.clone();
+
+                let mut confirm = ConfirmDialog::new(
+                    "confirm-delete-bot",
+                    tr!(cx, "bot.delete_title"),
+                    tr!(cx, "bot.delete_message", name = name),
+                )
+                .open(is_open)
+                .confirm_label(tr!(cx, "bot.delete_confirm"))
+                .cancel_label(tr!(cx, "common.cancel"))
+                .tone(ConfirmTone::Danger)
+                .checkbox(
+                    tr!(cx, "bot.delete_remove_home_checkbox"),
+                    remove_home,
+                    move |&checked, _window, cx| {
+                        overlays_check.update(cx, |overlays, cx| {
+                            overlays.set_confirm_dont_ask_again(checked, cx);
+                        });
+                    },
+                )
+                .on_cancel(move |_window, cx| {
+                    overlays_cancel.update(cx, |overlays, cx| overlays.dismiss_confirm(cx));
+                })
+                .on_confirm(move |_window, cx| {
+                    let remove_home_dir = overlays_confirm.read(cx).confirm_dont_ask_again();
+                    let runtime = store_confirm.read(cx).runtime().clone();
+                    let target_bot_id = bot_id.clone();
+                    let delete_fut = runtime.delete_bot(target_bot_id.clone(), remove_home_dir, cx);
+                    let store_weak = store_confirm.downgrade();
+                    let overlays_weak = overlays_confirm.downgrade();
+
+                    overlays_confirm.update(cx, |o, cx| o.dismiss_confirm(cx));
+
+                    cx.spawn(async move |cx| match delete_fut.await {
+                        Ok(deleted_chat_ids) => {
+                            let _ = store_weak.update(cx, |store, cx| {
+                                store.remove_deleted_bot_state(
+                                    &target_bot_id,
+                                    &deleted_chat_ids,
+                                    cx,
+                                );
+                            });
+
+                            let _ = overlays_weak.update(cx, |overlays, cx| {
+                                overlays.push_toast(
+                                    ToastTone::Success,
+                                    tr!(cx, "bot.deleted_toast"),
+                                    None,
+                                    cx,
+                                );
+                            });
+                        }
+                        Err(err) => {
+                            let _ = overlays_weak.update(cx, |overlays, cx| {
+                                overlays.push_toast(
+                                    ToastTone::Error,
+                                    "Delete failed",
+                                    Some(SharedString::from(err.to_string())),
+                                    cx,
+                                );
+                            });
+                        }
+                    })
+                    .detach();
+                });
+
+                if let Some(handle) = focus {
+                    confirm = confirm.focus_handle(handle);
+                }
+
+                confirm.into_any_element()
+            }
             ConfirmTarget::HibernateChat { chat_id, title } => self
                 .build_confirm_dialog(
                     "confirm-hibernate-chat",

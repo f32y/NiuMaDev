@@ -25,6 +25,7 @@ pub use self::theme_locale::{
     detect_os_system_locale, sync_ui_labels, text_rendering_mode_for_antialiasing,
 };
 
+mod bots;
 mod chats;
 mod models;
 mod right_panel;
@@ -35,6 +36,7 @@ mod theme_locale;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -48,6 +50,7 @@ use nmd_chat::usage::RefreshTokenUsageOptions;
 use nmd_chat::workspace::sort_mcp_servers;
 use nmd_i18n::{ResolvedLocale, UiLocale};
 use nmd_platform::fonts::probe_installed_font_families;
+use nmd_protocol::bot::{BotAutomationsSnapshot, BotCatalogSnapshot, BotItemsSnapshot};
 use nmd_protocol::chat::StoredComposerDraft;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
 use nmd_protocol::quota::{ProviderQuotaSnapshot, ProviderQuotaStatus, QuotaDisplayMode};
@@ -309,7 +312,13 @@ impl StateChange {
 
     pub(super) const PROVIDER_MODELS_REFRESHING: Self = Self(1 << 9);
 
-    pub(super) const ALL: Self = Self(0b0011_1111_1111);
+    pub(super) const BOTS: Self = Self(1 << 10);
+
+    pub(super) const BOT_ITEMS: Self = Self(1 << 11);
+
+    pub(super) const BOT_AUTOMATIONS: Self = Self(1 << 12);
+
+    pub(super) const ALL: Self = Self(0b0001_1111_1111_1111);
 
     pub(super) const fn is_empty(self) -> bool {
         self.0 == 0
@@ -342,6 +351,7 @@ pub enum WorkspaceRemovalMode {
 pub struct AppState {
     runtime: AppRuntime,
     workspaces: Vec<WorkspaceConfig>,
+    bot_home_workspaces: Vec<WorkspaceConfig>,
     removed_workspaces: Vec<WorkspaceConfig>,
     providers: Vec<ProviderConfig>,
     global_env: Vec<ProviderEnvVar>,
@@ -366,6 +376,15 @@ pub struct AppState {
     token_usage_revision: u64,
     token_usage_watch_task: Option<Task<()>>,
     token_usage_periodic_task: Option<Task<()>>,
+    bot_catalog: Arc<BotCatalogSnapshot>,
+    bot_items: Arc<BotItemsSnapshot>,
+    bot_automations: Arc<BotAutomationsSnapshot>,
+    bots_revision: u64,
+    bot_items_revision: u64,
+    bot_automations_revision: u64,
+    bot_catalog_watch_task: Option<Task<()>>,
+    bot_items_watch_task: Option<Task<()>>,
+    bot_automations_watch_task: Option<Task<()>>,
     chats: Vec<ChatSummary>,
     terminals: Vec<TerminalSummary>,
     detected_terminal_profiles: Vec<TerminalProfile>,
@@ -445,6 +464,7 @@ impl AppState {
 
         partition_pinned_first(&mut workspaces, |ws| ws.pinned);
 
+        let bot_home_workspaces = hydrated.bot_home_workspaces;
         let removed_workspaces = hydrated.removed_workspaces;
 
         let providers = hydrated.providers;
@@ -534,7 +554,13 @@ impl AppState {
             ui_state
                 .active_chat_id
                 .filter(|id| chats.iter().any(|chat| &chat.chat_id == id))
-                .or_else(|| chats.first().map(|chat| chat.chat_id.clone()))
+                .or_else(|| {
+                    chats
+                        .iter()
+                        .find(|chat| workspaces.iter().any(|ws| ws.id == chat.workspace_id))
+                        .or_else(|| chats.first())
+                        .map(|chat| chat.chat_id.clone())
+                })
         };
 
         let active_workspace_id = active_terminal_id
@@ -554,9 +580,10 @@ impl AppState {
                 })
             })
             .or_else(|| {
-                ui_state
-                    .active_workspace_id
-                    .filter(|id| workspaces.iter().any(|ws| &ws.id == id))
+                ui_state.active_workspace_id.filter(|id| {
+                    workspaces.iter().any(|ws| &ws.id == id)
+                        || bot_home_workspaces.iter().any(|ws| &ws.id == id)
+                })
             })
             .or_else(|| workspaces.first().map(|ws| ws.id.clone()));
 
@@ -633,6 +660,7 @@ impl AppState {
         let store = Self {
             runtime,
             workspaces,
+            bot_home_workspaces,
             removed_workspaces,
             providers,
             global_env,
@@ -657,6 +685,15 @@ impl AppState {
             token_usage_revision: 0,
             token_usage_watch_task: None,
             token_usage_periodic_task: None,
+            bot_catalog: Arc::new(BotCatalogSnapshot::default()),
+            bot_items: Arc::new(BotItemsSnapshot::default()),
+            bot_automations: Arc::new(BotAutomationsSnapshot::default()),
+            bots_revision: 0,
+            bot_items_revision: 0,
+            bot_automations_revision: 0,
+            bot_catalog_watch_task: None,
+            bot_items_watch_task: None,
+            bot_automations_watch_task: None,
             chats,
             terminals,
             detected_terminal_profiles: Vec::new(),
@@ -1005,10 +1042,17 @@ impl AppState {
         &self.background_views
     }
 
+    pub fn workspace_by_id(&self, id: &WorkspaceId) -> Option<&WorkspaceConfig> {
+        self.workspaces
+            .iter()
+            .find(|ws| &ws.id == id)
+            .or_else(|| self.bot_home_workspaces.iter().find(|ws| &ws.id == id))
+    }
+
     pub fn active_workspace(&self) -> Option<&WorkspaceConfig> {
         let id = self.active_workspace_id.as_ref()?;
 
-        self.workspaces.iter().find(|ws| &ws.id == id)
+        self.workspace_by_id(id)
     }
 
     pub fn active_chat(&self) -> Option<&ChatSummary> {
@@ -1209,6 +1253,7 @@ impl AppState {
 
                 self.start_quota_watchers(cx);
                 self.start_token_usage_watchers(cx);
+                self.start_bot_watchers(cx);
             }
             Err(message) => {
                 self.runtime_ready = false;
@@ -2176,7 +2221,7 @@ impl AppState {
         self.active_surface = target.surface;
 
         if let Some(ws_id) = target.workspace_id
-            && self.workspaces.iter().any(|ws| ws.id == ws_id)
+            && self.workspace_by_id(&ws_id).is_some()
         {
             self.active_workspace_id = Some(ws_id);
         }
@@ -2233,7 +2278,10 @@ impl AppState {
             | StateChange::TOKEN_USAGE.0
             | StateChange::PROVIDER_MODEL_NOTICES.0
             | StateChange::PROVIDER_STATUS.0
-            | StateChange::PROVIDER_MODELS_REFRESHING.0;
+            | StateChange::PROVIDER_MODELS_REFRESHING.0
+            | StateChange::BOTS.0
+            | StateChange::BOT_ITEMS.0
+            | StateChange::BOT_AUTOMATIONS.0;
 
         if (change.0 & !ISOLATED_REVISIONS) != 0 {
             self.data_revision = self.data_revision.wrapping_add(1);
@@ -2271,6 +2319,18 @@ impl AppState {
         if change.contains(StateChange::PROVIDER_MODELS_REFRESHING) {
             self.provider_models_refreshing_revision =
                 self.provider_models_refreshing_revision.wrapping_add(1);
+        }
+
+        if change.contains(StateChange::BOTS) {
+            self.bots_revision = self.bots_revision.wrapping_add(1);
+        }
+
+        if change.contains(StateChange::BOT_ITEMS) {
+            self.bot_items_revision = self.bot_items_revision.wrapping_add(1);
+        }
+
+        if change.contains(StateChange::BOT_AUTOMATIONS) {
+            self.bot_automations_revision = self.bot_automations_revision.wrapping_add(1);
         }
     }
 
@@ -3642,5 +3702,287 @@ mod tests {
         });
 
         assert_eq!(notify_count.get(), 1);
+    }
+
+    #[gpui::test]
+    async fn bot_snapshots_are_isolated_from_shell_revisions_and_deduplicate_noop_updates(
+        cx: &mut TestAppContext,
+    ) {
+        use std::sync::Arc;
+
+        use nmd_base::id::{BotAutomationId, BotId, BotItemId, ChatId, ProviderId, WorkspaceId};
+        use nmd_protocol::bot::{
+            BotAutomationRecord, BotAutomationSchedule, BotAutomationTargetMode,
+            BotAutomationsSnapshot, BotCatalogSnapshot, BotItemRecord, BotItemStatus,
+            BotItemsSnapshot, BotRecord, BotSessionMeta, BotSessionMode, BotSummary,
+        };
+        use nmd_protocol::chat::ChatBackendMeta;
+        use nmd_protocol::provider::ProviderType;
+        use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
+        use nmd_storage::records::{ChatRecord, WorkspaceConfig};
+        use serde_json::json;
+
+        use super::AuxTabId;
+
+        cx.background_executor.allow_parking();
+        cx.update(gpui_tokio::init);
+
+        let dir = TempDir::new().unwrap();
+        let bridge = AppRuntime::open_in_memory(dir.path()).unwrap();
+        let hydrated = bridge.hydrate_initial_state().unwrap();
+
+        let store = cx.update(|cx| {
+            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
+        });
+
+        let bot_id = BotId::from("bot-iso-1");
+        let bot_ws_id = WorkspaceId::from("ws-bot-iso-1");
+
+        let bot_home_ws = WorkspaceConfig {
+            id: bot_ws_id.clone(),
+            name: "Research Bot".to_string(),
+            root_path: dir
+                .path()
+                .join("bots/research")
+                .to_string_lossy()
+                .into_owned(),
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: None,
+            workspace_type: WorkspaceType::BotHome,
+            bot_id: Some(bot_id.clone()),
+            temporary: false,
+            pinned: false,
+            created_at_ms: 100,
+            updated_at_ms: 100,
+        };
+
+        store.update(cx, |s, cx| {
+            s.upsert_bot_home_workspace(bot_home_ws, cx);
+        });
+
+        let notify_count = Rc::new(Cell::new(0usize));
+        let notify_counter = Rc::clone(&notify_count);
+
+        let _sub = cx.update(|cx| {
+            cx.observe(&store, move |_, _| {
+                notify_counter.set(notify_counter.get() + 1);
+            })
+        });
+
+        let base = store.read_with(cx, |s, _| {
+            (
+                s.data_revision(),
+                s.settings_revision(),
+                s.chats_catalog_revision(),
+                s.feed_revision(),
+                s.bots_revision(),
+                s.bot_items_revision(),
+                s.bot_automations_revision(),
+                s.right_panel_revision(),
+            )
+        });
+
+        let catalog = Arc::new(BotCatalogSnapshot {
+            bots: vec![BotSummary {
+                bot: BotRecord {
+                    id: bot_id.clone(),
+                    name: "Research Bot".to_string(),
+                    slug: "research-bot".to_string(),
+                    workspace_id: bot_ws_id.clone(),
+                    provider_id: ProviderId::from("claude"),
+                    model_override: None,
+                    thought_level_override: None,
+                    permission_mode: None,
+                    avatar_emoji: Some("🤖".to_string()),
+                    avatar_color: None,
+                    home_chat_id: None,
+                    first_run: false,
+                    paused: false,
+                    sort_order: 0,
+                    config: json!({}),
+                    created_at_ms: 100,
+                    updated_at_ms: 100,
+                },
+                specialty_preview: Some("Deep research".to_string()),
+                needs_you_count: 1,
+                active_run_count: 0,
+            }],
+        });
+
+        store.update(cx, |s, cx| s.apply_bot_catalog(Arc::clone(&catalog), cx));
+        // Identical catalog must be a no-op with zero revision bump and zero notify.
+        store.update(cx, |s, cx| s.apply_bot_catalog(Arc::clone(&catalog), cx));
+
+        let items = Arc::new(BotItemsSnapshot {
+            items: vec![BotItemRecord {
+                id: BotItemId::from("item-1"),
+                bot_id: bot_id.clone(),
+                number: 1,
+                origin_chat_id: None,
+                title: "Confirm deployment target".to_string(),
+                description: String::new(),
+                done_means: String::new(),
+                status: BotItemStatus::NeedsYou,
+                wait_note: None,
+                question: None,
+                links: Vec::new(),
+                version: 1,
+                last_activity_at_ms: 200,
+                created_at_ms: 200,
+                updated_at_ms: 200,
+            }],
+        });
+
+        store.update(cx, |s, cx| s.apply_bot_items(Arc::clone(&items), cx));
+        store.update(cx, |s, cx| s.apply_bot_items(Arc::clone(&items), cx));
+
+        let automations = Arc::new(BotAutomationsSnapshot {
+            automations: vec![BotAutomationRecord {
+                id: BotAutomationId::from("auto-1"),
+                bot_id: bot_id.clone(),
+                name: "Morning brief".to_string(),
+                prompt: "Summarize updates".to_string(),
+                schedule: BotAutomationSchedule::Daily { hour: 9, minute: 0 },
+                timezone: None,
+                target_mode: BotAutomationTargetMode::NewChat,
+                precheck: None,
+                enabled: true,
+                once: false,
+                missed_run_grace_ms: 60_000,
+                next_run_at_ms: Some(1_000),
+                last_run_at_ms: None,
+                created_at_ms: 100,
+                updated_at_ms: 100,
+            }],
+            recent_runs: Vec::new(),
+        });
+
+        store.update(cx, |s, cx| {
+            s.apply_bot_automations(Arc::clone(&automations), cx);
+        });
+
+        store.update(cx, |s, cx| {
+            s.apply_bot_automations(Arc::clone(&automations), cx);
+        });
+
+        assert_eq!(notify_count.get(), 3);
+
+        let after_snaps = store.read_with(cx, |s, _| {
+            (
+                s.data_revision(),
+                s.settings_revision(),
+                s.chats_catalog_revision(),
+                s.feed_revision(),
+                s.bots_revision(),
+                s.bot_items_revision(),
+                s.bot_automations_revision(),
+            )
+        });
+
+        assert_eq!(after_snaps.0, base.0, "data_revision must not advance");
+        assert_eq!(after_snaps.1, base.1, "settings_revision must not advance");
+        assert_eq!(
+            after_snaps.2, base.2,
+            "chats_catalog_revision must not advance"
+        );
+        assert_eq!(after_snaps.3, base.3, "feed_revision must not advance");
+        assert_eq!(after_snaps.4, base.4 + 1);
+        assert_eq!(after_snaps.5, base.5 + 1);
+        assert_eq!(after_snaps.6, base.6 + 1);
+
+        // Register a Bot chat, verify SidebarSlice excludes it while active_workspace resolves
+        // the BotHome workspace and toggling the right panel auto-opens the BotPanel tab.
+        let bot_chat_id = ChatId::from("bot-chat-1");
+
+        let bot_chat = ChatRecord {
+            chat_id: bot_chat_id.clone(),
+            workspace_id: bot_ws_id.clone(),
+            provider_id: Some(ProviderId::from("claude")),
+            provider_type: ProviderType::Claude,
+            external_chat_id: "local-bot-chat-1".into(),
+            cwd: dir.path().to_string_lossy().into_owned(),
+            title: "Research Bot".to_string(),
+            custom_title: None,
+            lifecycle: ChatLifecycle::Open,
+            hibernated: false,
+            pinned: false,
+            chat_type: ChatType::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: 1,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: ChatBackendMeta {
+                bot_session: Some(BotSessionMeta {
+                    bot_id: bot_id.clone(),
+                    mode: BotSessionMode::Normal,
+                    is_home_chat: true,
+                    automation_id: None,
+                    automation_run_id: None,
+                }),
+                ..ChatBackendMeta::default()
+            },
+            created_at_ms: 100,
+            updated_at_ms: 100,
+            last_activity_at_ms: None,
+            archived_at_ms: None,
+        };
+
+        store.update(cx, |s, cx| {
+            s.upsert_bot_chat_summary(bot_chat, true, false, cx);
+        });
+
+        let (sidebar_has_bot_chat, active_ws_id, bot_chats_len) = store.read_with(cx, |s, _| {
+            (
+                s.sidebar_slice()
+                    .chats
+                    .iter()
+                    .any(|c| c.chat_id == bot_chat_id),
+                s.active_workspace().map(|ws| ws.id.clone()),
+                s.bot_chats(&bot_id).len(),
+            )
+        });
+
+        assert!(!sidebar_has_bot_chat);
+        assert_eq!(active_ws_id.as_ref(), Some(&bot_ws_id));
+        assert_eq!(bot_chats_len, 1);
+
+        let before_toggle = store.read_with(cx, |s, _| {
+            (
+                s.data_revision(),
+                s.bots_revision(),
+                s.right_panel_revision(),
+            )
+        });
+
+        store.update(cx, |s, cx| {
+            s.toggle_right_panel(&bot_chat_id, cx);
+        });
+
+        let (after_toggle, active_tab, is_open) = store.read_with(cx, |s, _| {
+            let panel = s.right_panel_state(&bot_chat_id);
+
+            (
+                (
+                    s.data_revision(),
+                    s.bots_revision(),
+                    s.right_panel_revision(),
+                ),
+                panel.active_tab,
+                panel.open,
+            )
+        });
+
+        assert!(is_open);
+        assert_eq!(active_tab, Some(AuxTabId::BotPanel(bot_id)));
+        assert_eq!(after_toggle.0, before_toggle.0);
+        assert_eq!(after_toggle.1, before_toggle.1);
+        assert_eq!(after_toggle.2, before_toggle.2 + 1);
     }
 }

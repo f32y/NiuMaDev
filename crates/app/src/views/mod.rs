@@ -5,6 +5,8 @@ pub(crate) use self::shell_overlays::{ShellOverlayState, TerminalControlCommand}
 pub(crate) use self::workspace_view::WorkspaceView;
 
 mod add_workspace_dialog;
+mod bot_create_dialog;
+mod bot_panel;
 mod cache_expiry;
 mod clipboard_media;
 mod composer_view;

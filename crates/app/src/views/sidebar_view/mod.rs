@@ -5,6 +5,7 @@
 pub(crate) use self::scrollbar::SidebarScrollbarView;
 
 mod actions;
+mod bots_section;
 mod context_menus;
 mod quota_button;
 mod rows;
@@ -31,6 +32,7 @@ use nmd_ui::{
     hex_hsla, tooltip_text,
 };
 
+use self::bots_section::SidebarBotsSection;
 use self::quota_button::SidebarQuotaButton;
 use self::section_header::{WorkspacesHeaderEvent, WorkspacesSectionHeader};
 use self::token_usage_button::SidebarTokenUsageButton;
@@ -209,6 +211,7 @@ pub(crate) struct SidebarView {
     editing_target: Option<SidebarInlineEdit>,
     rename_input: Entity<TextInputView>,
     context_menu: AnimatedPresence<SidebarContextMenu>,
+    bots_section: Entity<SidebarBotsSection>,
     workspaces_header: Entity<WorkspacesSectionHeader>,
     quota_button: Entity<SidebarQuotaButton>,
     token_usage_button: Entity<SidebarTokenUsageButton>,
@@ -322,6 +325,9 @@ impl SidebarView {
         let scrollbar =
             cx.new(|cx| SidebarScrollbarView::new(scroll_handle.clone(), sidebar_entity_id, cx));
 
+        let bots_section =
+            cx.new(|cx| SidebarBotsSection::new(store.clone(), overlays.clone(), cx));
+
         let workspaces_header =
             cx.new(|cx| WorkspacesSectionHeader::new(overlays.clone(), true, cx));
 
@@ -376,6 +382,7 @@ impl SidebarView {
             editing_target: None,
             rename_input,
             context_menu: AnimatedPresence::closed(),
+            bots_section,
             workspaces_header,
             quota_button,
             token_usage_button,
@@ -479,6 +486,9 @@ impl SidebarView {
         }
 
         self.window_visible = visible;
+
+        self.bots_section
+            .update(cx, |section, cx| section.set_window_visible(visible, cx));
 
         if !visible {
             self.workspaces_header
@@ -865,6 +875,8 @@ impl Render for SidebarView {
                     )
                     .child(feed_row),
             )
+            .child(div().mx(px(10.0)).h(px(1.0)).bg(theme.border_subtle))
+            .child(self.bots_section.clone())
             .child(div().mx(px(10.0)).h(px(1.0)).bg(theme.border_subtle))
             .child(
                 div()

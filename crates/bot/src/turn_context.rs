@@ -149,13 +149,17 @@ impl PromptInjector for BotTurnContext {
             }
 
             let bot = self.find_bot_by_workspace(workspace_id)?;
+            let bots_root = self.bots_root.clone();
+            let slug = bot.slug.clone();
 
-            let home_dir = resolve_bot_home_dir(&self.bots_root, &bot.slug).ok()?;
+            let files = spawn_blocking(move || {
+                let home_dir = resolve_bot_home_dir(&bots_root, &slug)?;
 
-            let files = spawn_blocking(move || read_bot_home_files(&home_dir))
-                .await
-                .ok()?
-                .ok()?;
+                read_bot_home_files(&home_dir)
+            })
+            .await
+            .ok()?
+            .ok()?;
 
             let fingerprints = DeliveredFingerprints {
                 soul_hash: sha256_hex(files.soul.as_bytes()),

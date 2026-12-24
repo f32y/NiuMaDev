@@ -1,6 +1,7 @@
 //! Single-process bridge connecting the GPUI foreground thread to SQLite storage and
 //! the Tokio-hosted `ChatRuntime`.
 
+mod bots;
 mod chat_ops;
 mod external_sessions;
 mod providers_mcp;
@@ -26,6 +27,9 @@ use nmd_base::FieldPatch;
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{
     BlobId, ChatId, DeviceId, ProviderId, SubagentId, TerminalId, ThemeId, WorkspaceId,
+};
+use nmd_bot::{
+    AutomationSchedulerConfig, AutomationSchedulerService, BotRuntimeService, BotServiceConfig,
 };
 use nmd_chat::error::ChatError;
 #[cfg(test)]
@@ -158,6 +162,7 @@ pub struct OpenedSubagent {
 #[derive(Clone, Debug)]
 pub struct HydratedShellState {
     pub workspaces: Vec<WorkspaceConfig>,
+    pub bot_home_workspaces: Vec<WorkspaceConfig>,
     pub removed_workspaces: Vec<WorkspaceConfig>,
     pub providers: Vec<ProviderConfig>,
     pub global_env: Vec<ProviderEnvVar>,
@@ -210,6 +215,7 @@ pub(super) type ProviderOptionTemplateCache = Mutex<HashMap<ProviderId, Arc<[Cha
 
 struct AppRuntimeInner {
     data_dir: Option<PathBuf>,
+    bots_root: PathBuf,
     trust_agent_home: Option<PathBuf>,
     db: Database,
     search_backfill_started: AtomicBool,
@@ -222,6 +228,8 @@ struct AppRuntimeInner {
     runtime_services_ready: AtomicBool,
     remote_image_client: OnceLock<reqwest::Client>,
     terminal_registry: OnceLock<Arc<TerminalRuntimeRegistry>>,
+    bot_service: Mutex<Option<BotRuntimeService>>,
+    automation_scheduler: Mutex<Option<AutomationSchedulerService>>,
     remote_host: Mutex<Option<RemoteHostService>>,
     initial_hydration: Mutex<Option<HydratedShellState>>,
     saved_window_bounds: Option<PersistedWindowBounds>,
@@ -409,6 +417,7 @@ fn hydrate_shell_state_from_db(
     cipher: &SecretCipher,
 ) -> Result<HydratedShellState, StorageError> {
     let workspaces = db.list_workspaces()?;
+    let bot_home_workspaces = db.list_bot_home_workspaces()?;
     let removed_workspaces = db.list_removed_workspaces()?;
     let providers = db.list_providers_redacted()?;
     let global_env = db.get_global_env_redacted()?;
@@ -417,9 +426,9 @@ fn hydrate_shell_state_from_db(
     let chats = db.list_chats(&ChatListFilter {
         workspace_id: None,
         include_archived: false,
+        include_bot_homes: true,
         chat_type: Some(ChatType::Main),
         parent_chat_id: None,
-        ..ChatListFilter::default()
     })?;
 
     let terminals = db.list_terminals()?;
@@ -429,6 +438,7 @@ fn hydrate_shell_state_from_db(
 
     Ok(HydratedShellState {
         workspaces,
+        bot_home_workspaces,
         removed_workspaces,
         providers,
         global_env,
@@ -528,9 +538,11 @@ impl AppRuntime {
             .context("failed to open html render store directory")?;
 
         let themes = ThemeStore::open(data_dir.join("themes"));
+        let bots_root = data_dir.join("bots");
 
         Self::from_parts(
             Some(data_dir),
+            bots_root,
             None,
             db,
             startup,
@@ -566,9 +578,11 @@ impl AppRuntime {
         let html_renders = HtmlRenderStore::open(scratch_dir.join("html-renders"))?;
         let themes = ThemeStore::open(scratch_dir.join("themes"));
         let trust_agent_home = Some(scratch_dir.join("agent-home"));
+        let bots_root = scratch_dir.join("bots");
 
         Self::from_parts(
             None,
+            bots_root,
             trust_agent_home,
             db,
             startup,
@@ -595,6 +609,26 @@ impl AppRuntime {
     /// temporary workspaces, and flushes/closes SQLite worker threads last.
     pub async fn shutdown(&self) {
         self.shutdown_all_terminals();
+
+        let scheduler = self.inner.automation_scheduler.lock().take();
+
+        if let Some(scheduler) = scheduler {
+            if TokioHandle::try_current().is_ok() {
+                let _ = timeout(Duration::from_secs(5), scheduler.shutdown()).await;
+            } else {
+                scheduler.shutdown().await;
+            }
+        }
+
+        let bot_service = self.inner.bot_service.lock().take();
+
+        if let Some(bot_service) = bot_service {
+            if TokioHandle::try_current().is_ok() {
+                let _ = timeout(Duration::from_secs(5), bot_service.shutdown()).await;
+            } else {
+                bot_service.shutdown().await;
+            }
+        }
 
         if let Some(host) = self.inner.remote_host.lock().take() {
             host.shutdown();
@@ -627,6 +661,7 @@ impl AppRuntime {
     #[allow(clippy::too_many_arguments)]
     fn from_parts(
         data_dir: Option<PathBuf>,
+        bots_root: PathBuf,
         trust_agent_home: Option<PathBuf>,
         db: Database,
         mut startup: StartupDbHydration,
@@ -676,6 +711,7 @@ impl AppRuntime {
         Ok(Self {
             inner: Arc::new(AppRuntimeInner {
                 data_dir,
+                bots_root,
                 trust_agent_home,
                 db,
                 search_backfill_started: AtomicBool::new(false),
@@ -688,6 +724,8 @@ impl AppRuntime {
                 runtime_services_ready: AtomicBool::new(false),
                 remote_image_client: OnceLock::new(),
                 terminal_registry: OnceLock::new(),
+                bot_service: Mutex::new(None),
+                automation_scheduler: Mutex::new(None),
                 remote_host: Mutex::new(None),
                 initial_hydration: Mutex::new(Some(startup.state)),
                 saved_window_bounds,
@@ -1111,6 +1149,8 @@ impl AppRuntime {
             .swap(false, Ordering::AcqRel);
 
         let bridge_for_prune = self.clone();
+        let db_for_bots = self.inner.db.clone();
+        let bots_root = self.inner.bots_root.clone();
 
         let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
             if needs_blob_prune {
@@ -1118,6 +1158,40 @@ impl AppRuntime {
             }
 
             runtime.start_services().await?;
+
+            let bot_service = match BotRuntimeService::start(BotServiceConfig {
+                db: db_for_bots.clone(),
+                chat_runtime: Arc::clone(&runtime),
+                bots_root,
+            })
+            .await
+            {
+                Ok(service) => Some(service),
+                Err(error) => {
+                    warn!(%error, "failed to start BotRuntimeService");
+
+                    None
+                }
+            };
+
+            let automation_scheduler = if let Some(service) = bot_service.clone() {
+                match AutomationSchedulerService::start(AutomationSchedulerConfig::new(
+                    db_for_bots,
+                    Arc::clone(&runtime),
+                    service,
+                ))
+                .await
+                {
+                    Ok(scheduler) => Some(scheduler),
+                    Err(error) => {
+                        warn!(%error, "failed to start AutomationSchedulerService");
+
+                        None
+                    }
+                }
+            } else {
+                None
+            };
 
             let remote_host = if in_memory_mode {
                 RemoteHostService::start_with_options(
@@ -1134,12 +1208,14 @@ impl AppRuntime {
                     .ok()
             };
 
-            Ok::<_, ChatError>(remote_host)
+            Ok::<_, ChatError>((bot_service, automation_scheduler, remote_host))
         });
 
         cx.spawn(async move |cx| {
             let outcome = match tokio_task.await {
-                Ok(Ok(remote_host)) => {
+                Ok(Ok((bot_service, automation_scheduler, remote_host))) => {
+                    *bridge.inner.bot_service.lock() = bot_service;
+                    *bridge.inner.automation_scheduler.lock() = automation_scheduler;
                     *bridge.inner.remote_host.lock() = remote_host;
 
                     bridge

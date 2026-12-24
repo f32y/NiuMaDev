@@ -19,17 +19,18 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea, canvas, div,
     point, px,
 };
-use nmd_base::id::ChatId;
+use nmd_base::id::{BotId, ChatId};
 use nmd_chat_ui::ChatViewEvent;
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::state::FrameRateLimit;
 use nmd_ui::{
-    ActiveTheme, Button, ButtonVariant, CollapsiblePaneMotion, ContextMenuItem, DotPulseSpinner,
-    EdgeFadeMask, Icon, IconButton, IconName, InsetCanvas, PopoverMenu, Scrollbar, Theme, UiSize,
-    apply_vertical_wheel_to_horizontal_scroll, tooltip_text,
+    ActiveTheme, Badge, Button, ButtonVariant, CollapsiblePaneMotion, ContextMenuItem,
+    DotPulseSpinner, EdgeFadeMask, Icon, IconButton, IconName, InsetCanvas, PopoverMenu, Scrollbar,
+    Theme, UiSize, UiTone, apply_vertical_wheel_to_horizontal_scroll, tooltip_text,
 };
 
 use self::side_chat_pane::{SideChatPane, SideChatPaneEvent, SideChatPaneInit};
+use super::bot_panel::BotPanelView;
 use super::settings_helpers::OverlayToastExt;
 use super::topbar_view::{topbar_left_inset_px, topbar_right_cluster_reserve_px};
 use super::{INSET_MARGIN, ShellOverlayState};
@@ -64,6 +65,7 @@ pub(crate) struct RightSidebarPane {
     parent_chat: Option<ParentChatContext>,
     panel_state: ChatRightPanelState,
     last_right_panel_revision: u64,
+    last_bots_revision: u64,
     sidebar_open: bool,
     sidebar_width_px: u32,
     last_sidebar_width_revision: u64,
@@ -72,6 +74,8 @@ pub(crate) struct RightSidebarPane {
     tabs_fade_edges: (bool, bool),
     tabs_fade_edges_painted: Rc<Cell<(bool, bool)>>,
     side_panes: HashMap<ChatId, HostedSideChat>,
+    bot_panes: HashMap<BotId, Entity<BotPanelView>>,
+    bot_tab_badges: Vec<(BotId, String, u32, bool)>,
     pending_prompts: HashMap<ChatId, String>,
     pending_quotes: HashMap<ChatId, Vec<String>>,
     window_handle: AnyWindowHandle,
@@ -94,6 +98,7 @@ impl RightSidebarPane {
     ) -> Self {
         let (
             last_right_panel_revision,
+            last_bots_revision,
             sidebar_open,
             sidebar_width_px,
             last_sidebar_width_revision,
@@ -103,6 +108,7 @@ impl RightSidebarPane {
 
             (
                 s.right_panel_revision(),
+                s.bots_revision(),
                 s.sidebar_open(),
                 s.sidebar_width().round() as u32,
                 s.sidebar_width_revision(),
@@ -156,6 +162,7 @@ impl RightSidebarPane {
             parent_chat: None,
             panel_state: ChatRightPanelState::default(),
             last_right_panel_revision,
+            last_bots_revision,
             sidebar_open,
             sidebar_width_px,
             last_sidebar_width_revision,
@@ -164,6 +171,8 @@ impl RightSidebarPane {
             tabs_fade_edges: (false, false),
             tabs_fade_edges_painted: Rc::new(Cell::new((false, false))),
             side_panes: HashMap::new(),
+            bot_panes: HashMap::new(),
+            bot_tab_badges: Vec::new(),
             pending_prompts: HashMap::new(),
             pending_quotes: HashMap::new(),
             window_handle: window.window_handle(),
@@ -249,6 +258,8 @@ impl RightSidebarPane {
                 pane.set_window_visible(visible, cx);
             });
         }
+
+        self.sync_bot_panes_active(cx);
     }
 
     pub(crate) fn set_display_refresh_interval(
@@ -504,10 +515,28 @@ impl RightSidebarPane {
     }
 
     fn sync_from_store_if_needed(&mut self, cx: &mut Context<Self>) {
-        let rev = self.store.read(cx).right_panel_revision();
+        let (rev, bots_rev) = {
+            let s = self.store.read(cx);
+
+            (s.right_panel_revision(), s.bots_revision())
+        };
+
         let was_maximized = self.panel_state.maximized;
 
         let mut changed = false;
+
+        if bots_rev != self.last_bots_revision {
+            self.last_bots_revision = bots_rev;
+
+            if self.panel_state.open {
+                let next_badges = self.capture_bot_tab_badges(cx);
+
+                if self.bot_tab_badges != next_badges {
+                    self.bot_tab_badges = next_badges;
+                    changed = true;
+                }
+            }
+        }
 
         if rev != self.last_right_panel_revision {
             self.last_right_panel_revision = rev;
@@ -788,8 +817,8 @@ impl RightSidebarPane {
             false
         });
 
-        // Pre-mount the active side chat pane outside of `Render::render` so creating GPUI
-        // child entities never triggers a full-window refresh mid-frame.
+        // Pre-mount the active side chat or bot panel outside of `Render::render` so creating
+        // GPUI child entities never triggers a full-window refresh mid-frame.
         if let Some(active_entry) = self
             .panel_state
             .active_side_chat_id()
@@ -797,6 +826,82 @@ impl RightSidebarPane {
         {
             self.ensure_pane_mounted(&active_entry, cx);
         }
+
+        if let Some(active_bot_id) = self.panel_state.active_bot_panel_id().cloned() {
+            self.ensure_bot_pane_mounted(&active_bot_id, cx);
+        }
+
+        let live_bot_ids = self.store.read(cx).bot_catalog().clone();
+
+        self.bot_panes.retain(|bot_id, _| {
+            live_bot_ids
+                .bots
+                .iter()
+                .any(|summary| &summary.bot.id == bot_id)
+        });
+
+        self.bot_tab_badges = self.capture_bot_tab_badges(cx);
+
+        self.sync_bot_panes_active(cx);
+    }
+
+    fn capture_bot_tab_badges(&self, cx: &Context<Self>) -> Vec<(BotId, String, u32, bool)> {
+        let s = self.store.read(cx);
+
+        self.panel_state
+            .open_tabs
+            .iter()
+            .filter_map(|tab| match &tab.ty {
+                AuxTabType::BotPanel { bot_id } => {
+                    let summary = s.bot_summary(bot_id);
+
+                    Some((
+                        bot_id.clone(),
+                        summary.map(|b| b.bot.name.clone()).unwrap_or_default(),
+                        summary.map_or(0, |b| b.needs_you_count),
+                        summary.is_some_and(|b| b.active_run_count > 0),
+                    ))
+                }
+                AuxTabType::SideChat { .. } => None,
+            })
+            .collect()
+    }
+
+    fn sync_bot_panes_active(&self, cx: &mut Context<Self>) {
+        let active_bot_id = if self.window_visible && self.panel_state.open {
+            self.panel_state.active_bot_panel_id()
+        } else {
+            None
+        };
+
+        for (bot_id, pane) in &self.bot_panes {
+            let is_active = active_bot_id == Some(bot_id);
+
+            pane.update(cx, |pane, cx| {
+                pane.set_active(is_active, cx);
+            });
+        }
+    }
+
+    fn ensure_bot_pane_mounted(
+        &mut self,
+        bot_id: &BotId,
+        cx: &mut Context<Self>,
+    ) -> Entity<BotPanelView> {
+        if let Some(pane) = self.bot_panes.get(bot_id) {
+            return pane.clone();
+        }
+
+        let store = self.store.clone();
+        let overlays = self.overlays.clone();
+        let window_handle = self.window_handle;
+        let id = bot_id.clone();
+
+        let pane = cx.new(|cx| BotPanelView::new(id, store, overlays, window_handle, cx));
+
+        self.bot_panes.insert(bot_id.clone(), pane.clone());
+
+        pane
     }
 
     fn ensure_pane_mounted(
@@ -1166,7 +1271,7 @@ impl RightSidebarPane {
         let theme = cx.theme();
         let is_active = self.panel_state.active_tab.as_ref() == Some(&tab.id);
 
-        let (title, is_working, tab_dom_id) = match &tab.ty {
+        let (title, is_working, tab_icon, badge_count, tab_dom_id) = match &tab.ty {
             AuxTabType::SideChat { side_chat_id } => {
                 let entry = self.panel_state.side_chat(side_chat_id);
 
@@ -1176,7 +1281,32 @@ impl RightSidebarPane {
 
                 let working = entry.is_some_and(|e| e.phase.is_working());
 
-                (title, working, side_chat_id.as_str().to_string())
+                (
+                    title,
+                    working,
+                    IconName::Sparkles,
+                    0u32,
+                    side_chat_id.as_str().to_string(),
+                )
+            }
+            AuxTabType::BotPanel { bot_id } => {
+                let summary = self.store.read(cx).bot_summary(bot_id).cloned();
+
+                let title = summary
+                    .as_ref()
+                    .map(|s| SharedString::from(s.bot.name.clone()))
+                    .unwrap_or_else(|| tr!(cx, "bot.section_title"));
+
+                let working = summary.as_ref().is_some_and(|s| s.active_run_count > 0);
+                let needs_you = summary.as_ref().map_or(0, |s| s.needs_you_count);
+
+                (
+                    title,
+                    working,
+                    IconName::Bot,
+                    needs_you,
+                    format!("bot-{}", bot_id.as_str()),
+                )
             }
         };
 
@@ -1285,7 +1415,7 @@ impl RightSidebarPane {
                 .color(theme.accent)
                 .into_any_element()
             } else {
-                Icon::new(IconName::Sparkles)
+                Icon::new(tab_icon)
                     .size(px(11.5))
                     .color(if is_active {
                         theme.accent
@@ -1309,6 +1439,9 @@ impl RightSidebarPane {
                     .truncate()
                     .child(title),
             )
+            .when(badge_count > 0, |el| {
+                el.child(Badge::new(badge_count.to_string()).tone(UiTone::Warn))
+            })
             .child(
                 div()
                     .id(SharedString::from(format!(
@@ -1498,14 +1631,20 @@ impl RightSidebarPane {
 
 impl Render for RightSidebarPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let active_pane = self
+        let body = if let Some(pane) = self
             .panel_state
             .active_side_chat_id()
             .and_then(|id| self.side_panes.get(id))
-            .map(|hosted| hosted.pane.clone());
-
-        let body = if let Some(pane) = active_pane {
+            .map(|hosted| hosted.pane.clone())
+        {
             pane.into_any_element()
+        } else if let Some(bot_pane) = self
+            .panel_state
+            .active_bot_panel_id()
+            .and_then(|id| self.bot_panes.get(id))
+            .cloned()
+        {
+            bot_pane.into_any_element()
         } else {
             self.render_empty_body(cx).into_any_element()
         };

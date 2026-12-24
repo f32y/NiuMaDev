@@ -4767,6 +4767,7 @@ dependencies = [
  "image",
  "mimalloc",
  "nmd_base",
+ "nmd_bot",
  "nmd_chat",
  "nmd_chat_core",
  "nmd_chat_ui",

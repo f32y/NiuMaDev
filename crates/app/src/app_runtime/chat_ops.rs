@@ -828,7 +828,7 @@ impl AppRuntime {
         ))
     }
 
-    fn chat_start_lock(&self, chat_id: &ChatId) -> Arc<AsyncMutex<()>> {
+    pub(super) fn chat_start_lock(&self, chat_id: &ChatId) -> Arc<AsyncMutex<()>> {
         Arc::clone(
             self.inner
                 .chat_start_locks

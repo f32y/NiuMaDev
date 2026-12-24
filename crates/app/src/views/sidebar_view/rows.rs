@@ -1314,6 +1314,7 @@ mod tests {
             created_at_ms: 1,
             updated_at_ms: 1,
             last_activity_at_ms: Some(1),
+            bot_id: None,
             persisted: true,
         }
     }

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use nmd_base::id::{ChatId, ProviderId, TerminalId, TerminalProfileId, WorkspaceId};
+use nmd_base::id::{BotId, ChatId, ProviderId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_protocol::terminal::{TerminalProfile, TerminalProfileIcon};
@@ -47,6 +47,7 @@ pub struct TopbarSlice {
     pub workspace_name: Option<String>,
     pub chat_id: Option<ChatId>,
     pub chat_title: Option<String>,
+    pub active_chat_bot_id: Option<BotId>,
     pub active_chat_hibernated: bool,
     pub active_chat_drawer_open: bool,
     pub active_chat_right_panel_open: bool,
@@ -170,6 +171,8 @@ impl AppState {
         let active_chat_right_panel_open =
             active_chat.is_some_and(|chat| self.is_right_panel_open(&chat.chat_id));
 
+        let active_chat_bot_id = active_chat.and_then(|chat| self.chat_bot_id(&chat.chat_id));
+
         TopbarSlice {
             sidebar_open: self.sidebar_open,
             sidebar_width_px: self.sidebar_width.round() as u32,
@@ -177,6 +180,7 @@ impl AppState {
             workspace_name,
             chat_id: active_chat.map(|chat| chat.chat_id.clone()),
             chat_title: active_chat.map(|chat| chat.title.clone()),
+            active_chat_bot_id,
             active_chat_hibernated: active_chat.is_some_and(|chat| chat.hibernated),
             active_chat_drawer_open,
             active_chat_right_panel_open,
@@ -225,10 +229,17 @@ impl AppState {
         )
         .map(|profile| profile.id.clone());
 
+        let chats: Vec<ChatSummary> = self
+            .chats
+            .iter()
+            .filter(|chat| chat.bot_id.is_none() && !self.is_bot_home_workspace(&chat.workspace_id))
+            .cloned()
+            .collect();
+
         SidebarSlice {
             workspaces: self.workspaces.clone(),
             collapsed_workspaces: self.collapsed_workspaces.clone(),
-            chats: self.chats.clone(),
+            chats,
             terminals,
             workspace_tab_order: self.workspace_tab_order.clone(),
             providers,

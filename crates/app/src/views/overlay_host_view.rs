@@ -14,6 +14,7 @@ use nmd_i18n::{UiLocale, tr};
 use nmd_ui::{OverlayHost, OverlayLayer, Theme, ToastViewport};
 
 use super::add_workspace_dialog::AddWorkspaceDialog;
+use super::bot_create_dialog::BotFormDialog;
 use super::onboarding_dialog::OnboardingDialog;
 use super::project_history_dialog::ProjectHistoryDialog;
 use super::quick_search_dialog::QuickSearchDialog;
@@ -59,6 +60,7 @@ pub(crate) struct ShellOverlayHostView {
     onboarding_dialog: Entity<OnboardingDialog>,
     image_lightbox: Entity<ImageLightboxView>,
     add_workspace: Entity<AddWorkspaceDialog>,
+    bot_form: Entity<BotFormDialog>,
     last_busy_chat_count: usize,
     last_updater_card_shown: bool,
     last_open_dialog: Option<ActiveDialogType>,
@@ -90,6 +92,8 @@ impl ShellOverlayHostView {
 
         let add_workspace =
             cx.new(|cx| AddWorkspaceDialog::new(store.clone(), overlays.clone(), window, cx));
+
+        let bot_form = cx.new(|cx| BotFormDialog::new(store.clone(), overlays.clone(), window, cx));
 
         let last_busy_chat_count = store.read(cx).busy_chat_count();
         let last_updater_card_shown = updater.read(cx).should_show_floating_card();
@@ -156,11 +160,20 @@ impl ShellOverlayHostView {
                         .update(cx, |dialog, cx| dialog.set_open(false, cx));
                 }
 
+                if this.last_open_dialog == Some(ActiveDialogType::BotForm) {
+                    this.bot_form
+                        .update(cx, |dialog, cx| dialog.set_open(false, cx));
+                }
+
                 if let Some(dialog) = open_dialog {
                     match dialog {
                         ActiveDialog::AddWorkspace => {
                             this.add_workspace
                                 .update(cx, |d, cx| d.focus_on_open(window, cx));
+                        }
+                        ActiveDialog::BotForm(bot_id) => {
+                            this.bot_form
+                                .update(cx, |d, cx| d.open_for_bot(bot_id, window, cx));
                         }
                         ActiveDialog::QuickSearch => {
                             this.quick_search
@@ -282,6 +295,7 @@ impl ShellOverlayHostView {
             onboarding_dialog,
             image_lightbox,
             add_workspace,
+            bot_form,
             last_busy_chat_count,
             last_updater_card_shown,
             last_open_dialog: initial_dialog,
@@ -342,6 +356,9 @@ impl Render for ShellOverlayHostView {
             }
             Some((ActiveDialogType::AddWorkspace, _)) => {
                 host = host.mount(OverlayLayer::Dialog, self.add_workspace.clone());
+            }
+            Some((ActiveDialogType::BotForm, _)) => {
+                host = host.mount(OverlayLayer::Dialog, self.bot_form.clone());
             }
             None => {}
         }

@@ -9,7 +9,9 @@ use nmd_base::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_chat::agent_client::normalize_chat_title;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{ChatPhase, StoredComposerDraft};
-use nmd_protocol::workspace::{ChatLifecycle, ExternalChatSyncState, ExternalChatSyncStatus};
+use nmd_protocol::workspace::{
+    ChatLifecycle, ExternalChatSyncState, ExternalChatSyncStatus, WorkspaceType,
+};
 use nmd_storage::records::{ChatRecord, TerminalPlacement};
 
 use super::models::{
@@ -136,7 +138,10 @@ impl AppState {
         let workspace = workspace_id
             .as_ref()
             .and_then(|id| self.workspaces.iter().find(|ws| &ws.id == id))
-            .or_else(|| self.active_workspace())
+            .or_else(|| {
+                self.active_workspace()
+                    .filter(|ws| ws.workspace_type == WorkspaceType::Standard)
+            })
             .or_else(|| self.workspaces.first())
             .cloned()
             .context("add a workspace before creating a conversation")?;
