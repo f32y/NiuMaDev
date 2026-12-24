@@ -17,7 +17,6 @@ use nmd_chat::host_events::HostEvent;
 use nmd_chat::load_background_task_output_blocking;
 use nmd_chat::provider_ops::{PendingChatOptions, sanitize_endpoint_for_log};
 use nmd_chat::runtime::{ChatRuntime, RewindChatRequest, rename_chat_in_db};
-use nmd_chat::thought_level_memory::ModelThoughtLevelMemory;
 use nmd_chat_ui::{PreparsedChatSnapshot, PreparsedHistoryItems};
 #[cfg(test)]
 use nmd_protocol::chat::TranscriptItem;
@@ -32,7 +31,6 @@ use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::{ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch};
 use nmd_storage::{CoalesceKey, DbRead, StorageError};
-use parking_lot::Mutex;
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::{debug, warn};
 use uuid::Uuid;
@@ -812,8 +810,16 @@ impl AppRuntime {
         .detach();
     }
 
-    pub fn thought_level_memory(&self) -> &Arc<Mutex<ModelThoughtLevelMemory>> {
-        self.inner.chat_runtime.thought_level_memory()
+    pub fn peek_sticky_thought_level(
+        &self,
+        provider_id: &ProviderId,
+        model_slug: &str,
+    ) -> Option<String> {
+        self.inner
+            .chat_runtime
+            .thought_level_memory()
+            .lock()
+            .peek(provider_id, model_slug)
     }
 
     pub fn record_manual_thought_level(

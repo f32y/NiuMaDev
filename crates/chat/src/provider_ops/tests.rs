@@ -567,7 +567,18 @@ fn prestart_config_options_apply_mode_bypass_model_curation_and_pending_overlay(
         ]
     );
 
-    let overlaid = apply_pending_option_overlay(&opts, &pending, &claude, &discovered, None);
+    let mut sticky_called = false;
+
+    let overlaid = apply_pending_option_overlay(&opts, &pending, &claude, &discovered, |_| {
+        sticky_called = true;
+
+        None
+    });
+
+    assert!(
+        !sticky_called,
+        "sticky memory lookup must be skipped when thought_level is already queued"
+    );
 
     assert_eq!(
         overlaid
@@ -608,7 +619,7 @@ fn prestart_config_options_apply_mode_bypass_model_curation_and_pending_overlay(
         &model_only_pending,
         &claude,
         &discovered,
-        Some(&sticky_memory),
+        |next_model| sticky_memory.peek(&claude.id, next_model),
     );
 
     assert_eq!(

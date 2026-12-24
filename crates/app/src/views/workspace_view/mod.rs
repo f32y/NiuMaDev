@@ -2303,14 +2303,12 @@ impl WorkspaceView {
             };
 
             if let Some(pending) = bridge.pending_chat_options(&chat.chat_id) {
-                let sticky_guard = bridge.thought_level_memory().lock();
-
                 effective_options = apply_pending_option_overlay(
                     &effective_options,
                     &pending,
                     provider,
                     discovered_models,
-                    Some(&sticky_guard),
+                    |next_model| bridge.peek_sticky_thought_level(&provider.id, next_model),
                 );
             }
 

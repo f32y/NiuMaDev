@@ -15,7 +15,7 @@ use crate::codex::normalize::CodexModelDescriptor;
 use crate::drivers::{driver_for_kind, is_elevated_permission_mode};
 use crate::dsh::normalize::{DSH_CUSTOM_PROVIDER_ID, DshModelCatalog};
 use crate::provider_ops::provider_has_custom_endpoint;
-use crate::thought_level_memory::{ModelThoughtLevelMemory, is_thought_level_option_id};
+use crate::thought_level_memory::is_thought_level_option_id;
 
 /// Converts Claude Code model descriptors into normalized `DiscoveredProviderModel` entries,
 /// preserving each model's own supported effort levels.
@@ -972,14 +972,14 @@ pub fn build_prestart_config_options(
 
 /// Overlays queued pre-start user selections (`PendingChatOptions`) onto composer `ChatConfigOption`
 /// slots so UI feedback is immediate while actual driver dispatch waits until provider startup.
-/// When a pre-start model switch occurs without an explicit queued effort, `sticky_memory` supplies
-/// the last manually selected effort for `(provider.id, next_model)`.
+/// When a pre-start model switch occurs without a queued effort, `lookup_sticky` supplies the last
+/// manually selected effort for `(provider.id, next_model)`.
 pub fn apply_pending_option_overlay(
     options: &[ChatConfigOption],
     pending: &PendingChatOptions,
     provider: &ProviderConfig,
     discovered_models: &[DiscoveredProviderModel],
-    sticky_memory: Option<&ModelThoughtLevelMemory>,
+    lookup_sticky: impl FnOnce(&str) -> Option<String>,
 ) -> Vec<ChatConfigOption> {
     if pending.is_empty() {
         return options.to_vec();
@@ -1041,7 +1041,7 @@ pub fn apply_pending_option_overlay(
     }
 
     if let Some(next_model) = model_changed_to {
-        let sticky = sticky_memory.and_then(|mem| mem.peek(&provider.id, &next_model));
+        let sticky = lookup_sticky(&next_model);
 
         refresh_thought_option_for_model(
             &mut working,
