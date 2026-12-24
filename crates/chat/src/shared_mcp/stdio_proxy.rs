@@ -14,7 +14,7 @@ use tokio::time::timeout;
 use tracing::debug;
 use url::Url;
 
-use crate::builtin_mcp::{json_rpc_error, json_rpc_result};
+use crate::builtin_mcp::{json_rpc_error, json_rpc_result, parse_json_rpc_message};
 use crate::error::ChatError;
 use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
 use crate::stdio_transport::{StdioIncoming, StdioLineTransport, StdioTransportConfig};
@@ -200,28 +200,16 @@ impl StdioMcpUpstream {
     ///
     /// Returns `Some(reply)` for requests expecting a response, or `None` for notifications.
     pub(crate) async fn handle_json_rpc(&self, raw: &Value) -> Option<Value> {
-        let Some(obj) = raw.as_object() else {
-            return Some(json_rpc_error(Value::Null, -32600, "Invalid Request"));
+        let message = match parse_json_rpc_message(raw) {
+            Ok(message) => message,
+            Err(reply) => return reply,
         };
 
-        let id = match obj.get("id") {
-            Some(Value::String(s)) => Some(Value::String(s.clone())),
-            Some(Value::Number(n)) => Some(Value::Number(n.clone())),
-            _ => None,
-        };
-
-        let jsonrpc = obj.get("jsonrpc").and_then(Value::as_str);
-        let method = obj.get("method").and_then(Value::as_str);
-
-        if jsonrpc != Some("2.0") || method.is_none() {
-            return id.map(|req_id| json_rpc_error(req_id, -32600, "Invalid JSON-RPC 2.0 request"));
-        }
-
-        let method_name = method.unwrap_or_default();
-        let params = obj.get("params").cloned();
+        let method_name = message.method;
+        let params = message.params.cloned();
 
         // Notifications (no id).
-        let Some(req_id) = id else {
+        let Some(req_id) = message.id else {
             match method_name {
                 "notifications/initialized" => return None,
                 "notifications/cancelled" => {

@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::header::{AUTHORIZATION, ORIGIN};
-use http::{HeaderValue, Method, Request, Response, StatusCode};
-use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
-use hyper::body::{Body as HttpBody, Incoming};
+use http::{HeaderValue, Request, Response, StatusCode};
+use http_body_util::Full;
+use hyper::body::Incoming;
 use hyper::server::conn::http1::Builder as Http1ServerBuilder;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
@@ -16,13 +16,12 @@ use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
-use tokio::time::timeout;
 use uuid::Uuid;
 
 use super::stdio_proxy::StdioMcpUpstream;
 use crate::builtin_mcp::{
-    build_empty_response, build_json_response, constant_time_eq, is_allowed_host, json_rpc_error,
-    parse_bearer_header,
+    build_empty_response, build_json_response, constant_time_eq, is_allowed_host,
+    parse_bearer_header, read_mcp_post_json,
 };
 use crate::error::ChatError;
 
@@ -195,51 +194,11 @@ async fn handle_http_request(
         );
     }
 
-    if req.method() == Method::DELETE {
-        return build_empty_response(StatusCode::NO_CONTENT, None);
-    }
-
-    if req.method() != Method::POST {
-        return build_empty_response(StatusCode::METHOD_NOT_ALLOWED, Some("POST, DELETE"));
-    }
-
-    if req.body().size_hint().lower() > MAX_SHARED_MCP_BODY_BYTES as u64 {
-        return build_json_response(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            &json_rpc_error(Value::Null, -32600, "Request body too large"),
-        );
-    }
-
-    let body_bytes = match timeout(
-        HTTP_BODY_READ_TIMEOUT,
-        Limited::new(req.into_body(), MAX_SHARED_MCP_BODY_BYTES).collect(),
-    )
-    .await
-    {
-        Ok(Ok(collected)) => collected.to_bytes(),
-        Ok(Err(err)) if err.downcast_ref::<LengthLimitError>().is_some() => {
-            return build_json_response(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                &json_rpc_error(Value::Null, -32600, "Request body too large"),
-            );
-        }
-        Ok(Err(_)) | Err(_) => {
-            return build_json_response(
-                StatusCode::BAD_REQUEST,
-                &json_rpc_error(Value::Null, -32700, "Failed reading request body"),
-            );
-        }
-    };
-
-    let body_json: Value = match serde_json::from_slice(&body_bytes) {
-        Ok(val) => val,
-        Err(_) => {
-            return build_json_response(
-                StatusCode::BAD_REQUEST,
-                &json_rpc_error(Value::Null, -32700, "Invalid JSON"),
-            );
-        }
-    };
+    let body_json =
+        match read_mcp_post_json(req, MAX_SHARED_MCP_BODY_BYTES, HTTP_BODY_READ_TIMEOUT).await {
+            Ok(val) => val,
+            Err(response) => return response,
+        };
 
     if let Value::Array(batch) = body_json {
         let mut replies = Vec::new();

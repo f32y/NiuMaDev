@@ -725,50 +725,10 @@ async fn handle_http_request(
         );
     };
 
-    if req.method() == Method::DELETE {
-        return build_empty_response(StatusCode::NO_CONTENT, None);
-    }
-
-    if req.method() != Method::POST {
-        return build_empty_response(StatusCode::METHOD_NOT_ALLOWED, Some("POST, DELETE"));
-    }
-
-    if req.body().size_hint().lower() > MAX_MCP_REQUEST_BODY_BYTES as u64 {
-        return build_json_response(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            &json_rpc_error(Value::Null, -32600, "Request body too large"),
-        );
-    }
-
-    let body_bytes = match timeout(
-        HTTP_IO_TIMEOUT,
-        Limited::new(req.into_body(), MAX_MCP_REQUEST_BODY_BYTES).collect(),
-    )
-    .await
+    let body_json = match read_mcp_post_json(req, MAX_MCP_REQUEST_BODY_BYTES, HTTP_IO_TIMEOUT).await
     {
-        Ok(Ok(collected)) => collected.to_bytes(),
-        Ok(Err(err)) if err.downcast_ref::<LengthLimitError>().is_some() => {
-            return build_json_response(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                &json_rpc_error(Value::Null, -32600, "Request body too large"),
-            );
-        }
-        Ok(Err(_)) | Err(_) => {
-            return build_json_response(
-                StatusCode::BAD_REQUEST,
-                &json_rpc_error(Value::Null, -32700, "Failed reading request body"),
-            );
-        }
-    };
-
-    let body_json: Value = match serde_json::from_slice(&body_bytes) {
         Ok(val) => val,
-        Err(_) => {
-            return build_json_response(
-                StatusCode::BAD_REQUEST,
-                &json_rpc_error(Value::Null, -32700, "Invalid JSON"),
-            );
-        }
+        Err(response) => return response,
     };
 
     if let Value::Array(batch) = body_json {
@@ -799,26 +759,14 @@ async fn dispatch_json_rpc(
     grants: &Arc<Mutex<GrantStore>>,
     html_renders: &Arc<HtmlRenderStore>,
 ) -> Option<Value> {
-    let Some(obj) = raw.as_object() else {
-        return Some(json_rpc_error(Value::Null, -32600, "Invalid Request"));
+    let message = match parse_json_rpc_message(raw) {
+        Ok(message) => message,
+        Err(reply) => return reply,
     };
 
-    let id = match obj.get("id") {
-        Some(Value::String(s)) => Some(Value::String(s.clone())),
-        Some(Value::Number(n)) => Some(Value::Number(n.clone())),
-        _ => None,
-    };
-
-    let jsonrpc = obj.get("jsonrpc").and_then(Value::as_str);
-    let method = obj.get("method").and_then(Value::as_str);
-
-    if jsonrpc != Some("2.0") || method.is_none() {
-        return id.map(|req_id| json_rpc_error(req_id, -32600, "Invalid JSON-RPC 2.0 request"));
-    }
-
-    let req_id = id?;
-    let method_name = method.unwrap_or_default();
-    let params = obj.get("params");
+    let req_id = message.id?;
+    let method_name = message.method;
+    let params = message.params;
 
     match method_name {
         "initialize" => {
@@ -1561,6 +1509,94 @@ fn find_ascii_case_insensitive(haystack: &str, from: usize, needle_lower: &str) 
         .windows(needle.len())
         .position(|w| w.eq_ignore_ascii_case(needle))
         .map(|rel| from + rel)
+}
+
+pub(crate) struct ParsedJsonRpcMessage<'a> {
+    pub(crate) id: Option<Value>,
+    pub(crate) method: &'a str,
+    pub(crate) params: Option<&'a Value>,
+}
+
+/// Validates a JSON-RPC 2.0 request/notification header and extracts its id, method, and params.
+pub(crate) fn parse_json_rpc_message(
+    raw: &Value,
+) -> Result<ParsedJsonRpcMessage<'_>, Option<Value>> {
+    let Some(obj) = raw.as_object() else {
+        return Err(Some(json_rpc_error(Value::Null, -32600, "Invalid Request")));
+    };
+
+    let id = match obj.get("id") {
+        Some(Value::String(s)) => Some(Value::String(s.clone())),
+        Some(Value::Number(n)) => Some(Value::Number(n.clone())),
+        _ => None,
+    };
+
+    let jsonrpc = obj.get("jsonrpc").and_then(Value::as_str);
+    let method = obj.get("method").and_then(Value::as_str);
+
+    let Some(method_name) = method.filter(|_| jsonrpc == Some("2.0")) else {
+        return Err(id.map(|req_id| json_rpc_error(req_id, -32600, "Invalid JSON-RPC 2.0 request")));
+    };
+
+    Ok(ParsedJsonRpcMessage {
+        id,
+        method: method_name,
+        params: obj.get("params"),
+    })
+}
+
+/// Validates HTTP method (`DELETE` -> 204, non-`POST` -> 405), reads a bounded JSON body within
+/// `read_timeout`, and parses it as JSON.
+pub(crate) async fn read_mcp_post_json(
+    req: Request<Incoming>,
+    max_body_bytes: usize,
+    read_timeout: Duration,
+) -> Result<Value, Response<Full<Bytes>>> {
+    if req.method() == Method::DELETE {
+        return Err(build_empty_response(StatusCode::NO_CONTENT, None));
+    }
+
+    if req.method() != Method::POST {
+        return Err(build_empty_response(
+            StatusCode::METHOD_NOT_ALLOWED,
+            Some("POST, DELETE"),
+        ));
+    }
+
+    if req.body().size_hint().lower() > max_body_bytes as u64 {
+        return Err(build_json_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &json_rpc_error(Value::Null, -32600, "Request body too large"),
+        ));
+    }
+
+    let body_bytes = match timeout(
+        read_timeout,
+        Limited::new(req.into_body(), max_body_bytes).collect(),
+    )
+    .await
+    {
+        Ok(Ok(collected)) => collected.to_bytes(),
+        Ok(Err(err)) if err.downcast_ref::<LengthLimitError>().is_some() => {
+            return Err(build_json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &json_rpc_error(Value::Null, -32600, "Request body too large"),
+            ));
+        }
+        Ok(Err(_)) | Err(_) => {
+            return Err(build_json_response(
+                StatusCode::BAD_REQUEST,
+                &json_rpc_error(Value::Null, -32700, "Failed reading request body"),
+            ));
+        }
+    };
+
+    serde_json::from_slice(&body_bytes).map_err(|_| {
+        build_json_response(
+            StatusCode::BAD_REQUEST,
+            &json_rpc_error(Value::Null, -32700, "Invalid JSON"),
+        )
+    })
 }
 
 pub(crate) fn build_json_response(status: StatusCode, payload: &Value) -> Response<Full<Bytes>> {
