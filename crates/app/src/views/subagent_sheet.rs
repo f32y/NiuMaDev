@@ -25,13 +25,12 @@ use nmd_protocol::chat::{
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_ui::{ActiveTheme, BottomSheet, DotPulseSpinner, Theme};
 use tokio::sync::broadcast;
-use tokio::sync::broadcast::error::RecvError;
 
 use crate::app_runtime::{
     AppRuntime, DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE, OpenedSubagent,
 };
 use crate::shortcuts::FindInChat;
-use crate::utils::fetch_background_task_output_into_pane;
+use crate::utils::{BroadcastBatch, fetch_background_task_output_into_pane, recv_broadcast_batch};
 
 #[derive(Clone, Debug)]
 pub(crate) enum SubagentSheetEvent {
@@ -514,25 +513,23 @@ impl SubagentSheet {
     ) -> Task<()> {
         cx.spawn(async move |this, cx| {
             loop {
-                match rx.recv().await {
-                    Ok(first) => {
-                        let mut batch = vec![first];
-
-                        while let Ok(next) = rx.try_recv() {
-                            batch.push(next);
-
-                            if batch.len() >= 64 {
-                                break;
-                            }
-                        }
-
+                match recv_broadcast_batch(&mut rx, Some(64)).await {
+                    BroadcastBatch::Items { items, lagged } => {
                         let keep_going = this
                             .update(cx, |this, cx| {
                                 if this.open_generation != generation {
                                     return false;
                                 }
 
-                                this.apply_stream_events(batch, cx);
+                                this.apply_stream_events(items, cx);
+
+                                if lagged {
+                                    let target = this.active_subagent_id.clone();
+
+                                    this.open_target(target, false, cx);
+
+                                    return false;
+                                }
 
                                 true
                             })
@@ -542,7 +539,7 @@ impl SubagentSheet {
                             break;
                         }
                     }
-                    Err(RecvError::Lagged(_)) => {
+                    BroadcastBatch::Lagged => {
                         let _ = this.update(cx, |this, cx| {
                             if this.open_generation == generation {
                                 let target = this.active_subagent_id.clone();
@@ -553,7 +550,7 @@ impl SubagentSheet {
 
                         break;
                     }
-                    Err(RecvError::Closed) => break,
+                    BroadcastBatch::Closed => break,
                 }
             }
         })

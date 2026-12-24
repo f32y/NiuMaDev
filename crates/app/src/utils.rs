@@ -11,8 +11,48 @@ use nmd_chat_ui::{ChatView, PreformattedInlineOutput, ProviderLogo};
 use nmd_platform::path::to_native_path_buf;
 use nmd_protocol::chat::BackgroundTask;
 use nmd_protocol::provider::ProviderKind;
+use tokio::sync::broadcast;
+use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 use crate::app_runtime::AppRuntime;
+
+/// Result of awaiting and draining a batch of messages from a `tokio::sync::broadcast` receiver.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum BroadcastBatch<T> {
+    Items { items: Vec<T>, lagged: bool },
+    Lagged,
+    Closed,
+}
+
+/// Awaits the next broadcast message and drains any immediately queued messages (up to `max_batch`)
+/// while preserving lag notifications encountered either on initial receive or mid-drain.
+pub(crate) async fn recv_broadcast_batch<T: Clone>(
+    rx: &mut broadcast::Receiver<T>,
+    max_batch: Option<usize>,
+) -> BroadcastBatch<T> {
+    match rx.recv().await {
+        Ok(first) => {
+            let mut items = vec![first];
+            let mut lagged = false;
+
+            while max_batch.is_none_or(|limit| items.len() < limit) {
+                match rx.try_recv() {
+                    Ok(next) => items.push(next),
+                    Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                    Err(TryRecvError::Lagged(_)) => {
+                        lagged = true;
+
+                        break;
+                    }
+                }
+            }
+
+            BroadcastBatch::Items { items, lagged }
+        }
+        Err(RecvError::Lagged(_)) => BroadcastBatch::Lagged,
+        Err(RecvError::Closed) => BroadcastBatch::Closed,
+    }
+}
 
 /// Resolves a provider's icon logo from its configured icon key, falling back to the driver's
 /// default icon key when `kind` is provided.
@@ -81,4 +121,63 @@ pub(crate) fn fetch_background_task_output_into_pane(
             })
             .detach();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::broadcast;
+
+    use super::{BroadcastBatch, recv_broadcast_batch};
+
+    #[tokio::test]
+    async fn recv_broadcast_batch_drains_respects_cap_reports_lag_and_handles_close() {
+        let (tx, mut rx) = broadcast::channel::<u32>(8);
+
+        for n in 1..=5 {
+            tx.send(n).unwrap();
+        }
+
+        // Respects max_batch cap and preserves remaining items for the next call.
+        assert_eq!(
+            recv_broadcast_batch(&mut rx, Some(3)).await,
+            BroadcastBatch::Items {
+                items: vec![1, 2, 3],
+                lagged: false,
+            }
+        );
+
+        // Drains remaining queued items even if the sender closes right after sending.
+        drop(tx);
+
+        assert_eq!(
+            recv_broadcast_batch(&mut rx, None).await,
+            BroadcastBatch::Items {
+                items: vec![4, 5],
+                lagged: false,
+            }
+        );
+        assert_eq!(
+            recv_broadcast_batch(&mut rx, None).await,
+            BroadcastBatch::Closed
+        );
+
+        // Initial Lagged when receiver falls behind before awaiting.
+        let (tx2, mut rx2) = broadcast::channel::<u32>(2);
+
+        for n in 1..=4 {
+            tx2.send(n).unwrap();
+        }
+
+        assert_eq!(
+            recv_broadcast_batch(&mut rx2, None).await,
+            BroadcastBatch::Lagged
+        );
+        assert_eq!(
+            recv_broadcast_batch(&mut rx2, None).await,
+            BroadcastBatch::Items {
+                items: vec![3, 4],
+                lagged: false,
+            }
+        );
+    }
 }

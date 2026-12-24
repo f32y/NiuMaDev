@@ -23,7 +23,6 @@ use nmd_ui::{
     TextAreaEvent, TextAreaSnapshot, TextAreaView, TextInputEvent, Theme, UiSize, tooltip_text,
 };
 use tokio::sync::broadcast;
-use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 use super::super::ShellOverlayState;
 use super::super::composer_view::{DRAFT_SAVE_DEBOUNCE, map_submit_shortcut};
@@ -31,6 +30,7 @@ use super::super::settings_helpers::OverlayToastExt;
 use crate::app_runtime::{AppRuntime, AttachedChat, DEFAULT_HISTORY_TAIL_SIZE};
 use crate::app_state::{AppState, SideChatEntry};
 use crate::shortcuts::{ACTION_CHAT_FIND, FindInChat, tooltip_for_action};
+use crate::utils::{BroadcastBatch, recv_broadcast_batch};
 
 #[derive(Clone, Debug)]
 pub(crate) enum SideChatPaneEvent {
@@ -875,25 +875,10 @@ impl SideChatPane {
 
         cx.spawn(async move |this, cx| {
             loop {
-                match patches_rx.recv().await {
-                    Ok(first) => {
-                        let mut batch = vec![first];
-                        let mut lagged = false;
-
-                        loop {
-                            match patches_rx.try_recv() {
-                                Ok(next) => batch.push(next),
-                                Err(TryRecvError::Empty) | Err(TryRecvError::Closed) => break,
-                                Err(TryRecvError::Lagged(_)) => {
-                                    lagged = true;
-
-                                    break;
-                                }
-                            }
-                        }
-
+                match recv_broadcast_batch(&mut patches_rx, None).await {
+                    BroadcastBatch::Items { items, lagged } => {
                         let apply_res =
-                            view_weak.update(cx, |view, cx| view.apply_patches_batch(&batch, cx));
+                            view_weak.update(cx, |view, cx| view.apply_patches_batch(&items, cx));
 
                         let Ok(summary) = apply_res else {
                             break;
@@ -907,12 +892,12 @@ impl SideChatPane {
                             }
                         });
                     }
-                    Err(RecvError::Lagged(_)) => {
+                    BroadcastBatch::Lagged => {
                         let _ = this.update(cx, |this, cx| {
                             this.recover_stream(cx);
                         });
                     }
-                    Err(RecvError::Closed) => break,
+                    BroadcastBatch::Closed => break,
                 }
             }
         })

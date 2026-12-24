@@ -47,7 +47,6 @@ use nmd_ui::{
     ActiveTheme, CollapsiblePane, InsetCanvas, PaneEdge, PaneSlot, ResizableSplit, Theme,
 };
 use tokio::sync::broadcast;
-use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tracing::warn;
 
 use self::prompt_pipeline::{AuthRequiredOverride, PendingTrustCheck};
@@ -74,7 +73,7 @@ use crate::app_state::{
 };
 use crate::memory_diagnostics::WorkspaceUiMemorySnapshot;
 use crate::shortcuts::is_escape_bound_to_stop_generation;
-use crate::utils::local_path_to_native_path_buf;
+use crate::utils::{BroadcastBatch, local_path_to_native_path_buf, recv_broadcast_batch};
 use crate::window::TITLEBAR_HEIGHT;
 
 const STATUS_BAR_SLOT_HEIGHT: f32 = 34.0;
@@ -2706,25 +2705,10 @@ impl WorkspaceView {
 
         cx.spawn(async move |this, cx| {
             loop {
-                match patches_rx.recv().await {
-                    Ok(first) => {
-                        let mut batch = vec![first];
-                        let mut lagged = false;
-
-                        loop {
-                            match patches_rx.try_recv() {
-                                Ok(next) => batch.push(next),
-                                Err(TryRecvError::Empty) | Err(TryRecvError::Closed) => break,
-                                Err(TryRecvError::Lagged(_)) => {
-                                    lagged = true;
-
-                                    break;
-                                }
-                            }
-                        }
-
+                match recv_broadcast_batch(&mut patches_rx, None).await {
+                    BroadcastBatch::Items { items, lagged } => {
                         let apply_res =
-                            pane_weak.update(cx, |pane, cx| pane.apply_patches_batch(&batch, cx));
+                            pane_weak.update(cx, |pane, cx| pane.apply_patches_batch(&items, cx));
 
                         let Ok(summary) = apply_res else {
                             break;
@@ -2736,12 +2720,12 @@ impl WorkspaceView {
                             });
                         }
                     }
-                    Err(RecvError::Lagged(_)) => {
+                    BroadcastBatch::Lagged => {
                         let _ = this.update(cx, |this, cx| {
                             this.recover_chat_stream(&chat_id, cx);
                         });
                     }
-                    Err(RecvError::Closed) => break,
+                    BroadcastBatch::Closed => break,
                 }
             }
         })
