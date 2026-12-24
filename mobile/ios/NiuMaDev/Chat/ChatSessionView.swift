@@ -914,7 +914,7 @@ struct ChatSessionView: View {
         }
     }
 
-    private func resolveAutoPromptTarget(for kind: NotificationPushKind?) -> AutoPromptTarget? {
+    private func resolveAutoPromptTarget(for kind: NotificationPushType?) -> AutoPromptTarget? {
         let permissions = slots.pendingPermissions
         let questions = slots.pendingQuestions ?? []
         let urls = slots.pendingUrlElicitations ?? []

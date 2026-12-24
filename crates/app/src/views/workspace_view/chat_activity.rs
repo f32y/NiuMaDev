@@ -1,7 +1,7 @@
 //! Pure chat activity summary derivation from [`ViewSlots`].
 
 use nmd_protocol::chat::{
-    PermissionOptionKind, ViewSlots, derive_view_slots_activity, is_client_mcp_approval_option_id,
+    PermissionOptionType, ViewSlots, derive_view_slots_activity, is_client_mcp_approval_option_id,
     question_prompt_title,
 };
 
@@ -25,12 +25,12 @@ pub(super) fn derive_chat_activity(
             .options
             .iter()
             .find(|o| {
-                o.kind == PermissionOptionKind::AllowOnce
+                o.option_type == PermissionOptionType::AllowOnce
                     && !is_client_mcp_approval_option_id(&o.option_id)
             })
             .or_else(|| {
                 perm.options.iter().find(|o| {
-                    o.kind == PermissionOptionKind::AllowAlways
+                    o.option_type == PermissionOptionType::AllowAlways
                         && !is_client_mcp_approval_option_id(&o.option_id)
                 })
             })
@@ -41,8 +41,8 @@ pub(super) fn derive_chat_activity(
             .iter()
             .find(|o| {
                 matches!(
-                    o.kind,
-                    PermissionOptionKind::RejectOnce | PermissionOptionKind::RejectAlways
+                    o.option_type,
+                    PermissionOptionType::RejectOnce | PermissionOptionType::RejectAlways
                 )
             })
             .map(|o| o.option_id.clone());

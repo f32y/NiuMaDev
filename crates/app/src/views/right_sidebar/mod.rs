@@ -33,7 +33,7 @@ use self::side_chat_pane::{SideChatPane, SideChatPaneEvent, SideChatPaneInit};
 use super::settings_helpers::OverlayToastExt;
 use super::topbar_view::{topbar_left_inset_px, topbar_right_cluster_reserve_px};
 use super::{INSET_MARGIN, ShellOverlayState};
-use crate::app_state::{AppState, AuxTab, AuxTabKind, ChatRightPanelState, SideChatEntry};
+use crate::app_state::{AppState, AuxTab, AuxTabType, ChatRightPanelState, SideChatEntry};
 use crate::window::TITLEBAR_HEIGHT;
 
 const TAB_EDGE_FADE_WIDTH_PX: f32 = 16.0;
@@ -1166,8 +1166,8 @@ impl RightSidebarPane {
         let theme = cx.theme();
         let is_active = self.panel_state.active_tab.as_ref() == Some(&tab.id);
 
-        let (title, is_working, tab_dom_id) = match &tab.kind {
-            AuxTabKind::SideChat { side_chat_id } => {
+        let (title, is_working, tab_dom_id) = match &tab.ty {
+            AuxTabType::SideChat { side_chat_id } => {
                 let entry = self.panel_state.side_chat(side_chat_id);
 
                 let title = entry

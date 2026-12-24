@@ -11,7 +11,7 @@ use gpui::{
 use nmd_base::id::SubagentId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{
-    PermissionDecision, PermissionOptionKind, PermissionPrompt, QuestionPrompt, SubagentStatus,
+    PermissionDecision, PermissionOptionType, PermissionPrompt, QuestionPrompt, SubagentStatus,
     SubagentSummary, UrlPrompt, is_client_mcp_approval_option_id,
 };
 use nmd_ui::{ActiveTheme, Badge, Button, Disableable, Icon, IconName, ScrollArea, UiSize, UiTone};
@@ -272,12 +272,12 @@ pub fn render_subagent_tree_switcher(
                     .options
                     .iter()
                     .find(|o| {
-                        o.kind == PermissionOptionKind::AllowOnce
+                        o.option_type == PermissionOptionType::AllowOnce
                             && !is_client_mcp_approval_option_id(&o.option_id)
                     })
                     .or_else(|| {
                         perm.options.iter().find(|o| {
-                            o.kind == PermissionOptionKind::AllowAlways
+                            o.option_type == PermissionOptionType::AllowAlways
                                 && !is_client_mcp_approval_option_id(&o.option_id)
                         })
                     })
@@ -288,8 +288,8 @@ pub fn render_subagent_tree_switcher(
                     .iter()
                     .find(|o| {
                         matches!(
-                            o.kind,
-                            PermissionOptionKind::RejectOnce | PermissionOptionKind::RejectAlways
+                            o.option_type,
+                            PermissionOptionType::RejectOnce | PermissionOptionType::RejectAlways
                         )
                     })
                     .map(|o| o.option_id.clone());

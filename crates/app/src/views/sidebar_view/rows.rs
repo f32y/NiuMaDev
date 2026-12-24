@@ -819,7 +819,7 @@ impl SidebarView {
         let provider_meta = self.provider_meta(&chat.provider_id);
 
         let provider_logo = resolve_provider_logo(
-            Some(chat.provider_kind),
+            Some(chat.provider_type),
             provider_meta.map(|meta| meta.icon.as_str()),
         );
 
@@ -1285,7 +1285,7 @@ fn render_terminal_trailing_status(
 #[cfg(test)]
 mod tests {
     use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
-    use nmd_protocol::provider::ProviderKind;
+    use nmd_protocol::provider::ProviderType;
 
     use super::*;
     use crate::app_state::ChatActivitySummary;
@@ -1295,7 +1295,7 @@ mod tests {
             chat_id: ChatId::from("chat-1"),
             workspace_id: WorkspaceId::from("ws-1"),
             provider_id: ProviderId::from("antigravity"),
-            provider_kind: ProviderKind::Antigravity,
+            provider_type: ProviderType::Antigravity,
             cwd: "/tmp/ws".to_string(),
             auto_title: "Chat".to_string(),
             title: "Chat".to_string(),

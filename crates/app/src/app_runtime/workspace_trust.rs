@@ -29,7 +29,7 @@ impl AppRuntime {
         global_auto_pre_trust: bool,
     ) -> bool {
         should_pre_trust_workspace(global_auto_pre_trust, workspace.trust_policy)
-            && resolve_agent_trust_preset(provider.kind()).is_some()
+            && resolve_agent_trust_preset(provider.ty()).is_some()
     }
 
     /// Evaluates repository script trust for `workspace`. Callers must run this off the UI thread
@@ -56,7 +56,7 @@ impl AppRuntime {
 
         prepare_workspace_pre_trust(
             workspace,
-            provider.kind(),
+            provider.ty(),
             global_auto_pre_trust,
             stored_trust.as_ref(),
             &env_opts,
@@ -93,7 +93,7 @@ impl AppRuntime {
 
         let result = approve_workspace_scripts_and_pre_trust(
             workspace,
-            Some(provider.kind()),
+            Some(provider.ty()),
             global_auto_pre_trust,
             existing.as_ref(),
             bundle_hash,

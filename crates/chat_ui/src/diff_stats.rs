@@ -1,7 +1,7 @@
 //! High-performance `imara-diff` line differ, shared 128-entry LRU cache,
 //! and bounded unified diff hunk builder.
 
-pub use nmd_chat_core::diff::MaterializedDiffLineKind as DiffLineKind;
+pub use nmd_chat_core::diff::MaterializedDiffLineType as DiffLineType;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -15,7 +15,7 @@ use nmd_base::path::{
     split_display_file_path as protocol_split_display_file_path,
 };
 use nmd_chat_core::diff::{format_unified_patch_lines, materialize_tool_diff};
-use nmd_protocol::chat::{ToolDiff, ToolDiffChangeKind};
+use nmd_protocol::chat::{ToolDiff, ToolDiffChangeType};
 use nmd_ui::FileIconId;
 use rustc_hash::FxHashMap;
 
@@ -30,7 +30,7 @@ const MAX_STORED_DIFF_LINES: usize = 2_000;
 pub struct DiffPreviewLine {
     pub old_line: Option<usize>,
     pub new_line: Option<usize>,
-    pub kind: DiffLineKind,
+    pub ty: DiffLineType,
     pub text: SharedString,
 }
 
@@ -39,7 +39,7 @@ pub struct FileDiffSummary {
     pub path: SharedString,
     pub display_name: SharedString,
     pub icon: FileIconId,
-    pub change_kind: ToolDiffChangeKind,
+    pub change_type: ToolDiffChangeType,
     pub added: usize,
     pub deleted: usize,
     pub truncated: bool,
@@ -53,10 +53,8 @@ impl FileDiffSummary {
     pub fn to_unified_patch(&self) -> String {
         format_unified_patch_lines(
             self.path.as_ref(),
-            self.change_kind,
-            self.lines
-                .iter()
-                .map(|line| (line.kind, line.text.as_ref())),
+            self.change_type,
+            self.lines.iter().map(|line| (line.ty, line.text.as_ref())),
             self.lines.len(),
         )
     }
@@ -77,7 +75,7 @@ struct DiffCacheKey {
     path_len: usize,
     old_len: usize,
     new_len: usize,
-    change_kind: Option<ToolDiffChangeKind>,
+    change_kind: Option<ToolDiffChangeType>,
     truncated: Option<bool>,
     is_precomputed: bool,
 }
@@ -88,7 +86,7 @@ impl DiffCacheKey {
             let mut sip = DefaultHasher::new();
 
             diff.path.hash(&mut sip);
-            diff.change_kind.hash(&mut sip);
+            diff.change_type.hash(&mut sip);
             diff.truncated.hash(&mut sip);
             pre.added.hash(&mut sip);
             pre.deleted.hash(&mut sip);
@@ -101,7 +99,7 @@ impl DiffCacheKey {
                 path_len: diff.path.len(),
                 old_len: pre.deleted as usize,
                 new_len: pre.added as usize,
-                change_kind: diff.change_kind,
+                change_kind: diff.change_type,
                 truncated: diff.truncated,
                 is_precomputed: true,
             };
@@ -112,7 +110,7 @@ impl DiffCacheKey {
         diff.path.hash(&mut sip);
         diff.old_text.hash(&mut sip);
         diff.new_text.hash(&mut sip);
-        diff.change_kind.hash(&mut sip);
+        diff.change_type.hash(&mut sip);
         diff.truncated.hash(&mut sip);
 
         let mut fnv = FNV_OFFSET_BASIS;
@@ -136,7 +134,7 @@ impl DiffCacheKey {
             path_len: diff.path.len(),
             old_len: diff.old_text.as_ref().map_or(0, String::len),
             new_len: diff.new_text.len(),
-            change_kind: diff.change_kind,
+            change_kind: diff.change_type,
             truncated: diff.truncated,
             is_precomputed: false,
         }
@@ -264,7 +262,7 @@ fn compute_tool_diff_uncached(diff: &ToolDiff, content_hash: u64) -> FileDiffSum
         .map(|line| DiffPreviewLine {
             old_line: line.old_line,
             new_line: line.new_line,
-            kind: line.kind,
+            ty: line.ty,
             text: SharedString::from(line.text),
         })
         .collect();
@@ -280,7 +278,7 @@ fn compute_tool_diff_uncached(diff: &ToolDiff, content_hash: u64) -> FileDiffSum
         path: SharedString::from(diff.path.clone()),
         display_name: short_display_path(&diff.path),
         icon: FileIconId::from_file_path(&diff.path),
-        change_kind: materialized.change_kind,
+        change_type: materialized.change_type,
         added: materialized.added,
         deleted: materialized.deleted,
         truncated: materialized.truncated,
@@ -302,7 +300,7 @@ mod tests {
             path: "src/huge.rs".to_string(),
             old_text: None,
             new_text: String::new(),
-            change_kind: Some(ToolDiffChangeKind::Edited),
+            change_type: Some(ToolDiffChangeType::Edited),
             truncated: None,
             precomputed: Some(PrecomputedToolDiff {
                 added: 2,
@@ -335,8 +333,8 @@ mod tests {
         assert_eq!(first.content_hash, 0xdead_beef_cafe_babe);
         assert_eq!(first.lines.len(), 6);
         assert_eq!(
-            first.lines[0].kind,
-            DiffLineKind::HunkSeparator { omitted: 3_947 }
+            first.lines[0].ty,
+            DiffLineType::HunkSeparator { omitted: 3_947 }
         );
         assert_eq!(first.lines[0].text.as_ref(), "@@ -3948,3 +3948,4 @@");
         assert_eq!(first.lines[1].old_line, Some(3_948));

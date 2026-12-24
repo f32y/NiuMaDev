@@ -669,8 +669,8 @@ final class AppModel {
         syncPushRegistrations()
     }
 
-    func enabledPushKinds() -> [PushKind] {
-        var kinds: [PushKind] = []
+    func enabledPushKinds() -> [PushType] {
+        var kinds: [PushType] = []
 
         if pushTurnFinished { kinds.append(.turnFinished) }
 
@@ -767,7 +767,7 @@ final class AppModel {
                     token: token,
                     environment: environment,
                     keyBase64: keyBase64,
-                    kinds: kinds
+                    pushTypes: kinds
                 )
 
                 let succeeded: Bool

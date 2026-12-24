@@ -37,14 +37,14 @@ use nmd_chat_core::{
 };
 use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::{
-    ArtifactItem, ArtifactKind, ArtifactStatus, BackgroundTask, BackgroundTaskStatus, BlobRef,
+    ArtifactItem, ArtifactStatus, ArtifactType, BackgroundTask, BackgroundTaskStatus, BlobRef,
     ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline, FileReference,
-    NoticeItem, NoticeKind, NoticeLevel, PermissionPrompt, PlanStep, QuestionPrompt,
+    NoticeItem, NoticeLevel, NoticeType, PermissionPrompt, PlanStep, QuestionPrompt,
     QueuePauseReason, QueuedPromptItem, SlashCommand, SubagentStatus, TranscriptItem,
     TurnCheckpointRecord, TurnOutcome, TurnStatusItem, UrlPrompt, UserMessageItem, ViewSlotPatch,
     ViewSlots, derive_last_model_activity_at_ms, settle_turn_plan_steps,
 };
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::records::{ChatRecord, ChatRecordPatch, StoredSubagentRecord};
@@ -100,7 +100,7 @@ pub(super) struct AsyncQuestionSource<'a> {
 
 struct ChatCore {
     provider_id: ProviderId,
-    provider_kind: ProviderKind,
+    provider_kind: ProviderType,
     external_chat_id: ExternalChatId,
     client: Option<SharedAgentClient>,
     capabilities: ClientCapabilities,
@@ -769,7 +769,7 @@ impl ActiveChat {
                 TranscriptItem::Artifact(artifact) => {
                     artifact_indices.insert(artifact.artifact_id.clone(), index);
 
-                    if artifact.artifact_kind == ArtifactKind::Plan {
+                    if artifact.artifact_type == ArtifactType::Plan {
                         seeded_plan_artifact = Some((**artifact).clone());
                     }
                 }
@@ -807,7 +807,7 @@ impl ActiveChat {
 
         let driver_policy = capabilities
             .session_policy
-            .unwrap_or_else(|| driver_for_kind(record.provider_kind).default_session_policy());
+            .unwrap_or_else(|| driver_for_kind(record.provider_type).default_session_policy());
 
         let mut full_access_active = !driver_has_native_full_access
             && driver_policy.supports_client_side_full_access_overlay
@@ -822,7 +822,7 @@ impl ActiveChat {
             initial_slots.rewind_capabilities = Some(if client.is_some() {
                 capabilities.rewind_capabilities()
             } else {
-                driver_for_kind(record.provider_kind).rewind_capabilities()
+                driver_for_kind(record.provider_type).rewind_capabilities()
             });
         }
 
@@ -850,7 +850,7 @@ impl ActiveChat {
         let resolved_provider_id = record
             .provider_id
             .clone()
-            .unwrap_or_else(|| ProviderId::from(record.provider_kind.as_str()));
+            .unwrap_or_else(|| ProviderId::from(record.provider_type.as_str()));
 
         let mut thought_level_tracker =
             SessionThoughtLevelTracker::new(resolved_provider_id.clone(), thought_level_memory);
@@ -878,7 +878,7 @@ impl ActiveChat {
 
         let core = Mutex::new(ChatCore {
             provider_id: resolved_provider_id,
-            provider_kind: record.provider_kind,
+            provider_kind: record.provider_type,
             external_chat_id: record.external_chat_id.clone(),
             client,
             capabilities,
@@ -1059,7 +1059,7 @@ impl ActiveChat {
         self.core.lock().provider_id.clone()
     }
 
-    pub fn provider_kind(&self) -> ProviderKind {
+    pub fn provider_kind(&self) -> ProviderType {
         self.core.lock().provider_kind
     }
 
@@ -1172,7 +1172,7 @@ impl ActiveChat {
     pub fn sync_provider(
         &self,
         provider_id: ProviderId,
-        provider_kind: ProviderKind,
+        provider_kind: ProviderType,
         thought_level_memory: Option<Arc<Mutex<ModelThoughtLevelMemory>>>,
     ) {
         let mut core = self.core.lock();
@@ -2192,7 +2192,7 @@ impl ActiveChat {
                                 id: TranscriptItemId::from(Uuid::new_v4().to_string()),
                                 turn,
                                 level: NoticeLevel::Error,
-                                notice_kind: NoticeKind::General,
+                                notice_type: NoticeType::General,
                                 message: error_message,
                                 created_at_ms: ended_at_ms,
                             }));

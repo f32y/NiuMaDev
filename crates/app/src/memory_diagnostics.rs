@@ -19,12 +19,12 @@ use crate::views::WorkspaceView;
 
 /// Identifies whether a memory panel row represents a Chat tab or a standalone Terminal tab.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum TabMemoryKind {
+pub(crate) enum TabMemoryType {
     Chat(ChatId),
     Terminal(TerminalId),
 }
 
-impl TabMemoryKind {
+impl TabMemoryType {
     pub(crate) fn stable_key(&self) -> String {
         match self {
             Self::Chat(id) => format!("chat:{}", id.as_str()),
@@ -70,7 +70,7 @@ impl SharedUiCachesMemory {
 /// Complete memory breakdown for one workspace tab.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TabMemoryRow {
-    pub(crate) kind: TabMemoryKind,
+    pub(crate) ty: TabMemoryType,
     pub(crate) title: String,
     pub(crate) workspace_name: String,
     pub(crate) status: TabMemoryStatus,
@@ -502,7 +502,7 @@ fn build_snapshot_from_samples(
         };
 
         tabs.push(TabMemoryRow {
-            kind: TabMemoryKind::Chat(chat.id),
+            ty: TabMemoryType::Chat(chat.id),
             title: chat.title,
             workspace_name,
             status,
@@ -558,7 +558,7 @@ fn build_snapshot_from_samples(
         };
 
         tabs.push(TabMemoryRow {
-            kind: TabMemoryKind::Terminal(term.id),
+            ty: TabMemoryType::Terminal(term.id),
             title: term.title,
             workspace_name,
             status,
@@ -632,7 +632,7 @@ mod tests {
     use nmd_terminal_ui::TerminalPaneMemoryStats;
 
     use super::{
-        ChatTabInput, MainThreadMemoryInput, SharedUiCachesMemory, TabMemoryKind, TerminalTabInput,
+        ChatTabInput, MainThreadMemoryInput, SharedUiCachesMemory, TabMemoryType, TerminalTabInput,
         build_snapshot_from_samples,
     };
 
@@ -783,7 +783,7 @@ mod tests {
         let row_a = snapshot
             .tabs
             .iter()
-            .find(|r| r.kind == TabMemoryKind::Chat(chat_a.clone()))
+            .find(|r| r.ty == TabMemoryType::Chat(chat_a.clone()))
             .expect("chat A row");
 
         assert!(row_a.has_drawer_terminal);
@@ -798,7 +798,7 @@ mod tests {
         let row_t = snapshot
             .tabs
             .iter()
-            .find(|r| r.kind == TabMemoryKind::Terminal(stand_t.clone()))
+            .find(|r| r.ty == TabMemoryType::Terminal(stand_t.clone()))
             .expect("terminal row");
 
         assert_eq!(row_t.chat_ui_bytes, 0);

@@ -451,7 +451,7 @@ struct ArtifactSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
-                        Label(artifact.artifactKind.capitalized, systemImage: "doc.richtext")
+                        Label(artifact.artifactType.capitalized, systemImage: "doc.richtext")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(Theme.accent)
 

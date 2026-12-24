@@ -14,7 +14,7 @@ pub use self::models::{
 };
 #[cfg(test)]
 pub use self::right_panel::AuxTabId;
-pub use self::right_panel::{AuxTab, AuxTabKind, ChatRightPanelState, SideChatEntry};
+pub use self::right_panel::{AuxTab, AuxTabType, ChatRightPanelState, SideChatEntry};
 pub use self::slices::{
     ActiveContentSlice, ComposerPrefsSlice, ShellLayoutSlice, SidebarProviderSummary, SidebarSlice,
     StatusBarPrefsSlice, TopbarSlice,
@@ -2462,10 +2462,10 @@ mod tests {
     #[gpui::test]
     async fn quota_updates_advance_only_quota_revision_and_deduplicate(cx: &mut TestAppContext) {
         use nmd_base::id::ProviderId;
-        use nmd_protocol::provider::ProviderKind;
+        use nmd_protocol::provider::ProviderType;
         use nmd_protocol::quota::{
             ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus, QuotaDisplayMode,
-            QuotaWindow, QuotaWindowKind,
+            QuotaWindow, QuotaWindowType,
         };
 
         let temp_dir = TempDir::new().expect("create temp dir");
@@ -2492,14 +2492,14 @@ mod tests {
 
         let snap = ProviderQuotaSnapshot {
             provider_id: ProviderId::from("claude-code"),
-            kind: ProviderKind::Claude,
+            provider_type: ProviderType::Claude,
             status: ProviderQuotaStatus::Ok,
             source: Some(ProviderQuotaSource::Sdk),
             plan_type: Some("max".to_string()),
             email: None,
             windows: vec![QuotaWindow {
                 id: "five_hour".to_string(),
-                kind: QuotaWindowKind::Session,
+                window_type: QuotaWindowType::Session,
                 label: "Session".to_string(),
                 group: None,
                 group_description: None,
@@ -2554,10 +2554,10 @@ mod tests {
 
     #[gpui::test]
     async fn saving_custom_endpoint_clears_provider_subscription_quota(cx: &mut TestAppContext) {
-        use nmd_protocol::provider::ProviderKind;
+        use nmd_protocol::provider::ProviderType;
         use nmd_protocol::quota::{
             ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus, QuotaWindow,
-            QuotaWindowKind,
+            QuotaWindowType,
         };
         use nmd_storage::provider::ProviderApiConfig;
 
@@ -2578,7 +2578,7 @@ mod tests {
         let mut claude = store.read_with(cx, |s, _| {
             s.providers()
                 .iter()
-                .find(|p| p.kind() == ProviderKind::Claude)
+                .find(|p| p.ty() == ProviderType::Claude)
                 .cloned()
                 .expect("claude builtin provider")
         });
@@ -2587,14 +2587,14 @@ mod tests {
 
         let snap = ProviderQuotaSnapshot {
             provider_id: claude_id.clone(),
-            kind: ProviderKind::Claude,
+            provider_type: ProviderType::Claude,
             status: ProviderQuotaStatus::Ok,
             source: Some(ProviderQuotaSource::Sdk),
             plan_type: Some("max".to_string()),
             email: None,
             windows: vec![QuotaWindow {
                 id: "five_hour".to_string(),
-                kind: QuotaWindowKind::Session,
+                window_type: QuotaWindowType::Session,
                 label: "Session".to_string(),
                 group: None,
                 group_description: None,

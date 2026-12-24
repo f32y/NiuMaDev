@@ -9,7 +9,7 @@ use nmd_base::id::{ChatId, TranscriptItemId};
 use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::{
     AssistantMessageItem, AsyncQuestionAttachment, BackgroundTaskStatus, ChatPhase, NoticeItem,
-    NoticeKind, NoticeLevel, PermissionOptionKind, SubagentStatus, TranscriptItem, TurnOutcome,
+    NoticeLevel, NoticeType, PermissionOptionType, SubagentStatus, TranscriptItem, TurnOutcome,
     ViewSlotPatch,
 };
 use nmd_storage::mcp::normalize_mcp_server_key;
@@ -30,7 +30,7 @@ use super::inline_images::{
 use super::interactions::{PendingPermission, PendingQuestion, PendingQuestionChannel, PendingUrl};
 use super::{ActiveChat, ChatCore, EventPump, REACTIVE_AFTER_TASK_SETTLE_MS, ReactiveSettleAction};
 use crate::agent_client::{
-    ClientEvent, InlineImageSource, PermissionDecision, TranscriptEvent, TurnCheckpointKind,
+    ClientEvent, InlineImageSource, PermissionDecision, TranscriptEvent, TurnCheckpointType,
     normalize_chat_title,
 };
 use crate::mcp_approvals::{find_native_mcp_allow_option_id, inject_client_mcp_permission_options};
@@ -549,12 +549,12 @@ impl ActiveChat {
                         && let Some(allow_opt) = prompt
                             .options
                             .iter()
-                            .find(|opt| opt.kind == PermissionOptionKind::AllowAlways)
+                            .find(|opt| opt.option_type == PermissionOptionType::AllowAlways)
                             .or_else(|| {
                                 prompt
                                     .options
                                     .iter()
-                                    .find(|opt| opt.kind == PermissionOptionKind::AllowOnce)
+                                    .find(|opt| opt.option_type == PermissionOptionType::AllowOnce)
                             })
                     {
                         let _ = responder.send(PermissionDecision::Selected {
@@ -728,26 +728,26 @@ impl ActiveChat {
 
                     flush_immediately = true;
                 }
-                ClientEvent::TurnCheckpointRecorded { kind, id } => {
+                ClientEvent::TurnCheckpointRecorded { ty, id } => {
                     let turn = core.publisher.turn_counter();
 
                     if turn > 0 && !id.trim().is_empty() {
                         let entry = core.turn_checkpoints.entry(turn).or_default();
 
-                        match kind {
-                            TurnCheckpointKind::UserMessage => {
+                        match ty {
+                            TurnCheckpointType::UserMessage => {
                                 if entry.user_message_id.is_none() {
                                     entry.user_message_id = Some(id);
                                     checkpoint_needed = true;
                                 }
                             }
-                            TurnCheckpointKind::AssistantMessage => {
+                            TurnCheckpointType::AssistantMessage => {
                                 if entry.assistant_message_id.as_deref() != Some(id.as_str()) {
                                     entry.assistant_message_id = Some(id);
                                     checkpoint_needed = true;
                                 }
                             }
-                            TurnCheckpointKind::RemoteTurn => {
+                            TurnCheckpointType::RemoteTurn => {
                                 if entry.remote_turn_id.is_none() {
                                     entry.remote_turn_id = Some(id);
                                     checkpoint_needed = true;
@@ -764,7 +764,7 @@ impl ActiveChat {
                     let already_trailing_compacted = matches!(
                         core.publisher.items().last(),
                         Some(TranscriptItem::Notice(notice))
-                            if notice.notice_kind == NoticeKind::ContextCompacted
+                            if notice.notice_type == NoticeType::ContextCompacted
                                 && notice.turn == turn
                     );
 
@@ -781,7 +781,7 @@ impl ActiveChat {
                                 id: TranscriptItemId::from(Uuid::new_v4().to_string()),
                                 turn,
                                 level: NoticeLevel::Info,
-                                notice_kind: NoticeKind::ContextCompacted,
+                                notice_type: NoticeType::ContextCompacted,
                                 message: text,
                                 created_at_ms: now,
                             })));
@@ -835,7 +835,7 @@ impl ActiveChat {
                                 id: TranscriptItemId::from(Uuid::new_v4().to_string()),
                                 turn: disconnect_turn,
                                 level: NoticeLevel::Error,
-                                notice_kind: NoticeKind::General,
+                                notice_type: NoticeType::General,
                                 message: reason,
                                 created_at_ms: now_ms(),
                             })));

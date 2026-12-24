@@ -10,7 +10,7 @@ use nmd_chat_ui::{
 };
 use nmd_i18n::{ActiveLocale, tr};
 use nmd_protocol::chat::{ChatConfigOption, ChatConfigOptionType, ChatPhase};
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 use nmd_storage::preferences::SendShortcut;
 use nmd_storage::provider::ProviderConfig;
 use nmd_ui::{AnimatedPresence, SubmitShortcut};
@@ -54,13 +54,13 @@ pub(super) struct PartitionedConfigOptions<'a> {
 }
 
 pub(super) fn resolve_provider_logo(provider: &ProviderConfig) -> Option<ProviderLogo> {
-    utils::resolve_provider_logo(Some(provider.kind()), Some(&provider.icon))
-        .or_else(|| utils::resolve_provider_logo(Some(provider.kind()), Some(&provider.name)))
+    utils::resolve_provider_logo(Some(provider.ty()), Some(&provider.icon))
+        .or_else(|| utils::resolve_provider_logo(Some(provider.ty()), Some(&provider.name)))
 }
 
 pub(super) fn build_auth_required_card_model(
     provider: Option<&ProviderConfig>,
-    fallback_kind: Option<ProviderKind>,
+    fallback_kind: Option<ProviderType>,
     error_detail: Option<&str>,
     reconnecting: bool,
     has_retry_prompt: bool,
@@ -210,7 +210,7 @@ pub(crate) fn compute_composer_height_with_prompt_state(
             .as_deref()
             .is_some_and(|msg| !msg.trim().is_empty());
 
-        let guidance = resolve_auth_guidance(active_provider, session.provider_kind);
+        let guidance = resolve_auth_guidance(active_provider, session.provider_type);
 
         height +=
             estimate_auth_required_card_height(guidance.login_command.is_some(), has_error_detail);

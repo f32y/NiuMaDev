@@ -7,7 +7,7 @@ use gpui::{
     Subscription, Task, Window,
 };
 use nmd_i18n::tr;
-use nmd_protocol::chat::{QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt};
+use nmd_protocol::chat::{QuestionField, QuestionFieldType, QuestionOption, QuestionPrompt};
 use nmd_ui::{SubmitShortcut, TextAreaView, TextInputEvent, TextInputView};
 use serde_json::{Number, Value};
 
@@ -106,8 +106,8 @@ impl QuestionDraftState {
         let focus_handle = cx.focus_handle();
 
         for field in &prompt.questions {
-            let draft = match field.input_kind {
-                QuestionFieldKind::SingleSelect => {
+            let draft = match field.input_type {
+                QuestionFieldType::SingleSelect => {
                     let selected = field
                         .default_value
                         .as_deref()
@@ -123,7 +123,7 @@ impl QuestionDraftState {
                         other_input,
                     }
                 }
-                QuestionFieldKind::MultiSelect => {
+                QuestionFieldType::MultiSelect => {
                     let mut selected = HashSet::new();
 
                     if let Some(default) = &field.default_value {
@@ -145,7 +145,7 @@ impl QuestionDraftState {
                         other_input,
                     }
                 }
-                QuestionFieldKind::Boolean => {
+                QuestionFieldType::Boolean => {
                     let initial = field
                         .default_value
                         .as_deref()
@@ -154,7 +154,7 @@ impl QuestionDraftState {
 
                     QuestionFieldDraft::Boolean(initial)
                 }
-                QuestionFieldKind::Text => {
+                QuestionFieldType::Text => {
                     let placeholder = field
                         .other_placeholder
                         .as_deref()
@@ -186,13 +186,13 @@ impl QuestionDraftState {
 
                     QuestionFieldDraft::TextArea(input)
                 }
-                QuestionFieldKind::Number | QuestionFieldKind::Integer => {
+                QuestionFieldType::Number | QuestionFieldType::Integer => {
                     let placeholder = field
                         .other_placeholder
                         .as_deref()
                         .map(SharedString::from)
                         .unwrap_or_else(|| {
-                            if field.input_kind == QuestionFieldKind::Integer {
+                            if field.input_type == QuestionFieldType::Integer {
                                 tr!(cx, "prompt.integer_placeholder")
                             } else {
                                 tr!(cx, "prompt.number_placeholder")
@@ -429,9 +429,9 @@ impl QuestionDraftState {
             return false;
         };
 
-        match (field.input_kind, draft) {
+        match (field.input_type, draft) {
             (
-                QuestionFieldKind::SingleSelect,
+                QuestionFieldType::SingleSelect,
                 QuestionFieldDraft::SingleSelect { selected, .. },
             ) => {
                 let is_other = option_id == OTHER_OPTION_SENTINEL;
@@ -441,7 +441,7 @@ impl QuestionDraftState {
                 !is_other
             }
             (
-                QuestionFieldKind::MultiSelect,
+                QuestionFieldType::MultiSelect,
                 QuestionFieldDraft::MultiSelect {
                     selected,
                     use_other,
@@ -456,7 +456,7 @@ impl QuestionDraftState {
 
                 false
             }
-            (QuestionFieldKind::Boolean, QuestionFieldDraft::Boolean(current)) => {
+            (QuestionFieldType::Boolean, QuestionFieldDraft::Boolean(current)) => {
                 *current = Some(parse_boolean_option_id(&option_id, option_index));
 
                 true
@@ -490,9 +490,9 @@ impl QuestionDraftState {
             return QuestionFieldValidation::unanswered(field.required);
         };
 
-        match (field.input_kind, draft) {
+        match (field.input_type, draft) {
             (
-                QuestionFieldKind::SingleSelect,
+                QuestionFieldType::SingleSelect,
                 QuestionFieldDraft::SingleSelect {
                     selected,
                     other_input,
@@ -526,7 +526,7 @@ impl QuestionDraftState {
                 Some(_) => QuestionFieldValidation::answered_ok(),
             },
             (
-                QuestionFieldKind::MultiSelect,
+                QuestionFieldType::MultiSelect,
                 QuestionFieldDraft::MultiSelect {
                     selected,
                     use_other,
@@ -566,14 +566,14 @@ impl QuestionDraftState {
 
                 QuestionFieldValidation::answered_ok()
             }
-            (QuestionFieldKind::Boolean, QuestionFieldDraft::Boolean(val)) => {
+            (QuestionFieldType::Boolean, QuestionFieldDraft::Boolean(val)) => {
                 if val.is_some() {
                     QuestionFieldValidation::answered_ok()
                 } else {
                     QuestionFieldValidation::unanswered(field.required)
                 }
             }
-            (QuestionFieldKind::Text, QuestionFieldDraft::TextArea(input)) => {
+            (QuestionFieldType::Text, QuestionFieldDraft::TextArea(input)) => {
                 let raw = input.read(cx).text().to_string();
 
                 if raw.trim().is_empty() {
@@ -593,7 +593,7 @@ impl QuestionDraftState {
                 QuestionFieldValidation::answered_ok()
             }
             (
-                QuestionFieldKind::Integer | QuestionFieldKind::Number,
+                QuestionFieldType::Integer | QuestionFieldType::Number,
                 QuestionFieldDraft::NumberInput(input),
             ) => {
                 let raw = input.read(cx).text().to_string();
@@ -617,7 +617,7 @@ impl QuestionDraftState {
                     ));
                 }
 
-                if field.input_kind == QuestionFieldKind::Integer && trimmed.parse::<i64>().is_err()
+                if field.input_type == QuestionFieldType::Integer && trimmed.parse::<i64>().is_err()
                 {
                     return QuestionFieldValidation::answered_err(tr!(
                         cx,
@@ -680,9 +680,9 @@ impl QuestionDraftState {
                 continue;
             };
 
-            match (field.input_kind, draft) {
+            match (field.input_type, draft) {
                 (
-                    QuestionFieldKind::SingleSelect,
+                    QuestionFieldType::SingleSelect,
                     QuestionFieldDraft::SingleSelect {
                         selected: Some(sel),
                         other_input,
@@ -704,7 +704,7 @@ impl QuestionDraftState {
                     }
                 }
                 (
-                    QuestionFieldKind::MultiSelect,
+                    QuestionFieldType::MultiSelect,
                     QuestionFieldDraft::MultiSelect {
                         selected,
                         use_other,
@@ -738,24 +738,24 @@ impl QuestionDraftState {
                         answers.insert(field.id.clone(), Value::Array(values));
                     }
                 }
-                (QuestionFieldKind::Boolean, QuestionFieldDraft::Boolean(Some(val))) => {
+                (QuestionFieldType::Boolean, QuestionFieldDraft::Boolean(Some(val))) => {
                     answers.insert(field.id.clone(), Value::Bool(*val));
                 }
-                (QuestionFieldKind::Text, QuestionFieldDraft::TextArea(input)) => {
+                (QuestionFieldType::Text, QuestionFieldDraft::TextArea(input)) => {
                     let text = input.read(cx).text().trim().to_string();
 
                     if !text.is_empty() || field.required {
                         answers.insert(field.id.clone(), Value::String(text));
                     }
                 }
-                (QuestionFieldKind::Integer, QuestionFieldDraft::NumberInput(input)) => {
+                (QuestionFieldType::Integer, QuestionFieldDraft::NumberInput(input)) => {
                     let raw = input.read(cx).text().trim().to_string();
 
                     if let Ok(parsed) = raw.parse::<i64>() {
                         answers.insert(field.id.clone(), Value::Number(Number::from(parsed)));
                     }
                 }
-                (QuestionFieldKind::Number, QuestionFieldDraft::NumberInput(input)) => {
+                (QuestionFieldType::Number, QuestionFieldDraft::NumberInput(input)) => {
                     let raw = input.read(cx).text().trim().to_string();
 
                     if let Ok(parsed) = raw.parse::<f64>()
@@ -838,9 +838,9 @@ where
 
 /// Resolves display choices for a `QuestionField`, synthesizing Yes/No options for `Boolean` fields.
 pub fn effective_choice_options(field: &QuestionField, cx: &App) -> Vec<QuestionOption> {
-    match field.input_kind {
-        QuestionFieldKind::SingleSelect | QuestionFieldKind::MultiSelect => field.options.clone(),
-        QuestionFieldKind::Boolean => {
+    match field.input_type {
+        QuestionFieldType::SingleSelect | QuestionFieldType::MultiSelect => field.options.clone(),
+        QuestionFieldType::Boolean => {
             if !field.options.is_empty() {
                 field.options.clone()
             } else {
@@ -860,7 +860,7 @@ pub fn effective_choice_options(field: &QuestionField, cx: &App) -> Vec<Question
                 ]
             }
         }
-        QuestionFieldKind::Text | QuestionFieldKind::Number | QuestionFieldKind::Integer => {
+        QuestionFieldType::Text | QuestionFieldType::Number | QuestionFieldType::Integer => {
             Vec::new()
         }
     }
@@ -902,12 +902,12 @@ mod tests {
         }
     }
 
-    fn choice_field(id: &str, kind: QuestionFieldKind) -> QuestionField {
+    fn choice_field(id: &str, ty: QuestionFieldType) -> QuestionField {
         QuestionField {
             id: id.into(),
             header: None,
             prompt: "Pick".into(),
-            input_kind: kind,
+            input_type: ty,
             options: vec![
                 QuestionOption {
                     id: "a".into(),
@@ -927,14 +927,14 @@ mod tests {
             other_placeholder: None,
             other_field_id: None,
             default_value: None,
-            min_items: (kind == QuestionFieldKind::MultiSelect).then_some(2),
-            max_items: (kind == QuestionFieldKind::MultiSelect).then_some(2),
-            min_length: (kind == QuestionFieldKind::SingleSelect).then_some(3),
+            min_items: (ty == QuestionFieldType::MultiSelect).then_some(2),
+            max_items: (ty == QuestionFieldType::MultiSelect).then_some(2),
+            min_length: (ty == QuestionFieldType::SingleSelect).then_some(3),
         }
     }
 
     fn question_with_markdown(markdown: &str) -> QuestionPrompt {
-        let mut field = choice_field("f", QuestionFieldKind::SingleSelect);
+        let mut field = choice_field("f", QuestionFieldType::SingleSelect);
 
         field.prompt = markdown.into();
 
@@ -1214,8 +1214,8 @@ mod tests {
             tool_call_id: None,
             message: None,
             questions: vec![
-                choice_field("single", QuestionFieldKind::SingleSelect),
-                choice_field("multi", QuestionFieldKind::MultiSelect),
+                choice_field("single", QuestionFieldType::SingleSelect),
+                choice_field("multi", QuestionFieldType::MultiSelect),
             ],
             subagent_id: None,
             subagent_label: None,

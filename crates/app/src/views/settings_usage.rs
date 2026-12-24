@@ -241,8 +241,8 @@ impl UsageSettingsPanel {
                 latest_checked_ms = latest_checked_ms.max(snap.checked_at_ms);
             }
 
-            let logo = resolve_provider_logo(Some(provider.kind()), Some(&provider.icon));
-            let driver_name = driver_for_kind(provider.kind()).metadata().display_name;
+            let logo = resolve_provider_logo(Some(provider.ty()), Some(&provider.icon));
+            let driver_name = driver_for_kind(provider.ty()).metadata().display_name;
             let plan_label = snapshot.and_then(|s| format_plan_label(s.plan_type.as_deref()));
             let is_fetching = snapshot.is_some_and(|s| s.status == ProviderQuotaStatus::Fetching);
             let source = snapshot.and_then(|s| s.source);

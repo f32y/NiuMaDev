@@ -5,7 +5,7 @@ pub use nmd_platform::login_env::{
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use nmd_protocol::provider::{ProviderApiProtocol, ProviderKind};
+use nmd_protocol::provider::{ProviderApiProtocol, ProviderType};
 use nmd_storage::provider::{ProviderConfig, ProviderOptions};
 use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 use tracing::{debug, warn};
@@ -40,7 +40,7 @@ pub fn sanitize_endpoint_for_log(raw: &str) -> String {
 pub fn provider_custom_api_env_names(
     options: &ProviderOptions,
 ) -> (Option<&'static str>, Option<&'static str>) {
-    driver_for_kind(options.kind()).custom_api_env_names(options)
+    driver_for_kind(options.ty()).custom_api_env_names(options)
 }
 
 /// Returns the effective HTTP API protocol for a provider's custom endpoint,
@@ -48,7 +48,7 @@ pub fn provider_custom_api_env_names(
 pub fn resolve_provider_api_protocol(options: &ProviderOptions) -> ProviderApiProtocol {
     options
         .custom_api_protocol()
-        .unwrap_or_else(|| driver_for_kind(options.kind()).default_api_protocol(options))
+        .unwrap_or_else(|| driver_for_kind(options.ty()).default_api_protocol(options))
 }
 
 /// Extracts the endpoint value passed via `--cloud_code_endpoint` / `--cloud-code-endpoint`.
@@ -123,7 +123,7 @@ pub fn resolve_custom_endpoint_base_url(
         return Some(val.to_string());
     }
 
-    if provider.kind() == ProviderKind::Dsh
+    if provider.ty() == ProviderType::Dsh
         && let Some(val) = get_env_value(env_overrides, "DEEPSEEK_BASE_URL")
             .map(str::trim)
             .filter(|val| !val.is_empty())
@@ -154,7 +154,7 @@ pub fn provider_has_custom_endpoint(provider: &ProviderConfig) -> bool {
         return true;
     }
 
-    if provider.kind() == ProviderKind::Dsh
+    if provider.ty() == ProviderType::Dsh
         && provider_env_has_non_empty_var(provider, "DEEPSEEK_BASE_URL")
     {
         return true;
@@ -245,7 +245,7 @@ pub fn resolve_effective_provider_env(
         } else if custom_api.is_some_and(|cfg| cfg.is_redacted()) {
             warn!(
                 provider_id = provider.id.as_str(),
-                provider_kind = provider.kind().as_str(),
+                provider_kind = provider.ty().as_str(),
                 secret_blob_present = provider_secrets.custom_api_secret_stored,
                 "custom API key marked redacted on provider config but could not be resolved from stored secrets"
             );
@@ -257,7 +257,7 @@ pub fn resolve_effective_provider_env(
 
     debug!(
         provider_id = provider.id.as_str(),
-        provider_kind = provider.kind().as_str(),
+        provider_kind = provider.ty().as_str(),
         endpoint_env = endpoint_env_name.unwrap_or("<none>"),
         custom_endpoint = %sanitize_endpoint_for_log(custom_endpoint),
         key_env = key_env_name.unwrap_or("<none>"),
@@ -279,7 +279,7 @@ pub fn resolve_effective_provider_env(
 /// Applies driver-specific config/home directory variables (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
 /// `DSH_HOME`) onto a child process environment map.
 pub fn apply_driver_dir_env(base: &mut BTreeMap<String, String>, options: &ProviderOptions) {
-    driver_for_kind(options.kind()).apply_dir_env(base, options);
+    driver_for_kind(options.ty()).apply_dir_env(base, options);
 }
 
 /// Applies resolved overrides and unsets onto a base environment map.
@@ -293,7 +293,7 @@ pub fn apply_resolved_env(base: &mut BTreeMap<String, String>, resolved: &Effect
 /// restart needlessly. For DeepSeek Harness providers with a custom endpoint, model settings
 /// also affect the generated Cordis `--patch` file and are included in equality.
 pub fn is_provider_runtime_equal(left: &ProviderConfig, right: &ProviderConfig) -> bool {
-    let models_affect_runtime = left.kind() == ProviderKind::Dsh
+    let models_affect_runtime = left.ty() == ProviderType::Dsh
         && (provider_has_custom_endpoint(left) || provider_has_custom_endpoint(right));
 
     left.id == right.id

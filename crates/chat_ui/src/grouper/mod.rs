@@ -605,7 +605,7 @@ pub(super) fn reuse_or_build(
 
 pub(super) fn hash_tool_diff_identity(diff: &ToolDiff, hasher: &mut DefaultHasher) {
     diff.path.hash(hasher);
-    diff.change_kind.hash(hasher);
+    diff.change_type.hash(hasher);
     diff.truncated.hash(hasher);
 
     if let Some(pre) = &diff.precomputed {
@@ -2357,7 +2357,7 @@ mod tests {
         };
         use nmd_protocol::chat::{
             AssistantMessageItem, AsyncQuestionAttachment, QuestionAnswerOutcome, QuestionField,
-            QuestionFieldKind,
+            QuestionFieldType,
         };
 
         let mut grouper = TranscriptGrouper::new();
@@ -2373,7 +2373,7 @@ mod tests {
                     id: "q_0".to_string(),
                     header: None,
                     prompt: "Which environment?".to_string(),
-                    input_kind: QuestionFieldKind::Text,
+                    input_type: QuestionFieldType::Text,
                     options: Vec::new(),
                     required: true,
                     allow_other: true,

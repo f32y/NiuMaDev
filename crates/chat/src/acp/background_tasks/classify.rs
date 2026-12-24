@@ -1,6 +1,6 @@
 //! Tool classification and normalized field extraction for ACP background tasks.
 
-use nmd_protocol::chat::{BackgroundTaskKind, BackgroundTaskStatus, ToolCallKind, ToolCallStatus};
+use nmd_protocol::chat::{BackgroundTaskStatus, BackgroundTaskType, ToolCallStatus, ToolCallType};
 use serde_json::{Map, Value};
 
 use crate::agent_client::ClientEvent;
@@ -17,18 +17,18 @@ pub(super) fn is_antigravity_bg_tool_name(lower_name: &str) -> bool {
     )
 }
 
-pub(super) fn is_non_background_tool_kind(kind: Option<ToolCallKind>) -> bool {
+pub(super) fn is_non_background_tool_kind(ty: Option<ToolCallType>) -> bool {
     matches!(
-        kind,
+        ty,
         Some(
-            ToolCallKind::Read
-                | ToolCallKind::Edit
-                | ToolCallKind::Delete
-                | ToolCallKind::Move
-                | ToolCallKind::Search
-                | ToolCallKind::Think
-                | ToolCallKind::Fetch
-                | ToolCallKind::SwitchMode
+            ToolCallType::Read
+                | ToolCallType::Edit
+                | ToolCallType::Delete
+                | ToolCallType::Move
+                | ToolCallType::Search
+                | ToolCallType::Think
+                | ToolCallType::Fetch
+                | ToolCallType::SwitchMode
         )
     )
 }
@@ -122,11 +122,11 @@ pub(super) fn is_background_capable_input(raw_input: Option<&Value>) -> bool {
 pub(super) fn resolve_task_kind(
     lower_name: &str,
     input_obj: Option<&Map<String, Value>>,
-) -> BackgroundTaskKind {
+) -> BackgroundTaskType {
     if lower_name == "run_workflow"
         || input_obj.is_some_and(|obj| obj.contains_key("ScriptPath") || obj.contains_key("Script"))
     {
-        return BackgroundTaskKind::Workflow;
+        return BackgroundTaskType::Workflow;
     }
 
     if lower_name == "schedule"
@@ -134,10 +134,10 @@ pub(super) fn resolve_task_kind(
             obj.contains_key("DurationSeconds") || obj.contains_key("CronExpression")
         })
     {
-        return BackgroundTaskKind::Monitor;
+        return BackgroundTaskType::Monitor;
     }
 
-    BackgroundTaskKind::Command
+    BackgroundTaskType::Command
 }
 
 pub(super) fn non_empty_str(value: Option<&Value>) -> Option<String> {
@@ -169,7 +169,7 @@ pub(super) fn extract_raw_tool_name(update: &Map<String, Value>) -> Option<Strin
 #[derive(Default)]
 pub(super) struct NormalizedToolFields {
     pub(super) name: Option<String>,
-    pub(super) kind: Option<ToolCallKind>,
+    pub(super) ty: Option<ToolCallType>,
     pub(super) status: Option<ToolCallStatus>,
     pub(super) output: Option<String>,
     pub(super) exit_code: Option<i32>,
@@ -191,7 +191,7 @@ pub(super) fn extract_normalized_tool_fields(
                 ..
             } if id.as_str() == tool_call_id => {
                 fields.name = Some(started_name.clone());
-                fields.kind = Some(*tool_kind);
+                fields.ty = Some(*tool_kind);
                 fields.status = Some(*started_status);
             }
             ClientEvent::ToolCallUpdated(data) if data.tool_call_id.as_str() == tool_call_id => {
@@ -199,8 +199,8 @@ pub(super) fn extract_normalized_tool_fields(
                     fields.name = data.name.clone();
                 }
 
-                if data.tool_kind.is_some() {
-                    fields.kind = data.tool_kind;
+                if data.tool_type.is_some() {
+                    fields.ty = data.tool_type;
                 }
 
                 if data.status.is_some() {

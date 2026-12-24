@@ -20,7 +20,7 @@ use super::quick_search_dialog::QuickSearchDialog;
 use super::resume_session_dialog::ResumeSessionDialog;
 use super::settings_dialog::SettingsDialog;
 use super::settings_helpers::OverlayToastExt;
-use super::shell_overlays::{ActiveDialog, ActiveDialogKind, ShellOverlayState};
+use super::shell_overlays::{ActiveDialog, ActiveDialogType, ShellOverlayState};
 use super::update_card::render_update_notification_card;
 use super::workspace_view::WorkspaceView;
 use crate::app_state::AppState;
@@ -61,7 +61,7 @@ pub(crate) struct ShellOverlayHostView {
     add_workspace: Entity<AddWorkspaceDialog>,
     last_busy_chat_count: usize,
     last_updater_card_shown: bool,
-    last_open_dialog: Option<ActiveDialogKind>,
+    last_open_dialog: Option<ActiveDialogType>,
     image_lightbox_was_mounted: bool,
     confirm_was_open: bool,
     _subscriptions: Vec<Subscription>,
@@ -143,15 +143,15 @@ impl ShellOverlayHostView {
                 )
             };
 
-            let open_kind = open_dialog.as_ref().map(ActiveDialog::kind);
+            let open_kind = open_dialog.as_ref().map(ActiveDialog::ty);
 
             if open_kind != this.last_open_dialog {
-                if this.last_open_dialog == Some(ActiveDialogKind::ImageLightbox) {
+                if this.last_open_dialog == Some(ActiveDialogType::ImageLightbox) {
                     this.image_lightbox
                         .update(cx, |lightbox, cx| lightbox.set_open(false, cx));
                 }
 
-                if this.last_open_dialog == Some(ActiveDialogKind::AddWorkspace) {
+                if this.last_open_dialog == Some(ActiveDialogType::AddWorkspace) {
                     this.add_workspace
                         .update(cx, |dialog, cx| dialog.set_open(false, cx));
                 }
@@ -263,7 +263,7 @@ impl ShellOverlayHostView {
                 state
                     .active_dialog
                     .current()
-                    .and_then(|(dialog, open)| open.then(|| dialog.kind())),
+                    .and_then(|(dialog, open)| open.then(|| dialog.ty())),
                 state.is_image_lightbox_mounted(),
                 state.is_confirm_open(),
             )
@@ -312,7 +312,7 @@ impl Render for ShellOverlayHostView {
         let active_dialog = overlays_ref
             .active_dialog
             .current()
-            .map(|(dialog, open)| (dialog.kind(), open));
+            .map(|(dialog, open)| (dialog.ty(), open));
 
         let confirm_delete = overlays_ref
             .confirm_delete
@@ -322,25 +322,25 @@ impl Render for ShellOverlayHostView {
         let mut host = OverlayHost::new();
 
         match active_dialog {
-            Some((ActiveDialogKind::Onboarding, _)) => {
+            Some((ActiveDialogType::Onboarding, _)) => {
                 host = host.mount(OverlayLayer::Dialog, self.onboarding_dialog.clone());
             }
-            Some((ActiveDialogKind::QuickSearch, _)) => {
+            Some((ActiveDialogType::QuickSearch, _)) => {
                 host = host.mount(OverlayLayer::Dialog, self.quick_search.clone());
             }
-            Some((ActiveDialogKind::ResumeSession, _)) => {
+            Some((ActiveDialogType::ResumeSession, _)) => {
                 host = host.mount(OverlayLayer::Dialog, self.resume_session.clone());
             }
-            Some((ActiveDialogKind::ProjectHistory, _)) => {
+            Some((ActiveDialogType::ProjectHistory, _)) => {
                 host = host.mount(OverlayLayer::Dialog, self.project_history.clone());
             }
-            Some((ActiveDialogKind::Settings, _)) => {
+            Some((ActiveDialogType::Settings, _)) => {
                 host = host.mount(OverlayLayer::Dialog, self.settings_dialog.clone());
             }
-            Some((ActiveDialogKind::ImageLightbox, _)) => {
+            Some((ActiveDialogType::ImageLightbox, _)) => {
                 host = host.mount(OverlayLayer::Lightbox, self.image_lightbox.clone());
             }
-            Some((ActiveDialogKind::AddWorkspace, _)) => {
+            Some((ActiveDialogType::AddWorkspace, _)) => {
                 host = host.mount(OverlayLayer::Dialog, self.add_workspace.clone());
             }
             None => {}

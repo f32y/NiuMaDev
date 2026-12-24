@@ -24,7 +24,7 @@ pub const INITIAL_VISIBLE_CODE_LINES: usize = 160;
 pub const INITIAL_VISIBLE_TABLE_ROWS: usize = 40;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum InlineSpanKind {
+pub enum InlineSpanType {
     Bold,
     Italic,
     BoldItalic,
@@ -52,7 +52,7 @@ pub struct FootnoteItem {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InlineStyleRun {
     pub range: Range<usize>,
-    pub kind: InlineSpanKind,
+    pub ty: InlineSpanType,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -203,14 +203,14 @@ mod tests {
         let code_range = spans
             .runs
             .iter()
-            .find_map(|run| matches!(run.kind, InlineSpanKind::Code).then(|| run.range.clone()))
+            .find_map(|run| matches!(run.ty, InlineSpanType::Code).then(|| run.range.clone()))
             .expect("inline code run");
 
         assert_eq!(&spans.text[code_range.clone()], "chat_view.rs");
 
         assert!(spans.runs.iter().any(|run| {
             run.range == code_range
-                && matches!(&run.kind, InlineSpanKind::Link(url) if url.as_ref() == "file:///repo/chat_view.rs")
+                && matches!(&run.ty, InlineSpanType::Link(url) if url.as_ref() == "file:///repo/chat_view.rs")
         }));
 
         let theme = Theme::default_dark();
@@ -262,7 +262,7 @@ mod tests {
         assert_eq!(rows[1].len(), 3);
         assert_eq!(rows[0][1].text.as_ref(), "CI");
         assert!(rows[0][1].runs.iter().any(|run| {
-            matches!(&run.kind, InlineSpanKind::Link(url) if url.as_ref() == "https://ci.example.com")
+            matches!(&run.ty, InlineSpanType::Link(url) if url.as_ref() == "https://ci.example.com")
         }));
     }
 
@@ -279,7 +279,7 @@ mod tests {
             !spans
                 .runs
                 .iter()
-                .any(|run| matches!(run.kind, InlineSpanKind::Link(_)))
+                .any(|run| matches!(run.ty, InlineSpanType::Link(_)))
         );
 
         let partial_code_link =
@@ -294,7 +294,7 @@ mod tests {
             code_spans
                 .runs
                 .iter()
-                .any(|run| matches!(run.kind, InlineSpanKind::Code))
+                .any(|run| matches!(run.ty, InlineSpanType::Code))
         );
 
         let partial_img = parse_markdown_blocks("Before ![arch](./docs/ar", true);
@@ -316,7 +316,7 @@ mod tests {
             nested_spans
                 .runs
                 .iter()
-                .any(|run| matches!(run.kind, InlineSpanKind::BoldItalic))
+                .any(|run| matches!(run.ty, InlineSpanType::BoldItalic))
         );
 
         let multi_tick = parse_markdown_blocks("Use ``code with `tick", true);
@@ -329,7 +329,7 @@ mod tests {
             tick_spans
                 .runs
                 .iter()
-                .any(|run| matches!(run.kind, InlineSpanKind::Code))
+                .any(|run| matches!(run.ty, InlineSpanType::Code))
         );
 
         let escaped = parse_markdown_blocks("Keep \\*literal and 2 * 3 = 6", true);
@@ -342,7 +342,7 @@ mod tests {
             !escaped_spans
                 .runs
                 .iter()
-                .any(|run| matches!(run.kind, InlineSpanKind::Italic))
+                .any(|run| matches!(run.ty, InlineSpanType::Italic))
         );
     }
 
@@ -373,7 +373,7 @@ mod tests {
         assert!(blocks.iter().any(|b| match b {
             MarkdownBlock::Paragraph(spans) if spans.text.contains("details") => {
                 spans.runs.iter().any(|run| {
-                    matches!(&run.kind, InlineSpanKind::Link(url) if url.as_ref() == "https://example.com/post")
+                    matches!(&run.ty, InlineSpanType::Link(url) if url.as_ref() == "https://example.com/post")
                 })
             }
             _ => false,
@@ -392,8 +392,8 @@ mod tests {
         let links: Vec<(&str, &str)> = spans
             .runs
             .iter()
-            .filter_map(|run| match &run.kind {
-                InlineSpanKind::Link(href) => Some((&spans.text[run.range.clone()], href.as_ref())),
+            .filter_map(|run| match &run.ty {
+                InlineSpanType::Link(href) => Some((&spans.text[run.range.clone()], href.as_ref())),
                 _ => None,
             })
             .collect();
@@ -428,7 +428,7 @@ mod tests {
             spans
                 .runs
                 .iter()
-                .filter(|run| matches!(run.kind, InlineSpanKind::FootnoteRef))
+                .filter(|run| matches!(run.ty, InlineSpanType::FootnoteRef))
                 .count(),
             2
         );
@@ -514,7 +514,7 @@ mod tests {
             first_p
                 .runs
                 .iter()
-                .filter(|run| matches!(run.kind, InlineSpanKind::Math))
+                .filter(|run| matches!(run.ty, InlineSpanType::Math))
                 .count()
                 == 2
         );
@@ -641,7 +641,7 @@ mod tests {
             !mul_spans
                 .runs
                 .iter()
-                .any(|run| matches!(run.kind, InlineSpanKind::Italic)),
+                .any(|run| matches!(run.ty, InlineSpanType::Italic)),
             "asterisks inside inline math must not trigger dangling emphasis closure"
         );
     }

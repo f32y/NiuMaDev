@@ -2,7 +2,7 @@
 
 use nmd_base::id::{BackgroundTaskId, TranscriptItemId};
 use nmd_protocol::chat::{
-    ArtifactItem, ArtifactKind, ArtifactStatus, BACKGROUND_TASK_SETTLED_ID_PREFIX, BackgroundTask,
+    ArtifactItem, ArtifactStatus, ArtifactType, BACKGROUND_TASK_SETTLED_ID_PREFIX, BackgroundTask,
     BackgroundTaskItem, TranscriptItem, ViewSlotPatch,
 };
 
@@ -127,7 +127,7 @@ pub(super) fn build_background_task_item(
         turn,
         task_id: task.task_id.clone(),
         group_id: task.group_id.clone(),
-        task_kind: task.task_kind,
+        task_type: task.task_type,
         label: task.label.clone(),
         command: task.command.clone(),
         cwd: task.cwd.clone(),
@@ -236,7 +236,7 @@ pub(super) fn upsert_artifact(core: &mut ChatCore, data: ArtifactUpsertData, now
         id: TranscriptItemId::from(format!("artifact-{artifact_id}")),
         turn: core.publisher.turn_counter(),
         artifact_id: artifact_id.clone(),
-        artifact_kind: data.artifact_kind,
+        artifact_type: data.artifact_type,
         title: data.title,
         summary: data.summary,
         path: data.path,
@@ -256,7 +256,7 @@ pub(super) fn upsert_artifact(core: &mut ChatCore, data: ArtifactUpsertData, now
         core.artifact_indices.insert(artifact_id, index);
     }
 
-    if item.artifact_kind == ArtifactKind::Plan {
+    if item.artifact_type == ArtifactType::Plan {
         core.publisher
             .replace_slot(ViewSlotPatch::LatestPlanArtifact(Some(item)));
     }
@@ -291,7 +291,7 @@ pub(super) fn max_user_message_turn(items: &[TranscriptItem]) -> Option<u32> {
 
 pub(super) fn latest_plan_artifact_from_items(items: &[TranscriptItem]) -> Option<ArtifactItem> {
     items.iter().rev().find_map(|item| match item {
-        TranscriptItem::Artifact(artifact) if artifact.artifact_kind == ArtifactKind::Plan => {
+        TranscriptItem::Artifact(artifact) if artifact.artifact_type == ArtifactType::Plan => {
             Some((**artifact).clone())
         }
         _ => None,

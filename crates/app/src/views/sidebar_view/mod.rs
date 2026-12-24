@@ -983,7 +983,7 @@ fn sidebar_chat_visually_equal(a: &ChatSummary, b: &ChatSummary, current_ms: u64
     a.chat_id == b.chat_id
         && a.workspace_id == b.workspace_id
         && a.provider_id == b.provider_id
-        && a.provider_kind == b.provider_kind
+        && a.provider_type == b.provider_type
         && a.title == b.title
         && a.hibernated == b.hibernated
         && a.phase == b.phase

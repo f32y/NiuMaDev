@@ -10,7 +10,7 @@ use gpui::{
 };
 use nmd_chat_core::format_assistant_reply_preview;
 use nmd_i18n::tr;
-use nmd_protocol::chat::{NoticeKind, NoticeLevel, QuestionAnswerOutcome};
+use nmd_protocol::chat::{NoticeLevel, NoticeType, QuestionAnswerOutcome};
 use nmd_protocol::state::FrameRateLimit;
 use nmd_ui::{ActiveTheme, Badge, Button, Divider, Icon, IconName, ShimmerText, UiSize, UiTone};
 
@@ -507,7 +507,7 @@ impl ChatView {
             PreparedRow::Artifact(artifact) => {
                 let data = PlanArtifactCardData {
                     artifact_id: artifact.artifact_id.clone(),
-                    artifact_kind: artifact.artifact_kind,
+                    artifact_type: artifact.artifact_type,
                     title: artifact.title.clone(),
                     summary: artifact.summary.clone(),
                     path: artifact.path.clone(),
@@ -707,7 +707,7 @@ fn render_notice_row(
     selection: Option<&SelectionRenderContext<'_>>,
     cx: &App,
 ) -> AnyElement {
-    if notice.notice_kind == NoticeKind::ContextCompacted {
+    if notice.notice_type == NoticeType::ContextCompacted {
         return render_transcript_divider(
             format!("context-compacted:{}", notice.key),
             tr!(cx, "chat.context_compacted"),

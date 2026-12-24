@@ -89,7 +89,7 @@ impl ChatRuntime {
 
         for provider in providers {
             if !provider.enabled
-                || driver_for_kind(provider.kind())
+                || driver_for_kind(provider.ty())
                     .capabilities()
                     .supports_external_sync
             {
@@ -140,7 +140,7 @@ impl ChatRuntime {
             for chat in listed {
                 results.push(DiscoveredRemoteChat {
                     provider_id: provider.id.clone(),
-                    provider_kind: provider.kind(),
+                    provider_type: provider.ty(),
                     chat,
                 });
             }

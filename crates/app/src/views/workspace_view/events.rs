@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use gpui::{ClipboardItem, Context, SharedString, Window};
 use nmd_base::FieldPatch;
-use nmd_chat_ui::{ChatViewEvent, ClientSlashCommand, MinimapEvent, SideCommandKind};
+use nmd_chat_ui::{ChatViewEvent, ClientSlashCommand, MinimapEvent, SideCommandType};
 use nmd_i18n::tr;
 use nmd_protocol::chat::{ArtifactStatus, ChatPhase, is_thought_level_option_id};
 
@@ -1334,7 +1334,7 @@ impl WorkspaceView {
                     overlays.open_external_sessions_settings(workspace_id, cx);
                 });
             }
-            ClientSlashCommand::SideChat { kind, prompt } => {
+            ClientSlashCommand::SideChat { ty, prompt } => {
                 let Some(parent_chat_id) = self.active_chat_id.clone() else {
                     return;
                 };
@@ -1345,7 +1345,7 @@ impl WorkspaceView {
 
                 let trimmed_prompt = prompt.trim().to_string();
 
-                let reusable_side_id = if *kind == SideCommandKind::Side {
+                let reusable_side_id = if *ty == SideCommandType::Side {
                     let panel = self.store.read(cx).right_panel_state(&parent_chat_id);
                     let active_id = panel.active_side_chat_id().cloned();
                     let active_working = self.right_sidebar.read(cx).active_side_chat_working(cx);

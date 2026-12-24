@@ -21,7 +21,7 @@ describe("pushCrypto ChaCha20-Poly1305 interop with Rust WASM", () => {
       v: 3,
       host: "0123456789abcdef",
       chatId: "chat-42",
-      kind: "approval_needed" as const,
+      pushType: "approval_needed" as const,
       title: "Approval needed",
       body: "Run cargo test?",
       at: 1730000000000,

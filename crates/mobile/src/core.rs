@@ -9,7 +9,7 @@ use nmd_base::id::{
     BackgroundTaskId, BlobId, ChatId, DeviceId, HtmlRenderId, ProviderId, SubagentId, WorkspaceId,
 };
 use nmd_protocol::quota::ProviderQuotaSnapshot;
-use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
+use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_remote::{
     ClientHostEvent, ClientIdentityMeta, ClientSecretStore, HostConnectionState, NetworkPreference,
     PairedHostStore, RemoteHostClient, pair_with_uri,
@@ -1092,7 +1092,7 @@ fn process_client_event(
                 observer.host_data_changed(host_id.as_str().to_string());
             }
             RemoteEvent::ChatSummaryChanged { summary } => {
-                let is_main = summary.kind == ChatKind::Main;
+                let is_main = summary.chat_type == ChatType::Main;
 
                 upsert_cached_chat_into(state, observer, &host_id, *summary);
 
@@ -1119,11 +1119,11 @@ fn process_client_event(
 }
 
 fn is_remote_visible_chat(summary: &RemoteChatSummary) -> bool {
-    summary.kind == ChatKind::Main && summary.lifecycle != ChatLifecycle::Closed
+    summary.chat_type == ChatType::Main && summary.lifecycle != ChatLifecycle::Closed
 }
 
 fn is_remote_visible_feed_entry(entry: &RemoteFeedEntry) -> bool {
-    entry.chat.kind == ChatKind::Main && entry.chat.lifecycle == ChatLifecycle::Open
+    entry.chat.chat_type == ChatType::Main && entry.chat.lifecycle == ChatLifecycle::Open
 }
 
 fn apply_host_info_into(

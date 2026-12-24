@@ -11,8 +11,8 @@ use nmd_chat::provider_ops::provider_custom_api_env_names;
 use nmd_i18n::tr;
 use nmd_protocol::chat::is_thought_level_option_id;
 use nmd_protocol::provider::{
-    ModelOptionDescriptor, ProviderApiProtocol, ProviderKind, ProviderStatusSnapshot,
-    ProviderStatusState,
+    ModelOptionDescriptor, ProviderApiProtocol, ProviderStatusSnapshot, ProviderStatusState,
+    ProviderType,
 };
 use nmd_storage::provider::{
     ModelThoughtLevelsPolicy, ProviderModelSettings, ProviderOptions, STANDARD_THOUGHT_LEVELS,
@@ -112,15 +112,15 @@ pub(super) fn render_verify_banner(snapshot: &ProviderStatusSnapshot, cx: &App) 
 }
 
 pub(super) fn default_command_hint(options: &ProviderOptions) -> &'static str {
-    driver_for_kind(options.kind()).default_command_hint(options)
+    driver_for_kind(options.ty()).default_command_hint(options)
 }
 
-pub(super) fn driver_display_label(kind: ProviderKind) -> &'static str {
-    driver_for_kind(kind).metadata().display_name
+pub(super) fn driver_display_label(ty: ProviderType) -> &'static str {
+    driver_for_kind(ty).metadata().display_name
 }
 
 pub(super) fn custom_api_endpoint_target_hint(options: &ProviderOptions) -> Option<&'static str> {
-    driver_for_kind(options.kind()).custom_api_endpoint_target(options)
+    driver_for_kind(options.ty()).custom_api_endpoint_target(options)
 }
 
 pub(super) fn custom_api_field_labels(
@@ -149,14 +149,14 @@ pub(super) fn custom_api_field_labels(
 }
 
 pub(super) fn custom_api_endpoint_placeholder(options: &ProviderOptions) -> &'static str {
-    driver_for_kind(options.kind()).custom_api_endpoint_placeholder(options)
+    driver_for_kind(options.ty()).custom_api_endpoint_placeholder(options)
 }
 
 pub(super) fn build_api_protocol_select_options(
     options: &ProviderOptions,
     cx: &App,
 ) -> (Vec<Option<ProviderApiProtocol>>, Vec<SelectOption>) {
-    let default_proto = driver_for_kind(options.kind()).default_api_protocol(options);
+    let default_proto = driver_for_kind(options.ty()).default_api_protocol(options);
 
     let auto_label = tr!(
         cx,
@@ -178,15 +178,15 @@ pub(super) fn build_api_protocol_select_options(
     (values, select_options)
 }
 
-pub(super) fn quick_add_env_presets(kind: Option<ProviderKind>) -> &'static [&'static str] {
-    match kind {
+pub(super) fn quick_add_env_presets(ty: Option<ProviderType>) -> &'static [&'static str] {
+    match ty {
         None => &[
             "HTTP_PROXY",
             "HTTPS_PROXY",
             "NO_PROXY",
             "NODE_TLS_REJECT_UNAUTHORIZED",
         ],
-        Some(kind) => driver_for_kind(kind).metadata().quick_env_presets,
+        Some(ty) => driver_for_kind(ty).metadata().quick_env_presets,
     }
 }
 

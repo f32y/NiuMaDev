@@ -193,7 +193,7 @@ pub struct ChatFindIndexResult {
 
 /// Expansion behavior for a cached find segment evaluated on the background thread.
 #[derive(Clone, Debug)]
-enum FindSegmentExpandKind {
+enum FindSegmentExpandType {
     None,
     CodeOrTable(SharedString),
     CollapsedCode {
@@ -210,7 +210,7 @@ enum FindSegmentExpandKind {
 #[derive(Clone, Debug)]
 pub(crate) struct FindSegmentTemplate {
     text: SharedString,
-    expand: FindSegmentExpandKind,
+    expand: FindSegmentExpandType,
 }
 
 /// Lightweight `Send` row snapshot sharing cached `Arc<[FindSegmentTemplate]>` handles.
@@ -309,7 +309,7 @@ fn extract_row_segment_templates(row: &PreparedRow) -> Vec<FindSegmentTemplate> 
 
                 segments.push(FindSegmentTemplate {
                     text: user.text.clone(),
-                    expand: FindSegmentExpandKind::CodeOrTable(expand_key),
+                    expand: FindSegmentExpandType::CodeOrTable(expand_key),
                 });
             }
         }
@@ -322,7 +322,7 @@ fn extract_row_segment_templates(row: &PreparedRow) -> Vec<FindSegmentTemplate> 
             if !notice.message.is_empty() {
                 segments.push(FindSegmentTemplate {
                     text: notice.message.clone(),
-                    expand: FindSegmentExpandKind::None,
+                    expand: FindSegmentExpandType::None,
                 });
             }
         }
@@ -331,14 +331,14 @@ fn extract_row_segment_templates(row: &PreparedRow) -> Vec<FindSegmentTemplate> 
                 if !entry.question.is_empty() {
                     segments.push(FindSegmentTemplate {
                         text: SharedString::from(entry.question.clone()),
-                        expand: FindSegmentExpandKind::None,
+                        expand: FindSegmentExpandType::None,
                     });
                 }
 
                 if !entry.answer.is_empty() {
                     segments.push(FindSegmentTemplate {
                         text: SharedString::from(entry.answer.clone()),
-                        expand: FindSegmentExpandKind::None,
+                        expand: FindSegmentExpandType::None,
                     });
                 }
             }
@@ -351,7 +351,7 @@ fn extract_row_segment_templates(row: &PreparedRow) -> Vec<FindSegmentTemplate> 
                     {
                         segments.push(FindSegmentTemplate {
                             text: text.clone(),
-                            expand: FindSegmentExpandKind::WorkGroup(work.key.clone()),
+                            expand: FindSegmentExpandType::WorkGroup(work.key.clone()),
                         });
                     }
                 }
@@ -374,7 +374,7 @@ fn collect_markdown_block_templates(
             if !spans.text.is_empty() {
                 out.push(FindSegmentTemplate {
                     text: spans.text.clone(),
-                    expand: FindSegmentExpandKind::None,
+                    expand: FindSegmentExpandType::None,
                 });
             }
         }
@@ -394,7 +394,7 @@ fn collect_markdown_block_templates(
 
                 out.push(FindSegmentTemplate {
                     text: code.clone(),
-                    expand: FindSegmentExpandKind::CollapsedCode {
+                    expand: FindSegmentExpandType::CollapsedCode {
                         key: block_key,
                         preview: collapsed_preview.clone().unwrap_or_else(|| code.clone()),
                     },
@@ -402,14 +402,14 @@ fn collect_markdown_block_templates(
             } else if !*is_closed && *line_count > INITIAL_VISIBLE_CODE_LINES {
                 out.push(FindSegmentTemplate {
                     text: code.clone(),
-                    expand: FindSegmentExpandKind::StreamingCodePreview {
+                    expand: FindSegmentExpandType::StreamingCodePreview {
                         preview: collapsed_preview.clone(),
                     },
                 });
             } else {
                 out.push(FindSegmentTemplate {
                     text: code.clone(),
-                    expand: FindSegmentExpandKind::None,
+                    expand: FindSegmentExpandType::None,
                 });
             }
         }
@@ -417,7 +417,7 @@ fn collect_markdown_block_templates(
             if !latex.is_empty() {
                 out.push(FindSegmentTemplate {
                     text: latex.clone(),
-                    expand: FindSegmentExpandKind::None,
+                    expand: FindSegmentExpandType::None,
                 });
             }
         }
@@ -426,7 +426,7 @@ fn collect_markdown_block_templates(
                 if !item.spans.is_empty() {
                     out.push(FindSegmentTemplate {
                         text: item.spans.text.clone(),
-                        expand: FindSegmentExpandKind::None,
+                        expand: FindSegmentExpandType::None,
                     });
                 }
 
@@ -455,7 +455,7 @@ fn collect_markdown_block_templates(
                 if !header.text.is_empty() {
                     out.push(FindSegmentTemplate {
                         text: header.text.clone(),
-                        expand: FindSegmentExpandKind::None,
+                        expand: FindSegmentExpandType::None,
                     });
                 }
             }
@@ -467,9 +467,9 @@ fn collect_markdown_block_templates(
                 let expand = if row_idx >= INITIAL_VISIBLE_TABLE_ROWS
                     && let Some(key) = &overflow_table_key
                 {
-                    FindSegmentExpandKind::CodeOrTable(key.clone())
+                    FindSegmentExpandType::CodeOrTable(key.clone())
                 } else {
-                    FindSegmentExpandKind::None
+                    FindSegmentExpandType::None
                 };
 
                 for cell in row_cells {
@@ -524,24 +524,24 @@ pub(crate) fn compute_find_index(
 
         for seg in row.segments.iter() {
             let (collapsed_preview, expand_code_block, expand_work_group) = match &seg.expand {
-                FindSegmentExpandKind::None => (None, None, None),
-                FindSegmentExpandKind::CodeOrTable(key) => {
+                FindSegmentExpandType::None => (None, None, None),
+                FindSegmentExpandType::CodeOrTable(key) => {
                     let expand =
                         (!snapshot.expanded_code_blocks.contains(key)).then(|| key.clone());
 
                     (None, expand, None)
                 }
-                FindSegmentExpandKind::CollapsedCode { key, preview } => {
+                FindSegmentExpandType::CollapsedCode { key, preview } => {
                     if snapshot.expanded_code_blocks.contains(key) {
                         (None, None, None)
                     } else {
                         (Some(preview.clone()), Some(key.clone()), None)
                     }
                 }
-                FindSegmentExpandKind::StreamingCodePreview { preview } => {
+                FindSegmentExpandType::StreamingCodePreview { preview } => {
                     (preview.clone(), None, None)
                 }
-                FindSegmentExpandKind::WorkGroup(key) => {
+                FindSegmentExpandType::WorkGroup(key) => {
                     let expand = (!snapshot.open_work_groups.contains(key)).then(|| key.clone());
 
                     (None, None, expand)

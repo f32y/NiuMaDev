@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::slice;
 
 use imara_diff::{Algorithm, Diff, InternedInput, TokenSource};
-use nmd_protocol::chat::{PrecomputedToolDiff, ToolDiff, ToolDiffChangeKind};
+use nmd_protocol::chat::{PrecomputedToolDiff, ToolDiff, ToolDiffChangeType};
 
 /// Default number of unchanged context lines retained around each changed hunk.
 pub const DIFF_CONTEXT_LINES: usize = 3;
@@ -21,12 +21,12 @@ pub fn split_diff_lines(text: &str) -> Vec<&str> {
 }
 
 /// Infers whether a diff represents an added, deleted, or edited file from raw contents.
-pub fn infer_diff_change_kind(old_text: Option<&str>, new_text: &str) -> ToolDiffChangeKind {
+pub fn infer_diff_change_kind(old_text: Option<&str>, new_text: &str) -> ToolDiffChangeType {
     match old_text {
-        None => ToolDiffChangeKind::Added,
-        Some("") if !new_text.is_empty() => ToolDiffChangeKind::Added,
-        Some(old) if !old.is_empty() && new_text.is_empty() => ToolDiffChangeKind::Deleted,
-        _ => ToolDiffChangeKind::Edited,
+        None => ToolDiffChangeType::Added,
+        Some("") if !new_text.is_empty() => ToolDiffChangeType::Added,
+        Some(old) if !old.is_empty() && new_text.is_empty() => ToolDiffChangeType::Deleted,
+        _ => ToolDiffChangeType::Edited,
     }
 }
 
@@ -187,7 +187,7 @@ pub fn compute_histogram_hunks(
 
 /// Kind of a single materialized unified diff line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MaterializedDiffLineKind {
+pub enum MaterializedDiffLineType {
     Context,
     Added,
     Removed,
@@ -199,14 +199,14 @@ pub enum MaterializedDiffLineKind {
 pub struct MaterializedDiffLine {
     pub old_line: Option<usize>,
     pub new_line: Option<usize>,
-    pub kind: MaterializedDiffLineKind,
+    pub ty: MaterializedDiffLineType,
     pub text: String,
 }
 
 /// Complete materialized unified diff for a `ToolDiff` (either from precomputed hunks or histogram diff).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MaterializedToolDiff {
-    pub change_kind: ToolDiffChangeKind,
+    pub change_type: ToolDiffChangeType,
     pub added: usize,
     pub deleted: usize,
     pub truncated: bool,
@@ -214,22 +214,22 @@ pub struct MaterializedToolDiff {
 }
 
 /// Infers whether a `ToolDiff` represents an added, deleted, or edited file,
-/// honoring explicit `change_kind` and precomputed hunk counts when raw text is omitted.
-pub fn infer_tool_diff_change_kind(diff: &ToolDiff) -> ToolDiffChangeKind {
-    if let Some(kind) = diff.change_kind {
-        return kind;
+/// honoring explicit `change_type` and precomputed hunk counts when raw text is omitted.
+pub fn infer_tool_diff_change_kind(diff: &ToolDiff) -> ToolDiffChangeType {
+    if let Some(ty) = diff.change_type {
+        return ty;
     }
 
     if let Some(pre) = &diff.precomputed {
         if pre.added > 0 && pre.deleted == 0 && pre.hunks.iter().all(|hunk| hunk.old_count == 0) {
-            return ToolDiffChangeKind::Added;
+            return ToolDiffChangeType::Added;
         }
 
         if pre.deleted > 0 && pre.added == 0 && pre.hunks.iter().all(|hunk| hunk.new_count == 0) {
-            return ToolDiffChangeKind::Deleted;
+            return ToolDiffChangeType::Deleted;
         }
 
-        return ToolDiffChangeKind::Edited;
+        return ToolDiffChangeType::Edited;
     }
 
     infer_diff_change_kind(diff.old_text.as_deref(), &diff.new_text)
@@ -251,12 +251,12 @@ pub fn materialize_tool_diff(diff: &ToolDiff, max_lines: usize) -> MaterializedT
         .unwrap_or_default();
 
     let new_lines: Vec<&str> = split_diff_lines(&diff.new_text);
-    let change_kind = infer_tool_diff_change_kind(diff);
+    let change_type = infer_tool_diff_change_kind(diff);
     let computed = compute_histogram_hunks(&old_lines, &new_lines, DIFF_CONTEXT_LINES);
 
     if computed.groups.is_empty() {
         return MaterializedToolDiff {
-            change_kind,
+            change_type,
             added: 0,
             deleted: 0,
             truncated: diff.truncated.unwrap_or(false),
@@ -280,7 +280,7 @@ pub fn materialize_tool_diff(diff: &ToolDiff, max_lines: usize) -> MaterializedT
             push_line(MaterializedDiffLine {
                 old_line: None,
                 new_line: None,
-                kind: MaterializedDiffLineKind::HunkSeparator {
+                ty: MaterializedDiffLineType::HunkSeparator {
                     omitted: group.omitted_before,
                 },
                 text: group.format_header(),
@@ -295,7 +295,7 @@ pub fn materialize_tool_diff(diff: &ToolDiff, max_lines: usize) -> MaterializedT
                 push_line(MaterializedDiffLine {
                     old_line: Some(old_cursor + 1),
                     new_line: Some(new_cursor + 1),
-                    kind: MaterializedDiffLineKind::Context,
+                    ty: MaterializedDiffLineType::Context,
                     text: old_lines[old_cursor].to_string(),
                 });
 
@@ -307,7 +307,7 @@ pub fn materialize_tool_diff(diff: &ToolDiff, max_lines: usize) -> MaterializedT
                 push_line(MaterializedDiffLine {
                     old_line: Some(idx + 1),
                     new_line: None,
-                    kind: MaterializedDiffLineKind::Removed,
+                    ty: MaterializedDiffLineType::Removed,
                     text: old_lines[idx].to_string(),
                 });
             }
@@ -316,7 +316,7 @@ pub fn materialize_tool_diff(diff: &ToolDiff, max_lines: usize) -> MaterializedT
                 push_line(MaterializedDiffLine {
                     old_line: None,
                     new_line: Some(idx + 1),
-                    kind: MaterializedDiffLineKind::Added,
+                    ty: MaterializedDiffLineType::Added,
                     text: new_lines[idx].to_string(),
                 });
             }
@@ -329,7 +329,7 @@ pub fn materialize_tool_diff(diff: &ToolDiff, max_lines: usize) -> MaterializedT
             push_line(MaterializedDiffLine {
                 old_line: Some(old_cursor + 1),
                 new_line: Some(new_cursor + 1),
-                kind: MaterializedDiffLineKind::Context,
+                ty: MaterializedDiffLineType::Context,
                 text: old_lines[old_cursor].to_string(),
             });
 
@@ -339,7 +339,7 @@ pub fn materialize_tool_diff(diff: &ToolDiff, max_lines: usize) -> MaterializedT
     }
 
     MaterializedToolDiff {
-        change_kind,
+        change_type,
         added: computed.total_added,
         deleted: computed.total_deleted,
         truncated: diff.truncated.unwrap_or(false) || lines_truncated,
@@ -352,7 +352,7 @@ fn materialize_precomputed_tool_diff(
     pre: &PrecomputedToolDiff,
     max_lines: usize,
 ) -> MaterializedToolDiff {
-    let change_kind = infer_tool_diff_change_kind(diff);
+    let change_type = infer_tool_diff_change_kind(diff);
 
     let capacity: usize = pre
         .hunks
@@ -377,7 +377,7 @@ fn materialize_precomputed_tool_diff(
             lines.push(MaterializedDiffLine {
                 old_line: None,
                 new_line: None,
-                kind: MaterializedDiffLineKind::HunkSeparator { omitted },
+                ty: MaterializedDiffLineType::HunkSeparator { omitted },
                 text: format!(
                     "@@ -{},{} +{},{} @@",
                     hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count
@@ -400,7 +400,7 @@ fn materialize_precomputed_tool_diff(
                     lines.push(MaterializedDiffLine {
                         old_line: None,
                         new_line: Some(new_cursor),
-                        kind: MaterializedDiffLineKind::Added,
+                        ty: MaterializedDiffLineType::Added,
                         text: raw_line[1..].to_string(),
                     });
 
@@ -410,7 +410,7 @@ fn materialize_precomputed_tool_diff(
                     lines.push(MaterializedDiffLine {
                         old_line: Some(old_cursor),
                         new_line: None,
-                        kind: MaterializedDiffLineKind::Removed,
+                        ty: MaterializedDiffLineType::Removed,
                         text: raw_line[1..].to_string(),
                     });
 
@@ -420,7 +420,7 @@ fn materialize_precomputed_tool_diff(
                     lines.push(MaterializedDiffLine {
                         old_line: Some(old_cursor),
                         new_line: Some(new_cursor),
-                        kind: MaterializedDiffLineKind::Context,
+                        ty: MaterializedDiffLineType::Context,
                         text: raw_line[1..].to_string(),
                     });
 
@@ -431,7 +431,7 @@ fn materialize_precomputed_tool_diff(
                     lines.push(MaterializedDiffLine {
                         old_line: Some(old_cursor),
                         new_line: Some(new_cursor),
-                        kind: MaterializedDiffLineKind::Context,
+                        ty: MaterializedDiffLineType::Context,
                         text: raw_line.clone(),
                     });
 
@@ -443,7 +443,7 @@ fn materialize_precomputed_tool_diff(
     }
 
     MaterializedToolDiff {
-        change_kind,
+        change_type,
         added: pre.added as usize,
         deleted: pre.deleted as usize,
         truncated: diff.truncated.unwrap_or(false) || lines_truncated,
@@ -455,19 +455,19 @@ fn materialize_precomputed_tool_diff(
 /// added or deleted files.
 pub fn format_unified_patch_lines<'a>(
     path: &str,
-    change_kind: ToolDiffChangeKind,
-    lines: impl IntoIterator<Item = (MaterializedDiffLineKind, &'a str)>,
+    change_type: ToolDiffChangeType,
+    lines: impl IntoIterator<Item = (MaterializedDiffLineType, &'a str)>,
     estimated_line_count: usize,
 ) -> String {
     let mut out = String::with_capacity(estimated_line_count.saturating_mul(48) + 64);
 
-    let old_header = if change_kind == ToolDiffChangeKind::Added {
+    let old_header = if change_type == ToolDiffChangeType::Added {
         "/dev/null".to_string()
     } else {
         format!("a/{path}")
     };
 
-    let new_header = if change_kind == ToolDiffChangeKind::Deleted {
+    let new_header = if change_type == ToolDiffChangeType::Deleted {
         "/dev/null".to_string()
     } else {
         format!("b/{path}")
@@ -476,18 +476,18 @@ pub fn format_unified_patch_lines<'a>(
     let _ = writeln!(out, "--- {old_header}");
     let _ = writeln!(out, "+++ {new_header}");
 
-    for (kind, text) in lines {
-        match kind {
-            MaterializedDiffLineKind::HunkSeparator { .. } => {
+    for (ty, text) in lines {
+        match ty {
+            MaterializedDiffLineType::HunkSeparator { .. } => {
                 let _ = writeln!(out, "{text}");
             }
-            MaterializedDiffLineKind::Context => {
+            MaterializedDiffLineType::Context => {
                 let _ = writeln!(out, " {text}");
             }
-            MaterializedDiffLineKind::Added => {
+            MaterializedDiffLineType::Added => {
                 let _ = writeln!(out, "+{text}");
             }
-            MaterializedDiffLineKind::Removed => {
+            MaterializedDiffLineType::Removed => {
                 let _ = writeln!(out, "-{text}");
             }
         }
@@ -502,11 +502,11 @@ pub fn format_tool_diff_unified_patch(diff: &ToolDiff, max_lines: usize) -> Stri
 
     format_unified_patch_lines(
         &diff.path,
-        materialized.change_kind,
+        materialized.change_type,
         materialized
             .lines
             .iter()
-            .map(|line| (line.kind, line.text.as_str())),
+            .map(|line| (line.ty, line.text.as_str())),
         materialized.lines.len(),
     )
 }

@@ -12,7 +12,7 @@ use nmd_base::id::{ExternalChatId, SubagentId};
 use nmd_protocol::chat::{
     ChatConfigOption, ContextUsage, SlashCommand, SteeringMode, SubagentStopOutcome,
 };
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 use nmd_storage::mcp::McpServerConfig;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
@@ -28,7 +28,7 @@ use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, LoadedSubagentHistory, OwnedProcessTree, ProcessOwnership, PromptOutcome,
     PromptStopReason, PromptSubmission, RewindChatOutcome, RewindChatRequest, SteerOutcome,
-    TurnCheckpointKind, build_workspace_roots, normalize_chat_title,
+    TurnCheckpointType, build_workspace_roots, normalize_chat_title,
 };
 use crate::codex::normalize::{
     CODEX_DEFAULT_MODE_ID, CODEX_FULL_ACCESS_UI_MODE, CodexConfigSnapshot,
@@ -482,7 +482,7 @@ impl AgentClient for CodexClient {
                     supports_rewind_files: false,
                     steering_mode: Some(SteeringMode::Extension),
                     session_policy: Some(
-                        driver_for_kind(ProviderKind::Codex).default_session_policy(),
+                        driver_for_kind(ProviderType::Codex).default_session_policy(),
                     ),
                 },
             })
@@ -786,7 +786,7 @@ impl AgentClient for CodexClient {
 
                     if let Some(ref tid) = resp_turn_id {
                         let _ = self.events_tx.send(ClientEvent::TurnCheckpointRecorded {
-                            kind: TurnCheckpointKind::RemoteTurn,
+                            ty: TurnCheckpointType::RemoteTurn,
                             id: tid.clone(),
                         });
                     }

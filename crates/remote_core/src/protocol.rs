@@ -1,6 +1,6 @@
 //! v3 remote control protocol messages shared between desktop host, mobile, and web clients.
 
-pub use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushKind};
+pub use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushType};
 
 use std::collections::BTreeMap;
 
@@ -12,9 +12,9 @@ use nmd_protocol::chat::{
     BackgroundTaskOutputDelta, BlobRef, ChatPatch, ChatPhase, ChatSnapshot, FileReference,
     PermissionOption, RewindScope, SubagentSummary,
 };
-use nmd_protocol::provider::{ProviderKind, ProviderStatusSnapshot};
+use nmd_protocol::provider::{ProviderStatusSnapshot, ProviderType};
 use nmd_protocol::quota::ProviderQuotaSnapshot;
-use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
+use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -109,7 +109,7 @@ pub struct RemotePushPayload {
     pub v: u8,
     pub host: DeviceId,
     pub chat_id: ChatId,
-    pub kind: RemotePushKind,
+    pub push_type: RemotePushType,
     pub title: String,
     pub body: String,
     pub at: u64,
@@ -122,7 +122,7 @@ pub struct RemotePushRegistration {
     pub token: String,
     pub environment: RemotePushEnvironment,
     pub key_base64: String,
-    pub kinds: Vec<RemotePushKind>,
+    pub push_types: Vec<RemotePushType>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -163,7 +163,7 @@ pub struct RemotePairedDeviceSummary {
     #[serde(default)]
     pub active_connections: u32,
     pub push_enabled: bool,
-    pub push_kinds: Vec<RemotePushKind>,
+    pub push_kinds: Vec<RemotePushType>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,7 +228,7 @@ pub struct RemoteHostConfigPatch {
 #[serde(rename_all = "camelCase")]
 pub struct RemoteProviderSummary {
     pub id: ProviderId,
-    pub kind: ProviderKind,
+    pub provider_type: ProviderType,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
@@ -262,7 +262,7 @@ pub struct RemoteChatSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_title: Option<String>,
     pub lifecycle: ChatLifecycle,
-    pub kind: ChatKind,
+    pub chat_type: ChatType,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_chat_id: Option<ChatId>,
     pub phase: ChatPhase,

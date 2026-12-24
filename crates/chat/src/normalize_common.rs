@@ -1,7 +1,7 @@
 use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_plain};
 use nmd_chat_core::fold_optional_freeform_fields;
 use nmd_protocol::chat::{
-    ChatConfigOption, ConfigSelectOption, QuestionField, QuestionFieldKind, QuestionOption,
+    ChatConfigOption, ConfigSelectOption, QuestionField, QuestionFieldType, QuestionOption,
     QuestionPrompt, QuestionPromptSource, UrlPrompt,
 };
 use nmd_storage::provider::{format_thought_level_label, thought_level_description};
@@ -229,9 +229,9 @@ pub(crate) fn parse_json_schema_form_fields(schema: &Value) -> Vec<QuestionField
         let schema_type = obj.get("type").and_then(Value::as_str).unwrap_or("string");
 
         let (input_kind, options) = match schema_type {
-            "boolean" => (QuestionFieldKind::Boolean, Vec::new()),
-            "integer" => (QuestionFieldKind::Integer, Vec::new()),
-            "number" => (QuestionFieldKind::Number, Vec::new()),
+            "boolean" => (QuestionFieldType::Boolean, Vec::new()),
+            "integer" => (QuestionFieldType::Integer, Vec::new()),
+            "number" => (QuestionFieldType::Number, Vec::new()),
             "array" => {
                 let choices = obj
                     .get("items")
@@ -239,15 +239,15 @@ pub(crate) fn parse_json_schema_form_fields(schema: &Value) -> Vec<QuestionField
                     .map(extract_schema_choices)
                     .unwrap_or_default();
 
-                (QuestionFieldKind::MultiSelect, choices)
+                (QuestionFieldType::MultiSelect, choices)
             }
             _ => {
                 let choices = extract_schema_choices(obj);
 
                 if choices.is_empty() {
-                    (QuestionFieldKind::Text, Vec::new())
+                    (QuestionFieldType::Text, Vec::new())
                 } else {
-                    (QuestionFieldKind::SingleSelect, choices)
+                    (QuestionFieldType::SingleSelect, choices)
                 }
             }
         };
@@ -278,7 +278,7 @@ pub(crate) fn parse_json_schema_form_fields(schema: &Value) -> Vec<QuestionField
             id: field_id.clone(),
             header,
             prompt,
-            input_kind,
+            input_type: input_kind,
             options,
             required: required_keys.contains(&field_id.as_str()),
             allow_other: false,
@@ -424,7 +424,7 @@ mod tests {
 
         let env_field = fields.iter().find(|f| f.id == "env").expect("env field");
 
-        assert_eq!(env_field.input_kind, QuestionFieldKind::SingleSelect);
+        assert_eq!(env_field.input_type, QuestionFieldType::SingleSelect);
         assert!(env_field.required);
         assert_eq!(env_field.default_value.as_deref(), Some("staging"));
         assert_eq!(env_field.options.len(), 2);
@@ -432,12 +432,12 @@ mod tests {
 
         let confirm = fields.iter().find(|f| f.id == "confirm").expect("confirm");
 
-        assert_eq!(confirm.input_kind, QuestionFieldKind::Boolean);
+        assert_eq!(confirm.input_type, QuestionFieldType::Boolean);
         assert!(confirm.required);
 
         let tags = fields.iter().find(|f| f.id == "tags").expect("tags");
 
-        assert_eq!(tags.input_kind, QuestionFieldKind::MultiSelect);
+        assert_eq!(tags.input_type, QuestionFieldType::MultiSelect);
         assert_eq!(tags.min_items, Some(1));
         assert_eq!(tags.max_items, Some(2));
         assert_eq!(tags.options[0].label, "Fast Track");

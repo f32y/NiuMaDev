@@ -10,7 +10,7 @@ use nmd_base::path::starts_with_ignore_ascii_case;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use super::{
-    FootnoteItem, INITIAL_VISIBLE_CODE_LINES, InlineMathSpan, InlineSpanKind, InlineStyleRun,
+    FootnoteItem, INITIAL_VISIBLE_CODE_LINES, InlineMathSpan, InlineSpanType, InlineStyleRun,
     ListItemBlock, MarkdownBlock, StyledSpans, TableAlignment,
 };
 use crate::cache_util::ContentDigest;
@@ -22,7 +22,7 @@ fn data_uri_digest_if_applicable(src: &str) -> Option<ContentDigest> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum MathBlockKind {
+enum MathBlockType {
     Dollar,
     Bracket,
 }
@@ -31,25 +31,25 @@ fn is_math_language(language: Option<&SharedString>) -> bool {
     language.is_some_and(|lang| lang.trim().eq_ignore_ascii_case("math"))
 }
 
-fn detect_math_block_open(trimmed: &str) -> Option<MathBlockKind> {
+fn detect_math_block_open(trimmed: &str) -> Option<MathBlockType> {
     if let Some(rest) = trimmed.strip_prefix("$$") {
         // Single-line `$$...$$` closes on the same line and does not open a multi-line block.
         if !rest.contains("$$") {
-            return Some(MathBlockKind::Dollar);
+            return Some(MathBlockType::Dollar);
         }
     } else if let Some(rest) = trimmed.strip_prefix(r"\[")
         && !rest.contains(r"\]")
     {
-        return Some(MathBlockKind::Bracket);
+        return Some(MathBlockType::Bracket);
     }
 
     None
 }
 
-fn is_math_block_close(trimmed: &str, kind: MathBlockKind) -> bool {
-    match kind {
-        MathBlockKind::Dollar => trimmed == "$$" || trimmed.ends_with("$$"),
-        MathBlockKind::Bracket => trimmed == r"\]" || trimmed.ends_with(r"\]"),
+fn is_math_block_close(trimmed: &str, ty: MathBlockType) -> bool {
+    match ty {
+        MathBlockType::Dollar => trimmed == "$$" || trimmed.ends_with("$$"),
+        MathBlockType::Bracket => trimmed == r"\]" || trimmed.ends_with(r"\]"),
     }
 }
 
@@ -59,7 +59,7 @@ pub fn find_stable_markdown_split(source: &str) -> usize {
     let mut in_fence = false;
     let mut fence_char = '\0';
     let mut fence_len = 0usize;
-    let mut in_math_block: Option<MathBlockKind> = None;
+    let mut in_math_block: Option<MathBlockType> = None;
     let mut last_stable = 0usize;
     let mut offset = 0usize;
     let mut prev_blank = false;
@@ -92,8 +92,8 @@ pub fn find_stable_markdown_split(source: &str) -> usize {
         }
 
         if !in_fence {
-            if let Some(kind) = in_math_block {
-                if is_math_block_close(trimmed, kind) {
+            if let Some(ty) = in_math_block {
+                if is_math_block_close(trimmed, ty) {
                     in_math_block = None;
 
                     if raw_line.ends_with('\n') {
@@ -107,8 +107,8 @@ pub fn find_stable_markdown_split(source: &str) -> usize {
                 continue;
             }
 
-            if let Some(kind) = detect_math_block_open(trimmed) {
-                in_math_block = Some(kind);
+            if let Some(ty) = detect_math_block_open(trimmed) {
+                in_math_block = Some(ty);
                 prev_blank = false;
                 offset = line_end;
 
@@ -244,7 +244,7 @@ fn split_unclosed_trailing_block(source: &str) -> Option<UnclosedTrailingBlock<'
     let mut in_fence = false;
     let mut fence_char = '\0';
     let mut fence_len = 0usize;
-    let mut in_math_block: Option<MathBlockKind> = None;
+    let mut in_math_block: Option<MathBlockType> = None;
     let mut block_start = 0usize;
     let mut body_start = 0usize;
     let mut fence_lang: Option<SharedString> = None;
@@ -275,12 +275,12 @@ fn split_unclosed_trailing_block(source: &str) -> Option<UnclosedTrailingBlock<'
                 fence_lang = None;
             }
         } else if !in_fence {
-            if let Some(kind) = in_math_block {
-                if is_math_block_close(trimmed, kind) {
+            if let Some(ty) = in_math_block {
+                if is_math_block_close(trimmed, ty) {
                     in_math_block = None;
                 }
-            } else if let Some(kind) = detect_math_block_open(trimmed) {
-                in_math_block = Some(kind);
+            } else if let Some(ty) = detect_math_block_open(trimmed) {
+                in_math_block = Some(ty);
                 block_start = offset;
 
                 let leading_ws = raw_line.len() - raw_line.trim_start().len();
@@ -342,7 +342,7 @@ fn find_active_inline_tail_start(source: &str) -> usize {
     let mut in_fence = false;
     let mut fence_char = '\0';
     let mut fence_len = 0usize;
-    let mut in_math_block: Option<MathBlockKind> = None;
+    let mut in_math_block: Option<MathBlockType> = None;
     let mut tail_start = 0usize;
     let mut offset = 0usize;
 
@@ -364,13 +364,13 @@ fn find_active_inline_tail_start(source: &str) -> usize {
                 tail_start = line_end;
             }
         } else if !in_fence {
-            if let Some(kind) = in_math_block {
-                if is_math_block_close(trimmed, kind) {
+            if let Some(ty) = in_math_block {
+                if is_math_block_close(trimmed, ty) {
                     in_math_block = None;
                     tail_start = line_end;
                 }
-            } else if let Some(kind) = detect_math_block_open(trimmed) {
-                in_math_block = Some(kind);
+            } else if let Some(ty) = detect_math_block_open(trimmed) {
+                in_math_block = Some(ty);
             } else if trimmed.is_empty() {
                 tail_start = line_end;
             }
@@ -896,31 +896,31 @@ impl InlineBuilder {
         if self.bold_depth > 0 && self.italic_depth > 0 {
             self.runs.push(InlineStyleRun {
                 range: start..end,
-                kind: InlineSpanKind::BoldItalic,
+                ty: InlineSpanType::BoldItalic,
             });
         } else if self.bold_depth > 0 {
             self.runs.push(InlineStyleRun {
                 range: start..end,
-                kind: InlineSpanKind::Bold,
+                ty: InlineSpanType::Bold,
             });
         } else if self.italic_depth > 0 {
             self.runs.push(InlineStyleRun {
                 range: start..end,
-                kind: InlineSpanKind::Italic,
+                ty: InlineSpanType::Italic,
             });
         }
 
         if self.strike_depth > 0 {
             self.runs.push(InlineStyleRun {
                 range: start..end,
-                kind: InlineSpanKind::Strikethrough,
+                ty: InlineSpanType::Strikethrough,
             });
         }
 
         if let Some(url) = self.link_stack.last() {
             self.runs.push(InlineStyleRun {
                 range: start..end,
-                kind: InlineSpanKind::Link(url.clone()),
+                ty: InlineSpanType::Link(url.clone()),
             });
         }
     }
@@ -938,13 +938,13 @@ impl InlineBuilder {
 
         self.runs.push(InlineStyleRun {
             range: start..end,
-            kind: InlineSpanKind::Code,
+            ty: InlineSpanType::Code,
         });
 
         if let Some(url) = self.link_stack.last() {
             self.runs.push(InlineStyleRun {
                 range: start..end,
-                kind: InlineSpanKind::Link(url.clone()),
+                ty: InlineSpanType::Link(url.clone()),
             });
         }
     }
@@ -964,13 +964,13 @@ impl InlineBuilder {
 
         self.runs.push(InlineStyleRun {
             range: start..end,
-            kind: InlineSpanKind::Math,
+            ty: InlineSpanType::Math,
         });
 
         if let Some(url) = self.link_stack.last() {
             self.runs.push(InlineStyleRun {
                 range: start..end,
-                kind: InlineSpanKind::Link(url.clone()),
+                ty: InlineSpanType::Link(url.clone()),
             });
         }
 
@@ -994,7 +994,7 @@ impl InlineBuilder {
 
         self.runs.push(InlineStyleRun {
             range: start..end,
-            kind: InlineSpanKind::FootnoteRef,
+            ty: InlineSpanType::FootnoteRef,
         });
     }
 
@@ -1011,7 +1011,7 @@ impl InlineBuilder {
 
         self.runs.push(InlineStyleRun {
             range: start..end,
-            kind: InlineSpanKind::Link(href),
+            ty: InlineSpanType::Link(href),
         });
     }
 
@@ -1044,11 +1044,11 @@ fn append_bare_url_autolinks(text: &str, runs: &mut Vec<InlineStyleRun>) {
         .iter()
         .filter(|run| {
             matches!(
-                run.kind,
-                InlineSpanKind::Code
-                    | InlineSpanKind::Math
-                    | InlineSpanKind::Link(_)
-                    | InlineSpanKind::FootnoteRef
+                run.ty,
+                InlineSpanType::Code
+                    | InlineSpanType::Math
+                    | InlineSpanType::Link(_)
+                    | InlineSpanType::FootnoteRef
             )
         })
         .map(|run| run.range.clone())
@@ -1112,7 +1112,7 @@ fn append_bare_url_autolinks(text: &str, runs: &mut Vec<InlineStyleRun>) {
 
             runs.push(InlineStyleRun {
                 range: start..end,
-                kind: InlineSpanKind::Link(href),
+                ty: InlineSpanType::Link(href),
             });
 
             search_from = end;

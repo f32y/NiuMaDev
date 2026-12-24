@@ -9,7 +9,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Transformation, Window, div, px, radians, svg,
 };
 use nmd_i18n::tr;
-use nmd_protocol::chat::{QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt};
+use nmd_protocol::chat::{QuestionField, QuestionFieldType, QuestionOption, QuestionPrompt};
 use nmd_ui::{
     ActiveTheme, Badge, Button, CollapsibleMotion, CollapsibleReveal, Disableable, Icon,
     IconButton, IconName, ScrollArea, TextInputView, Theme, UiSize, UiTone, blend_hsla,
@@ -491,15 +491,15 @@ pub fn render_question_card(
     }
 
     let is_choice_field = matches!(
-        active_field.input_kind,
-        QuestionFieldKind::SingleSelect
-            | QuestionFieldKind::MultiSelect
-            | QuestionFieldKind::Boolean
+        active_field.input_type,
+        QuestionFieldType::SingleSelect
+            | QuestionFieldType::MultiSelect
+            | QuestionFieldType::Boolean
     );
 
     let shortcut_hint = if is_choice_field {
         tr!(cx, "prompt.choice_shortcuts_hint")
-    } else if active_field.input_kind == QuestionFieldKind::Text {
+    } else if active_field.input_type == QuestionFieldType::Text {
         tr!(cx, "prompt.multiline_shortcuts_hint")
     } else {
         tr!(cx, "prompt.text_shortcuts_hint")
@@ -802,7 +802,7 @@ fn render_active_question_controls(
 
     let mut section = div().flex().flex_col().gap(px(6.0)).w_full().min_w_0();
 
-    if field.input_kind == QuestionFieldKind::MultiSelect {
+    if field.input_type == QuestionFieldType::MultiSelect {
         let mut hint = tr!(cx, "prompt.select_all_that_apply").to_string();
 
         if let Some(min_items) = field.min_items {
@@ -821,9 +821,9 @@ fn render_active_question_controls(
         );
     }
 
-    match (field.input_kind, field_draft) {
+    match (field.input_type, field_draft) {
         (
-            QuestionFieldKind::SingleSelect,
+            QuestionFieldType::SingleSelect,
             QuestionFieldDraft::SingleSelect {
                 selected,
                 other_input,
@@ -864,7 +864,7 @@ fn render_active_question_controls(
             }
         }
         (
-            QuestionFieldKind::MultiSelect,
+            QuestionFieldType::MultiSelect,
             QuestionFieldDraft::MultiSelect {
                 selected,
                 use_other,
@@ -903,7 +903,7 @@ fn render_active_question_controls(
                 ));
             }
         }
-        (QuestionFieldKind::Boolean, QuestionFieldDraft::Boolean(val)) => {
+        (QuestionFieldType::Boolean, QuestionFieldDraft::Boolean(val)) => {
             let options = effective_choice_options(field, cx);
 
             for (idx, option) in options.iter().enumerate() {
@@ -922,7 +922,7 @@ fn render_active_question_controls(
                 ));
             }
         }
-        (QuestionFieldKind::Text, QuestionFieldDraft::TextArea(input)) => {
+        (QuestionFieldType::Text, QuestionFieldDraft::TextArea(input)) => {
             let mut box_wrap = div().w_full();
 
             if submitting {
@@ -932,7 +932,7 @@ fn render_active_question_controls(
             section = section.child(box_wrap.child(input.clone()));
         }
         (
-            QuestionFieldKind::Number | QuestionFieldKind::Integer,
+            QuestionFieldType::Number | QuestionFieldType::Integer,
             QuestionFieldDraft::NumberInput(input),
         ) => {
             let mut box_wrap = div().w_full();

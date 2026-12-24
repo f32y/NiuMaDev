@@ -13,7 +13,7 @@ use nmd_chat::drivers::does_backend_require_cwd_match;
 use nmd_chat::external_sessions::DEFAULT_PREVIEW_MAX_MESSAGES;
 use nmd_chat_ui::ProviderIcon;
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{
     ChatLifecycle, ExternalChatCandidate, ExternalChatPreview, ExternalChatPreviewRole,
     ExternalChatSource,
@@ -35,7 +35,7 @@ use crate::utils::resolve_provider_logo;
 const SESSIONS_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
 const MAX_PREVIEW_CACHE: usize = 30;
 
-type CandidateKey = (ProviderKind, ExternalChatId);
+type CandidateKey = (ProviderType, ExternalChatId);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum SourceFilter {
@@ -145,13 +145,13 @@ pub(crate) struct ExternalSessionsSettingsPanel {
     _subscriptions: Vec<Subscription>,
 }
 
-const fn provider_kind_index(kind: ProviderKind) -> usize {
-    match kind {
-        ProviderKind::Antigravity => 0,
-        ProviderKind::Claude => 1,
-        ProviderKind::Codex => 2,
-        ProviderKind::Dsh => 3,
-        ProviderKind::Acp => 4,
+const fn provider_kind_index(ty: ProviderType) -> usize {
+    match ty {
+        ProviderType::Antigravity => 0,
+        ProviderType::Claude => 1,
+        ProviderType::Codex => 2,
+        ProviderType::Dsh => 3,
+        ProviderType::Acp => 4,
     }
 }
 
@@ -519,7 +519,7 @@ impl ExternalSessionsSettingsPanel {
 
             for provider in store.providers() {
                 if provider.enabled {
-                    has_provider_by_kind[provider_kind_index(provider.kind())] = true;
+                    has_provider_by_kind[provider_kind_index(provider.ty())] = true;
                 }
             }
 
@@ -558,7 +558,7 @@ impl ExternalSessionsSettingsPanel {
                 if candidate.cwd_matches_workspace
                     && !candidate.was_deleted
                     && !candidate.already_imported
-                    && has_provider_by_kind[provider_kind_index(candidate.provider_kind)]
+                    && has_provider_by_kind[provider_kind_index(candidate.provider_type)]
                 {
                     importable_all_count += 1;
                 }
@@ -647,7 +647,7 @@ impl ExternalSessionsSettingsPanel {
             .read(cx)
             .providers()
             .iter()
-            .filter(|provider| provider.enabled && provider.kind() == candidate.provider_kind)
+            .filter(|provider| provider.enabled && provider.ty() == candidate.provider_type)
             .cloned()
             .collect()
     }
@@ -665,7 +665,7 @@ impl ExternalSessionsSettingsPanel {
         }
 
         if let Some(chosen_id) =
-            &self.chosen_provider_by_kind[provider_kind_index(candidate.provider_kind)]
+            &self.chosen_provider_by_kind[provider_kind_index(candidate.provider_type)]
             && let Some(found) = matching.iter().find(|p| &p.id == chosen_id)
         {
             return Some(found.clone());
@@ -1491,11 +1491,11 @@ impl ExternalSessionsSettingsPanel {
                 let is_checked = self.checked_keys.contains(&key);
 
                 let has_provider =
-                    cache.has_provider_by_kind[provider_kind_index(candidate.provider_kind)];
+                    cache.has_provider_by_kind[provider_kind_index(candidate.provider_type)];
 
                 let logo = resolve_provider_logo(
-                    Some(candidate.provider_kind),
-                    Some(candidate.provider_kind.as_str()),
+                    Some(candidate.provider_type),
+                    Some(candidate.provider_type.as_str()),
                 );
 
                 let rel_time = format_relative_time(candidate.updated_at_ms, current_ms);
@@ -1631,7 +1631,7 @@ impl ExternalSessionsSettingsPanel {
                 let row = div()
                     .id(SharedString::from(format!(
                         "ext-session-row-{}-{}",
-                        candidate.provider_kind.as_str(),
+                        candidate.provider_type.as_str(),
                         candidate.external_chat_id.as_str()
                     )))
                     .debug_selector({
@@ -1658,7 +1658,7 @@ impl ExternalSessionsSettingsPanel {
                         div()
                             .id(SharedString::from(format!(
                                 "ext-session-cb-wrap-{}-{}",
-                                candidate.provider_kind.as_str(),
+                                candidate.provider_type.as_str(),
                                 candidate.external_chat_id.as_str()
                             )))
                             .pt(px(2.0))
@@ -1674,7 +1674,7 @@ impl ExternalSessionsSettingsPanel {
                             .child(Checkbox::new(
                                 SharedString::from(format!(
                                     "ext-session-cb-{}-{}",
-                                    candidate.provider_kind.as_str(),
+                                    candidate.provider_type.as_str(),
                                     candidate.external_chat_id.as_str()
                                 )),
                                 is_checked,
@@ -1977,7 +1977,7 @@ impl ExternalSessionsSettingsPanel {
                     .unwrap_or(0);
 
                 let matching_clone = matching.clone();
-                let kind = candidate.provider_kind;
+                let ty = candidate.provider_type;
 
                 left_controls = left_controls
                     .child(
@@ -2010,7 +2010,7 @@ impl ExternalSessionsSettingsPanel {
                         .on_select(cx.listener(
                             move |this, &idx: &usize, _window, _cx| {
                                 if let Some(provider) = matching_clone.get(idx) {
-                                    this.chosen_provider_by_kind[provider_kind_index(kind)] =
+                                    this.chosen_provider_by_kind[provider_kind_index(ty)] =
                                         Some(provider.id.clone());
                                 }
                             },
@@ -2149,7 +2149,7 @@ impl Render for ExternalSessionsSettingsPanel {
 }
 
 fn candidate_key(candidate: &ExternalChatCandidate) -> CandidateKey {
-    (candidate.provider_kind, candidate.external_chat_id.clone())
+    (candidate.provider_type, candidate.external_chat_id.clone())
 }
 
 #[cfg(test)]
@@ -2293,7 +2293,7 @@ mod tests {
         let _sub =
             cx.update(|_, app| app.observe(&panel, move |_, _| observed.set(observed.get() + 1)));
 
-        let key = (ProviderKind::Codex, ExternalChatId::from("session"));
+        let key = (ProviderType::Codex, ExternalChatId::from("session"));
 
         panel.update(cx, |p, cx| {
             p.preview_loading_key = Some(key.clone());

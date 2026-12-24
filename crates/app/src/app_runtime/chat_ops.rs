@@ -25,7 +25,7 @@ use nmd_protocol::chat::{
     StoredComposerDraft, SubagentStopOutcome, UrlDecision, is_thought_level_option_id,
 };
 use nmd_protocol::provider::DiscoveredProviderModel;
-use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
+use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::{ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch};
 use nmd_storage::{CoalesceKey, DbRead, StorageError};
@@ -64,7 +64,7 @@ impl AppRuntime {
         debug!(
             chat_id = record.chat_id.as_str(),
             provider_id = provider.id.as_str(),
-            provider_kind = provider.kind().as_str(),
+            provider_kind = provider.ty().as_str(),
             default_model = ?provider.models.as_ref().and_then(|m| m.default_model.as_deref()),
             custom_models = ?custom_models,
             custom_api_endpoint = %sanitize_endpoint_for_log(provider.options.custom_api_endpoint()),
@@ -117,7 +117,7 @@ impl AppRuntime {
         self.inner.chat_runtime.update_dormant_chat_provider(
             chat_id,
             provider.id.clone(),
-            provider.kind(),
+            provider.ty(),
         );
     }
 
@@ -193,7 +193,7 @@ impl AppRuntime {
                 db.list_chats(&ChatListFilter {
                     workspace_id: None,
                     include_archived: false,
-                    chat_kind: Some(ChatKind::Side),
+                    chat_type: Some(ChatType::Side),
                     parent_chat_id: Some(parent_chat_id),
                 })
             })
@@ -249,7 +249,7 @@ impl AppRuntime {
 
         let chat_id_write = chat_id.clone();
         let provider_id = provider.id.clone();
-        let provider_kind = provider.kind();
+        let provider_kind = provider.ty();
         let now = now_ms();
 
         self.inner.db.write_detached(move |db| {
@@ -258,7 +258,7 @@ impl AppRuntime {
             };
 
             record.provider_id = Some(provider_id);
-            record.provider_kind = provider_kind;
+            record.provider_type = provider_kind;
             record.last_mode_id = None;
             record.last_model_id = None;
             record.last_thought_level = None;
@@ -270,7 +270,7 @@ impl AppRuntime {
         self.inner.chat_runtime.update_dormant_chat_provider(
             chat_id,
             provider.id.clone(),
-            provider.kind(),
+            provider.ty(),
         );
     }
 
@@ -518,7 +518,7 @@ impl AppRuntime {
                 db.list_chats(&ChatListFilter {
                     workspace_id: Some(workspace_id),
                     include_archived: true,
-                    chat_kind: Some(ChatKind::Main),
+                    chat_type: Some(ChatType::Main),
                     parent_chat_id: None,
                 })
             })
@@ -1043,7 +1043,7 @@ impl AppRuntime {
             debug!(
                 chat_id = chat_id.as_str(),
                 provider_id = provider.id.as_str(),
-                provider_kind = provider.kind().as_str(),
+                provider_kind = provider.ty().as_str(),
                 active_model = ?active_model,
                 steer,
                 "submitting prompt to active chat"
@@ -1062,7 +1062,7 @@ impl AppRuntime {
                         warn!(
                             chat_id = chat_id.as_str(),
                             provider_id = provider.id.as_str(),
-                            provider_kind = provider.kind().as_str(),
+                            provider_kind = provider.ty().as_str(),
                             error = %err,
                             "failed to steer prompt on active chat"
                         );
@@ -1077,7 +1077,7 @@ impl AppRuntime {
                     warn!(
                         chat_id = chat_id.as_str(),
                         provider_id = provider.id.as_str(),
-                        provider_kind = provider.kind().as_str(),
+                        provider_kind = provider.ty().as_str(),
                         error = %err,
                         "failed to submit prompt to active chat"
                     );
@@ -1779,7 +1779,7 @@ fn is_chat_empty_in_db_read(
     let side_chats = db.list_chats(&ChatListFilter {
         workspace_id: None,
         include_archived: true,
-        chat_kind: Some(ChatKind::Side),
+        chat_type: Some(ChatType::Side),
         parent_chat_id: Some(chat_id.clone()),
     })?;
 

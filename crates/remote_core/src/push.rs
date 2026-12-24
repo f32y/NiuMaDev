@@ -7,7 +7,7 @@ use nmd_base::id::{ChatId, DeviceId};
 use sha2::{Digest, Sha256};
 
 use crate::error::RemoteCoreError;
-use crate::protocol::{REMOTE_PUSH_PAYLOAD_VERSION, RemotePushKind, RemotePushPayload};
+use crate::protocol::{REMOTE_PUSH_PAYLOAD_VERSION, RemotePushPayload, RemotePushType};
 
 const NONCE_LEN: usize = 12;
 const TAG_LEN: usize = 16;
@@ -127,7 +127,7 @@ pub fn open_push_payload(
 pub fn build_bounded_push_payload(
     host: DeviceId,
     chat_id: ChatId,
-    kind: RemotePushKind,
+    ty: RemotePushType,
     title: &str,
     body: &str,
     at: u64,
@@ -139,7 +139,7 @@ pub fn build_bounded_push_payload(
         v: REMOTE_PUSH_PAYLOAD_VERSION,
         host,
         chat_id,
-        kind,
+        push_type: ty,
         title: trimmed_title.clone(),
         body: trimmed_body.clone(),
         at,
@@ -209,7 +209,7 @@ mod tests {
         let payload = build_bounded_push_payload(
             host.clone(),
             ChatId::from("chat-1"),
-            RemotePushKind::ApprovalNeeded,
+            RemotePushType::ApprovalNeeded,
             "Approval needed",
             "Run cargo test",
             1_750_000_000_000,
@@ -235,7 +235,7 @@ mod tests {
         let payload = build_bounded_push_payload(
             host.clone(),
             ChatId::from("chat-unicode"),
-            RemotePushKind::TurnFinished,
+            RemotePushType::TurnFinished,
             &huge,
             &huge,
             1_750_000_000_000,

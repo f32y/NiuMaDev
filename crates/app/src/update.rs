@@ -77,7 +77,7 @@ pub struct AppUpdateState {
 
 /// Semantic classification of the latest updater error so UI copy can adapt dynamically.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UpdateErrorKind {
+pub enum UpdateErrorType {
     Generic,
     NotWritable,
 }
@@ -144,7 +144,7 @@ pub struct UpdaterController {
     available_update: Option<AvailableUpdate>,
     downloaded_archive: Option<PathBuf>,
     waiting_for_idle: bool,
-    error_kind: Option<UpdateErrorKind>,
+    error_type: Option<UpdateErrorType>,
     show_error_in_card: bool,
     dismissed_card_key: Option<String>,
     cancel_download: Option<Arc<AtomicBool>>,
@@ -258,7 +258,7 @@ impl UpdaterController {
             available_update: None,
             downloaded_archive: None,
             waiting_for_idle: false,
-            error_kind: None,
+            error_type: None,
             show_error_in_card: false,
             dismissed_card_key: None,
             cancel_download: None,
@@ -288,8 +288,8 @@ impl UpdaterController {
     }
 
     #[cfg(test)]
-    pub fn error_kind(&self) -> Option<UpdateErrorKind> {
-        self.error_kind
+    pub fn error_type(&self) -> Option<UpdateErrorType> {
+        self.error_type
     }
 
     #[cfg(test)]
@@ -313,7 +313,7 @@ impl UpdaterController {
     }
 
     pub fn is_not_writable_error(&self) -> bool {
-        self.error_kind == Some(UpdateErrorKind::NotWritable)
+        self.error_type == Some(UpdateErrorType::NotWritable)
     }
 
     pub fn release_page_url(&self) -> String {
@@ -410,7 +410,7 @@ impl UpdaterController {
     }
 
     fn clear_error(&mut self) {
-        self.error_kind = None;
+        self.error_type = None;
         self.show_error_in_card = false;
         self.state.error_message = None;
     }
@@ -424,7 +424,7 @@ impl UpdaterController {
         self.state.status = AppUpdateStatus::Error;
         self.state.progress = None;
         self.state.error_message = Some(message.into());
-        self.error_kind = Some(UpdateErrorKind::Generic);
+        self.error_type = Some(UpdateErrorType::Generic);
         self.show_error_in_card = show_in_card;
 
         if reset_dismissed {
@@ -1217,7 +1217,7 @@ impl UpdaterController {
                 }
 
                 self.waiting_for_idle = false;
-                self.error_kind = None;
+                self.error_type = None;
                 self.show_error_in_card = false;
                 self.dismissed_card_key = None;
                 self.state.release = None;
@@ -1277,7 +1277,7 @@ impl UpdaterController {
             "No write permission to {dir_hint}. Please download and replace manually."
         ));
 
-        self.error_kind = Some(UpdateErrorKind::NotWritable);
+        self.error_type = Some(UpdateErrorType::NotWritable);
         self.show_error_in_card = true;
         self.dismissed_card_key = None;
 
@@ -1301,8 +1301,8 @@ impl UpdaterController {
             AppUpdateStatus::Downloaded => Some(format!("downloaded:{version}")),
             AppUpdateStatus::Installing => Some(format!("installing:{version}")),
             AppUpdateStatus::Error if self.show_error_in_card => {
-                let kind = match self.error_kind {
-                    Some(UpdateErrorKind::NotWritable) => "not-writable",
+                let kind = match self.error_type {
+                    Some(UpdateErrorType::NotWritable) => "not-writable",
                     _ => "error",
                 };
 

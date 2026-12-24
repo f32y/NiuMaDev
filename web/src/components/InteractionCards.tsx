@@ -69,7 +69,7 @@ export function PermissionCard({
 
       <div className="flex flex-wrap gap-2">
         {prompt.options.map((opt) => {
-          const isAllow = opt.kind.startsWith("allow");
+          const isAllow = opt.optionType.startsWith("allow");
 
           return (
             <button
@@ -141,7 +141,7 @@ export function QuestionCard({
               <div className="flex flex-wrap gap-1.5">
                 {field.options.map((opt) => {
                   const selected =
-                    field.inputKind === "multi_select"
+                    field.inputType === "multi_select"
                       ? Array.isArray(current) && current.includes(opt.id)
                       : current === opt.id;
 
@@ -151,7 +151,7 @@ export function QuestionCard({
                       type="button"
                       onClick={() => {
                         setAnswers((prev) => {
-                          if (field.inputKind === "multi_select") {
+                          if (field.inputType === "multi_select") {
                             const arr = Array.isArray(prev[field.id])
                               ? [...(prev[field.id] as string[])]
                               : [];

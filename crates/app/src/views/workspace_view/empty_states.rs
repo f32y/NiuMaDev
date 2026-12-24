@@ -467,7 +467,7 @@ impl WorkspaceView {
             .last_slice
             .provider_name
             .clone()
-            .unwrap_or_else(|| chat.provider_kind.as_str().to_string());
+            .unwrap_or_else(|| chat.provider_type.as_str().to_string());
 
         self.render_hibernated_card(
             "hibernated-chat-card",

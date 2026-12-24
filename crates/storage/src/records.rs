@@ -10,10 +10,10 @@ use nmd_base::utils::is_false;
 use nmd_protocol::chat::{
     BackgroundTask, ChatBackendMeta, ContextUsage, PlanStep, SubagentSummary, TranscriptItem,
 };
-use nmd_protocol::provider::ProviderKind;
-use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushKind};
+use nmd_protocol::provider::ProviderType;
+use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushType};
 use nmd_protocol::trust::{RepoScriptFileDigest, WorkspaceTrustPolicy};
-use nmd_protocol::workspace::{ChatKind, ChatLifecycle, ExternalChatSource};
+use nmd_protocol::workspace::{ChatLifecycle, ChatType, ExternalChatSource};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,7 +117,7 @@ pub struct ChatRecord {
     pub chat_id: ChatId,
     pub workspace_id: WorkspaceId,
     pub provider_id: Option<ProviderId>,
-    pub provider_kind: ProviderKind,
+    pub provider_type: ProviderType,
     pub external_chat_id: ExternalChatId,
     pub cwd: String,
     pub title: String,
@@ -125,7 +125,7 @@ pub struct ChatRecord {
     pub lifecycle: ChatLifecycle,
     pub hibernated: bool,
     pub pinned: bool,
-    pub chat_kind: ChatKind,
+    pub chat_type: ChatType,
     pub parent_chat_id: Option<ChatId>,
     pub forked_from_turn: Option<u32>,
     pub forked_from_item_id: Option<TranscriptItemId>,
@@ -163,7 +163,7 @@ pub struct ChatRecordPatch {
     pub lifecycle: Option<ChatLifecycle>,
     pub hibernated: Option<bool>,
     pub pinned: Option<bool>,
-    pub chat_kind: Option<ChatKind>,
+    pub chat_type: Option<ChatType>,
     pub parent_chat_id: FieldPatch<ChatId>,
     pub forked_from_turn: FieldPatch<u32>,
     pub forked_from_item_id: FieldPatch<TranscriptItemId>,
@@ -184,13 +184,13 @@ pub struct ChatRecordPatch {
 pub struct ChatListFilter {
     pub workspace_id: Option<WorkspaceId>,
     pub include_archived: bool,
-    pub chat_kind: Option<ChatKind>,
+    pub chat_type: Option<ChatType>,
     pub parent_chat_id: Option<ChatId>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChatDeleteOptions {
-    pub provider_kind: Option<ProviderKind>,
+    pub provider_type: Option<ProviderType>,
     pub external_chat_id: Option<ExternalChatId>,
     pub deleted_at_ms: Option<u64>,
 }
@@ -255,7 +255,7 @@ pub struct StorageStats {
 pub struct ExternalChatCacheRecord {
     pub file_path: String,
     pub source: ExternalChatSource,
-    pub provider_kind: ProviderKind,
+    pub provider_type: ProviderType,
     pub external_chat_id: ExternalChatId,
     pub mtime_ms: i64,
     pub size_bytes: u64,
@@ -322,7 +322,7 @@ pub struct StoredRemotePairedDevice {
     pub push_token: Option<String>,
     pub push_environment: Option<RemotePushEnvironment>,
     pub push_key_enc: Option<Vec<u8>>,
-    pub push_kinds: Vec<RemotePushKind>,
+    pub push_types: Vec<RemotePushType>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -342,7 +342,7 @@ pub struct RemoteDevicePushUpdate {
     pub push_token: Option<String>,
     pub push_environment: Option<RemotePushEnvironment>,
     pub push_key_enc: Option<Vec<u8>>,
-    pub push_kinds: Vec<RemotePushKind>,
+    pub push_types: Vec<RemotePushType>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -411,7 +411,7 @@ pub struct ConversationSearchHit {
     pub workspace_id: WorkspaceId,
     pub workspace_name: String,
     pub provider_id: Option<ProviderId>,
-    pub provider_kind: ProviderKind,
+    pub provider_type: ProviderType,
     pub lifecycle: ChatLifecycle,
     pub title: HighlightedText,
     pub snippet: Option<HighlightedText>,

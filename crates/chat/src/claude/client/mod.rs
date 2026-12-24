@@ -16,10 +16,10 @@ use std::time::Duration;
 use nmd_base::id::{ExternalChatId, SubagentId};
 use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::{
-    ChatConfigOption, ContextUsage, SlashCommand, SlashCommandKind, SteeringMode,
+    ChatConfigOption, ContextUsage, SlashCommand, SlashCommandType, SteeringMode,
     SubagentStopOutcome, TokenUsageBreakdown,
 };
-use nmd_protocol::provider::{DiscoveredProviderModel, ProviderKind};
+use nmd_protocol::provider::{DiscoveredProviderModel, ProviderType};
 use nmd_storage::mcp::McpServerConfig;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -417,7 +417,7 @@ impl ClaudeClient {
             let init_commands = parse_commands_list(init_response.get("commands"));
 
             let init_skills =
-                parse_commands_list_with_kind(init_response.get("skills"), SlashCommandKind::Skill);
+                parse_commands_list_with_kind(init_response.get("skills"), SlashCommandType::Skill);
 
             if !init_commands.is_empty() || !init_skills.is_empty() {
                 let with_cmds = merge_claude_commands(&core.known_commands, &init_commands);
@@ -700,7 +700,7 @@ impl AgentClient for ClaudeClient {
                     supports_rewind_files: true,
                     steering_mode: Some(SteeringMode::PromptInject),
                     session_policy: Some(
-                        driver_for_kind(ProviderKind::Claude).default_session_policy(),
+                        driver_for_kind(ProviderType::Claude).default_session_policy(),
                     ),
                 },
             })

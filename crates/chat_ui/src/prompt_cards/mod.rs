@@ -37,7 +37,7 @@ use gpui::{
 use nmd_base::format::truncate_chars_ascii_ellipsis;
 use nmd_base::id::SubagentId;
 use nmd_protocol::chat::{
-    PermissionDecision, PermissionPrompt, PlanStep, QuestionFieldKind, QuestionPrompt, UrlDecision,
+    PermissionDecision, PermissionPrompt, PlanStep, QuestionFieldType, QuestionPrompt, UrlDecision,
     UrlPrompt,
 };
 use nmd_protocol::trust::RepoScriptApprovalMode;
@@ -190,14 +190,14 @@ pub fn estimate_prompt_stack_height(
         } else if question_collapsed {
             cards_height += 44.0;
         } else if let Some(field) = question.questions.first() {
-            let option_rows = match field.input_kind {
-                QuestionFieldKind::Boolean => 2usize,
-                QuestionFieldKind::SingleSelect | QuestionFieldKind::MultiSelect => {
+            let option_rows = match field.input_type {
+                QuestionFieldType::Boolean => 2usize,
+                QuestionFieldType::SingleSelect | QuestionFieldType::MultiSelect => {
                     field.options.len() + usize::from(field.allow_other)
                 }
-                QuestionFieldKind::Text
-                | QuestionFieldKind::Number
-                | QuestionFieldKind::Integer => 1usize,
+                QuestionFieldType::Text
+                | QuestionFieldType::Number
+                | QuestionFieldType::Integer => 1usize,
             };
 
             cards_height += (136.0 + (option_rows.min(4) as f32) * 44.0).min(330.0);

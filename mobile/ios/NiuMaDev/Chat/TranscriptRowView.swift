@@ -129,7 +129,7 @@ private struct UserMessageRow: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             ForEach(refs) { ref in
-                                Label(ref.relativePath, systemImage: ref.kind == "directory" ? "folder" : "doc")
+                                Label(ref.relativePath, systemImage: ref.referenceType == "directory" ? "folder" : "doc")
                                     .font(.caption2.weight(.medium))
                                     .foregroundStyle(Theme.accent)
                                     .padding(.horizontal, 8)
@@ -503,7 +503,7 @@ private struct ToolCallCard: View {
     }
 
     private var inputLabel: String {
-        tool.toolKind == "execute" ? tr("Command") : tr("Input")
+        tool.toolType == "execute" ? tr("Command") : tr("Input")
     }
 
     private var isRunning: Bool {
@@ -896,7 +896,7 @@ private struct NoticeRowCard: View {
     let notice: NoticePayload
 
     var body: some View {
-        if notice.noticeKind == "context_compacted" {
+        if notice.noticeType == "context_compacted" {
             TranscriptDividerRow(label: tr("Context compacted"))
         } else {
             let accentColor: Color = switch notice.level {
@@ -1223,7 +1223,7 @@ private struct ArtifactCard: View {
     }
 }
 
-private enum EffectiveToolKind {
+private enum EffectiveToolType {
     case read
     case edit
     case delete
@@ -1241,8 +1241,8 @@ private struct ToolDisplayPresentation {
 }
 
 private extension ToolCallPayload {
-    var effectiveKind: EffectiveToolKind {
-        switch toolKind.lowercased() {
+    var effectiveKind: EffectiveToolType {
+        switch toolType.lowercased() {
         case "read":
             return .read
         case "edit":
@@ -1295,7 +1295,7 @@ private extension ToolCallPayload {
         let lineHint = locations.count == 1 ? firstLoc?.line.map { "#L\($0)" } : nil
 
         if let diffs, let firstDiff = diffs.first {
-            let change = firstDiff.changeKind?.lowercased()
+            let change = firstDiff.changeType?.lowercased()
 
             let verb: String = switch change {
             case "added": tr("Created")

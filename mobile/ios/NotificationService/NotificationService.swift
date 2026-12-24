@@ -28,7 +28,7 @@ final class NotificationService: UNNotificationServiceExtension {
             content.threadIdentifier = "\(host)/\(message.chatId)"
             content.userInfo["host"] = host
             content.userInfo["chatId"] = message.chatId
-            content.userInfo["kind"] = message.kind
+            content.userInfo["pushType"] = message.pushType
         }
 
         handler(content)
@@ -46,7 +46,7 @@ struct SealedPush: Decodable {
     let v: Int
     let host: String
     let chatId: String
-    let kind: String
+    let pushType: String
     let title: String
     let body: String
     let at: UInt64

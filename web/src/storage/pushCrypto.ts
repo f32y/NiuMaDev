@@ -1,13 +1,13 @@
 import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
 
-export type RemotePushKind =
+export type RemotePushType =
   | "turn_finished"
   | "turn_failed"
   | "approval_needed"
   | "question_asked"
   | "artifact_review_needed";
 
-export const ALL_REMOTE_PUSH_KINDS: RemotePushKind[] = [
+export const ALL_REMOTE_PUSH_KINDS: RemotePushType[] = [
   "turn_finished",
   "turn_failed",
   "approval_needed",
@@ -19,7 +19,7 @@ export interface RemotePushPayload {
   v: number;
   host: string;
   chatId: string;
-  kind: RemotePushKind;
+  pushType: RemotePushType;
   title: string;
   body: string;
   at: number;

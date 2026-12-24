@@ -103,7 +103,7 @@ pub(super) enum ActiveDialog {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ActiveDialogKind {
+pub(super) enum ActiveDialogType {
     AddWorkspace,
     QuickSearch,
     ResumeSession,
@@ -114,15 +114,15 @@ pub(super) enum ActiveDialogKind {
 }
 
 impl ActiveDialog {
-    pub(super) const fn kind(&self) -> ActiveDialogKind {
+    pub(super) const fn ty(&self) -> ActiveDialogType {
         match self {
-            Self::AddWorkspace => ActiveDialogKind::AddWorkspace,
-            Self::QuickSearch => ActiveDialogKind::QuickSearch,
-            Self::ResumeSession { .. } => ActiveDialogKind::ResumeSession,
-            Self::ProjectHistory(_) => ActiveDialogKind::ProjectHistory,
-            Self::Settings => ActiveDialogKind::Settings,
-            Self::Onboarding(_) => ActiveDialogKind::Onboarding,
-            Self::ImageLightbox(_) => ActiveDialogKind::ImageLightbox,
+            Self::AddWorkspace => ActiveDialogType::AddWorkspace,
+            Self::QuickSearch => ActiveDialogType::QuickSearch,
+            Self::ResumeSession { .. } => ActiveDialogType::ResumeSession,
+            Self::ProjectHistory(_) => ActiveDialogType::ProjectHistory,
+            Self::Settings => ActiveDialogType::Settings,
+            Self::Onboarding(_) => ActiveDialogType::Onboarding,
+            Self::ImageLightbox(_) => ActiveDialogType::ImageLightbox,
         }
     }
 }
@@ -169,31 +169,31 @@ impl ShellOverlayState {
         self.active_dialog.current().map(|(dialog, _)| dialog)
     }
 
-    fn open_dialog_kind(&self) -> Option<ActiveDialogKind> {
+    fn open_dialog_kind(&self) -> Option<ActiveDialogType> {
         self.active_dialog
             .current()
-            .and_then(|(dialog, is_open)| is_open.then_some(dialog.kind()))
+            .and_then(|(dialog, is_open)| is_open.then_some(dialog.ty()))
     }
 
-    fn is_dialog_open(&self, kind: ActiveDialogKind) -> bool {
-        self.open_dialog_kind() == Some(kind)
+    fn is_dialog_open(&self, ty: ActiveDialogType) -> bool {
+        self.open_dialog_kind() == Some(ty)
     }
 
-    fn is_dialog_mounted(&self, kind: ActiveDialogKind) -> bool {
-        self.current_dialog().is_some_and(|d| d.kind() == kind)
+    fn is_dialog_mounted(&self, ty: ActiveDialogType) -> bool {
+        self.current_dialog().is_some_and(|d| d.ty() == ty)
     }
 
     #[cfg(test)]
     pub fn is_add_workspace_open(&self) -> bool {
-        self.is_dialog_open(ActiveDialogKind::AddWorkspace)
+        self.is_dialog_open(ActiveDialogType::AddWorkspace)
     }
 
     pub fn is_quick_search_open(&self) -> bool {
-        self.is_dialog_open(ActiveDialogKind::QuickSearch)
+        self.is_dialog_open(ActiveDialogType::QuickSearch)
     }
 
     pub fn is_resume_session_open(&self) -> bool {
-        self.is_dialog_open(ActiveDialogKind::ResumeSession)
+        self.is_dialog_open(ActiveDialogType::ResumeSession)
     }
 
     pub fn resume_session_workspace_id(&self) -> Option<&WorkspaceId> {
@@ -211,7 +211,7 @@ impl ShellOverlayState {
     }
 
     pub fn is_project_history_open(&self) -> bool {
-        self.is_dialog_open(ActiveDialogKind::ProjectHistory)
+        self.is_dialog_open(ActiveDialogType::ProjectHistory)
     }
 
     pub fn project_history_workspace_id(&self) -> Option<&WorkspaceId> {
@@ -222,11 +222,11 @@ impl ShellOverlayState {
     }
 
     pub fn is_settings_open(&self) -> bool {
-        self.is_dialog_open(ActiveDialogKind::Settings)
+        self.is_dialog_open(ActiveDialogType::Settings)
     }
 
     pub fn is_onboarding_open(&self) -> bool {
-        self.is_dialog_open(ActiveDialogKind::Onboarding)
+        self.is_dialog_open(ActiveDialogType::Onboarding)
     }
 
     pub fn onboarding_mode(&self) -> Option<OnboardingMode> {
@@ -326,7 +326,7 @@ impl ShellOverlayState {
 
     #[cfg(test)]
     pub fn is_image_lightbox_open(&self) -> bool {
-        self.is_dialog_open(ActiveDialogKind::ImageLightbox)
+        self.is_dialog_open(ActiveDialogType::ImageLightbox)
     }
 
     pub fn has_blocking_modal(&self) -> bool {
@@ -334,17 +334,17 @@ impl ShellOverlayState {
     }
 
     pub fn is_image_lightbox_mounted(&self) -> bool {
-        self.is_dialog_mounted(ActiveDialogKind::ImageLightbox)
+        self.is_dialog_mounted(ActiveDialogType::ImageLightbox)
     }
 
     #[cfg(test)]
     pub fn is_quick_search_mounted(&self) -> bool {
-        self.is_dialog_mounted(ActiveDialogKind::QuickSearch)
+        self.is_dialog_mounted(ActiveDialogType::QuickSearch)
     }
 
     #[cfg(test)]
     pub fn is_settings_mounted(&self) -> bool {
-        self.is_dialog_mounted(ActiveDialogKind::Settings)
+        self.is_dialog_mounted(ActiveDialogType::Settings)
     }
 
     pub fn open_add_workspace(&mut self, cx: &mut Context<Self>) {
@@ -394,7 +394,7 @@ impl ShellOverlayState {
     }
 
     pub fn dismiss_onboarding(&mut self, cx: &mut Context<Self>) {
-        if self.is_dialog_mounted(ActiveDialogKind::Onboarding) {
+        if self.is_dialog_mounted(ActiveDialogType::Onboarding) {
             self.active_dialog.close(
                 OverlayMotion::DIALOG_EXIT_DURATION,
                 |state| &mut state.active_dialog,
@@ -440,7 +440,7 @@ impl ShellOverlayState {
     }
 
     pub fn close_non_onboarding_modals(&mut self, cx: &mut Context<Self>) {
-        if !self.is_dialog_mounted(ActiveDialogKind::Onboarding) {
+        if !self.is_dialog_mounted(ActiveDialogType::Onboarding) {
             self.active_dialog.close_immediately(cx);
         }
 
@@ -448,7 +448,7 @@ impl ShellOverlayState {
     }
 
     pub fn dismiss_image_lightbox(&mut self, cx: &mut Context<Self>) {
-        if self.is_dialog_mounted(ActiveDialogKind::ImageLightbox) {
+        if self.is_dialog_mounted(ActiveDialogType::ImageLightbox) {
             self.active_dialog.close(
                 OverlayMotion::DIALOG_EXIT_DURATION,
                 |state| &mut state.active_dialog,
@@ -463,9 +463,9 @@ impl ShellOverlayState {
         close_settings_and_lightbox: bool,
         cx: &mut Context<Self>,
     ) {
-        let should_close_dialog = match self.current_dialog().map(ActiveDialog::kind) {
-            Some(ActiveDialogKind::AddWorkspace | ActiveDialogKind::QuickSearch) => true,
-            Some(ActiveDialogKind::Settings | ActiveDialogKind::ImageLightbox) => {
+        let should_close_dialog = match self.current_dialog().map(ActiveDialog::ty) {
+            Some(ActiveDialogType::AddWorkspace | ActiveDialogType::QuickSearch) => true,
+            Some(ActiveDialogType::Settings | ActiveDialogType::ImageLightbox) => {
                 close_settings_and_lightbox
             }
             _ => false,

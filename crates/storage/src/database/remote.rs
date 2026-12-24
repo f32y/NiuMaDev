@@ -1,5 +1,5 @@
 use nmd_base::id::DeviceId;
-use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushKind};
+use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushType};
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
 
 use super::{DbRead, DbWrite, i64_to_u64, parse_validated_array_json, u64_to_i64};
@@ -100,7 +100,7 @@ fn map_remote_paired_device_row(row: &Row<'_>) -> SqliteResult<StoredRemotePaire
             .as_deref()
             .and_then(RemotePushEnvironment::parse),
         push_key_enc,
-        push_kinds: parse_validated_array_json::<RemotePushKind>(
+        push_types: parse_validated_array_json::<RemotePushType>(
             push_kinds_json.as_deref(),
             "remote_paired_devices.push_kinds_json",
         ),
@@ -267,7 +267,7 @@ impl DbWrite<'_> {
         &mut self,
         device: &StoredRemotePairedDevice,
     ) -> Result<(), StorageError> {
-        let push_kinds_json = serde_json::to_string(&device.push_kinds)?;
+        let push_kinds_json = serde_json::to_string(&device.push_types)?;
 
         let mut statement = self.raw().prepare_cached(
             "INSERT INTO remote_paired_devices (
@@ -338,7 +338,7 @@ impl DbWrite<'_> {
         &mut self,
         update: &RemoteDevicePushUpdate,
     ) -> Result<bool, StorageError> {
-        let push_kinds_json = serde_json::to_string(&update.push_kinds)?;
+        let push_kinds_json = serde_json::to_string(&update.push_types)?;
 
         let mut statement = self.raw().prepare_cached(
             "UPDATE remote_paired_devices

@@ -14,7 +14,7 @@ use nmd_base::path::local_path_to_file_uri;
 use nmd_platform::blocking::spawn_blocking;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::chat::{ChatConfigOption, McpPermissionTarget, SteeringMode, SubagentStatus};
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 use nmd_storage::mcp::{McpKeyValueEntry, McpServerConfig, McpTransportConfig};
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
@@ -777,8 +777,8 @@ impl AgentClient for AcpClient {
                 steering_mode: Some(SteeringMode::CancelRestart),
                 session_policy: Some(
                     driver_for_kind(match self.dialect {
-                        AcpDialect::Antigravity => ProviderKind::Antigravity,
-                        AcpDialect::OpenCode | AcpDialect::Generic => ProviderKind::Acp,
+                        AcpDialect::Antigravity => ProviderType::Antigravity,
+                        AcpDialect::OpenCode | AcpDialect::Generic => ProviderType::Acp,
                     })
                     .default_session_policy(),
                 ),

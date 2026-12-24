@@ -9,7 +9,7 @@ use nmd_base::id::{BackgroundTaskId, TranscriptItemId};
 use nmd_chat_core::truncate_preview_text;
 use nmd_protocol::chat::{
     BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics, FileReference, QueuedPromptItem,
-    ToolCallKind, ToolCallStatus, TranscriptItem, UserMessageItem, ViewOp, ViewSlotPatch,
+    ToolCallStatus, ToolCallType, TranscriptItem, UserMessageItem, ViewOp, ViewSlotPatch,
     derive_last_chat_activity_at_ms, transcript_item_activity_at_ms,
 };
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
@@ -1581,10 +1581,10 @@ impl ChatView {
 
                                         if tool.status == ToolCallStatus::Completed
                                             && !matches!(
-                                                tool.tool_kind,
-                                                ToolCallKind::Read
-                                                    | ToolCallKind::Search
-                                                    | ToolCallKind::Think
+                                                tool.tool_type,
+                                                ToolCallType::Read
+                                                    | ToolCallType::Search
+                                                    | ToolCallType::Think
                                             )
                                         {
                                             media_may_have_changed = true;

@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::chat::{ChatBackendMeta, ContextUsage, PlanStep};
-use nmd_protocol::provider::ProviderKind;
-use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
+use nmd_protocol::provider::ProviderType;
+use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params, params_from_iter};
 use tracing::warn;
@@ -80,7 +80,7 @@ fn map_chat_row(row: &Row<'_>) -> SqliteResult<ChatRecord> {
         provider_id: provider_id
             .filter(|value| !value.is_empty())
             .map(ProviderId::from),
-        provider_kind: ProviderKind::parse(&provider_kind_raw).unwrap_or(ProviderKind::Acp),
+        provider_type: ProviderType::parse(&provider_kind_raw).unwrap_or(ProviderType::Acp),
         external_chat_id: ExternalChatId::from(external_chat_id),
         cwd,
         title,
@@ -88,7 +88,7 @@ fn map_chat_row(row: &Row<'_>) -> SqliteResult<ChatRecord> {
         lifecycle: ChatLifecycle::parse(&lifecycle),
         hibernated: hibernated != 0,
         pinned: pinned != 0,
-        chat_kind: ChatKind::parse(chat_kind.as_deref()),
+        chat_type: ChatType::parse(chat_kind.as_deref()),
         parent_chat_id: parent_chat_id.map(ChatId::from),
         forked_from_turn: forked_from_turn.map(|value| value.max(0) as u32),
         forked_from_item_id: forked_from_item_id.map(TranscriptItemId::from),
@@ -121,9 +121,9 @@ impl DbRead<'_> {
             clauses.push("lifecycle = 'open'".to_string());
         }
 
-        if let Some(chat_kind) = filter.chat_kind {
+        if let Some(chat_type) = filter.chat_type {
             clauses.push("chat_kind = ?".to_string());
-            values.push(SqlValue::Text(chat_kind.as_str().to_string()));
+            values.push(SqlValue::Text(chat_type.as_str().to_string()));
         }
 
         if let Some(parent_chat_id) = &filter.parent_chat_id {
@@ -193,7 +193,7 @@ impl DbRead<'_> {
 
     pub fn find_chat_by_external_id(
         &self,
-        provider_kind: ProviderKind,
+        provider_kind: ProviderType,
         external_chat_id: &ExternalChatId,
     ) -> Result<Option<ChatRecord>, StorageError> {
         let sql = format!(
@@ -224,7 +224,7 @@ impl DbRead<'_> {
 
     pub fn list_deleted_tombstones(
         &self,
-    ) -> Result<HashSet<(ProviderKind, ExternalChatId)>, StorageError> {
+    ) -> Result<HashSet<(ProviderType, ExternalChatId)>, StorageError> {
         let mut statement = self
             .raw()
             .prepare_cached("SELECT provider_kind, external_chat_id FROM deleted_chats")?;
@@ -234,7 +234,7 @@ impl DbRead<'_> {
             let external_id: String = row.get(1)?;
 
             Ok((
-                ProviderKind::parse(&kind_raw).unwrap_or(ProviderKind::Acp),
+                ProviderType::parse(&kind_raw).unwrap_or(ProviderType::Acp),
                 ExternalChatId::from(external_id),
             ))
         })?;
@@ -245,7 +245,7 @@ impl DbRead<'_> {
 
     pub fn is_chat_deleted(
         &self,
-        provider_kind: ProviderKind,
+        provider_kind: ProviderType,
         external_chat_id: &ExternalChatId,
     ) -> Result<bool, StorageError> {
         let mut statement = self.raw().prepare_cached(
@@ -320,7 +320,7 @@ impl DbWrite<'_> {
             record.chat_id.as_str(),
             record.workspace_id.as_str(),
             record.provider_id.as_deref(),
-            record.provider_kind.as_str(),
+            record.provider_type.as_str(),
             record.external_chat_id.as_str(),
             record.cwd,
             record.title,
@@ -328,7 +328,7 @@ impl DbWrite<'_> {
             record.lifecycle.as_str(),
             i64::from(record.hibernated),
             i64::from(record.pinned),
-            record.chat_kind.as_str(),
+            record.chat_type.as_str(),
             record.parent_chat_id.as_deref(),
             record.forked_from_turn.map(i64::from),
             record.forked_from_item_id.as_deref(),
@@ -424,7 +424,7 @@ impl DbWrite<'_> {
             push_set!("pinned", SqlValue::Integer(i64::from(v)));
         }
 
-        if let Some(v) = patch.chat_kind {
+        if let Some(v) = patch.chat_type {
             push_set!("chat_kind", SqlValue::Text(v.as_str().to_string()));
         }
 
@@ -630,8 +630,8 @@ impl DbWrite<'_> {
 
         let provider_kind = existing
             .as_ref()
-            .map(|row| row.provider_kind)
-            .or(options.provider_kind);
+            .map(|row| row.provider_type)
+            .or(options.provider_type);
 
         let external_chat_id = existing
             .as_ref()
@@ -674,7 +674,7 @@ impl DbWrite<'_> {
 
     pub fn clear_deleted_tombstone(
         &mut self,
-        provider_kind: ProviderKind,
+        provider_kind: ProviderType,
         external_chat_id: &ExternalChatId,
     ) -> Result<(), StorageError> {
         let mut statement = self.raw().prepare_cached(

@@ -13,7 +13,7 @@ function makeChat(overrides: Partial<RemoteChatSummary> = {}): RemoteChatSummary
     providerId: "claude",
     title: "Test chat",
     lifecycle: "open",
-    kind: "main",
+    chatType: "main",
     phase: "ready",
     isHibernated: false,
     hasPendingPermission: false,
@@ -34,10 +34,10 @@ function makeChat(overrides: Partial<RemoteChatSummary> = {}): RemoteChatSummary
 
 describe("remote chat visibility filters", () => {
   it("keeps open and archived main chats while excluding closed and side chats", () => {
-    expect(isRemoteVisibleChat(makeChat({ lifecycle: "open", kind: "main" }))).toBe(true);
-    expect(isRemoteVisibleChat(makeChat({ lifecycle: "archived", kind: "main" }))).toBe(true);
-    expect(isRemoteVisibleChat(makeChat({ lifecycle: "closed", kind: "main" }))).toBe(false);
-    expect(isRemoteVisibleChat(makeChat({ lifecycle: "open", kind: "side" }))).toBe(false);
+    expect(isRemoteVisibleChat(makeChat({ lifecycle: "open", chatType: "main" }))).toBe(true);
+    expect(isRemoteVisibleChat(makeChat({ lifecycle: "archived", chatType: "main" }))).toBe(true);
+    expect(isRemoteVisibleChat(makeChat({ lifecycle: "closed", chatType: "main" }))).toBe(false);
+    expect(isRemoteVisibleChat(makeChat({ lifecycle: "open", chatType: "side" }))).toBe(false);
   });
 
   it("only allows open main chats in feed entries", () => {
@@ -48,16 +48,16 @@ describe("remote chat visibility filters", () => {
       bucket: "earlier",
     });
 
-    expect(isRemoteVisibleFeedEntry(makeEntry(makeChat({ lifecycle: "open", kind: "main" })))).toBe(
+    expect(isRemoteVisibleFeedEntry(makeEntry(makeChat({ lifecycle: "open", chatType: "main" })))).toBe(
       true,
     );
     expect(
-      isRemoteVisibleFeedEntry(makeEntry(makeChat({ lifecycle: "archived", kind: "main" }))),
+      isRemoteVisibleFeedEntry(makeEntry(makeChat({ lifecycle: "archived", chatType: "main" }))),
     ).toBe(false);
     expect(
-      isRemoteVisibleFeedEntry(makeEntry(makeChat({ lifecycle: "closed", kind: "main" }))),
+      isRemoteVisibleFeedEntry(makeEntry(makeChat({ lifecycle: "closed", chatType: "main" }))),
     ).toBe(false);
-    expect(isRemoteVisibleFeedEntry(makeEntry(makeChat({ lifecycle: "open", kind: "side" })))).toBe(
+    expect(isRemoteVisibleFeedEntry(makeEntry(makeChat({ lifecycle: "open", chatType: "side" })))).toBe(
       false,
     );
   });

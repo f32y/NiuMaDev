@@ -1,6 +1,6 @@
 //! Unit tests for chat protocol types, outline previews, question folding, and HTML render parsing.
 
-use super::{PlanStep, PlanStepStatus, SlashCommand, SlashCommandKind, has_active_plan};
+use super::{PlanStep, PlanStepStatus, SlashCommand, SlashCommandType, has_active_plan};
 
 #[test]
 fn slash_command_serde_roundtrip_and_legacy_defaults() {
@@ -10,7 +10,7 @@ fn slash_command_serde_roundtrip_and_legacy_defaults() {
 
     assert_eq!(legacy.name, "compact");
     assert_eq!(legacy.description, "Summarize conversation");
-    assert_eq!(legacy.kind, SlashCommandKind::Command);
+    assert_eq!(legacy.command_type, SlashCommandType::Command);
     assert_eq!(legacy.argument_hint, None);
     assert_eq!(legacy.path, None);
 
@@ -23,7 +23,7 @@ fn slash_command_serde_roundtrip_and_legacy_defaults() {
 
     let encoded = serde_json::to_value(&skill).expect("serialize skill");
 
-    assert_eq!(encoded["kind"], "skill");
+    assert_eq!(encoded["commandType"], "skill");
     assert_eq!(encoded["argumentHint"], "<pr-number>");
     assert_eq!(encoded["path"], "/skills/review-pr/SKILL.md");
 

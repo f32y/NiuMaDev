@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::{env, fs, io, process};
 
-use nmd_protocol::provider::{DiscoveredProviderModel, ProviderApiProtocol, ProviderKind};
+use nmd_protocol::provider::{DiscoveredProviderModel, ProviderApiProtocol, ProviderType};
 use nmd_storage::mcp::{McpServerConfig, McpTransportConfig};
 use nmd_storage::provider::{ProviderConfig, ProviderModelSettings};
 use sha2::{Digest, Sha256};
@@ -487,7 +487,7 @@ pub fn build_dsh_custom_endpoint_patch(
     env_overrides: &BTreeMap<String, String>,
     discovered_models: &[DiscoveredProviderModel],
 ) -> Option<DshCustomEndpointPatch> {
-    if provider.kind() != ProviderKind::Dsh || !provider_has_custom_endpoint(provider) {
+    if provider.ty() != ProviderType::Dsh || !provider_has_custom_endpoint(provider) {
         return None;
     }
 
@@ -947,7 +947,7 @@ fn yaml_quote(value: &str) -> String {
 
 #[cfg(test)]
 mod command_line_tests {
-    use nmd_protocol::chat::SlashCommandKind;
+    use nmd_protocol::chat::SlashCommandType;
     use serde_json::json;
 
     use super::super::{
@@ -1039,11 +1039,11 @@ mod command_line_tests {
 
         assert_eq!(normalized.len(), 2);
         assert_eq!(normalized[0].name, "compact");
-        assert_eq!(normalized[0].kind, SlashCommandKind::Command);
+        assert_eq!(normalized[0].command_type, SlashCommandType::Command);
         assert_eq!(normalized[0].argument_hint.as_deref(), Some("[focus]"));
 
         assert_eq!(normalized[1].name, "review-diff");
-        assert_eq!(normalized[1].kind, SlashCommandKind::Skill);
+        assert_eq!(normalized[1].command_type, SlashCommandType::Skill);
         assert_eq!(
             normalized[1].path.as_deref(),
             Some("/skills/review-diff/SKILL.md")

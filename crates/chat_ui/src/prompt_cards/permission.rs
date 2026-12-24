@@ -9,7 +9,7 @@ use gpui::{
 use nmd_i18n::tr;
 use nmd_protocol::chat::{
     MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, PermissionDecision,
-    PermissionOptionKind, PermissionPrompt,
+    PermissionOptionType, PermissionPrompt,
 };
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, ScrollArea, UiSize,
@@ -294,10 +294,10 @@ pub fn render_permission_card(
         .size(UiSize::Sm)
         .disabled(submitting);
 
-        btn = match option.kind {
-            PermissionOptionKind::AllowOnce => btn.primary(),
-            PermissionOptionKind::AllowAlways | PermissionOptionKind::Other => btn.secondary(),
-            PermissionOptionKind::RejectOnce | PermissionOptionKind::RejectAlways => btn.danger(),
+        btn = match option.option_type {
+            PermissionOptionType::AllowOnce => btn.primary(),
+            PermissionOptionType::AllowAlways | PermissionOptionType::Other => btn.secondary(),
+            PermissionOptionType::RejectOnce | PermissionOptionType::RejectAlways => btn.danger(),
         };
 
         let selector_id = option.option_id.clone();

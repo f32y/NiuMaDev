@@ -2,12 +2,12 @@ use std::collections::BTreeMap;
 
 use nmd_base::id::{ChatId, DeviceId, ProviderId, WorkspaceId};
 use nmd_protocol::chat::{ChatPhase, RewindScope};
-use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
+use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_remote_core::protocol::{
     ArtifactReviewAction, PromptSubmitIntent, REMOTE_PAIRING_SCHEME, REMOTE_PROTOCOL_MAJOR,
     REMOTE_PUSH_PAYLOAD_VERSION, RemoteChatSummary, RemoteClientHello, RemoteCommand,
     RemoteControlMessage, RemoteDevicePlatform, RemoteError, RemoteErrorCode, RemoteEvent,
-    RemoteHostHello, RemotePushKind, RemotePushPayload, RemoteResponseResult, UrlElicitationAction,
+    RemoteHostHello, RemotePushPayload, RemotePushType, RemoteResponseResult, UrlElicitationAction,
     is_valid_remote_device_id,
 };
 use serde_json::{Value, json};
@@ -60,7 +60,7 @@ fn v3_remote_hello_and_push_round_trip() {
         v: REMOTE_PUSH_PAYLOAD_VERSION,
         host: DeviceId::from("0123456789abcdef"),
         chat_id: ChatId::from("chat-99"),
-        kind: RemotePushKind::ArtifactReviewNeeded,
+        push_type: RemotePushType::ArtifactReviewNeeded,
         title: "Plan ready".to_string(),
         body: "Review migration plan".to_string(),
         at: 1_750_000_001_000,
@@ -70,7 +70,7 @@ fn v3_remote_hello_and_push_round_trip() {
 
     assert_eq!(push_json["v"], 3);
     assert_eq!(push_json["chatId"], "chat-99");
-    assert_eq!(push_json["kind"], "artifact_review_needed");
+    assert_eq!(push_json["pushType"], "artifact_review_needed");
 
     let decoded_push: RemotePushPayload = serde_json::from_value(push_json).unwrap();
 
@@ -150,7 +150,7 @@ fn v3_remote_control_messages_round_trip() {
         title: "Build iOS".to_string(),
         custom_title: None,
         lifecycle: ChatLifecycle::Open,
-        kind: ChatKind::Main,
+        chat_type: ChatType::Main,
         parent_chat_id: None,
         phase: ChatPhase::Prompting,
         is_hibernated: false,
@@ -188,10 +188,10 @@ fn v3_remote_control_messages_round_trip() {
 #[test]
 fn quota_remote_commands_and_events_round_trip() {
     use nmd_base::id::ProviderId;
-    use nmd_protocol::provider::ProviderKind;
+    use nmd_protocol::provider::ProviderType;
     use nmd_protocol::quota::{
         ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus, QuotaWindow,
-        QuotaWindowKind,
+        QuotaWindowType,
     };
 
     let cmds = [
@@ -220,14 +220,14 @@ fn quota_remote_commands_and_events_round_trip() {
 
     let snap = ProviderQuotaSnapshot {
         provider_id: ProviderId::from("codex"),
-        kind: ProviderKind::Codex,
+        provider_type: ProviderType::Codex,
         status: ProviderQuotaStatus::Ok,
         source: Some(ProviderQuotaSource::Rpc),
         plan_type: Some("pro".to_string()),
         email: Some("dev@example.com".to_string()),
         windows: vec![QuotaWindow {
             id: "primary".to_string(),
-            kind: QuotaWindowKind::Session,
+            window_type: QuotaWindowType::Session,
             label: "Session".to_string(),
             group: None,
             group_description: None,

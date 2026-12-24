@@ -7,17 +7,17 @@ use nmd_base::id::{
     WorkspaceId,
 };
 use nmd_protocol::chat::{
-    AssistantMessageItem, BackgroundTask, BackgroundTaskItem, BackgroundTaskKind,
-    BackgroundTaskStatus, BlobRef, ChatBackendMeta, ChatTurnMetrics, ContextUsage, FileReference,
-    FileReferenceKind, HtmlRenderRef, PendingNativeFork, PlanStep, PlanStepPriority,
+    AssistantMessageItem, BackgroundTask, BackgroundTaskItem, BackgroundTaskStatus,
+    BackgroundTaskType, BlobRef, ChatBackendMeta, ChatTurnMetrics, ContextUsage, FileReference,
+    FileReferenceType, HtmlRenderRef, PendingNativeFork, PlanStep, PlanStepPriority,
     PlanStepStatus, StoredComposerDraft, SubagentItem, SubagentStatus, SubagentSummary,
-    ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem, TurnCheckpointRecord,
+    ToolCallItem, ToolCallStatus, ToolCallType, TranscriptItem, TurnCheckpointRecord,
     UserMessageItem,
 };
-use nmd_protocol::provider::{DiscoveredProviderModel, ProviderKind};
-use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushKind};
+use nmd_protocol::provider::{DiscoveredProviderModel, ProviderType};
+use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushType};
 use nmd_protocol::trust::{RepoScriptFileDigest, WorkspaceTrustPolicy};
-use nmd_protocol::workspace::{ChatKind, ChatLifecycle, ExternalChatSource};
+use nmd_protocol::workspace::{ChatLifecycle, ChatType, ExternalChatSource};
 use nmd_storage::mcp::{
     McpKeyValueEntry, McpManagedLaunch, McpServerConfig, McpServerScope, McpTransportConfig,
 };
@@ -110,7 +110,7 @@ fn make_chat(id: &str, ws_id: &str, provider_id: Option<&str>) -> ChatRecord {
         chat_id: ChatId::from(id),
         workspace_id: WorkspaceId::from(ws_id),
         provider_id: provider_id.map(ProviderId::from),
-        provider_kind: ProviderKind::Claude,
+        provider_type: ProviderType::Claude,
         external_chat_id: ExternalChatId::from(format!("ext-{id}")),
         cwd: "/repo".to_string(),
         title: "Test chat".to_string(),
@@ -118,7 +118,7 @@ fn make_chat(id: &str, ws_id: &str, provider_id: Option<&str>) -> ChatRecord {
         lifecycle: ChatLifecycle::Open,
         hibernated: false,
         pinned: false,
-        chat_kind: ChatKind::Main,
+        chat_type: ChatType::Main,
         parent_chat_id: None,
         forked_from_turn: None,
         forked_from_item_id: None,
@@ -470,7 +470,7 @@ fn transcript_media_refs_sparse_cursor_pagination_and_rewind_truncation() {
                 tool_call_id: ToolCallId::from("tc-1"),
                 name: "html_render".to_string(),
                 title: "Chart".to_string(),
-                tool_kind: ToolCallKind::Other,
+                tool_type: ToolCallType::Other,
                 status: ToolCallStatus::Completed,
                 locations: vec![],
                 diffs: None,
@@ -533,7 +533,7 @@ fn transcript_media_refs_sparse_cursor_pagination_and_rewind_truncation() {
             references: vec![FileReference {
                 relative_path: "src/lib.rs".to_string(),
                 absolute_path: "/repo/tr/src/lib.rs".to_string(),
-                kind: FileReferenceKind::File,
+                reference_type: FileReferenceType::File,
             }],
         };
 
@@ -647,7 +647,7 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
 
         let mut source = make_chat("chat-src", "ws-fork", Some("codex"));
 
-        source.provider_kind = ProviderKind::Codex;
+        source.provider_type = ProviderType::Codex;
 
         source.backend_meta.turn_checkpoints.insert(
             1,
@@ -751,7 +751,7 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
             task_id: bg_id.clone(),
             group_id: "bg-g1".to_string(),
             turn: 1,
-            task_kind: BackgroundTaskKind::Command,
+            task_type: BackgroundTaskType::Command,
             label: "cargo test".to_string(),
             command: Some("cargo test".to_string()),
             cwd: Some("/repo/fork".to_string()),
@@ -808,7 +808,7 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
                     turn: 1,
                     task_id: bg_id,
                     group_id: "bg-g1".to_string(),
-                    task_kind: BackgroundTaskKind::Command,
+                    task_type: BackgroundTaskType::Command,
                     label: "cargo test".to_string(),
                     command: Some("cargo test".to_string()),
                     cwd: Some("/repo/fork".to_string()),
@@ -835,14 +835,14 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
 
         let mut forked = make_chat("chat-fork", "ws-fork", Some("codex"));
 
-        forked.provider_kind = ProviderKind::Codex;
+        forked.provider_type = ProviderType::Codex;
         forked.parent_chat_id = Some(source.chat_id.clone());
 
         forked.backend_meta.pending_native_fork = Some(PendingNativeFork {
             source_chat_id: source.chat_id.as_str().to_string(),
             source_external_chat_id: source.external_chat_id.as_str().to_string(),
             source_provider_id: "codex".to_string(),
-            source_provider_kind: ProviderKind::Codex,
+            source_provider_type: ProviderType::Codex,
             source_total_items: 2,
             source_last_item_id: Some("item-bg".to_string()),
         });
@@ -872,7 +872,7 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
         );
         assert!(
             db.read()
-                .is_chat_deleted(ProviderKind::Codex, &source.external_chat_id)
+                .is_chat_deleted(ProviderType::Codex, &source.external_chat_id)
                 .unwrap()
         );
         assert_eq!(
@@ -953,7 +953,7 @@ fn repo_trust_external_cache_and_remote_tables_roundtrip() {
         let cache = ExternalChatCacheRecord {
             file_path: "/home/dev/.claude/projects/chat.jsonl".to_string(),
             source: ExternalChatSource::Claude,
-            provider_kind: ProviderKind::Claude,
+            provider_type: ProviderType::Claude,
             external_chat_id: ExternalChatId::from("ext-claude-1"),
             mtime_ms: 1000,
             size_bytes: 2048,
@@ -973,7 +973,7 @@ fn repo_trust_external_cache_and_remote_tables_roundtrip() {
         assert_eq!(
             db.read()
                 .find_external_chat_cache_by_external_id(
-                    ProviderKind::Claude,
+                    ProviderType::Claude,
                     &cache.external_chat_id
                 )
                 .unwrap(),
@@ -1020,7 +1020,7 @@ fn repo_trust_external_cache_and_remote_tables_roundtrip() {
             push_token: None,
             push_environment: None,
             push_key_enc: None,
-            push_kinds: Vec::new(),
+            push_types: Vec::new(),
         };
 
         db.upsert_remote_paired_device(&web_device).unwrap();
@@ -1047,7 +1047,7 @@ fn repo_trust_external_cache_and_remote_tables_roundtrip() {
             push_token: None,
             push_environment: Some(RemotePushEnvironment::Production),
             push_key_enc: None,
-            push_kinds: vec![RemotePushKind::TurnFinished],
+            push_types: vec![RemotePushType::TurnFinished],
         };
 
         db.upsert_remote_paired_device(&device).unwrap();
@@ -1093,9 +1093,9 @@ fn repo_trust_external_cache_and_remote_tables_roundtrip() {
                 push_token: Some("tok".to_string()),
                 push_environment: Some(RemotePushEnvironment::Sandbox),
                 push_key_enc: Some(vec![9, 8, 7]),
-                push_kinds: vec![
-                    RemotePushKind::ApprovalNeeded,
-                    RemotePushKind::ArtifactReviewNeeded,
+                push_types: vec![
+                    RemotePushType::ApprovalNeeded,
+                    RemotePushType::ArtifactReviewNeeded,
                 ],
             })
             .unwrap()
@@ -1410,7 +1410,7 @@ fn upgrades_v1_through_v8_preserving_subagent_children_and_fk_integrity() {
                 push_token: None,
                 push_environment: None,
                 push_key_enc: None,
-                push_kinds: Vec::new(),
+                push_types: Vec::new(),
             })?;
 
             Ok(())

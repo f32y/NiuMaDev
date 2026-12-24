@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use nmd_base::id::ProviderId;
 use serde::{Deserialize, Serialize};
 
-use crate::provider::ProviderKind;
+use crate::provider::ProviderType;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -17,14 +17,14 @@ pub enum QuotaDisplayMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum QuotaWindowKind {
+pub enum QuotaWindowType {
     Session,
     Weekly,
     Monthly,
     Other,
 }
 
-impl QuotaWindowKind {
+impl QuotaWindowType {
     const fn sort_rank(self) -> u8 {
         match self {
             Self::Session => 0,
@@ -48,7 +48,7 @@ impl QuotaWindowKind {
 #[serde(rename_all = "camelCase")]
 pub struct QuotaWindow {
     pub id: String,
-    pub kind: QuotaWindowKind,
+    pub window_type: QuotaWindowType,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
@@ -166,7 +166,7 @@ impl ProviderQuotaSource {
 #[serde(rename_all = "camelCase")]
 pub struct ProviderQuotaSnapshot {
     pub provider_id: ProviderId,
-    pub kind: ProviderKind,
+    pub provider_type: ProviderType,
     pub status: ProviderQuotaStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<ProviderQuotaSource>,
@@ -198,10 +198,10 @@ impl ProviderQuotaSnapshot {
                 .is_some_and(QuotaExtraUsage::is_enabled)
     }
 
-    pub fn idle(provider_id: ProviderId, kind: ProviderKind) -> Self {
+    pub fn idle(provider_id: ProviderId, ty: ProviderType) -> Self {
         Self {
             provider_id,
-            kind,
+            provider_type: ty,
             status: ProviderQuotaStatus::Idle,
             source: None,
             plan_type: None,
@@ -218,7 +218,7 @@ impl ProviderQuotaSnapshot {
 
     pub fn unavailable(
         provider_id: ProviderId,
-        kind: ProviderKind,
+        ty: ProviderType,
         source: Option<ProviderQuotaSource>,
         plan_type: Option<String>,
         email: Option<String>,
@@ -227,7 +227,7 @@ impl ProviderQuotaSnapshot {
     ) -> Self {
         Self {
             provider_id,
-            kind,
+            provider_type: ty,
             status: ProviderQuotaStatus::Unavailable,
             source,
             plan_type,
@@ -264,10 +264,10 @@ pub enum QuotaHealthTone {
     Danger,
 }
 
-pub const fn is_quota_supported_kind(kind: ProviderKind) -> bool {
+pub const fn is_quota_supported_kind(ty: ProviderType) -> bool {
     matches!(
-        kind,
-        ProviderKind::Antigravity | ProviderKind::Claude | ProviderKind::Codex
+        ty,
+        ProviderType::Antigravity | ProviderType::Claude | ProviderType::Codex
     )
 }
 
@@ -327,7 +327,7 @@ pub fn sort_quota_windows(windows: &mut [QuotaWindow]) {
 
         a_group
             .cmp(&b_group)
-            .then_with(|| a.kind.sort_rank().cmp(&b.kind.sort_rank()))
+            .then_with(|| a.window_type.sort_rank().cmp(&b.window_type.sort_rank()))
             .then_with(|| a.id.cmp(&b.id))
     });
 }
@@ -363,7 +363,7 @@ pub fn merge_quota_windows(
 
             QuotaWindow {
                 id: incoming.id.clone(),
-                kind: incoming.kind,
+                window_type: incoming.window_type,
                 label: incoming.label.clone(),
                 group: incoming.group.clone().or_else(|| prev.group.clone()),
                 group_description: incoming
@@ -377,7 +377,7 @@ pub fn merge_quota_windows(
         } else {
             QuotaWindow {
                 id: incoming.id.clone(),
-                kind: incoming.kind,
+                window_type: incoming.window_type,
                 label: incoming.label.clone(),
                 group: incoming.group.clone(),
                 group_description: incoming.group_description.clone(),
@@ -457,14 +457,14 @@ mod tests {
 
     fn sample_window(
         id: &str,
-        kind: QuotaWindowKind,
+        ty: QuotaWindowType,
         used_percent: f64,
         resets_at_ms: Option<u64>,
         duration_mins: Option<u32>,
     ) -> QuotaWindow {
         QuotaWindow {
             id: id.to_string(),
-            kind,
+            window_type: ty,
             label: id.to_string(),
             group: None,
             group_description: None,
@@ -491,7 +491,7 @@ mod tests {
     fn merge_windows_preserves_missing_metadata_and_detects_noop() {
         let initial = vec![sample_window(
             "five_hour",
-            QuotaWindowKind::Session,
+            QuotaWindowType::Session,
             20.0,
             Some(1_750_005_000_000),
             Some(300),
@@ -501,7 +501,7 @@ mod tests {
             &initial,
             &[sample_window(
                 "five_hour",
-                QuotaWindowKind::Session,
+                QuotaWindowType::Session,
                 20.0,
                 None,
                 None,
@@ -516,7 +516,7 @@ mod tests {
             &initial,
             &[sample_window(
                 "five_hour",
-                QuotaWindowKind::Session,
+                QuotaWindowType::Session,
                 42.5,
                 None,
                 None,
@@ -536,7 +536,7 @@ mod tests {
         let ahead = compute_quota_pace(
             &sample_window(
                 "five_hour",
-                QuotaWindowKind::Session,
+                QuotaWindowType::Session,
                 70.0,
                 Some(now_ms + half_window),
                 Some(300),
@@ -552,7 +552,7 @@ mod tests {
         let on = compute_quota_pace(
             &sample_window(
                 "five_hour",
-                QuotaWindowKind::Session,
+                QuotaWindowType::Session,
                 55.0,
                 Some(now_ms + half_window),
                 Some(300),
@@ -566,7 +566,7 @@ mod tests {
         let under = compute_quota_pace(
             &sample_window(
                 "five_hour",
-                QuotaWindowKind::Session,
+                QuotaWindowType::Session,
                 30.0,
                 Some(now_ms + half_window),
                 Some(300),
@@ -581,7 +581,7 @@ mod tests {
             compute_quota_pace(
                 &sample_window(
                     "five_hour",
-                    QuotaWindowKind::Session,
+                    QuotaWindowType::Session,
                     30.0,
                     Some(now_ms),
                     Some(300),
@@ -597,15 +597,15 @@ mod tests {
         let mut windows = vec![
             QuotaWindow {
                 group: Some("Model B".to_string()),
-                ..sample_window("b-week", QuotaWindowKind::Weekly, 10.0, None, None)
+                ..sample_window("b-week", QuotaWindowType::Weekly, 10.0, None, None)
             },
             QuotaWindow {
                 group: Some("Model A".to_string()),
-                ..sample_window("a-week", QuotaWindowKind::Weekly, 10.0, None, None)
+                ..sample_window("a-week", QuotaWindowType::Weekly, 10.0, None, None)
             },
             QuotaWindow {
                 group: Some("Model B".to_string()),
-                ..sample_window("b-5h", QuotaWindowKind::Session, 10.0, None, None)
+                ..sample_window("b-5h", QuotaWindowType::Session, 10.0, None, None)
             },
         ];
 

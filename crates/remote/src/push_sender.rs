@@ -8,7 +8,7 @@ use nmd_base::id::DeviceId;
 use nmd_chat::host_events::{HostAttentionEvent, HostEvent};
 use nmd_chat::runtime::ChatRuntime;
 use nmd_protocol::remote::{MobilePushQuietHours, format_time_of_day};
-use nmd_remote_core::protocol::RemotePushKind;
+use nmd_remote_core::protocol::RemotePushType;
 use nmd_remote_core::{build_bounded_push_payload, derive_collapse_id, seal_push_payload};
 use nmd_storage::records::RemoteDevicePushUpdate;
 use reqwest::Client;
@@ -141,7 +141,7 @@ async fn dispatch_attention_at(
     day_index_from_monday: u8,
     minute_of_day: u16,
 ) {
-    let push_kind: RemotePushKind = event.kind.into();
+    let push_kind: RemotePushType = event.ty.into();
     let chat_id_for_log = event.chat_id.clone();
 
     let cipher = Arc::clone(runtime.cipher());
@@ -232,7 +232,7 @@ async fn dispatch_attention_at(
     let collapse = derive_collapse_id(&event.chat_id);
 
     for device in devices {
-        if !device.push_kinds.contains(&push_kind) {
+        if !device.push_types.contains(&push_kind) {
             continue;
         }
 
@@ -344,17 +344,17 @@ async fn dispatch_attention_at(
     }
 }
 
-fn resolve_push_body(kind: RemotePushKind, raw_body: &str, show_output_preview: bool) -> &str {
+fn resolve_push_body(ty: RemotePushType, raw_body: &str, show_output_preview: bool) -> &str {
     if show_output_preview {
         return raw_body;
     }
 
-    match kind {
-        RemotePushKind::TurnFinished => "Turn completed",
-        RemotePushKind::TurnFailed => "Turn failed",
-        RemotePushKind::ApprovalNeeded => "Approval needed",
-        RemotePushKind::QuestionAsked => "Question asked",
-        RemotePushKind::ArtifactReviewNeeded => "Review ready",
+    match ty {
+        RemotePushType::TurnFinished => "Turn completed",
+        RemotePushType::TurnFailed => "Turn failed",
+        RemotePushType::ApprovalNeeded => "Approval needed",
+        RemotePushType::QuestionAsked => "Question asked",
+        RemotePushType::ArtifactReviewNeeded => "Review ready",
     }
 }
 
@@ -408,7 +408,7 @@ async fn clear_invalid_push_registration(runtime: &ChatRuntime, device_id: &Devi
                 push_token: None,
                 push_environment: None,
                 push_key_enc: None,
-                push_kinds: Vec::new(),
+                push_types: Vec::new(),
             })
         })
         .await;
@@ -454,19 +454,19 @@ mod tests {
     #[test]
     fn resolve_push_body_hides_harness_output_when_preview_disabled() {
         assert_eq!(
-            resolve_push_body(RemotePushKind::TurnFinished, "Secret output", true),
+            resolve_push_body(RemotePushType::TurnFinished, "Secret output", true),
             "Secret output"
         );
         assert_eq!(
-            resolve_push_body(RemotePushKind::TurnFinished, "Secret output", false),
+            resolve_push_body(RemotePushType::TurnFinished, "Secret output", false),
             "Turn completed"
         );
         assert_eq!(
-            resolve_push_body(RemotePushKind::ApprovalNeeded, "rm -rf /tmp/a", false),
+            resolve_push_body(RemotePushType::ApprovalNeeded, "rm -rf /tmp/a", false),
             "Approval needed"
         );
         assert_eq!(
-            resolve_push_body(RemotePushKind::QuestionAsked, "Deploy to prod?", false),
+            resolve_push_body(RemotePushType::QuestionAsked, "Deploy to prod?", false),
             "Question asked"
         );
     }
@@ -474,7 +474,7 @@ mod tests {
     #[tokio::test]
     async fn dispatch_attention_skips_during_quiet_hours_and_sends_outside() {
         use nmd_base::id::{ChatId, WorkspaceId};
-        use nmd_chat::host_events::HostAttentionKind;
+        use nmd_chat::host_events::HostAttentionType;
         use nmd_chat::runtime::ChatRuntimeConfig;
         use nmd_protocol::remote::{
             MobilePushQuietHoursPatch, QUIET_HOURS_WEEKDAYS_WORKDAYS, RemoteDevicePlatform,
@@ -568,7 +568,7 @@ mod tests {
                     push_token: Some("tok".to_string()),
                     push_environment: Some(RemotePushEnvironment::Production),
                     push_key_enc: Some(enc_key),
-                    push_kinds: vec![RemotePushKind::TurnFinished],
+                    push_types: vec![RemotePushType::TurnFinished],
                 })?;
 
                 db.patch_preferences(
@@ -598,7 +598,7 @@ mod tests {
             chat_id: ChatId::from("chat-1"),
             workspace_id: WorkspaceId::from("ws-1"),
             chat_title: "Chat 1".to_string(),
-            kind: HostAttentionKind::TurnFinished,
+            ty: HostAttentionType::TurnFinished,
             title: "Build done".to_string(),
             body: "All green".to_string(),
             at_ms: 100,

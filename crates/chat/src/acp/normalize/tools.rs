@@ -4,7 +4,7 @@ use nmd_base::format::{collapse_whitespace, truncate_chars_bounded};
 use nmd_base::id::ToolCallId;
 use nmd_base::path::normalize_local_path;
 use nmd_chat_core::{extract_focus_label_from_value, normalize_focus_label_text};
-use nmd_protocol::chat::{ToolCallKind, ToolCallStatus, ToolDiff, ToolLocation};
+use nmd_protocol::chat::{ToolCallStatus, ToolCallType, ToolDiff, ToolLocation};
 use serde_json::{Map, Value};
 
 use super::artifacts::extract_artifact_from_tool_call;
@@ -26,18 +26,18 @@ use crate::mcp_approvals::{
 };
 use crate::normalize_common::truncate_chars;
 
-pub fn normalize_tool_kind(raw: Option<&str>) -> ToolCallKind {
+pub fn normalize_tool_kind(raw: Option<&str>) -> ToolCallType {
     match raw {
-        Some("read") => ToolCallKind::Read,
-        Some("edit") => ToolCallKind::Edit,
-        Some("delete") => ToolCallKind::Delete,
-        Some("move") => ToolCallKind::Move,
-        Some("search") => ToolCallKind::Search,
-        Some("execute") => ToolCallKind::Execute,
-        Some("think") => ToolCallKind::Think,
-        Some("fetch") => ToolCallKind::Fetch,
-        Some("switch_mode") => ToolCallKind::SwitchMode,
-        _ => ToolCallKind::Other,
+        Some("read") => ToolCallType::Read,
+        Some("edit") => ToolCallType::Edit,
+        Some("delete") => ToolCallType::Delete,
+        Some("move") => ToolCallType::Move,
+        Some("search") => ToolCallType::Search,
+        Some("execute") => ToolCallType::Execute,
+        Some("think") => ToolCallType::Think,
+        Some("fetch") => ToolCallType::Fetch,
+        Some("switch_mode") => ToolCallType::SwitchMode,
+        _ => ToolCallType::Other,
     }
 }
 
@@ -203,7 +203,7 @@ pub(super) fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<Cl
             tool_call_id: ToolCallId::from(tool_call_id),
             name: Some(name),
             title: Some(title),
-            tool_kind: Some(tool_kind),
+            tool_type: Some(tool_kind),
             status: Some(status),
             locations,
             diffs: extracted.diffs,
@@ -247,7 +247,7 @@ pub(super) fn normalize_tool_call_update(
         tool_call_id: ToolCallId::from(tool_call_id),
         name,
         title,
-        tool_kind,
+        tool_type: tool_kind,
         status: update
             .get("status")
             .and_then(Value::as_str)
@@ -275,7 +275,7 @@ pub(super) fn resolve_acp_tool_title_and_input(
     update: &Map<String, Value>,
     name: Option<&str>,
     raw_title: Option<&str>,
-    tool_kind: Option<ToolCallKind>,
+    tool_kind: Option<ToolCallType>,
 ) -> (Option<String>, Option<String>) {
     if name.is_some_and(|n| n.eq_ignore_ascii_case("update_focus")) {
         let title = extract_focus_label_from_value(update.get("rawInput"))
@@ -315,7 +315,7 @@ pub(super) fn resolve_acp_tool_title_and_input(
         return (Some(title), input_text);
     }
 
-    let is_execute = tool_kind == Some(ToolCallKind::Execute)
+    let is_execute = tool_kind == Some(ToolCallType::Execute)
         || name.is_some_and(|n| {
             matches!(
                 n.to_ascii_lowercase().as_str(),

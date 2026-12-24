@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use nmd_protocol::chat::{
     BackgroundTask, ChatConfigOption, ConfigSelectOption, RewindCapabilities,
 };
-use nmd_protocol::provider::{ProviderApiProtocol, ProviderKind};
+use nmd_protocol::provider::{ProviderApiProtocol, ProviderType};
 use nmd_storage::provider::{
     AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
     DshProviderOptions, ProviderAuthGuidanceTemplate, ProviderCapabilities, ProviderConfig,
@@ -143,7 +143,7 @@ pub fn is_elevated_permission_mode(value: &str, name: Option<&str>) -> bool {
 
 /// Single-source-of-truth contract implemented by each provider driver.
 pub trait ProviderDriver: Sync {
-    fn kind(&self) -> ProviderKind;
+    fn ty(&self) -> ProviderType;
 
     fn metadata(&self) -> &'static ProviderKindMetadata;
 
@@ -288,7 +288,7 @@ const ACP_MODE_PRESETS: &[(&str, &str, &str)] = &[
 ];
 
 const ANTIGRAVITY_META: ProviderKindMetadata = ProviderKindMetadata {
-    kind: ProviderKind::Antigravity,
+    ty: ProviderType::Antigravity,
     id_prefix: "antigravity",
     display_name: "Antigravity",
     profile_default_name: "Antigravity Profile",
@@ -310,7 +310,7 @@ const ANTIGRAVITY_META: ProviderKindMetadata = ProviderKindMetadata {
 };
 
 const CLAUDE_META: ProviderKindMetadata = ProviderKindMetadata {
-    kind: ProviderKind::Claude,
+    ty: ProviderType::Claude,
     id_prefix: "claude",
     display_name: "Claude Code",
     profile_default_name: "Claude Profile",
@@ -341,7 +341,7 @@ const CLAUDE_META: ProviderKindMetadata = ProviderKindMetadata {
 };
 
 const CODEX_META: ProviderKindMetadata = ProviderKindMetadata {
-    kind: ProviderKind::Codex,
+    ty: ProviderType::Codex,
     id_prefix: "codex",
     display_name: "Codex",
     profile_default_name: "Codex Profile",
@@ -371,7 +371,7 @@ const CODEX_META: ProviderKindMetadata = ProviderKindMetadata {
 };
 
 const DSH_META: ProviderKindMetadata = ProviderKindMetadata {
-    kind: ProviderKind::Dsh,
+    ty: ProviderType::Dsh,
     id_prefix: "dsh",
     display_name: "DeepSeek",
     profile_default_name: "DeepSeek Profile",
@@ -401,7 +401,7 @@ const DSH_META: ProviderKindMetadata = ProviderKindMetadata {
 };
 
 const ACP_META: ProviderKindMetadata = ProviderKindMetadata {
-    kind: ProviderKind::Acp,
+    ty: ProviderType::Acp,
     id_prefix: "acp",
     display_name: "ACP",
     profile_default_name: "Custom ACP",
@@ -433,8 +433,8 @@ struct DshDriver;
 struct AcpDriver;
 
 impl ProviderDriver for AntigravityDriver {
-    fn kind(&self) -> ProviderKind {
-        ProviderKind::Antigravity
+    fn ty(&self) -> ProviderType {
+        ProviderType::Antigravity
     }
 
     fn metadata(&self) -> &'static ProviderKindMetadata {
@@ -545,8 +545,8 @@ impl ProviderDriver for AntigravityDriver {
 }
 
 impl ProviderDriver for ClaudeDriver {
-    fn kind(&self) -> ProviderKind {
-        ProviderKind::Claude
+    fn ty(&self) -> ProviderType {
+        ProviderType::Claude
     }
 
     fn metadata(&self) -> &'static ProviderKindMetadata {
@@ -631,8 +631,8 @@ impl ProviderDriver for ClaudeDriver {
 }
 
 impl ProviderDriver for CodexDriver {
-    fn kind(&self) -> ProviderKind {
-        ProviderKind::Codex
+    fn ty(&self) -> ProviderType {
+        ProviderType::Codex
     }
 
     fn metadata(&self) -> &'static ProviderKindMetadata {
@@ -725,8 +725,8 @@ impl ProviderDriver for CodexDriver {
 }
 
 impl ProviderDriver for DshDriver {
-    fn kind(&self) -> ProviderKind {
-        ProviderKind::Dsh
+    fn ty(&self) -> ProviderType {
+        ProviderType::Dsh
     }
 
     fn metadata(&self) -> &'static ProviderKindMetadata {
@@ -815,8 +815,8 @@ impl ProviderDriver for DshDriver {
 }
 
 impl ProviderDriver for AcpDriver {
-    fn kind(&self) -> ProviderKind {
-        ProviderKind::Acp
+    fn ty(&self) -> ProviderType {
+        ProviderType::Acp
     }
 
     fn metadata(&self) -> &'static ProviderKindMetadata {
@@ -958,14 +958,14 @@ static ALL_DRIVERS: &[&dyn ProviderDriver] = &[
     &ACP_DRIVER,
 ];
 
-/// Returns the static driver descriptor for a `ProviderKind`.
-pub fn driver_for_kind(kind: ProviderKind) -> &'static dyn ProviderDriver {
-    match kind {
-        ProviderKind::Antigravity => &ANTIGRAVITY_DRIVER,
-        ProviderKind::Claude => &CLAUDE_DRIVER,
-        ProviderKind::Codex => &CODEX_DRIVER,
-        ProviderKind::Dsh => &DSH_DRIVER,
-        ProviderKind::Acp => &ACP_DRIVER,
+/// Returns the static driver descriptor for a `ProviderType`.
+pub fn driver_for_kind(ty: ProviderType) -> &'static dyn ProviderDriver {
+    match ty {
+        ProviderType::Antigravity => &ANTIGRAVITY_DRIVER,
+        ProviderType::Claude => &CLAUDE_DRIVER,
+        ProviderType::Codex => &CODEX_DRIVER,
+        ProviderType::Dsh => &DSH_DRIVER,
+        ProviderType::Acp => &ACP_DRIVER,
     }
 }
 
@@ -976,25 +976,25 @@ pub fn all_drivers() -> &'static [&'static dyn ProviderDriver] {
 
 /// Returns whether a backend ID requires external session CWDs to match the target workspace.
 pub fn does_backend_require_cwd_match(backend_id: &str) -> bool {
-    ProviderKind::parse(backend_id)
-        .is_some_and(|kind| driver_for_kind(kind).capabilities().requires_cwd_match)
+    ProviderType::parse(backend_id)
+        .is_some_and(|ty| driver_for_kind(ty).capabilities().requires_cwd_match)
 }
 
 /// Resolves human-readable provider identity, CLI login command, and API key hint for auth errors.
 pub fn resolve_auth_guidance(
     provider: Option<&ProviderConfig>,
-    fallback_kind: Option<ProviderKind>,
+    fallback_kind: Option<ProviderType>,
 ) -> ResolvedAuthGuidance {
-    let kind = provider.map(ProviderConfig::kind).or(fallback_kind);
-    let meta = kind.map(|k| driver_for_kind(k).metadata());
+    let ty = provider.map(ProviderConfig::ty).or(fallback_kind);
+    let meta = ty.map(|k| driver_for_kind(k).metadata());
 
     let provider_name = provider
         .map(|entry| entry.name.trim())
         .filter(|name| !name.is_empty())
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| {
-            match kind {
-                Some(ProviderKind::Acp) | None => "Provider",
+            match ty {
+                Some(ProviderType::Acp) | None => "Provider",
                 Some(k) => driver_for_kind(k).metadata().display_name,
             }
             .to_string()
@@ -1057,19 +1057,19 @@ mod tests {
         assert_eq!(drivers.len(), 5);
 
         for driver in drivers {
-            let kind = driver.kind();
+            let ty = driver.ty();
 
-            assert_eq!(driver_for_kind(kind).kind(), kind);
+            assert_eq!(driver_for_kind(ty).ty(), ty);
 
             let meta = driver.metadata();
 
-            assert_eq!(meta.kind, kind);
+            assert_eq!(meta.ty, ty);
             assert!(!meta.display_name.is_empty());
             assert!(!meta.default_icon.is_empty());
 
             let default_opts = driver.default_options();
 
-            assert_eq!(default_opts.kind(), kind);
+            assert_eq!(default_opts.ty(), ty);
 
             let mode_opt = driver.default_mode_option();
 
@@ -1086,12 +1086,12 @@ mod tests {
         assert!(!does_backend_require_cwd_match("acp"));
         assert!(!does_backend_require_cwd_match("unknown"));
 
-        let codex_caps = driver_for_kind(ProviderKind::Codex).capabilities();
+        let codex_caps = driver_for_kind(ProviderType::Codex).capabilities();
 
         assert!(codex_caps.supports_slash_skill_merge);
         assert_eq!(codex_caps.skill_trigger_prefix, '$');
 
-        let claude_caps = driver_for_kind(ProviderKind::Claude).capabilities();
+        let claude_caps = driver_for_kind(ProviderType::Claude).capabilities();
 
         assert!(!claude_caps.supports_slash_skill_merge);
         assert_eq!(claude_caps.skill_trigger_prefix, '/');

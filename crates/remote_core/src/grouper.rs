@@ -4,7 +4,7 @@ use std::mem;
 use nmd_base::format::{collapse_whitespace, truncate_chars_bounded as truncate_chars};
 use nmd_base::path::short_display_path;
 use nmd_chat_core::diff::{
-    MaterializedDiffLineKind, format_tool_diff_unified_patch, infer_tool_diff_change_kind,
+    MaterializedDiffLineType, format_tool_diff_unified_patch, infer_tool_diff_change_kind,
     materialize_tool_diff,
 };
 use nmd_chat_core::{
@@ -13,15 +13,15 @@ use nmd_chat_core::{
 };
 use nmd_protocol::chat::{
     ArtifactItem, AssistantMessageItem, BackgroundTaskItem, NoticeItem, QuestionAnswerItem,
-    QuestionAnswerOutcome, QuestionAnswerRequestKind, SubagentItem, ThoughtItem, ToolCallItem,
-    ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, TranscriptItem, TurnStatusItem,
+    QuestionAnswerOutcome, QuestionAnswerRequestType, SubagentItem, ThoughtItem, ToolCallItem,
+    ToolCallStatus, ToolCallType, ToolDiff, ToolDiffChangeType, TranscriptItem, TurnStatusItem,
     UserMessageItem,
 };
 
 const MAX_DISPLAY_DIFF_LINES: usize = 800;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DiffLineKind {
+pub enum DiffLineType {
     Context,
     Added,
     Deleted,
@@ -30,7 +30,7 @@ pub enum DiffLineKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffLine {
-    pub kind: DiffLineKind,
+    pub ty: DiffLineType,
     pub old_line: Option<u32>,
     pub new_line: Option<u32>,
     pub text: String,
@@ -39,7 +39,7 @@ pub struct DiffLine {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileDiffSummary {
     pub path: String,
-    pub change_kind: ToolDiffChangeKind,
+    pub change_type: ToolDiffChangeType,
     pub added: u32,
     pub deleted: u32,
     pub truncated: bool,
@@ -223,7 +223,7 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
                     rows.push(GroupedRow::QuestionAnswer(Box::new(QuestionAnswerItem {
                         id: user.id.clone(),
                         turn: user.turn,
-                        request_kind: QuestionAnswerRequestKind::Form,
+                        request_type: QuestionAnswerRequestType::Form,
                         title: None,
                         entries: async_question_replies_to_receipt_entries(&replies),
                         outcome: QuestionAnswerOutcome::Answered,
@@ -433,13 +433,13 @@ fn flush_turn_diffs(rows: &mut Vec<GroupedRow>, turn: u32, diffs: &mut Vec<(Stri
 
     for (key, diff) in diffs.drain(..) {
         let (added, deleted) = diff_line_counts(&diff);
-        let kind = infer_change_kind(&diff);
+        let ty = infer_change_kind(&diff);
         let truncated = diff.truncated == Some(true);
 
         if let Some(existing) = merged.get_mut(&key) {
             existing.added = existing.added.saturating_add(added);
             existing.deleted = existing.deleted.saturating_add(deleted);
-            existing.change_kind = merge_change_kind(existing.change_kind, kind);
+            existing.change_type = merge_change_kind(existing.change_type, ty);
             existing.truncated |= truncated;
             existing.diff = diff;
         } else {
@@ -449,7 +449,7 @@ fn flush_turn_diffs(rows: &mut Vec<GroupedRow>, turn: u32, diffs: &mut Vec<(Stri
                 key,
                 FileDiffSummary {
                     path: diff.path.clone(),
-                    change_kind: kind,
+                    change_type: ty,
                     added,
                     deleted,
                     truncated,
@@ -603,12 +603,12 @@ fn tool_preview_label(tc: &ToolCallItem) -> String {
         return summary;
     }
 
-    match tc.tool_kind {
-        ToolCallKind::Read => "Reading file…".to_string(),
-        ToolCallKind::Edit => "Editing file…".to_string(),
-        ToolCallKind::Execute => "Running command…".to_string(),
-        ToolCallKind::Search => "Searching…".to_string(),
-        ToolCallKind::Fetch => "Fetching…".to_string(),
+    match tc.tool_type {
+        ToolCallType::Read => "Reading file…".to_string(),
+        ToolCallType::Edit => "Editing file…".to_string(),
+        ToolCallType::Execute => "Running command…".to_string(),
+        ToolCallType::Search => "Searching…".to_string(),
+        ToolCallType::Fetch => "Fetching…".to_string(),
         _ => tc.name.replace('_', " "),
     }
 }
@@ -617,15 +617,15 @@ fn normalize_diff_key(path: &str) -> String {
     path.replace('\\', "/").trim().to_string()
 }
 
-fn infer_change_kind(diff: &ToolDiff) -> ToolDiffChangeKind {
+fn infer_change_kind(diff: &ToolDiff) -> ToolDiffChangeType {
     infer_tool_diff_change_kind(diff)
 }
 
-fn merge_change_kind(first: ToolDiffChangeKind, next: ToolDiffChangeKind) -> ToolDiffChangeKind {
+fn merge_change_kind(first: ToolDiffChangeType, next: ToolDiffChangeType) -> ToolDiffChangeType {
     match (first, next) {
-        (_, ToolDiffChangeKind::Deleted) => ToolDiffChangeKind::Deleted,
-        (ToolDiffChangeKind::Added, ToolDiffChangeKind::Edited) => ToolDiffChangeKind::Added,
-        (ToolDiffChangeKind::Deleted, ToolDiffChangeKind::Added) => ToolDiffChangeKind::Edited,
+        (_, ToolDiffChangeType::Deleted) => ToolDiffChangeType::Deleted,
+        (ToolDiffChangeType::Added, ToolDiffChangeType::Edited) => ToolDiffChangeType::Added,
+        (ToolDiffChangeType::Deleted, ToolDiffChangeType::Added) => ToolDiffChangeType::Edited,
         _ => next,
     }
 }
@@ -645,11 +645,11 @@ pub fn compute_diff_lines(diff: &ToolDiff) -> Vec<DiffLine> {
         .lines
         .into_iter()
         .map(|line| DiffLine {
-            kind: match line.kind {
-                MaterializedDiffLineKind::Context => DiffLineKind::Context,
-                MaterializedDiffLineKind::Added => DiffLineKind::Added,
-                MaterializedDiffLineKind::Removed => DiffLineKind::Deleted,
-                MaterializedDiffLineKind::HunkSeparator { .. } => DiffLineKind::Gap,
+            ty: match line.ty {
+                MaterializedDiffLineType::Context => DiffLineType::Context,
+                MaterializedDiffLineType::Added => DiffLineType::Added,
+                MaterializedDiffLineType::Removed => DiffLineType::Deleted,
+                MaterializedDiffLineType::HunkSeparator { .. } => DiffLineType::Gap,
             },
             old_line: line.old_line.map(|n| n.min(u32::MAX as usize) as u32),
             new_line: line.new_line.map(|n| n.min(u32::MAX as usize) as u32),
@@ -685,14 +685,14 @@ mod tests {
                 tool_call_id: ToolCallId::from("call-1"),
                 name: "edit_file".to_string(),
                 title: "Edit lib.rs".to_string(),
-                tool_kind: ToolCallKind::Edit,
+                tool_type: ToolCallType::Edit,
                 status: ToolCallStatus::Completed,
                 locations: Vec::new(),
                 diffs: Some(vec![ToolDiff {
                     path: "src/lib.rs".to_string(),
                     old_text: Some("fn a() {}\n".to_string()),
                     new_text: "fn a() {}\nfn b() {}\n".to_string(),
-                    change_kind: Some(ToolDiffChangeKind::Edited),
+                    change_type: Some(ToolDiffChangeType::Edited),
                     truncated: None,
                     precomputed: None,
                 }]),
@@ -733,7 +733,7 @@ mod tests {
                 tool_call_id: ToolCallId::from("call-focus"),
                 name: "update_focus".to_string(),
                 title: "Inspecting theme palette".to_string(),
-                tool_kind: ToolCallKind::Other,
+                tool_type: ToolCallType::Other,
                 status: ToolCallStatus::Completed,
                 locations: Vec::new(),
                 diffs: None,
@@ -750,7 +750,7 @@ mod tests {
                 tool_call_id: ToolCallId::from("call-steps"),
                 name: "update_steps".to_string(),
                 title: "update_steps".to_string(),
-                tool_kind: ToolCallKind::Other,
+                tool_type: ToolCallType::Other,
                 status: ToolCallStatus::Completed,
                 locations: Vec::new(),
                 diffs: None,
@@ -774,7 +774,7 @@ mod tests {
                 tool_call_id: ToolCallId::from("call-cmd"),
                 name: "run_command".to_string(),
                 title: "run_command".to_string(),
-                tool_kind: ToolCallKind::Execute,
+                tool_type: ToolCallType::Execute,
                 status: ToolCallStatus::InProgress,
                 locations: Vec::new(),
                 diffs: None,

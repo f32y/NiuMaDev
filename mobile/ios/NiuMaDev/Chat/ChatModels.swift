@@ -186,7 +186,7 @@ struct MobileFileDiffSummary: Decodable, Identifiable {
     var id: String { path }
 
     let path: String
-    let changeKind: String
+    let changeType: String
     let added: UInt32
     let deleted: UInt32
     let truncated: Bool
@@ -212,13 +212,13 @@ struct DiffResultPayload: Decodable {
 
 struct MobileDiffLine: Decodable, Identifiable {
     let id = UUID()
-    let kind: String
+    let lineType: String
     let oldLine: UInt32?
     let newLine: UInt32?
     let text: String
 
     private enum CodingKeys: String, CodingKey {
-        case kind
+        case lineType
         case oldLine
         case newLine
         case text
@@ -247,7 +247,7 @@ struct FileReferencePayload: Codable, Identifiable, Hashable {
 
     let relativePath: String
     let absolutePath: String
-    let kind: String
+    let referenceType: String
 }
 
 struct UserMessagePayload: Decodable, Identifiable {
@@ -303,7 +303,7 @@ struct ToolDiffPayload: Codable, Identifiable, Hashable {
     let path: String
     let oldText: String?
     let newText: String
-    let changeKind: String?
+    let changeType: String?
     let truncated: Bool?
     let precomputed: PrecomputedToolDiffPayload?
 }
@@ -314,7 +314,7 @@ struct ToolCallPayload: Decodable, Identifiable {
     let toolCallId: String
     let name: String
     let title: String
-    let toolKind: String
+    let toolType: String
     let status: String
     let locations: [ToolLocationPayload]
     let diffs: [ToolDiffPayload]?
@@ -335,7 +335,7 @@ struct QuestionAnswerReceiptEntryPayload: Decodable {
 struct QuestionAnswerPayload: Decodable, Identifiable {
     let id: String
     let turn: UInt32
-    let requestKind: String
+    let requestType: String
     let title: String?
     let entries: [QuestionAnswerReceiptEntryPayload]
     let outcome: String
@@ -348,7 +348,7 @@ struct NoticePayload: Decodable, Identifiable {
     let id: String
     let turn: UInt32
     let level: String
-    let noticeKind: String?
+    let noticeType: String?
     let message: String
     let createdAtMs: UInt64
 }
@@ -420,7 +420,7 @@ struct BackgroundTaskItemPayload: Decodable, Identifiable, Hashable {
     let turn: UInt32
     let taskId: String
     let groupId: String
-    let taskKind: String
+    let taskType: String
     let label: String
     let command: String?
     let cwd: String?
@@ -444,7 +444,7 @@ struct BackgroundTaskPayload: Decodable, Identifiable, Hashable {
     let taskId: String
     let groupId: String
     let turn: UInt32
-    let taskKind: String
+    let taskType: String
     let label: String
     let command: String?
     let cwd: String?
@@ -491,7 +491,7 @@ struct ArtifactItemPayload: Decodable, Identifiable, Hashable {
     let id: String
     let turn: UInt32
     let artifactId: String
-    let artifactKind: String
+    let artifactType: String
     let title: String
     let summary: String?
     let path: String?
@@ -513,7 +513,7 @@ struct ConfigSelectOptionPayload: Decodable, Identifiable, Hashable {
 struct ChatConfigOptionPayload: Decodable, Identifiable, Hashable {
     let id: String
     let name: String
-    let kind: String?
+    let optionCategory: String?
     let category: String?
     let description: String?
     let type: String
@@ -521,7 +521,7 @@ struct ChatConfigOptionPayload: Decodable, Identifiable, Hashable {
     let options: [ConfigSelectOptionPayload]
 
     var isModelOption: Bool {
-        if kind?.lowercased() == "model" {
+        if optionCategory?.lowercased() == "model" {
             return true
         }
 
@@ -529,7 +529,7 @@ struct ChatConfigOptionPayload: Decodable, Identifiable, Hashable {
     }
 
     var isThoughtLevelOption: Bool {
-        if kind?.lowercased() == "thought_level" {
+        if optionCategory?.lowercased() == "thought_level" {
             return true
         }
 
@@ -550,11 +550,11 @@ struct ChatConfigOptionPayload: Decodable, Identifiable, Hashable {
 }
 
 struct SlashCommandPayload: Decodable, Identifiable, Hashable {
-    var id: String { "\(kind):\(name)" }
+    var id: String { "\(commandType):\(name)" }
 
     let name: String
     let description: String
-    let kind: String
+    let commandType: String
     let argumentHint: String?
     let path: String?
 }
@@ -577,7 +577,7 @@ struct PermissionOptionPayload: Decodable, Identifiable, Hashable {
 
     let optionId: String
     let name: String
-    let kind: String
+    let optionType: String
     let warning: String?
 }
 
@@ -587,7 +587,7 @@ struct PermissionPromptPayload: Decodable, Identifiable, Hashable {
     let permissionRequestId: String
     let toolCallId: String
     let title: String
-    let toolKind: String
+    let toolType: String
     let isQuestion: Bool
     let rawInputPreview: String?
     let options: [PermissionOptionPayload]
@@ -607,7 +607,7 @@ struct QuestionFieldPayload: Decodable, Identifiable, Hashable {
     let id: String
     let header: String?
     let prompt: String
-    let inputKind: String
+    let inputType: String
     let options: [QuestionOptionPayload]
     let required: Bool
     let allowOther: Bool

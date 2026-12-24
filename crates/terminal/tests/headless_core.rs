@@ -9,7 +9,7 @@ use nmd_base::id::TerminalId;
 #[cfg(windows)]
 use nmd_terminal::TerminalModes;
 use nmd_terminal::{
-    ClipboardKind, GhosttyTerminal, KeyAction, KeyInput, MockPty, MouseAction, MouseButton,
+    ClipboardType, GhosttyTerminal, KeyAction, KeyInput, MockPty, MouseAction, MouseButton,
     MouseEventInput, OptionAsAlt, PasteOutcome, ProgressState, PtySize, SearchCache,
     SearchMatchLocation, SearchOptions, SelectionMode, SelectionPoint, SelectionRange,
     SessionConfig, TerminalEvent, TerminalEventReceiver, TerminalInitConfig, TerminalKey,
@@ -74,7 +74,7 @@ fn ghostty_native_encoders_callbacks_and_paste_safety() {
     );
     assert_eq!(
         term.take_clipboard_writes(),
-        vec![(ClipboardKind::Standard, "copied text".to_string())]
+        vec![(ClipboardType::Standard, "copied text".to_string())]
     );
 
     let progress = term

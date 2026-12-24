@@ -15,7 +15,7 @@ use std::time::Duration;
 use nmd_base::id::{ChatId, DeviceId};
 use nmd_chat::host_events::HostEvent;
 use nmd_chat::runtime::ChatRuntime;
-use nmd_protocol::workspace::ChatKind;
+use nmd_protocol::workspace::ChatType;
 use nmd_remote_core::DeviceKey;
 use nmd_remote_core::protocol::{
     RemoteBinaryTransferMeta, RemoteConnectionPath, RemoteControlMessage, RemoteError, RemoteEvent,
@@ -385,7 +385,7 @@ impl RemoteHostService {
 
     async fn broadcast_chat_summary(&self, chat_id: &ChatId) {
         if let Some(summary) = self.build_chat_summary(chat_id).await
-            && summary.kind == ChatKind::Main
+            && summary.chat_type == ChatType::Main
         {
             self.broadcast_event(RemoteEvent::ChatSummaryChanged {
                 summary: Box::new(summary),

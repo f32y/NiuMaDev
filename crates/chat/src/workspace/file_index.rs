@@ -11,7 +11,7 @@ use nmd_base::id::WorkspaceId;
 use nmd_base::path::normalize_local_path;
 use nmd_platform::blocking as task;
 use nmd_platform::path::to_native_path_buf;
-use nmd_protocol::chat::{FileReference, FileReferenceKind};
+use nmd_protocol::chat::{FileReference, FileReferenceType};
 use nmd_storage::records::WorkspaceConfig;
 use parking_lot::Mutex;
 use tokio::io::AsyncReadExt;
@@ -248,10 +248,10 @@ impl WorkspaceFileIndex {
                 .ok()?
         };
 
-        let kind = if meta.is_dir() {
-            FileReferenceKind::Directory
+        let ty = if meta.is_dir() {
+            FileReferenceType::Directory
         } else if meta.is_file() {
-            FileReferenceKind::File
+            FileReferenceType::File
         } else {
             return None;
         };
@@ -272,7 +272,7 @@ impl WorkspaceFileIndex {
             return Some(FileReference {
                 relative_path,
                 absolute_path: normalized_abs,
-                kind,
+                reference_type: ty,
             });
         }
 
@@ -289,7 +289,7 @@ impl WorkspaceFileIndex {
                 return Some(FileReference {
                     relative_path,
                     absolute_path: normalized_abs,
-                    kind,
+                    reference_type: ty,
                 });
             }
         }
@@ -305,7 +305,7 @@ impl WorkspaceFileIndex {
         Some(FileReference {
             relative_path,
             absolute_path: normalized_abs,
-            kind,
+            reference_type: ty,
         })
     }
 
@@ -481,7 +481,7 @@ impl WorkspaceFileIndex {
                     entries.push(build_indexed_entry(FileReference {
                         relative_path: display_path,
                         absolute_path: abs_path,
-                        kind: FileReferenceKind::File,
+                        reference_type: FileReferenceType::File,
                     }));
                 }
 
@@ -519,7 +519,7 @@ impl WorkspaceFileIndex {
                 entries.push(build_indexed_entry(FileReference {
                     relative_path: display_path,
                     absolute_path: abs_path,
-                    kind: FileReferenceKind::Directory,
+                    reference_type: FileReferenceType::Directory,
                 }));
             }
         }
@@ -631,7 +631,7 @@ fn rank_top_k(entries: &[IndexedEntry], terms: &[&str], limit: usize) -> Vec<Fil
 
 fn score_entry(entry: &IndexedEntry, terms: &[&str]) -> Option<i64> {
     if terms.is_empty() {
-        let file_bonus = if entry.file_ref.kind == FileReferenceKind::File {
+        let file_bonus = if entry.file_ref.reference_type == FileReferenceType::File {
             4
         } else {
             0
@@ -665,7 +665,7 @@ fn score_entry(entry: &IndexedEntry, terms: &[&str]) -> Option<i64> {
         total += term_score;
     }
 
-    let file_bonus = if entry.file_ref.kind == FileReferenceKind::File {
+    let file_bonus = if entry.file_ref.reference_type == FileReferenceType::File {
         5
     } else {
         0

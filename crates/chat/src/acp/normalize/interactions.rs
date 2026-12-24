@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use agent_client_protocol::v1::schema as acp;
 use nmd_base::id::ToolCallId;
 use nmd_protocol::chat::{
-    McpPermissionTarget, PermissionOption, PermissionOptionKind, PermissionPrompt, QuestionPrompt,
+    McpPermissionTarget, PermissionOption, PermissionOptionType, PermissionPrompt, QuestionPrompt,
     QuestionPromptSource, UrlPrompt,
 };
 use serde_json::Value;
@@ -64,12 +64,12 @@ pub fn normalize_permission_request(request: &acp::RequestPermissionRequest) -> 
         .map(|opt| PermissionOption {
             option_id: opt.option_id.to_string(),
             name: opt.name.clone(),
-            kind: match opt.kind {
-                acp::PermissionOptionKind::AllowOnce => PermissionOptionKind::AllowOnce,
-                acp::PermissionOptionKind::AllowAlways => PermissionOptionKind::AllowAlways,
-                acp::PermissionOptionKind::RejectOnce => PermissionOptionKind::RejectOnce,
-                acp::PermissionOptionKind::RejectAlways => PermissionOptionKind::RejectAlways,
-                _ => PermissionOptionKind::Other,
+            option_type: match opt.kind {
+                acp::PermissionOptionKind::AllowOnce => PermissionOptionType::AllowOnce,
+                acp::PermissionOptionKind::AllowAlways => PermissionOptionType::AllowAlways,
+                acp::PermissionOptionKind::RejectOnce => PermissionOptionType::RejectOnce,
+                acp::PermissionOptionKind::RejectAlways => PermissionOptionType::RejectAlways,
+                _ => PermissionOptionType::Other,
             },
             warning: None,
         })
@@ -91,7 +91,7 @@ pub fn normalize_permission_request(request: &acp::RequestPermissionRequest) -> 
         permission_request_id: Uuid::new_v4().to_string(),
         tool_call_id: ToolCallId::from(tool_call_id),
         title,
-        tool_kind,
+        tool_type: tool_kind,
         is_question: false,
         raw_input_preview,
         options,

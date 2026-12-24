@@ -439,7 +439,7 @@ pub struct ScrollbarInfo {
 
 /// OSC 52 / OSC 1337 clipboard target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ClipboardKind {
+pub enum ClipboardType {
     Standard,
     Selection,
 }

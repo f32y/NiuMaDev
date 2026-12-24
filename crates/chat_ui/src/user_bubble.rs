@@ -17,7 +17,7 @@ use gpui::{
     relative, size, svg,
 };
 use nmd_i18n::tr;
-use nmd_protocol::chat::FileReferenceKind;
+use nmd_protocol::chat::FileReferenceType;
 use nmd_ui::{
     ActiveTheme, CollapsibleMotion, FileIcon, HoverActionBar, HoverActionItem, Icon, IconName,
     SurfaceRim, schedule_view_frame_tick, tooltip_text,
@@ -137,7 +137,7 @@ pub fn render_user_bubble(
             let mut chips = div().flex().flex_wrap().items_center().gap(px(6.0));
 
             for file_ref in &row.references {
-                let is_dir = file_ref.kind == FileReferenceKind::Directory;
+                let is_dir = file_ref.reference_type == FileReferenceType::Directory;
 
                 chips = chips.child(
                     div()

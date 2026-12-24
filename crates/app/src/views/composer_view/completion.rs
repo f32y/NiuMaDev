@@ -10,7 +10,7 @@ use nmd_chat_ui::{
     index_skill_commands, is_immediate_builtin_command, merge_slash_commands, parse_client_command,
 };
 use nmd_i18n::{ResolvedLocale, UiLocale};
-use nmd_protocol::chat::{SlashCommand, SlashCommandKind};
+use nmd_protocol::chat::{SlashCommand, SlashCommandType};
 
 use super::{ComposerEvent, ComposerView};
 
@@ -71,8 +71,8 @@ impl ComposerView {
     fn ensure_slash_command_index(&mut self, cx: &App) -> SlashIndexCacheKey {
         let caps = self.client_command_capabilities();
 
-        let hide_provider_skills = self.session.provider_kind.is_some_and(|kind| {
-            driver_for_kind(kind)
+        let hide_provider_skills = self.session.provider_type.is_some_and(|ty| {
+            driver_for_kind(ty)
                 .capabilities()
                 .supports_slash_skill_merge
         }) && !self.prefs.merge_provider_skills_in_slash;
@@ -97,7 +97,7 @@ impl ComposerView {
                     .session
                     .commands
                     .iter()
-                    .filter(|cmd| cmd.kind != SlashCommandKind::Skill)
+                    .filter(|cmd| cmd.command_type != SlashCommandType::Skill)
                     .cloned()
                     .collect();
 
@@ -128,7 +128,7 @@ impl ComposerView {
                 .session
                 .commands
                 .iter()
-                .filter(|cmd| cmd.kind == SlashCommandKind::Skill)
+                .filter(|cmd| cmd.command_type == SlashCommandType::Skill)
                 .cloned()
                 .collect();
 
@@ -434,9 +434,9 @@ impl ComposerView {
 
                 let use_dollar_skill = popup.trigger.is_skill()
                     || (!is_builtin
-                        && command.kind == SlashCommandKind::Skill
-                        && self.session.provider_kind.is_some_and(|kind| {
-                            driver_for_kind(kind).capabilities().skill_trigger_prefix == '$'
+                        && command.command_type == SlashCommandType::Skill
+                        && self.session.provider_type.is_some_and(|ty| {
+                            driver_for_kind(ty).capabilities().skill_trigger_prefix == '$'
                         }));
 
                 if use_dollar_skill {

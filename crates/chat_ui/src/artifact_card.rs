@@ -9,7 +9,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nmd_i18n::tr;
-use nmd_protocol::chat::{ArtifactKind, ArtifactStatus};
+use nmd_protocol::chat::{ArtifactStatus, ArtifactType};
 use nmd_ui::{ActiveTheme, Badge, Button, Icon, IconName, Kbd, SurfaceRim, UiSize, UiTone};
 
 pub type ArtifactActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -28,7 +28,7 @@ pub enum ArtifactCardVariant {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlanArtifactCardData {
     pub artifact_id: SharedString,
-    pub artifact_kind: ArtifactKind,
+    pub artifact_type: ArtifactType,
     pub title: SharedString,
     pub summary: Option<SharedString>,
     pub path: Option<SharedString>,
@@ -158,7 +158,7 @@ fn clamp_summary_lines(raw: &str, max_lines: usize, max_chars: usize) -> String 
 }
 
 fn artifact_accent_color(
-    kind: ArtifactKind,
+    ty: ArtifactType,
     status: ArtifactStatus,
     cx: &App,
 ) -> (gpui::Hsla, gpui::Hsla) {
@@ -166,7 +166,7 @@ fn artifact_accent_color(
 
     if status == ArtifactStatus::Approved {
         (theme.ok, theme.ok_soft)
-    } else if kind == ArtifactKind::Plan {
+    } else if ty == ArtifactType::Plan {
         (theme.warn, theme.warn_soft)
     } else {
         (theme.accent, theme.accent_soft)
@@ -175,7 +175,7 @@ fn artifact_accent_color(
 
 fn render_standard_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let (icon_fg, icon_bg) = artifact_accent_color(card.data.artifact_kind, card.data.status, cx);
+    let (icon_fg, icon_bg) = artifact_accent_color(card.data.artifact_type, card.data.status, cx);
 
     let can_proceed =
         card.data.request_feedback && card.data.status == ArtifactStatus::AwaitingReview;
@@ -216,12 +216,12 @@ fn render_standard_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
                 .child(card.data.title.clone()),
         );
 
-    let kind_badge = match card.data.artifact_kind {
-        ArtifactKind::Plan => Badge::new(tr!(cx, "artifact.plan_badge")).tone(UiTone::Warn),
-        ArtifactKind::Document => {
+    let kind_badge = match card.data.artifact_type {
+        ArtifactType::Plan => Badge::new(tr!(cx, "artifact.plan_badge")).tone(UiTone::Warn),
+        ArtifactType::Document => {
             Badge::new(tr!(cx, "artifact.document_badge")).tone(UiTone::Accent)
         }
-        ArtifactKind::Other => Badge::new(tr!(cx, "artifact.document_badge")).tone(UiTone::Neutral),
+        ArtifactType::Other => Badge::new(tr!(cx, "artifact.document_badge")).tone(UiTone::Neutral),
     };
 
     header_left = header_left.child(kind_badge);
@@ -370,7 +370,7 @@ fn render_standard_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
 
 fn render_bubble_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let (icon_fg, icon_bg) = artifact_accent_color(card.data.artifact_kind, card.data.status, cx);
+    let (icon_fg, icon_bg) = artifact_accent_color(card.data.artifact_type, card.data.status, cx);
 
     let can_proceed =
         card.data.request_feedback && card.data.status == ArtifactStatus::AwaitingReview;

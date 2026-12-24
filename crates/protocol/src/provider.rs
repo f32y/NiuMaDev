@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ProviderKind {
+pub enum ProviderType {
     Antigravity,
     Claude,
     Codex,
@@ -13,7 +13,7 @@ pub enum ProviderKind {
     Acp,
 }
 
-impl ProviderKind {
+impl ProviderType {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Antigravity => "antigravity",

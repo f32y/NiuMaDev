@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 use nmd_protocol::quota::{
     ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus,
-    ProviderQuotaUnavailableReason, QuotaWindow, QuotaWindowKind, clamp_quota_percent,
+    ProviderQuotaUnavailableReason, QuotaWindow, QuotaWindowType, clamp_quota_percent,
     sort_quota_windows,
 };
 use nmd_storage::provider::{ProviderConfig, ProviderOptions};
@@ -34,7 +34,7 @@ const MAX_STDOUT_BYTES: usize = 1024 * 1024;
 const MAX_STDERR_BYTES: usize = 32 * 1024;
 
 struct WindowSpec {
-    kind: QuotaWindowKind,
+    ty: QuotaWindowType,
     duration_mins: Option<u32>,
     label: String,
 }
@@ -105,7 +105,7 @@ fn resolve_window_spec(
 
     if matches!(normalized.as_str(), "5h" | "five_hour" | "session") {
         return WindowSpec {
-            kind: QuotaWindowKind::Session,
+            ty: QuotaWindowType::Session,
             duration_mins: Some(SESSION_WINDOW_MINS),
             label: "Session".to_string(),
         };
@@ -113,7 +113,7 @@ fn resolve_window_spec(
 
     if let Some(hours) = parse_numeric_suffix_unit(&normalized, &["hours", "hour", "h"]) {
         return WindowSpec {
-            kind: QuotaWindowKind::Session,
+            ty: QuotaWindowType::Session,
             duration_mins: hours.checked_mul(60),
             label: if hours == 5 {
                 "Session".to_string()
@@ -125,7 +125,7 @@ fn resolve_window_spec(
 
     if matches!(normalized.as_str(), "weekly" | "week" | "7d" | "seven_day") {
         return WindowSpec {
-            kind: QuotaWindowKind::Weekly,
+            ty: QuotaWindowType::Weekly,
             duration_mins: Some(WEEK_WINDOW_MINS),
             label: "Weekly".to_string(),
         };
@@ -133,29 +133,29 @@ fn resolve_window_spec(
 
     if matches!(normalized.as_str(), "monthly" | "month" | "30d") {
         return WindowSpec {
-            kind: QuotaWindowKind::Monthly,
+            ty: QuotaWindowType::Monthly,
             duration_mins: Some(MONTH_WINDOW_MINS),
             label: "Monthly".to_string(),
         };
     }
 
     if let Some(days) = parse_numeric_suffix_unit(&normalized, &["days", "day", "d"]) {
-        let kind = if days >= 28 {
-            QuotaWindowKind::Monthly
+        let ty = if days >= 28 {
+            QuotaWindowType::Monthly
         } else if days >= 7 {
-            QuotaWindowKind::Weekly
+            QuotaWindowType::Weekly
         } else {
-            QuotaWindowKind::Session
+            QuotaWindowType::Session
         };
 
-        let label = match kind {
-            QuotaWindowKind::Monthly => "Monthly".to_string(),
-            QuotaWindowKind::Weekly => "Weekly".to_string(),
+        let label = match ty {
+            QuotaWindowType::Monthly => "Monthly".to_string(),
+            QuotaWindowType::Weekly => "Weekly".to_string(),
             _ => format!("{days}d"),
         };
 
         return WindowSpec {
-            kind,
+            ty,
             duration_mins: days.checked_mul(24 * 60),
             label,
         };
@@ -173,7 +173,7 @@ fn resolve_window_spec(
         || id_lower.contains("_5h_")
     {
         return WindowSpec {
-            kind: QuotaWindowKind::Session,
+            ty: QuotaWindowType::Session,
             duration_mins: Some(SESSION_WINDOW_MINS),
             label: "Session".to_string(),
         };
@@ -181,7 +181,7 @@ fn resolve_window_spec(
 
     if id_lower.contains("weekly") || id_lower.contains("7d") || id_lower.contains("seven_day") {
         return WindowSpec {
-            kind: QuotaWindowKind::Weekly,
+            ty: QuotaWindowType::Weekly,
             duration_mins: Some(WEEK_WINDOW_MINS),
             label: "Weekly".to_string(),
         };
@@ -189,14 +189,14 @@ fn resolve_window_spec(
 
     if id_lower.contains("monthly") || id_lower.contains("30d") {
         return WindowSpec {
-            kind: QuotaWindowKind::Monthly,
+            ty: QuotaWindowType::Monthly,
             duration_mins: Some(MONTH_WINDOW_MINS),
             label: "Monthly".to_string(),
         };
     }
 
     WindowSpec {
-        kind: QuotaWindowKind::Other,
+        ty: QuotaWindowType::Other,
         duration_mins: None,
         label: raw_name.or(raw_id).unwrap_or("Usage").to_string(),
     }
@@ -273,7 +273,7 @@ fn normalize_buckets(
 
         windows.push(QuotaWindow {
             id,
-            kind: spec.kind,
+            window_type: spec.ty,
             label: spec.label,
             group: group_name.map(str::to_string),
             group_description: group_description.map(str::to_string),
@@ -316,7 +316,7 @@ pub fn normalize_antigravity_usage_response(
 
         return Ok(ProviderQuotaSnapshot::unavailable(
             provider_id,
-            ProviderKind::Antigravity,
+            ProviderType::Antigravity,
             Some(source),
             None,
             None,
@@ -333,7 +333,7 @@ pub fn normalize_antigravity_usage_response(
         if is_antigravity_auth_error(&detail) {
             return Ok(ProviderQuotaSnapshot::unavailable(
                 provider_id,
-                ProviderKind::Antigravity,
+                ProviderType::Antigravity,
                 Some(source),
                 None,
                 None,
@@ -399,7 +399,7 @@ pub fn normalize_antigravity_usage_response(
 
         return Ok(ProviderQuotaSnapshot::unavailable(
             provider_id,
-            ProviderKind::Antigravity,
+            ProviderType::Antigravity,
             Some(source),
             None,
             None,
@@ -410,7 +410,7 @@ pub fn normalize_antigravity_usage_response(
 
     Ok(ProviderQuotaSnapshot {
         provider_id,
-        kind: ProviderKind::Antigravity,
+        provider_type: ProviderType::Antigravity,
         status: ProviderQuotaStatus::Ok,
         source: Some(source),
         plan_type: None,
@@ -457,7 +457,7 @@ pub async fn probe_antigravity_quota(
     if !provider.enabled {
         return Ok(ProviderQuotaSnapshot::unavailable(
             provider.id.clone(),
-            ProviderKind::Antigravity,
+            ProviderType::Antigravity,
             None,
             None,
             None,
@@ -469,7 +469,7 @@ pub async fn probe_antigravity_quota(
     let ProviderOptions::Antigravity(opts) = &provider.options else {
         return Ok(ProviderQuotaSnapshot::unavailable(
             provider.id.clone(),
-            ProviderKind::Antigravity,
+            ProviderType::Antigravity,
             None,
             None,
             None,
@@ -487,7 +487,7 @@ pub async fn probe_antigravity_quota(
     let Some(resolved) = LoginShellEnv::resolve_executable(command_name, &env) else {
         return Ok(ProviderQuotaSnapshot::unavailable(
             provider.id.clone(),
-            ProviderKind::Antigravity,
+            ProviderType::Antigravity,
             None,
             None,
             None,
@@ -520,7 +520,7 @@ pub async fn probe_antigravity_quota(
         Err(BoundedCommandError::NotFound) => {
             return Ok(ProviderQuotaSnapshot::unavailable(
                 provider.id.clone(),
-                ProviderKind::Antigravity,
+                ProviderType::Antigravity,
                 None,
                 None,
                 None,
@@ -547,7 +547,7 @@ pub async fn probe_antigravity_quota(
         if is_antigravity_auth_error(combined) {
             return Ok(ProviderQuotaSnapshot::unavailable(
                 provider.id.clone(),
-                ProviderKind::Antigravity,
+                ProviderType::Antigravity,
                 Some(ProviderQuotaSource::Cli),
                 None,
                 None,

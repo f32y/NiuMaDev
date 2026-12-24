@@ -34,7 +34,7 @@ use nmd_chat::runtime::{
 use nmd_chat::view_publisher::{ViewPublisher, ViewPublisherConfig};
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::chat::{
-    AssistantMessageItem, ChatPhase, ContextUsage, PermissionOptionKind, QueuePauseReason,
+    AssistantMessageItem, ChatPhase, ContextUsage, PermissionOptionType, QueuePauseReason,
     TranscriptItem, TurnOutcome, ViewOp, ViewSlotPatch, ViewSlots,
 };
 use nmd_storage::html_render_store::HtmlRenderStore;
@@ -1030,7 +1030,7 @@ async fn permission_and_form_elicitation_roundtrip() {
 
             if let Some(perm) = snap.slots.pending_permissions.first() {
                 assert_eq!(snap.slots.phase, ChatPhase::AwaitingPermission);
-                assert_eq!(perm.options[0].kind, PermissionOptionKind::AllowOnce);
+                assert_eq!(perm.options[0].option_type, PermissionOptionType::AllowOnce);
 
                 break perm.permission_request_id.clone();
             }
@@ -2998,7 +2998,7 @@ async fn acp_session_info_update_updates_and_locks_title_across_manual_rename() 
 
 #[tokio::test]
 async fn create_side_chat_branches_clean_transcript_with_side_handoff_and_promotes_to_main() {
-    use nmd_protocol::workspace::ChatKind;
+    use nmd_protocol::workspace::ChatType;
 
     let harness = setup_test_harness(0).await;
 
@@ -3037,7 +3037,7 @@ async fn create_side_chat_branches_clean_transcript_with_side_handoff_and_promot
         .expect("create side chat");
 
     assert_ne!(side_record.chat_id, main_id);
-    assert_eq!(side_record.chat_kind, ChatKind::Side);
+    assert_eq!(side_record.chat_type, ChatType::Side);
     assert_eq!(side_record.parent_chat_id.as_ref(), Some(&main_id));
     assert_eq!(side_record.forked_from_turn, Some(1));
     assert!(
@@ -3074,7 +3074,7 @@ async fn create_side_chat_branches_clean_transcript_with_side_handoff_and_promot
         .expect("promote side chat")
         .expect("promoted record");
 
-    assert_eq!(promoted.chat_kind, ChatKind::Main);
+    assert_eq!(promoted.chat_type, ChatType::Main);
     assert_eq!(promoted.parent_chat_id.as_ref(), Some(&main_id));
 
     harness.runtime.shutdown().await;

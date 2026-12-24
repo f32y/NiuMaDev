@@ -160,7 +160,7 @@ pub(super) fn build_or_reuse_notice(
         notice.id.hash(&mut hasher);
         notice.turn.hash(&mut hasher);
         notice.level.hash(&mut hasher);
-        notice.notice_kind.hash(&mut hasher);
+        notice.notice_type.hash(&mut hasher);
         notice.message.hash(&mut hasher);
     }
 
@@ -169,7 +169,7 @@ pub(super) fn build_or_reuse_notice(
             key: key.clone(),
             turn: notice.turn,
             level: notice.level,
-            notice_kind: notice.notice_kind,
+            notice_type: notice.notice_type,
             message: SharedString::from(notice.message.clone()),
         })
     })
@@ -398,7 +398,7 @@ fn background_task_entry(task: &BackgroundTaskItem) -> BackgroundTaskEntry {
     BackgroundTaskEntry {
         item_id: task.id.clone(),
         task_id: task.task_id.clone(),
-        task_kind: task.task_kind,
+        task_type: task.task_type,
         is_settlement: task.is_settlement_entry(),
         label: SharedString::from(task.label.clone()),
         command: task.command.clone().map(SharedString::from),
@@ -435,7 +435,7 @@ pub(super) fn build_or_reuse_artifact_row(
         artifact.id.hash(&mut hasher);
         artifact.turn.hash(&mut hasher);
         artifact.artifact_id.hash(&mut hasher);
-        artifact.artifact_kind.hash(&mut hasher);
+        artifact.artifact_type.hash(&mut hasher);
         artifact.title.hash(&mut hasher);
         artifact.summary.hash(&mut hasher);
         artifact.path.hash(&mut hasher);
@@ -449,7 +449,7 @@ pub(super) fn build_or_reuse_artifact_row(
             item_id: artifact.id.clone(),
             turn: artifact.turn,
             artifact_id: SharedString::from(artifact.artifact_id.clone()),
-            artifact_kind: artifact.artifact_kind,
+            artifact_type: artifact.artifact_type,
             title: SharedString::from(artifact.title.clone()),
             summary: artifact
                 .summary

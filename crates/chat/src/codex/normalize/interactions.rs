@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use nmd_base::id::ToolCallId;
 use nmd_chat_core::{async_question_request_id, parse_async_question_reply_message};
 use nmd_protocol::chat::{
-    PermissionOption, PermissionOptionKind, PermissionPrompt, QuestionField, QuestionFieldKind,
-    QuestionOption, QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource, ToolCallKind,
+    PermissionOption, PermissionOptionType, PermissionPrompt, QuestionField, QuestionFieldType,
+    QuestionOption, QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource, ToolCallType,
     UrlPrompt,
 };
 use serde_json::{Map, Value, json};
@@ -23,7 +23,7 @@ pub enum CodexNormalizedServerRequest {
     Permission {
         prompt: PermissionPrompt,
         decision_map: BTreeMap<String, Value>,
-        kind: CodexApprovalKind,
+        ty: CodexApprovalType,
     },
     UserInput {
         prompt: QuestionPrompt,
@@ -35,7 +35,7 @@ pub enum CodexNormalizedServerRequest {
 }
 
 #[derive(Clone, Debug)]
-pub enum CodexApprovalKind {
+pub enum CodexApprovalType {
     CommandOrFile,
     Permissions { requested_permissions: Value },
 }
@@ -77,26 +77,26 @@ pub fn normalize_codex_server_request(
                 permission_request_id: Uuid::new_v4().to_string(),
                 tool_call_id: ToolCallId::from(item_id),
                 title: format!("Run {}", truncate_single_line(command, 80)),
-                tool_kind: ToolCallKind::Execute,
+                tool_type: ToolCallType::Execute,
                 is_question: false,
                 raw_input_preview: Some(truncate_chars(command, MAX_RAW_INPUT_PREVIEW_CHARS)),
                 options: vec![
                     PermissionOption {
                         option_id: "accept".to_string(),
                         name: "Allow once".to_string(),
-                        kind: PermissionOptionKind::AllowOnce,
+                        option_type: PermissionOptionType::AllowOnce,
                         warning: None,
                     },
                     PermissionOption {
                         option_id: "accept_session".to_string(),
                         name: "Allow for session".to_string(),
-                        kind: PermissionOptionKind::AllowAlways,
+                        option_type: PermissionOptionType::AllowAlways,
                         warning: None,
                     },
                     PermissionOption {
                         option_id: "decline".to_string(),
                         name: "Deny".to_string(),
-                        kind: PermissionOptionKind::RejectOnce,
+                        option_type: PermissionOptionType::RejectOnce,
                         warning: None,
                     },
                 ],
@@ -108,7 +108,7 @@ pub fn normalize_codex_server_request(
             CodexNormalizedServerRequest::Permission {
                 prompt,
                 decision_map,
-                kind: CodexApprovalKind::CommandOrFile,
+                ty: CodexApprovalType::CommandOrFile,
             }
         }
         "item/fileChange/requestApproval" => {
@@ -138,7 +138,7 @@ pub fn normalize_codex_server_request(
                 permission_request_id: Uuid::new_v4().to_string(),
                 tool_call_id: ToolCallId::from(item_id),
                 title: truncate_chars(reason, 80),
-                tool_kind: ToolCallKind::Edit,
+                tool_type: ToolCallType::Edit,
                 is_question: false,
                 raw_input_preview: obj
                     .get("grantRoot")
@@ -148,19 +148,19 @@ pub fn normalize_codex_server_request(
                     PermissionOption {
                         option_id: "accept".to_string(),
                         name: "Allow once".to_string(),
-                        kind: PermissionOptionKind::AllowOnce,
+                        option_type: PermissionOptionType::AllowOnce,
                         warning: None,
                     },
                     PermissionOption {
                         option_id: "accept_session".to_string(),
                         name: "Allow for session".to_string(),
-                        kind: PermissionOptionKind::AllowAlways,
+                        option_type: PermissionOptionType::AllowAlways,
                         warning: None,
                     },
                     PermissionOption {
                         option_id: "decline".to_string(),
                         name: "Deny".to_string(),
-                        kind: PermissionOptionKind::RejectOnce,
+                        option_type: PermissionOptionType::RejectOnce,
                         warning: None,
                     },
                 ],
@@ -172,7 +172,7 @@ pub fn normalize_codex_server_request(
             CodexNormalizedServerRequest::Permission {
                 prompt,
                 decision_map,
-                kind: CodexApprovalKind::CommandOrFile,
+                ty: CodexApprovalType::CommandOrFile,
             }
         }
         "item/permissions/requestApproval" => {
@@ -195,7 +195,7 @@ pub fn normalize_codex_server_request(
                 permission_request_id: Uuid::new_v4().to_string(),
                 tool_call_id: ToolCallId::from(item_id),
                 title: truncate_chars(reason, 80),
-                tool_kind: ToolCallKind::Other,
+                tool_type: ToolCallType::Other,
                 is_question: false,
                 raw_input_preview: serde_json::to_string_pretty(&requested_permissions)
                     .ok()
@@ -204,19 +204,19 @@ pub fn normalize_codex_server_request(
                     PermissionOption {
                         option_id: "allow_turn".to_string(),
                         name: "Allow for turn".to_string(),
-                        kind: PermissionOptionKind::AllowOnce,
+                        option_type: PermissionOptionType::AllowOnce,
                         warning: None,
                     },
                     PermissionOption {
                         option_id: "allow_session".to_string(),
                         name: "Allow for session".to_string(),
-                        kind: PermissionOptionKind::AllowAlways,
+                        option_type: PermissionOptionType::AllowAlways,
                         warning: None,
                     },
                     PermissionOption {
                         option_id: "decline".to_string(),
                         name: "Deny".to_string(),
-                        kind: PermissionOptionKind::RejectOnce,
+                        option_type: PermissionOptionType::RejectOnce,
                         warning: None,
                     },
                 ],
@@ -228,7 +228,7 @@ pub fn normalize_codex_server_request(
             CodexNormalizedServerRequest::Permission {
                 prompt,
                 decision_map: BTreeMap::new(),
-                kind: CodexApprovalKind::Permissions {
+                ty: CodexApprovalType::Permissions {
                     requested_permissions,
                 },
             }
@@ -242,10 +242,10 @@ pub fn normalize_codex_server_request(
 pub fn build_codex_approval_response(
     decision: PermissionDecision,
     decision_map: &BTreeMap<String, Value>,
-    kind: &CodexApprovalKind,
+    ty: &CodexApprovalType,
 ) -> Value {
-    match kind {
-        CodexApprovalKind::CommandOrFile => match decision {
+    match ty {
+        CodexApprovalType::CommandOrFile => match decision {
             PermissionDecision::Selected { option_id } => {
                 let mapped = decision_map
                     .get(&option_id)
@@ -256,7 +256,7 @@ pub fn build_codex_approval_response(
             }
             PermissionDecision::Cancelled => json!({ "decision": "cancel" }),
         },
-        CodexApprovalKind::Permissions {
+        CodexApprovalType::Permissions {
             requested_permissions,
         } => match decision {
             PermissionDecision::Selected { option_id } if option_id == "allow_turn" => json!({
@@ -397,9 +397,9 @@ fn parse_codex_user_input_request(obj: &Map<String, Value>) -> CodexNormalizedSe
             .unwrap_or_default();
 
         let input_kind = if options.is_empty() {
-            QuestionFieldKind::Text
+            QuestionFieldType::Text
         } else {
-            QuestionFieldKind::SingleSelect
+            QuestionFieldType::SingleSelect
         };
 
         question_ids.push(id.clone());
@@ -408,7 +408,7 @@ fn parse_codex_user_input_request(obj: &Map<String, Value>) -> CodexNormalizedSe
             id,
             header,
             prompt,
-            input_kind,
+            input_type: input_kind,
             options,
             required: true,
             allow_other: q.get("isOther").and_then(Value::as_bool).unwrap_or(true),
@@ -507,16 +507,16 @@ pub fn parse_codex_async_question_fields(raw_questions: &Value) -> Option<Vec<Qu
         };
 
         let input_kind = if options.is_empty() {
-            QuestionFieldKind::Text
+            QuestionFieldType::Text
         } else {
-            QuestionFieldKind::SingleSelect
+            QuestionFieldType::SingleSelect
         };
 
         fields.push(QuestionField {
             id: format!("q_{idx}"),
             header: None,
             prompt: title,
-            input_kind,
+            input_type: input_kind,
             options,
             required: true,
             allow_other: true,

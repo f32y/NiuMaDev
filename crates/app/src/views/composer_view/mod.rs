@@ -43,7 +43,7 @@ use nmd_protocol::chat::{
     QuestionPrompt, QueuePauseReason, QueuedPromptItem, RewoundPromptDraft, SlashCommand,
     StoredComposerDraft, UrlDecision, UrlPrompt, ViewSlots,
 };
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 #[cfg(test)]
 use nmd_storage::blob_store::{MAX_ATTACHMENTS_PER_MESSAGE, normalize_image_media_type};
 use nmd_storage::preferences::BusySubmitBehavior;
@@ -137,7 +137,7 @@ pub struct ComposerSessionState {
     pub chat_id: Option<ChatId>,
     pub workspace: Option<WorkspaceConfig>,
     pub provider_id: Option<ProviderId>,
-    pub provider_kind: Option<ProviderKind>,
+    pub provider_type: Option<ProviderType>,
     pub is_live: bool,
     pub phase: ChatPhase,
     pub config_options: Vec<ChatConfigOption>,
@@ -164,7 +164,7 @@ impl ComposerSessionState {
     pub fn from_slots(
         workspace: Option<WorkspaceConfig>,
         provider_id: ProviderId,
-        provider_kind: ProviderKind,
+        provider_kind: ProviderType,
         is_live: bool,
         slots: &ViewSlots,
         plan_docked: bool,
@@ -173,7 +173,7 @@ impl ComposerSessionState {
             chat_id: None,
             workspace,
             provider_id: Some(provider_id),
-            provider_kind: Some(provider_kind),
+            provider_type: Some(provider_kind),
             is_live,
             phase: slots.phase,
             config_options: slots.config_options.clone(),
@@ -207,7 +207,7 @@ impl ComposerSessionState {
         self.chat_id != other.chat_id
             || self.workspace != other.workspace
             || self.provider_id != other.provider_id
-            || self.provider_kind != other.provider_kind
+            || self.provider_type != other.provider_type
             || self.is_live != other.is_live
             || self.phase != other.phase
             || self.config_options != other.config_options
@@ -2362,7 +2362,7 @@ impl Render for ComposerView {
 
             let card_model = layout::build_auth_required_card_model(
                 active_provider,
-                self.session.provider_kind,
+                self.session.provider_type,
                 self.session.last_error.as_deref(),
                 self.session.auth_reconnecting,
                 self.session.has_auth_retry_prompt,

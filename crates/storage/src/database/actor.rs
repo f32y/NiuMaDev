@@ -13,7 +13,7 @@ use tokio::sync::oneshot;
 use tracing::{error, warn};
 
 use super::{DbRead, DbWrite, SqliteConn};
-use crate::error::{DatabaseErrorKind, StorageError};
+use crate::error::{DatabaseErrorType, StorageError};
 use crate::records::{EarlierChatFindSummary, GlobalSearchQuery, GlobalSearchResponse};
 
 const WAL_READER_THREADS: usize = 2;
@@ -390,7 +390,7 @@ impl Database {
                 Ok(result) => result,
                 Err(_) => Err(StorageError::Database {
                     message: "search superseded by newer query".to_string(),
-                    kind: DatabaseErrorKind::Interrupted,
+                    ty: DatabaseErrorType::Interrupted,
                 }),
             };
         }

@@ -23,8 +23,8 @@ use nmd_chat::stdio_transport::{
     WriteCancelOutcome,
 };
 use nmd_protocol::chat::{
-    ChatPhase, FileReference, FileReferenceKind, PermissionOptionKind, QueuePauseReason,
-    RewindScope, SlashCommandKind, ToolCallStatus, ToolDiffChangeKind, TranscriptItem, TurnOutcome,
+    ChatPhase, FileReference, FileReferenceType, PermissionOptionType, QueuePauseReason,
+    RewindScope, SlashCommandType, ToolCallStatus, ToolDiffChangeType, TranscriptItem, TurnOutcome,
 };
 use nmd_storage::blob_store::{BlobStore, MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGE_BLOB_BYTES};
 use nmd_storage::provider::{ClaudeProviderOptions, ProviderConfig, ProviderOptions};
@@ -1232,7 +1232,7 @@ async fn claude_client_full_stream_json_e2e_diffs_config_resume_and_fork() {
         .expect("Edit diff must be extracted");
 
     assert_eq!(diffs.len(), 1);
-    assert_eq!(diffs[0].change_kind, Some(ToolDiffChangeKind::Edited));
+    assert_eq!(diffs[0].change_type, Some(ToolDiffChangeType::Edited));
     assert_eq!(diffs[0].old_text, None);
     assert!(diffs[0].new_text.is_empty());
 
@@ -1405,7 +1405,7 @@ async fn claude_client_can_use_tool_ask_user_question_url_elicitation_and_interr
                 assert!(
                     perm.options
                         .iter()
-                        .any(|opt| opt.kind == PermissionOptionKind::AllowAlways)
+                        .any(|opt| opt.option_type == PermissionOptionType::AllowAlways)
                 );
 
                 break perm.permission_request_id.clone();
@@ -1625,7 +1625,7 @@ async fn claude_client_handles_large_image_attachment_and_file_references() {
     let file_ref = FileReference {
         relative_path: "src/lib.rs".to_string(),
         absolute_path: "/workspace/src/lib.rs".to_string(),
-        kind: FileReferenceKind::File,
+        reference_type: FileReferenceType::File,
     };
 
     harness
@@ -1894,17 +1894,17 @@ async fn claude_system_init_preserves_command_descriptions_and_merges_skills() {
     assert_eq!(updated[0].name, "compact");
     assert_eq!(updated[0].description, "Compact conversation history");
     assert_eq!(updated[0].argument_hint.as_deref(), Some("[instructions]"));
-    assert_eq!(updated[0].kind, SlashCommandKind::Command);
+    assert_eq!(updated[0].command_type, SlashCommandType::Command);
 
     assert_eq!(updated[1].name, "commit");
     assert_eq!(updated[1].description, "Create a commit");
-    assert_eq!(updated[1].kind, SlashCommandKind::Skill);
+    assert_eq!(updated[1].command_type, SlashCommandType::Skill);
 
     assert_eq!(updated[2].name, "review");
-    assert_eq!(updated[2].kind, SlashCommandKind::Command);
+    assert_eq!(updated[2].command_type, SlashCommandType::Command);
 
     assert_eq!(updated[3].name, "deploy");
-    assert_eq!(updated[3].kind, SlashCommandKind::Skill);
+    assert_eq!(updated[3].command_type, SlashCommandType::Skill);
 
     client.close().await;
 }

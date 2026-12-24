@@ -592,11 +592,11 @@ pub(crate) fn build_acp_launch_config(
     request: &ClientSpawnRequest,
     client_identity: ClientIdentity,
 ) -> Result<AcpLaunchConfig, ChatError> {
-    let kind = request.provider.kind();
+    let ty = request.provider.ty();
 
     match &request.provider.options {
         ProviderOptions::Antigravity(_) => {
-            let spec = driver_for_kind(kind).build_launch_spec(&request.provider.options);
+            let spec = driver_for_kind(ty).build_launch_spec(&request.provider.options);
 
             let mut args = spec.args;
 
@@ -629,7 +629,7 @@ pub(crate) fn build_acp_launch_config(
             })
         }
         ProviderOptions::Acp(opts) => {
-            let spec = driver_for_kind(kind).build_launch_spec(&request.provider.options);
+            let spec = driver_for_kind(ty).build_launch_spec(&request.provider.options);
 
             if spec.command.trim().is_empty() {
                 return Err(ChatError::invalid_request(
@@ -657,14 +657,14 @@ pub(crate) fn build_acp_launch_config(
         ProviderOptions::Claude(_) | ProviderOptions::Codex(_) | ProviderOptions::Dsh(_) => {
             Err(ChatError::unsupported(format!(
                 "Provider backend '{}' does not use ACP transport",
-                kind.as_str()
+                ty.as_str()
             )))
         }
     }
 }
 
 pub(crate) fn provider_auto_allow_mcp_in_auto_mode(provider: &ProviderConfig) -> bool {
-    driver_for_kind(provider.kind())
+    driver_for_kind(provider.ty())
         .capabilities()
         .supports_mcp_auto_allow_in_auto_mode
         && matches!(

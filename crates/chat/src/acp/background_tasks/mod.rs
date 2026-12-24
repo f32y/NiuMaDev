@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 use nmd_base::id::{BackgroundTaskId, SubagentId, ToolCallId};
 use nmd_protocol::chat::{
-    BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, ToolCallKind, ToolCallStatus,
+    BackgroundTask, BackgroundTaskStatus, BackgroundTaskType, ToolCallStatus, ToolCallType,
 };
 use serde_json::{Map, Value};
 
@@ -31,7 +31,7 @@ const SESSION_LOG_TAIL_BYTES: u64 = 128 * 1024;
 struct TrackedAgyTool {
     tool_call_id: String,
     tool_name: String,
-    task_kind: BackgroundTaskKind,
+    task_type: BackgroundTaskType,
     command: Option<String>,
     cwd: Option<String>,
     label: Option<String>,
@@ -149,10 +149,10 @@ impl AntigravityBackgroundTaskObserver {
             .iter()
             .filter_map(|(id, tracked)| {
                 let promotable = matches!(
-                    tracked.task_kind,
-                    BackgroundTaskKind::Command
-                        | BackgroundTaskKind::Workflow
-                        | BackgroundTaskKind::Monitor
+                    tracked.task_type,
+                    BackgroundTaskType::Command
+                        | BackgroundTaskType::Workflow
+                        | BackgroundTaskType::Monitor
                 );
 
                 (tracked.in_progress
@@ -178,7 +178,7 @@ impl AntigravityBackgroundTaskObserver {
                 task_id: BackgroundTaskId::from(tracked.tool_call_id.clone()),
                 group_id: "default".to_string(),
                 turn: 0,
-                task_kind: tracked.task_kind,
+                task_type: tracked.task_type,
                 label: tracked
                     .label
                     .clone()
@@ -307,7 +307,7 @@ impl AntigravityBackgroundTaskObserver {
 
         let NormalizedToolFields {
             name: norm_name,
-            kind: norm_kind,
+            ty: norm_kind,
             status: norm_status,
             output: norm_output,
             exit_code: norm_exit,
@@ -389,7 +389,7 @@ impl AntigravityBackgroundTaskObserver {
 
             let is_bg_capable = is_antigravity_bg_tool_name(&lower_name)
                 || is_background_capable_input(raw_input)
-                || norm_kind == Some(ToolCallKind::Execute);
+                || norm_kind == Some(ToolCallType::Execute);
 
             let is_strict_unnamed_bg = lower_name.is_empty()
                 && norm_kind.is_none()
@@ -513,9 +513,9 @@ impl AntigravityBackgroundTaskObserver {
         let task_kind = resolve_task_kind(lower_name, input_obj);
 
         let is_one_shot_timer =
-            task_kind == BackgroundTaskKind::Monitor && is_one_shot_schedule_input(input_obj);
+            task_kind == BackgroundTaskType::Monitor && is_one_shot_schedule_input(input_obj);
 
-        let summary = if task_kind == BackgroundTaskKind::Monitor {
+        let summary = if task_kind == BackgroundTaskType::Monitor {
             format_schedule_summary(input_obj)
         } else {
             None
@@ -565,7 +565,7 @@ impl AntigravityBackgroundTaskObserver {
             TrackedAgyTool {
                 tool_call_id: tool_call_id.to_string(),
                 tool_name: lower_name.to_string(),
-                task_kind,
+                task_type: task_kind,
                 label: description.or_else(|| command.clone()),
                 command,
                 cwd,
@@ -623,7 +623,7 @@ impl AntigravityBackgroundTaskObserver {
             task_id: BackgroundTaskId::from(task_id.clone()),
             group_id: "default".to_string(),
             turn: 0,
-            task_kind: tracked.task_kind,
+            task_type: tracked.task_type,
             label: tracked
                 .label
                 .clone()
@@ -958,8 +958,8 @@ pub fn normalize_summary_only_acp_background_task(
         .get("taskKind")
         .or_else(|| update.get("kind"))
         .and_then(Value::as_str)
-        .map(BackgroundTaskKind::parse)
-        .unwrap_or(BackgroundTaskKind::Command);
+        .map(BackgroundTaskType::parse)
+        .unwrap_or(BackgroundTaskType::Command);
 
     let label = non_empty_str(update.get("label"))
         .or_else(|| non_empty_str(update.get("title")))
@@ -974,7 +974,7 @@ pub fn normalize_summary_only_acp_background_task(
             .and_then(Value::as_u64)
             .and_then(|val| u32::try_from(val).ok())
             .unwrap_or(0),
-        task_kind,
+        task_type: task_kind,
         label,
         command: non_empty_str(update.get("command")),
         cwd: non_empty_str(update.get("cwd")),

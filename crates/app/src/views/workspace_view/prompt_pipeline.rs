@@ -672,7 +672,7 @@ impl WorkspaceView {
                     ComposerSessionState::from_slots(
                         Some(pending.workspace.clone()),
                         pending.provider.id.clone(),
-                        pending.provider.kind(),
+                        pending.provider.ty(),
                         false,
                         &slots,
                         plan_docked,

@@ -14,7 +14,7 @@ use crate::blank_lines::{self, BlankLines, Issues};
 use crate::declarations::{group, imports};
 
 #[derive(PartialEq, Eq)]
-enum CallKind {
+enum CallType {
     Function,
     Method,
 }
@@ -279,8 +279,8 @@ fn boundary(a: &Stmt, b: &Stmt, last: bool) -> Option<&'static str> {
 
     let call_kind = |statement: &Stmt| match statement {
         Stmt::Expr(expr, _) => match unwrapped(expr) {
-            Expr::Call(_) => Some(CallKind::Function),
-            Expr::MethodCall(_) => Some(CallKind::Method),
+            Expr::Call(_) => Some(CallType::Function),
+            Expr::MethodCall(_) => Some(CallType::Method),
             _ => None,
         },
         _ => None,

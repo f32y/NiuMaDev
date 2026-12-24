@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use nmd_base::id::{ChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::chat::TranscriptItem;
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::ChatLifecycle;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
@@ -39,7 +39,7 @@ struct ChatMetaRow {
     workspace_id: WorkspaceId,
     workspace_name: String,
     provider_id: Option<ProviderId>,
-    provider_kind: ProviderKind,
+    provider_type: ProviderType,
     cwd: String,
     effective_title: String,
     lifecycle: ChatLifecycle,
@@ -355,7 +355,7 @@ fn search_conversations(
                 workspace_id: chat.workspace_id,
                 workspace_name: chat.workspace_name,
                 provider_id: chat.provider_id,
-                provider_kind: chat.provider_kind,
+                provider_type: chat.provider_type,
                 lifecycle: chat.lifecycle,
                 title: HighlightedText::plain(chat.effective_title),
                 snippet: None,
@@ -486,7 +486,7 @@ fn search_conversations(
             workspace_id: chat.workspace_id.clone(),
             workspace_name: chat.workspace_name.clone(),
             provider_id: chat.provider_id.clone(),
-            provider_kind: chat.provider_kind,
+            provider_type: chat.provider_type,
             lifecycle: chat.lifecycle,
             title: highlight_text(&chat.effective_title, terms),
             snippet,
@@ -549,7 +549,7 @@ fn load_candidate_chats(
             workspace_id: WorkspaceId::from(workspace_id),
             workspace_name,
             provider_id: provider_id.filter(|v| !v.is_empty()).map(ProviderId::from),
-            provider_kind: ProviderKind::parse(&provider_kind_raw).unwrap_or(ProviderKind::Acp),
+            provider_type: ProviderType::parse(&provider_kind_raw).unwrap_or(ProviderType::Acp),
             cwd,
             effective_title,
             lifecycle: ChatLifecycle::parse(&lifecycle_raw),

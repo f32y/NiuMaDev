@@ -152,13 +152,13 @@ fn background_task_output_loader_reads_direct_file_uri_and_preview_fallback() {
 
     fs::write(&log_path, "line 1\nline 2\n").expect("write log");
 
-    use nmd_protocol::chat::{BackgroundTaskKind, BackgroundTaskStatus};
+    use nmd_protocol::chat::{BackgroundTaskStatus, BackgroundTaskType};
 
     let direct_task = BackgroundTask {
         task_id: BackgroundTaskId::from("conv-1/task-101"),
         group_id: "default".to_string(),
         turn: 1,
-        task_kind: BackgroundTaskKind::Command,
+        task_type: BackgroundTaskType::Command,
         label: "Run tests".to_string(),
         command: Some("cargo test".to_string()),
         cwd: Some(dir.path().to_string_lossy().to_string()),
@@ -911,7 +911,7 @@ async fn startup_forces_claude_placeholder_effort_sync_and_preserves_custom_acp_
     };
     use nmd_chat::error::ChatError;
     use nmd_chat::test_support::{TestAgentClient, simple_client_factory};
-    use nmd_protocol::chat::{ChatConfigOptionKind, ChatConfigOptionType};
+    use nmd_protocol::chat::{ChatConfigOptionCategory, ChatConfigOptionType};
     use nmd_storage::mcp::McpServerConfig;
     use nmd_storage::provider::ClaudeProviderOptions;
 
@@ -1224,7 +1224,7 @@ async fn startup_forces_claude_placeholder_effort_sync_and_preserves_custom_acp_
         ChatConfigOption {
             id: "thinking_level".to_string(),
             name: "Thinking".to_string(),
-            kind: ChatConfigOptionKind::ThoughtLevel,
+            option_category: ChatConfigOptionCategory::ThoughtLevel,
             category: Some("thought_level".to_string()),
             description: None,
             option_type: ChatConfigOptionType::Select,
@@ -1535,7 +1535,7 @@ async fn foreground_runtime_chat_ops_execute_on_tokio_without_main_thread_runtim
         chat_id: chat_id.clone(),
         workspace_id: ws.id.clone(),
         provider_id: Some(provider.id.clone()),
-        provider_kind: provider.kind(),
+        provider_type: provider.ty(),
         external_chat_id: ExternalChatId::from("local-chat-fg-offload-cold"),
         cwd: ws.root_path.clone(),
         title: "Cold Offload Chat".to_string(),
@@ -1543,7 +1543,7 @@ async fn foreground_runtime_chat_ops_execute_on_tokio_without_main_thread_runtim
         lifecycle: ChatLifecycle::Open,
         hibernated: false,
         pinned: false,
-        chat_kind: ChatKind::Main,
+        chat_type: ChatType::Main,
         parent_chat_id: None,
         forked_from_turn: None,
         forked_from_item_id: None,
@@ -1659,7 +1659,7 @@ async fn desktop_queue_ops_map_not_found_and_validation_errors(cx: &mut gpui::Te
     use std::sync::atomic::Ordering;
 
     use nmd_base::id::BlobId;
-    use nmd_protocol::chat::{BlobRef, FileReference, FileReferenceKind};
+    use nmd_protocol::chat::{BlobRef, FileReference, FileReferenceType};
     use nmd_storage::records::WorkspaceConfig;
     use tokio::sync::oneshot;
 
@@ -1744,7 +1744,7 @@ async fn desktop_queue_ops_map_not_found_and_validation_errors(cx: &mut gpui::Te
             vec![FileReference {
                 relative_path: "a.rs".into(),
                 absolute_path: format!("{}/a.rs", ws.root_path),
-                kind: FileReferenceKind::File,
+                reference_type: FileReferenceType::File,
             }],
             cx,
             move |res, _| {

@@ -100,7 +100,7 @@ struct RewindForkSheet: View {
 
     @State private var outline: ConversationOutlinePayload?
     @State private var selectedTurn: UInt32?
-    @State private var rewindScope: RewindScopeKind = .conversationAndFiles
+    @State private var rewindScope: RewindScopeType = .conversationAndFiles
     @State private var isWorking = false
     @State private var errorMessage: String?
 
@@ -175,15 +175,15 @@ struct RewindForkSheet: View {
                     Section {
                         Picker(tr("Rewind Scope"), selection: $rewindScope) {
                             if capabilities.conversation && capabilities.files {
-                                Text(tr("Conversation & Files")).tag(RewindScopeKind.conversationAndFiles)
+                                Text(tr("Conversation & Files")).tag(RewindScopeType.conversationAndFiles)
                             }
 
                             if capabilities.conversation {
-                                Text(tr("Conversation Only")).tag(RewindScopeKind.conversationOnly)
+                                Text(tr("Conversation Only")).tag(RewindScopeType.conversationOnly)
                             }
 
                             if capabilities.files {
-                                Text(tr("Files Only")).tag(RewindScopeKind.filesOnly)
+                                Text(tr("Files Only")).tag(RewindScopeType.filesOnly)
                             }
                         }
 

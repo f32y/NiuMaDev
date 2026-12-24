@@ -27,7 +27,7 @@ struct ProviderLogoView: View {
     static func assetName(for provider: ProviderRecord?) -> String? {
         guard let provider else { return nil }
 
-        switch provider.kind.lowercased() {
+        switch provider.providerType.lowercased() {
         case "antigravity":
             return "provider_antigravity"
         case "claude":

@@ -7,11 +7,11 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use nmd_base::id::ToolCallId;
 use nmd_protocol::chat::{
-    BackgroundTaskItem, BackgroundTaskKind, ChatBackendMeta, ConfigSelectOption,
-    MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, PermissionOptionKind, PlanStepStatus,
-    QuestionAnswerOutcome, QuestionField, ToolCallKind, ToolCallStatus, ViewOp,
+    BackgroundTaskItem, BackgroundTaskType, ChatBackendMeta, ConfigSelectOption,
+    MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, PermissionOptionType, PlanStepStatus,
+    QuestionAnswerOutcome, QuestionField, ToolCallStatus, ToolCallType, ViewOp,
 };
-use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
+use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_storage::records::WorkspaceConfig;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -22,7 +22,7 @@ use super::interactions::build_question_receipt;
 use super::*;
 use crate::agent_client::{
     ArtifactUpsertData, BoxFuture, InlineImageSource, QuestionDecision, SubagentDelta,
-    ToolCallUpdateData, TranscriptEvent, TurnCheckpointKind,
+    ToolCallUpdateData, TranscriptEvent, TurnCheckpointType,
 };
 use crate::test_support::TestAgentClient;
 
@@ -44,7 +44,7 @@ fn test_workspace(id: &str, name: &str, root_path: String) -> WorkspaceConfig {
 fn test_chat_record(
     chat_id: &str,
     workspace_id: &str,
-    provider_kind: ProviderKind,
+    provider_kind: ProviderType,
     external_chat_id: &str,
     cwd: String,
     title: &str,
@@ -53,7 +53,7 @@ fn test_chat_record(
         chat_id: ChatId::from(chat_id),
         workspace_id: WorkspaceId::from(workspace_id),
         provider_id: None,
-        provider_kind,
+        provider_type: provider_kind,
         external_chat_id: ExternalChatId::from(external_chat_id),
         cwd,
         title: title.to_string(),
@@ -61,7 +61,7 @@ fn test_chat_record(
         lifecycle: ChatLifecycle::Open,
         hibernated: false,
         pinned: false,
-        chat_kind: ChatKind::Main,
+        chat_type: ChatType::Main,
         parent_chat_id: None,
         forked_from_turn: None,
         forked_from_item_id: None,
@@ -98,7 +98,7 @@ impl TestAgentClient for ImmediateReplyClient {
             });
 
             let _ = events_tx.send(ClientEvent::TurnCheckpointRecorded {
-                kind: TurnCheckpointKind::AssistantMessage,
+                ty: TurnCheckpointType::AssistantMessage,
                 id: format!("ckpt-{}", submission.text),
             });
 
@@ -123,7 +123,7 @@ async fn finish_turn_drains_enqueued_client_events_before_turn_status() {
     let record = test_chat_record(
         "chat-drain",
         "ws-drain",
-        ProviderKind::Codex,
+        ProviderType::Codex,
         "ext-drain",
         dir.path().to_string_lossy().to_string(),
         "Drain test",
@@ -359,7 +359,7 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
                     tool_call_id: tool_id.clone(),
                     name: "screenshot".to_string(),
                     title: "Take screenshot".to_string(),
-                    tool_kind: ToolCallKind::Read,
+                    tool_kind: ToolCallType::Read,
                     status: ToolCallStatus::InProgress,
                     locations: Vec::new(),
                     input_text: None,
@@ -426,7 +426,7 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
     let record = test_chat_record(
         chat_id.as_str(),
         "ws-img",
-        ProviderKind::Claude,
+        ProviderType::Claude,
         "ext-img",
         dir.path().to_string_lossy().to_string(),
         "Inline images",
@@ -575,7 +575,7 @@ async fn active_chat_open_hydrates_last_model_activity_and_error_turn_preserves_
     let record = test_chat_record(
         "chat-activity",
         "ws-activity",
-        ProviderKind::Claude,
+        ProviderType::Claude,
         "ext-activity",
         dir.path().to_string_lossy().to_string(),
         "Activity test",
@@ -682,7 +682,7 @@ impl TestAgentClient for BackgroundTurnClient {
                 task_id: BackgroundTaskId::from(task_id),
                 group_id: "default".to_string(),
                 turn: 1,
-                task_kind: BackgroundTaskKind::Command,
+                task_type: BackgroundTaskType::Command,
                 label: "cargo test".to_string(),
                 command: Some("cargo test".to_string()),
                 status: BackgroundTaskStatus::Running,
@@ -723,7 +723,7 @@ async fn background_task_keeps_phase_prompting_until_reactive_followup_settles()
     let record = test_chat_record(
         "chat-bg-hold",
         workspace.id.as_str(),
-        ProviderKind::Antigravity,
+        ProviderType::Antigravity,
         "ext-bg",
         workspace.root_path.clone(),
         "Bg Hold",
@@ -778,7 +778,7 @@ async fn background_task_keeps_phase_prompting_until_reactive_followup_settles()
         task_id: BackgroundTaskId::from("conv-1/task-42"),
         group_id: "default".to_string(),
         turn: 1,
-        task_kind: BackgroundTaskKind::Command,
+        task_type: BackgroundTaskType::Command,
         label: "cargo test".to_string(),
         command: Some("cargo test".to_string()),
         cwd: None,
@@ -864,7 +864,7 @@ async fn background_wait_cancel_and_daemon_task_return_to_ready() {
     let record = test_chat_record(
         "chat-bg-cancel",
         workspace.id.as_str(),
-        ProviderKind::Antigravity,
+        ProviderType::Antigravity,
         "ext-bg-cancel",
         workspace.root_path.clone(),
         "Bg Cancel",
@@ -921,7 +921,7 @@ async fn background_wait_cancel_and_daemon_task_return_to_ready() {
     let daemon_record = test_chat_record(
         "chat-bg-daemon",
         workspace.id.as_str(),
-        ProviderKind::Antigravity,
+        ProviderType::Antigravity,
         "ext-bg-daemon",
         workspace.root_path.clone(),
         "Bg Daemon",
@@ -997,7 +997,7 @@ async fn active_chat_multi_step_tool_turn_tracks_step_decode_time_excluding_ttft
                     tool_call_id: ToolCallId::from("call-1"),
                     name: "read_file".to_string(),
                     title: "Read Cargo.toml".to_string(),
-                    tool_kind: ToolCallKind::Read,
+                    tool_kind: ToolCallType::Read,
                     status: ToolCallStatus::InProgress,
                     locations: Vec::new(),
                     input_text: None,
@@ -1061,7 +1061,7 @@ async fn active_chat_multi_step_tool_turn_tracks_step_decode_time_excluding_ttft
     let record = test_chat_record(
         "chat-multi-step",
         workspace.id.as_str(),
-        ProviderKind::Antigravity,
+        ProviderType::Antigravity,
         "ext-multi-step",
         workspace.root_path.clone(),
         "Multi-step metrics",
@@ -1164,7 +1164,7 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
                     task_id: BackgroundTaskId::from(id),
                     group_id: "default".to_string(),
                     turn: 1,
-                    task_kind: BackgroundTaskKind::Command,
+                    task_type: BackgroundTaskType::Command,
                     label: "Run analysis".to_string(),
                     command: Some("rg foo".to_string()),
                     status: BackgroundTaskStatus::Running,
@@ -1210,7 +1210,7 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
                         task_id: BackgroundTaskId::from("conv-poll/task-5"),
                         group_id: "default".to_string(),
                         turn: 1,
-                        task_kind: BackgroundTaskKind::Command,
+                        task_type: BackgroundTaskType::Command,
                         label: "Run analysis".to_string(),
                         command: Some("rg foo".to_string()),
                         status: BackgroundTaskStatus::Completed,
@@ -1251,7 +1251,7 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
     let record = test_chat_record(
         "chat-poll-settle",
         workspace.id.as_str(),
-        ProviderKind::Antigravity,
+        ProviderType::Antigravity,
         "ext-poll",
         workspace.root_path.clone(),
         "Poll Settle",
@@ -1404,7 +1404,7 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
             id: TranscriptItemId::from("n1"),
             turn: 1,
             level: NoticeLevel::Info,
-            notice_kind: NoticeKind::General,
+            notice_type: NoticeType::General,
             message: "historical note".to_string(),
             created_at_ms: 101,
         })),
@@ -1414,7 +1414,7 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
         chat_id: chat_id.clone(),
         workspace_id: WorkspaceId::from("ws-inc"),
         provider_id: None,
-        provider_kind: ProviderKind::Claude,
+        provider_type: ProviderType::Claude,
         external_chat_id: ExternalChatId::from("ext-inc"),
         cwd: dir.path().to_string_lossy().to_string(),
         title: "Incremental test".to_string(),
@@ -1422,7 +1422,7 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
         lifecycle: ChatLifecycle::Open,
         hibernated: false,
         pinned: false,
-        chat_kind: ChatKind::Main,
+        chat_type: ChatType::Main,
         parent_chat_id: None,
         forked_from_turn: None,
         forked_from_item_id: None,
@@ -1586,7 +1586,7 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
 #[tokio::test]
 async fn client_managed_mcp_permissions_support_session_and_always_allow() {
     use nmd_base::id::ToolCallId;
-    use nmd_protocol::chat::{McpPermissionTarget, PermissionOption, ToolCallKind};
+    use nmd_protocol::chat::{McpPermissionTarget, PermissionOption, ToolCallType};
 
     let dir = tempfile::tempdir().expect("tempdir");
 
@@ -1606,7 +1606,7 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
         chat_id: ChatId::from("chat-mcp-perm"),
         workspace_id: WorkspaceId::from("ws-mcp-perm"),
         provider_id: Some(ProviderId::from("antigravity")),
-        provider_kind: ProviderKind::Antigravity,
+        provider_type: ProviderType::Antigravity,
         cwd: dir.path().to_string_lossy().to_string(),
         external_chat_id: ExternalChatId::from("ext-mcp-perm"),
         title: "MCP Review".to_string(),
@@ -1614,7 +1614,7 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
         lifecycle: ChatLifecycle::Open,
         hibernated: false,
         pinned: false,
-        chat_kind: ChatKind::Main,
+        chat_type: ChatType::Main,
         parent_chat_id: None,
         forked_from_turn: None,
         forked_from_item_id: None,
@@ -1655,26 +1655,26 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
         permission_request_id: req_id.to_string(),
         tool_call_id: ToolCallId::from(format!("tc-{req_id}")),
         title: format!("MCP Tool {tool}"),
-        tool_kind: ToolCallKind::Execute,
+        tool_type: ToolCallType::Execute,
         is_question: false,
         raw_input_preview: None,
         options: vec![
             PermissionOption {
                 option_id: "allow".to_string(),
                 name: "Allow".to_string(),
-                kind: PermissionOptionKind::AllowOnce,
+                option_type: PermissionOptionType::AllowOnce,
                 warning: None,
             },
             PermissionOption {
                 option_id: "driver_always".to_string(),
                 name: "Driver Always".to_string(),
-                kind: PermissionOptionKind::AllowAlways,
+                option_type: PermissionOptionType::AllowAlways,
                 warning: None,
             },
             PermissionOption {
                 option_id: "deny".to_string(),
                 name: "Deny".to_string(),
-                kind: PermissionOptionKind::RejectOnce,
+                option_type: PermissionOptionType::RejectOnce,
                 warning: None,
             },
         ],
@@ -1708,20 +1708,20 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
                 permission_request_id: "req-shell-1".to_string(),
                 tool_call_id: ToolCallId::from("tc-shell-1"),
                 title: "Run cargo test".to_string(),
-                tool_kind: ToolCallKind::Execute,
+                tool_type: ToolCallType::Execute,
                 is_question: false,
                 raw_input_preview: None,
                 options: vec![
                     PermissionOption {
                         option_id: "allow".to_string(),
                         name: "Allow".to_string(),
-                        kind: PermissionOptionKind::AllowOnce,
+                        option_type: PermissionOptionType::AllowOnce,
                         warning: None,
                     },
                     PermissionOption {
                         option_id: "deny".to_string(),
                         name: "Deny".to_string(),
-                        kind: PermissionOptionKind::RejectOnce,
+                        option_type: PermissionOptionType::RejectOnce,
                         warning: None,
                     },
                 ],
@@ -1920,7 +1920,7 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
 async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle() {
     use nmd_base::id::ToolCallId;
     use nmd_protocol::chat::{
-        ConfigSelectOption, McpPermissionTarget, PermissionOption, ToolCallKind,
+        ConfigSelectOption, McpPermissionTarget, PermissionOption, ToolCallType,
     };
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1934,7 +1934,7 @@ async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle()
         chat_id: ChatId::from("chat-agy-auto-mcp"),
         workspace_id: WorkspaceId::from("ws-agy-auto-mcp"),
         provider_id: Some(ProviderId::from("antigravity")),
-        provider_kind: ProviderKind::Antigravity,
+        provider_type: ProviderType::Antigravity,
         cwd: dir.path().to_string_lossy().to_string(),
         external_chat_id: ExternalChatId::from("ext-agy-auto-mcp"),
         title: "Antigravity Auto MCP".to_string(),
@@ -1942,7 +1942,7 @@ async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle()
         lifecycle: ChatLifecycle::Open,
         hibernated: false,
         pinned: false,
-        chat_kind: ChatKind::Main,
+        chat_type: ChatType::Main,
         parent_chat_id: None,
         forked_from_turn: None,
         forked_from_item_id: None,
@@ -1994,20 +1994,20 @@ async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle()
         permission_request_id: req_id.to_string(),
         tool_call_id: ToolCallId::from(format!("tc-{req_id}")),
         title: format!("MCP Tool {server}"),
-        tool_kind: ToolCallKind::Execute,
+        tool_type: ToolCallType::Execute,
         is_question: false,
         raw_input_preview: None,
         options: vec![
             PermissionOption {
                 option_id: "allow".to_string(),
                 name: "Allow".to_string(),
-                kind: PermissionOptionKind::AllowOnce,
+                option_type: PermissionOptionType::AllowOnce,
                 warning: None,
             },
             PermissionOption {
                 option_id: "deny".to_string(),
                 name: "Deny".to_string(),
-                kind: PermissionOptionKind::RejectOnce,
+                option_type: PermissionOptionType::RejectOnce,
                 warning: None,
             },
         ],
@@ -2020,20 +2020,20 @@ async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle()
         permission_request_id: req_id.to_string(),
         tool_call_id: ToolCallId::from(format!("tc-{req_id}")),
         title: "Run cargo test".to_string(),
-        tool_kind: ToolCallKind::Execute,
+        tool_type: ToolCallType::Execute,
         is_question: false,
         raw_input_preview: None,
         options: vec![
             PermissionOption {
                 option_id: "allow".to_string(),
                 name: "Allow".to_string(),
-                kind: PermissionOptionKind::AllowOnce,
+                option_type: PermissionOptionType::AllowOnce,
                 warning: None,
             },
             PermissionOption {
                 option_id: "deny".to_string(),
                 name: "Deny".to_string(),
-                kind: PermissionOptionKind::RejectOnce,
+                option_type: PermissionOptionType::RejectOnce,
                 warning: None,
             },
         ],
@@ -2187,7 +2187,7 @@ async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle()
 
 #[test]
 fn build_question_receipt_resolves_option_labels_and_folds_optional_freeform() {
-    use nmd_protocol::chat::{QuestionFieldKind, QuestionOption, QuestionPromptSource};
+    use nmd_protocol::chat::{QuestionFieldType, QuestionOption, QuestionPromptSource};
 
     let q1_prompt = "How should gpui_tokio be handled?";
     let q2_prompt = "Switch CI workflows to the standalone repo?";
@@ -2204,7 +2204,7 @@ fn build_question_receipt_resolves_option_labels_and_folds_optional_freeform() {
                 id: "q1".to_string(),
                 header: None,
                 prompt: q1_prompt.to_string(),
-                input_kind: QuestionFieldKind::SingleSelect,
+                input_type: QuestionFieldType::SingleSelect,
                 options: vec![
                     QuestionOption {
                         id: "1".to_string(),
@@ -2232,7 +2232,7 @@ fn build_question_receipt_resolves_option_labels_and_folds_optional_freeform() {
                 id: "q1_freeform".to_string(),
                 header: None,
                 prompt: format!("Optional free-form answer to: {q1_prompt}"),
-                input_kind: QuestionFieldKind::Text,
+                input_type: QuestionFieldType::Text,
                 options: Vec::new(),
                 required: false,
                 allow_other: false,
@@ -2247,7 +2247,7 @@ fn build_question_receipt_resolves_option_labels_and_folds_optional_freeform() {
                 id: "q2".to_string(),
                 header: None,
                 prompt: q2_prompt.to_string(),
-                input_kind: QuestionFieldKind::MultiSelect,
+                input_type: QuestionFieldType::MultiSelect,
                 options: vec![
                     QuestionOption {
                         id: "ci".to_string(),
@@ -2275,7 +2275,7 @@ fn build_question_receipt_resolves_option_labels_and_folds_optional_freeform() {
                 id: "q2_freeform".to_string(),
                 header: None,
                 prompt: format!("Optional free-form answer to: {q2_prompt}"),
-                input_kind: QuestionFieldKind::Text,
+                input_type: QuestionFieldType::Text,
                 options: Vec::new(),
                 required: false,
                 allow_other: false,
@@ -2384,7 +2384,7 @@ async fn context_compacted_client_event_emits_deduplicated_notice() {
         chat_id: chat_id.clone(),
         workspace_id: WorkspaceId::from("ws-cmp"),
         provider_id: None,
-        provider_kind: ProviderKind::Claude,
+        provider_type: ProviderType::Claude,
         external_chat_id: ExternalChatId::from("ext-cmp"),
         cwd: dir.path().to_string_lossy().to_string(),
         title: "Compacted test".to_string(),
@@ -2392,7 +2392,7 @@ async fn context_compacted_client_event_emits_deduplicated_notice() {
         lifecycle: ChatLifecycle::Open,
         hibernated: false,
         pinned: false,
-        chat_kind: ChatKind::Main,
+        chat_type: ChatType::Main,
         parent_chat_id: None,
         forked_from_turn: None,
         forked_from_item_id: None,
@@ -2481,7 +2481,7 @@ async fn context_compacted_client_event_emits_deduplicated_notice() {
             matches!(
                 item,
                 TranscriptItem::Notice(notice)
-                    if notice.notice_kind == NoticeKind::ContextCompacted
+                    if notice.notice_type == NoticeType::ContextCompacted
             )
         })
         .count();
@@ -2494,7 +2494,7 @@ async fn context_compacted_client_event_emits_deduplicated_notice() {
     assert!(matches!(
         &snapshot.items[1],
         TranscriptItem::Notice(notice)
-            if notice.notice_kind == NoticeKind::ContextCompacted
+            if notice.notice_type == NoticeType::ContextCompacted
                 && notice.message == "Conversation compacted"
     ));
     assert!(matches!(
@@ -2504,7 +2504,7 @@ async fn context_compacted_client_event_emits_deduplicated_notice() {
     assert!(matches!(
         &snapshot.items[3],
         TranscriptItem::Notice(notice)
-            if notice.notice_kind == NoticeKind::ContextCompacted
+            if notice.notice_type == NoticeType::ContextCompacted
     ));
 }
 
@@ -2519,7 +2519,7 @@ async fn continuing_conversation_dismisses_pending_artifact_review_while_explici
         chat_id: ChatId::from("chat-art-review"),
         workspace_id: WorkspaceId::from("ws-art"),
         provider_id: None,
-        provider_kind: ProviderKind::Antigravity,
+        provider_type: ProviderType::Antigravity,
         external_chat_id: ExternalChatId::from("ext-art"),
         cwd: dir.path().to_string_lossy().to_string(),
         title: "Plan review test".to_string(),
@@ -2527,7 +2527,7 @@ async fn continuing_conversation_dismisses_pending_artifact_review_while_explici
         lifecycle: ChatLifecycle::Open,
         hibernated: false,
         pinned: false,
-        chat_kind: ChatKind::Main,
+        chat_type: ChatType::Main,
         parent_chat_id: None,
         forked_from_turn: None,
         forked_from_item_id: None,
@@ -2595,7 +2595,7 @@ async fn continuing_conversation_dismisses_pending_artifact_review_while_explici
 
     let _ = events_tx.send(ClientEvent::ArtifactUpserted(ArtifactUpsertData {
         artifact_id: "plan-1".to_string(),
-        artifact_kind: ArtifactKind::Plan,
+        artifact_type: ArtifactType::Plan,
         title: "implementation_plan.md".to_string(),
         summary: Some("Initial plan".to_string()),
         path: Some("implementation_plan.md".to_string()),
@@ -2646,7 +2646,7 @@ async fn continuing_conversation_dismisses_pending_artifact_review_while_explici
 
     let _ = events_tx.send(ClientEvent::ArtifactUpserted(ArtifactUpsertData {
         artifact_id: "plan-2".to_string(),
-        artifact_kind: ArtifactKind::Plan,
+        artifact_type: ArtifactType::Plan,
         title: "implementation_plan.md".to_string(),
         summary: Some("Revised plan".to_string()),
         path: Some("implementation_plan.md".to_string()),
@@ -2701,7 +2701,7 @@ fn dismiss_superseded_artifact_reviews_uses_turn_order() {
             id: TranscriptItemId::from("artifact-old"),
             turn: 1,
             artifact_id: "old-plan".to_string(),
-            artifact_kind: ArtifactKind::Plan,
+            artifact_type: ArtifactType::Plan,
             title: "old.md".to_string(),
             summary: None,
             path: Some("old.md".to_string()),
@@ -2713,7 +2713,7 @@ fn dismiss_superseded_artifact_reviews_uses_turn_order() {
             id: TranscriptItemId::from("artifact-updated-in-place"),
             turn: 2,
             artifact_id: "latest-plan".to_string(),
-            artifact_kind: ArtifactKind::Plan,
+            artifact_type: ArtifactType::Plan,
             title: "latest.md".to_string(),
             summary: None,
             path: Some("latest.md".to_string()),
@@ -2802,7 +2802,7 @@ async fn turn_status_persists_completed_plan_and_clears_slot_on_next_turn() {
         chat_id: ChatId::from("chat-plan-turn"),
         workspace_id: WorkspaceId::from("ws-plan"),
         provider_id: None,
-        provider_kind: ProviderKind::Antigravity,
+        provider_type: ProviderType::Antigravity,
         external_chat_id: ExternalChatId::from("ext-plan-turn"),
         cwd: dir.path().to_string_lossy().to_string(),
         title: "Plan persistence test".to_string(),
@@ -2810,7 +2810,7 @@ async fn turn_status_persists_completed_plan_and_clears_slot_on_next_turn() {
         lifecycle: ChatLifecycle::Open,
         hibernated: false,
         pinned: false,
-        chat_kind: ChatKind::Main,
+        chat_type: ChatType::Main,
         parent_chat_id: None,
         forked_from_turn: None,
         forked_from_item_id: None,
@@ -3060,7 +3060,7 @@ async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snap
         chat_id: chat_id.clone(),
         workspace_id: WorkspaceId::from("ws-plan-trailing"),
         provider_id: None,
-        provider_kind: ProviderKind::Antigravity,
+        provider_type: ProviderType::Antigravity,
         external_chat_id: ExternalChatId::from("ext-plan-trailing"),
         cwd: dir.path().to_string_lossy().to_string(),
         title: "Trailing Plan".to_string(),
@@ -3068,7 +3068,7 @@ async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snap
         lifecycle: ChatLifecycle::Open,
         hibernated: false,
         pinned: false,
-        chat_kind: ChatKind::Main,
+        chat_type: ChatType::Main,
         parent_chat_id: None,
         forked_from_turn: None,
         forked_from_item_id: None,
@@ -3308,14 +3308,14 @@ async fn sync_provider_updates_identity_and_model_switch_serializes_before_turn(
         workspace_id: ws_id.clone(),
         external_chat_id: ExternalChatId::from("local-1"),
         provider_id: None,
-        provider_kind: ProviderKind::Antigravity,
+        provider_type: ProviderType::Antigravity,
         title: String::new(),
         custom_title: None,
         cwd: dir.path().to_string_lossy().to_string(),
         lifecycle: ChatLifecycle::Open,
         hibernated: false,
         pinned: false,
-        chat_kind: ChatKind::Main,
+        chat_type: ChatType::Main,
         parent_chat_id: None,
         forked_from_turn: None,
         forked_from_item_id: None,
@@ -3376,12 +3376,12 @@ async fn sync_provider_updates_identity_and_model_switch_serializes_before_turn(
     // Switch provider on dormant chat before attaching Codex client.
     active.sync_provider(
         ProviderId::from("codex-custom"),
-        ProviderKind::Codex,
+        ProviderType::Codex,
         Some(Arc::clone(&memory)),
     );
 
     assert_eq!(active.core.lock().provider_id.as_str(), "codex-custom");
-    assert_eq!(active.core.lock().provider_kind, ProviderKind::Codex);
+    assert_eq!(active.core.lock().provider_kind, ProviderType::Codex);
 
     let active_model = Arc::new(Mutex::new("old-model".to_string()));
     let prompt_models_seen = Arc::new(Mutex::new(Vec::new()));
@@ -3458,7 +3458,7 @@ async fn cancelling_subagent_history_load_releases_in_flight_slot_and_non_tokio_
     use std::thread;
 
     use nmd_protocol::chat::ChatBackendMeta;
-    use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
+    use nmd_protocol::workspace::{ChatLifecycle, ChatType};
     use tokio::sync::Notify;
 
     use crate::agent_client::LoadedSubagentHistory;
@@ -3521,7 +3521,7 @@ async fn cancelling_subagent_history_load_releases_in_flight_slot_and_non_tokio_
         chat_id: ChatId::from("chat-phase0-guards"),
         workspace_id: WorkspaceId::from("ws-phase0"),
         provider_id: Some(ProviderId::from("claude")),
-        provider_kind: ProviderKind::Claude,
+        provider_type: ProviderType::Claude,
         external_chat_id: ExternalChatId::from("ext-guard"),
         cwd: dir.path().to_string_lossy().to_string(),
         title: "Phase 0 Guards".to_string(),
@@ -3529,7 +3529,7 @@ async fn cancelling_subagent_history_load_releases_in_flight_slot_and_non_tokio_
         lifecycle: ChatLifecycle::Open,
         hibernated: false,
         pinned: false,
-        chat_kind: ChatKind::Main,
+        chat_type: ChatType::Main,
         parent_chat_id: None,
         forked_from_turn: None,
         forked_from_item_id: None,
@@ -3646,7 +3646,7 @@ async fn cancelling_subagent_history_load_releases_in_flight_slot_and_non_tokio_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
     use nmd_base::error::DomainErrorCode;
-    use nmd_protocol::chat::{FileReference, FileReferenceKind};
+    use nmd_protocol::chat::{FileReference, FileReferenceType};
 
     struct CapturingQueueClient {
         release_turn: Arc<Notify>,
@@ -3698,7 +3698,7 @@ async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
     let record = test_chat_record(
         "chat-queue-edge",
         &ws.id,
-        ProviderKind::Codex,
+        ProviderType::Codex,
         "ext-queue-edge",
         ws.root_path.clone(),
         "Queue edge",
@@ -3813,7 +3813,7 @@ async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
     let reference = FileReference {
         relative_path: "src/lib.rs".into(),
         absolute_path: format!("{}/src/lib.rs", ws.root_path),
-        kind: FileReferenceKind::File,
+        reference_type: FileReferenceType::File,
     };
 
     assert!(
@@ -3850,7 +3850,7 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
     use std::collections::BTreeMap;
 
     use nmd_protocol::chat::{
-        QuestionFieldKind, QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource,
+        QuestionFieldType, QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource,
     };
     use serde_json::json;
 
@@ -3900,7 +3900,7 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
     let record = test_chat_record(
         "chat-async-res",
         "ws-async-res",
-        ProviderKind::Codex,
+        ProviderType::Codex,
         "ext-async-res",
         ws.root_path.clone(),
         "Async reservation release",
@@ -3943,7 +3943,7 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
         id: "q_0".into(),
         header: None,
         prompt: "Proceed?".into(),
-        input_kind: QuestionFieldKind::Text,
+        input_type: QuestionFieldType::Text,
         options: Vec::new(),
         required: true,
         allow_other: true,
@@ -4070,18 +4070,18 @@ fn async_question_reply_validation_covers_all_field_kinds_and_skipped_optional_r
         parse_async_question_reply_message, record_answered_async_question_replies,
     };
     use nmd_protocol::chat::{
-        QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptDeliveryMode,
+        QuestionFieldType, QuestionOption, QuestionPrompt, QuestionPromptDeliveryMode,
         QuestionPromptSource,
     };
     use serde_json::json;
 
     use super::interactions::build_async_question_reply_entries;
 
-    let make_field = |id: &str, kind: QuestionFieldKind, required: bool| QuestionField {
+    let make_field = |id: &str, ty: QuestionFieldType, required: bool| QuestionField {
         id: id.into(),
         header: None,
         prompt: format!("Prompt {id}"),
-        input_kind: kind,
+        input_type: ty,
         options: Vec::new(),
         required,
         allow_other: false,
@@ -4106,7 +4106,7 @@ fn async_question_reply_validation_covers_all_field_kinds_and_skipped_optional_r
     };
 
     // 1. MultiSelect rejects non-array, non-string items, and all-blank string arrays.
-    let multi = make_prompt(vec![make_field("m", QuestionFieldKind::MultiSelect, true)]);
+    let multi = make_prompt(vec![make_field("m", QuestionFieldType::MultiSelect, true)]);
 
     for invalid in [
         json!("a"),
@@ -4129,9 +4129,9 @@ fn async_question_reply_validation_covers_all_field_kinds_and_skipped_optional_r
 
     // 2. Boolean, Integer, and Number reject mismatched JSON types.
     let typed = make_prompt(vec![
-        make_field("b", QuestionFieldKind::Boolean, true),
-        make_field("i", QuestionFieldKind::Integer, true),
-        make_field("n", QuestionFieldKind::Number, true),
+        make_field("b", QuestionFieldType::Boolean, true),
+        make_field("i", QuestionFieldType::Integer, true),
+        make_field("n", QuestionFieldType::Number, true),
     ]);
 
     for (key, bad_val) in [
@@ -4172,7 +4172,7 @@ fn async_question_reply_validation_covers_all_field_kinds_and_skipped_optional_r
     assert_eq!(typed_entries[2].answer, "3.5");
 
     // 3. Skipping an optional field still records its questionItemId so reload marks batch answered.
-    let mut multi_opt = make_field("q_0", QuestionFieldKind::MultiSelect, true);
+    let mut multi_opt = make_field("q_0", QuestionFieldType::MultiSelect, true);
 
     multi_opt.options = vec![
         QuestionOption {
@@ -4191,7 +4191,7 @@ fn async_question_reply_validation_covers_all_field_kinds_and_skipped_optional_r
 
     let optional_prompt = make_prompt(vec![
         multi_opt,
-        make_field("q_1", QuestionFieldKind::Text, false),
+        make_field("q_1", QuestionFieldType::Text, false),
     ]);
 
     let answers = BTreeMap::from([("q_0".into(), json!(["a", " ", "b"]))]);
@@ -4224,7 +4224,7 @@ fn async_question_reply_validation_covers_all_field_kinds_and_skipped_optional_r
     );
 
     // 4. All-optional prompt still rejects a completely empty submission.
-    let all_optional = make_prompt(vec![make_field("opt", QuestionFieldKind::Text, false)]);
+    let all_optional = make_prompt(vec![make_field("opt", QuestionFieldType::Text, false)]);
 
     assert_eq!(
         build_async_question_reply_entries("batch-1", &all_optional, &BTreeMap::new())
@@ -4239,7 +4239,7 @@ async fn async_question_submission_flushes_once_across_idle_queue_and_native_ste
     use std::collections::BTreeMap;
 
     use nmd_protocol::chat::{
-        QuestionFieldKind, QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource,
+        QuestionFieldType, QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource,
         ViewOp, ViewSlotPatch,
     };
     use serde_json::json;
@@ -4300,7 +4300,7 @@ async fn async_question_submission_flushes_once_across_idle_queue_and_native_ste
             id: "q_0".into(),
             header: None,
             prompt: "Proceed?".into(),
-            input_kind: QuestionFieldKind::Text,
+            input_type: QuestionFieldType::Text,
             options: Vec::new(),
             required: true,
             allow_other: true,
@@ -4336,7 +4336,7 @@ async fn async_question_submission_flushes_once_across_idle_queue_and_native_ste
         let record = test_chat_record(
             &format!("chat-flush-{label}"),
             "ws-flush",
-            ProviderKind::Codex,
+            ProviderType::Codex,
             &format!("ext-flush-{label}"),
             ws.root_path.clone(),
             "Async flush check",
@@ -4447,7 +4447,7 @@ async fn is_live_and_set_coalesce_ms_are_lock_free_and_track_client_lifecycle() 
     let record = test_chat_record(
         "chat-atomic-flags",
         "ws-atomic",
-        ProviderKind::Claude,
+        ProviderType::Claude,
         "ext-atomic",
         dir.path().to_string_lossy().into(),
         "Atomic flags",

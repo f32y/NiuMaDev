@@ -22,7 +22,7 @@ import {
 } from "../protocol/types";
 import {
   ALL_REMOTE_PUSH_KINDS,
-  type RemotePushKind,
+  type RemotePushType,
   sealPushPayloadForTest,
   standardBase64ToBytes,
 } from "../storage/pushCrypto";
@@ -115,7 +115,7 @@ interface AppStoreState {
   notificationsEnabled: boolean;
   webPushEnabled: boolean;
   webPushBusy: boolean;
-  webPushKinds: RemotePushKind[];
+  webPushKinds: RemotePushType[];
   lnaPermission: LocalNetworkPermissionState;
   pwaUpdatePending: boolean;
 
@@ -149,7 +149,7 @@ interface AppStoreState {
   enableWebPush: () => Promise<void>;
   disableWebPush: () => Promise<void>;
   sendTestWebPush: () => Promise<void>;
-  toggleWebPushKind: (kind: RemotePushKind) => Promise<void>;
+  toggleWebPushKind: (kind: RemotePushType) => Promise<void>;
   syncWebPushForHost: (hostId: string) => Promise<void>;
   setPwaUpdatePending: (pending: boolean) => void;
   refreshLnaPermission: () => Promise<void>;
@@ -254,14 +254,14 @@ let bgIdleDetachTimer: ReturnType<typeof setTimeout> | null = null;
 let swMessageBound = false;
 const notifiedNeedsYouIds = new Set<string>();
 
-function loadSavedPushKinds(): RemotePushKind[] {
+function loadSavedPushKinds(): RemotePushType[] {
   try {
     const raw = localStorage.getItem("nmd:webpush-kinds");
     if (!raw) return [...ALL_REMOTE_PUSH_KINDS];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [...ALL_REMOTE_PUSH_KINDS];
-    const valid = parsed.filter((k): k is RemotePushKind =>
-      ALL_REMOTE_PUSH_KINDS.includes(k as RemotePushKind),
+    const valid = parsed.filter((k): k is RemotePushType =>
+      ALL_REMOTE_PUSH_KINDS.includes(k as RemotePushType),
     );
     return valid.length > 0 ? valid : [...ALL_REMOTE_PUSH_KINDS];
   } catch {
@@ -647,7 +647,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               token: tokenJson,
               environment: "production",
               keyBase64,
-              kinds,
+              pushTypes: kinds,
             },
           });
 
@@ -719,7 +719,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             token: tokenJson,
             environment: "production",
             keyBase64: keyB64,
-            kinds: get().webPushKinds,
+            pushTypes: get().webPushKinds,
           },
         });
         logDiagnostic("info", "webpush", `Synced push_register on ${host.hostName} (${pushRelayUrl})`);
@@ -734,7 +734,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           v: 3,
           host: host.hostId,
           chatId: get().selectedChat?.chatId ?? "test",
-          kind: "turn_finished",
+          pushType: "turn_finished",
           title: `${host.hostName} · 测试推送`,
           body: "端到端加密 Web Push 通道工作正常！",
           at: Date.now(),
@@ -813,7 +813,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           token: serializePushSubscription(sub),
           environment: "production",
           keyBase64,
-          kinds: get().webPushKinds,
+          pushTypes: get().webPushKinds,
         },
       });
 
@@ -1567,7 +1567,7 @@ function handleRemoteEvent(
         };
       });
 
-      if (event.summary.kind !== "side") {
+      if (event.summary.chatType !== "side") {
         void get().refreshHost(hostId);
       }
       break;

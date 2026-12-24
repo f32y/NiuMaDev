@@ -236,15 +236,15 @@ export function FeedPanel() {
                                     }
                                     className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium cursor-pointer"
                                     style={{
-                                      background: opt.kind.startsWith("allow")
+                                      background: opt.optionType.startsWith("allow")
                                         ? "var(--nmd-accent)"
                                         : "var(--nmd-card)",
-                                      color: opt.kind.startsWith("allow")
+                                      color: opt.optionType.startsWith("allow")
                                         ? "var(--nmd-on-accent)"
                                         : "var(--nmd-ink)",
                                     }}
                                   >
-                                    {opt.kind.startsWith("allow") ? (
+                                    {opt.optionType.startsWith("allow") ? (
                                       <Check className="h-3 w-3" />
                                     ) : (
                                       <X className="h-3 w-3" />

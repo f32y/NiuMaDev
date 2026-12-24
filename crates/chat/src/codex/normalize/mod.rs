@@ -13,7 +13,7 @@ mod subagent;
 use nmd_base::id::ToolCallId;
 use nmd_protocol::chat::{
     ContextUsage, ContextUsageScope, PlanStep, PlanStepStatus, ScopedTokenUsage,
-    TokenUsageBreakdown, ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation,
+    TokenUsageBreakdown, ToolCallStatus, ToolCallType, ToolDiff, ToolDiffChangeType, ToolLocation,
 };
 use serde_json::{Map, Value};
 
@@ -230,7 +230,7 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                 tool_call_id: ToolCallId::from(item_id),
                 name: "commandExecution".to_string(),
                 title,
-                tool_kind: ToolCallKind::Execute,
+                tool_kind: ToolCallType::Execute,
                 status: map_codex_item_status(item.get("status").and_then(Value::as_str)),
                 locations: Vec::new(),
                 input_text: command.map(|cmd| truncate_chars(cmd, 4_096)),
@@ -248,7 +248,7 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                 tool_call_id: ToolCallId::from(item_id),
                 name: "fileChange".to_string(),
                 title,
-                tool_kind: ToolCallKind::Edit,
+                tool_kind: ToolCallType::Edit,
                 status: map_codex_item_status(item.get("status").and_then(Value::as_str)),
                 locations,
                 input_text: None,
@@ -270,7 +270,7 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                 tool_call_id: ToolCallId::from(item_id),
                 name: qualified,
                 title,
-                tool_kind: ToolCallKind::Other,
+                tool_kind: ToolCallType::Other,
                 status: map_codex_item_status(item.get("status").and_then(Value::as_str)),
                 locations: Vec::new(),
                 input_text: formatted.input_text,
@@ -289,7 +289,7 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                 tool_call_id: ToolCallId::from(item_id),
                 name: "webSearch".to_string(),
                 title,
-                tool_kind: ToolCallKind::Fetch,
+                tool_kind: ToolCallType::Fetch,
                 status: ToolCallStatus::InProgress,
                 locations: Vec::new(),
                 input_text: None,
@@ -302,7 +302,7 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                 tool_call_id: ToolCallId::from(item_id),
                 name: "imageView".to_string(),
                 title: format!("View {path}"),
-                tool_kind: ToolCallKind::Read,
+                tool_kind: ToolCallType::Read,
                 status: ToolCallStatus::InProgress,
                 locations: if path.is_empty() {
                     Vec::new()
@@ -346,7 +346,7 @@ pub fn normalize_codex_item_completed_event(
                 tool_call_id: ToolCallId::from(item_id),
                 name: Some("commandExecution".to_string()),
                 title: None,
-                tool_kind: Some(ToolCallKind::Execute),
+                tool_type: Some(ToolCallType::Execute),
                 status: Some(status),
                 locations: Vec::new(),
                 diffs: Vec::new(),
@@ -365,7 +365,7 @@ pub fn normalize_codex_item_completed_event(
                 tool_call_id: ToolCallId::from(item_id),
                 name: Some("fileChange".to_string()),
                 title: None,
-                tool_kind: Some(ToolCallKind::Edit),
+                tool_type: Some(ToolCallType::Edit),
                 status: Some(status),
                 locations,
                 diffs,
@@ -393,7 +393,7 @@ pub fn normalize_codex_item_completed_event(
                 tool_call_id: ToolCallId::from(item_id),
                 name: Some(qualified),
                 title: (!formatted.title.is_empty()).then_some(formatted.title),
-                tool_kind: Some(ToolCallKind::Other),
+                tool_type: Some(ToolCallType::Other),
                 status: Some(status),
                 locations: Vec::new(),
                 diffs: Vec::new(),
@@ -407,7 +407,7 @@ pub fn normalize_codex_item_completed_event(
             tool_call_id: ToolCallId::from(item_id),
             name: Some(item_type.to_string()),
             title: None,
-            tool_kind: None,
+            tool_type: None,
             status: Some(ToolCallStatus::Completed),
             locations: Vec::new(),
             diffs: Vec::new(),
@@ -444,7 +444,7 @@ pub fn normalize_codex_item_completed_event(
                 tool_call_id: ToolCallId::from(item_id),
                 name: Some(item_type.to_string()),
                 title: None,
-                tool_kind: Some(ToolCallKind::Read),
+                tool_type: Some(ToolCallType::Read),
                 status: Some(ToolCallStatus::Completed),
                 locations,
                 diffs: Vec::new(),
@@ -515,9 +515,9 @@ fn extract_file_change_diffs(changes: Option<&Value>) -> Vec<ToolDiff> {
             .unwrap_or("update");
 
         let change_kind = match kind_str {
-            "add" => ToolDiffChangeKind::Added,
-            "delete" => ToolDiffChangeKind::Deleted,
-            _ => ToolDiffChangeKind::Edited,
+            "add" => ToolDiffChangeType::Added,
+            "delete" => ToolDiffChangeType::Deleted,
+            _ => ToolDiffChangeType::Edited,
         };
 
         diffs.push(build_precomputed_unified_diff(
@@ -569,7 +569,7 @@ fn extract_mcp_tool_result_text(result: Option<&Value>, error: Option<&Value>) -
 mod tests {
     use std::collections::HashMap;
 
-    use nmd_protocol::chat::{SlashCommand, SlashCommandKind};
+    use nmd_protocol::chat::{SlashCommand, SlashCommandType};
     use serde_json::json;
 
     use super::{
@@ -622,7 +622,7 @@ mod tests {
         assert_eq!(skills.len(), 2);
         assert_eq!(skills[0].name, "review-pr");
         assert_eq!(skills[0].description, "Short review summary");
-        assert_eq!(skills[0].kind, SlashCommandKind::Skill);
+        assert_eq!(skills[0].command_type, SlashCommandType::Skill);
         assert_eq!(
             skills[0].path.as_deref(),
             Some("/repo/.codex/skills/review-pr/SKILL.md")
@@ -630,7 +630,7 @@ mod tests {
 
         assert_eq!(skills[1].name, "ui-check");
         assert_eq!(skills[1].description, "Nested short description");
-        assert_eq!(skills[1].kind, SlashCommandKind::Skill);
+        assert_eq!(skills[1].command_type, SlashCommandType::Skill);
     }
 
     #[test]

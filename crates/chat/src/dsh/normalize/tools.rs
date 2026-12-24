@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use nmd_base::format::collapse_whitespace;
-use nmd_protocol::chat::{ToolCallKind, ToolCallStatus, ToolDiff, ToolLocation};
+use nmd_protocol::chat::{ToolCallStatus, ToolCallType, ToolDiff, ToolLocation};
 use serde_json::{Map, Value};
 
 use super::MAX_TOOL_OUTPUT_CHARS;
@@ -19,7 +19,7 @@ pub struct ParsedDshToolCall {
     pub call_id: String,
     pub name: String,
     pub title: String,
-    pub tool_kind: ToolCallKind,
+    pub tool_type: ToolCallType,
     pub locations: Vec<ToolLocation>,
     pub input_text: Option<String>,
 }
@@ -84,7 +84,7 @@ pub fn normalize_dsh_tool_call(
         call_id: call_id.to_string(),
         name: name.to_string(),
         title,
-        tool_kind,
+        tool_type: tool_kind,
         locations,
         input_text,
     }
@@ -277,7 +277,7 @@ pub fn extract_dsh_tool_result_patch(
     })
 }
 
-pub(super) fn classify_dsh_tool_kind(lower: &str) -> ToolCallKind {
+pub(super) fn classify_dsh_tool_kind(lower: &str) -> ToolCallType {
     match lower {
         "read"
         | "read_file"
@@ -289,25 +289,25 @@ pub(super) fn classify_dsh_tool_kind(lower: &str) -> ToolCallKind {
         | "schedule_view"
         | "job_list"
         | "job_output"
-        | "list_subagent_models" => ToolCallKind::Read,
+        | "list_subagent_models" => ToolCallType::Read,
         "edit" | "write" | "apply_patch" | "multi_edit" | "create_goal" | "update_goal"
         | "schedule_create" | "schedule_edit" | "office_convert" | "office_recalculate"
-        | "plugin_manager" | "plugin_market" => ToolCallKind::Edit,
-        "delete" | "remove_file" => ToolCallKind::Delete,
-        "glob" | "grep" | "search" | "find" => ToolCallKind::Search,
+        | "plugin_manager" | "plugin_market" => ToolCallType::Edit,
+        "delete" | "remove_file" => ToolCallType::Delete,
+        "glob" | "grep" | "search" | "find" => ToolCallType::Search,
         "bash" | "pwsh" | "shell" | "exec" | "subagent" | "subagent_fork" | "workflow"
-        | "job_kill" | "interrupt_agent" | "working_directory" => ToolCallKind::Execute,
-        "web_fetch" | "web_search" | "fetch" => ToolCallKind::Fetch,
+        | "job_kill" | "interrupt_agent" | "working_directory" => ToolCallType::Execute,
+        "web_fetch" | "web_search" | "fetch" => ToolCallType::Fetch,
         "todo_write" | "exit_plan_mode" | "ask_user_question" | "skill" | "send_message"
-        | "wait_agent" | "present" => ToolCallKind::Think,
-        _ => ToolCallKind::Other,
+        | "wait_agent" | "present" => ToolCallType::Think,
+        _ => ToolCallType::Other,
     }
 }
 
 pub(super) fn format_dsh_tool_title(
     name: &str,
     lower: &str,
-    tool_kind: ToolCallKind,
+    tool_kind: ToolCallType,
     args: Option<&Map<String, Value>>,
     raw_path: Option<&str>,
 ) -> String {
@@ -336,7 +336,7 @@ pub(super) fn format_dsh_tool_title(
     if let Some(path) = raw_path
         && matches!(
             tool_kind,
-            ToolCallKind::Read | ToolCallKind::Edit | ToolCallKind::Delete
+            ToolCallType::Read | ToolCallType::Edit | ToolCallType::Delete
         )
     {
         return format!("{name} {path}");

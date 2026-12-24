@@ -11,7 +11,7 @@ use nmd_chat_ui::{
     PlanArtifactCard, PlanArtifactCardData, ProviderIcon, ProviderLogo,
 };
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::chat::{ArtifactKind, ArtifactStatus};
+use nmd_protocol::chat::{ArtifactStatus, ArtifactType};
 use nmd_storage::preferences::SendShortcut;
 use nmd_ui::{
     ActiveTheme, AnimatedPresence, Badge, Banner, Button, Card, Checkbox, Chip, Collapsible,
@@ -654,7 +654,7 @@ impl ContentView {
                                     "gal-artifact-card",
                                     PlanArtifactCardData {
                                         artifact_id: SharedString::new_static("plan-demo"),
-                                        artifact_kind: ArtifactKind::Plan,
+                                        artifact_type: ArtifactType::Plan,
                                         title: SharedString::new_static("implementation_plan.md"),
                                         summary: Some(SharedString::new_static(
                                             "Port Onyx multi-layer shadows, 2x2 clockwise dot chase, terminal caret, Plan Artifact cards, and Feed overview.",
@@ -671,7 +671,7 @@ impl ContentView {
                                     "gal-artifact-bubble",
                                     PlanArtifactCardData {
                                         artifact_id: SharedString::new_static("plan-bubble-demo"),
-                                        artifact_kind: ArtifactKind::Plan,
+                                        artifact_type: ArtifactType::Plan,
                                         title: SharedString::new_static("architecture_notes.md"),
                                         summary: Some(SharedString::new_static(
                                             "Compact horizontal bubble variant for inline plan approvals.",

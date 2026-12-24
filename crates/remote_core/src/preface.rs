@@ -9,13 +9,13 @@ const PROLOGUE_PAIRING: &[u8] = b"NiuMaDev pair v3";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub enum PrefaceKind {
+pub enum PrefaceType {
     Channel = 0x01,
     Pairing = 0x02,
     Rejected = 0xff,
 }
 
-impl PrefaceKind {
+impl PrefaceType {
     pub fn from_byte(byte: u8) -> Result<Self, RemoteCoreError> {
         match byte {
             0x01 => Ok(Self::Channel),
@@ -29,7 +29,7 @@ impl PrefaceKind {
 /// 7-byte cleartext header exchanged before Noise handshake messages to negotiate major version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Preface {
-    pub kind: PrefaceKind,
+    pub ty: PrefaceType,
     pub major: u8,
     pub min_major: u8,
 }
@@ -39,7 +39,7 @@ impl Preface {
         let major = REMOTE_PROTOCOL_MAJOR as u8;
 
         Self {
-            kind: PrefaceKind::Channel,
+            ty: PrefaceType::Channel,
             major,
             min_major: major,
         }
@@ -49,7 +49,7 @@ impl Preface {
         let major = REMOTE_PROTOCOL_MAJOR as u8;
 
         Self {
-            kind: PrefaceKind::Pairing,
+            ty: PrefaceType::Pairing,
             major,
             min_major: major,
         }
@@ -59,7 +59,7 @@ impl Preface {
         let major = REMOTE_PROTOCOL_MAJOR as u8;
 
         Self {
-            kind: PrefaceKind::Rejected,
+            ty: PrefaceType::Rejected,
             major,
             min_major: major,
         }
@@ -71,7 +71,7 @@ impl Preface {
             PREFACE_MAGIC[1],
             PREFACE_MAGIC[2],
             PREFACE_MAGIC[3],
-            self.kind as u8,
+            self.ty as u8,
             self.major,
             self.min_major,
         ]
@@ -86,7 +86,7 @@ impl Preface {
             return Err(RemoteCoreError::Malformed("invalid preface magic"));
         }
 
-        let kind = PrefaceKind::from_byte(bytes[4])?;
+        let ty = PrefaceType::from_byte(bytes[4])?;
         let major = bytes[5];
         let min_major = bytes[6];
 
@@ -95,7 +95,7 @@ impl Preface {
         }
 
         Ok(Self {
-            kind,
+            ty,
             major,
             min_major,
         })
@@ -104,7 +104,7 @@ impl Preface {
 
 /// Negotiates a client preface offer on the host and returns the answer preface.
 pub fn negotiate_preface(offer: Preface) -> Result<Preface, RemoteCoreError> {
-    if offer.kind == PrefaceKind::Rejected {
+    if offer.ty == PrefaceType::Rejected {
         return Err(RemoteCoreError::Malformed("client sent rejected preface"));
     }
 
@@ -119,7 +119,7 @@ pub fn negotiate_preface(offer: Preface) -> Result<Preface, RemoteCoreError> {
     }
 
     Ok(Preface {
-        kind: offer.kind,
+        ty: offer.ty,
         major: supported,
         min_major: supported,
     })
@@ -127,14 +127,14 @@ pub fn negotiate_preface(offer: Preface) -> Result<Preface, RemoteCoreError> {
 
 /// Binds both cleartext preface frames into the Noise prologue to detect downgrade tampering.
 pub fn build_noise_prologue(
-    kind: PrefaceKind,
+    ty: PrefaceType,
     offer: &[u8; PREFACE_LEN],
     answer: &[u8; PREFACE_LEN],
 ) -> Result<Vec<u8>, RemoteCoreError> {
-    let label = match kind {
-        PrefaceKind::Channel => PROLOGUE_CHANNEL,
-        PrefaceKind::Pairing => PROLOGUE_PAIRING,
-        PrefaceKind::Rejected => {
+    let label = match ty {
+        PrefaceType::Channel => PROLOGUE_CHANNEL,
+        PrefaceType::Pairing => PROLOGUE_PAIRING,
+        PrefaceType::Rejected => {
             return Err(RemoteCoreError::Malformed(
                 "cannot build prologue for rejected preface",
             ));
@@ -165,10 +165,10 @@ mod tests {
         let answer = negotiate_preface(parsed).unwrap();
 
         assert_eq!(answer.major, 3);
-        assert_eq!(answer.kind, PrefaceKind::Channel);
+        assert_eq!(answer.ty, PrefaceType::Channel);
 
         let prologue =
-            build_noise_prologue(PrefaceKind::Channel, &bytes, &answer.encode()).unwrap();
+            build_noise_prologue(PrefaceType::Channel, &bytes, &answer.encode()).unwrap();
 
         assert!(prologue.starts_with(b"NiuMaDev remote v3"));
         assert_eq!(prologue.len(), b"NiuMaDev remote v3".len() + 14);
@@ -177,7 +177,7 @@ mod tests {
     #[test]
     fn preface_rejects_v2_offer() {
         let v2_offer = Preface {
-            kind: PrefaceKind::Channel,
+            ty: PrefaceType::Channel,
             major: 2,
             min_major: 2,
         };

@@ -24,7 +24,7 @@ use nmd_chat::runtime::{
     ChatRuntime, CreateChatRequest, DefaultAgentClientFactory, ForkChatRequest, ResumeChatRequest,
 };
 use nmd_protocol::chat::{
-    BackgroundTaskStatus, ChatPhase, NoticeKind, QueuePauseReason, SlashCommandKind,
+    BackgroundTaskStatus, ChatPhase, NoticeType, QueuePauseReason, SlashCommandType,
     ToolCallStatus, TranscriptItem, TurnOutcome,
 };
 use nmd_storage::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
@@ -1704,14 +1704,14 @@ async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() 
             .slots
             .commands
             .iter()
-            .any(|cmd| cmd.name == "compact" && cmd.kind == SlashCommandKind::Command)
+            .any(|cmd| cmd.name == "compact" && cmd.command_type == SlashCommandType::Command)
     );
     assert!(
         snap_a
             .slots
             .commands
             .iter()
-            .any(|cmd| cmd.name == "review-skill" && cmd.kind == SlashCommandKind::Skill)
+            .any(|cmd| cmd.name == "review-skill" && cmd.command_type == SlashCommandType::Skill)
     );
 
     runtime
@@ -2096,7 +2096,7 @@ async fn dsh_waterfall_approvals_questions_cancel_slash_cmd_and_auth_error() {
         item,
         TranscriptItem::Notice(notice)
             if notice.turn == 2
-                && notice.notice_kind == NoticeKind::ContextCompacted
+                && notice.notice_type == NoticeType::ContextCompacted
                 && notice.message == "ok"
     )));
     assert!(!after_cmd.items.iter().any(|item| matches!(

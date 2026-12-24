@@ -24,7 +24,7 @@ pub struct ShellIntegrationLaunch {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ShellKind {
+enum ShellType {
     PowerShell,
     Zsh,
     Bash,
@@ -64,10 +64,10 @@ pub fn resolve_shell_integration_for_platform(
     env_map: &BTreeMap<String, String>,
     data_dir: Option<&Path>,
 ) -> Option<ShellIntegrationLaunch> {
-    let kind = classify_shell(shell)?;
+    let ty = classify_shell(shell)?;
 
-    match kind {
-        ShellKind::PowerShell => {
+    match ty {
+        ShellType::PowerShell => {
             if !has_only_safe_powershell_args(args) {
                 return None;
             }
@@ -91,7 +91,7 @@ pub fn resolve_shell_integration_for_platform(
                 bootstrap: None,
             })
         }
-        ShellKind::Zsh => {
+        ShellType::Zsh => {
             // ConPTY does not support pre-spawn ECHO-off bootstrap injection.
             if platform == TargetPlatform::Windows || !has_only_safe_posix_args(args) {
                 return None;
@@ -122,7 +122,7 @@ pub fn resolve_shell_integration_for_platform(
                 bootstrap: Some(bootstrap_line(&script_path)),
             })
         }
-        ShellKind::Bash => {
+        ShellType::Bash => {
             if platform == TargetPlatform::Windows || !has_only_safe_posix_args(args) {
                 return None;
             }
@@ -158,11 +158,11 @@ pub fn resolve_shell_integration_for_platform(
     }
 }
 
-fn classify_shell(shell: &str) -> Option<ShellKind> {
+fn classify_shell(shell: &str) -> Option<ShellType> {
     match command_basename(shell).to_ascii_lowercase().as_str() {
-        "pwsh" | "pwsh.exe" | "powershell" | "powershell.exe" => Some(ShellKind::PowerShell),
-        "zsh" => Some(ShellKind::Zsh),
-        "bash" | "bash.exe" => Some(ShellKind::Bash),
+        "pwsh" | "pwsh.exe" | "powershell" | "powershell.exe" => Some(ShellType::PowerShell),
+        "zsh" => Some(ShellType::Zsh),
+        "bash" | "bash.exe" => Some(ShellType::Bash),
         _ => None,
     }
 }

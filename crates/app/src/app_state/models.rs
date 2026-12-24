@@ -12,12 +12,12 @@ use nmd_base::id::{
 use nmd_i18n::tr;
 use nmd_platform::path::normalize_path_for_compare;
 use nmd_protocol::chat::{ChatBackendMeta, ChatPhase, StoredComposerDraft};
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 use nmd_protocol::terminal::{
     DEFAULT_TERMINAL_DRAWER_HEIGHT, MAX_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT,
     TerminalProfile,
 };
-use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
+use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_storage::preferences::AppPreferences;
 use nmd_storage::records::{ChatRecord, TerminalPlacement, TerminalRecord, WorkspaceConfig};
 use nmd_terminal::{find_terminal_profile, resolve_terminal_display_title};
@@ -207,7 +207,7 @@ pub struct ChatSummary {
     pub chat_id: ChatId,
     pub workspace_id: WorkspaceId,
     pub provider_id: ProviderId,
-    pub provider_kind: ProviderKind,
+    pub provider_type: ProviderType,
     pub cwd: String,
     pub auto_title: String,
     pub title: String,
@@ -245,7 +245,7 @@ impl ChatSummary {
             chat_id: self.chat_id.clone(),
             workspace_id: self.workspace_id.clone(),
             provider_id: Some(self.provider_id.clone()),
-            provider_kind: self.provider_kind,
+            provider_type: self.provider_type,
             external_chat_id: ExternalChatId::from(format!("local-{}", self.chat_id.as_str())),
             cwd: self.cwd.clone(),
             title: self.auto_title.clone(),
@@ -253,7 +253,7 @@ impl ChatSummary {
             lifecycle: ChatLifecycle::Open,
             hibernated: self.hibernated,
             pinned: self.pinned,
-            chat_kind: ChatKind::Main,
+            chat_type: ChatType::Main,
             parent_chat_id: self.parent_chat_id.clone(),
             forked_from_turn: self.forked_from_turn,
             forked_from_item_id: self.forked_from_item_id.clone(),
@@ -282,8 +282,8 @@ impl From<ChatRecord> for ChatSummary {
             workspace_id: record.workspace_id,
             provider_id: record
                 .provider_id
-                .unwrap_or_else(|| ProviderId::from(record.provider_kind.as_str())),
-            provider_kind: record.provider_kind,
+                .unwrap_or_else(|| ProviderId::from(record.provider_type.as_str())),
+            provider_type: record.provider_type,
             cwd: record.cwd,
             auto_title: record.title,
             title,

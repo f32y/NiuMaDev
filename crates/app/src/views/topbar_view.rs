@@ -1430,9 +1430,9 @@ impl TopbarRightCluster {
     #[cfg(target_os = "windows")]
     fn render_windows_controls(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let maximize_kind = if window.is_maximized() {
-            WindowsCaptionButtonKind::Restore
+            WindowsCaptionButtonType::Restore
         } else {
-            WindowsCaptionButtonKind::Maximize
+            WindowsCaptionButtonType::Maximize
         };
 
         let mut strip = div()
@@ -1449,29 +1449,29 @@ impl TopbarRightCluster {
 
         strip
             .child(self.render_windows_caption_button(
-                WindowsCaptionButtonKind::Minimize,
+                WindowsCaptionButtonType::Minimize,
                 window,
                 cx,
             ))
             .child(self.render_windows_caption_button(maximize_kind, window, cx))
-            .child(self.render_windows_caption_button(WindowsCaptionButtonKind::Close, window, cx))
+            .child(self.render_windows_caption_button(WindowsCaptionButtonType::Close, window, cx))
     }
 
     #[cfg(target_os = "windows")]
     fn render_windows_caption_button(
         &self,
-        kind: WindowsCaptionButtonKind,
+        ty: WindowsCaptionButtonType,
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
 
-        let enabled = match kind {
-            WindowsCaptionButtonKind::Minimize => window.is_minimizable(),
-            WindowsCaptionButtonKind::Maximize | WindowsCaptionButtonKind::Restore => {
+        let enabled = match ty {
+            WindowsCaptionButtonType::Minimize => window.is_minimizable(),
+            WindowsCaptionButtonType::Maximize | WindowsCaptionButtonType::Restore => {
                 window.is_resizable()
             }
-            WindowsCaptionButtonKind::Close => true,
+            WindowsCaptionButtonType::Close => true,
         };
 
         let base_fg = if !enabled {
@@ -1482,8 +1482,8 @@ impl TopbarRightCluster {
             theme.fg_muted
         };
 
-        let (hover_bg, hover_fg, active_bg, active_fg) = match kind {
-            WindowsCaptionButtonKind::Close => {
+        let (hover_bg, hover_fg, active_bg, active_fg) = match ty {
+            WindowsCaptionButtonType::Close => {
                 let close_red: Hsla = Rgba {
                     r: 232.0 / 255.0,
                     g: 17.0 / 255.0,
@@ -1507,14 +1507,14 @@ impl TopbarRightCluster {
             ),
         };
 
-        let group_name = kind.id();
+        let group_name = ty.id();
 
         // Occlude the parent Drag hitbox so WM_NCHITTEST resolves HTMINBUTTON, HTMAXBUTTON
         // (including Windows 11 Snap Layouts), and HTCLOSE directly.
         let mut button = div()
-            .id(kind.id())
+            .id(ty.id())
             .group(group_name)
-            .debug_selector(move || kind.debug_selector().to_string())
+            .debug_selector(move || ty.debug_selector().to_string())
             .flex()
             .items_center()
             .justify_center()
@@ -1524,7 +1524,7 @@ impl TopbarRightCluster {
             .text_size(px(10.0))
             .font_weight(FontWeight::NORMAL)
             .text_color(base_fg)
-            .window_control_area(kind.control_area());
+            .window_control_area(ty.control_area());
 
         if enabled {
             button = button
@@ -1533,10 +1533,10 @@ impl TopbarRightCluster {
         }
 
         if self.windows_caption_font.is_some() {
-            button.child(kind.fluent_glyph())
+            button.child(ty.fluent_glyph())
         } else {
             let mut icon = svg()
-                .path(kind.fallback_icon().path())
+                .path(ty.fallback_icon().path())
                 .size(px(12.0))
                 .flex_shrink_0()
                 .text_color(base_fg);
@@ -1770,7 +1770,7 @@ impl Render for TopbarRightCluster {
 
 #[cfg(target_os = "windows")]
 #[derive(Clone, Copy)]
-enum WindowsCaptionButtonKind {
+enum WindowsCaptionButtonType {
     Minimize,
     Maximize,
     Restore,
@@ -1778,7 +1778,7 @@ enum WindowsCaptionButtonKind {
 }
 
 #[cfg(target_os = "windows")]
-impl WindowsCaptionButtonKind {
+impl WindowsCaptionButtonType {
     fn id(self) -> &'static str {
         match self {
             Self::Minimize => "topbar-window-minimize",

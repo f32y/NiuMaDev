@@ -14,7 +14,7 @@ use nmd_remote_core::protocol::RemoteControlMessage;
 use nmd_remote_core::protocol::{RemoteClientHello, RemoteHostHello};
 #[cfg(any(feature = "client", feature = "host"))]
 use nmd_remote_core::{
-    BinaryTransferAssembler, FrameKind, FrameReassembler, NoiseTransport, Preface, PrefaceKind,
+    BinaryTransferAssembler, FrameReassembler, FrameType, NoiseTransport, Preface, PrefaceType,
     build_noise_prologue, decode_frame, encode_binary_chunks, encode_frames,
 };
 #[cfg(feature = "client")]
@@ -232,10 +232,10 @@ async fn encrypt_and_send_raw(
     sock: &mut ChannelSocket,
     transport: &mut NoiseTransport,
     stream: u32,
-    kind: FrameKind,
+    ty: FrameType,
     payload: &[u8],
 ) -> Result<(), RemoteTransportError> {
-    let frames = encode_frames(stream, kind, payload)?;
+    let frames = encode_frames(stream, ty, payload)?;
 
     for plain in frames {
         let ciphertext = transport.encrypt(&plain)?;
@@ -280,7 +280,7 @@ fn spawn_encrypted_socket(
                         break ChannelCloseReason::KeepaliveTimeout;
                     }
 
-                    if let Err(err) = encrypt_and_send_raw(&mut sock, &mut transport, 0, FrameKind::Ping, &[]).await {
+                    if let Err(err) = encrypt_and_send_raw(&mut sock, &mut transport, 0, FrameType::Ping, &[]).await {
                         break ChannelCloseReason::Transport(err.to_string());
                     }
 
@@ -290,7 +290,7 @@ fn spawn_encrypted_socket(
                 outbound = out_rx.recv() => {
                     match outbound {
                         Some(OutboundPacket::Control(json)) => {
-                            if let Err(err) = encrypt_and_send_raw(&mut sock, &mut transport, 0, FrameKind::ControlJson, &json).await {
+                            if let Err(err) = encrypt_and_send_raw(&mut sock, &mut transport, 0, FrameType::ControlJson, &json).await {
                                 break ChannelCloseReason::Transport(err.to_string());
                             }
                         }
@@ -300,7 +300,7 @@ fn spawn_encrypted_socket(
                                     let mut failed = None;
 
                                     for chunk in chunks {
-                                        if let Err(err) = encrypt_and_send_raw(&mut sock, &mut transport, 0, FrameKind::BinaryChunk, &chunk).await {
+                                        if let Err(err) = encrypt_and_send_raw(&mut sock, &mut transport, 0, FrameType::BinaryChunk, &chunk).await {
                                             failed = Some(err);
 
                                             break;
@@ -352,7 +352,7 @@ fn spawn_encrypted_socket(
                                 }
                             };
 
-                            let (stream, kind, payload) = match reassembler.push(frame, Instant::now()) {
+                            let (stream, ty, payload) = match reassembler.push(frame, Instant::now()) {
                                 Ok(Some(msg)) => msg,
                                 Ok(None) => continue,
                                 Err(err) => {
@@ -368,16 +368,16 @@ fn spawn_encrypted_socket(
                                 break ChannelCloseReason::ProtocolError(format!("unexpected stream {stream}"));
                             }
 
-                            match kind {
-                                FrameKind::Ping => {
-                                    if let Err(err) = encrypt_and_send_raw(&mut sock, &mut transport, 0, FrameKind::Pong, &payload).await {
+                            match ty {
+                                FrameType::Ping => {
+                                    if let Err(err) = encrypt_and_send_raw(&mut sock, &mut transport, 0, FrameType::Pong, &payload).await {
                                         break ChannelCloseReason::Transport(err.to_string());
                                     }
                                 }
-                                FrameKind::Pong => {
+                                FrameType::Pong => {
                                     ping_sent_at = None;
                                 }
-                                FrameKind::ControlJson => {
+                                FrameType::ControlJson => {
                                     match serde_json::from_slice::<RemoteControlMessage>(&payload) {
                                         Ok(message) => {
                                             if in_tx.send(ChannelInbound::Control(Box::new(message))).await.is_err() {
@@ -391,7 +391,7 @@ fn spawn_encrypted_socket(
                                         }
                                     }
                                 }
-                                FrameKind::BinaryChunk => {
+                                FrameType::BinaryChunk => {
                                     match binary_assembler.push_chunk(&payload, Instant::now()) {
                                         Ok(Some((transfer_id, bytes))) => {
                                             if in_tx.send(ChannelInbound::Binary { transfer_id, bytes }).await.is_err() {
@@ -565,20 +565,20 @@ pub async fn client_handshake(
         let answer_raw = read_binary_msg(&mut ws, false).await?;
         let answer = Preface::decode(&answer_raw)?;
 
-        if answer.kind == PrefaceKind::Rejected {
+        if answer.ty == PrefaceType::Rejected {
             return Err(RemoteTransportError::VersionMismatch {
                 host_major: answer.major,
             });
         }
 
-        if answer.kind != offer.kind {
+        if answer.ty != offer.ty {
             return Err(RemoteTransportError::WebSocket(
                 "preface kind mismatch".into(),
             ));
         }
 
         let answer_bytes = answer.encode();
-        let prologue = build_noise_prologue(offer.kind, &offer_bytes, &answer_bytes)?;
+        let prologue = build_noise_prologue(offer.ty, &offer_bytes, &answer_bytes)?;
 
         let mut handshake = match psk {
             Some(psk_bytes) => {
@@ -613,7 +613,7 @@ pub async fn client_handshake(
 /// Output of host preface negotiation before reading Noise msg1.
 #[cfg(feature = "host")]
 pub struct NegotiatedHostPreface {
-    pub kind: PrefaceKind,
+    pub ty: PrefaceType,
     pub prologue: Vec<u8>,
 }
 
@@ -800,10 +800,10 @@ impl HostSocket {
 
             self.send_binary(answer_bytes.to_vec()).await?;
 
-            let prologue = build_noise_prologue(offer.kind, &offer_bytes, &answer_bytes)?;
+            let prologue = build_noise_prologue(offer.ty, &offer_bytes, &answer_bytes)?;
 
             Ok(NegotiatedHostPreface {
-                kind: offer.kind,
+                ty: offer.ty,
                 prologue,
             })
         })

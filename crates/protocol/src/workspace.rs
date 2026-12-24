@@ -1,7 +1,7 @@
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId};
 use serde::{Deserialize, Serialize};
 
-use crate::provider::ProviderKind;
+use crate::provider::ProviderType;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -61,13 +61,13 @@ impl ChatLifecycle {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ChatKind {
+pub enum ChatType {
     #[default]
     Main,
     Side,
 }
 
-impl ChatKind {
+impl ChatType {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Main => "main",
@@ -114,7 +114,7 @@ pub struct ExternalChatPreviewMessage {
 #[serde(rename_all = "camelCase")]
 pub struct ExternalChatCandidate {
     pub source: ExternalChatSource,
-    pub provider_kind: ProviderKind,
+    pub provider_type: ProviderType,
     #[serde(rename = "harnessId")]
     pub backend_id: String,
     #[serde(rename = "externalSessionId")]

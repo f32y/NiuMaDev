@@ -9,7 +9,7 @@ use crate::drivers::driver_for_kind;
 
 /// Returns `(command, driver_prefix_args)` resolved with driver and ACP preset defaults.
 pub fn resolve_provider_command(options: &ProviderOptions) -> (String, Vec<String>) {
-    let spec = driver_for_kind(options.kind()).build_launch_spec(options);
+    let spec = driver_for_kind(options.ty()).build_launch_spec(options);
 
     (spec.command, spec.args)
 }
@@ -88,7 +88,7 @@ fn build_command_preview_parts_for_platform(
         }
     }
 
-    if let Some(dir_spec) = driver_for_kind(options.kind()).metadata().dir_field
+    if let Some(dir_spec) = driver_for_kind(options.ty()).metadata().dir_field
         && let Some(dir) = options
             .config_dir()
             .map(str::trim)

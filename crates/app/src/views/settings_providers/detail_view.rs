@@ -161,7 +161,7 @@ impl ProvidersSettingsPanel {
                 (UiTone::Neutral, tr!(cx, "providers_page.status_unknown"))
             };
 
-            let logo = resolve_provider_logo(Some(provider.kind()), Some(provider.icon.as_str()));
+            let logo = resolve_provider_logo(Some(provider.ty()), Some(provider.icon.as_str()));
             let provider_id_select = provider.id.clone();
             let provider_id_toggle = provider.id.clone();
 
@@ -272,8 +272,8 @@ impl ProvidersSettingsPanel {
             provider_name
         };
 
-        let logo = resolve_provider_logo(Some(draft.base.kind()), Some(draft.base.icon.as_str()));
-        let driver_label = driver_display_label(draft.base.kind());
+        let logo = resolve_provider_logo(Some(draft.base.ty()), Some(draft.base.icon.as_str()));
+        let driver_label = driver_display_label(draft.base.ty());
 
         let mut left_actions = div().flex().items_center().gap(px(6.0));
 
@@ -641,7 +641,7 @@ impl ProvidersSettingsPanel {
             .iter()
             .any(|choice| choice.value.eq_ignore_ascii_case("auto"));
 
-        let has_implicit_default = driver_for_kind(draft.base.kind())
+        let has_implicit_default = driver_for_kind(draft.base.ty())
             .implicit_default_mode()
             .is_some();
 

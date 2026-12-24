@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use nmd_base::id::ProviderId;
-use nmd_protocol::provider::{ModelOptionDescriptor, ProviderApiProtocol, ProviderKind};
+use nmd_protocol::provider::{ModelOptionDescriptor, ProviderApiProtocol, ProviderType};
 use serde::{Deserialize, Serialize};
 
 pub const BUILTIN_ANTIGRAVITY_PROVIDER_ID: &str = "antigravity";
@@ -57,7 +57,7 @@ pub struct ProviderAuthGuidanceTemplate {
 /// Declarative metadata describing a provider driver's presentation, CLI hints, and templates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProviderKindMetadata {
-    pub kind: ProviderKind,
+    pub ty: ProviderType,
     pub id_prefix: &'static str,
     pub display_name: &'static str,
     pub profile_default_name: &'static str,
@@ -553,13 +553,13 @@ pub enum ProviderOptions {
 }
 
 impl ProviderOptions {
-    pub fn kind(&self) -> ProviderKind {
+    pub fn ty(&self) -> ProviderType {
         match self {
-            Self::Antigravity(_) => ProviderKind::Antigravity,
-            Self::Claude(_) => ProviderKind::Claude,
-            Self::Codex(_) => ProviderKind::Codex,
-            Self::Dsh(_) => ProviderKind::Dsh,
-            Self::Acp(_) => ProviderKind::Acp,
+            Self::Antigravity(_) => ProviderType::Antigravity,
+            Self::Claude(_) => ProviderType::Claude,
+            Self::Codex(_) => ProviderType::Codex,
+            Self::Dsh(_) => ProviderType::Dsh,
+            Self::Acp(_) => ProviderType::Acp,
         }
     }
 
@@ -667,8 +667,8 @@ pub struct ProviderConfig {
 }
 
 impl ProviderConfig {
-    pub fn kind(&self) -> ProviderKind {
-        self.options.kind()
+    pub fn ty(&self) -> ProviderType {
+        self.options.ty()
     }
 }
 

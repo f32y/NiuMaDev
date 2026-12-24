@@ -9,7 +9,7 @@ use gpui::{
     Window, div, px,
 };
 use nmd_i18n::tr;
-use nmd_protocol::chat::{ToolCallKind, ToolCallStatus, ToolDiffChangeKind, TurnOutcome};
+use nmd_protocol::chat::{ToolCallStatus, ToolCallType, ToolDiffChangeType, TurnOutcome};
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, DotPulseSpinner, FileIcon, Icon,
     IconName, ShimmerText, Theme, render_rotating_chevron,
@@ -813,12 +813,12 @@ fn render_work_step(
             let initial_open = ctx.expanded_steps.initial_open(id);
             let step_key = id.clone();
             let row_group = SharedString::from(format!("{id}-edit-hover-group"));
-            let can_open = summary.change_kind != ToolDiffChangeKind::Deleted;
+            let can_open = summary.change_type != ToolDiffChangeType::Deleted;
 
-            let verb = match summary.change_kind {
-                ToolDiffChangeKind::Added => tr!(cx, "chat.created_file"),
-                ToolDiffChangeKind::Deleted => tr!(cx, "chat.deleted_file"),
-                ToolDiffChangeKind::Edited => tr!(cx, "chat.edited_file"),
+            let verb = match summary.change_type {
+                ToolDiffChangeType::Added => tr!(cx, "chat.created_file"),
+                ToolDiffChangeType::Deleted => tr!(cx, "chat.deleted_file"),
+                ToolDiffChangeType::Edited => tr!(cx, "chat.edited_file"),
             };
 
             let mut file_icon = FileIcon::new(summary.icon).size(px(typo.file_icon));
@@ -960,7 +960,7 @@ fn render_work_step(
         }
         WorkStep::GenericTool {
             id,
-            kind,
+            ty,
             label,
             status,
             input,
@@ -989,10 +989,10 @@ fn render_work_step(
             let initial_open = ctx.expanded_steps.initial_open(id);
             let step_key = id.clone();
 
-            let verb = match kind {
-                ToolCallKind::Read => tr!(cx, "chat.analyzed_file"),
-                ToolCallKind::Search => tr!(cx, "chat.searched"),
-                ToolCallKind::Fetch => tr!(cx, "chat.fetched"),
+            let verb = match ty {
+                ToolCallType::Read => tr!(cx, "chat.analyzed_file"),
+                ToolCallType::Search => tr!(cx, "chat.searched"),
+                ToolCallType::Fetch => tr!(cx, "chat.fetched"),
                 _ => tr!(cx, "chat.called_tool"),
             };
 

@@ -226,7 +226,7 @@ impl PromptQueue {
 #[cfg(test)]
 mod tests {
     use nmd_base::id::BlobId;
-    use nmd_protocol::chat::{BlobRef, FileReference, FileReferenceKind, QueuePauseReason};
+    use nmd_protocol::chat::{BlobRef, FileReference, FileReferenceType, QueuePauseReason};
 
     use super::PromptQueue;
 
@@ -270,7 +270,7 @@ mod tests {
         let refs = vec![FileReference {
             relative_path: "src/main.rs".to_string(),
             absolute_path: "/tmp/src/main.rs".to_string(),
-            kind: FileReferenceKind::File,
+            reference_type: FileReferenceType::File,
         }];
 
         assert!(queue.update_item(

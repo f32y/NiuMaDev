@@ -1008,7 +1008,7 @@ fn antigravity_observer_schedule_timer_in_turn_handoff_and_completion() {
     match &before_chunk[0] {
         ClientEvent::BackgroundTaskUpserted(task) => {
             assert_eq!(task.task_id.as_str(), "call_timer_1");
-            assert_eq!(task.task_kind, BackgroundTaskKind::Monitor);
+            assert_eq!(task.task_type, BackgroundTaskType::Monitor);
             assert_eq!(task.status, BackgroundTaskStatus::Running);
             assert_eq!(task.has_output, Some(true));
             assert_eq!(

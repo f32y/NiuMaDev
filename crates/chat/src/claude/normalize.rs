@@ -3,11 +3,11 @@ use std::collections::{BTreeMap, HashMap};
 use nmd_base::id::ToolCallId;
 use nmd_base::utils::normalize_supported_image_media_type as normalize_anthropic_image_media_type;
 use nmd_protocol::chat::{
-    ChatConfigOption, ChatConfigOptionKind, ChatConfigOptionType, ConfigSelectOption,
+    ChatConfigOption, ChatConfigOptionCategory, ChatConfigOptionType, ConfigSelectOption,
     ContextComposition, ContextSegment, ContextUsage, ContextUsageScope, PermissionOption,
-    PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
-    QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource, ScopedTokenUsage,
-    SlashCommand, SlashCommandKind, TokenUsageBreakdown, ToolCallKind, ToolDiff, ToolLocation,
+    PermissionOptionType, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
+    QuestionFieldType, QuestionOption, QuestionPrompt, QuestionPromptSource, ScopedTokenUsage,
+    SlashCommand, SlashCommandType, TokenUsageBreakdown, ToolCallType, ToolDiff, ToolLocation,
     UrlPrompt,
 };
 use nmd_storage::mcp::{McpServerConfig, McpTransportConfig};
@@ -302,7 +302,7 @@ pub fn build_claude_config_options(snapshot: &ClaudeConfigSnapshot) -> Vec<ChatC
         options.push(ChatConfigOption {
             id: "fast_mode".to_string(),
             name: "Fast Mode".to_string(),
-            kind: ChatConfigOptionKind::Other,
+            option_category: ChatConfigOptionCategory::Other,
             category: None,
             description: Some("Prefer lower-latency responses when supported.".to_string()),
             option_type: ChatConfigOptionType::Boolean,
@@ -314,7 +314,7 @@ pub fn build_claude_config_options(snapshot: &ClaudeConfigSnapshot) -> Vec<ChatC
             options.push(ChatConfigOption {
                 id: "thinking".to_string(),
                 name: "Thinking".to_string(),
-                kind: ChatConfigOptionKind::Other,
+                option_category: ChatConfigOptionCategory::Other,
                 category: None,
                 description: Some("Enable extended adaptive thinking during turns.".to_string()),
                 option_type: ChatConfigOptionType::Boolean,
@@ -483,15 +483,15 @@ pub fn build_claude_user_message(session_id: &str, submission: &PromptSubmission
     })
 }
 
-pub fn classify_claude_tool_kind(tool_name: &str) -> ToolCallKind {
+pub fn classify_claude_tool_kind(tool_name: &str) -> ToolCallType {
     match tool_name.to_ascii_lowercase().as_str() {
-        "read" | "notebookread" => ToolCallKind::Read,
-        "edit" | "write" | "multiedit" | "notebookedit" => ToolCallKind::Edit,
-        "bash" | "killbash" => ToolCallKind::Execute,
-        "glob" | "grep" | "ls" => ToolCallKind::Search,
-        "webfetch" | "websearch" => ToolCallKind::Fetch,
-        "todowrite" | "todoread" | "exitplanmode" => ToolCallKind::Think,
-        _ => ToolCallKind::Other,
+        "read" | "notebookread" => ToolCallType::Read,
+        "edit" | "write" | "multiedit" | "notebookedit" => ToolCallType::Edit,
+        "bash" | "killbash" => ToolCallType::Execute,
+        "glob" | "grep" | "ls" => ToolCallType::Search,
+        "webfetch" | "websearch" => ToolCallType::Fetch,
+        "todowrite" | "todoread" | "exitplanmode" => ToolCallType::Think,
+        _ => ToolCallType::Other,
     }
 }
 
@@ -909,7 +909,7 @@ pub fn build_claude_permission_prompt(
     let mut options = vec![PermissionOption {
         option_id: "allow_once".to_string(),
         name: "Allow once".to_string(),
-        kind: PermissionOptionKind::AllowOnce,
+        option_type: PermissionOptionType::AllowOnce,
         warning: None,
     }];
 
@@ -917,7 +917,7 @@ pub fn build_claude_permission_prompt(
         options.push(PermissionOption {
             option_id: "allow_always".to_string(),
             name: "Always allow".to_string(),
-            kind: PermissionOptionKind::AllowAlways,
+            option_type: PermissionOptionType::AllowAlways,
             warning: None,
         });
     }
@@ -925,7 +925,7 @@ pub fn build_claude_permission_prompt(
     options.push(PermissionOption {
         option_id: "reject_once".to_string(),
         name: "Deny".to_string(),
-        kind: PermissionOptionKind::RejectOnce,
+        option_type: PermissionOptionType::RejectOnce,
         warning: None,
     });
 
@@ -944,7 +944,7 @@ pub fn build_claude_permission_prompt(
         permission_request_id: Uuid::new_v4().to_string(),
         tool_call_id: ToolCallId::from(tool_use_id),
         title,
-        tool_kind: classify_claude_tool_kind(tool_name),
+        tool_type: classify_claude_tool_kind(tool_name),
         is_question: false,
         raw_input_preview,
         options,
@@ -1084,11 +1084,11 @@ pub fn parse_ask_user_question_prompt(
         let field_id = format!("q_{index}");
 
         let input_kind = if question_opts.is_empty() {
-            QuestionFieldKind::Text
+            QuestionFieldType::Text
         } else if multi_select {
-            QuestionFieldKind::MultiSelect
+            QuestionFieldType::MultiSelect
         } else {
-            QuestionFieldKind::SingleSelect
+            QuestionFieldType::SingleSelect
         };
 
         specs.push(AskQuestionSpec {
@@ -1102,7 +1102,7 @@ pub fn parse_ask_user_question_prompt(
             id: field_id,
             header,
             prompt: question_text.to_string(),
-            input_kind,
+            input_type: input_kind,
             options: question_opts,
             required: true,
             allow_other: true,
@@ -1476,12 +1476,12 @@ pub enum ClaudeStartMode<'a> {
 }
 
 pub fn parse_commands_list(raw: Option<&Value>) -> Vec<SlashCommand> {
-    parse_commands_list_with_kind(raw, SlashCommandKind::Command)
+    parse_commands_list_with_kind(raw, SlashCommandType::Command)
 }
 
 pub fn parse_commands_list_with_kind(
     raw: Option<&Value>,
-    default_kind: SlashCommandKind,
+    default_kind: SlashCommandType,
 ) -> Vec<SlashCommand> {
     let Some(entries) = raw.and_then(Value::as_array) else {
         return Vec::new();
@@ -1500,7 +1500,7 @@ pub fn parse_commands_list_with_kind(
                 Some(SlashCommand {
                     name: name.to_string(),
                     description: String::new(),
-                    kind: default_kind,
+                    command_type: default_kind,
                     argument_hint: None,
                     path: None,
                 })
@@ -1528,13 +1528,13 @@ pub fn parse_commands_list_with_kind(
                     .filter(|val| !val.is_empty())
                     .map(str::to_string);
 
-                let kind = match obj
+                let ty = match obj
                     .get("kind")
                     .or_else(|| obj.get("type"))
                     .and_then(Value::as_str)
                 {
-                    Some("skill") => SlashCommandKind::Skill,
-                    Some("command") => SlashCommandKind::Command,
+                    Some("skill") => SlashCommandType::Skill,
+                    Some("command") => SlashCommandType::Command,
                     _ => default_kind,
                 };
 
@@ -1548,7 +1548,7 @@ pub fn parse_commands_list_with_kind(
                 Some(SlashCommand {
                     name: name.to_string(),
                     description,
-                    kind,
+                    command_type: ty,
                     argument_hint,
                     path,
                 })
@@ -1600,8 +1600,8 @@ pub fn merge_claude_commands(
                 slot.path = cmd.path.clone();
             }
 
-            if cmd.kind == SlashCommandKind::Skill {
-                slot.kind = SlashCommandKind::Skill;
+            if cmd.command_type == SlashCommandType::Skill {
+                slot.command_type = SlashCommandType::Skill;
             }
         } else {
             index_by_key.insert(key, merged.len());
@@ -1652,8 +1652,10 @@ pub fn replace_claude_commands(
                 next.path = prev.path.clone();
             }
 
-            if next.kind == SlashCommandKind::Command && prev.kind == SlashCommandKind::Skill {
-                next.kind = SlashCommandKind::Skill;
+            if next.command_type == SlashCommandType::Command
+                && prev.command_type == SlashCommandType::Skill
+            {
+                next.command_type = SlashCommandType::Skill;
             }
         }
 
@@ -1683,7 +1685,7 @@ pub fn apply_env_overrides(
 
 #[cfg(test)]
 mod tests {
-    use nmd_protocol::chat::SlashCommandKind;
+    use nmd_protocol::chat::SlashCommandType;
     use serde_json::json;
 
     use super::{
@@ -1720,7 +1722,7 @@ mod tests {
 
         let system_init_skills = parse_commands_list_with_kind(
             Some(&json!(["commit", "deploy"])),
-            SlashCommandKind::Skill,
+            SlashCommandType::Skill,
         );
 
         let merged = merge_claude_commands(&init_commands, &system_init_cmds);
@@ -1730,18 +1732,18 @@ mod tests {
         assert_eq!(merged[0].name, "compact");
         assert_eq!(merged[0].description, "Compact conversation history");
         assert_eq!(merged[0].argument_hint.as_deref(), Some("[instructions]"));
-        assert_eq!(merged[0].kind, SlashCommandKind::Command);
+        assert_eq!(merged[0].command_type, SlashCommandType::Command);
 
         assert_eq!(merged[1].name, "commit");
         assert_eq!(merged[1].description, "Create a conventional commit");
         assert_eq!(merged[1].argument_hint.as_deref(), Some("[scope]"));
-        assert_eq!(merged[1].kind, SlashCommandKind::Skill);
+        assert_eq!(merged[1].command_type, SlashCommandType::Skill);
 
         assert_eq!(merged[2].name, "review");
-        assert_eq!(merged[2].kind, SlashCommandKind::Command);
+        assert_eq!(merged[2].command_type, SlashCommandType::Command);
 
         assert_eq!(merged[3].name, "deploy");
-        assert_eq!(merged[3].kind, SlashCommandKind::Skill);
+        assert_eq!(merged[3].command_type, SlashCommandType::Skill);
 
         let refreshed = replace_claude_commands(
             &merged,
@@ -1753,7 +1755,7 @@ mod tests {
         assert_eq!(refreshed.len(), 2);
         assert_eq!(refreshed[0].name, "commit");
         assert_eq!(refreshed[0].description, "Create a conventional commit");
-        assert_eq!(refreshed[0].kind, SlashCommandKind::Skill);
+        assert_eq!(refreshed[0].command_type, SlashCommandType::Skill);
         assert_eq!(refreshed[1].name, "cost");
         assert_eq!(refreshed[1].description, "Show cost");
     }

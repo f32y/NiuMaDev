@@ -250,7 +250,7 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
         RemoteHostHello, RemoteResponseResult,
     };
     use nmd_remote_core::{
-        DeviceKey, FrameKind, FrameReassembler, NoiseHandshake, PairingUri, Preface,
+        DeviceKey, FrameReassembler, FrameType, NoiseHandshake, PairingUri, Preface,
         build_noise_prologue, decode_frame, encode_frames,
     };
     use wtransport::tls::Sha256Digest;
@@ -335,7 +335,7 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
         let answer = Preface::decode(&answer_raw).unwrap().encode();
 
         let prologue =
-            build_noise_prologue(nmd_remote_core::PrefaceKind::Pairing, &offer, &answer).unwrap();
+            build_noise_prologue(nmd_remote_core::PrefaceType::Pairing, &offer, &answer).unwrap();
 
         let mut hs = NoiseHandshake::initiator_ikpsk1(
             &web_key,
@@ -382,7 +382,7 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
         let answer = Preface::decode(&answer_raw).unwrap().encode();
 
         let prologue =
-            build_noise_prologue(nmd_remote_core::PrefaceKind::Channel, &offer, &answer).unwrap();
+            build_noise_prologue(nmd_remote_core::PrefaceType::Channel, &offer, &answer).unwrap();
 
         let mut hs =
             NoiseHandshake::initiator_ik(&web_key, &parsed.host_public_key, &prologue).unwrap();
@@ -446,7 +446,7 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
 
         for frame in encode_frames(
             0,
-            FrameKind::ControlJson,
+            FrameType::ControlJson,
             &serde_json::to_vec(&ping_req).unwrap(),
         )
         .unwrap()

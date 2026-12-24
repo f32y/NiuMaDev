@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { type Locale, t } from "../i18n";
 import type { NetworkPreference } from "../protocol/types";
 import { type ThemeMode, useAppStore } from "../state/appStore";
-import { ALL_REMOTE_PUSH_KINDS, type RemotePushKind } from "../storage/pushCrypto";
+import { ALL_REMOTE_PUSH_KINDS, type RemotePushType } from "../storage/pushCrypto";
 import { isWebTransportSupported } from "../transport/lanWebTransport";
 import {
   clearDiagnosticEntries,
@@ -50,8 +50,8 @@ export function SettingsPanel({
   const pushDenied =
     typeof Notification !== "undefined" && Notification.permission === "denied";
 
-  const pushKindLabel = (kind: RemotePushKind) => {
-    switch (kind) {
+  const pushKindLabel = (ty: RemotePushType) => {
+    switch (ty) {
       case "approval_needed":
         return t(locale, "pushKindApproval");
       case "question_asked":
@@ -287,14 +287,14 @@ export function SettingsPanel({
                 {t(locale, "pushKindsTitle")}
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {ALL_REMOTE_PUSH_KINDS.map((kind) => {
-                  const active = webPushKinds.includes(kind);
+                {ALL_REMOTE_PUSH_KINDS.map((ty) => {
+                  const active = webPushKinds.includes(ty);
 
                   return (
                     <button
-                      key={kind}
+                      key={ty}
                       type="button"
-                      onClick={() => void toggleWebPushKind(kind)}
+                      onClick={() => void toggleWebPushKind(ty)}
                       className="rounded-lg px-2.5 py-1 text-[11px] font-medium border cursor-pointer"
                       style={{
                         background: active ? "var(--nmd-accent)" : "var(--nmd-sheet)",
@@ -302,7 +302,7 @@ export function SettingsPanel({
                         borderColor: active ? "var(--nmd-accent)" : "var(--nmd-rule)",
                       }}
                     >
-                      {pushKindLabel(kind)}
+                      {pushKindLabel(ty)}
                     </button>
                   );
                 })}

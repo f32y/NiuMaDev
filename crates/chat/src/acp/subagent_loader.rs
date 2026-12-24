@@ -618,7 +618,7 @@ pub fn load_antigravity_subagent_history(
                         tool_call_id: ToolCallId::from(call_id),
                         name: Some(name),
                         title: None,
-                        tool_kind: None,
+                        tool_type: None,
                         status: Some(if is_error {
                             ToolCallStatus::Failed
                         } else {

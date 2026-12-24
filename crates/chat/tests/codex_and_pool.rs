@@ -30,7 +30,7 @@ use nmd_chat::runtime::{
 use nmd_chat::stdio_transport::{StdioLineTransport, StdioTransportConfig, WriteCancelOutcome};
 use nmd_protocol::chat::{
     ChatPhase, QuestionPromptDeliveryMode, QuestionPromptSource, QueuePauseReason, RewindScope,
-    SlashCommandKind, ToolCallStatus, ToolDiffChangeKind, TranscriptItem, TurnOutcome,
+    SlashCommandType, ToolCallStatus, ToolDiffChangeType, TranscriptItem, TurnOutcome,
 };
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
@@ -1645,14 +1645,14 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
             tc.name == "fileChange"
                 && tc.diffs.as_ref().is_some_and(|diffs| {
                     diffs.len() == 2
-                        && diffs[0].change_kind == Some(ToolDiffChangeKind::Edited)
+                        && diffs[0].change_type == Some(ToolDiffChangeType::Edited)
                         && diffs[0].old_text.is_none()
                         && diffs[0].new_text.is_empty()
                         && diffs[0]
                             .precomputed
                             .as_ref()
                             .is_some_and(|pre| pre.added == 1 && pre.deleted == 1)
-                        && diffs[1].change_kind == Some(ToolDiffChangeKind::Added)
+                        && diffs[1].change_type == Some(ToolDiffChangeType::Added)
                         && diffs[1]
                             .precomputed
                             .as_ref()
@@ -2896,7 +2896,7 @@ async fn codex_client_fetches_workspace_skills_and_attaches_skill_inputs() {
     assert_eq!(started.commands.len(), 1);
     assert_eq!(started.commands[0].name, "review-pr");
     assert_eq!(started.commands[0].description, "Review pull request");
-    assert_eq!(started.commands[0].kind, SlashCommandKind::Skill);
+    assert_eq!(started.commands[0].command_type, SlashCommandType::Skill);
     assert_eq!(
         started.commands[0].path.as_deref(),
         Some("/repo/.codex/skills/review-pr/SKILL.md")

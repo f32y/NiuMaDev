@@ -17,7 +17,7 @@ use gpui::{
 use nmd_base::path::{
     parse_file_uri_to_local_path, starts_with_ignore_ascii_case, strip_windows_drive_leading_slash,
 };
-use nmd_protocol::chat::NoticeKind;
+use nmd_protocol::chat::NoticeType;
 use nmd_ui::{AnimatedDisclosureSet, DisclosureMountSnapshot};
 use rustc_hash::FxHashMap;
 
@@ -2023,7 +2023,7 @@ where
             }
         }
         PreparedRow::Notice(notice) => {
-            if notice.notice_kind != NoticeKind::ContextCompacted && !notice.message.is_empty() {
+            if notice.notice_type != NoticeType::ContextCompacted && !notice.message.is_empty() {
                 pieces.push(RowTextPiece {
                     text: notice.message.clone(),
                     join_before: "\n\n",

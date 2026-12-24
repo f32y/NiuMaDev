@@ -57,7 +57,7 @@ use nmd_protocol::chat::{
     TranscriptItem,
 };
 use nmd_protocol::provider::DiscoveredProviderModel;
-use nmd_protocol::workspace::{ChatKind, WorkspaceGitBranch};
+use nmd_protocol::workspace::{ChatType, WorkspaceGitBranch};
 use nmd_remote::RemoteHostService;
 use nmd_remote_core::protocol::{RemoteActivePairing, RemoteHostConfigPatch, RemoteHostStatus};
 use nmd_storage::blob_store::{BlobPruneResult, BlobStore, BlobStoreStats};
@@ -402,7 +402,7 @@ fn hydrate_shell_state_from_db(
     let chats = db.list_chats(&ChatListFilter {
         workspace_id: None,
         include_archived: false,
-        chat_kind: Some(ChatKind::Main),
+        chat_type: Some(ChatType::Main),
         parent_chat_id: None,
     })?;
 

@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use nmd_base::id::{ExternalChatId, SubagentId};
 use nmd_protocol::chat::{
-    ChatConfigOption, ContextUsage, SlashCommand, SlashCommandKind, SteeringMode,
+    ChatConfigOption, ContextUsage, SlashCommand, SlashCommandType, SteeringMode,
     SubagentStopOutcome, TokenUsageBreakdown,
 };
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 use nmd_storage::mcp::McpServerConfig;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
@@ -434,7 +434,7 @@ impl DshClient {
             guard.registered_commands.clear();
 
             for cmd in &commands {
-                if cmd.kind == SlashCommandKind::Command {
+                if cmd.command_type == SlashCommandType::Command {
                     guard
                         .registered_commands
                         .insert(cmd.name.to_ascii_lowercase());
@@ -706,7 +706,7 @@ impl AgentClient for DshClient {
                     supports_rewind_files: false,
                     steering_mode: Some(SteeringMode::Extension),
                     session_policy: Some(
-                        driver_for_kind(ProviderKind::Dsh).default_session_policy(),
+                        driver_for_kind(ProviderType::Dsh).default_session_policy(),
                     ),
                 },
             })

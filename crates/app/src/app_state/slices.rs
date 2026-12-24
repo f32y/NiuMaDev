@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use nmd_base::id::{ChatId, ProviderId, TerminalId, TerminalProfileId, WorkspaceId};
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_protocol::terminal::{TerminalProfile, TerminalProfileIcon};
 use nmd_protocol::workspace::ExternalChatSyncStatus;
@@ -63,7 +63,7 @@ pub struct TopbarSlice {
 pub struct SidebarProviderSummary {
     pub id: ProviderId,
     pub name: String,
-    pub kind: ProviderKind,
+    pub ty: ProviderType,
     pub icon: String,
     pub accent_color: Option<String>,
     pub enabled: bool,
@@ -203,7 +203,7 @@ impl AppState {
             .map(|provider| SidebarProviderSummary {
                 id: provider.id.clone(),
                 name: provider.name.clone(),
-                kind: provider.kind(),
+                ty: provider.ty(),
                 icon: provider.icon.clone(),
                 accent_color: provider.accent_color.clone(),
                 enabled: provider.enabled,

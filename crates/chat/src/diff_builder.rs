@@ -7,7 +7,7 @@ use nmd_base::path::normalize_local_path;
 use nmd_chat_core::diff::{compute_histogram_hunks, infer_diff_change_kind, split_diff_lines};
 use nmd_chat_core::normalize_update_focus_tool;
 use nmd_protocol::chat::{
-    PrecomputedToolDiff, ToolDiff, ToolDiffChangeKind, ToolDiffHunk, TranscriptItem,
+    PrecomputedToolDiff, ToolDiff, ToolDiffChangeType, ToolDiffHunk, TranscriptItem,
 };
 
 /// Upper bound per side on raw file input fed into `imara-diff` to prevent OOM on huge blobs.
@@ -39,7 +39,7 @@ pub fn ensure_items_diffs_precomputed(items: &mut [TranscriptItem]) {
                             diff.path.clone(),
                             diff.old_text.as_deref(),
                             &diff.new_text,
-                            diff.change_kind,
+                            diff.change_type,
                             diff.truncated.unwrap_or(false),
                         );
 
@@ -57,7 +57,7 @@ pub fn build_precomputed_tool_diff(
     path: String,
     raw_old: Option<&str>,
     raw_new: &str,
-    explicit_change_kind: Option<ToolDiffChangeKind>,
+    explicit_change_kind: Option<ToolDiffChangeType>,
     upstream_truncated: bool,
 ) -> ToolDiff {
     let path = normalize_local_path(&path);
@@ -76,7 +76,7 @@ pub fn build_precomputed_tool_diff(
             path,
             old_text: None,
             new_text: String::new(),
-            change_kind: Some(change_kind),
+            change_type: Some(change_kind),
             truncated: Some(true),
             precomputed: Some(PrecomputedToolDiff {
                 added: 0,
@@ -102,7 +102,7 @@ pub fn build_precomputed_tool_diff(
         path,
         old_text: None,
         new_text: String::new(),
-        change_kind: Some(change_kind),
+        change_type: Some(change_kind),
         truncated: truncated.then_some(true),
         precomputed: Some(PrecomputedToolDiff {
             added,
@@ -118,7 +118,7 @@ pub fn build_precomputed_tool_diff(
 pub fn build_precomputed_unified_diff(
     path: String,
     raw_diff: &str,
-    change_kind: ToolDiffChangeKind,
+    change_kind: ToolDiffChangeType,
 ) -> ToolDiff {
     let path = normalize_local_path(&path);
 
@@ -129,7 +129,7 @@ pub fn build_precomputed_unified_diff(
             path,
             old_text: None,
             new_text: String::new(),
-            change_kind: Some(change_kind),
+            change_type: Some(change_kind),
             truncated: None,
             precomputed: Some(PrecomputedToolDiff {
                 added: 0,
@@ -147,7 +147,7 @@ pub fn build_precomputed_unified_diff(
             path,
             old_text: None,
             new_text: String::new(),
-            change_kind: Some(change_kind),
+            change_type: Some(change_kind),
             truncated: Some(true),
             precomputed: Some(PrecomputedToolDiff {
                 added: 0,
@@ -171,7 +171,7 @@ pub fn build_precomputed_unified_diff(
             path,
             old_text: None,
             new_text: String::new(),
-            change_kind: Some(change_kind),
+            change_type: Some(change_kind),
             truncated: hunks_truncated.then_some(true),
             precomputed: Some(PrecomputedToolDiff {
                 added,
@@ -183,25 +183,25 @@ pub fn build_precomputed_unified_diff(
     }
 
     match change_kind {
-        ToolDiffChangeKind::Added => build_precomputed_tool_diff(
+        ToolDiffChangeType::Added => build_precomputed_tool_diff(
             path,
             None,
             raw_diff,
-            Some(ToolDiffChangeKind::Added),
+            Some(ToolDiffChangeType::Added),
             false,
         ),
-        ToolDiffChangeKind::Deleted => build_precomputed_tool_diff(
+        ToolDiffChangeType::Deleted => build_precomputed_tool_diff(
             path,
             Some(raw_diff),
             "",
-            Some(ToolDiffChangeKind::Deleted),
+            Some(ToolDiffChangeType::Deleted),
             false,
         ),
-        ToolDiffChangeKind::Edited => build_precomputed_tool_diff(
+        ToolDiffChangeType::Edited => build_precomputed_tool_diff(
             path,
             None,
             raw_diff,
-            Some(ToolDiffChangeKind::Edited),
+            Some(ToolDiffChangeType::Edited),
             false,
         ),
     }
@@ -545,7 +545,7 @@ fn push_prefixed_line(
 
 fn hash_precomputed(
     path: &str,
-    change_kind: ToolDiffChangeKind,
+    change_kind: ToolDiffChangeType,
     truncated: bool,
     added: u32,
     deleted: u32,
@@ -584,7 +584,7 @@ fn hash_precomputed(
 
 fn hash_fallback_summary(
     path: &str,
-    change_kind: ToolDiffChangeKind,
+    change_kind: ToolDiffChangeType,
     raw_old: Option<&str>,
     raw_new: &str,
 ) -> u64 {
@@ -613,11 +613,11 @@ fn hash_fallback_summary(
     state
 }
 
-fn change_kind_tag(kind: ToolDiffChangeKind) -> u8 {
-    match kind {
-        ToolDiffChangeKind::Added => 1,
-        ToolDiffChangeKind::Edited => 2,
-        ToolDiffChangeKind::Deleted => 3,
+fn change_kind_tag(ty: ToolDiffChangeType) -> u8 {
+    match ty {
+        ToolDiffChangeType::Added => 1,
+        ToolDiffChangeType::Edited => 2,
+        ToolDiffChangeType::Deleted => 3,
     }
 }
 
@@ -663,7 +663,7 @@ mod tests {
 
         assert_eq!(diff.old_text, None);
         assert!(diff.new_text.is_empty());
-        assert_eq!(diff.change_kind, Some(ToolDiffChangeKind::Edited));
+        assert_eq!(diff.change_type, Some(ToolDiffChangeType::Edited));
         assert_eq!(diff.truncated, None);
 
         let pre = diff.precomputed.expect("precomputed diff must be present");
@@ -713,7 +713,7 @@ mod tests {
 
         assert_eq!(diff.old_text, None);
         assert!(diff.new_text.is_empty());
-        assert_eq!(diff.change_kind, Some(ToolDiffChangeKind::Added));
+        assert_eq!(diff.change_type, Some(ToolDiffChangeType::Added));
         assert_eq!(diff.truncated, Some(true));
 
         let pre = diff.precomputed.expect("precomputed diff must exist");
@@ -764,7 +764,7 @@ mod tests {
         let diff = build_precomputed_unified_diff(
             "src/main.rs".to_string(),
             patch,
-            ToolDiffChangeKind::Edited,
+            ToolDiffChangeType::Edited,
         );
 
         assert_eq!(diff.old_text, None);
@@ -798,7 +798,7 @@ mod tests {
         let added = build_precomputed_unified_diff(
             "src/extra.rs".to_string(),
             "pub fn extra() {}\n",
-            ToolDiffChangeKind::Added,
+            ToolDiffChangeType::Added,
         );
 
         let pre_added = added.precomputed.expect("precomputed added diff");
@@ -810,7 +810,7 @@ mod tests {
         let deleted = build_precomputed_unified_diff(
             "src/old.rs".to_string(),
             "pub fn old() {}\n",
-            ToolDiffChangeKind::Deleted,
+            ToolDiffChangeType::Deleted,
         );
 
         let pre_deleted = deleted.precomputed.expect("precomputed deleted diff");

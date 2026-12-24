@@ -9,7 +9,7 @@ use gpui::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nmd_i18n::tr;
-use nmd_protocol::chat::ToolDiffChangeKind;
+use nmd_protocol::chat::ToolDiffChangeType;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, FileIcon, HoverActionBar,
     HoverActionItem, Icon, IconName, Theme, render_rotating_chevron,
@@ -217,7 +217,7 @@ fn render_diff_summary_card(
             let toggle_key = file_key.clone();
             let row_selector_key = file_key.clone();
             let row_group = SharedString::from(format!("{file_key}-hover-group"));
-            let is_deleted = file.change_kind == ToolDiffChangeKind::Deleted;
+            let is_deleted = file.change_type == ToolDiffChangeType::Deleted;
             let can_open = !is_deleted;
 
             let (base_name, dir_name) =

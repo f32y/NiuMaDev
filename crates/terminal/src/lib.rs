@@ -21,7 +21,7 @@ pub use crate::frame::{FrameStore, PublishedFrame};
 pub use crate::ghostty::GhosttyTerminal;
 pub use crate::ghostty::{
     BlockHandle, BlockPlacement, BlockReader, BlockRef, CellFlags, CellStyle, CellText, CellWide,
-    ClipboardKind, ColorsSnapshot, CursorShape, CursorSnapshot, GraphicData, GraphicId,
+    ClipboardType, ColorsSnapshot, CursorShape, CursorSnapshot, GraphicData, GraphicId,
     HyperlinkSpan, ImageDelta, IncompletePlacement, KeyAction, KeyEncoder, KeyInput,
     LiveScrollbackSnapshot, MouseAction, MouseButton, MouseEncoder, MouseEventInput, OptionAsAlt,
     PLACEHOLDER, PasteOutcome, PixelFormat, PlaceholderRun, ProgressReport, ProgressState,

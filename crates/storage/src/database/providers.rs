@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use nmd_base::id::ProviderId;
-use nmd_protocol::provider::{DiscoveredProviderModel, ProviderKind};
+use nmd_protocol::provider::{DiscoveredProviderModel, ProviderType};
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
 use serde_json::{Value, json};
 use tracing::warn;
@@ -34,13 +34,13 @@ fn serialize_provider_options(options: &ProviderOptions) -> Result<String, Stora
 }
 
 fn deserialize_provider_options(
-    kind: ProviderKind,
+    ty: ProviderType,
     options_json: &str,
 ) -> Result<ProviderOptions, serde_json::Error> {
     let config: Value = serde_json::from_str(options_json)?;
 
     serde_json::from_value(json!({
-        "driver": kind.as_str(),
+        "driver": ty.as_str(),
         "config": config,
     }))
 }
@@ -59,13 +59,13 @@ fn decode_provider_row(row: &Row<'_>) -> SqliteResult<Option<ProviderConfig>> {
     let cache_ttl_json: Option<String> = row.get(10)?;
     let sort_order: i64 = row.get(11)?;
 
-    let Some(kind) = ProviderKind::parse(&kind_raw) else {
+    let Some(ty) = ProviderType::parse(&kind_raw) else {
         warn!(provider_id = %id, kind = %kind_raw, "skipping provider row with unknown kind");
 
         return Ok(None);
     };
 
-    let options = match deserialize_provider_options(kind, &options_json) {
+    let options = match deserialize_provider_options(ty, &options_json) {
         Ok(options) => options,
         Err(error) => {
             warn!(provider_id = %id, %error, "skipping provider row with invalid options_json");
@@ -360,7 +360,7 @@ impl DbWrite<'_> {
 
         statement.execute(params![
             provider.id.as_str(),
-            provider.kind().as_str(),
+            provider.ty().as_str(),
             provider.name,
             provider.icon,
             provider.accent_color.as_deref(),

@@ -13,7 +13,7 @@ use nmd_chat::drivers::{ACP_PRESETS, AcpPreset, all_drivers, driver_for_kind};
 use nmd_chat::provider_ops::parse_shell_args;
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::{ActiveLocale, tr};
-use nmd_protocol::provider::{ProviderApiProtocol, ProviderKind, ProviderStatusSnapshot};
+use nmd_protocol::provider::{ProviderApiProtocol, ProviderStatusSnapshot, ProviderType};
 use nmd_storage::provider::{
     AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
     DshProviderOptions, ProviderApiConfig, ProviderConfig, ProviderOptions,
@@ -35,7 +35,7 @@ use super::{
 use crate::utils::resolve_provider_logo;
 
 struct IndexedNativeTemplate {
-    kind: ProviderKind,
+    ty: ProviderType,
     label: &'static str,
     label_lower: String,
     logo: Option<ProviderLogo>,
@@ -60,15 +60,15 @@ fn wizard_template_catalog() -> &'static WizardTemplateCatalog {
     CATALOG.get_or_init(|| {
         let native = all_drivers()
             .iter()
-            .filter(|driver| driver.kind() != ProviderKind::Acp)
+            .filter(|driver| driver.ty() != ProviderType::Acp)
             .map(|driver| {
                 let meta = driver.metadata();
 
                 IndexedNativeTemplate {
-                    kind: meta.kind,
+                    ty: meta.ty,
                     label: meta.display_name,
                     label_lower: meta.display_name.to_ascii_lowercase(),
-                    logo: resolve_provider_logo(Some(meta.kind), Some(meta.default_icon)),
+                    logo: resolve_provider_logo(Some(meta.ty), Some(meta.default_icon)),
                 }
             })
             .collect();
@@ -95,14 +95,14 @@ pub(super) enum WizardStep {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WizardTemplate {
-    Native(ProviderKind),
+    Native(ProviderType),
     Acp(&'static AcpPreset),
 }
 
 impl WizardTemplate {
     pub(super) fn default_options(self) -> ProviderOptions {
         match self {
-            Self::Native(kind) => driver_for_kind(kind).default_options(),
+            Self::Native(ty) => driver_for_kind(ty).default_options(),
             Self::Acp(preset) => ProviderOptions::Acp(AcpProviderOptions {
                 preset: Some(preset.id.to_string()),
                 ..AcpProviderOptions::default()
@@ -240,8 +240,8 @@ impl ProvidersSettingsPanel {
         cx: &mut Context<Self>,
     ) {
         let (default_name, default_cmd, default_args) = match template {
-            WizardTemplate::Native(kind) => {
-                let meta = driver_for_kind(kind).metadata();
+            WizardTemplate::Native(ty) => {
+                let meta = driver_for_kind(ty).metadata();
 
                 (meta.profile_default_name, meta.default_command_hint, "")
             }
@@ -340,7 +340,7 @@ impl ProvidersSettingsPanel {
             .saturating_add(1);
 
         let (id_prefix, icon, options) = match template {
-            WizardTemplate::Native(ProviderKind::Antigravity) => (
+            WizardTemplate::Native(ProviderType::Antigravity) => (
                 "antigravity",
                 "antigravity".to_string(),
                 ProviderOptions::Antigravity(AntigravityProviderOptions {
@@ -352,7 +352,7 @@ impl ProvidersSettingsPanel {
                     custom_api,
                 }),
             ),
-            WizardTemplate::Native(ProviderKind::Claude) => (
+            WizardTemplate::Native(ProviderType::Claude) => (
                 "claude",
                 "claudecode".to_string(),
                 ProviderOptions::Claude(ClaudeProviderOptions {
@@ -364,7 +364,7 @@ impl ProvidersSettingsPanel {
                     custom_api,
                 }),
             ),
-            WizardTemplate::Native(ProviderKind::Codex) => (
+            WizardTemplate::Native(ProviderType::Codex) => (
                 "codex",
                 "codex".to_string(),
                 ProviderOptions::Codex(CodexProviderOptions {
@@ -376,7 +376,7 @@ impl ProvidersSettingsPanel {
                     custom_api,
                 }),
             ),
-            WizardTemplate::Native(ProviderKind::Dsh) => (
+            WizardTemplate::Native(ProviderType::Dsh) => (
                 "dsh",
                 "deepseek".to_string(),
                 ProviderOptions::Dsh(DshProviderOptions {
@@ -388,7 +388,7 @@ impl ProvidersSettingsPanel {
                     custom_api,
                 }),
             ),
-            WizardTemplate::Native(ProviderKind::Acp) => (
+            WizardTemplate::Native(ProviderType::Acp) => (
                 "acp",
                 "acp".to_string(),
                 ProviderOptions::Acp(AcpProviderOptions {
@@ -527,7 +527,7 @@ impl ProvidersSettingsPanel {
 
                 for &idx in &wizard.filtered_native {
                     let item = &catalog.native[idx];
-                    let kind = item.kind;
+                    let ty = item.ty;
 
                     native_grid = native_grid.child(
                         div()
@@ -545,7 +545,7 @@ impl ProvidersSettingsPanel {
                             .cursor_pointer()
                             .hover(move |style| style.bg(hover_bg))
                             .on_click(cx.listener(move |this, _event, _window, cx| {
-                                this.select_wizard_template(WizardTemplate::Native(kind), cx);
+                                this.select_wizard_template(WizardTemplate::Native(ty), cx);
                             }))
                             .child(ProviderIcon::new(item.logo).size(px(16.0)))
                             .child(
@@ -700,9 +700,7 @@ impl ProvidersSettingsPanel {
                 let template = wizard.template;
 
                 let dir_field = match template {
-                    Some(WizardTemplate::Native(kind)) => {
-                        driver_for_kind(kind).metadata().dir_field
-                    }
+                    Some(WizardTemplate::Native(ty)) => driver_for_kind(ty).metadata().dir_field,
                     _ => None,
                 };
 
@@ -765,7 +763,7 @@ impl ProvidersSettingsPanel {
 
                 let default_opts = template
                     .map(WizardTemplate::default_options)
-                    .unwrap_or_else(|| driver_for_kind(ProviderKind::Acp).default_options());
+                    .unwrap_or_else(|| driver_for_kind(ProviderType::Acp).default_options());
 
                 let (wizard_endpoint_label, wizard_key_label) =
                     custom_api_field_labels(&default_opts, cx);

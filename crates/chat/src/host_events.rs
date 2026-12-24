@@ -9,7 +9,7 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::provider::ProviderStatusSnapshot;
 use nmd_protocol::quota::ProviderQuotaSnapshot;
-use nmd_protocol::remote::RemotePushKind;
+use nmd_protocol::remote::RemotePushType;
 use tokio::runtime::Handle;
 use tokio::sync::broadcast;
 
@@ -19,7 +19,7 @@ use crate::time::now_ms;
 const HOST_EVENT_CAPACITY: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum HostAttentionKind {
+pub enum HostAttentionType {
     TurnFinished,
     TurnFailed,
     ApprovalNeeded,
@@ -27,14 +27,14 @@ pub enum HostAttentionKind {
     ArtifactReviewNeeded,
 }
 
-impl From<HostAttentionKind> for RemotePushKind {
-    fn from(value: HostAttentionKind) -> Self {
+impl From<HostAttentionType> for RemotePushType {
+    fn from(value: HostAttentionType) -> Self {
         match value {
-            HostAttentionKind::TurnFinished => Self::TurnFinished,
-            HostAttentionKind::TurnFailed => Self::TurnFailed,
-            HostAttentionKind::ApprovalNeeded => Self::ApprovalNeeded,
-            HostAttentionKind::QuestionAsked => Self::QuestionAsked,
-            HostAttentionKind::ArtifactReviewNeeded => Self::ArtifactReviewNeeded,
+            HostAttentionType::TurnFinished => Self::TurnFinished,
+            HostAttentionType::TurnFailed => Self::TurnFailed,
+            HostAttentionType::ApprovalNeeded => Self::ApprovalNeeded,
+            HostAttentionType::QuestionAsked => Self::QuestionAsked,
+            HostAttentionType::ArtifactReviewNeeded => Self::ArtifactReviewNeeded,
         }
     }
 }
@@ -44,7 +44,7 @@ pub struct HostAttentionEvent {
     pub chat_id: ChatId,
     pub workspace_id: WorkspaceId,
     pub chat_title: String,
-    pub kind: HostAttentionKind,
+    pub ty: HostAttentionType,
     pub title: String,
     pub body: String,
     pub at_ms: u64,
@@ -234,17 +234,17 @@ fn process_patch(
                         {
                             let chat_label = display_title(state.title);
 
-                            let kind = if perm.is_question {
-                                HostAttentionKind::QuestionAsked
+                            let ty = if perm.is_question {
+                                HostAttentionType::QuestionAsked
                             } else {
-                                HostAttentionKind::ApprovalNeeded
+                                HostAttentionType::ApprovalNeeded
                             };
 
                             bus.emit(HostEvent::Attention(Box::new(HostAttentionEvent {
                                 chat_id: chat_id.clone(),
                                 workspace_id: workspace_id.clone(),
                                 chat_title: chat_label.to_string(),
-                                kind,
+                                ty,
                                 title: format!("{chat_label} · Approval needed"),
                                 body: perm.title.clone(),
                                 at_ms: now_ms(),
@@ -281,7 +281,7 @@ fn process_patch(
                                 chat_id: chat_id.clone(),
                                 workspace_id: workspace_id.clone(),
                                 chat_title: chat_label.to_string(),
-                                kind: HostAttentionKind::QuestionAsked,
+                                ty: HostAttentionType::QuestionAsked,
                                 title: format!("{chat_label} · Question"),
                                 body,
                                 at_ms: now_ms(),
@@ -310,7 +310,7 @@ fn process_patch(
                                 chat_id: chat_id.clone(),
                                 workspace_id: workspace_id.clone(),
                                 chat_title: chat_label.to_string(),
-                                kind: HostAttentionKind::QuestionAsked,
+                                ty: HostAttentionType::QuestionAsked,
                                 title: format!("{chat_label} · Action required"),
                                 body: prompt.message.clone(),
                                 at_ms: now_ms(),
@@ -339,7 +339,7 @@ fn process_patch(
                                 chat_id: chat_id.clone(),
                                 workspace_id: workspace_id.clone(),
                                 chat_title: chat_label.to_string(),
-                                kind: HostAttentionKind::ArtifactReviewNeeded,
+                                ty: HostAttentionType::ArtifactReviewNeeded,
                                 title: format!("{chat_label} · Review ready"),
                                 body: art.title.clone(),
                                 at_ms: now_ms(),
@@ -379,7 +379,7 @@ fn process_patch(
                     chat_id: chat_id.clone(),
                     workspace_id: workspace_id.clone(),
                     chat_title: chat_label.to_string(),
-                    kind: HostAttentionKind::TurnFinished,
+                    ty: HostAttentionType::TurnFinished,
                     title: chat_label.to_string(),
                     body,
                     at_ms: now_ms(),
@@ -395,7 +395,7 @@ fn process_patch(
                     chat_id: chat_id.clone(),
                     workspace_id: workspace_id.clone(),
                     chat_title: chat_label.to_string(),
-                    kind: HostAttentionKind::TurnFailed,
+                    ty: HostAttentionType::TurnFailed,
                     title: format!("{chat_label} · Failed"),
                     body,
                     at_ms: now_ms(),
@@ -523,7 +523,7 @@ mod tests {
             };
 
             if let HostEvent::Attention(att) = ev
-                && att.kind == HostAttentionKind::TurnFinished
+                && att.ty == HostAttentionType::TurnFinished
                 && att.chat_id == chat_id
             {
                 got_turn_finished = true;

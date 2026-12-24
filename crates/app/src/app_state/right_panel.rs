@@ -12,7 +12,7 @@ use anyhow::{Result, anyhow};
 use gpui::{Context, Task};
 use nmd_base::id::{ChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::chat::ChatPhase;
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 use nmd_storage::records::ChatRecord;
 
 use super::AppState;
@@ -29,7 +29,7 @@ pub enum AuxTabId {
 
 /// Content discriminator for a tab hosted inside a chat's auxiliary right panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AuxTabKind {
+pub enum AuxTabType {
     SideChat { side_chat_id: ChatId },
 }
 
@@ -37,26 +37,26 @@ pub enum AuxTabKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuxTab {
     pub id: AuxTabId,
-    pub kind: AuxTabKind,
+    pub ty: AuxTabType,
 }
 
 impl AuxTab {
     pub fn side_chat(side_chat_id: ChatId) -> Self {
         Self {
             id: AuxTabId::SideChat(side_chat_id.clone()),
-            kind: AuxTabKind::SideChat { side_chat_id },
+            ty: AuxTabType::SideChat { side_chat_id },
         }
     }
 }
 
-/// Lightweight metadata for a persisted `ChatKind::Side` conversation bound to a parent chat.
+/// Lightweight metadata for a persisted `ChatType::Side` conversation bound to a parent chat.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SideChatEntry {
     pub chat_id: ChatId,
     pub parent_chat_id: ChatId,
     pub workspace_id: WorkspaceId,
     pub provider_id: ProviderId,
-    pub provider_kind: ProviderKind,
+    pub provider_type: ProviderType,
     pub cwd: String,
     pub title: String,
     pub custom_title: Option<String>,
@@ -77,7 +77,7 @@ impl SideChatEntry {
         let provider_id = record
             .provider_id
             .clone()
-            .unwrap_or_else(|| ProviderId::from(record.provider_kind.as_str()));
+            .unwrap_or_else(|| ProviderId::from(record.provider_type.as_str()));
 
         let title = record.effective_title().to_string();
 
@@ -86,7 +86,7 @@ impl SideChatEntry {
             parent_chat_id,
             workspace_id: record.workspace_id,
             provider_id,
-            provider_kind: record.provider_kind,
+            provider_type: record.provider_type,
             cwd: record.cwd,
             title,
             custom_title: record.custom_title,
@@ -308,7 +308,7 @@ impl AppState {
         self.set_right_panel_maximized(parent_chat_id, next_maximized, cx);
     }
 
-    /// Loads persisted `ChatKind::Side` records for `parent_chat_id` once on demand.
+    /// Loads persisted `ChatType::Side` records for `parent_chat_id` once on demand.
     pub fn ensure_side_chats_loaded(&mut self, parent_chat_id: &ChatId, cx: &mut Context<Self>) {
         let panel = self.right_panels.entry(parent_chat_id.clone()).or_default();
 
@@ -365,7 +365,7 @@ impl AppState {
         .detach();
     }
 
-    /// Creates a new `ChatKind::Side` chat branched from `parent_chat_id`, opens it as a new
+    /// Creates a new `ChatType::Side` chat branched from `parent_chat_id`, opens it as a new
     /// active tab in the parent's right panel, and ensures the panel is open.
     pub fn create_side_chat(
         &mut self,

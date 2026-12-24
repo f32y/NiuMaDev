@@ -91,10 +91,10 @@ describe("nmd_web_core WASM module", () => {
           newText: 'fn main() {\n    println!("new");\n}\n',
         }),
       ),
-    ) as { lines: Array<{ kind: string; text: string }>; unifiedPatch: string };
+    ) as { lines: Array<{ lineType: string; text: string }>; unifiedPatch: string };
 
-    expect(diff.lines.some((l) => l.kind === "deleted" && l.text.includes("old"))).toBe(true);
-    expect(diff.lines.some((l) => l.kind === "added" && l.text.includes("new"))).toBe(true);
+    expect(diff.lines.some((l) => l.lineType === "deleted" && l.text.includes("old"))).toBe(true);
+    expect(diff.lines.some((l) => l.lineType === "added" && l.text.includes("new"))).toBe(true);
     expect(diff.unifiedPatch).toContain("--- a/src/main.rs");
   });
 

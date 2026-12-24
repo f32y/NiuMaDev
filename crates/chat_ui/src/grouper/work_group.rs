@@ -8,7 +8,7 @@ use nmd_base::format::{collapse_whitespace, truncate_chars_plain};
 use nmd_base::path::short_display_path as protocol_short_display_path;
 use nmd_chat_core::{extract_focus_label, extract_thought_headline, is_internal_progress_tool};
 use nmd_protocol::chat::{
-    HtmlRenderRef, PlanStep, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus,
+    HtmlRenderRef, PlanStep, ThoughtItem, ToolCallItem, ToolCallStatus, ToolCallType,
     TranscriptItem, TurnOutcome, extract_html_render_ref_from_tool_output,
     is_builtin_html_render_tool_name,
 };
@@ -91,7 +91,7 @@ pub(super) fn build_or_reuse_work_group(
                     tool.id.hash(&mut hasher);
                     tool.title.hash(&mut hasher);
                     tool.name.hash(&mut hasher);
-                    tool.tool_kind.hash(&mut hasher);
+                    tool.tool_type.hash(&mut hasher);
 
                     if let Some(images) = &tool.images {
                         images.len().hash(&mut hasher);
@@ -232,7 +232,7 @@ fn derive_focus_label(
 
     if let Some(tool) = latest_active_tool {
         let focus = thought_headline.or(active_plan_step).unwrap_or_else(|| {
-            let verb = tool_verb_label(tool.tool_kind);
+            let verb = tool_verb_label(tool.tool_type);
             let label = compact_tool_label(tool);
 
             format!("{verb} {label}")
@@ -252,18 +252,18 @@ fn derive_focus_label(
     SharedString::default()
 }
 
-fn tool_verb_label(kind: ToolCallKind) -> &'static str {
-    match kind {
-        ToolCallKind::Execute => "Ran",
-        ToolCallKind::Read => "Analyzed",
-        ToolCallKind::Edit => "Edited",
-        ToolCallKind::Delete => "Deleted",
-        ToolCallKind::Move => "Moved",
-        ToolCallKind::Search => "Searched",
-        ToolCallKind::Fetch => "Fetched",
-        ToolCallKind::Think => "Thought",
-        ToolCallKind::SwitchMode => "Switched",
-        ToolCallKind::Other => "Called",
+fn tool_verb_label(ty: ToolCallType) -> &'static str {
+    match ty {
+        ToolCallType::Execute => "Ran",
+        ToolCallType::Read => "Analyzed",
+        ToolCallType::Edit => "Edited",
+        ToolCallType::Delete => "Deleted",
+        ToolCallType::Move => "Moved",
+        ToolCallType::Search => "Searched",
+        ToolCallType::Fetch => "Fetched",
+        ToolCallType::Think => "Thought",
+        ToolCallType::SwitchMode => "Switched",
+        ToolCallType::Other => "Called",
     }
 }
 
@@ -385,8 +385,8 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
     let tool_input_display = tool_input.as_ref().map(format_tool_input_display);
     let tool_output_display = tool_output.as_ref().map(format_command_output_display);
 
-    match tool.tool_kind {
-        ToolCallKind::Execute => {
+    match tool.tool_type {
+        ToolCallType::Execute => {
             out.push(WorkStep::Command {
                 id: SharedString::from(base_id),
                 summary: SharedString::from(compact_tool_label(tool)),
@@ -399,11 +399,11 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
                 images: tool_images,
             });
         }
-        ToolCallKind::Read => {
+        ToolCallType::Read => {
             if tool.locations.is_empty() || !tool_images.is_empty() {
                 out.push(WorkStep::GenericTool {
                     id: SharedString::from(base_id),
-                    kind: tool.tool_kind,
+                    ty: tool.tool_type,
                     label: SharedString::from(compact_tool_label(tool)),
                     status: tool.status,
                     input: tool_input,
@@ -435,7 +435,7 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
 
             out.push(WorkStep::GenericTool {
                 id: SharedString::from(base_id),
-                kind: tool.tool_kind,
+                ty: tool.tool_type,
                 label: SharedString::from(compact_tool_label(tool)),
                 status: tool.status,
                 input: tool_input,
@@ -450,7 +450,7 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
 }
 
 fn extract_tool_local_image_paths(tool: &ToolCallItem) -> Vec<SharedString> {
-    let is_image_viewer = tool.tool_kind == ToolCallKind::Read
+    let is_image_viewer = tool.tool_type == ToolCallType::Read
         || IMAGE_VIEW_TOOL_NAMES
             .iter()
             .any(|name| tool.name.eq_ignore_ascii_case(name));

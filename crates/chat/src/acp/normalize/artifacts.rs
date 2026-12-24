@@ -2,7 +2,7 @@
 
 use nmd_base::path::normalize_local_path;
 use nmd_chat_core::format_assistant_reply_preview;
-use nmd_protocol::chat::{ArtifactKind, ArtifactStatus, ToolLocation};
+use nmd_protocol::chat::{ArtifactStatus, ArtifactType, ToolLocation};
 use serde_json::{Map, Value};
 
 use crate::agent_client::ArtifactUpsertData;
@@ -68,11 +68,11 @@ pub(super) fn normalize_artifact_update(update: &Map<String, Value>) -> Option<A
 
     let artifact_kind =
         if kind_raw.contains("plan") || is_plan_artifact_path(path.as_deref().unwrap_or(&title)) {
-            ArtifactKind::Plan
+            ArtifactType::Plan
         } else if kind_raw.contains("doc") || kind_raw.contains("markdown") {
-            ArtifactKind::Document
+            ArtifactType::Document
         } else {
-            ArtifactKind::Other
+            ArtifactType::Other
         };
 
     let status_raw = payload
@@ -91,7 +91,7 @@ pub(super) fn normalize_artifact_update(update: &Map<String, Value>) -> Option<A
 
     Some(ArtifactUpsertData {
         artifact_id,
-        artifact_kind,
+        artifact_type: artifact_kind,
         title,
         summary,
         path,
@@ -164,14 +164,14 @@ pub(super) fn extract_artifact_from_tool_call(
 
         let artifact_kind =
             if is_plan_artifact_path(path.as_deref().unwrap_or(&title)) || request_feedback {
-                ArtifactKind::Plan
+                ArtifactType::Plan
             } else {
-                ArtifactKind::Document
+                ArtifactType::Document
             };
 
         return Some(ArtifactUpsertData {
             artifact_id: path.clone().unwrap_or_else(|| title.clone()),
-            artifact_kind,
+            artifact_type: artifact_kind,
             title,
             summary,
             path,
@@ -218,7 +218,7 @@ pub(super) fn extract_artifact_from_tool_call(
 
     Some(ArtifactUpsertData {
         artifact_id: path.clone(),
-        artifact_kind: ArtifactKind::Plan,
+        artifact_type: ArtifactType::Plan,
         title,
         summary,
         path: Some(path),

@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 
 use nmd_protocol::chat::{
-    QuestionAnswerReceiptEntry, QuestionField, QuestionFieldKind, UserMessageItem,
+    QuestionAnswerReceiptEntry, QuestionField, QuestionFieldType, UserMessageItem,
 };
 use serde::{Deserialize, Serialize};
 
@@ -333,7 +333,7 @@ pub fn normalize_question_receipt_entries(
 }
 
 fn extract_optional_freeform_target(field: &QuestionField) -> Option<&str> {
-    if field.input_kind != QuestionFieldKind::Text || field.required || !field.options.is_empty() {
+    if field.input_type != QuestionFieldType::Text || field.required || !field.options.is_empty() {
         return None;
     }
 
@@ -362,8 +362,8 @@ pub fn fold_optional_freeform_fields(fields: Vec<QuestionField>) -> Vec<Question
         if let Some(target_question) = extract_optional_freeform_target(&field) {
             if let Some(parent) = folded.iter_mut().rev().find(|existing| {
                 matches!(
-                    existing.input_kind,
-                    QuestionFieldKind::SingleSelect | QuestionFieldKind::MultiSelect
+                    existing.input_type,
+                    QuestionFieldType::SingleSelect | QuestionFieldType::MultiSelect
                 ) && existing.other_field_id.is_none()
                     && (existing.prompt.trim() == target_question
                         || existing.header.as_deref().map(str::trim) == Some(target_question))
@@ -393,8 +393,8 @@ pub fn fold_optional_freeform_fields(fields: Vec<QuestionField>) -> Vec<Question
         if let Some(parent) = folded.iter_mut().find(|existing| {
             existing.id != companion_id
                 && matches!(
-                    existing.input_kind,
-                    QuestionFieldKind::SingleSelect | QuestionFieldKind::MultiSelect
+                    existing.input_type,
+                    QuestionFieldType::SingleSelect | QuestionFieldType::MultiSelect
                 )
                 && existing.other_field_id.is_none()
                 && (existing.prompt.trim() == target_question
@@ -418,7 +418,7 @@ pub fn fold_optional_freeform_fields(fields: Vec<QuestionField>) -> Vec<Question
 mod tests {
     use std::collections::HashSet;
 
-    use nmd_protocol::chat::{QuestionField, QuestionFieldKind, QuestionOption};
+    use nmd_protocol::chat::{QuestionField, QuestionFieldType, QuestionOption};
 
     use super::fold_optional_freeform_fields;
 
@@ -432,7 +432,7 @@ mod tests {
                 id: "q1".to_string(),
                 header: Some(q1_prompt.to_string()),
                 prompt: q1_prompt.to_string(),
-                input_kind: QuestionFieldKind::SingleSelect,
+                input_type: QuestionFieldType::SingleSelect,
                 options: vec![QuestionOption {
                     id: "opt1".to_string(),
                     label: "Option 1".to_string(),
@@ -452,7 +452,7 @@ mod tests {
                 id: "q1_freeform".to_string(),
                 header: None,
                 prompt: format!("Optional free-form answer to: {q1_prompt}"),
-                input_kind: QuestionFieldKind::Text,
+                input_type: QuestionFieldType::Text,
                 options: Vec::new(),
                 required: false,
                 allow_other: false,
@@ -467,7 +467,7 @@ mod tests {
                 id: "q2".to_string(),
                 header: Some(q2_prompt.to_string()),
                 prompt: q2_prompt.to_string(),
-                input_kind: QuestionFieldKind::MultiSelect,
+                input_type: QuestionFieldType::MultiSelect,
                 options: vec![QuestionOption {
                     id: "opt2".to_string(),
                     label: "Option 2".to_string(),
@@ -487,7 +487,7 @@ mod tests {
                 id: "q2_freeform".to_string(),
                 header: None,
                 prompt: format!("Optional free-form answer to: {q2_prompt}"),
-                input_kind: QuestionFieldKind::Text,
+                input_type: QuestionFieldType::Text,
                 options: Vec::new(),
                 required: false,
                 allow_other: false,
@@ -502,7 +502,7 @@ mod tests {
                 id: "notes".to_string(),
                 header: Some("Notes".to_string()),
                 prompt: "Additional optional notes".to_string(),
-                input_kind: QuestionFieldKind::Text,
+                input_type: QuestionFieldType::Text,
                 options: Vec::new(),
                 required: false,
                 allow_other: false,

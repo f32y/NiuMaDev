@@ -9,7 +9,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use nmd_protocol::provider::{DiscoveredProviderModel, ProviderApiProtocol, ProviderKind};
+use nmd_protocol::provider::{DiscoveredProviderModel, ProviderApiProtocol, ProviderType};
 use nmd_storage::provider::ProviderConfig;
 use reqwest::{Client, NoProxy, Proxy};
 use serde_json::Value;
@@ -100,7 +100,7 @@ pub fn resolve_endpoint_target(
 
     // Cloud-routed Claude deployments (Bedrock / Vertex / Foundry) use provider-specific
     // auth and endpoints unless the user selected an explicit API protocol override.
-    if provider.kind() == ProviderKind::Claude
+    if provider.ty() == ProviderType::Claude
         && provider.options.custom_api_protocol().is_none()
         && claude_cloud_backend_enabled(&merged_env)
     {

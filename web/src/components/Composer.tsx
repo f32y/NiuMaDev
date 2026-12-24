@@ -101,7 +101,7 @@ export function Composer({
 
   function pickFileRef(path: string) {
     setReferences((prev) =>
-      prev.some((r) => r.path === path) ? prev : [...prev, { path, kind: "file" }],
+      prev.some((r) => r.path === path) ? prev : [...prev, { path, referenceType: "file" }],
     );
     setText((prev) => prev.replace(/(?:^|\s)@([^\s@]{1,64})$/, " ").trimStart());
     setFileResults([]);

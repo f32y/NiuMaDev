@@ -1,10 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
 use nmd_protocol::chat::{
-    ChatConfigOption, ChatConfigOptionKind, ChatConfigOptionType, ConfigSelectOption,
+    ChatConfigOption, ChatConfigOptionCategory, ChatConfigOptionType, ConfigSelectOption,
 };
 use nmd_protocol::provider::{
-    DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderKind,
+    DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderType,
 };
 use nmd_storage::provider::{
     ModelThoughtLevelsPolicy, ProviderConfig, ProviderModelSettings, format_thought_level_label,
@@ -292,7 +292,7 @@ impl PendingChatOptions {
     }
 }
 
-fn ensure_full_access_mode_choice(opt: &mut ChatConfigOption, provider_kind: ProviderKind) {
+fn ensure_full_access_mode_choice(opt: &mut ChatConfigOption, provider_kind: ProviderType) {
     if opt.options.iter().any(|choice| {
         choice.is_elevated_permission
             || is_elevated_permission_mode(&choice.value, Some(&choice.name))
@@ -305,18 +305,18 @@ fn ensure_full_access_mode_choice(opt: &mut ChatConfigOption, provider_kind: Pro
 }
 
 pub fn default_mode_option_for_provider(provider: &ProviderConfig) -> ChatConfigOption {
-    driver_for_kind(provider.kind()).default_mode_option()
+    driver_for_kind(provider.ty()).default_mode_option()
 }
 
 /// Normalizes legacy provider-specific mode identifiers (for example Antigravity's old `"ask"`
 /// placeholder into its real `"default"` ACP mode).
-pub fn normalize_provider_mode_id(provider_kind: ProviderKind, raw_mode: &str) -> Option<String> {
+pub fn normalize_provider_mode_id(provider_kind: ProviderType, raw_mode: &str) -> Option<String> {
     driver_for_kind(provider_kind).normalize_mode_id(raw_mode)
 }
 
 /// Resolves the effective default permission mode for a provider.
 pub fn resolve_provider_default_mode(provider: &ProviderConfig) -> Option<String> {
-    let driver = driver_for_kind(provider.kind());
+    let driver = driver_for_kind(provider.ty());
 
     if let Some(configured) = provider
         .models
@@ -334,7 +334,7 @@ pub fn resolve_provider_default_mode(provider: &ProviderConfig) -> Option<String
 /// Handles Antigravity imported slugs that include a trailing effort suffix (such as
 /// `"gemini-4-neon-xhigh"` matching `"gemini-4-neon"`).
 pub fn resolve_saved_model_choice<'a>(
-    provider_kind: ProviderKind,
+    provider_kind: ProviderType,
     saved_model: &str,
     choices: &'a [ConfigSelectOption],
 ) -> Option<&'a str> {
@@ -348,7 +348,7 @@ pub fn resolve_saved_model_choice<'a>(
         return Some(exact.value.as_str());
     }
 
-    if provider_kind == ProviderKind::Antigravity {
+    if provider_kind == ProviderType::Antigravity {
         for suffix in ["-xhigh", "-high", "-medium", "-low", "-max", "-minimal"] {
             if let Some(base) = trimmed.strip_suffix(suffix)
                 && let Some(matched) = choices.iter().find(|choice| choice.value == base)
@@ -572,7 +572,7 @@ fn resolve_effective_thought_option_inner(
     Some(ChatConfigOption {
         id: option_id,
         name: option_name,
-        kind: ChatConfigOptionKind::ThoughtLevel,
+        option_category: ChatConfigOptionCategory::ThoughtLevel,
         category: Some("thought_level".to_string()),
         description: option_description,
         option_type: ChatConfigOptionType::Select,
@@ -720,7 +720,7 @@ pub fn apply_provider_model_curation(
     provider: &ProviderConfig,
     discovered_models: &[DiscoveredProviderModel],
 ) -> Vec<ChatConfigOption> {
-    let provider_kind = provider.kind();
+    let provider_kind = provider.ty();
     let settings = provider.models.as_ref();
     let has_custom_endpoint = provider_has_custom_endpoint(provider);
     let use_discovered_catalog = has_custom_endpoint && !discovered_models.is_empty();
@@ -740,7 +740,7 @@ pub fn apply_provider_model_curation(
                 };
 
                 if use_discovered_catalog
-                    && provider_kind == ProviderKind::Dsh
+                    && provider_kind == ProviderType::Dsh
                     && let Some(stripped) = opt
                         .current_value
                         .strip_prefix(&format!("{DSH_CUSTOM_PROVIDER_ID}/"))
@@ -830,7 +830,7 @@ pub fn build_prestart_config_options(
     saved_model: Option<&str>,
     saved_thought_level: Option<&str>,
 ) -> Vec<ChatConfigOption> {
-    let provider_kind = provider.kind();
+    let provider_kind = provider.ty();
     let settings = provider.models.as_ref();
 
     let mut mode_opt = template_options

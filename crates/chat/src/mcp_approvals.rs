@@ -4,7 +4,7 @@ use std::sync::Arc;
 use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_bounded};
 use nmd_protocol::chat::{
     MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, McpPermissionTarget, PermissionOption,
-    PermissionOptionKind, is_client_mcp_approval_option_id,
+    PermissionOptionType, is_client_mcp_approval_option_id,
 };
 use nmd_storage::DbRead;
 use nmd_storage::mcp::{McpServerApproval, PersistedMcpApprovals, normalize_mcp_server_key};
@@ -255,12 +255,12 @@ pub fn find_native_mcp_allow_option_id(options: &[PermissionOption]) -> Option<S
     options
         .iter()
         .find(|opt| {
-            opt.kind == PermissionOptionKind::AllowOnce
+            opt.option_type == PermissionOptionType::AllowOnce
                 && !is_client_mcp_approval_option_id(&opt.option_id)
         })
         .or_else(|| {
             options.iter().find(|opt| {
-                opt.kind == PermissionOptionKind::AllowAlways
+                opt.option_type == PermissionOptionType::AllowAlways
                     && !is_client_mcp_approval_option_id(&opt.option_id)
             })
         })
@@ -277,14 +277,14 @@ pub fn inject_client_mcp_permission_options(
     let mut rewritten: Vec<PermissionOption> = options
         .into_iter()
         .filter(|opt| {
-            opt.kind != PermissionOptionKind::AllowAlways
+            opt.option_type != PermissionOptionType::AllowAlways
                 && !is_client_mcp_approval_option_id(&opt.option_id)
         })
         .collect();
 
     let insert_pos = rewritten
         .iter()
-        .rposition(|opt| opt.kind == PermissionOptionKind::AllowOnce)
+        .rposition(|opt| opt.option_type == PermissionOptionType::AllowOnce)
         .map(|idx| idx + 1)
         .unwrap_or(0);
 
@@ -292,13 +292,13 @@ pub fn inject_client_mcp_permission_options(
         PermissionOption {
             option_id: MCP_ALLOW_SESSION_OPTION_ID.to_string(),
             name: "Allow in this session".to_string(),
-            kind: PermissionOptionKind::Other,
+            option_type: PermissionOptionType::Other,
             warning: None,
         },
         PermissionOption {
             option_id: MCP_ALLOW_ALWAYS_OPTION_ID.to_string(),
             name: "Always allow".to_string(),
-            kind: PermissionOptionKind::AllowAlways,
+            option_type: PermissionOptionType::AllowAlways,
             warning: None,
         },
     ];
@@ -880,19 +880,19 @@ mod tests {
             PermissionOption {
                 option_id: "allow_once".to_string(),
                 name: "Allow once".to_string(),
-                kind: PermissionOptionKind::AllowOnce,
+                option_type: PermissionOptionType::AllowOnce,
                 warning: None,
             },
             PermissionOption {
                 option_id: "allow_always".to_string(),
                 name: "Always allow".to_string(),
-                kind: PermissionOptionKind::AllowAlways,
+                option_type: PermissionOptionType::AllowAlways,
                 warning: None,
             },
             PermissionOption {
                 option_id: "reject_once".to_string(),
                 name: "Deny".to_string(),
-                kind: PermissionOptionKind::RejectOnce,
+                option_type: PermissionOptionType::RejectOnce,
                 warning: None,
             },
         ];

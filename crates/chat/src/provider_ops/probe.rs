@@ -7,7 +7,7 @@ use std::time::Duration;
 use nmd_base::id::ProviderId;
 use nmd_platform::blocking::spawn_blocking;
 use nmd_platform::login_env::LoginShellEnv;
-use nmd_protocol::provider::{ProviderKind, ProviderStatusSnapshot, ProviderStatusState};
+use nmd_protocol::provider::{ProviderStatusSnapshot, ProviderStatusState, ProviderType};
 use nmd_storage::provider::{AcpProviderOptions, ProviderConfig, ProviderOptions};
 use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 use tokio::process::Command;
@@ -102,7 +102,7 @@ pub struct OnboardingHarnessCandidate {
     pub acp_preset_id: Option<&'static str>,
     pub name: String,
     pub icon: String,
-    pub kind: ProviderKind,
+    pub ty: ProviderType,
     pub is_builtin: bool,
     pub detect_state: OnboardingDetectState,
     pub resolved_path: Option<String>,
@@ -285,7 +285,7 @@ async fn verify_provider_draft_with_base_env(
         };
     };
 
-    let is_generic_acp = matches!(provider.kind(), ProviderKind::Acp);
+    let is_generic_acp = matches!(provider.ty(), ProviderType::Acp);
 
     probe_resolved_cli_version(
         &provider.id,
@@ -526,7 +526,7 @@ pub async fn detect_onboarding_harnesses_with_env(
                 acp_preset_id: Some(preset.id),
                 name: preset.label.to_string(),
                 icon: preset.id.to_string(),
-                kind: ProviderKind::Acp,
+                ty: ProviderType::Acp,
                 is_builtin: false,
                 detect_state: OnboardingDetectState::Installed,
                 resolved_path: snap.resolved_path,
@@ -606,7 +606,7 @@ async fn detect_existing_provider_candidate(
                         acp_preset_id: None,
                         name: provider.name.clone(),
                         icon: provider.icon.clone(),
-                        kind: provider.kind(),
+                        ty: provider.ty(),
                         is_builtin: provider.is_builtin,
                         detect_state: OnboardingDetectState::Installed,
                         resolved_path: snap.resolved_path,
@@ -626,7 +626,7 @@ async fn detect_existing_provider_candidate(
                     acp_preset_id: None,
                     name: provider.name.clone(),
                     icon: provider.icon.clone(),
-                    kind: provider.kind(),
+                    ty: provider.ty(),
                     is_builtin: provider.is_builtin,
                     detect_state: OnboardingDetectState::AvailableViaPackageRunner {
                         runner: parsed.executable.clone(),
@@ -642,7 +642,7 @@ async fn detect_existing_provider_candidate(
                 acp_preset_id: None,
                 name: provider.name.clone(),
                 icon: provider.icon.clone(),
-                kind: provider.kind(),
+                ty: provider.ty(),
                 is_builtin: provider.is_builtin,
                 detect_state: OnboardingDetectState::NotFound,
                 resolved_path: None,
@@ -667,7 +667,7 @@ async fn detect_existing_provider_candidate(
         acp_preset_id,
         name: provider.name.clone(),
         icon: provider.icon.clone(),
-        kind: provider.kind(),
+        ty: provider.ty(),
         is_builtin: provider.is_builtin,
         detect_state,
         resolved_path: snap.resolved_path,

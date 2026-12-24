@@ -20,7 +20,7 @@ use super::models::{
 use super::{AppState, StateChange};
 use crate::app_runtime::now_ms;
 use crate::notifications::{
-    DesktopNotification, DesktopNotificationKind, PhaseNotificationInput,
+    DesktopNotification, DesktopNotificationType, PhaseNotificationInput,
     evaluate_phase_notification,
 };
 #[cfg(not(test))]
@@ -1270,7 +1270,7 @@ impl AppState {
                 existing.auto_title = summary.auto_title;
                 existing.has_custom_title = summary.has_custom_title;
                 existing.provider_id = summary.provider_id;
-                existing.provider_kind = summary.provider_kind;
+                existing.provider_type = summary.provider_type;
                 existing.hibernated = summary.hibernated;
                 existing.has_external_update = false;
                 existing.updated_at_ms = summary.updated_at_ms;
@@ -1686,7 +1686,7 @@ impl AppState {
             chat.activity.has_unread = true;
         }
 
-        if let Some(kind) = evaluate_phase_notification(PhaseNotificationInput {
+        if let Some(ty) = evaluate_phase_notification(PhaseNotificationInput {
             prev_phase,
             next_phase: phase,
             is_foreground_chat,
@@ -1696,8 +1696,8 @@ impl AppState {
             let chat_title = display_chat_title(&raw_title, cx);
             let show_output = self.preferences.notify_show_output_preview;
 
-            let (title, body) = match kind {
-                DesktopNotificationKind::TurnComplete => {
+            let (title, body) = match ty {
+                DesktopNotificationType::TurnComplete => {
                     let preview = show_output
                         .then_some(latest_preview.as_deref())
                         .flatten()
@@ -1720,7 +1720,7 @@ impl AppState {
                         )
                     }
                 }
-                DesktopNotificationKind::ApprovalNeeded => {
+                DesktopNotificationType::ApprovalNeeded => {
                     let detail = show_output
                         .then_some(pending_blocker_title.as_deref())
                         .flatten()
@@ -1753,7 +1753,7 @@ impl AppState {
 
             self.dispatch_desktop_notification(
                 DesktopNotification {
-                    kind,
+                    ty,
                     chat_id: Some(chat_id.clone()),
                     title,
                     body,
@@ -1994,7 +1994,7 @@ impl AppState {
             bail!("provider not found");
         };
 
-        let provider_kind = provider.kind();
+        let provider_kind = provider.ty();
 
         if self.chats[pos].persisted {
             self.runtime.update_chat_provider(chat_id, provider);
@@ -2006,7 +2006,7 @@ impl AppState {
         let chat = &mut self.chats[pos];
 
         chat.provider_id = provider_id.clone();
-        chat.provider_kind = provider_kind;
+        chat.provider_type = provider_kind;
         chat.last_mode_id = None;
         chat.last_model_id = None;
         chat.last_thought_level = None;

@@ -5,8 +5,8 @@ use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, SubagentId, ToolCallId, TranscriptItemId};
 use nmd_chat_core::normalize_update_focus_tool;
 use nmd_protocol::chat::{
-    AssistantMessageItem, BlobRef, ChatPatch, ChatSnapshot, NoticeItem, NoticeKind, SubagentItem,
-    SubagentOperation, SubagentSummary, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus,
+    AssistantMessageItem, BlobRef, ChatPatch, ChatSnapshot, NoticeItem, NoticeType, SubagentItem,
+    SubagentOperation, SubagentSummary, ThoughtItem, ToolCallItem, ToolCallStatus, ToolCallType,
     TranscriptItem, UserMessageItem, ViewSlots, extract_html_render_ref_from_tool_output,
     is_builtin_html_render_tool_name,
 };
@@ -534,7 +534,7 @@ impl TranscriptReducer {
                         tool_call_id: tool_call_id.clone(),
                         name,
                         title,
-                        tool_kind,
+                        tool_type: tool_kind,
                         status,
                         locations,
                         diffs: None,
@@ -628,7 +628,7 @@ impl TranscriptReducer {
                     id: TranscriptItemId::from(Uuid::new_v4().to_string()),
                     turn: self.turn_counter.max(1),
                     level,
-                    notice_kind: NoticeKind::General,
+                    notice_type: NoticeType::General,
                     message,
                     created_at_ms: now,
                 };
@@ -669,8 +669,8 @@ impl TranscriptReducer {
                 updated.title = title;
             }
 
-            if let Some(kind) = update.tool_kind {
-                updated.tool_kind = kind;
+            if let Some(ty) = update.tool_type {
+                updated.tool_type = ty;
             }
 
             if let Some(status) = update.status {
@@ -740,7 +740,7 @@ impl TranscriptReducer {
             tool_call_id: update.tool_call_id.clone(),
             name,
             title,
-            tool_kind: update.tool_kind.unwrap_or(ToolCallKind::Other),
+            tool_type: update.tool_type.unwrap_or(ToolCallType::Other),
             status: update.status.unwrap_or(ToolCallStatus::InProgress),
             locations: update.locations,
             diffs: (!update.diffs.is_empty()).then_some(update.diffs),
@@ -844,7 +844,7 @@ mod tests {
                 tool_call_id: ToolCallId::from("tc-mcp-1"),
                 name: "call_mcp_tool".to_string(),
                 title: "fastsh/run: git status -s".to_string(),
-                tool_kind: ToolCallKind::Execute,
+                tool_kind: ToolCallType::Execute,
                 status: ToolCallStatus::InProgress,
                 locations: Vec::new(),
                 input_text: Some("git status -s".to_string()),
@@ -858,7 +858,7 @@ mod tests {
                 tool_call_id: ToolCallId::from("tc-mcp-1"),
                 name: Some("call_mcp_tool".to_string()),
                 title: Some("MCP Tool run".to_string()),
-                tool_kind: Some(ToolCallKind::Execute),
+                tool_type: Some(ToolCallType::Execute),
                 status: Some(ToolCallStatus::Completed),
                 locations: Vec::new(),
                 diffs: Vec::new(),
@@ -894,7 +894,7 @@ mod tests {
                 tool_call_id: ToolCallId::from("tc-focus-1"),
                 name: "update_focus".to_string(),
                 title: "update_focus".to_string(),
-                tool_kind: ToolCallKind::Other,
+                tool_kind: ToolCallType::Other,
                 status: ToolCallStatus::InProgress,
                 locations: Vec::new(),
                 input_text: Some(r#"{"focus":"Running\n  unit tests"}"#.to_string()),
@@ -908,7 +908,7 @@ mod tests {
                 tool_call_id: ToolCallId::from("tc-focus-1"),
                 name: Some("update_focus".to_string()),
                 title: Some("update_focus".to_string()),
-                tool_kind: Some(ToolCallKind::Other),
+                tool_type: Some(ToolCallType::Other),
                 status: Some(ToolCallStatus::Completed),
                 locations: Vec::new(),
                 diffs: Vec::new(),

@@ -302,7 +302,7 @@ impl FeedView {
     ) -> FeedCardData {
         let status = classify_feed_status(chat);
 
-        let provider_logo = resolve_provider_logo(Some(chat.provider_kind), None);
+        let provider_logo = resolve_provider_logo(Some(chat.provider_type), None);
 
         let working = if status == FeedCardStatus::Working {
             let current_step = chat

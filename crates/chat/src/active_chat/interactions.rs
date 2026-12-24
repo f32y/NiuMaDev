@@ -10,8 +10,8 @@ use nmd_chat_core::{
 };
 use nmd_protocol::chat::{
     MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, PermissionPrompt, QuestionAnswerItem,
-    QuestionAnswerOutcome, QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, QuestionField,
-    QuestionFieldKind, QuestionPrompt, TranscriptItem, UrlPrompt,
+    QuestionAnswerOutcome, QuestionAnswerReceiptEntry, QuestionAnswerRequestType, QuestionField,
+    QuestionFieldType, QuestionPrompt, TranscriptItem, UrlPrompt,
 };
 use nmd_storage::CoalesceKey;
 use nmd_storage::mcp::{PersistedMcpApprovals, normalize_mcp_server_key};
@@ -604,7 +604,7 @@ impl ActiveChat {
                 let receipt = QuestionAnswerItem {
                     id: TranscriptItemId::from(Uuid::new_v4().to_string()),
                     turn: core.publisher.turn_counter(),
-                    request_kind: QuestionAnswerRequestKind::Url,
+                    request_type: QuestionAnswerRequestType::Url,
                     title: Some(pending.prompt.message.clone()),
                     entries: Vec::new(),
                     outcome,
@@ -679,7 +679,7 @@ pub(super) fn build_question_receipt(
     QuestionAnswerItem {
         id: TranscriptItemId::from(Uuid::new_v4().to_string()),
         turn,
-        request_kind: QuestionAnswerRequestKind::Form,
+        request_type: QuestionAnswerRequestType::Form,
         title: prompt.message.clone(),
         entries,
         outcome,
@@ -704,11 +704,11 @@ pub(super) fn build_async_question_reply_entries(
     for (idx, field) in prompt.questions.iter().enumerate() {
         // Formatting mismatched JSON types as text would make an invalid reply look complete.
         if let Some(value) = answers.get(&field.id) {
-            validate_async_field_value(field.input_kind, value)?;
+            validate_async_field_value(field.input_type, value)?;
         }
 
         if let Some(other_value) = field.other_field_id.as_ref().and_then(|id| answers.get(id)) {
-            validate_async_field_value(QuestionFieldKind::Text, other_value)?;
+            validate_async_field_value(QuestionFieldType::Text, other_value)?;
         }
 
         let (primary_answer, write_in_answer, _has_primary) =
@@ -746,26 +746,26 @@ pub(super) fn build_async_question_reply_entries(
     Ok(entries)
 }
 
-fn validate_async_field_value(kind: QuestionFieldKind, value: &Value) -> Result<(), ChatError> {
+fn validate_async_field_value(ty: QuestionFieldType, value: &Value) -> Result<(), ChatError> {
     if value.is_null() {
         return Ok(());
     }
 
-    match kind {
-        QuestionFieldKind::Text | QuestionFieldKind::SingleSelect => {
+    match ty {
+        QuestionFieldType::Text | QuestionFieldType::SingleSelect => {
             if value.is_string() {
                 Ok(())
             } else {
                 Err(ChatError::invalid_request("Question answer must be text"))
             }
         }
-        QuestionFieldKind::MultiSelect => match value {
+        QuestionFieldType::MultiSelect => match value {
             Value::Array(items) if items.iter().all(Value::is_string) => Ok(()),
             _ => Err(ChatError::invalid_request(
                 "Multi-select question answer must be an array of strings",
             )),
         },
-        QuestionFieldKind::Boolean => {
+        QuestionFieldType::Boolean => {
             if value.is_boolean() {
                 Ok(())
             } else {
@@ -774,7 +774,7 @@ fn validate_async_field_value(kind: QuestionFieldKind, value: &Value) -> Result<
                 ))
             }
         }
-        QuestionFieldKind::Integer => {
+        QuestionFieldType::Integer => {
             if value
                 .as_number()
                 .is_some_and(|number| number.is_i64() || number.is_u64())
@@ -786,7 +786,7 @@ fn validate_async_field_value(kind: QuestionFieldKind, value: &Value) -> Result<
                 ))
             }
         }
-        QuestionFieldKind::Number => {
+        QuestionFieldType::Number => {
             if value.as_f64().is_some_and(f64::is_finite) {
                 Ok(())
             } else {

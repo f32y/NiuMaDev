@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use thiserror::Error;
 
 use crate::grouper::{
-    DiffLine, DiffLineKind, GroupedRow, WorkStep, compute_diff_lines, format_unified_patch,
+    DiffLine, DiffLineType, GroupedRow, WorkStep, compute_diff_lines, format_unified_patch,
     group_transcript,
 };
 use crate::replica::ChatViewReplica;
@@ -114,7 +114,7 @@ pub enum GroupedRowPayload {
 #[serde(rename_all = "camelCase")]
 pub struct FileDiffSummaryPayload {
     pub path: String,
-    pub change_kind: String,
+    pub change_type: String,
     pub added: u32,
     pub deleted: u32,
     pub truncated: bool,
@@ -133,7 +133,7 @@ pub struct DiffResultPayload {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffLinePayload {
-    pub kind: &'static str,
+    pub line_type: &'static str,
     pub old_line: Option<u32>,
     pub new_line: Option<u32>,
     pub text: String,
@@ -269,15 +269,15 @@ pub fn compute_diff_payload_json(diff_json: &str) -> Result<String, DiffPayloadE
 
 /// Converts a computed [`DiffLine`] into its serialized [`DiffLinePayload`].
 pub fn to_diff_line_payload(line: DiffLine) -> DiffLinePayload {
-    let kind = match line.kind {
-        DiffLineKind::Context => "context",
-        DiffLineKind::Added => "added",
-        DiffLineKind::Deleted => "deleted",
-        DiffLineKind::Gap => "gap",
+    let line_type = match line.ty {
+        DiffLineType::Context => "context",
+        DiffLineType::Added => "added",
+        DiffLineType::Deleted => "deleted",
+        DiffLineType::Gap => "gap",
     };
 
     DiffLinePayload {
-        kind,
+        line_type,
         old_line: line.old_line,
         new_line: line.new_line,
         text: line.text,
@@ -327,7 +327,7 @@ pub fn to_grouped_row_payload(row: GroupedRow) -> GroupedRowPayload {
                 .into_iter()
                 .map(|f| FileDiffSummaryPayload {
                     path: f.path,
-                    change_kind: format!("{:?}", f.change_kind).to_ascii_lowercase(),
+                    change_type: format!("{:?}", f.change_type).to_ascii_lowercase(),
                     added: f.added,
                     deleted: f.deleted,
                     truncated: f.truncated,
@@ -377,9 +377,9 @@ pub fn to_grouped_row_payload(row: GroupedRow) -> GroupedRowPayload {
 mod tests {
     use nmd_base::id::{ToolCallId, TranscriptItemId};
     use nmd_protocol::chat::{
-        NoticeItem, NoticeKind, NoticeLevel, PlanStep, PlanStepStatus, QuestionAnswerItem,
-        QuestionAnswerOutcome, QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, ToolCallItem,
-        ToolCallKind, ToolCallStatus, TurnOutcome, TurnStatusItem,
+        NoticeItem, NoticeLevel, NoticeType, PlanStep, PlanStepStatus, QuestionAnswerItem,
+        QuestionAnswerOutcome, QuestionAnswerReceiptEntry, QuestionAnswerRequestType, ToolCallItem,
+        ToolCallStatus, ToolCallType, TurnOutcome, TurnStatusItem,
     };
 
     use super::*;
@@ -389,7 +389,7 @@ mod tests {
         let item = QuestionAnswerItem {
             id: TranscriptItemId::from("qa-1"),
             turn: 1,
-            request_kind: QuestionAnswerRequestKind::Form,
+            request_type: QuestionAnswerRequestType::Form,
             title: Some("Clarify".to_string()),
             entries: vec![
                 QuestionAnswerReceiptEntry {
@@ -428,7 +428,7 @@ mod tests {
             tool_call_id: ToolCallId::from("call-1"),
             name: "mcp__github__search".to_string(),
             title: "Search issues".to_string(),
-            tool_kind: ToolCallKind::Search,
+            tool_type: ToolCallType::Search,
             status: ToolCallStatus::Completed,
             locations: vec![],
             diffs: None,
@@ -451,7 +451,7 @@ mod tests {
             id: TranscriptItemId::from("n-1"),
             turn: 1,
             level: NoticeLevel::Info,
-            notice_kind: NoticeKind::ContextCompacted,
+            notice_type: NoticeType::ContextCompacted,
             message: "Context compacted".to_string(),
             created_at_ms: 20,
         };
@@ -460,7 +460,7 @@ mod tests {
             serde_json::to_value(to_grouped_row_payload(GroupedRow::Notice(Box::new(notice))))
                 .unwrap();
 
-        assert_eq!(notice_json["item"]["noticeKind"], "context_compacted");
+        assert_eq!(notice_json["item"]["noticeType"], "context_compacted");
 
         let status = TurnStatusItem {
             id: TranscriptItemId::from("ts-1"),

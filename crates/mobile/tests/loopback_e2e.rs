@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 
 use nmd_base::id::{ToolCallId, TranscriptItemId, WorkspaceId};
 use nmd_chat::runtime::{ChatRuntime, ChatRuntimeConfig};
-use nmd_mobile::{AppPhase, ChatObserver, CoreObserver, HostStatusKind, MobileCore};
+use nmd_mobile::{AppPhase, ChatObserver, CoreObserver, HostStatusType, MobileCore};
 use nmd_protocol::chat::{
-    AssistantMessageItem, NoticeItem, NoticeKind, NoticeLevel, PlanStep, PlanStepStatus,
+    AssistantMessageItem, NoticeItem, NoticeLevel, NoticeType, PlanStep, PlanStepStatus,
     QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
-    QuestionAnswerRequestKind, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem,
+    QuestionAnswerRequestType, ToolCallItem, ToolCallStatus, ToolCallType, TranscriptItem,
     TurnOutcome, TurnStatusItem, UserMessageItem,
 };
 use nmd_protocol::workspace::ChatLifecycle;
@@ -188,7 +188,7 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
                 tool_call_id: ToolCallId::from("call-mcp-1"),
                 name: "mcp__github__search_issues".to_string(),
                 title: "Search GitHub issues".to_string(),
-                tool_kind: ToolCallKind::Search,
+                tool_type: ToolCallType::Search,
                 status: ToolCallStatus::Completed,
                 locations: Vec::new(),
                 diffs: None,
@@ -202,7 +202,7 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
             TranscriptItem::QuestionAnswer(Box::new(QuestionAnswerItem {
                 id: TranscriptItemId::from("qa-1"),
                 turn: 1,
-                request_kind: QuestionAnswerRequestKind::Form,
+                request_type: QuestionAnswerRequestType::Form,
                 title: Some("Release scope".to_string()),
                 entries: vec![
                     QuestionAnswerReceiptEntry {
@@ -227,7 +227,7 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
                 id: TranscriptItemId::from("n-compact"),
                 turn: 1,
                 level: NoticeLevel::Info,
-                notice_kind: NoticeKind::ContextCompacted,
+                notice_type: NoticeType::ContextCompacted,
                 message: "Context compacted".to_string(),
                 created_at_ms: 1250,
             })),
@@ -344,7 +344,7 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
         wait_until(Duration::from_secs(5), || {
             core.hosts()
                 .iter()
-                .any(|h| h.host_id == host_id && h.status == HostStatusKind::OnlineLan)
+                .any(|h| h.host_id == host_id && h.status == HostStatusType::OnlineLan)
                 && core.workspaces(host_id.clone()).len() == 2
                 && core.chats(host_id.clone()).len() == 2
         }),
@@ -512,10 +512,10 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
         "iOS, Include iPad split view (write-in)"
     );
 
-    // Verify ContextCompacted noticeKind.
+    // Verify ContextCompacted noticeType.
     let has_compact_notice = rows
         .iter()
-        .any(|row| row["kind"] == "notice" && row["item"]["noticeKind"] == "context_compacted");
+        .any(|row| row["kind"] == "notice" && row["item"]["noticeType"] == "context_compacted");
 
     assert!(has_compact_notice, "expected context_compacted notice");
 
@@ -546,7 +546,7 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
         wait_until(Duration::from_secs(3), || {
             core.hosts()
                 .iter()
-                .any(|h| h.host_id == host_id && h.status == HostStatusKind::Disconnected)
+                .any(|h| h.host_id == host_id && h.status == HostStatusType::Disconnected)
         }),
         "mobile core should disconnect when backgrounded"
     );

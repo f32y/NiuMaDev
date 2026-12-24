@@ -9,7 +9,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat as RasterImageFormat};
 use nmd_base::utils::looks_like_svg;
-use nmd_protocol::chat::{FileReference, FileReferenceKind};
+use nmd_protocol::chat::{FileReference, FileReferenceType};
 use nmd_storage::blob_store::{
     MAX_IMAGE_BLOB_BYTES, normalize_image_media_type, sniff_image_media_type,
 };
@@ -192,10 +192,10 @@ pub(crate) fn fallback_file_reference(path: &Path, is_dir: bool) -> FileReferenc
     FileReference {
         relative_path,
         absolute_path: raw_path,
-        kind: if is_dir {
-            FileReferenceKind::Directory
+        reference_type: if is_dir {
+            FileReferenceType::Directory
         } else {
-            FileReferenceKind::File
+            FileReferenceType::File
         },
     }
 }

@@ -22,7 +22,7 @@ use libghostty_vt_sys::{
     ghostty_terminal_set, sized as vt_sized,
 };
 
-use crate::ghostty::types::{ClipboardKind, ProgressReport, ProgressState};
+use crate::ghostty::types::{ClipboardType, ProgressReport, ProgressState};
 
 const XTVERSION_REPLY: &[u8] = b"NiuMaDev 3";
 
@@ -32,7 +32,7 @@ const XTVERSION_REPLY: &[u8] = b"NiuMaDev 3";
 pub(crate) struct Callbacks {
     pub(crate) pty_writes: Vec<u8>,
     pub(crate) bell_count: u32,
-    pub(crate) clipboard_writes: Vec<(ClipboardKind, String)>,
+    pub(crate) clipboard_writes: Vec<(ClipboardType, String)>,
     pub(crate) progress: Option<ProgressReport>,
     pub(crate) progress_active: bool,
     pub(crate) notifications: Vec<(String, String)>,
@@ -281,16 +281,16 @@ fn handle_clipboard_write(
     userdata: *mut c_void,
     write: &VtClipboardWrite,
 ) -> VtClipboardWriteResult::Type {
-    let kind = match write.location {
-        VtClipboardLocation::STANDARD => ClipboardKind::Standard,
-        VtClipboardLocation::SELECTION | VtClipboardLocation::PRIMARY => ClipboardKind::Selection,
+    let ty = match write.location {
+        VtClipboardLocation::STANDARD => ClipboardType::Standard,
+        VtClipboardLocation::SELECTION | VtClipboardLocation::PRIMARY => ClipboardType::Selection,
         _ => return VtClipboardWriteResult::UNSUPPORTED,
     };
 
     let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
 
     if write.contents_len == 0 {
-        cb.clipboard_writes.push((kind, String::new()));
+        cb.clipboard_writes.push((ty, String::new()));
 
         return VtClipboardWriteResult::SUCCESS;
     }
@@ -318,7 +318,7 @@ fn handle_clipboard_write(
             return VtClipboardWriteResult::INVALID_DATA;
         };
 
-        cb.clipboard_writes.push((kind, text.to_owned()));
+        cb.clipboard_writes.push((ty, text.to_owned()));
 
         return VtClipboardWriteResult::SUCCESS;
     }

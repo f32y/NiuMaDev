@@ -6,7 +6,7 @@ use crate::swift::declarations::import_group;
 use crate::swift::{comment, end, multiline, position, text};
 
 #[derive(PartialEq, Eq)]
-enum CallKind {
+enum CallType {
     Function,
     Method,
 }
@@ -257,10 +257,10 @@ fn mutable_binding(node: Node, source: &str) -> Option<bool> {
     )
 }
 
-fn call_kind(node: Node) -> Option<CallKind> {
+fn call_kind(node: Node) -> Option<CallType> {
     callee(unwrapped(node)).map(|callee| match callee.kind() {
-        "navigation_expression" => CallKind::Method,
-        _ => CallKind::Function,
+        "navigation_expression" => CallType::Method,
+        _ => CallType::Function,
     })
 }
 

@@ -4,13 +4,13 @@ pub use crate::base32::{decode_crockford, encode_crockford_lower, format_grouped
 pub use crate::error::RemoteCoreError;
 pub use crate::frame::{
     BINARY_CHUNK_HEADER_LEN, BinaryChunkHeader, BinaryTransferAssembler, FLAG_MORE,
-    FRAME_HEADER_LEN, FrameKind, FrameReassembler, MAX_BINARY_TRANSFER_BYTES,
+    FRAME_HEADER_LEN, FrameReassembler, FrameType, MAX_BINARY_TRANSFER_BYTES,
     MAX_FRAGMENTS_PER_MESSAGE, MAX_FRAME_PAYLOAD, MAX_MESSAGE_BYTES, MAX_PENDING_STREAMS,
     MAX_TOTAL_PENDING_BYTES, RawFrame, decode_binary_chunk, decode_frame, encode_binary_chunks,
     encode_frames,
 };
 pub use crate::grouper::{
-    DiffLine, DiffLineKind, FileDiffSummary, GroupedRow, TurnDiffRollup, WorkGroupRow, WorkStep,
+    DiffLine, DiffLineType, FileDiffSummary, GroupedRow, TurnDiffRollup, WorkGroupRow, WorkStep,
     compute_diff_lines, format_unified_patch, group_transcript,
 };
 pub use crate::identity::{
@@ -22,7 +22,7 @@ pub use crate::noise::{
 };
 pub use crate::pairing::{PAIRING_PSK_LEN, PairingUri};
 pub use crate::preface::{
-    PREFACE_LEN, PREFACE_MAGIC, Preface, PrefaceKind, build_noise_prologue, negotiate_preface,
+    PREFACE_LEN, PREFACE_MAGIC, Preface, PrefaceType, build_noise_prologue, negotiate_preface,
 };
 pub use crate::push::{
     MAX_SEALED_PUSH_B64_LEN, build_bounded_push_payload, derive_collapse_id, open_push_payload,

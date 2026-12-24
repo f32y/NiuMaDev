@@ -1,6 +1,6 @@
 //! Unit tests for ACP protocol normalization.
 
-use nmd_protocol::chat::{ArtifactKind, ArtifactStatus, PlanStepStatus};
+use nmd_protocol::chat::{ArtifactStatus, ArtifactType, PlanStepStatus};
 use serde_json::json;
 
 use super::normalize_session_update_params;
@@ -312,7 +312,7 @@ fn normalizes_explicit_and_tool_call_plan_artifacts() {
     match explicit.as_slice() {
         [ClientEvent::ArtifactUpserted(art)] => {
             assert_eq!(art.artifact_id, "art-plan-1");
-            assert_eq!(art.artifact_kind, ArtifactKind::Plan);
+            assert_eq!(art.artifact_type, ArtifactType::Plan);
             assert_eq!(art.title, "implementation_plan.md");
             assert_eq!(art.status, ArtifactStatus::AwaitingReview);
             assert!(art.request_feedback);
@@ -342,7 +342,7 @@ fn normalizes_explicit_and_tool_call_plan_artifacts() {
     assert!(tool_artifact.iter().any(|ev| matches!(
         ev,
         ClientEvent::ArtifactUpserted(art)
-            if art.artifact_kind == ArtifactKind::Plan
+            if art.artifact_type == ArtifactType::Plan
                 && art.title == "implementation_plan.md"
                 && art.request_feedback
                 && art.summary.as_deref() == Some("Detailed phased migration plan")

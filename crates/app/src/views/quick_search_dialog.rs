@@ -938,7 +938,7 @@ impl QuickSearchDialog {
         let (_, provider_logo, provider_accent) = {
             let store = self.store.read(cx);
 
-            resolve_chat_provider_meta(store, hit.provider_id.as_ref(), hit.provider_kind)
+            resolve_chat_provider_meta(store, hit.provider_id.as_ref(), hit.provider_type)
         };
 
         let leading =

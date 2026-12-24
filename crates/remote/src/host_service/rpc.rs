@@ -867,7 +867,7 @@ impl RemoteHostService {
                     push_token: Some(registration.token),
                     push_environment: Some(registration.environment),
                     push_key_enc: Some(enc_key),
-                    push_kinds: registration.kinds,
+                    push_types: registration.push_types,
                 };
 
                 rt.db()
@@ -884,7 +884,7 @@ impl RemoteHostService {
                     push_token: None,
                     push_environment: None,
                     push_key_enc: None,
-                    push_kinds: Vec::new(),
+                    push_types: Vec::new(),
                 };
 
                 rt.db()
@@ -980,7 +980,7 @@ impl RemoteHostService {
             .provider_id
             .as_ref()
             .and_then(|id| providers.iter().find(|p| &p.id == id))
-            .or_else(|| providers.iter().find(|p| p.kind() == record.provider_kind))
+            .or_else(|| providers.iter().find(|p| p.ty() == record.provider_type))
             .cloned();
 
         matched.ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Provider not found"))

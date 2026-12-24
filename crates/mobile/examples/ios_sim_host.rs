@@ -13,9 +13,9 @@ use std::{env, fs};
 use nmd_base::id::{ToolCallId, TranscriptItemId, WorkspaceId};
 use nmd_chat::runtime::{ChatRuntime, ChatRuntimeConfig};
 use nmd_protocol::chat::{
-    AssistantMessageItem, NoticeItem, NoticeKind, NoticeLevel, PlanStep, PlanStepStatus,
+    AssistantMessageItem, NoticeItem, NoticeLevel, NoticeType, PlanStep, PlanStepStatus,
     QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
-    QuestionAnswerRequestKind, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem,
+    QuestionAnswerRequestType, ToolCallItem, ToolCallStatus, ToolCallType, TranscriptItem,
     TurnOutcome, TurnStatusItem, UserMessageItem,
 };
 use nmd_protocol::workspace::ChatLifecycle;
@@ -145,7 +145,7 @@ async fn main() {
             tool_call_id: ToolCallId::from("call-mcp-1"),
             name: "mcp__github__search_issues".to_string(),
             title: "Search GitHub issues".to_string(),
-            tool_kind: ToolCallKind::Search,
+            tool_type: ToolCallType::Search,
             status: ToolCallStatus::Completed,
             locations: Vec::new(),
             diffs: None,
@@ -164,7 +164,7 @@ async fn main() {
         TranscriptItem::QuestionAnswer(Box::new(QuestionAnswerItem {
             id: TranscriptItemId::from("qa-1"),
             turn: 1,
-            request_kind: QuestionAnswerRequestKind::Form,
+            request_type: QuestionAnswerRequestType::Form,
             title: Some("Release scope".to_string()),
             entries: vec![
                 QuestionAnswerReceiptEntry {
@@ -191,7 +191,7 @@ async fn main() {
             id: TranscriptItemId::from("n-compact"),
             turn: 1,
             level: NoticeLevel::Info,
-            notice_kind: NoticeKind::ContextCompacted,
+            notice_type: NoticeType::ContextCompacted,
             message: "Context compacted".to_string(),
             created_at_ms: 1_733_920_230_000,
         })),

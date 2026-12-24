@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use nmd_base::id::ProviderId;
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 use nmd_protocol::quota::{
     ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus,
-    ProviderQuotaUnavailableReason, QuotaExtraUsage, QuotaWindow, QuotaWindowKind,
+    ProviderQuotaUnavailableReason, QuotaExtraUsage, QuotaWindow, QuotaWindowType,
 };
 use nmd_storage::provider::{ProviderApiConfig, ProviderConfig};
 use parking_lot::Mutex;
@@ -193,8 +193,8 @@ fn codex_normalization_filters_model_limits_and_classifies_accounts() {
     assert_eq!(snap.plan_type.as_deref(), Some("pro"));
     assert_eq!(snap.email.as_deref(), Some("bob@example.com"));
     assert_eq!(snap.windows.len(), 2);
-    assert_eq!(snap.windows[0].kind, QuotaWindowKind::Session);
-    assert_eq!(snap.windows[1].kind, QuotaWindowKind::Weekly);
+    assert_eq!(snap.windows[0].window_type, QuotaWindowType::Session);
+    assert_eq!(snap.windows[1].window_type, QuotaWindowType::Weekly);
     assert_eq!(
         snap.extra_usage,
         Some(QuotaExtraUsage::Credits {
@@ -301,26 +301,26 @@ impl QuotaProbeBackend for StubQuotaBackend {
         self.probe_calls.fetch_add(1, Ordering::SeqCst);
 
         let should_fail =
-            provider.kind() == ProviderKind::Claude && self.fail_claude.load(Ordering::SeqCst);
+            provider.ty() == ProviderType::Claude && self.fail_claude.load(Ordering::SeqCst);
 
         Box::pin(async move {
             if should_fail {
                 return Err(ChatError::internal("network timeout"));
             }
 
-            let kind = provider.kind();
+            let ty = provider.ty();
 
             Ok(QuotaProbeOutcome {
                 snapshot: ProviderQuotaSnapshot {
                     provider_id: provider.id,
-                    kind,
+                    provider_type: ty,
                     status: ProviderQuotaStatus::Ok,
                     source: Some(ProviderQuotaSource::Sdk),
                     plan_type: Some("max".to_string()),
                     email: Some("dev@example.com".to_string()),
                     windows: vec![QuotaWindow {
                         id: "five_hour".to_string(),
-                        kind: QuotaWindowKind::Session,
+                        window_type: QuotaWindowType::Session,
                         label: "Session".to_string(),
                         group: None,
                         group_description: None,
@@ -347,7 +347,7 @@ impl QuotaProbeBackend for StubQuotaBackend {
 async fn quota_service_handles_ttl_force_error_retention_and_live_updates() {
     let providers: Vec<ProviderConfig> = default_builtin_providers()
         .into_iter()
-        .filter(|p| p.kind() == ProviderKind::Claude)
+        .filter(|p| p.ty() == ProviderType::Claude)
         .collect();
 
     let claude_id = providers[0].id.clone();
@@ -441,12 +441,12 @@ async fn quota_service_handles_ttl_force_error_retention_and_live_updates() {
 async fn quota_service_excludes_custom_endpoint_providers_and_reconciles_transitions() {
     let mut claude = default_builtin_providers()
         .into_iter()
-        .find(|p| p.kind() == ProviderKind::Claude)
+        .find(|p| p.ty() == ProviderType::Claude)
         .expect("claude builtin");
 
     let mut codex = default_builtin_providers()
         .into_iter()
-        .find(|p| p.kind() == ProviderKind::Codex)
+        .find(|p| p.ty() == ProviderType::Codex)
         .expect("codex builtin");
 
     codex

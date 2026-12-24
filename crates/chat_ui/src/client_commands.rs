@@ -17,13 +17,13 @@ pub struct ClientCommandCapabilities {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ResetCommandKind {
+pub enum ResetCommandType {
     New,
     Clear,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SideCommandKind {
+pub enum SideCommandType {
     Btw,
     Side,
 }
@@ -31,14 +31,11 @@ pub enum SideCommandKind {
 /// Parsed client-side built-in slash command ready for local execution.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientSlashCommand {
-    Reset(ResetCommandKind),
+    Reset(ResetCommandType),
     Fork,
     Resume,
     Import,
-    SideChat {
-        kind: SideCommandKind,
-        prompt: String,
-    },
+    SideChat { ty: SideCommandType, prompt: String },
 }
 
 /// Resolved slash command entry distinguishing client built-ins from agent commands.
@@ -106,20 +103,20 @@ pub fn parse_client_command(
 
     match lower.as_str() {
         "new" if caps.allow_reset && rest.is_empty() => {
-            Some(ClientSlashCommand::Reset(ResetCommandKind::New))
+            Some(ClientSlashCommand::Reset(ResetCommandType::New))
         }
         "clear" if caps.allow_reset && rest.is_empty() => {
-            Some(ClientSlashCommand::Reset(ResetCommandKind::Clear))
+            Some(ClientSlashCommand::Reset(ResetCommandType::Clear))
         }
         "fork" if caps.allow_fork && rest.is_empty() => Some(ClientSlashCommand::Fork),
         "resume" if caps.allow_resume && rest.is_empty() => Some(ClientSlashCommand::Resume),
         "import" if caps.allow_import && rest.is_empty() => Some(ClientSlashCommand::Import),
         "btw" if caps.allow_side => Some(ClientSlashCommand::SideChat {
-            kind: SideCommandKind::Btw,
+            ty: SideCommandType::Btw,
             prompt: rest.to_string(),
         }),
         "side" if caps.allow_side => Some(ClientSlashCommand::SideChat {
-            kind: SideCommandKind::Side,
+            ty: SideCommandType::Side,
             prompt: rest.to_string(),
         }),
         _ => None,
@@ -187,8 +184,8 @@ mod tests {
     use nmd_protocol::chat::SlashCommand;
 
     use super::{
-        ClientCommandCapabilities, ClientCommandDescriptions, ClientSlashCommand, ResetCommandKind,
-        SideCommandKind, is_immediate_builtin_command, merge_slash_commands, parse_client_command,
+        ClientCommandCapabilities, ClientCommandDescriptions, ClientSlashCommand, ResetCommandType,
+        SideCommandType, is_immediate_builtin_command, merge_slash_commands, parse_client_command,
     };
 
     fn all_caps() -> ClientCommandCapabilities {
@@ -207,11 +204,11 @@ mod tests {
 
         assert_eq!(
             parse_client_command("/new", caps),
-            Some(ClientSlashCommand::Reset(ResetCommandKind::New))
+            Some(ClientSlashCommand::Reset(ResetCommandType::New))
         );
         assert_eq!(
             parse_client_command("  /CLEAR  ", caps),
-            Some(ClientSlashCommand::Reset(ResetCommandKind::Clear))
+            Some(ClientSlashCommand::Reset(ResetCommandType::Clear))
         );
         assert_eq!(parse_client_command("/new extra", caps), None);
         assert_eq!(
@@ -230,14 +227,14 @@ mod tests {
         assert_eq!(
             parse_client_command("/btw what does this do?", caps),
             Some(ClientSlashCommand::SideChat {
-                kind: SideCommandKind::Btw,
+                ty: SideCommandType::Btw,
                 prompt: "what does this do?".to_string(),
             })
         );
         assert_eq!(
             parse_client_command("/side", caps),
             Some(ClientSlashCommand::SideChat {
-                kind: SideCommandKind::Side,
+                ty: SideCommandType::Side,
                 prompt: String::new(),
             })
         );

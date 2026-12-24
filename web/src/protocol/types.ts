@@ -90,11 +90,11 @@ export interface PairedHostRecord {
   lastSentHelloMs: number;
 }
 
-export type ProviderKind = "antigravity" | "claude" | "codex" | "dsh" | "acp";
+export type ProviderType = "antigravity" | "claude" | "codex" | "dsh" | "acp";
 
 export interface RemoteProviderSummary {
   id: string;
-  kind: string;
+  providerType: string;
   name: string;
   icon?: string;
   accentColor?: string;
@@ -124,7 +124,7 @@ export type ChatPhase =
 
 export type ChatLifecycle = "open" | "closed" | "archived";
 
-export type ChatKind = "main" | "side";
+export type ChatType = "main" | "side";
 
 export interface RemoteChatSummary {
   chatId: string;
@@ -133,7 +133,7 @@ export interface RemoteChatSummary {
   title: string;
   customTitle?: string;
   lifecycle: ChatLifecycle;
-  kind: ChatKind;
+  chatType: ChatType;
   parentChatId?: string;
   phase: ChatPhase;
   isHibernated: boolean;
@@ -157,7 +157,7 @@ export type RemoteFeedBucket = "needs_you" | "working" | "unread" | "earlier";
 export interface PermissionOption {
   optionId: string;
   name: string;
-  kind: "allow_once" | "allow_always" | "reject_once" | "reject_always" | "other";
+  optionType: "allow_once" | "allow_always" | "reject_once" | "reject_always" | "other";
   warning?: string;
 }
 
@@ -194,11 +194,11 @@ export interface RemoteFeedEntry {
   blocker?: RemoteFeedBlocker;
 }
 
-export type QuotaWindowKind = "session" | "weekly" | "monthly" | "other";
+export type QuotaWindowType = "session" | "weekly" | "monthly" | "other";
 
 export interface QuotaWindow {
   id: string;
-  kind: QuotaWindowKind;
+  windowType: QuotaWindowType;
   label: string;
   group?: string | null;
   groupDescription?: string | null;
@@ -239,7 +239,7 @@ export type ProviderQuotaSource = "sdk" | "rpc" | "cli" | "live";
 
 export interface ProviderQuotaSnapshot {
   providerId: string;
-  kind: ProviderKind;
+  providerType: ProviderType;
   status: ProviderQuotaStatus;
   source?: ProviderQuotaSource | null;
   planType?: string | null;
@@ -280,7 +280,7 @@ export interface HtmlRenderRef {
 
 export interface FileReference {
   path: string;
-  kind?: "file" | "directory";
+  referenceType?: "file" | "directory";
   label?: string;
 }
 
@@ -288,7 +288,7 @@ export interface ToolDiff {
   path: string;
   oldText?: string;
   newText?: string;
-  changeKind?: string;
+  changeType?: string;
   precomputed?: unknown;
 }
 
@@ -296,7 +296,7 @@ export interface PermissionPrompt {
   permissionRequestId: string;
   toolCallId: string;
   title: string;
-  toolKind: string;
+  toolType: string;
   isQuestion: boolean;
   rawInputPreview?: string;
   options: PermissionOption[];
@@ -315,7 +315,7 @@ export interface QuestionField {
   id: string;
   header?: string;
   prompt: string;
-  inputKind: "single_select" | "multi_select" | "text" | "number" | "integer" | "boolean";
+  inputType: "single_select" | "multi_select" | "text" | "number" | "integer" | "boolean";
   options: QuestionOption[];
   required: boolean;
   allowOther: boolean;
@@ -378,7 +378,7 @@ export interface ArtifactItem {
   id: string;
   turn: number;
   artifactId: string;
-  artifactKind: string;
+  artifactType: string;
   title: string;
   summary?: string;
   path?: string;
@@ -444,7 +444,7 @@ export interface ViewSlots {
   phase: ChatPhase;
   title: string;
   configOptions: ChatConfigOption[];
-  commands: Array<{ name: string; description: string; kind?: string; argumentHint?: string }>;
+  commands: Array<{ name: string; description: string; commandType?: string; argumentHint?: string }>;
   plan: PlanStep[];
   pendingPermissions: PermissionPrompt[];
   pendingQuestions?: QuestionPrompt[];
@@ -463,7 +463,7 @@ export interface ViewSlots {
 
 export interface FileDiffSummary {
   path: string;
-  changeKind: string;
+  changeType: string;
   added: number;
   deleted: number;
   truncated: boolean;
@@ -539,7 +539,7 @@ export interface ToolCallItem {
   toolCallId: string;
   name: string;
   title: string;
-  toolKind: string;
+  toolType: string;
   status: string;
   locations: Array<{ path: string; line?: number }>;
   diffs?: ToolDiff[];
@@ -566,7 +566,7 @@ export interface ChatRenderPayload {
 
 export interface DiffResultPayload {
   lines: Array<{
-    kind: "context" | "added" | "deleted" | "gap";
+    lineType: "context" | "added" | "deleted" | "gap";
     oldLine?: number | null;
     newLine?: number | null;
     text: string;
@@ -640,9 +640,9 @@ export function displayChatTitle(chat: RemoteChatSummary): string {
 }
 
 export function isRemoteVisibleChat(chat: RemoteChatSummary): boolean {
-  return chat.kind !== "side" && chat.lifecycle !== "closed";
+  return chat.chatType !== "side" && chat.lifecycle !== "closed";
 }
 
 export function isRemoteVisibleFeedEntry(entry: RemoteFeedEntry): boolean {
-  return entry.chat.kind !== "side" && entry.chat.lifecycle === "open";
+  return entry.chat.chatType !== "side" && entry.chat.lifecycle === "open";
 }

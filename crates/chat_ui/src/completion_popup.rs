@@ -10,7 +10,7 @@ use gpui::{
 };
 use nmd_chat_core::is_inline_sigil_boundary;
 use nmd_i18n::tr;
-use nmd_protocol::chat::{FileReference, FileReferenceKind, SlashCommand, SlashCommandKind};
+use nmd_protocol::chat::{FileReference, FileReferenceType, SlashCommand, SlashCommandType};
 use nmd_ui::{ActiveTheme, FileIcon, OVERLAY_PRIORITY_POPOVER, Scrollbar};
 
 use crate::client_commands::MergedSlashCommand;
@@ -570,7 +570,7 @@ pub fn render_completion_popup(
 
 fn render_file_row(file_ref: &FileReference, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let is_dir = file_ref.kind == FileReferenceKind::Directory;
+    let is_dir = file_ref.reference_type == FileReferenceType::Directory;
 
     let (base, dir) = split_display_path(&file_ref.relative_path);
 
@@ -617,7 +617,7 @@ fn render_command_row(
     let theme = cx.theme();
     let trimmed_name = cmd.name.trim_start_matches(['/', '$']);
     let command_label = format!("{prefix}{trimmed_name}");
-    let is_skill = !is_builtin && cmd.kind == SlashCommandKind::Skill;
+    let is_skill = !is_builtin && cmd.command_type == SlashCommandType::Skill;
     let has_badge = is_builtin || is_skill;
 
     let argument_hint = cmd

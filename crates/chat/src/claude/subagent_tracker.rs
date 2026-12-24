@@ -1038,7 +1038,7 @@ pub fn parse_claude_subagent_jsonl(
                                                 tool_call_id: ToolCallId::from(tool_id),
                                                 name: Some(tool_name),
                                                 title: None,
-                                                tool_kind: None,
+                                                tool_type: None,
                                                 status: Some(if is_error {
                                                     ToolCallStatus::Failed
                                                 } else {

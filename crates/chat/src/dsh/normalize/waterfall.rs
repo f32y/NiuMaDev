@@ -2,7 +2,7 @@
 
 use nmd_base::id::ToolCallId;
 use nmd_protocol::chat::{
-    PermissionOption, PermissionOptionKind, PermissionPrompt, QuestionField, QuestionFieldKind,
+    PermissionOption, PermissionOptionType, PermissionPrompt, QuestionField, QuestionFieldType,
     QuestionOption, QuestionPrompt, QuestionPromptSource,
 };
 use serde_json::{Map, Value, json};
@@ -53,7 +53,7 @@ pub fn normalize_dsh_waterfall_request(
                 .unwrap_or_else(|| format!("approval-{event_id}"));
 
             let tool_kind = cached_tool_call
-                .map(|tc| tc.tool_kind)
+                .map(|tc| tc.tool_type)
                 .unwrap_or_else(|| classify_dsh_tool_kind(&tool_name.to_ascii_lowercase()));
 
             let base_title = cached_tool_call
@@ -85,20 +85,20 @@ pub fn normalize_dsh_waterfall_request(
                 permission_request_id: Uuid::new_v4().to_string(),
                 tool_call_id: ToolCallId::from(tool_call_id),
                 title,
-                tool_kind,
+                tool_type: tool_kind,
                 is_question: false,
                 raw_input_preview: None,
                 options: vec![
                     PermissionOption {
                         option_id: "allow-once".to_string(),
                         name: "Allow once".to_string(),
-                        kind: PermissionOptionKind::AllowOnce,
+                        option_type: PermissionOptionType::AllowOnce,
                         warning: None,
                     },
                     PermissionOption {
                         option_id: "reject-once".to_string(),
                         name: "Reject".to_string(),
-                        kind: PermissionOptionKind::RejectOnce,
+                        option_type: PermissionOptionType::RejectOnce,
                         warning: None,
                     },
                 ],
@@ -335,11 +335,11 @@ pub(super) fn parse_dsh_user_questions_request(obj: &Map<String, Value>) -> DshN
         let allow_other = !is_approval || question_options.is_empty();
 
         let input_kind = if question_options.is_empty() {
-            QuestionFieldKind::Text
+            QuestionFieldType::Text
         } else if multi_select {
-            QuestionFieldKind::MultiSelect
+            QuestionFieldType::MultiSelect
         } else {
-            QuestionFieldKind::SingleSelect
+            QuestionFieldType::SingleSelect
         };
 
         specs.push(DshQuestionSpec {
@@ -352,7 +352,7 @@ pub(super) fn parse_dsh_user_questions_request(obj: &Map<String, Value>) -> DshN
             id: id.to_string(),
             header,
             prompt: base_prompt,
-            input_kind,
+            input_type: input_kind,
             options: question_options,
             required: true,
             allow_other,

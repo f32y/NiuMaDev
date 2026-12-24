@@ -15,7 +15,7 @@ pub use crate::ghostty::paste::{
     PasteOutcome, encode_paste, format_shell_command_for_input, is_paste_safe,
 };
 pub use crate::ghostty::types::{
-    CellFlags, CellStyle, CellText, CellWide, ClipboardKind, ColorsSnapshot, CursorShape,
+    CellFlags, CellStyle, CellText, CellWide, ClipboardType, ColorsSnapshot, CursorShape,
     CursorSnapshot, HyperlinkSpan, ProgressReport, ProgressState, RawPalette, Rgb, RowMeta,
     ScrollbarInfo, SnapshotRow, TerminalCell, TerminalModes, TerminalPalette, UnderlineStyle,
 };
@@ -725,7 +725,7 @@ impl GhosttyTerminal {
         mem::replace(&mut self.callbacks_mut().bell_count, 0)
     }
 
-    pub fn take_clipboard_writes(&mut self) -> Vec<(ClipboardKind, String)> {
+    pub fn take_clipboard_writes(&mut self) -> Vec<(ClipboardType, String)> {
         mem::take(&mut self.callbacks_mut().clipboard_writes)
     }
 

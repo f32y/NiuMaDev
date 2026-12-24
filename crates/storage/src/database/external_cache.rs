@@ -1,5 +1,5 @@
 use nmd_base::id::ExternalChatId;
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::ExternalChatSource;
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
 
@@ -30,7 +30,7 @@ fn map_external_cache_row(row: &Row<'_>) -> SqliteResult<ExternalChatCacheRecord
     Ok(ExternalChatCacheRecord {
         file_path,
         source: ExternalChatSource::parse(&source),
-        provider_kind: ProviderKind::parse(&provider_kind_raw).unwrap_or(ProviderKind::Acp),
+        provider_type: ProviderType::parse(&provider_kind_raw).unwrap_or(ProviderType::Acp),
         external_chat_id: ExternalChatId::from(external_chat_id),
         mtime_ms,
         size_bytes: i64_to_u64(size_bytes),
@@ -83,7 +83,7 @@ impl DbRead<'_> {
 
     pub fn find_external_chat_cache_by_external_id(
         &self,
-        provider_kind: ProviderKind,
+        provider_kind: ProviderType,
         external_chat_id: &ExternalChatId,
     ) -> Result<Option<ExternalChatCacheRecord>, StorageError> {
         let sql = format!(
@@ -142,7 +142,7 @@ impl DbWrite<'_> {
                 statement.execute(params![
                     record.file_path,
                     record.source.as_str(),
-                    record.provider_kind.as_str(),
+                    record.provider_type.as_str(),
                     record.external_chat_id.as_str(),
                     record.mtime_ms,
                     u64_to_i64(record.size_bytes),

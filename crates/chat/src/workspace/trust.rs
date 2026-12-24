@@ -12,7 +12,7 @@ use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically as write_atomic
 use nmd_platform::path::{
     normalize_path_for_compare, resolve_home_dir, resolve_home_dir_from_lookup,
 };
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 use nmd_protocol::trust::{
     InspectedRepoScriptFile, RepoScriptApprovalMode, RepoScriptFileDigest, RepoScriptFileStatus,
     WorkspaceTrustApproveResult, WorkspaceTrustDisabledReason, WorkspaceTrustPolicy,
@@ -71,8 +71,8 @@ pub struct WorkspaceTrustEnvOptions {
     pub env: BTreeMap<String, String>,
 }
 
-pub fn resolve_agent_trust_preset(kind: ProviderKind) -> Option<AgentTrustPreset> {
-    driver_for_kind(kind).trust_preset()
+pub fn resolve_agent_trust_preset(ty: ProviderType) -> Option<AgentTrustPreset> {
+    driver_for_kind(ty).trust_preset()
 }
 
 pub fn should_pre_trust_workspace(
@@ -370,7 +370,7 @@ pub fn build_approved_repo_script_trust_record(
 /// CLI trust entries when clean or already approved.
 pub fn prepare_workspace_pre_trust(
     workspace: &WorkspaceConfig,
-    provider_kind: ProviderKind,
+    provider_kind: ProviderType,
     global_auto_pre_trust: bool,
     stored_trust: Option<&RepoScriptTrustRecord>,
     options: &WorkspaceTrustEnvOptions,
@@ -459,7 +459,7 @@ pub fn prepare_workspace_pre_trust(
 #[allow(clippy::too_many_arguments)]
 pub fn approve_workspace_scripts_and_pre_trust<F>(
     workspace: &WorkspaceConfig,
-    provider_kind: Option<ProviderKind>,
+    provider_kind: Option<ProviderType>,
     global_auto_pre_trust: bool,
     existing_record: Option<&RepoScriptTrustRecord>,
     bundle_hash: String,
@@ -1376,7 +1376,7 @@ mod path_normalization_tests {
         use std::fs;
 
         use nmd_base::id::WorkspaceId;
-        use nmd_protocol::provider::ProviderKind;
+        use nmd_protocol::provider::ProviderType;
         use nmd_protocol::trust::{
             RepoScriptApprovalMode, WorkspaceTrustPolicy, WorkspaceTrustPrepareResult,
         };
@@ -1421,7 +1421,7 @@ mod path_normalization_tests {
         };
 
         let prep =
-            prepare_workspace_pre_trust(&ws, ProviderKind::Antigravity, true, None, &env_opts);
+            prepare_workspace_pre_trust(&ws, ProviderType::Antigravity, true, None, &env_opts);
 
         match prep {
             WorkspaceTrustPrepareResult::Trusted {
@@ -1440,7 +1440,7 @@ mod path_normalization_tests {
 
         let approve = approve_workspace_scripts_and_pre_trust(
             &ws,
-            Some(ProviderKind::Antigravity),
+            Some(ProviderType::Antigravity),
             true,
             None,
             "hash-1".to_string(),

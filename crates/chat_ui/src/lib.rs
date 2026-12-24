@@ -19,7 +19,7 @@ pub use crate::chat_lifecycle::{
 pub use crate::chat_view::{ChatTranscriptHost, ChatView, ChatViewEvent, MessageActionTarget};
 pub use crate::client_commands::{
     ClientCommandCapabilities, ClientCommandDescriptions, ClientSlashCommand, MergedSlashCommand,
-    ResetCommandKind, SideCommandKind, is_immediate_builtin_command, merge_slash_commands,
+    ResetCommandType, SideCommandType, is_immediate_builtin_command, merge_slash_commands,
     parse_client_command,
 };
 pub use crate::completion_popup::{
@@ -32,7 +32,7 @@ pub use crate::completion_popup::{
 };
 pub use crate::diff_body::{clear_diff_shaped_line_cache, diff_shaped_line_cache_len};
 pub use crate::diff_stats::{
-    DIFF_CACHE_CAPACITY, DiffLineKind, INITIAL_VISIBLE_DIFF_LINES, clear_diff_cache,
+    DIFF_CACHE_CAPACITY, DiffLineType, INITIAL_VISIBLE_DIFF_LINES, clear_diff_cache,
     compute_tool_diff_summary, diff_cache_stats,
 };
 pub use crate::diff_summary::format_exact_timestamp;

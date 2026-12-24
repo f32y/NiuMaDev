@@ -8,8 +8,8 @@ use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::chat::ChatConfigOption;
 use nmd_protocol::provider::{
-    DiscoveredProviderModel, ModelDiscoveryOutcome, ModelDiscoverySource, ProviderKind,
-    ProviderStatusSnapshot,
+    DiscoveredProviderModel, ModelDiscoveryOutcome, ModelDiscoverySource, ProviderStatusSnapshot,
+    ProviderType,
 };
 use nmd_storage::provider::{
     AntigravityProviderOptions, BUILTIN_ANTIGRAVITY_PROVIDER_ID, BUILTIN_CLAUDE_CODE_PROVIDER_ID,
@@ -530,7 +530,7 @@ impl ChatRuntime {
         custom_api_key: Option<String>,
     ) -> Result<ModelDiscoveryOutcome, ChatError> {
         let provider_id = provider.id.clone();
-        let provider_kind = provider.kind();
+        let provider_kind = provider.ty();
 
         let endpoint_target = if provider_has_custom_endpoint(&provider) {
             let shell_env = LoginShellEnv::resolve_async().await;
@@ -553,7 +553,7 @@ impl ChatRuntime {
                     self.persist_discovered_models(&provider_id, &models)
                         .await?;
 
-                    if provider_kind == ProviderKind::Dsh {
+                    if provider_kind == ProviderType::Dsh {
                         self.invalidate_provider_pools(Some(&provider_id)).await;
                     }
 

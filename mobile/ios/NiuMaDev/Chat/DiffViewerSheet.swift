@@ -133,14 +133,14 @@ struct DiffViewerSheet: View {
                                 .frame(width: layoutMetrics.lineNumberWidth, alignment: .trailing)
                                 .padding(.trailing, 6)
 
-                            Text(prefixSymbol(line.kind))
+                            Text(prefixSymbol(line.lineType))
                                 .font(Theme.mono(11.5, weight: .bold))
-                                .foregroundStyle(lineTextColor(line.kind))
+                                .foregroundStyle(lineTextColor(line.lineType))
                                 .frame(width: 14, alignment: .center)
 
                             Text(Self.displayText(line.text))
                                 .font(Theme.mono(11.5))
-                                .foregroundStyle(lineTextColor(line.kind))
+                                .foregroundStyle(lineTextColor(line.lineType))
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                                 .textSelection(.enabled)
@@ -150,7 +150,7 @@ struct DiffViewerSheet: View {
                         .padding(.vertical, 2)
                         .padding(.horizontal, 6)
                         .frame(width: contentWidth, alignment: .leading)
-                        .background(lineBackground(line.kind))
+                        .background(lineBackground(line.lineType))
                     }
 
                     if !showAllLines && total > initialLineLimit {

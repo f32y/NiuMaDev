@@ -16,8 +16,8 @@ mod tests;
 
 use agent_client_protocol::v1::schema as acp;
 use nmd_protocol::chat::{
-    ChatConfigOption, ChatConfigOptionKind, ChatConfigOptionType, ConfigSelectOption, ContextUsage,
-    PlanStep, PlanStepPriority, PlanStepStatus, SlashCommand,
+    ChatConfigOption, ChatConfigOptionCategory, ChatConfigOptionType, ConfigSelectOption,
+    ContextUsage, PlanStep, PlanStepPriority, PlanStepStatus, SlashCommand,
 };
 use serde_json::{Map, Value};
 
@@ -173,7 +173,7 @@ pub fn normalize_session_setup_config(
             ChatConfigOption {
                 id: "mode".to_string(),
                 name: "Mode".to_string(),
-                kind: ChatConfigOptionKind::Mode,
+                option_category: ChatConfigOptionCategory::Mode,
                 category: Some("mode".to_string()),
                 description: None,
                 option_type: ChatConfigOptionType::Select,
@@ -469,9 +469,9 @@ pub fn normalize_config_options_json(raw: Option<&Value>) -> Vec<ChatConfigOptio
             }
         }
 
-        let kind = ChatConfigOptionKind::infer(id, category.as_deref());
+        let option_category = ChatConfigOptionCategory::infer(id, category.as_deref());
 
-        if kind == ChatConfigOptionKind::Mode {
+        if option_category == ChatConfigOptionCategory::Mode {
             for choice in &mut choices {
                 choice.is_elevated_permission =
                     is_elevated_permission_mode(&choice.value, Some(&choice.name));
@@ -481,7 +481,7 @@ pub fn normalize_config_options_json(raw: Option<&Value>) -> Vec<ChatConfigOptio
         result.push(ChatConfigOption {
             id: id.to_string(),
             name,
-            kind,
+            option_category,
             category,
             description,
             option_type,

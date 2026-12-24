@@ -48,7 +48,7 @@ struct ComposerView: View {
         let includeSkills = session.appModel.codexMergeSkills
 
         return slots.commands.filter { cmd in
-            if cmd.kind == "skill" && !includeSkills {
+            if cmd.commandType == "skill" && !includeSkills {
                 return false
             }
 
@@ -303,7 +303,7 @@ struct ComposerView: View {
                                 .font(Theme.mono(13, weight: .semibold))
                                 .foregroundStyle(Theme.accent)
 
-                            if cmd.kind == "skill" {
+                            if cmd.commandType == "skill" {
                                 Text("skill")
                                     .font(.caption2)
                                     .foregroundStyle(Theme.secondary)
@@ -342,9 +342,9 @@ struct ComposerView: View {
                         insertFileReference(file)
                     } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: file.kind == "directory" ? "folder.fill" : "doc.text")
+                            Image(systemName: file.referenceType == "directory" ? "folder.fill" : "doc.text")
                                 .font(.caption)
-                                .foregroundStyle(file.kind == "directory" ? Theme.directory : Theme.secondary)
+                                .foregroundStyle(file.referenceType == "directory" ? Theme.directory : Theme.secondary)
 
                             Text(file.relativePath)
                                 .font(Theme.mono(12))
@@ -404,7 +404,7 @@ struct ComposerView: View {
 
                 ForEach(references) { ref in
                     HStack(spacing: 4) {
-                        Image(systemName: ref.kind == "directory" ? "folder" : "doc")
+                        Image(systemName: ref.referenceType == "directory" ? "folder" : "doc")
                             .font(.caption2)
 
                         Text(ref.relativePath)

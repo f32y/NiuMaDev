@@ -154,7 +154,7 @@ pub fn extract_thought_headline(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use nmd_base::id::{ToolCallId, TranscriptItemId};
-    use nmd_protocol::chat::{ToolCallItem, ToolCallKind, ToolCallStatus};
+    use nmd_protocol::chat::{ToolCallItem, ToolCallStatus, ToolCallType};
 
     use super::{extract_focus_label, extract_thought_headline, normalize_update_focus_tool};
 
@@ -166,7 +166,7 @@ mod tests {
             tool_call_id: ToolCallId::from("tc1"),
             name: "update_focus".to_string(),
             title: "Line one\r\n   line two\u{2028}line three".to_string(),
-            tool_kind: ToolCallKind::Other,
+            tool_type: ToolCallType::Other,
             status: ToolCallStatus::InProgress,
             locations: Vec::new(),
             diffs: None,
@@ -198,7 +198,7 @@ mod tests {
             tool_call_id: ToolCallId::from("tc2"),
             name: "update_focus".to_string(),
             title: "update_focus".to_string(),
-            tool_kind: ToolCallKind::Other,
+            tool_type: ToolCallType::Other,
             status: ToolCallStatus::InProgress,
             locations: Vec::new(),
             diffs: None,

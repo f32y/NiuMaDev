@@ -22,7 +22,7 @@ use crate::activity::{ActivityTracker, TYPING_ECHO_WINDOW};
 use crate::blocks::{BlockEntry, BlockEvent, BlockMeta, BlockSnapshotStore, BlockStore};
 use crate::frame::{FrameStore, PublishedFrame};
 use crate::ghostty::{
-    BlockHandle, BlockPlacement, ClipboardKind, CursorShape, GhosttyTerminal, ImageDelta, KeyInput,
+    BlockHandle, BlockPlacement, ClipboardType, CursorShape, GhosttyTerminal, ImageDelta, KeyInput,
     LiveScrollbackMode, MouseEventInput, OptionAsAlt, ProgressReport, TerminalModes,
     TerminalPalette, encode_focus, format_shell_command_for_input, mode,
 };
@@ -51,7 +51,7 @@ pub enum TerminalEvent {
     CwdChanged(String),
     BusyChanged(bool),
     Bell,
-    ClipboardWrite(ClipboardKind, String),
+    ClipboardWrite(ClipboardType, String),
     DesktopNotification { title: String, body: String },
     ProgressReport(ProgressReport),
     AltScreenChanged(bool),
@@ -746,8 +746,8 @@ impl<P: AsyncPty> Termio<P> {
             self.emit(TerminalEvent::Bell);
         }
 
-        for (kind, text) in clipboard_writes {
-            self.emit(TerminalEvent::ClipboardWrite(kind, text));
+        for (ty, text) in clipboard_writes {
+            self.emit(TerminalEvent::ClipboardWrite(ty, text));
         }
 
         for (notif_title, body) in notifications {

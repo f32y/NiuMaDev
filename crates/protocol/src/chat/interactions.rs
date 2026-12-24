@@ -6,7 +6,7 @@ use nmd_base::id::{SubagentId, ToolCallId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::transcript::ToolCallKind;
+use super::transcript::ToolCallType;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,7 +19,7 @@ pub struct QuestionAnswerReceiptEntry {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum QuestionAnswerRequestKind {
+pub enum QuestionAnswerRequestType {
     Form,
     Url,
 }
@@ -48,7 +48,7 @@ pub fn is_client_mcp_approval_option_id(option_id: &str) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum PermissionOptionKind {
+pub enum PermissionOptionType {
     AllowOnce,
     AllowAlways,
     RejectOnce,
@@ -61,7 +61,7 @@ pub enum PermissionOptionKind {
 pub struct PermissionOption {
     pub option_id: String,
     pub name: String,
-    pub kind: PermissionOptionKind,
+    pub option_type: PermissionOptionType,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
 }
@@ -72,7 +72,7 @@ pub struct PermissionPrompt {
     pub permission_request_id: String,
     pub tool_call_id: ToolCallId,
     pub title: String,
-    pub tool_kind: ToolCallKind,
+    pub tool_type: ToolCallType,
     pub is_question: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_input_preview: Option<String>,
@@ -127,7 +127,7 @@ pub struct QuestionOption {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum QuestionFieldKind {
+pub enum QuestionFieldType {
     SingleSelect,
     MultiSelect,
     Text,
@@ -143,7 +143,7 @@ pub struct QuestionField {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<String>,
     pub prompt: String,
-    pub input_kind: QuestionFieldKind,
+    pub input_type: QuestionFieldType,
     #[serde(default)]
     pub options: Vec<QuestionOption>,
     pub required: bool,

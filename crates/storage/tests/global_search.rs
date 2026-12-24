@@ -1,10 +1,10 @@
 use nmd_base::id::{ChatId, ExternalChatId, ToolCallId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::chat::{
-    AssistantMessageItem, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome,
+    AssistantMessageItem, ToolCallItem, ToolCallStatus, ToolCallType, TranscriptItem, TurnOutcome,
     TurnStatusItem, UserMessageItem,
 };
-use nmd_protocol::provider::ProviderKind;
-use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
+use nmd_protocol::provider::ProviderType;
+use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_storage::Database;
 use nmd_storage::records::{
     ChatDeleteOptions, ChatRecord, GlobalSearchQuery, GlobalSearchScope, SearchMatchSource,
@@ -39,7 +39,7 @@ fn make_chat(
         chat_id: ChatId::from(chat_id),
         workspace_id: WorkspaceId::from(workspace_id),
         provider_id: None,
-        provider_kind: ProviderKind::Claude,
+        provider_type: ProviderType::Claude,
         external_chat_id: ExternalChatId::from(format!("ext-{chat_id}")),
         cwd: "/tmp/repo".to_string(),
         title: title.to_string(),
@@ -47,7 +47,7 @@ fn make_chat(
         lifecycle,
         hibernated: false,
         pinned: false,
-        chat_kind: ChatKind::Main,
+        chat_type: ChatType::Main,
         parent_chat_id: None,
         forked_from_turn: None,
         forked_from_item_id: None,
@@ -96,7 +96,7 @@ fn tool_call_msg(id: &str, turn: u32, title: &str, output: &str, ts: u64) -> Tra
         tool_call_id: ToolCallId::from(format!("tc-{id}")),
         name: "shell".to_string(),
         title: title.to_string(),
-        tool_kind: ToolCallKind::Execute,
+        tool_type: ToolCallType::Execute,
         status: ToolCallStatus::Completed,
         locations: Vec::new(),
         diffs: None,

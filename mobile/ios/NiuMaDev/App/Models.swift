@@ -39,7 +39,7 @@ extension FeedEntryRecord: @retroactive Identifiable {
     public var id: String { "\(hostId)/\(chat.chatId)" }
 }
 
-extension HostStatusKind {
+extension HostStatusType {
     var isOnline: Bool {
         switch self {
         case .onlineLan, .onlineRelay:

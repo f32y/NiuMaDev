@@ -11,7 +11,7 @@ use nmd_protocol::chat::{BackgroundTaskOutputDelta, ChatPatch, SubagentStreamEve
 use nmd_remote_core::protocol::{
     RemoteClientHello, RemoteConnectionPath, RemoteControlMessage, RemoteEvent,
 };
-use nmd_remote_core::{NoiseHandshake, PrefaceKind, derive_device_id, encode_public_key_b64};
+use nmd_remote_core::{NoiseHandshake, PrefaceType, derive_device_id, encode_public_key_b64};
 use nmd_storage::records::{RemoteDeviceHandshakeUpdate, StoredRemotePairedDevice};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
@@ -40,16 +40,16 @@ impl RemoteHostService {
             }
         };
 
-        match negotiated.kind {
-            PrefaceKind::Pairing => {
+        match negotiated.ty {
+            PrefaceType::Pairing => {
                 self.handle_pairing_handshake(sock, &negotiated.prologue)
                     .await;
             }
-            PrefaceKind::Channel => {
+            PrefaceType::Channel => {
                 self.handle_channel_handshake(sock, &negotiated.prologue, path)
                     .await;
             }
-            PrefaceKind::Rejected => {}
+            PrefaceType::Rejected => {}
         }
     }
 
@@ -115,7 +115,7 @@ impl RemoteHostService {
             push_token: None,
             push_environment: None,
             push_key_enc: None,
-            push_kinds: Vec::new(),
+            push_types: Vec::new(),
         };
 
         if let Err(err) = self

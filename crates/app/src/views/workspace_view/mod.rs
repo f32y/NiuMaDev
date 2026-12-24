@@ -2248,7 +2248,7 @@ impl WorkspaceView {
         let mut state = ComposerSessionState::from_slots(
             self.last_slice.active_workspace.clone(),
             chat.provider_id.clone(),
-            chat.provider_kind,
+            chat.provider_type,
             is_live,
             slots,
             plan_docked,

@@ -9,7 +9,7 @@ use nmd_protocol::chat::{
     AssistantMessageItem, BlobRef, ThoughtItem, ToolCallItem, ToolCallStatus, TranscriptItem,
     UserMessageItem,
 };
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{
     ExternalChatPreview, ExternalChatPreviewMessage, ExternalChatPreviewRole, ExternalChatSource,
 };
@@ -534,7 +534,7 @@ pub fn collect_antigravity_db_only_summaries(
 
         summaries.push(ParsedExternalSummary {
             source: ExternalChatSource::Antigravity,
-            provider_kind: ProviderKind::Antigravity,
+            provider_type: ProviderType::Antigravity,
             external_chat_id: ExternalChatId::from(entry.conversation_id.clone()),
             file_path: String::new(),
             watermark,
@@ -678,7 +678,7 @@ pub fn parse_antigravity_summary(
     if cwd_index.is_internal(&conv_id) {
         return Some(ParsedExternalSummary {
             source: ExternalChatSource::Antigravity,
-            provider_kind: ProviderKind::Antigravity,
+            provider_type: ProviderType::Antigravity,
             external_chat_id: ExternalChatId::from(conv_id),
             file_path: path.to_string_lossy().to_string(),
             watermark,
@@ -766,7 +766,7 @@ pub fn parse_antigravity_summary(
 
     Some(ParsedExternalSummary {
         source: ExternalChatSource::Antigravity,
-        provider_kind: ProviderKind::Antigravity,
+        provider_type: ProviderType::Antigravity,
         external_chat_id: ExternalChatId::from(conv_id),
         file_path: path.to_string_lossy().to_string(),
         watermark,
@@ -936,7 +936,7 @@ pub fn hydrate_antigravity_file(path: &Path, blobs: &BlobStore) -> Vec<Transcrip
                 tool_call_id,
                 name: call.name,
                 title,
-                tool_kind,
+                tool_type: tool_kind,
                 status: ToolCallStatus::Completed,
                 locations,
                 diffs: None,

@@ -12,7 +12,7 @@ use gpui::{
 use nmd_base::id::ProviderId;
 use nmd_chat_ui::{ImageActionNotice, ProviderIcon, ProviderLogo};
 use nmd_i18n::{UiLocale, tr, translate_in_app};
-use nmd_protocol::provider::{ModelDiscoverySource, ProviderKind, ProviderStatusState};
+use nmd_protocol::provider::{ModelDiscoverySource, ProviderStatusState, ProviderType};
 use nmd_protocol::terminal::TerminalPreferencesPatch;
 use nmd_ui::{
     Button, Disableable, Icon, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG, SegmentOption,
@@ -689,7 +689,7 @@ pub(super) fn reset_and_focus_search_input(
 pub(super) fn resolve_chat_provider_meta(
     store: &AppState,
     provider_id: Option<&ProviderId>,
-    provider_kind: ProviderKind,
+    provider_kind: ProviderType,
 ) -> (String, Option<ProviderLogo>, Option<String>) {
     let provider = provider_id.and_then(|id| store.provider_by_id(id));
 
@@ -699,8 +699,8 @@ pub(super) fn resolve_chat_provider_meta(
 
     let logo = provider
         .and_then(|p| {
-            resolve_provider_logo(Some(p.kind()), Some(&p.icon))
-                .or_else(|| resolve_provider_logo(Some(p.kind()), Some(&p.name)))
+            resolve_provider_logo(Some(p.ty()), Some(&p.icon))
+                .or_else(|| resolve_provider_logo(Some(p.ty()), Some(&p.name)))
         })
         .or_else(|| resolve_provider_logo(Some(provider_kind), None));
 

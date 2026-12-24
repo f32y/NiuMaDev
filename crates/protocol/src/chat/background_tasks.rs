@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum BackgroundTaskKind {
+pub enum BackgroundTaskType {
     Command,
     Workflow,
     Monitor,
@@ -13,7 +13,7 @@ pub enum BackgroundTaskKind {
     Unknown,
 }
 
-impl BackgroundTaskKind {
+impl BackgroundTaskType {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Command => "command",
@@ -113,7 +113,7 @@ pub struct BackgroundTask {
     pub task_id: BackgroundTaskId,
     pub group_id: String,
     pub turn: u32,
-    pub task_kind: BackgroundTaskKind,
+    pub task_type: BackgroundTaskType,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,

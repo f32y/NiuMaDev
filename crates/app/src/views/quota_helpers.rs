@@ -8,7 +8,7 @@ use nmd_chat::quota::is_subscription_quota_provider;
 use nmd_i18n::tr;
 use nmd_protocol::quota::{
     ProviderQuotaSnapshot, QuotaDisplayMode, QuotaExtraUsage, QuotaHealthTone, QuotaPaceInfo,
-    QuotaWindow, QuotaWindowKind, quota_health_tone, remaining_quota_percent,
+    QuotaWindow, QuotaWindowType, quota_health_tone, remaining_quota_percent,
     used_quota_display_percent,
 };
 use nmd_storage::provider::ProviderConfig;
@@ -115,22 +115,22 @@ pub(crate) fn format_quota_window_label(window: &QuotaWindow, cx: &App) -> Share
         "seven_day_sonnet" => tr!(cx, "quota.window_weekly_sonnet"),
         "seven_day_oauth_apps" => tr!(cx, "quota.window_weekly_oauth"),
         "individual" => tr!(cx, "quota.window_monthly_credits"),
-        "primary" | "secondary" => match window.kind {
-            QuotaWindowKind::Session => tr!(cx, "quota.window_session"),
-            QuotaWindowKind::Weekly => tr!(cx, "quota.window_weekly"),
-            QuotaWindowKind::Monthly => tr!(cx, "quota.window_monthly"),
-            QuotaWindowKind::Other => SharedString::from(window.label.clone()),
+        "primary" | "secondary" => match window.window_type {
+            QuotaWindowType::Session => tr!(cx, "quota.window_session"),
+            QuotaWindowType::Weekly => tr!(cx, "quota.window_weekly"),
+            QuotaWindowType::Monthly => tr!(cx, "quota.window_monthly"),
+            QuotaWindowType::Other => SharedString::from(window.label.clone()),
         },
         _ => {
             if window.group.is_some() {
-                match window.kind {
-                    QuotaWindowKind::Session
+                match window.window_type {
+                    QuotaWindowType::Session
                         if window.window_duration_mins.is_none_or(|mins| mins == 300) =>
                     {
                         return tr!(cx, "quota.window_session");
                     }
-                    QuotaWindowKind::Weekly => return tr!(cx, "quota.window_weekly"),
-                    QuotaWindowKind::Monthly => return tr!(cx, "quota.window_monthly"),
+                    QuotaWindowType::Weekly => return tr!(cx, "quota.window_weekly"),
+                    QuotaWindowType::Monthly => return tr!(cx, "quota.window_monthly"),
                     _ => {}
                 }
             }
@@ -315,7 +315,7 @@ pub(crate) fn signed_in_quota_entries<'a>(
 #[cfg(test)]
 mod tests {
     use nmd_chat::runtime::default_builtin_providers;
-    use nmd_protocol::provider::ProviderKind;
+    use nmd_protocol::provider::ProviderType;
     use nmd_protocol::quota::{ProviderQuotaSource, ProviderQuotaStatus};
     use nmd_storage::provider::{ProviderApiConfig, ProviderEnvVar, ProviderOptions};
 
@@ -324,14 +324,14 @@ mod tests {
     fn ok_snapshot(provider: &ProviderConfig) -> ProviderQuotaSnapshot {
         ProviderQuotaSnapshot {
             provider_id: provider.id.clone(),
-            kind: provider.kind(),
+            provider_type: provider.ty(),
             status: ProviderQuotaStatus::Ok,
             source: Some(ProviderQuotaSource::Sdk),
             plan_type: Some("pro".to_string()),
             email: None,
             windows: vec![QuotaWindow {
                 id: "five_hour".to_string(),
-                kind: QuotaWindowKind::Session,
+                window_type: QuotaWindowType::Session,
                 label: "Session".to_string(),
                 group: None,
                 group_description: None,
@@ -353,8 +353,8 @@ mod tests {
         let mut providers = default_builtin_providers();
 
         for provider in &mut providers {
-            match provider.kind() {
-                ProviderKind::Claude => {
+            match provider.ty() {
+                ProviderType::Claude => {
                     provider
                         .options
                         .set_custom_api(Some(ProviderApiConfig::with_plaintext_key(
@@ -362,7 +362,7 @@ mod tests {
                             "sk-ant-custom",
                         )));
                 }
-                ProviderKind::Codex => {
+                ProviderType::Codex => {
                     provider.env.push(ProviderEnvVar {
                         id: "e1".to_string(),
                         name: "OPENAI_BASE_URL".to_string(),
@@ -373,7 +373,7 @@ mod tests {
                         redacted: None,
                     });
                 }
-                ProviderKind::Antigravity => {
+                ProviderType::Antigravity => {
                     // API key without custom endpoint stays eligible; custom arg would exclude it.
                     provider
                         .options
@@ -396,7 +396,7 @@ mod tests {
         // Adding --cloud_code_endpoint to Antigravity excludes it as well.
         if let Some(agy) = providers
             .iter_mut()
-            .find(|p| p.kind() == ProviderKind::Antigravity)
+            .find(|p| p.ty() == ProviderType::Antigravity)
             && let ProviderOptions::Antigravity(ref mut opts) = agy.options
         {
             opts.extra_args

@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId, ToolCallId};
 use nmd_protocol::chat::{
-    BackgroundTask, BackgroundTaskKind, BackgroundTaskResourceLink, BackgroundTaskStatus,
+    BackgroundTask, BackgroundTaskResourceLink, BackgroundTaskStatus, BackgroundTaskType,
 };
 use rusqlite::{Result as SqliteResult, Row, params};
 use serde::Deserialize;
@@ -51,7 +51,7 @@ fn decode_background_task_row(row: &Row<'_>) -> SqliteResult<StoredBackgroundTas
         task_id: BackgroundTaskId::from(task_id),
         group_id,
         turn: turn.max(0) as u32,
-        task_kind: BackgroundTaskKind::parse(&task_kind),
+        task_type: BackgroundTaskType::parse(&task_kind),
         label,
         command,
         cwd,
@@ -166,7 +166,7 @@ impl DbWrite<'_> {
             summary.task_id.as_str(),
             summary.group_id,
             i64::from(summary.turn),
-            summary.task_kind.as_str(),
+            summary.task_type.as_str(),
             summary.label,
             summary.command.as_deref(),
             summary.cwd.as_deref(),

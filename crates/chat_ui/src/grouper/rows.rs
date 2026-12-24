@@ -6,9 +6,9 @@ use std::sync::Arc;
 use gpui::SharedString;
 use nmd_base::id::{BackgroundTaskId, ChatId, TranscriptItemId};
 use nmd_protocol::chat::{
-    ArtifactKind, ArtifactStatus, BackgroundTaskKind, BackgroundTaskStatus, BlobRef, FileReference,
-    HtmlRenderRef, NoticeKind, NoticeLevel, PlanStep, QuestionAnswerOutcome,
-    QuestionAnswerReceiptEntry, SubagentSummary, ToolCallKind, ToolCallStatus, TurnOutcome,
+    ArtifactStatus, ArtifactType, BackgroundTaskStatus, BackgroundTaskType, BlobRef, FileReference,
+    HtmlRenderRef, NoticeLevel, NoticeType, PlanStep, QuestionAnswerOutcome,
+    QuestionAnswerReceiptEntry, SubagentSummary, ToolCallStatus, ToolCallType, TurnOutcome,
 };
 use nmd_ui::FileIconId;
 
@@ -82,7 +82,7 @@ pub enum WorkStep {
     },
     GenericTool {
         id: SharedString,
-        kind: ToolCallKind,
+        ty: ToolCallType,
         label: SharedString,
         status: ToolCallStatus,
         input: Option<SharedString>,
@@ -163,7 +163,7 @@ pub struct NoticeRow {
     pub key: SharedString,
     pub turn: u32,
     pub level: NoticeLevel,
-    pub notice_kind: NoticeKind,
+    pub notice_type: NoticeType,
     pub message: SharedString,
 }
 
@@ -194,7 +194,7 @@ pub struct SubagentGroupRow {
 pub struct BackgroundTaskEntry {
     pub item_id: TranscriptItemId,
     pub task_id: BackgroundTaskId,
-    pub task_kind: BackgroundTaskKind,
+    pub task_type: BackgroundTaskType,
     pub is_settlement: bool,
     pub label: SharedString,
     pub command: Option<SharedString>,
@@ -225,7 +225,7 @@ pub struct ArtifactRow {
     pub item_id: TranscriptItemId,
     pub turn: u32,
     pub artifact_id: SharedString,
-    pub artifact_kind: ArtifactKind,
+    pub artifact_type: ArtifactType,
     pub title: SharedString,
     pub summary: Option<SharedString>,
     pub path: Option<SharedString>,

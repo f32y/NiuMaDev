@@ -8,7 +8,7 @@ use gpui::{
 };
 use nmd_base::id::{ChatId, HtmlRenderId, ToolCallId, TranscriptItemId};
 use nmd_chat_ui::{
-    ChatView, ChatViewEvent, DIFF_CACHE_CAPACITY, DiffLineKind, ForkBannerInfo, GrouperUpdate,
+    ChatView, ChatViewEvent, DIFF_CACHE_CAPACITY, DiffLineType, ForkBannerInfo, GrouperUpdate,
     INITIAL_VISIBLE_DIFF_LINES, MAX_HIGHLIGHT_BLOCK_BYTES, MAX_HIGHLIGHT_CACHE_BYTES,
     MAX_HIGHLIGHT_CACHE_ENTRIES, MAX_HIGHLIGHT_LINE_BYTES, MarkdownBlock, MessageActionTarget,
     PreparedRow, TranscriptGrouper, WorkGroupRow, WorkStep, active_html_webview_count,
@@ -22,10 +22,10 @@ use nmd_chat_ui::{
 use nmd_i18n::ResolvedLocale;
 use nmd_protocol::chat::{
     AssistantMessageItem, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics, HtmlRenderRef,
-    NoticeItem, NoticeKind, NoticeLevel, PlanStep, PlanStepStatus, QuestionAnswerItem,
-    QuestionAnswerOutcome, QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, QuestionPrompt,
-    QuestionPromptDeliveryMode, QuestionPromptSource, ThoughtItem, ToolCallItem, ToolCallKind,
-    ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation, TranscriptItem, TurnOutcome,
+    NoticeItem, NoticeLevel, NoticeType, PlanStep, PlanStepStatus, QuestionAnswerItem,
+    QuestionAnswerOutcome, QuestionAnswerReceiptEntry, QuestionAnswerRequestType, QuestionPrompt,
+    QuestionPromptDeliveryMode, QuestionPromptSource, ThoughtItem, ToolCallItem, ToolCallStatus,
+    ToolCallType, ToolDiff, ToolDiffChangeType, ToolLocation, TranscriptItem, TurnOutcome,
     TurnStatusItem, UrlPrompt, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
     derive_view_slots_activity,
 };
@@ -69,7 +69,7 @@ fn thought_item(id: &str, turn: u32, text: &str, streaming: bool, ts: u64) -> Tr
 fn tool_item(
     id: &str,
     turn: u32,
-    kind: ToolCallKind,
+    ty: ToolCallType,
     status: ToolCallStatus,
     title: &str,
     diffs: Option<Vec<ToolDiff>>,
@@ -81,7 +81,7 @@ fn tool_item(
         tool_call_id: ToolCallId::from(format!("tc-{id}")),
         name: title.to_string(),
         title: title.to_string(),
-        tool_kind: kind,
+        tool_type: ty,
         status,
         locations: vec![ToolLocation {
             path: "src/main.rs".to_string(),
@@ -231,7 +231,7 @@ fn grouper_merges_work_groups_and_aggregates_turn_diffs() {
         path: "crates/app/src/lib.rs".to_string(),
         old_text: Some("line1\nline2\n".to_string()),
         new_text: "line1\nline2_updated\nline3\n".to_string(),
-        change_kind: Some(ToolDiffChangeKind::Edited),
+        change_type: Some(ToolDiffChangeType::Edited),
         truncated: None,
         precomputed: None,
     };
@@ -260,7 +260,7 @@ fn grouper_merges_work_groups_and_aggregates_turn_diffs() {
         tool_item(
             "t1",
             1,
-            ToolCallKind::Read,
+            ToolCallType::Read,
             ToolCallStatus::Completed,
             "Read src/main.rs",
             None,
@@ -269,7 +269,7 @@ fn grouper_merges_work_groups_and_aggregates_turn_diffs() {
         tool_item(
             "t2",
             1,
-            ToolCallKind::Edit,
+            ToolCallType::Edit,
             ToolCallStatus::Completed,
             "Edit lib.rs",
             Some(vec![diff]),
@@ -1140,7 +1140,7 @@ async fn chat_view_keeps_working_shimmer_until_normal_stop_and_inserts_interrupt
                     tool_item(
                         "t1",
                         1,
-                        ToolCallKind::Read,
+                        ToolCallType::Read,
                         ToolCallStatus::Completed,
                         "Read Cargo.toml",
                         None,
@@ -1244,7 +1244,7 @@ async fn chat_view_keeps_working_shimmer_until_normal_stop_and_inserts_interrupt
                             tool_item(
                                 "t2",
                                 2,
-                                ToolCallKind::Execute,
+                                ToolCallType::Execute,
                                 ToolCallStatus::InProgress,
                                 "cargo test",
                                 None,
@@ -1351,7 +1351,7 @@ fn imara_diff_computes_hunks_separators_shared_cache_and_bounds() {
         path: "src/engine.rs".to_string(),
         old_text: Some(old_lines.join("\n")),
         new_text: new_lines.join("\n"),
-        change_kind: Some(ToolDiffChangeKind::Edited),
+        change_type: Some(ToolDiffChangeType::Edited),
         truncated: None,
         precomputed: None,
     };
@@ -1361,9 +1361,10 @@ fn imara_diff_computes_hunks_separators_shared_cache_and_bounds() {
     assert_eq!(summary.added, 3);
     assert_eq!(summary.deleted, 2);
     assert!(
-        summary.lines.iter().any(
-            |line| matches!(line.kind, DiffLineKind::HunkSeparator { omitted } if omitted > 15)
-        ),
+        summary
+            .lines
+            .iter()
+            .any(|line| matches!(line.ty, DiffLineType::HunkSeparator { omitted } if omitted > 15)),
         "distant hunks must emit a collapsed hunk separator with omitted count"
     );
 
@@ -1385,7 +1386,7 @@ fn imara_diff_computes_hunks_separators_shared_cache_and_bounds() {
         tool_item(
             "t1",
             1,
-            ToolCallKind::Edit,
+            ToolCallType::Edit,
             ToolCallStatus::Completed,
             "Edit src/engine.rs",
             Some(vec![diff]),
@@ -1442,7 +1443,7 @@ fn imara_diff_computes_hunks_separators_shared_cache_and_bounds() {
             path: format!("src/file_{idx}.rs"),
             old_text: Some(format!("old {idx}")),
             new_text: format!("new {idx}"),
-            change_kind: Some(ToolDiffChangeKind::Edited),
+            change_type: Some(ToolDiffChangeType::Edited),
             truncated: None,
             precomputed: None,
         };
@@ -1477,7 +1478,7 @@ async fn diff_card_caps_initial_lines_at_160_expands_and_copies_patch(cx: &mut T
         path: "src/large.rs".to_string(),
         old_text: None,
         new_text: added_lines.join("\n"),
-        change_kind: Some(ToolDiffChangeKind::Added),
+        change_type: Some(ToolDiffChangeType::Added),
         truncated: None,
         precomputed: None,
     };
@@ -1486,7 +1487,7 @@ async fn diff_card_caps_initial_lines_at_160_expands_and_copies_patch(cx: &mut T
         path: "src/small.rs".to_string(),
         old_text: Some("pub fn old_name() {}\n".to_string()),
         new_text: "pub fn new_name() {}\n".to_string(),
-        change_kind: Some(ToolDiffChangeKind::Edited),
+        change_type: Some(ToolDiffChangeType::Edited),
         truncated: None,
         precomputed: None,
     };
@@ -1506,7 +1507,7 @@ async fn diff_card_caps_initial_lines_at_160_expands_and_copies_patch(cx: &mut T
                     tool_item(
                         "t1",
                         1,
-                        ToolCallKind::Edit,
+                        ToolCallType::Edit,
                         ToolCallStatus::Completed,
                         "Create src/large.rs",
                         Some(vec![large_diff, small_diff]),
@@ -1619,7 +1620,7 @@ fn diff_body_culls_offscreen_lines_and_reuses_shaped_line_cache(cx: &mut TestApp
         path: "src/culled_diff.rs".to_string(),
         old_text: None,
         new_text: lines.join("\n"),
-        change_kind: Some(ToolDiffChangeKind::Added),
+        change_type: Some(ToolDiffChangeType::Added),
         truncated: None,
         precomputed: None,
     };
@@ -1639,7 +1640,7 @@ fn diff_body_culls_offscreen_lines_and_reuses_shaped_line_cache(cx: &mut TestApp
                     tool_item(
                         "t1",
                         1,
-                        ToolCallKind::Edit,
+                        ToolCallType::Edit,
                         ToolCallStatus::Completed,
                         "Write src/culled_diff.rs",
                         Some(vec![huge_diff]),
@@ -1837,7 +1838,7 @@ async fn chat_view_lazy_highlights_closed_code_blocks_and_diffs_in_background(
         path: "src/highlight_target.rs".to_string(),
         old_text: Some("pub fn old_value() -> i32 { 1 }\n".to_string()),
         new_text: "pub fn new_value() -> i32 { 42 }\n".to_string(),
-        change_kind: Some(ToolDiffChangeKind::Edited),
+        change_type: Some(ToolDiffChangeType::Edited),
         truncated: None,
         precomputed: None,
     };
@@ -1859,7 +1860,7 @@ async fn chat_view_lazy_highlights_closed_code_blocks_and_diffs_in_background(
                     tool_item(
                         "t1",
                         1,
-                        ToolCallKind::Edit,
+                        ToolCallType::Edit,
                         ToolCallStatus::Completed,
                         "Edit src/highlight_target.rs",
                         Some(vec![diff]),
@@ -1944,7 +1945,7 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
         tool_call_id: ToolCallId::from("tc-focus"),
         name: "update_focus".to_string(),
         title: "Adding Waiting approval state and bridge APIs".to_string(),
-        tool_kind: ToolCallKind::Other,
+        tool_type: ToolCallType::Other,
         status: ToolCallStatus::Completed,
         locations: Vec::new(),
         diffs: None,
@@ -1962,7 +1963,7 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
         tool_call_id: ToolCallId::from("tc-steps"),
         name: "update_steps".to_string(),
         title: "Update steps".to_string(),
-        tool_kind: ToolCallKind::Other,
+        tool_type: ToolCallType::Other,
         status: ToolCallStatus::Completed,
         locations: Vec::new(),
         diffs: None,
@@ -1983,7 +1984,7 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
         tool_item(
             "t-read",
             2,
-            ToolCallKind::Read,
+            ToolCallType::Read,
             ToolCallStatus::InProgress,
             "Read chat_view.rs",
             None,
@@ -2045,7 +2046,7 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
         tool_item(
             "t-done",
             2,
-            ToolCallKind::Read,
+            ToolCallType::Read,
             ToolCallStatus::Completed,
             "Read lib.rs",
             None,
@@ -2154,7 +2155,7 @@ fn live_plan_card_advances_above_trailing_work_and_prose_then_collapses_into_las
         tool_item(
             "t1",
             1,
-            ToolCallKind::Read,
+            ToolCallType::Read,
             ToolCallStatus::InProgress,
             "Read a.rs",
             None,
@@ -2215,7 +2216,7 @@ fn live_plan_card_advances_above_trailing_work_and_prose_then_collapses_into_las
     items.push(tool_item(
         "t2",
         1,
-        ToolCallKind::Edit,
+        ToolCallType::Edit,
         ToolCallStatus::InProgress,
         "Edit a.rs",
         None,
@@ -2426,7 +2427,7 @@ fn settled_completed_turn_plan_chip_promotes_trailing_in_progress_step_for_persi
         tool_item(
             "t1",
             1,
-            ToolCallKind::Execute,
+            ToolCallType::Execute,
             ToolCallStatus::Completed,
             "Update token",
             None,
@@ -2448,7 +2449,7 @@ fn settled_completed_turn_plan_chip_promotes_trailing_in_progress_step_for_persi
         tool_item(
             "t2",
             2,
-            ToolCallKind::Execute,
+            ToolCallType::Execute,
             ToolCallStatus::Completed,
             "Check",
             None,
@@ -2469,7 +2470,7 @@ fn settled_completed_turn_plan_chip_promotes_trailing_in_progress_step_for_persi
         tool_item(
             "t3",
             3,
-            ToolCallKind::Read,
+            ToolCallType::Read,
             ToolCallStatus::Completed,
             "Read config",
             None,
@@ -2753,7 +2754,7 @@ async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount
         path: "src/lib.rs".to_string(),
         old_text: Some("fn before() {}\n".to_string()),
         new_text: "fn after() {}\n".to_string(),
-        change_kind: Some(ToolDiffChangeKind::Edited),
+        change_type: Some(ToolDiffChangeType::Edited),
         truncated: None,
         precomputed: None,
     };
@@ -2773,7 +2774,7 @@ async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount
                     tool_item(
                         "t1",
                         1,
-                        ToolCallKind::Execute,
+                        ToolCallType::Execute,
                         ToolCallStatus::Completed,
                         "cargo test",
                         None,
@@ -2782,7 +2783,7 @@ async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount
                     tool_item(
                         "t2",
                         1,
-                        ToolCallKind::Edit,
+                        ToolCallType::Edit,
                         ToolCallStatus::Completed,
                         "Edit src/lib.rs",
                         Some(vec![diff]),
@@ -3598,7 +3599,7 @@ fn grouper_places_fork_banner_and_boundary_around_inherited_turns() {
         tool_item(
             "t1",
             1,
-            ToolCallKind::Execute,
+            ToolCallType::Execute,
             ToolCallStatus::Completed,
             "cargo test",
             None,
@@ -3913,7 +3914,7 @@ fn chat_view_turn_diff_summary_paginates_beyond_20_files(cx: &mut TestAppContext
             path: format!("src/mod_{idx:02}.rs"),
             old_text: Some(format!("pub fn f_{idx}() {{}}\n")),
             new_text: format!("pub fn f_{idx}() -> usize {{ {idx} }}\n"),
-            change_kind: Some(ToolDiffChangeKind::Edited),
+            change_type: Some(ToolDiffChangeType::Edited),
             truncated: None,
             precomputed: None,
         })
@@ -3928,7 +3929,7 @@ fn chat_view_turn_diff_summary_paginates_beyond_20_files(cx: &mut TestAppContext
                     tool_item(
                         "t1",
                         1,
-                        ToolCallKind::Edit,
+                        ToolCallType::Edit,
                         ToolCallStatus::Completed,
                         "Edit 25 files",
                         Some(diffs),
@@ -4036,7 +4037,7 @@ fn chat_view_turn_diff_rows_expose_hover_open_and_reveal_actions(cx: &mut TestAp
             path: "src/app.rs".to_string(),
             old_text: Some("fn a() {}\n".to_string()),
             new_text: "fn a() -> usize { 1 }\n".to_string(),
-            change_kind: Some(ToolDiffChangeKind::Edited),
+            change_type: Some(ToolDiffChangeType::Edited),
             truncated: None,
             precomputed: None,
         },
@@ -4044,7 +4045,7 @@ fn chat_view_turn_diff_rows_expose_hover_open_and_reveal_actions(cx: &mut TestAp
             path: "src/old.rs".to_string(),
             old_text: Some("fn legacy() {}\n".to_string()),
             new_text: String::new(),
-            change_kind: Some(ToolDiffChangeKind::Deleted),
+            change_type: Some(ToolDiffChangeType::Deleted),
             truncated: None,
             precomputed: None,
         },
@@ -4059,7 +4060,7 @@ fn chat_view_turn_diff_rows_expose_hover_open_and_reveal_actions(cx: &mut TestAp
                     tool_item(
                         "t1",
                         1,
-                        ToolCallKind::Edit,
+                        ToolCallType::Edit,
                         ToolCallStatus::Completed,
                         "Edit files",
                         Some(diffs),
@@ -4389,7 +4390,7 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
             tool_call_id: ToolCallId::from("call-read"),
             name: "Read".to_string(),
             title: "Read files".to_string(),
-            tool_kind: ToolCallKind::Read,
+            tool_type: ToolCallType::Read,
             status: ToolCallStatus::Completed,
             input_text: None,
             output_text: None,
@@ -4415,7 +4416,7 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
             tool_call_id: ToolCallId::from("call-read-failed"),
             name: "Read".to_string(),
             title: "Read missing image".to_string(),
-            tool_kind: ToolCallKind::Read,
+            tool_type: ToolCallType::Read,
             status: ToolCallStatus::Failed,
             input_text: None,
             output_text: None,
@@ -4435,7 +4436,7 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
             tool_call_id: ToolCallId::from("call-view-img"),
             name: "view_image".to_string(),
             title: "View mockup".to_string(),
-            tool_kind: ToolCallKind::Other,
+            tool_type: ToolCallType::Other,
             status: ToolCallStatus::Completed,
             input_text: None,
             output_text: None,
@@ -4455,7 +4456,7 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
             tool_call_id: ToolCallId::from("call-view-blob"),
             name: "view_image".to_string(),
             title: "View inline blob".to_string(),
-            tool_kind: ToolCallKind::Other,
+            tool_type: ToolCallType::Other,
             status: ToolCallStatus::Completed,
             input_text: None,
             output_text: None,
@@ -4968,7 +4969,7 @@ async fn streaming_work_group_hides_live_tool_preview_until_expanded(cx: &mut Te
                     tool_item(
                         "t1",
                         1,
-                        ToolCallKind::Execute,
+                        ToolCallType::Execute,
                         ToolCallStatus::InProgress,
                         "rg -n compact_row_icon_button crates/app/src",
                         None,
@@ -5484,7 +5485,7 @@ async fn question_answer_card_wraps_long_text_and_folds_optional_freeform(cx: &m
                     TranscriptItem::QuestionAnswer(Box::new(QuestionAnswerItem {
                         id: TranscriptItemId::from("qa-1"),
                         turn: 1,
-                        request_kind: QuestionAnswerRequestKind::Form,
+                        request_type: QuestionAnswerRequestType::Form,
                         title: Some("The agent has 2 questions.".to_string()),
                         entries: vec![
                             QuestionAnswerReceiptEntry {
@@ -5650,7 +5651,7 @@ fn context_compacted_and_interrupted_render_as_unified_dividers_without_breaking
                         id: TranscriptItemId::from("cmp-1"),
                         turn: 1,
                         level: NoticeLevel::Info,
-                        notice_kind: NoticeKind::ContextCompacted,
+                        notice_type: NoticeType::ContextCompacted,
                         message: "Conversation compacted".to_string(),
                         created_at_ms: 1_200,
                     })),
@@ -5744,7 +5745,7 @@ async fn jump_to_search_hit_resolves_user_assistant_and_notice_rows(cx: &mut Tes
             id: TranscriptItemId::from("n-1"),
             turn: 1,
             level: NoticeLevel::Info,
-            notice_kind: NoticeKind::General,
+            notice_type: NoticeType::General,
             message: "Build notice warning".to_string(),
             created_at_ms: 1_200,
         })),
@@ -5800,7 +5801,7 @@ async fn chat_find_bar_searches_highlights_toggles_case_and_navigates_matches(
             id: TranscriptItemId::from("n-1"),
             turn: 1,
             level: NoticeLevel::Info,
-            notice_kind: NoticeKind::General,
+            notice_type: NoticeType::General,
             message: "TEST completed".to_string(),
             created_at_ms: 1_200,
         })),
@@ -6582,7 +6583,7 @@ async fn streaming_work_group_collapses_multiline_tool_title_and_constrains_head
                     tool_item(
                         "t1",
                         1,
-                        ToolCallKind::Execute,
+                        ToolCallType::Execute,
                         ToolCallStatus::InProgress,
                         multiline_title,
                         None,
@@ -6714,7 +6715,7 @@ fn work_group_keeps_viewed_images_visible_when_expanded(cx: &mut TestAppContext)
         let mut read_first = tool_item(
             "t-read-1",
             1,
-            ToolCallKind::Read,
+            ToolCallType::Read,
             ToolCallStatus::Completed,
             "Read shot1.png",
             None,
@@ -6739,7 +6740,7 @@ fn work_group_keeps_viewed_images_visible_when_expanded(cx: &mut TestAppContext)
         let mut view_second = tool_item(
             "t-view-2",
             1,
-            ToolCallKind::Other,
+            ToolCallType::Other,
             ToolCallStatus::Completed,
             "View shot2.png",
             None,
@@ -6758,7 +6759,7 @@ fn work_group_keeps_viewed_images_visible_when_expanded(cx: &mut TestAppContext)
         let mut failed_read = tool_item(
             "t-read-fail",
             1,
-            ToolCallKind::Read,
+            ToolCallType::Read,
             ToolCallStatus::Failed,
             "Read missing.png",
             None,
@@ -7225,7 +7226,7 @@ fn local_image_rewrite_revalidates_without_flicker_or_spurious_redraw(cx: &mut T
                     items: vec![tool_item(
                         "t-regen",
                         2,
-                        ToolCallKind::Execute,
+                        ToolCallType::Execute,
                         ToolCallStatus::Completed,
                         "python plot.py",
                         None,
@@ -9360,7 +9361,7 @@ fn html_tool_item(
         tool_call_id: ToolCallId::from(format!("tc-{id}")),
         name: name.to_string(),
         title: name.to_string(),
-        tool_kind: ToolCallKind::Other,
+        tool_type: ToolCallType::Other,
         status,
         locations: Vec::new(),
         diffs: None,

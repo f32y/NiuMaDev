@@ -8,9 +8,9 @@ pub use crate::diagnostics::{clear_diagnostic_log, diagnostic_log};
 pub use crate::error::MobileError;
 pub use crate::records::{
     AppPhase, ArtifactAction, BackgroundTaskObserver, BlobDownloadResult, ChatObserver,
-    ChatSummaryRecord, CoreObserver, FeedBlockerKind, FeedEntryRecord, HostStatusKind, NetworkMode,
+    ChatSummaryRecord, CoreObserver, FeedBlockerType, FeedEntryRecord, HostStatusType, NetworkMode,
     PairedHostRecordView, PromptIntent, ProviderQuotaRecord, ProviderRecord, PushEnvironment,
-    PushKind, PushRegistrationRecord, QuotaExtraUsageRecord, QuotaWindowRecord, RewindScopeKind,
+    PushRegistrationRecord, PushType, QuotaExtraUsageRecord, QuotaWindowRecord, RewindScopeType,
     SubagentObserver, UrlAction, WorkspaceRecord,
 };
 

@@ -315,7 +315,7 @@ impl ProjectHistoryDialog {
                 let (provider_name, provider_logo, provider_accent) = resolve_chat_provider_meta(
                     store_ref,
                     record.provider_id.as_ref(),
-                    record.provider_kind,
+                    record.provider_type,
                 );
 
                 let provider_name_lower = provider_name.to_lowercase();
@@ -792,8 +792,8 @@ mod tests {
     use gpui::TestAppContext;
     use nmd_base::id::ExternalChatId;
     use nmd_protocol::chat::ChatBackendMeta;
-    use nmd_protocol::provider::ProviderKind;
-    use nmd_protocol::workspace::ChatKind;
+    use nmd_protocol::provider::ProviderType;
+    use nmd_protocol::workspace::ChatType;
     use tempfile::TempDir;
 
     use super::*;
@@ -802,7 +802,7 @@ mod tests {
 
     fn test_history_record(
         id: &str,
-        kind: ProviderKind,
+        ty: ProviderType,
         title: &str,
         lifecycle: ChatLifecycle,
     ) -> ChatRecord {
@@ -810,7 +810,7 @@ mod tests {
             chat_id: ChatId::from(id),
             workspace_id: WorkspaceId::from("w-1"),
             provider_id: None,
-            provider_kind: kind,
+            provider_type: ty,
             external_chat_id: ExternalChatId::from(id),
             cwd: "/tmp".into(),
             title: title.into(),
@@ -818,7 +818,7 @@ mod tests {
             lifecycle,
             hibernated: false,
             pinned: false,
-            chat_kind: ChatKind::Main,
+            chat_type: ChatType::Main,
             parent_chat_id: None,
             forked_from_turn: None,
             forked_from_item_id: None,
@@ -851,13 +851,13 @@ mod tests {
             d.records = vec![
                 test_history_record(
                     "c-1",
-                    ProviderKind::Claude,
+                    ProviderType::Claude,
                     "Fix Terminal Crash",
                     ChatLifecycle::Open,
                 ),
                 test_history_record(
                     "c-2",
-                    ProviderKind::Codex,
+                    ProviderType::Codex,
                     "Refactor Theme Picker",
                     ChatLifecycle::Closed,
                 ),

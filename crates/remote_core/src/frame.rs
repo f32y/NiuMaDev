@@ -21,14 +21,14 @@ pub const BINARY_CHUNK_DATA_CAP: usize = MAX_FRAME_PAYLOAD - BINARY_CHUNK_HEADER
 /// Multiplexed frame kind. Kinds `0x10..=0x15` are reserved for future non-control streams.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
-pub enum FrameKind {
+pub enum FrameType {
     ControlJson = 0x01,
     Ping = 0x02,
     Pong = 0x03,
     BinaryChunk = 0x04,
 }
 
-impl FrameKind {
+impl FrameType {
     pub fn from_byte(byte: u8) -> Result<Self, RemoteCoreError> {
         match byte {
             0x01 => Ok(Self::ControlJson),
@@ -43,7 +43,7 @@ impl FrameKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RawFrame {
     pub stream: u32,
-    pub kind: FrameKind,
+    pub ty: FrameType,
     pub flags: u8,
     pub payload: Vec<u8>,
 }
@@ -51,7 +51,7 @@ pub struct RawFrame {
 /// Splits a logical message into one or more framed buffers that each fit inside a Noise message.
 pub fn encode_frames(
     stream: u32,
-    kind: FrameKind,
+    ty: FrameType,
     payload: &[u8],
 ) -> Result<Vec<Vec<u8>>, RemoteCoreError> {
     if payload.len() > MAX_MESSAGE_BYTES {
@@ -62,7 +62,7 @@ pub fn encode_frames(
     }
 
     if payload.is_empty() {
-        return Ok(vec![encode_single_frame(stream, kind, 0, &[])]);
+        return Ok(vec![encode_single_frame(stream, ty, 0, &[])]);
     }
 
     let chunks: Vec<&[u8]> = payload.chunks(MAX_FRAME_PAYLOAD).collect();
@@ -78,17 +78,17 @@ pub fn encode_frames(
     for (index, chunk) in chunks.into_iter().enumerate() {
         let flags = if index < last_index { FLAG_MORE } else { 0 };
 
-        out.push(encode_single_frame(stream, kind, flags, chunk));
+        out.push(encode_single_frame(stream, ty, flags, chunk));
     }
 
     Ok(out)
 }
 
-fn encode_single_frame(stream: u32, kind: FrameKind, flags: u8, payload: &[u8]) -> Vec<u8> {
+fn encode_single_frame(stream: u32, ty: FrameType, flags: u8, payload: &[u8]) -> Vec<u8> {
     let mut buf = Vec::with_capacity(FRAME_HEADER_LEN + payload.len());
 
     buf.extend_from_slice(&stream.to_le_bytes());
-    buf.push(kind as u8);
+    buf.push(ty as u8);
     buf.push(flags);
     buf.extend_from_slice(payload);
 
@@ -103,7 +103,7 @@ pub fn decode_frame(raw: &[u8]) -> Result<RawFrame, RemoteCoreError> {
     }
 
     let stream = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
-    let kind = FrameKind::from_byte(raw[4])?;
+    let ty = FrameType::from_byte(raw[4])?;
     let flags = raw[5];
 
     if (flags & !FLAG_MORE) != 0 {
@@ -121,14 +121,14 @@ pub fn decode_frame(raw: &[u8]) -> Result<RawFrame, RemoteCoreError> {
 
     Ok(RawFrame {
         stream,
-        kind,
+        ty,
         flags,
         payload,
     })
 }
 
 struct PartialMessage {
-    kind: FrameKind,
+    ty: FrameType,
     bytes: Vec<u8>,
     fragments: usize,
     started_at_ms: u64,
@@ -163,7 +163,7 @@ impl FrameReassembler {
         &mut self,
         frame: RawFrame,
         now: Instant,
-    ) -> Result<Option<(u32, FrameKind, Vec<u8>)>, RemoteCoreError> {
+    ) -> Result<Option<(u32, FrameType, Vec<u8>)>, RemoteCoreError> {
         let origin = *self.instant_origin.get_or_insert(now);
         let now_ms = now.saturating_duration_since(origin).as_millis() as u64;
 
@@ -174,17 +174,17 @@ impl FrameReassembler {
         &mut self,
         frame: RawFrame,
         now_ms: u64,
-    ) -> Result<Option<(u32, FrameKind, Vec<u8>)>, RemoteCoreError> {
+    ) -> Result<Option<(u32, FrameType, Vec<u8>)>, RemoteCoreError> {
         self.evict_expired_at_ms(now_ms);
 
         let has_more = (frame.flags & FLAG_MORE) != 0;
 
         if !has_more && !self.pending.contains_key(&frame.stream) {
-            return Ok(Some((frame.stream, frame.kind, frame.payload)));
+            return Ok(Some((frame.stream, frame.ty, frame.payload)));
         }
 
         if let Some(existing) = self.pending.get(&frame.stream) {
-            if existing.kind != frame.kind {
+            if existing.ty != frame.ty {
                 self.remove_stream(frame.stream);
 
                 return Err(RemoteCoreError::Malformed(
@@ -226,7 +226,7 @@ impl FrameReassembler {
             .pending
             .entry(frame.stream)
             .or_insert_with(|| PartialMessage {
-                kind: frame.kind,
+                ty: frame.ty,
                 bytes: Vec::with_capacity(frame.payload.len()),
                 fragments: 0,
                 started_at_ms: now_ms,
@@ -249,7 +249,7 @@ impl FrameReassembler {
             .total_pending_bytes
             .saturating_sub(completed.bytes.len());
 
-        Ok(Some((frame.stream, completed.kind, completed.bytes)))
+        Ok(Some((frame.stream, completed.ty, completed.bytes)))
     }
 
     pub fn evict_expired_at_ms(&mut self, now_ms: u64) {
@@ -277,7 +277,7 @@ impl FrameReassembler {
     }
 }
 
-/// 24-byte binary transfer chunk header placed at the start of `FrameKind::BinaryChunk` payloads.
+/// 24-byte binary transfer chunk header placed at the start of `FrameType::BinaryChunk` payloads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BinaryChunkHeader {
     pub transfer_id: u64,
@@ -545,8 +545,8 @@ mod tests {
     #[test]
     fn fragmented_frame_roundtrip_and_interleaving() {
         let big = vec![0xab; MAX_FRAME_PAYLOAD * 2 + 123];
-        let ping_frames = encode_frames(0, FrameKind::Ping, &[]).unwrap();
-        let big_frames = encode_frames(0, FrameKind::ControlJson, &big).unwrap();
+        let ping_frames = encode_frames(0, FrameType::Ping, &[]).unwrap();
+        let big_frames = encode_frames(0, FrameType::ControlJson, &big).unwrap();
 
         assert_eq!(ping_frames.len(), 1);
         assert_eq!(big_frames.len(), 3);
@@ -567,7 +567,7 @@ mod tests {
         let completed = reassembler.push(f2, now).unwrap().unwrap();
 
         assert_eq!(completed.0, 0);
-        assert_eq!(completed.1, FrameKind::ControlJson);
+        assert_eq!(completed.1, FrameType::ControlJson);
         assert_eq!(completed.2, big);
     }
 

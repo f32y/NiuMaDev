@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 use nmd_protocol::quota::{
     ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus,
     ProviderQuotaUnavailableReason, QuotaExtraUsage, is_quota_supported_kind, merge_quota_windows,
@@ -43,7 +43,7 @@ pub const QUOTA_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Providers with a custom API endpoint configured are treated as non-subscription endpoints
 /// and excluded from subscription quota probing and display.
 pub fn is_subscription_quota_provider(provider: &ProviderConfig) -> bool {
-    is_quota_supported_kind(provider.kind()) && !provider_has_custom_endpoint(provider)
+    is_quota_supported_kind(provider.ty()) && !provider_has_custom_endpoint(provider)
 }
 
 fn is_disabled_snapshot(snapshot: Option<&ProviderQuotaSnapshot>) -> bool {
@@ -108,8 +108,8 @@ pub trait QuotaProbeBackend: Send + Sync + 'static {
         Box::pin(async move {
             let resolved = self.resolve_probe_env(provider.clone()).await?;
 
-            match provider.kind() {
-                ProviderKind::Antigravity => {
+            match provider.ty() {
+                ProviderType::Antigravity => {
                     let effective_timeout = timeout_duration.max(ANTIGRAVITY_QUOTA_PROBE_TIMEOUT);
 
                     let snapshot = probe_antigravity_quota(
@@ -127,7 +127,7 @@ pub trait QuotaProbeBackend: Send + Sync + 'static {
                         claude_scoped_names: None,
                     })
                 }
-                ProviderKind::Claude => {
+                ProviderType::Claude => {
                     if let Ok(Some(live)) = self
                         .read_active_claude_usage(provider.id.clone(), timeout_duration)
                         .await
@@ -159,7 +159,7 @@ pub trait QuotaProbeBackend: Send + Sync + 'static {
                         return Ok(QuotaProbeOutcome {
                             snapshot: ProviderQuotaSnapshot::unavailable(
                                 provider.id,
-                                ProviderKind::Claude,
+                                ProviderType::Claude,
                                 None,
                                 None,
                                 None,
@@ -183,7 +183,7 @@ pub trait QuotaProbeBackend: Send + Sync + 'static {
                         claude_scoped_names: Some(scoped),
                     })
                 }
-                ProviderKind::Codex => {
+                ProviderType::Codex => {
                     let binary_path = match &provider.options {
                         ProviderOptions::Codex(opts) => {
                             if opts.binary_path.trim().is_empty() {
@@ -199,7 +199,7 @@ pub trait QuotaProbeBackend: Send + Sync + 'static {
                         return Ok(QuotaProbeOutcome {
                             snapshot: ProviderQuotaSnapshot::unavailable(
                                 provider.id,
-                                ProviderKind::Codex,
+                                ProviderType::Codex,
                                 None,
                                 None,
                                 None,
@@ -527,7 +527,7 @@ impl QuotaActor {
         if !provider.enabled {
             return ProviderQuotaSnapshot::unavailable(
                 provider.id.clone(),
-                provider.kind(),
+                provider.ty(),
                 None,
                 None,
                 None,
@@ -536,7 +536,7 @@ impl QuotaActor {
             );
         }
 
-        ProviderQuotaSnapshot::idle(provider.id.clone(), provider.kind())
+        ProviderQuotaSnapshot::idle(provider.id.clone(), provider.ty())
     }
 
     fn build_ordered_quotas(&self) -> Vec<ProviderQuotaSnapshot> {
@@ -704,7 +704,7 @@ impl QuotaActor {
 
             let fetching_snapshot = ProviderQuotaSnapshot {
                 provider_id: provider.id.clone(),
-                kind: provider.kind(),
+                provider_type: provider.ty(),
                 status: ProviderQuotaStatus::Fetching,
                 source: cached.as_ref().and_then(|c| c.source),
                 plan_type: cached.as_ref().and_then(|c| c.plan_type.clone()),
@@ -831,7 +831,7 @@ impl QuotaActor {
 
                     let error_snapshot = ProviderQuotaSnapshot {
                         provider_id: provider_id.clone(),
-                        kind: provider.kind(),
+                        provider_type: provider.ty(),
                         status: ProviderQuotaStatus::Error,
                         source: if retain {
                             cached.and_then(|c| c.source)
@@ -919,7 +919,7 @@ impl QuotaActor {
                 rate_limit_info,
                 account,
             } => {
-                if provider.kind() != ProviderKind::Claude {
+                if provider.ty() != ProviderType::Claude {
                     return;
                 }
 
@@ -966,7 +966,7 @@ impl QuotaActor {
 
                 state.snapshot = Some(ProviderQuotaSnapshot {
                     provider_id,
-                    kind: ProviderKind::Claude,
+                    provider_type: ProviderType::Claude,
                     status: ProviderQuotaStatus::Ok,
                     source: Some(ProviderQuotaSource::Live),
                     plan_type: next_plan,
@@ -990,7 +990,7 @@ impl QuotaActor {
                 rate_limits,
                 account,
             } => {
-                if provider.kind() != ProviderKind::Codex {
+                if provider.ty() != ProviderType::Codex {
                     return;
                 }
 
@@ -1053,7 +1053,7 @@ impl QuotaActor {
 
                 state.snapshot = Some(ProviderQuotaSnapshot {
                     provider_id,
-                    kind: ProviderKind::Codex,
+                    provider_type: ProviderType::Codex,
                     status: ProviderQuotaStatus::Ok,
                     source: Some(ProviderQuotaSource::Live),
                     plan_type: next_plan,

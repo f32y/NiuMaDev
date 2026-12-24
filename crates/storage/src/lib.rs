@@ -2,7 +2,7 @@ pub use crate::database::{
     CoalesceKey, Database, DbRead, DbWrite, TemporaryWorkspacePurge, migrate_file_if_needed,
     normalize_workspace_path_key,
 };
-pub use crate::error::{DatabaseErrorKind, StorageError};
+pub use crate::error::{DatabaseErrorType, StorageError};
 pub use crate::migrations::CURRENT_SCHEMA_VERSION;
 
 pub mod blob_store;

@@ -37,7 +37,7 @@ mod tests {
     use base64::engine::general_purpose::STANDARD;
     use nmd_base::FieldPatch;
     use nmd_base::id::{ExternalChatId, ProviderId, WorkspaceId};
-    use nmd_protocol::chat::{ToolCallKind, ToolCallStatus, TranscriptItem};
+    use nmd_protocol::chat::{ToolCallStatus, ToolCallType, TranscriptItem};
     use nmd_protocol::workspace::{ChatLifecycle, ExternalChatSource, ExternalChatSyncState};
     use nmd_storage::Database;
     use nmd_storage::blob_store::BlobStore;
@@ -502,7 +502,7 @@ mod tests {
 
         match &stored_page.items[2] {
             TranscriptItem::ToolCall(tool) => {
-                assert_eq!(tool.tool_kind, ToolCallKind::Read);
+                assert_eq!(tool.tool_type, ToolCallType::Read);
                 assert_eq!(tool.status, ToolCallStatus::Completed);
                 assert_eq!(tool.output_text.as_deref(), Some("fn main() {}"));
             }
@@ -577,14 +577,14 @@ mod tests {
 
         // Deleting imported chat records tombstone and shows was_deleted on next scan.
         let del_chat_id = record.chat_id.clone();
-        let del_kind = record.provider_kind;
+        let del_kind = record.provider_type;
         let del_ext_id = record.external_chat_id.clone();
 
         db.write(move |db| {
             db.delete_chat(
                 &del_chat_id,
                 &ChatDeleteOptions {
-                    provider_kind: Some(del_kind),
+                    provider_type: Some(del_kind),
                     external_chat_id: Some(del_ext_id),
                     deleted_at_ms: Some(now_ms()),
                 },
@@ -625,7 +625,7 @@ mod tests {
         assert!(!reimported.already_existed);
         assert_eq!(reimported_rec.lifecycle, ChatLifecycle::Closed);
 
-        let check_kind = p_claude.kind();
+        let check_kind = p_claude.ty();
         let check_ext_id = deleted_cand.external_chat_id.clone();
 
         assert!(

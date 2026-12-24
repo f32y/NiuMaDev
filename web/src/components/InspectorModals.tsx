@@ -90,18 +90,18 @@ export function InspectorModals() {
             <div className="flex-1 overflow-auto font-mono text-xs">
               {computedDiff?.lines.map((line, idx) => {
                 const bg =
-                  line.kind === "added"
+                  line.lineType === "added"
                     ? "var(--nmd-diff-added-bg)"
-                    : line.kind === "deleted"
+                    : line.lineType === "deleted"
                       ? "var(--nmd-diff-deleted-bg)"
-                      : line.kind === "gap"
+                      : line.lineType === "gap"
                         ? "var(--nmd-fill)"
                         : "transparent";
 
                 const fg =
-                  line.kind === "added"
+                  line.lineType === "added"
                     ? "var(--nmd-diff-added-text)"
-                    : line.kind === "deleted"
+                    : line.lineType === "deleted"
                       ? "var(--nmd-diff-deleted-text)"
                       : "var(--nmd-ink)";
 
@@ -118,11 +118,11 @@ export function InspectorModals() {
                       {line.newLine ?? ""}
                     </span>
                     <span className="w-4 shrink-0 select-none">
-                      {line.kind === "added"
+                      {line.lineType === "added"
                         ? "+"
-                        : line.kind === "deleted"
+                        : line.lineType === "deleted"
                           ? "-"
-                          : line.kind === "gap"
+                          : line.lineType === "gap"
                             ? "…"
                             : " "}
                     </span>

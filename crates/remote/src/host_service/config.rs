@@ -113,8 +113,8 @@ impl RemoteHostService {
                     last_seen_at_ms: row.last_seen_at_ms,
                     connection_path,
                     active_connections,
-                    push_enabled: row.push_token.is_some() && !row.push_kinds.is_empty(),
-                    push_kinds: row.push_kinds,
+                    push_enabled: row.push_token.is_some() && !row.push_types.is_empty(),
+                    push_kinds: row.push_types,
                 }
             })
             .collect();

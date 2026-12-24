@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::transcript::{BlobRef, FileReference, TurnOutcome};
-use crate::provider::ProviderKind;
+use crate::provider::ProviderType;
 use crate::workspace::ExternalChatSource;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,7 +26,7 @@ pub struct PendingNativeFork {
     pub source_chat_id: String,
     pub source_external_chat_id: String,
     pub source_provider_id: String,
-    pub source_provider_kind: ProviderKind,
+    pub source_provider_type: ProviderType,
     pub source_total_items: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_last_item_id: Option<String>,
@@ -137,7 +137,7 @@ impl ConfigSelectOption {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ChatConfigOptionKind {
+pub enum ChatConfigOptionCategory {
     Mode,
     Model,
     ThoughtLevel,
@@ -145,9 +145,9 @@ pub enum ChatConfigOptionKind {
     Other,
 }
 
-impl ChatConfigOptionKind {
-    /// Infers semantic option kind from legacy `id` / `category` strings when `kind` was not
-    /// explicitly set (e.g. from older wire payloads or third-party ACP servers).
+impl ChatConfigOptionCategory {
+    /// Infers semantic option category from legacy `id` / `category` strings when
+    /// `option_category` was omitted by older payloads or third-party ACP servers.
     pub fn infer(id: &str, category: Option<&str>) -> Self {
         if id.eq_ignore_ascii_case("mode")
             || category.is_some_and(|cat| cat.eq_ignore_ascii_case("mode"))
@@ -184,7 +184,7 @@ pub struct ChatConfigOption {
     pub id: String,
     pub name: String,
     #[serde(default)]
-    pub kind: ChatConfigOptionKind,
+    pub option_category: ChatConfigOptionCategory,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -198,7 +198,7 @@ pub struct ChatConfigOption {
 
 impl ChatConfigOption {
     /// Builds a select-type `ChatConfigOption` with category defaulting to `id` and semantic
-    /// `kind` inferred from `id`.
+    /// `option_category` inferred from `id`.
     pub fn select(
         id: impl Into<String>,
         name: impl Into<String>,
@@ -206,13 +206,13 @@ impl ChatConfigOption {
         options: Vec<ConfigSelectOption>,
     ) -> Self {
         let id = id.into();
-        let kind = ChatConfigOptionKind::infer(&id, Some(&id));
+        let option_category = ChatConfigOptionCategory::infer(&id, Some(&id));
 
         Self {
             category: Some(id.clone()),
             id,
             name: name.into(),
-            kind,
+            option_category,
             description: None,
             option_type: ChatConfigOptionType::Select,
             current_value: current_value.into(),
@@ -220,27 +220,27 @@ impl ChatConfigOption {
         }
     }
 
-    /// Returns the semantic kind of this option, falling back to `id`/`category` inference when
-    /// deserialized from legacy payloads that omit `kind`.
-    pub fn effective_kind(&self) -> ChatConfigOptionKind {
-        if self.kind != ChatConfigOptionKind::Other {
-            self.kind
+    /// Returns the semantic category of this option, falling back to `id`/`category` inference
+    /// when deserialized from payloads that omit `option_category`.
+    pub fn effective_category(&self) -> ChatConfigOptionCategory {
+        if self.option_category != ChatConfigOptionCategory::Other {
+            self.option_category
         } else {
-            ChatConfigOptionKind::infer(&self.id, self.category.as_deref())
+            ChatConfigOptionCategory::infer(&self.id, self.category.as_deref())
         }
     }
 
     pub fn is_mode(&self) -> bool {
-        self.effective_kind() == ChatConfigOptionKind::Mode
+        self.effective_category() == ChatConfigOptionCategory::Mode
     }
 
     pub fn is_model(&self) -> bool {
-        self.effective_kind() == ChatConfigOptionKind::Model
+        self.effective_category() == ChatConfigOptionCategory::Model
     }
 
     /// Returns whether this config option represents the reasoning / thinking effort selector.
     pub fn is_thought_level(&self) -> bool {
-        self.effective_kind() == ChatConfigOptionKind::ThoughtLevel
+        self.effective_category() == ChatConfigOptionCategory::ThoughtLevel
     }
 }
 
@@ -328,7 +328,7 @@ pub fn settle_turn_plan_steps<'a>(
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum SlashCommandKind {
+pub enum SlashCommandType {
     #[default]
     Command,
     Skill,
@@ -340,7 +340,7 @@ pub struct SlashCommand {
     pub name: String,
     pub description: String,
     #[serde(default)]
-    pub kind: SlashCommandKind,
+    pub command_type: SlashCommandType,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub argument_hint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -352,7 +352,7 @@ impl SlashCommand {
         Self {
             name: name.into(),
             description: description.into(),
-            kind: SlashCommandKind::Command,
+            command_type: SlashCommandType::Command,
             argument_hint: None,
             path: None,
         }
@@ -366,7 +366,7 @@ impl SlashCommand {
         Self {
             name: name.into(),
             description: description.into(),
-            kind: SlashCommandKind::Skill,
+            command_type: SlashCommandType::Skill,
             argument_hint: None,
             path,
         }

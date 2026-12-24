@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 use nmd_protocol::quota::{
     ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus,
-    ProviderQuotaUnavailableReason, QuotaExtraUsage, QuotaWindow, QuotaWindowKind,
+    ProviderQuotaUnavailableReason, QuotaExtraUsage, QuotaWindow, QuotaWindowType,
     clamp_quota_percent, sort_quota_windows,
 };
 use nmd_storage::provider::{ProviderConfig, ProviderOptions};
@@ -37,7 +37,7 @@ pub struct ClaudeScopedLimitNames {
 
 struct StandardWindowSpec {
     key: &'static str,
-    kind: QuotaWindowKind,
+    ty: QuotaWindowType,
     label: &'static str,
     window_duration_mins: u32,
 }
@@ -45,31 +45,31 @@ struct StandardWindowSpec {
 const STANDARD_WINDOWS: &[StandardWindowSpec] = &[
     StandardWindowSpec {
         key: "five_hour",
-        kind: QuotaWindowKind::Session,
+        ty: QuotaWindowType::Session,
         label: "Session",
         window_duration_mins: SESSION_WINDOW_MINS,
     },
     StandardWindowSpec {
         key: "seven_day",
-        kind: QuotaWindowKind::Weekly,
+        ty: QuotaWindowType::Weekly,
         label: "Weekly",
         window_duration_mins: WEEK_WINDOW_MINS,
     },
     StandardWindowSpec {
         key: "seven_day_opus",
-        kind: QuotaWindowKind::Weekly,
+        ty: QuotaWindowType::Weekly,
         label: "Weekly · Opus",
         window_duration_mins: WEEK_WINDOW_MINS,
     },
     StandardWindowSpec {
         key: "seven_day_sonnet",
-        kind: QuotaWindowKind::Weekly,
+        ty: QuotaWindowType::Weekly,
         label: "Weekly · Sonnet",
         window_duration_mins: WEEK_WINDOW_MINS,
     },
     StandardWindowSpec {
         key: "seven_day_oauth_apps",
-        kind: QuotaWindowKind::Weekly,
+        ty: QuotaWindowType::Weekly,
         label: "Weekly · OAuth",
         window_duration_mins: WEEK_WINDOW_MINS,
     },
@@ -264,7 +264,7 @@ pub fn normalize_claude_usage_response(
         return (
             ProviderQuotaSnapshot::unavailable(
                 provider_id,
-                ProviderKind::Claude,
+                ProviderType::Claude,
                 Some(source),
                 plan_type,
                 email,
@@ -296,7 +296,7 @@ pub fn normalize_claude_usage_response(
         return (
             ProviderQuotaSnapshot::unavailable(
                 provider_id,
-                ProviderKind::Claude,
+                ProviderType::Claude,
                 Some(source),
                 plan_type,
                 email,
@@ -331,7 +331,7 @@ pub fn normalize_claude_usage_response(
 
         windows.push(QuotaWindow {
             id: spec.key.to_string(),
-            kind: spec.kind,
+            window_type: spec.ty,
             label: spec.label.to_string(),
             group: None,
             group_description: None,
@@ -378,7 +378,7 @@ pub fn normalize_claude_usage_response(
 
             windows.push(QuotaWindow {
                 id,
-                kind: QuotaWindowKind::Weekly,
+                window_type: QuotaWindowType::Weekly,
                 label: format!("Weekly · {display_name}"),
                 group: None,
                 group_description: None,
@@ -404,7 +404,7 @@ pub fn normalize_claude_usage_response(
 
     let snapshot = ProviderQuotaSnapshot {
         provider_id,
-        kind: ProviderKind::Claude,
+        provider_type: ProviderType::Claude,
         status: if has_data {
             ProviderQuotaStatus::Ok
         } else {
@@ -460,7 +460,7 @@ pub fn normalize_claude_rate_limit_event(
     if let Some(spec) = standard_window_spec(&limit_type) {
         return vec![QuotaWindow {
             id: limit_type,
-            kind: spec.kind,
+            window_type: spec.ty,
             label: spec.label.to_string(),
             group: None,
             group_description: None,
@@ -475,7 +475,7 @@ pub fn normalize_claude_rate_limit_event(
     {
         return vec![QuotaWindow {
             id: scoped_window_id(display_name),
-            kind: QuotaWindowKind::Weekly,
+            window_type: QuotaWindowType::Weekly,
             label: format!("Weekly · {display_name}"),
             group: None,
             group_description: None,

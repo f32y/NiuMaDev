@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use nmd_base::FieldPatch;
 use nmd_base::id::{SubagentId, ToolCallId};
-use nmd_protocol::chat::{SubagentStatus, ToolCallKind, ToolCallStatus};
+use nmd_protocol::chat::{SubagentStatus, ToolCallStatus, ToolCallType};
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
@@ -14,7 +14,7 @@ use super::{CodexClientState, CodexCompactionSource, MAX_COMMAND_OUTPUT_TAIL_BYT
 use crate::agent_client::{
     ClientEvent, LiveRateLimitEvent, PermissionDecision, PromptOutcome, PromptStopReason,
     QuestionDecision, SubagentDelta, ToolCallUpdateData, TranscriptEvent, TranscriptTarget,
-    TurnCheckpointKind, UrlDecision, emit_transcript_event, extract_inline_images_from_value,
+    TurnCheckpointType, UrlDecision, emit_transcript_event, extract_inline_images_from_value,
     normalize_chat_title,
 };
 use crate::codex::normalize::{
@@ -249,7 +249,7 @@ pub(super) fn handle_codex_item_notification(
                     TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
                         tool_call_id: ToolCallId::from(item_id),
                         name: Some("commandExecution".to_string()),
-                        tool_kind: Some(ToolCallKind::Execute),
+                        tool_type: Some(ToolCallType::Execute),
                         status: Some(ToolCallStatus::InProgress),
                         output_text: Some(updated_tail),
                         ..ToolCallUpdateData::default()
@@ -526,7 +526,7 @@ pub(super) fn handle_notification(
 
             if let Some(ref tid) = turn_id {
                 let _ = events_tx.send(ClientEvent::TurnCheckpointRecorded {
-                    kind: TurnCheckpointKind::RemoteTurn,
+                    ty: TurnCheckpointType::RemoteTurn,
                     id: tid.clone(),
                 });
             }
@@ -1000,7 +1000,7 @@ pub(super) fn handle_server_request(
         CodexNormalizedServerRequest::Permission {
             mut prompt,
             decision_map,
-            kind,
+            ty,
         } => {
             prompt.subagent_id = attributed_subagent;
 
@@ -1012,7 +1012,7 @@ pub(super) fn handle_server_request(
                 |responder| ClientEvent::PermissionRequested { prompt, responder },
                 PermissionDecision::Cancelled,
                 move |decision| {
-                    let payload = build_codex_approval_response(decision, &decision_map, &kind);
+                    let payload = build_codex_approval_response(decision, &decision_map, &ty);
                     let _ = responder.respond_ok(payload);
                 },
             );

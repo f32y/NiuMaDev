@@ -7,7 +7,7 @@ use nmd_base::format::format_elapsed_duration_ms;
 use nmd_base::utils::safe_markdown_fence as safe_fence;
 use nmd_chat_core::{format_async_question_reply_display, parse_async_question_reply_message};
 use nmd_protocol::chat::{
-    NoticeKind, NoticeLevel, QuestionAnswerOutcome, SubagentItem, SubagentStatus, ToolCallItem,
+    NoticeLevel, NoticeType, QuestionAnswerOutcome, SubagentItem, SubagentStatus, ToolCallItem,
     ToolCallStatus, TranscriptItem,
 };
 
@@ -262,7 +262,7 @@ pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptIte
                 }
             }
             TranscriptItem::Notice(notice) => {
-                if notice.notice_kind == NoticeKind::ContextCompacted {
+                if notice.notice_type == NoticeType::ContextCompacted {
                     current_turn = Some(notice.turn);
                     wrote_any_item = true;
 
@@ -532,10 +532,10 @@ fn append_subagent_markdown(out: &mut String, sub: &SubagentItem) {
 mod tests {
     use nmd_base::id::{BlobId, SubagentId, ToolCallId, TranscriptItemId};
     use nmd_protocol::chat::{
-        AssistantMessageItem, BlobRef, FileReference, FileReferenceKind, NoticeItem, NoticeKind,
-        NoticeLevel, QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
-        QuestionAnswerRequestKind, SubagentItem, SubagentStatus, SubagentSummary, ThoughtItem,
-        ToolCallItem, ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation,
+        AssistantMessageItem, BlobRef, FileReference, FileReferenceType, NoticeItem, NoticeLevel,
+        NoticeType, QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
+        QuestionAnswerRequestType, SubagentItem, SubagentStatus, SubagentSummary, ThoughtItem,
+        ToolCallItem, ToolCallStatus, ToolCallType, ToolDiff, ToolDiffChangeType, ToolLocation,
         TranscriptItem, UserMessageItem,
     };
 
@@ -581,7 +581,7 @@ mod tests {
                 references: Some(vec![FileReference {
                     relative_path: "src/login.rs".to_string(),
                     absolute_path: "/tmp/src/login.rs".to_string(),
-                    kind: FileReferenceKind::File,
+                    reference_type: FileReferenceType::File,
                 }]),
                 created_at_ms: 1_000,
             })),
@@ -598,7 +598,7 @@ mod tests {
                 tool_call_id: ToolCallId::from("call-1"),
                 name: "edit".to_string(),
                 title: "Edit <login.rs>".to_string(),
-                tool_kind: ToolCallKind::Edit,
+                tool_type: ToolCallType::Edit,
                 status: ToolCallStatus::Completed,
                 locations: vec![ToolLocation {
                     path: "src/login.rs".to_string(),
@@ -608,7 +608,7 @@ mod tests {
                     path: "src/login.rs".to_string(),
                     old_text: Some("let ok = false;\n".to_string()),
                     new_text: "let ok = true;\n".to_string(),
-                    change_kind: Some(ToolDiffChangeKind::Edited),
+                    change_type: Some(ToolDiffChangeType::Edited),
                     truncated: None,
                     precomputed: None,
                 }]),
@@ -631,7 +631,7 @@ mod tests {
             TranscriptItem::QuestionAnswer(Box::new(QuestionAnswerItem {
                 id: TranscriptItemId::from("qa1"),
                 turn: 2,
-                request_kind: QuestionAnswerRequestKind::Form,
+                request_type: QuestionAnswerRequestType::Form,
                 title: Some("Deploy Target".to_string()),
                 entries: vec![QuestionAnswerReceiptEntry {
                     question: "Environment".to_string(),
@@ -649,7 +649,7 @@ mod tests {
                 id: TranscriptItemId::from("n1"),
                 turn: 2,
                 level: NoticeLevel::Warning,
-                notice_kind: NoticeKind::General,
+                notice_type: NoticeType::General,
                 message: "Rate limit approaching".to_string(),
                 created_at_ms: 1_500,
             })),

@@ -9,7 +9,7 @@ use nmd_protocol::chat::{
     ViewCursor, ViewSlots, classify_chat_feed_bucket, derive_view_slots_activity,
     question_prompt_title,
 };
-use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
+use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_remote_core::protocol::{
     REMOTE_PROTOCOL_MAJOR, RemoteChatSummary, RemoteError, RemoteErrorCode, RemoteFeedBlocker,
     RemoteFeedBucket, RemoteFeedEntry, RemoteHostHello, RemoteHostInfo, RemoteProviderSummary,
@@ -107,11 +107,11 @@ impl RemoteHostService {
             .unwrap_or_default()
             .into_iter()
             .map(|p| {
-                let kind = p.kind();
+                let ty = p.ty();
 
                 RemoteProviderSummary {
                     id: p.id,
-                    kind,
+                    provider_type: ty,
                     name: p.name,
                     icon: if p.icon.trim().is_empty() {
                         None
@@ -131,7 +131,7 @@ impl RemoteHostService {
             .runtime
             .list_chats(&ChatListFilter {
                 include_archived: true,
-                chat_kind: Some(ChatKind::Main),
+                chat_type: Some(ChatType::Main),
                 ..ChatListFilter::default()
             })
             .await
@@ -157,7 +157,7 @@ impl RemoteHostService {
         let provider_id = record
             .provider_id
             .clone()
-            .unwrap_or_else(|| ProviderId::from(record.provider_kind.as_str()));
+            .unwrap_or_else(|| ProviderId::from(record.provider_type.as_str()));
 
         let mut phase = if record.hibernated {
             ChatPhase::Idle
@@ -212,7 +212,7 @@ impl RemoteHostService {
             title: record.title,
             custom_title: record.custom_title,
             lifecycle: record.lifecycle,
-            kind: record.chat_kind,
+            chat_type: record.chat_type,
             parent_chat_id: record.parent_chat_id,
             phase,
             is_hibernated,
@@ -322,7 +322,7 @@ impl RemoteHostService {
         if let Some(perm) = slots.pending_permissions.first() {
             return Some(RemoteFeedBlocker::Permission {
                 request_id: perm.permission_request_id.clone(),
-                tool_name: format!("{:?}", perm.tool_kind).to_ascii_lowercase(),
+                tool_name: format!("{:?}", perm.tool_type).to_ascii_lowercase(),
                 title: perm.title.clone(),
                 options: perm.options.clone(),
             });

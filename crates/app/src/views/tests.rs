@@ -45,22 +45,22 @@ use nmd_chat_ui::{
 use nmd_i18n::{ActiveLocale, ResolvedLocale};
 use nmd_protocol::chat::{
     AssistantMessageItem, ChatBackendMeta, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot,
-    ConfigSelectOption, ContextUsage, FileReference, FileReferenceKind, PermissionOption,
-    PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
-    QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource, QueuedPromptItem,
-    SlashCommand, SubagentOperation, SubagentStatus, SubagentStopOutcome, ToolCallKind,
-    ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation, TranscriptItem, TurnOutcome,
+    ConfigSelectOption, ContextUsage, FileReference, FileReferenceType, PermissionOption,
+    PermissionOptionType, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
+    QuestionFieldType, QuestionOption, QuestionPrompt, QuestionPromptSource, QueuedPromptItem,
+    SlashCommand, SubagentOperation, SubagentStatus, SubagentStopOutcome, ToolCallStatus,
+    ToolCallType, ToolDiff, ToolDiffChangeType, ToolLocation, TranscriptItem, TurnOutcome,
     TurnStatusItem, UrlPrompt, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
 };
 use nmd_protocol::provider::{
-    DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderKind,
+    DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderType,
 };
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit, UpdateChannel};
 use nmd_protocol::terminal::{
     TerminalPreferencesPatch, TerminalProfile, TerminalProfileIcon, TerminalProfileSource,
 };
 use nmd_protocol::trust::{WorkspaceTrustPolicy, WorkspaceTrustPrepareResult};
-use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
+use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_storage::Database;
 use nmd_storage::mcp::{
     McpManagedLaunch, McpServerConfig, McpServerScope, McpSharedIdleShutdown, McpTransportConfig,
@@ -119,7 +119,7 @@ use crate::shortcuts::{
     resolve_shortcut_for_os, shortcut_display_label,
 };
 use crate::update::{
-    AppUpdateStatus, PRE_DOWNLOAD_REFRESH_MAX_AGE, UpdateErrorKind, UpdaterController,
+    AppUpdateStatus, PRE_DOWNLOAD_REFRESH_MAX_AGE, UpdateErrorType, UpdaterController,
     UpdaterRuntimeConfig,
 };
 use crate::views::MainView;
@@ -449,7 +449,7 @@ async fn background_chat_phase_update_isolates_topbar_and_active_workspace_view(
 async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_complete(
     cx: &mut TestAppContext,
 ) {
-    use crate::notifications::{DesktopNotification, DesktopNotificationKind};
+    use crate::notifications::{DesktopNotification, DesktopNotificationType};
 
     init_test_app(cx);
 
@@ -517,7 +517,7 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
         let notes = captured.lock();
 
         assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0].kind, DesktopNotificationKind::ApprovalNeeded);
+        assert_eq!(notes[0].ty, DesktopNotificationType::ApprovalNeeded);
         assert!(notes[0].body.contains("Background Job"));
     }
 
@@ -534,9 +534,9 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
         let notes = captured.lock();
 
         assert_eq!(notes.len(), 3);
-        assert_eq!(notes[1].kind, DesktopNotificationKind::TurnComplete);
+        assert_eq!(notes[1].ty, DesktopNotificationType::TurnComplete);
         assert!(notes[1].body.contains("Foreground Chat"));
-        assert_eq!(notes[2].kind, DesktopNotificationKind::TurnComplete);
+        assert_eq!(notes[2].ty, DesktopNotificationType::TurnComplete);
         assert!(notes[2].body.contains("Background Job"));
     }
 
@@ -615,7 +615,7 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
 #[gpui::test]
 async fn desktop_notifications_toggle_harness_output_preview_detail(cx: &mut TestAppContext) {
     use crate::app_state::ChatActivitySummary;
-    use crate::notifications::{DesktopNotification, DesktopNotificationKind};
+    use crate::notifications::{DesktopNotification, DesktopNotificationType};
 
     init_test_app(cx);
 
@@ -689,10 +689,10 @@ async fn desktop_notifications_toggle_harness_output_preview_detail(cx: &mut Tes
         let notes = captured.lock();
 
         assert_eq!(notes.len(), 2);
-        assert_eq!(notes[0].kind, DesktopNotificationKind::ApprovalNeeded);
+        assert_eq!(notes[0].ty, DesktopNotificationType::ApprovalNeeded);
         assert!(notes[0].title.contains("Refactor Task"));
         assert_eq!(notes[0].body, "Run cargo test");
-        assert_eq!(notes[1].kind, DesktopNotificationKind::TurnComplete);
+        assert_eq!(notes[1].ty, DesktopNotificationType::TurnComplete);
         assert!(notes[1].title.contains("Refactor Task"));
         assert_eq!(notes[1].body, "OK, all checks passed.");
     }
@@ -711,10 +711,10 @@ async fn desktop_notifications_toggle_harness_output_preview_detail(cx: &mut Tes
         let notes = captured.lock();
 
         assert_eq!(notes.len(), 2);
-        assert_eq!(notes[0].kind, DesktopNotificationKind::ApprovalNeeded);
+        assert_eq!(notes[0].ty, DesktopNotificationType::ApprovalNeeded);
         assert!(!notes[0].body.contains("Run cargo test"));
         assert!(notes[0].body.contains("Refactor Task"));
-        assert_eq!(notes[1].kind, DesktopNotificationKind::TurnComplete);
+        assert_eq!(notes[1].ty, DesktopNotificationType::TurnComplete);
         assert!(!notes[1].body.contains("OK, all checks passed."));
         assert!(notes[1].body.contains("Refactor Task"));
     }
@@ -1140,7 +1140,7 @@ async fn find_in_chat_shortcut_opens_find_bar_and_loads_earlier_history_matches(
                 chat_id: chat_id.clone(),
                 workspace_id: ws_id,
                 provider_id: None,
-                provider_kind: ProviderKind::Claude,
+                provider_type: ProviderType::Claude,
                 external_chat_id: ExternalChatId::from("ext-find-long"),
                 cwd: "/tmp/find-chat-repo".to_string(),
                 title: "Long Find Chat".to_string(),
@@ -1148,7 +1148,7 @@ async fn find_in_chat_shortcut_opens_find_bar_and_loads_earlier_history_matches(
                 lifecycle: ChatLifecycle::Open,
                 hibernated: false,
                 pinned: false,
-                chat_kind: ChatKind::Main,
+                chat_type: ChatType::Main,
                 parent_chat_id: None,
                 forked_from_turn: None,
                 forked_from_item_id: None,
@@ -2055,7 +2055,7 @@ impl TestAgentClient for MockStreamingClient {
                 tool_call_id: tool_id.clone(),
                 name: "edit_file".to_string(),
                 title: "Edit src/lib.rs".to_string(),
-                tool_kind: ToolCallKind::Edit,
+                tool_kind: ToolCallType::Edit,
                 status: ToolCallStatus::InProgress,
                 locations: vec![ToolLocation {
                     path: "src/lib.rs".to_string(),
@@ -2071,7 +2071,7 @@ impl TestAgentClient for MockStreamingClient {
                     path: "src/lib.rs".to_string(),
                     old_text: Some("pub fn old() {}\n".to_string()),
                     new_text: "pub fn updated() {}\npub fn added() {}\n".to_string(),
-                    change_kind: Some(ToolDiffChangeKind::Edited),
+                    change_type: Some(ToolDiffChangeType::Edited),
                     truncated: None,
                     precomputed: None,
                 }],
@@ -2367,7 +2367,7 @@ impl TestAgentClient for MockInteractiveClient {
                 tool_call_id: ToolCallId::from("tc-perm-1"),
                 name: "run_command".to_string(),
                 title: "ls -la".to_string(),
-                tool_kind: ToolCallKind::Execute,
+                tool_kind: ToolCallType::Execute,
                 status: ToolCallStatus::InProgress,
                 locations: Vec::new(),
                 input_text: None,
@@ -2381,20 +2381,20 @@ impl TestAgentClient for MockInteractiveClient {
                     permission_request_id: "perm-req-1".to_string(),
                     tool_call_id: ToolCallId::from("tc-perm-1"),
                     title: "Run ls -la".to_string(),
-                    tool_kind: ToolCallKind::Execute,
+                    tool_type: ToolCallType::Execute,
                     is_question: false,
                     raw_input_preview: Some("ls -la".to_string()),
                     options: vec![
                         PermissionOption {
                             option_id: "allow_once".to_string(),
                             name: "Allow once".to_string(),
-                            kind: PermissionOptionKind::AllowOnce,
+                            option_type: PermissionOptionType::AllowOnce,
                             warning: None,
                         },
                         PermissionOption {
                             option_id: "reject_once".to_string(),
                             name: "Deny".to_string(),
-                            kind: PermissionOptionKind::RejectOnce,
+                            option_type: PermissionOptionType::RejectOnce,
                             warning: None,
                         },
                     ],
@@ -2424,7 +2424,7 @@ impl TestAgentClient for MockInteractiveClient {
                         id: "target".to_string(),
                         header: Some("Target".to_string()),
                         prompt: "Select environment".to_string(),
-                        input_kind: QuestionFieldKind::SingleSelect,
+                        input_type: QuestionFieldType::SingleSelect,
                         options: vec![
                             QuestionOption {
                                 id: "staging".to_string(),
@@ -2965,7 +2965,7 @@ async fn workspace_trust_modal_prompts_for_repo_scripts_and_persists_approval(
     let mut codex_provider = store
         .read_with(visual_cx, |store, _| store.providers().to_vec())
         .into_iter()
-        .find(|p| p.kind() == ProviderKind::Codex)
+        .find(|p| p.ty() == ProviderType::Codex)
         .expect("builtin codex provider");
 
     if let ProviderOptions::Codex(ref mut opts) = codex_provider.options {
@@ -3477,7 +3477,7 @@ async fn composer_toolbar_positions_mode_left_and_model_with_effort_radio_group_
             ComposerSessionState::from_slots(
                 Some(ws.clone()),
                 provider_id.clone(),
-                ProviderKind::Antigravity,
+                ProviderType::Antigravity,
                 true,
                 &base_slots,
                 false,
@@ -3600,7 +3600,7 @@ async fn composer_toolbar_positions_mode_left_and_model_with_effort_radio_group_
             ComposerSessionState::from_slots(
                 Some(ws),
                 provider_id,
-                ProviderKind::Antigravity,
+                ProviderType::Antigravity,
                 true,
                 &no_effort_slots,
                 false,
@@ -4916,7 +4916,7 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
         .expect("custom provider survived restart");
 
     assert_eq!(persisted_gemini.name, "My Gemini");
-    assert_eq!(persisted_gemini.kind(), ProviderKind::Acp);
+    assert_eq!(persisted_gemini.ty(), ProviderType::Acp);
 
     let persisted_key = persisted_gemini
         .env
@@ -5567,7 +5567,7 @@ async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
 ) {
     use nmd_base::id::ToolCallId;
     use nmd_chat_ui::clear_image_cache;
-    use nmd_protocol::chat::{AssistantMessageItem, ToolCallItem, ToolCallKind, ToolCallStatus};
+    use nmd_protocol::chat::{AssistantMessageItem, ToolCallItem, ToolCallStatus, ToolCallType};
 
     init_test_app(cx);
 
@@ -5666,7 +5666,7 @@ async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
                 tool_call_id: ToolCallId::from("call-shot"),
                 name: "screenshot".to_string(),
                 title: "Capture screenshot".to_string(),
-                tool_kind: ToolCallKind::Other,
+                tool_type: ToolCallType::Other,
                 status: ToolCallStatus::Completed,
                 input_text: None,
                 output_text: None,
@@ -6636,7 +6636,7 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
         let client: SharedAgentClient = Arc::new(MockRewindClient {
             events_tx,
             rewinds: Arc::clone(&rewinds_for_factory),
-            supports_rewind: request.provider.kind() == ProviderKind::Claude,
+            supports_rewind: request.provider.ty() == ProviderType::Claude,
         });
 
         Ok((client, rx))
@@ -6664,13 +6664,13 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
 
     let claude_provider = providers
         .iter()
-        .find(|p| p.kind() == ProviderKind::Claude)
+        .find(|p| p.ty() == ProviderType::Claude)
         .cloned()
         .expect("builtin claude provider");
 
     let acp_provider = providers
         .iter()
-        .find(|p| p.kind() == ProviderKind::Antigravity)
+        .find(|p| p.ty() == ProviderType::Antigravity)
         .cloned()
         .expect("builtin antigravity provider");
 
@@ -7542,7 +7542,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         sort_order: 0,
     };
 
-    let claude_guidance = resolve_auth_guidance(Some(&claude), Some(ProviderKind::Claude));
+    let claude_guidance = resolve_auth_guidance(Some(&claude), Some(ProviderType::Claude));
 
     assert_eq!(claude_guidance.provider_name, "Claude Code");
     assert_eq!(
@@ -7562,7 +7562,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         custom_api: None,
     });
 
-    let custom_guidance = resolve_auth_guidance(Some(&custom_claude), Some(ProviderKind::Claude));
+    let custom_guidance = resolve_auth_guidance(Some(&custom_claude), Some(ProviderType::Claude));
 
     assert_eq!(
         custom_guidance.login_command.as_deref(),
@@ -7590,7 +7590,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         sort_order: 1,
     };
 
-    let codex_guidance = resolve_auth_guidance(Some(&codex), Some(ProviderKind::Codex));
+    let codex_guidance = resolve_auth_guidance(Some(&codex), Some(ProviderType::Codex));
 
     assert_eq!(codex_guidance.login_command.as_deref(), Some("codex login"));
     assert_eq!(codex_guidance.env_var_hint, Some("OPENAI_API_KEY"));
@@ -7616,7 +7616,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         sort_order: 2,
     };
 
-    let dsh_guidance = resolve_auth_guidance(Some(&dsh), Some(ProviderKind::Dsh));
+    let dsh_guidance = resolve_auth_guidance(Some(&dsh), Some(ProviderType::Dsh));
 
     assert_eq!(dsh_guidance.login_command, None);
     assert_eq!(dsh_guidance.env_var_hint, Some("DEEPSEEK_API_KEY"));
@@ -7642,7 +7642,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         sort_order: 3,
     };
 
-    let agy_guidance = resolve_auth_guidance(Some(&antigravity), Some(ProviderKind::Antigravity));
+    let agy_guidance = resolve_auth_guidance(Some(&antigravity), Some(ProviderType::Antigravity));
 
     assert_eq!(agy_guidance.provider_name, "Antigravity");
     assert_eq!(agy_guidance.login_command, None);
@@ -7672,7 +7672,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         sort_order: 4,
     };
 
-    let acp_guidance = resolve_auth_guidance(Some(&acp), Some(ProviderKind::Acp));
+    let acp_guidance = resolve_auth_guidance(Some(&acp), Some(ProviderType::Acp));
 
     assert_eq!(acp_guidance.provider_name, "Gemini CLI");
     assert_eq!(acp_guidance.login_command, None);
@@ -7680,7 +7680,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
 
     let error_session = ComposerSessionState {
         provider_id: Some(claude.id.clone()),
-        provider_kind: Some(ProviderKind::Claude),
+        provider_type: Some(ProviderType::Claude),
         phase: ChatPhase::Error,
         last_error: Some("401 unauthorized".to_string()),
         ..ComposerSessionState::default()
@@ -9809,7 +9809,7 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
                 chat_id: ChatId::from("chat-legacy-untitled"),
                 workspace_id: ws.id.clone(),
                 provider_id: None,
-                provider_kind: ProviderKind::Antigravity,
+                provider_type: ProviderType::Antigravity,
                 external_chat_id: ExternalChatId::from("ext-legacy-untitled"),
                 cwd: ws_path_seed,
                 title: String::new(),
@@ -9817,7 +9817,7 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
                 lifecycle: ChatLifecycle::Open,
                 hibernated: false,
                 pinned: false,
-                chat_kind: ChatKind::Main,
+                chat_type: ChatType::Main,
                 parent_chat_id: None,
                 forked_from_turn: None,
                 forked_from_item_id: None,
@@ -10727,7 +10727,7 @@ impl TestAgentClient for MockWizardAndStackClient {
                             id: "env".to_string(),
                             header: Some("Target".to_string()),
                             prompt: "Deploy to **staging** or `prod`?".to_string(),
-                            input_kind: QuestionFieldKind::SingleSelect,
+                            input_type: QuestionFieldType::SingleSelect,
                             options: vec![
                                 QuestionOption {
                                     id: "staging".to_string(),
@@ -10755,7 +10755,7 @@ impl TestAgentClient for MockWizardAndStackClient {
                             id: "confirm".to_string(),
                             header: Some("Confirm".to_string()),
                             prompt: "Run smoke checks after rollout?".to_string(),
-                            input_kind: QuestionFieldKind::Boolean,
+                            input_type: QuestionFieldType::Boolean,
                             options: Vec::new(),
                             required: true,
                             allow_other: false,
@@ -10770,7 +10770,7 @@ impl TestAgentClient for MockWizardAndStackClient {
                             id: "retries".to_string(),
                             header: Some("Retries".to_string()),
                             prompt: "Optional retry count".to_string(),
-                            input_kind: QuestionFieldKind::Integer,
+                            input_type: QuestionFieldType::Integer,
                             options: Vec::new(),
                             required: false,
                             allow_other: false,
@@ -10785,7 +10785,7 @@ impl TestAgentClient for MockWizardAndStackClient {
                             id: "checks".to_string(),
                             header: Some("Checks".to_string()),
                             prompt: "Pick exactly two verification steps".to_string(),
-                            input_kind: QuestionFieldKind::MultiSelect,
+                            input_type: QuestionFieldType::MultiSelect,
                             options: vec![
                                 QuestionOption {
                                     id: "lint".to_string(),
@@ -10837,13 +10837,13 @@ impl TestAgentClient for MockWizardAndStackClient {
                     permission_request_id: "perm-stack-1".to_string(),
                     tool_call_id: ToolCallId::from("tc-stack-1"),
                     title: "Run cargo test".to_string(),
-                    tool_kind: ToolCallKind::Execute,
+                    tool_type: ToolCallType::Execute,
                     is_question: false,
                     raw_input_preview: Some("cargo test".to_string()),
                     options: vec![PermissionOption {
                         option_id: "allow_a".to_string(),
                         name: "Allow A".to_string(),
-                        kind: PermissionOptionKind::AllowOnce,
+                        option_type: PermissionOptionType::AllowOnce,
                         warning: Some("Runs local build scripts".to_string()),
                     }],
                     subagent_id: None,
@@ -10858,13 +10858,13 @@ impl TestAgentClient for MockWizardAndStackClient {
                     permission_request_id: "perm-stack-2".to_string(),
                     tool_call_id: ToolCallId::from("tc-stack-2"),
                     title: "Proceed with cleanup?".to_string(),
-                    tool_kind: ToolCallKind::Other,
+                    tool_type: ToolCallType::Other,
                     is_question: true,
                     raw_input_preview: None,
                     options: vec![PermissionOption {
                         option_id: "allow_b".to_string(),
                         name: "Proceed".to_string(),
-                        kind: PermissionOptionKind::AllowOnce,
+                        option_type: PermissionOptionType::AllowOnce,
                         warning: None,
                     }],
                     subagent_id: None,
@@ -11868,7 +11868,7 @@ async fn composer_supports_images_false_blocks_images_but_allows_file_references
             ComposerSessionState::from_slots(
                 Some(ws),
                 provider_id,
-                ProviderKind::Acp,
+                ProviderType::Acp,
                 true,
                 &slots,
                 false,
@@ -12055,7 +12055,7 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
             ComposerSessionState::from_slots(
                 Some(ws.clone()),
                 provider_id.clone(),
-                ProviderKind::Claude,
+                ProviderType::Claude,
                 true,
                 &slots,
                 false,
@@ -12150,7 +12150,7 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
             ComposerSessionState::from_slots(
                 Some(ws),
                 provider_id,
-                ProviderKind::Claude,
+                ProviderType::Claude,
                 true,
                 &short_slots,
                 false,
@@ -12291,7 +12291,7 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
             ComposerSessionState::from_slots(
                 Some(ws.clone()),
                 provider_id.clone(),
-                ProviderKind::Claude,
+                ProviderType::Claude,
                 true,
                 &slots,
                 false,
@@ -12419,7 +12419,7 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
             ComposerSessionState::from_slots(
                 Some(ws.clone()),
                 provider_id,
-                ProviderKind::Claude,
+                ProviderType::Claude,
                 true,
                 &slots,
                 false,
@@ -12678,7 +12678,7 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
             ComposerSessionState::from_slots(
                 Some(ws.clone()),
                 provider_id.clone(),
-                ProviderKind::Claude,
+                ProviderType::Claude,
                 true,
                 &expired_slots,
                 false,
@@ -15720,8 +15720,8 @@ async fn updater_non_writable_install_dir_prompts_manual_download_and_can_dismis
         AppUpdateStatus::Error
     );
     assert_eq!(
-        updater.read_with(visual_cx, |c, _| c.error_kind()),
-        Some(UpdateErrorKind::NotWritable)
+        updater.read_with(visual_cx, |c, _| c.error_type()),
+        Some(UpdateErrorType::NotWritable)
     );
     assert!(
         visual_cx
@@ -16543,7 +16543,7 @@ async fn composer_isolates_draft_state_per_chat_tab_and_prunes_closed_tabs(
             FileReference {
                 relative_path: "src/main.rs".to_string(),
                 absolute_path: "/tmp/draft-iso-repo/src/main.rs".to_string(),
-                kind: FileReferenceKind::File,
+                reference_type: FileReferenceType::File,
             },
             Some(window),
             cx,
@@ -18137,7 +18137,7 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
             permission_request_id: "perm-grand-1".to_string(),
             tool_call_id: ToolCallId::from("tc-grand-1"),
             title: "Run cargo test".to_string(),
-            tool_kind: ToolCallKind::Execute,
+            tool_type: ToolCallType::Execute,
             raw_input_preview: Some("cargo test".to_string()),
             is_question: false,
             subagent_id: Some(SubagentId::from("grand-1")),
@@ -18145,7 +18145,7 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
             options: vec![PermissionOption {
                 option_id: "allow".to_string(),
                 name: "Allow".to_string(),
-                kind: PermissionOptionKind::AllowOnce,
+                option_type: PermissionOptionType::AllowOnce,
                 warning: None,
             }],
             mcp_target: None,
@@ -18315,7 +18315,7 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
 async fn background_subagent_approval_notification_includes_subagent_label_prefix(
     cx: &mut TestAppContext,
 ) {
-    use crate::notifications::{DesktopNotification, DesktopNotificationKind};
+    use crate::notifications::{DesktopNotification, DesktopNotificationType};
 
     init_test_app(cx);
 
@@ -18371,7 +18371,7 @@ async fn background_subagent_approval_notification_includes_subagent_label_prefi
     let notes = captured.lock().clone();
 
     assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].kind, DesktopNotificationKind::ApprovalNeeded);
+    assert_eq!(notes[0].ty, DesktopNotificationType::ApprovalNeeded);
     assert!(
         notes[0].body.starts_with("[Codebase Explorer] "),
         "subagent approval notification body must include [subagent_label] prefix, got: {}",
@@ -18961,16 +18961,18 @@ async fn composer_clipboard_paste_images_files_limit_and_generation_guard(cx: &m
     let refs = composer.read_with(visual_cx, |c, _| c.references().to_vec());
 
     assert!(
-        refs.iter()
-            .any(|r| r.relative_path == "diagram.svg" && r.kind == FileReferenceKind::File)
+        refs.iter().any(
+            |r| r.relative_path == "diagram.svg" && r.reference_type == FileReferenceType::File
+        )
     );
     assert!(
         refs.iter()
-            .any(|r| r.relative_path == "notes.rs" && r.kind == FileReferenceKind::File)
+            .any(|r| r.relative_path == "notes.rs" && r.reference_type == FileReferenceType::File)
     );
     assert!(
         refs.iter()
-            .any(|r| r.relative_path == "docs_dir" && r.kind == FileReferenceKind::Directory)
+            .any(|r| r.relative_path == "docs_dir"
+                && r.reference_type == FileReferenceType::Directory)
     );
 
     // 3. Plain text paste still inserts into the textarea normally.
@@ -19235,7 +19237,7 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
         .read_with(visual_cx, |s, _| {
             s.providers()
                 .iter()
-                .find(|p| p.kind() == ProviderKind::Antigravity)
+                .find(|p| p.ty() == ProviderType::Antigravity)
                 .map(|p| p.id.clone())
         })
         .expect("builtin antigravity provider");
@@ -21398,8 +21400,8 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
             request: ClientSpawnRequest,
         ) -> BoxFuture<'_, Result<Vec<DiscoveredProviderModel>, ChatError>> {
             Box::pin(async move {
-                match request.provider.kind() {
-                    ProviderKind::Claude => Ok(vec![
+                match request.provider.ty() {
+                    ProviderType::Claude => Ok(vec![
                         DiscoveredProviderModel {
                             slug: "claude-sonnet-4".to_string(),
                             name: "Claude Sonnet 4".to_string(),
@@ -21415,14 +21417,14 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
                             options: None,
                         },
                     ]),
-                    ProviderKind::Acp => Ok(vec![DiscoveredProviderModel {
+                    ProviderType::Acp => Ok(vec![DiscoveredProviderModel {
                         slug: "gemini-2.5-pro".to_string(),
                         name: "Gemini 2.5 Pro".to_string(),
                         description: None,
                         is_default: Some(true),
                         options: None,
                     }]),
-                    ProviderKind::Codex => {
+                    ProviderType::Codex => {
                         Err(ChatError::auth_required("Codex account is not signed in."))
                     }
                     _ => Ok(Vec::new()),
@@ -21443,7 +21445,7 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
             acp_preset_id: None,
             name: "Antigravity".to_string(),
             icon: "antigravity".to_string(),
-            kind: ProviderKind::Antigravity,
+            ty: ProviderType::Antigravity,
             is_builtin: true,
             detect_state: OnboardingDetectState::NotFound,
             resolved_path: None,
@@ -21455,7 +21457,7 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
             acp_preset_id: None,
             name: "Claude Code".to_string(),
             icon: "claudecode".to_string(),
-            kind: ProviderKind::Claude,
+            ty: ProviderType::Claude,
             is_builtin: true,
             detect_state: OnboardingDetectState::Installed,
             resolved_path: Some("/usr/local/bin/claude".to_string()),
@@ -21467,7 +21469,7 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
             acp_preset_id: None,
             name: "Codex".to_string(),
             icon: "codex".to_string(),
-            kind: ProviderKind::Codex,
+            ty: ProviderType::Codex,
             is_builtin: true,
             detect_state: OnboardingDetectState::Installed,
             resolved_path: Some("/usr/local/bin/codex".to_string()),
@@ -21479,7 +21481,7 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
             acp_preset_id: None,
             name: "DeepSeek".to_string(),
             icon: "deepseek".to_string(),
-            kind: ProviderKind::Dsh,
+            ty: ProviderType::Dsh,
             is_builtin: true,
             detect_state: OnboardingDetectState::AvailableViaPackageRunner {
                 runner: "npx".to_string(),
@@ -21493,7 +21495,7 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
             acp_preset_id: Some("gemini-cli"),
             name: "Gemini CLI".to_string(),
             icon: "gemini-cli".to_string(),
-            kind: ProviderKind::Acp,
+            ty: ProviderType::Acp,
             is_builtin: false,
             detect_state: OnboardingDetectState::Installed,
             resolved_path: Some("/usr/local/bin/gemini".to_string()),
@@ -22451,7 +22453,7 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
                         id: "q1".to_string(),
                         header: Some(q1_text.to_string()),
                         prompt: q1_text.to_string(),
-                        input_kind: QuestionFieldKind::SingleSelect,
+                        input_type: QuestionFieldType::SingleSelect,
                         options: vec![
                             QuestionOption {
                                 id: "all".to_string(),
@@ -22479,7 +22481,7 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
                         id: "q1_freeform".to_string(),
                         header: None,
                         prompt: format!("Optional free-form answer to: {q1_text}"),
-                        input_kind: QuestionFieldKind::Text,
+                        input_type: QuestionFieldType::Text,
                         options: Vec::new(),
                         required: false,
                         allow_other: false,
@@ -22494,7 +22496,7 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
                         id: "q2".to_string(),
                         header: Some(q2_text.to_string()),
                         prompt: q2_text.to_string(),
-                        input_kind: QuestionFieldKind::SingleSelect,
+                        input_type: QuestionFieldType::SingleSelect,
                         options: vec![QuestionOption {
                             id: "scale".to_string(),
                             label: "按固定差值联动缩放".to_string(),
@@ -22514,7 +22516,7 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
                         id: "q2_freeform".to_string(),
                         header: None,
                         prompt: format!("Optional free-form answer to: {q2_text}"),
-                        input_kind: QuestionFieldKind::Text,
+                        input_type: QuestionFieldType::Text,
                         options: Vec::new(),
                         required: false,
                         allow_other: false,
@@ -23423,7 +23425,7 @@ async fn desktop_consensus_shortcuts_zoom_tabs_focus_model_picker_archive_and_st
             ComposerSessionState::from_slots(
                 Some(ws.clone()),
                 chat_2.provider_id.clone(),
-                chat_2.provider_kind,
+                chat_2.provider_type,
                 true,
                 &model_slots,
                 false,
@@ -24165,7 +24167,7 @@ async fn composer_context_usage_popover_isolates_redraws_and_renders_details(
             ComposerSessionState::from_slots(
                 Some(ws.clone()),
                 provider_id.clone(),
-                ProviderKind::Claude,
+                ProviderType::Claude,
                 true,
                 &initial_slots,
                 false,
@@ -24223,7 +24225,7 @@ async fn composer_context_usage_popover_isolates_redraws_and_renders_details(
             ComposerSessionState::from_slots(
                 Some(ws.clone()),
                 provider_id.clone(),
-                ProviderKind::Claude,
+                ProviderType::Claude,
                 true,
                 &enriched_slots,
                 false,
@@ -24260,7 +24262,7 @@ async fn composer_context_usage_popover_isolates_redraws_and_renders_details(
             ComposerSessionState::from_slots(
                 Some(ws.clone()),
                 provider_id.clone(),
-                ProviderKind::Claude,
+                ProviderType::Claude,
                 true,
                 &higher_usage_slots,
                 false,
@@ -24358,7 +24360,7 @@ async fn composer_context_usage_popover_isolates_redraws_and_renders_details(
             ComposerSessionState::from_slots(
                 Some(ws.clone()),
                 provider_id.clone(),
-                ProviderKind::Claude,
+                ProviderType::Claude,
                 true,
                 &expanded_composition_slots,
                 false,
@@ -24416,7 +24418,7 @@ async fn composer_context_usage_popover_isolates_redraws_and_renders_details(
             ComposerSessionState::from_slots(
                 Some(ws.clone()),
                 provider_id.clone(),
-                ProviderKind::Claude,
+                ProviderType::Claude,
                 true,
                 &minimal_usage_slots,
                 false,
@@ -24444,7 +24446,7 @@ async fn composer_context_usage_popover_isolates_redraws_and_renders_details(
             ComposerSessionState::from_slots(
                 Some(ws.clone()),
                 provider_id.clone(),
-                ProviderKind::Claude,
+                ProviderType::Claude,
                 true,
                 &ViewSlots::default(),
                 false,
@@ -26217,7 +26219,7 @@ async fn composer_persists_and_restores_multi_tab_drafts_with_media_and_refs_acr
             .join("src/auth.rs")
             .to_string_lossy()
             .to_string(),
-        kind: FileReferenceKind::File,
+        reference_type: FileReferenceType::File,
     };
 
     composer.update_in(visual_cx, |composer, window, cx| {
@@ -27985,7 +27987,7 @@ async fn composer_up_down_recalls_chat_history_preserves_draft_and_avoids_comple
                 chat_id: chat_id.clone(),
                 workspace_id: ws_id.clone(),
                 provider_id: None,
-                provider_kind: ProviderKind::Claude,
+                provider_type: ProviderType::Claude,
                 external_chat_id: ExternalChatId::from(format!("ext-{}", chat_id.as_str())),
                 cwd: root_path.clone(),
                 title: title.to_string(),
@@ -27993,7 +27995,7 @@ async fn composer_up_down_recalls_chat_history_preserves_draft_and_avoids_comple
                 lifecycle: ChatLifecycle::Open,
                 hibernated: false,
                 pinned: false,
-                chat_kind: ChatKind::Main,
+                chat_type: ChatType::Main,
                 parent_chat_id: None,
                 forked_from_turn: None,
                 forked_from_item_id: None,
@@ -28289,7 +28291,7 @@ async fn side_chat_up_down_recalls_prompt_history_and_restores_draft(cx: &mut Te
                 chat_id: main_chat_id.clone(),
                 workspace_id: ws_id.clone(),
                 provider_id: None,
-                provider_kind: ProviderKind::Claude,
+                provider_type: ProviderType::Claude,
                 external_chat_id: ExternalChatId::from("ext-side-history-main"),
                 cwd: root_path.clone(),
                 title: "Main Chat".to_string(),
@@ -28297,7 +28299,7 @@ async fn side_chat_up_down_recalls_prompt_history_and_restores_draft(cx: &mut Te
                 lifecycle: ChatLifecycle::Open,
                 hibernated: false,
                 pinned: false,
-                chat_kind: ChatKind::Main,
+                chat_type: ChatType::Main,
                 parent_chat_id: None,
                 forked_from_turn: None,
                 forked_from_item_id: None,
@@ -28319,7 +28321,7 @@ async fn side_chat_up_down_recalls_prompt_history_and_restores_draft(cx: &mut Te
                 chat_id: side_chat_id.clone(),
                 workspace_id: ws_id,
                 provider_id: None,
-                provider_kind: ProviderKind::Claude,
+                provider_type: ProviderType::Claude,
                 external_chat_id: ExternalChatId::from("ext-side-history-side"),
                 cwd: root_path,
                 title: "Side".to_string(),
@@ -28327,7 +28329,7 @@ async fn side_chat_up_down_recalls_prompt_history_and_restores_draft(cx: &mut Te
                 lifecycle: ChatLifecycle::Open,
                 hibernated: false,
                 pinned: false,
-                chat_kind: ChatKind::Side,
+                chat_type: ChatType::Side,
                 parent_chat_id: Some(main_chat_id),
                 forked_from_turn: None,
                 forked_from_item_id: None,
@@ -29045,7 +29047,7 @@ async fn async_and_optional_question_cards_lifecycle_and_focus(cx: &mut TestAppC
         QuestionDecision, SteerOutcome,
     };
     use nmd_protocol::chat::{
-        QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt,
+        QuestionField, QuestionFieldType, QuestionOption, QuestionPrompt,
         QuestionPromptDeliveryMode, QuestionPromptSource, SteeringMode,
     };
     use tokio::sync::Notify;
@@ -29151,7 +29153,7 @@ async fn async_and_optional_question_cards_lifecycle_and_focus(cx: &mut TestAppC
                         id: "q_0".to_string(),
                         header: None,
                         prompt: "Which target cluster?".to_string(),
-                        input_kind: QuestionFieldKind::SingleSelect,
+                        input_type: QuestionFieldType::SingleSelect,
                         options: vec![
                             QuestionOption {
                                 id: "Staging".to_string(),
@@ -29203,7 +29205,7 @@ async fn async_and_optional_question_cards_lifecycle_and_focus(cx: &mut TestAppC
                             id: "fmt".to_string(),
                             header: Some("Format".to_string()),
                             prompt: "Run formatter?".to_string(),
-                            input_kind: QuestionFieldKind::SingleSelect,
+                            input_type: QuestionFieldType::SingleSelect,
                             options: vec![QuestionOption {
                                 id: "Yes".to_string(),
                                 label: "Yes".to_string(),

@@ -6,7 +6,7 @@ use thiserror::Error;
 
 /// Coarse semantic classification of underlying SQLite errors without exposing `rusqlite`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DatabaseErrorKind {
+pub enum DatabaseErrorType {
     Interrupted,
     ConstraintViolation,
     Busy,
@@ -18,7 +18,7 @@ pub enum StorageError {
     #[error("database error: {message}")]
     Database {
         message: String,
-        kind: DatabaseErrorKind,
+        ty: DatabaseErrorType,
     },
     #[error("io error: {0}")]
     Io(#[from] IoError),
@@ -39,7 +39,7 @@ impl StorageError {
         matches!(
             self,
             Self::Database {
-                kind: DatabaseErrorKind::ConstraintViolation,
+                ty: DatabaseErrorType::ConstraintViolation,
                 ..
             }
         )
@@ -48,21 +48,21 @@ impl StorageError {
 
 impl From<SqliteError> for StorageError {
     fn from(error: SqliteError) -> Self {
-        let kind = match &error {
+        let ty = match &error {
             SqliteError::SqliteFailure(ffi, _) => match ffi.code {
-                SqliteErrorCode::OperationInterrupted => DatabaseErrorKind::Interrupted,
-                SqliteErrorCode::ConstraintViolation => DatabaseErrorKind::ConstraintViolation,
+                SqliteErrorCode::OperationInterrupted => DatabaseErrorType::Interrupted,
+                SqliteErrorCode::ConstraintViolation => DatabaseErrorType::ConstraintViolation,
                 SqliteErrorCode::DatabaseBusy | SqliteErrorCode::DatabaseLocked => {
-                    DatabaseErrorKind::Busy
+                    DatabaseErrorType::Busy
                 }
-                _ => DatabaseErrorKind::Other,
+                _ => DatabaseErrorType::Other,
             },
-            _ => DatabaseErrorKind::Other,
+            _ => DatabaseErrorType::Other,
         };
 
         Self::Database {
             message: error.to_string(),
-            kind,
+            ty,
         }
     }
 }

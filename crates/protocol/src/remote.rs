@@ -44,7 +44,7 @@ impl RemoteDevicePlatform {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum RemotePushKind {
+pub enum RemotePushType {
     TurnFinished,
     TurnFailed,
     ApprovalNeeded,
@@ -52,7 +52,7 @@ pub enum RemotePushKind {
     ArtifactReviewNeeded,
 }
 
-impl RemotePushKind {
+impl RemotePushType {
     pub const ALL: [Self; 5] = [
         Self::TurnFinished,
         Self::TurnFailed,

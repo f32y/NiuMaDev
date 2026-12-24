@@ -42,7 +42,7 @@ const HOSTED_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const PORT_PLACEHOLDER: &str = "${PORT}";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SharedMcpStatusKind {
+pub enum SharedMcpStatusType {
     Stopped,
     Starting,
     Running,
@@ -54,7 +54,7 @@ pub enum SharedMcpStatusKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SharedMcpStatus {
     pub server_id: McpServerId,
-    pub state: SharedMcpStatusKind,
+    pub state: SharedMcpStatusType,
     pub endpoint_url: Option<String>,
     pub active_sessions: usize,
     pub detail: Option<String>,
@@ -151,7 +151,7 @@ enum RunningBackend {
 struct StartedInstance {
     resolved_config: McpServerConfig,
     endpoint_url: String,
-    state_kind: SharedMcpStatusKind,
+    state_type: SharedMcpStatusType,
     detail: Option<String>,
     backend: RunningBackend,
 }
@@ -178,7 +178,7 @@ enum EntryState {
     Running {
         resolved_config: Box<McpServerConfig>,
         endpoint_url: String,
-        state_kind: SharedMcpStatusKind,
+        state_type: SharedMcpStatusType,
         detail: Option<String>,
         backend: RunningBackend,
     },
@@ -267,7 +267,7 @@ impl SharedMcpService {
             .cloned()
             .unwrap_or(SharedMcpStatus {
                 server_id,
-                state: SharedMcpStatusKind::Running,
+                state: SharedMcpStatusType::Running,
                 endpoint_url: None,
                 active_sessions: 0,
                 detail: None,
@@ -484,7 +484,7 @@ impl SharedMcpActor {
                                 .cloned()
                                 .unwrap_or(SharedMcpStatus {
                                     server_id,
-                                    state: SharedMcpStatusKind::Running,
+                                    state: SharedMcpStatusType::Running,
                                     endpoint_url: None,
                                     active_sessions: 0,
                                     detail: None,
@@ -538,7 +538,7 @@ impl SharedMcpActor {
                 match &mut entry.state {
                     EntryState::Running {
                         resolved_config,
-                        state_kind,
+                        state_type,
                         backend,
                         ..
                     } => {
@@ -553,7 +553,7 @@ impl SharedMcpActor {
                             }
                         };
 
-                        if still_alive && *state_kind == SharedMcpStatusKind::Running {
+                        if still_alive && *state_type == SharedMcpStatusType::Running {
                             let resolved = resolved_config.as_ref().clone();
 
                             entry.idle_armed = false;
@@ -757,7 +757,7 @@ impl SharedMcpActor {
                         entry.state = EntryState::Running {
                             resolved_config: Box::new(instance.resolved_config),
                             endpoint_url: instance.endpoint_url,
-                            state_kind: instance.state_kind,
+                            state_type: instance.state_type,
                             detail: instance.detail,
                             backend: instance.backend,
                         };
@@ -1077,26 +1077,26 @@ impl SharedMcpActor {
             .map(|entry| match &entry.state {
                 EntryState::Starting { .. } => SharedMcpStatus {
                     server_id: entry.server_id.clone(),
-                    state: SharedMcpStatusKind::Starting,
+                    state: SharedMcpStatusType::Starting,
                     endpoint_url: None,
                     active_sessions: entry.active_chats.len(),
                     detail: None,
                 },
                 EntryState::Running {
                     endpoint_url,
-                    state_kind,
+                    state_type,
                     detail,
                     ..
                 } => SharedMcpStatus {
                     server_id: entry.server_id.clone(),
-                    state: *state_kind,
+                    state: *state_type,
                     endpoint_url: Some(endpoint_url.clone()),
                     active_sessions: entry.active_chats.len(),
                     detail: detail.clone(),
                 },
                 EntryState::Failed { detail } => SharedMcpStatus {
                     server_id: entry.server_id.clone(),
-                    state: SharedMcpStatusKind::Failed,
+                    state: SharedMcpStatusType::Failed,
                     endpoint_url: None,
                     active_sessions: entry.active_chats.len(),
                     detail: Some(detail.clone()),
@@ -1192,7 +1192,7 @@ async fn start_shared_instance(
             Ok(StartedInstance {
                 resolved_config,
                 endpoint_url,
-                state_kind: SharedMcpStatusKind::Running,
+                state_type: SharedMcpStatusType::Running,
                 detail: None,
                 backend: RunningBackend::StdioProxy { route_id, upstream },
             })
@@ -1286,7 +1286,7 @@ async fn start_hosted_http_or_sse(
         return Ok(StartedInstance {
             resolved_config,
             endpoint_url: resolved_url,
-            state_kind: SharedMcpStatusKind::ExternalRunning,
+            state_type: SharedMcpStatusType::ExternalRunning,
             detail: None,
             backend: RunningBackend::ExternalReused,
         });
@@ -1412,7 +1412,7 @@ async fn start_hosted_http_or_sse(
     Ok(StartedInstance {
         resolved_config,
         endpoint_url: resolved_url,
-        state_kind: SharedMcpStatusKind::Running,
+        state_type: SharedMcpStatusType::Running,
         detail: None,
         backend: RunningBackend::HostedProcess(HostedHttpInstance {
             process,

@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use nmd_protocol::chat::TranscriptItem;
-use nmd_protocol::workspace::ChatKind;
+use nmd_protocol::workspace::ChatType;
 
 pub const FORK_HANDOFF_OPEN_TAG: &str = "<niuma_fork_context>";
 pub const FORK_HANDOFF_CLOSE_TAG: &str = "</niuma_fork_context>";
@@ -40,7 +40,7 @@ pub fn strip_fork_handoff_prefix(text: &str) -> &str {
 pub fn build_fork_handoff_digest(
     parent_title: &str,
     items: &[TranscriptItem],
-    chat_kind: ChatKind,
+    chat_kind: ChatType,
     char_budget: usize,
 ) -> Option<String> {
     let dialogue = extract_dialogue_entries(items);
@@ -63,10 +63,10 @@ pub fn build_fork_handoff_digest(
     };
 
     let intro = match chat_kind {
-        ChatKind::Side => format!(
+        ChatType::Side => format!(
             "This is a side question branched from \"{title_label}\". Use the prior conversation summary below as read-only context and answer the new question directly."
         ),
-        ChatKind::Main => format!(
+        ChatType::Main => format!(
             "This conversation branched from \"{title_label}\". Continue naturally from the prior conversation summary below."
         ),
     };
@@ -269,7 +269,7 @@ fn clip_chars(text: &str, max_chars: usize) -> String {
 mod tests {
     use nmd_base::id::TranscriptItemId;
     use nmd_protocol::chat::{
-        AssistantMessageItem, FileReference, FileReferenceKind, UserMessageItem,
+        AssistantMessageItem, FileReference, FileReferenceType, UserMessageItem,
     };
 
     use super::*;
@@ -316,7 +316,7 @@ mod tests {
                 Some(vec![FileReference {
                     relative_path: "crates/app/src/main.rs".to_string(),
                     absolute_path: "/repo/crates/app/src/main.rs".to_string(),
-                    kind: FileReferenceKind::File,
+                    reference_type: FileReferenceType::File,
                 }]),
             ),
             assistant_item("a1", 1, "第一轮回复内容"),
@@ -327,7 +327,7 @@ mod tests {
         let digest = build_fork_handoff_digest(
             "重构讨论",
             &items,
-            ChatKind::Main,
+            ChatType::Main,
             DEFAULT_HANDOFF_CHAR_BUDGET,
         )
         .expect("non-empty dialogue must produce handoff digest");
@@ -343,7 +343,7 @@ mod tests {
     #[test]
     fn handoff_returns_none_for_empty_dialogue() {
         assert!(
-            build_fork_handoff_digest("Empty", &[], ChatKind::Main, DEFAULT_HANDOFF_CHAR_BUDGET)
+            build_fork_handoff_digest("Empty", &[], ChatType::Main, DEFAULT_HANDOFF_CHAR_BUDGET)
                 .is_none()
         );
     }

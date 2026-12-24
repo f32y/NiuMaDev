@@ -25,14 +25,14 @@ const MAX_TITLE_CHARS: usize = 120;
 const MAX_BODY_CHARS: usize = 300;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DesktopNotificationKind {
+pub enum DesktopNotificationType {
     TurnComplete,
     ApprovalNeeded,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesktopNotification {
-    pub kind: DesktopNotificationKind,
+    pub ty: DesktopNotificationType,
     pub chat_id: Option<ChatId>,
     pub title: String,
     pub body: String,
@@ -55,13 +55,13 @@ pub struct PhaseNotificationInput {
 /// Determines whether a chat phase transition should emit a desktop notification.
 pub fn evaluate_phase_notification(
     input: PhaseNotificationInput,
-) -> Option<DesktopNotificationKind> {
+) -> Option<DesktopNotificationType> {
     if input.is_foreground_chat || input.prev_phase == input.next_phase {
         return None;
     }
 
     if input.next_phase == ChatPhase::AwaitingPermission && input.notify_on_approval {
-        return Some(DesktopNotificationKind::ApprovalNeeded);
+        return Some(DesktopNotificationType::ApprovalNeeded);
     }
 
     let finished_active_turn = matches!(
@@ -70,7 +70,7 @@ pub fn evaluate_phase_notification(
     ) && input.next_phase == ChatPhase::Ready;
 
     if finished_active_turn && input.notify_on_turn_complete {
-        return Some(DesktopNotificationKind::TurnComplete);
+        return Some(DesktopNotificationType::TurnComplete);
     }
 
     None
@@ -167,7 +167,7 @@ mod tests {
                 notify_on_turn_complete: true,
                 notify_on_approval: false,
             }),
-            Some(DesktopNotificationKind::TurnComplete)
+            Some(DesktopNotificationType::TurnComplete)
         );
 
         assert_eq!(
@@ -200,7 +200,7 @@ mod tests {
                 notify_on_turn_complete: false,
                 notify_on_approval: true,
             }),
-            Some(DesktopNotificationKind::ApprovalNeeded)
+            Some(DesktopNotificationType::ApprovalNeeded)
         );
 
         assert_eq!(
@@ -215,7 +215,7 @@ mod tests {
         );
 
         let blank = DesktopNotification {
-            kind: DesktopNotificationKind::TurnComplete,
+            ty: DesktopNotificationType::TurnComplete,
             chat_id: None,
             title: "   ".to_string(),
             body: "ignored".to_string(),
@@ -227,7 +227,7 @@ mod tests {
         let long_body = "x".repeat(MAX_BODY_CHARS + 20);
 
         let (fmt_title, fmt_body) = format_notification_payload(&DesktopNotification {
-            kind: DesktopNotificationKind::ApprovalNeeded,
+            ty: DesktopNotificationType::ApprovalNeeded,
             chat_id: Some(ChatId::from("chat-1")),
             title: long_title,
             body: long_body,

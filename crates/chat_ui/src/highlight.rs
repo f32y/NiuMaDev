@@ -27,7 +27,7 @@ use two_face::syntax;
 use two_face::theme::{self, EmbeddedLazyThemeSet, EmbeddedThemeName};
 
 use crate::cache_util::{ContentDigest, FNV_OFFSET_BASIS, fnv_mix};
-use crate::diff_stats::{DiffLineKind, DiffPreviewLine, FileDiffSummary};
+use crate::diff_stats::{DiffLineType, DiffPreviewLine, FileDiffSummary};
 
 pub const MAX_HIGHLIGHT_LINE_BYTES: usize = 4 * 1024;
 pub const MAX_HIGHLIGHT_BLOCK_BYTES: usize = 128 * 1024;
@@ -53,7 +53,7 @@ pub struct HighlightCacheStats {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct HighlightCacheKey {
-    kind: CacheKind,
+    ty: CacheType,
     sip_hash: u64,
     fnv_hash: u64,
     byte_len: usize,
@@ -61,7 +61,7 @@ pub struct HighlightCacheKey {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum CacheKind {
+enum CacheType {
     Code,
     Diff,
     DiffChunk,
@@ -250,14 +250,14 @@ impl HighlightEngine {
         let mut scratch = String::new();
 
         for line in slice {
-            match line.kind {
-                DiffLineKind::HunkSeparator { .. } => {
+            match line.ty {
+                DiffLineType::HunkSeparator { .. } => {
                     old_hl = HighlightLines::new(syntax, theme);
                     new_hl = HighlightLines::new(syntax, theme);
 
                     out.push(Vec::new());
                 }
-                DiffLineKind::Context => {
+                DiffLineType::Context => {
                     let runs = highlight_single_diff_line(
                         &mut new_hl,
                         &self.syntax_set,
@@ -275,7 +275,7 @@ impl HighlightEngine {
 
                     out.push(runs);
                 }
-                DiffLineKind::Removed => {
+                DiffLineType::Removed => {
                     out.push(highlight_single_diff_line(
                         &mut old_hl,
                         &self.syntax_set,
@@ -283,7 +283,7 @@ impl HighlightEngine {
                         &mut scratch,
                     ));
                 }
-                DiffLineKind::Added => {
+                DiffLineType::Added => {
                     out.push(highlight_single_diff_line(
                         &mut new_hl,
                         &self.syntax_set,
@@ -974,7 +974,7 @@ fn make_code_key_with_digest(
 
     let mut sip = DefaultHasher::new();
 
-    CacheKind::Code.hash(&mut sip);
+    CacheType::Code.hash(&mut sip);
     norm.hash(&mut sip);
     digest.sip_hash.hash(&mut sip);
     theme.hash(&mut sip);
@@ -986,7 +986,7 @@ fn make_code_key_with_digest(
     fnv_mix(&mut fnv, &digest.fnv_hash.to_le_bytes());
 
     HighlightCacheKey {
-        kind: CacheKind::Code,
+        ty: CacheType::Code,
         sip_hash: sip.finish(),
         fnv_hash: fnv,
         byte_len: code.len(),
@@ -1004,14 +1004,14 @@ fn make_diff_key(
 
     let mut sip = DefaultHasher::new();
 
-    CacheKind::Diff.hash(&mut sip);
+    CacheType::Diff.hash(&mut sip);
     norm.hash(&mut sip);
     content_hash.hash(&mut sip);
     count.hash(&mut sip);
     theme.hash(&mut sip);
 
     HighlightCacheKey {
-        kind: CacheKind::Diff,
+        ty: CacheType::Diff,
         sip_hash: sip.finish(),
         fnv_hash: content_hash,
         byte_len: count,
@@ -1030,7 +1030,7 @@ fn make_diff_chunk_key(
 
     let mut sip = DefaultHasher::new();
 
-    CacheKind::DiffChunk.hash(&mut sip);
+    CacheType::DiffChunk.hash(&mut sip);
     norm.hash(&mut sip);
     content_hash.hash(&mut sip);
     start_line.hash(&mut sip);
@@ -1038,7 +1038,7 @@ fn make_diff_chunk_key(
     theme.hash(&mut sip);
 
     HighlightCacheKey {
-        kind: CacheKind::DiffChunk,
+        ty: CacheType::DiffChunk,
         sip_hash: sip.finish(),
         fnv_hash: content_hash ^ ((start_line as u64).rotate_left(17)),
         byte_len: end_line.saturating_sub(start_line),
@@ -1118,7 +1118,7 @@ fn syntect_style_to_gpui(style: SyntectStyle) -> Option<HighlightStyle> {
 
 #[cfg(test)]
 mod tests {
-    use nmd_protocol::chat::{ToolDiff, ToolDiffChangeKind};
+    use nmd_protocol::chat::{ToolDiff, ToolDiffChangeType};
     use nmd_ui::Theme;
     use two_face::theme::EmbeddedThemeName;
 
@@ -1180,7 +1180,7 @@ mod tests {
             path: "src/huge_hl.rs".to_string(),
             old_text: None,
             new_text: huge_lines.join("\n"),
-            change_kind: Some(ToolDiffChangeKind::Added),
+            change_type: Some(ToolDiffChangeType::Added),
             truncated: None,
             precomputed: None,
         };

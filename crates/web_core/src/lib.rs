@@ -10,9 +10,9 @@ use nmd_base::id::DeviceId;
 use nmd_protocol::chat::{ChatPatch, ChatSnapshot};
 use nmd_remote_core::protocol::{RemoteClientHello, RemoteHostHello, RemoteRelayHint};
 use nmd_remote_core::{
-    BinaryTransferAssembler, ChatViewReplica, DeviceKey, FrameKind, FrameReassembler,
+    BinaryTransferAssembler, ChatViewReplica, DeviceKey, FrameReassembler, FrameType,
     NoiseHandshake, NoiseTransport, PREFACE_LEN, PairingUri, PatchApplyOutcome, Preface,
-    PrefaceKind, build_noise_prologue, compute_diff_payload_json, decode_frame,
+    PrefaceType, build_noise_prologue, compute_diff_payload_json, decode_frame,
     decode_public_key_b64, encode_binary_chunks, encode_frames, encode_public_key_b64,
     format_grouped_device_id, open_push_payload, render_chat_payload_json,
     render_subagent_rows_json,
@@ -231,17 +231,17 @@ impl HandshakeCore {
     ) -> Result<Vec<u8>, String> {
         let answer = Preface::decode(answer_raw).map_err(|err| err.to_string())?;
 
-        if answer.kind == PrefaceKind::Rejected {
+        if answer.ty == PrefaceType::Rejected {
             return Err(format!("version_mismatch:{}", answer.major));
         }
 
-        if answer.kind != self.offer.kind {
+        if answer.ty != self.offer.ty {
             return Err("preface kind mismatch".to_string());
         }
 
         let answer_bytes = answer.encode();
 
-        let prologue = build_noise_prologue(self.offer.kind, &self.offer_bytes, &answer_bytes)
+        let prologue = build_noise_prologue(self.offer.ty, &self.offer_bytes, &answer_bytes)
             .map_err(|err| err.to_string())?;
 
         // Validate the client hello schema before sealing msg1.
@@ -389,8 +389,8 @@ impl TransportCore {
         }
     }
 
-    fn encrypt_framed(&mut self, kind: FrameKind, payload: &[u8]) -> Result<Vec<Vec<u8>>, String> {
-        let frames = encode_frames(0, kind, payload).map_err(|err| err.to_string())?;
+    fn encrypt_framed(&mut self, ty: FrameType, payload: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+        let frames = encode_frames(0, ty, payload).map_err(|err| err.to_string())?;
 
         let mut out = Vec::with_capacity(frames.len());
 
@@ -410,7 +410,7 @@ impl TransportCore {
 
         for chunk in chunks {
             let frames =
-                encode_frames(0, FrameKind::BinaryChunk, &chunk).map_err(|err| err.to_string())?;
+                encode_frames(0, FrameType::BinaryChunk, &chunk).map_err(|err| err.to_string())?;
 
             for plain in frames {
                 let ct = self.noise.encrypt(&plain).map_err(|err| err.to_string())?;
@@ -434,7 +434,7 @@ impl TransportCore {
 
         let frame = decode_frame(&plaintext).map_err(|err| err.to_string())?;
 
-        let Some((stream, kind, payload)) = self
+        let Some((stream, ty, payload)) = self
             .reassembler
             .push_at_ms(frame, now_ms)
             .map_err(|err| err.to_string())?
@@ -446,16 +446,16 @@ impl TransportCore {
             return Err(format!("unexpected stream {stream}"));
         }
 
-        match kind {
-            FrameKind::Ping => Ok(DecodedTransportEvent::Ping(payload)),
-            FrameKind::Pong => Ok(DecodedTransportEvent::Pong),
-            FrameKind::ControlJson => {
+        match ty {
+            FrameType::Ping => Ok(DecodedTransportEvent::Ping(payload)),
+            FrameType::Pong => Ok(DecodedTransportEvent::Pong),
+            FrameType::ControlJson => {
                 let json = String::from_utf8(payload)
                     .map_err(|err| format!("invalid UTF-8 control JSON: {err}"))?;
 
                 Ok(DecodedTransportEvent::ControlJson(json))
             }
-            FrameKind::BinaryChunk => {
+            FrameType::BinaryChunk => {
                 match self
                     .binary_assembler
                     .push_chunk_at_ms(&payload, now_ms)
@@ -495,7 +495,7 @@ impl WasmTransport {
     pub fn encrypt_control_json(&mut self, json: &str) -> Result<Array, JsValue> {
         let packets = self
             .core
-            .encrypt_framed(FrameKind::ControlJson, json.as_bytes())
+            .encrypt_framed(FrameType::ControlJson, json.as_bytes())
             .map_err(js_err)?;
 
         Ok(vecs_to_js_array(packets))
@@ -505,7 +505,7 @@ impl WasmTransport {
     pub fn encrypt_ping(&mut self) -> Result<Array, JsValue> {
         let packets = self
             .core
-            .encrypt_framed(FrameKind::Ping, &[])
+            .encrypt_framed(FrameType::Ping, &[])
             .map_err(js_err)?;
 
         Ok(vecs_to_js_array(packets))
@@ -515,7 +515,7 @@ impl WasmTransport {
     pub fn encrypt_pong(&mut self, payload: &[u8]) -> Result<Array, JsValue> {
         let packets = self
             .core
-            .encrypt_framed(FrameKind::Pong, payload)
+            .encrypt_framed(FrameType::Pong, payload)
             .map_err(js_err)?;
 
         Ok(vecs_to_js_array(packets))
@@ -712,7 +712,7 @@ mod tests {
         let offer = Preface::decode(&offer_bytes).unwrap();
         let answer = negotiate_preface(offer).unwrap();
         let answer_bytes = answer.encode();
-        let prologue = build_noise_prologue(offer.kind, &offer_bytes, &answer_bytes).unwrap();
+        let prologue = build_noise_prologue(offer.ty, &offer_bytes, &answer_bytes).unwrap();
 
         let client_hello = RemoteClientHello {
             device_name: "Chrome on macOS".to_string(),
@@ -768,7 +768,7 @@ mod tests {
         let big_json = format!(r#"{{"kind":"request","payload":"{}"}}"#, "x".repeat(90_000));
 
         let packets = client_transport
-            .encrypt_framed(FrameKind::ControlJson, big_json.as_bytes())
+            .encrypt_framed(FrameType::ControlJson, big_json.as_bytes())
             .unwrap();
 
         assert!(packets.len() >= 2);

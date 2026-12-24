@@ -235,7 +235,7 @@ impl SidebarQuotaButton {
         let entries = signed_in_quota_entries(state.providers(), state.provider_quotas())
             .into_iter()
             .map(|(provider, snapshot)| {
-                let logo = resolve_provider_logo(Some(provider.kind()), Some(&provider.icon));
+                let logo = resolve_provider_logo(Some(provider.ty()), Some(&provider.icon));
                 let plan_label = format_plan_label(snapshot.plan_type.as_deref());
 
                 let extra_text = snapshot

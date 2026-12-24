@@ -8,7 +8,7 @@ use nmd_remote_core::format_grouped_device_id;
 use nmd_remote_core::protocol::{
     ArtifactReviewAction, PromptSubmitIntent, RemoteChatSummary, RemoteConnectionPath,
     RemoteFeedBlocker, RemoteFeedBucket, RemoteFeedEntry, RemoteProviderSummary,
-    RemotePushEnvironment, RemotePushKind, RemotePushRegistration, RemoteWorkspaceSummary,
+    RemotePushEnvironment, RemotePushRegistration, RemotePushType, RemoteWorkspaceSummary,
     UrlElicitationAction,
 };
 
@@ -41,7 +41,7 @@ pub enum AppPhase {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum HostStatusKind {
+pub enum HostStatusType {
     Disconnected,
     Connecting,
     Reconnecting,
@@ -53,7 +53,7 @@ pub enum HostStatusKind {
     Unreachable { message: String },
 }
 
-impl From<HostConnectionState> for HostStatusKind {
+impl From<HostConnectionState> for HostStatusType {
     fn from(value: HostConnectionState) -> Self {
         match value {
             HostConnectionState::Disconnected => Self::Disconnected,
@@ -85,7 +85,7 @@ pub struct PairedHostRecordView {
     pub lan_addresses: Vec<String>,
     pub relay_url: Option<String>,
     pub relay_fallback_urls: Vec<String>,
-    pub status: HostStatusKind,
+    pub status: HostStatusType,
     pub is_syncing: bool,
     pub paired_at_ms: u64,
     pub last_connected_at_ms: u64,
@@ -149,7 +149,7 @@ impl From<&RemoteWorkspaceSummary> for WorkspaceRecord {
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct ProviderRecord {
     pub id: String,
-    pub kind: String,
+    pub provider_type: String,
     pub name: String,
     pub icon: Option<String>,
     pub accent_color: Option<String>,
@@ -160,7 +160,7 @@ impl From<&RemoteProviderSummary> for ProviderRecord {
     fn from(p: &RemoteProviderSummary) -> Self {
         Self {
             id: p.id.as_str().to_string(),
-            kind: p.kind.as_str().to_string(),
+            provider_type: p.provider_type.as_str().to_string(),
             name: p.name.clone(),
             icon: p.icon.clone(),
             accent_color: p.accent_color.clone(),
@@ -172,7 +172,7 @@ impl From<&RemoteProviderSummary> for ProviderRecord {
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct QuotaWindowRecord {
     pub id: String,
-    pub kind: String,
+    pub window_type: String,
     pub label: String,
     pub group: Option<String>,
     pub group_description: Option<String>,
@@ -185,7 +185,7 @@ impl From<&QuotaWindow> for QuotaWindowRecord {
     fn from(w: &QuotaWindow) -> Self {
         Self {
             id: w.id.clone(),
-            kind: w.kind.as_str().to_string(),
+            window_type: w.window_type.as_str().to_string(),
             label: w.label.clone(),
             group: w.group.clone(),
             group_description: w.group_description.clone(),
@@ -250,7 +250,7 @@ impl From<&QuotaExtraUsage> for QuotaExtraUsageRecord {
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct ProviderQuotaRecord {
     pub provider_id: String,
-    pub kind: String,
+    pub provider_type: String,
     pub status: String,
     pub source: Option<String>,
     pub plan_type: Option<String>,
@@ -268,7 +268,7 @@ impl From<&ProviderQuotaSnapshot> for ProviderQuotaRecord {
     fn from(q: &ProviderQuotaSnapshot) -> Self {
         Self {
             provider_id: q.provider_id.as_str().to_string(),
-            kind: q.kind.as_str().to_string(),
+            provider_type: q.provider_type.as_str().to_string(),
             status: q.status.as_str().to_string(),
             source: q.source.map(|s| s.as_str().to_string()),
             plan_type: q.plan_type.clone(),
@@ -348,7 +348,7 @@ impl ChatSummaryRecord {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum FeedBlockerKind {
+pub enum FeedBlockerType {
     None,
     Permission {
         request_id: String,
@@ -379,7 +379,7 @@ pub struct FeedEntryRecord {
     pub provider_name: String,
     pub bucket: String,
     pub chat: ChatSummaryRecord,
-    pub blocker: FeedBlockerKind,
+    pub blocker: FeedBlockerType,
 }
 
 impl FeedEntryRecord {
@@ -392,19 +392,19 @@ impl FeedEntryRecord {
         };
 
         let blocker = match &entry.blocker {
-            None => FeedBlockerKind::None,
+            None => FeedBlockerType::None,
             Some(RemoteFeedBlocker::Permission {
                 request_id,
                 tool_name,
                 title,
                 options,
-            }) => FeedBlockerKind::Permission {
+            }) => FeedBlockerType::Permission {
                 request_id: request_id.clone(),
                 tool_name: tool_name.clone(),
                 title: title.clone(),
                 options_json: serde_json::to_string(options).unwrap_or_else(|_| "[]".to_string()),
             },
-            Some(RemoteFeedBlocker::Question { request_id, title }) => FeedBlockerKind::Question {
+            Some(RemoteFeedBlocker::Question { request_id, title }) => FeedBlockerType::Question {
                 request_id: request_id.clone(),
                 title: title.clone(),
             },
@@ -412,13 +412,13 @@ impl FeedEntryRecord {
                 request_id,
                 display_host,
                 message,
-            }) => FeedBlockerKind::UrlElicitation {
+            }) => FeedBlockerType::UrlElicitation {
                 request_id: request_id.clone(),
                 display_host: display_host.clone(),
                 message: message.clone(),
             },
             Some(RemoteFeedBlocker::ArtifactReview { artifact_id, title }) => {
-                FeedBlockerKind::ArtifactReview {
+                FeedBlockerType::ArtifactReview {
                     artifact_id: artifact_id.clone(),
                     title: title.clone(),
                 }
@@ -437,7 +437,7 @@ impl FeedEntryRecord {
     }
 }
 
-mirror_uniffi_enum!(PushKind => RemotePushKind {
+mirror_uniffi_enum!(PushType => RemotePushType {
     TurnFinished,
     TurnFailed,
     ApprovalNeeded,
@@ -453,7 +453,7 @@ pub struct PushRegistrationRecord {
     pub token: String,
     pub environment: PushEnvironment,
     pub key_base64: String,
-    pub kinds: Vec<PushKind>,
+    pub push_types: Vec<PushType>,
 }
 
 impl From<PushRegistrationRecord> for RemotePushRegistration {
@@ -463,7 +463,7 @@ impl From<PushRegistrationRecord> for RemotePushRegistration {
             token: value.token,
             environment: value.environment.into(),
             key_base64: value.key_base64,
-            kinds: value.kinds.into_iter().map(Into::into).collect(),
+            push_types: value.push_types.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -480,7 +480,7 @@ mirror_uniffi_enum!(ArtifactAction => ArtifactReviewAction { Approve, Dismiss })
 
 mirror_uniffi_enum!(UrlAction => UrlElicitationAction { Accept, Decline, Cancel });
 
-mirror_uniffi_enum!(RewindScopeKind => RewindScope {
+mirror_uniffi_enum!(RewindScopeType => RewindScope {
     ConversationOnly,
     FilesOnly,
     ConversationAndFiles,

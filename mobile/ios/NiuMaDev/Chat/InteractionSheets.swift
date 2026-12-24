@@ -59,8 +59,8 @@ struct ApprovalSheet: View {
                     GlassContainer(spacing: 10) {
                         VStack(spacing: 10) {
                             ForEach(prompt.options) { option in
-                                let isAllow = option.kind == "allow_once" || option.kind == "allow_always"
-                                let isReject = option.kind == "reject_once" || option.kind == "reject_always"
+                                let isAllow = option.optionType == "allow_once" || option.optionType == "allow_always"
+                                let isReject = option.optionType == "reject_once" || option.optionType == "reject_always"
 
                                 VStack(alignment: .leading, spacing: 4) {
                                     Button {
@@ -223,7 +223,7 @@ struct QuestionSheet: View {
                 }
             }
 
-            switch field.inputKind {
+            switch field.inputType {
             case "single_select":
                 singleSelectControl(field)
             case "multi_select":
@@ -244,7 +244,7 @@ struct QuestionSheet: View {
                         set: { textValues[field.id] = $0 }
                     )
                 )
-                .keyboardType(field.inputKind == "integer" ? .numberPad : .decimalPad)
+                .keyboardType(field.inputType == "integer" ? .numberPad : .decimalPad)
                 .padding(10)
                 .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10))
             default:
@@ -460,7 +460,7 @@ struct QuestionSheet: View {
     private func seedDefaults() {
         for field in prompt.questions {
             if let def = field.defaultValue {
-                switch field.inputKind {
+                switch field.inputType {
                 case "single_select":
                     singleValues[field.id] = def
                 case "boolean":
@@ -476,7 +476,7 @@ struct QuestionSheet: View {
         var result: [String: Any] = [:]
 
         for field in prompt.questions {
-            switch field.inputKind {
+            switch field.inputType {
             case "single_select":
                 let choice = singleValues[field.id] ?? ""
 

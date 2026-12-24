@@ -18,7 +18,7 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use two_face::theme::EmbeddedThemeName;
 
-use crate::diff_stats::{DiffLineKind, DiffPreviewLine, FileDiffSummary};
+use crate::diff_stats::{DiffLineType, DiffPreviewLine, FileDiffSummary};
 use crate::diff_theme::DiffThemeColors;
 use crate::highlight::{
     DIFF_HIGHLIGHT_CHUNK_LINES, DiffHighlightLookup, HighlightRequest, HighlightRun,
@@ -539,8 +539,8 @@ impl Element for DiffBodyElement {
                 let line = &self.file.lines[row_idx];
                 let row_y = origin_y + DIFF_BODY_PADDING_Y_PX + row_idx as f32 * DIFF_ROW_HEIGHT_PX;
 
-                match line.kind {
-                    DiffLineKind::HunkSeparator { omitted } => {
+                match line.ty {
+                    DiffLineType::HunkSeparator { omitted } => {
                         flush_divider_run(&mut divider_run_start, row_y, window);
 
                         window.paint_quad(fill(
@@ -632,16 +632,16 @@ impl Element for DiffBodyElement {
                             }
                         }
                     }
-                    DiffLineKind::Context | DiffLineKind::Added | DiffLineKind::Removed => {
+                    DiffLineType::Context | DiffLineType::Added | DiffLineType::Removed => {
                         if divider_run_start.is_none() {
                             divider_run_start = Some(row_y);
                         }
 
-                        let row_bg = match line.kind {
-                            DiffLineKind::Added => Some(self.theme.add_bg),
-                            DiffLineKind::Removed => Some(self.theme.del_bg),
-                            DiffLineKind::Context => None,
-                            DiffLineKind::HunkSeparator { .. } => unreachable!(),
+                        let row_bg = match line.ty {
+                            DiffLineType::Added => Some(self.theme.add_bg),
+                            DiffLineType::Removed => Some(self.theme.del_bg),
+                            DiffLineType::Context => None,
+                            DiffLineType::HunkSeparator { .. } => unreachable!(),
                         };
 
                         if let Some(bg) = row_bg {
@@ -714,11 +714,11 @@ impl Element for DiffBodyElement {
                             );
                         }
 
-                        let marker_spec = match line.kind {
-                            DiffLineKind::Added => Some((0usize, "+", self.theme.add_fg)),
-                            DiffLineKind::Removed => Some((1usize, "-", self.theme.del_fg)),
-                            DiffLineKind::Context => None,
-                            DiffLineKind::HunkSeparator { .. } => unreachable!(),
+                        let marker_spec = match line.ty {
+                            DiffLineType::Added => Some((0usize, "+", self.theme.add_fg)),
+                            DiffLineType::Removed => Some((1usize, "-", self.theme.del_fg)),
+                            DiffLineType::Context => None,
+                            DiffLineType::HunkSeparator { .. } => unreachable!(),
                         };
 
                         if let Some((slot, symbol, fg)) = marker_spec {
@@ -764,8 +764,7 @@ impl Element for DiffBodyElement {
                 for row_idx in row_range {
                     let line = &self.file.lines[row_idx];
 
-                    if matches!(line.kind, DiffLineKind::HunkSeparator { .. })
-                        || line.text.is_empty()
+                    if matches!(line.ty, DiffLineType::HunkSeparator { .. }) || line.text.is_empty()
                     {
                         continue;
                     }
@@ -773,10 +772,10 @@ impl Element for DiffBodyElement {
                     let row_y =
                         origin_y + DIFF_BODY_PADDING_Y_PX + row_idx as f32 * DIFF_ROW_HEIGHT_PX;
 
-                    let default_fg = match line.kind {
-                        DiffLineKind::Context => self.theme.fg_secondary,
-                        DiffLineKind::Added | DiffLineKind::Removed => self.theme.fg_primary,
-                        DiffLineKind::HunkSeparator { .. } => unreachable!(),
+                    let default_fg = match line.ty {
+                        DiffLineType::Context => self.theme.fg_secondary,
+                        DiffLineType::Added | DiffLineType::Removed => self.theme.fg_primary,
+                        DiffLineType::HunkSeparator { .. } => unreachable!(),
                     };
 
                     let line_runs: Option<&[HighlightRun]> = self
@@ -1024,7 +1023,7 @@ mod tests {
         let make_line = |n| DiffPreviewLine {
             old_line: Some(n),
             new_line: Some(n),
-            kind: DiffLineKind::Context,
+            ty: DiffLineType::Context,
             text: SharedString::new_static("x"),
         };
 

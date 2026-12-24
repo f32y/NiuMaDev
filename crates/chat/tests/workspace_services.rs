@@ -15,8 +15,8 @@ use nmd_chat::workspace::{
     prepare_workspace_pre_trust, resolve_effective_mcp_servers, scan_workspace_repo_scripts,
     strip_windows_verbatim_prefix, upsert_codex_project_trust_content,
 };
-use nmd_protocol::chat::FileReferenceKind;
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::chat::FileReferenceType;
+use nmd_protocol::provider::ProviderType;
 use nmd_protocol::trust::{
     RepoScriptApprovalMode, RepoScriptFileDigest, RepoScriptFileStatus,
     WorkspaceTrustDisabledReason, WorkspaceTrustPolicy, WorkspaceTrustPrepareResult,
@@ -140,7 +140,7 @@ async fn workspace_file_index_walk_fuzzy_top_k_dedup_invalidation_and_resolve() 
         .expect("resolve relative file");
 
     assert_eq!(rel_ref.relative_path, "src/main.rs");
-    assert_eq!(rel_ref.kind, FileReferenceKind::File);
+    assert_eq!(rel_ref.reference_type, FileReferenceType::File);
 
     let dir_ref = index
         .resolve_file_ref(&ws, "src/features")
@@ -148,7 +148,7 @@ async fn workspace_file_index_walk_fuzzy_top_k_dedup_invalidation_and_resolve() 
         .expect("resolve dir");
 
     assert_eq!(dir_ref.relative_path, "src/features");
-    assert_eq!(dir_ref.kind, FileReferenceKind::Directory);
+    assert_eq!(dir_ref.reference_type, FileReferenceType::Directory);
 
     let extra_ref = index
         .resolve_file_ref(&ws, &extra.join("utils/format.rs").to_string_lossy())
@@ -275,7 +275,7 @@ async fn workspace_trust_policy_script_scanning_toctou_and_native_writers() {
 
     // 2. Disabled reasons and clean repo pre-trust.
     assert_eq!(
-        prepare_workspace_pre_trust(&ws, ProviderKind::Antigravity, false, None, &env_opts),
+        prepare_workspace_pre_trust(&ws, ProviderType::Antigravity, false, None, &env_opts),
         WorkspaceTrustPrepareResult::Disabled {
             reason: WorkspaceTrustDisabledReason::GlobalOff
         }
@@ -288,7 +288,7 @@ async fn workspace_trust_policy_script_scanning_toctou_and_native_writers() {
     assert_eq!(
         prepare_workspace_pre_trust(
             &agent_asks_ws,
-            ProviderKind::Antigravity,
+            ProviderType::Antigravity,
             true,
             None,
             &env_opts
@@ -299,7 +299,7 @@ async fn workspace_trust_policy_script_scanning_toctou_and_native_writers() {
     );
 
     assert_eq!(
-        prepare_workspace_pre_trust(&ws, ProviderKind::Dsh, true, None, &env_opts),
+        prepare_workspace_pre_trust(&ws, ProviderType::Dsh, true, None, &env_opts),
         WorkspaceTrustPrepareResult::Disabled {
             reason: WorkspaceTrustDisabledReason::UnsupportedHarness
         }
@@ -308,13 +308,13 @@ async fn workspace_trust_policy_script_scanning_toctou_and_native_writers() {
     let home_ws = make_workspace("ws-home", fake_home.clone(), Vec::new());
 
     assert!(matches!(
-        prepare_workspace_pre_trust(&home_ws, ProviderKind::Codex, true, None, &env_opts),
+        prepare_workspace_pre_trust(&home_ws, ProviderType::Codex, true, None, &env_opts),
         WorkspaceTrustPrepareResult::TooBroad { .. }
     ));
 
     // Clean workspace (no sensitive scripts) pre-trusts immediately and writes Antigravity settings.
     let clean_res =
-        prepare_workspace_pre_trust(&ws, ProviderKind::Antigravity, true, None, &env_opts);
+        prepare_workspace_pre_trust(&ws, ProviderType::Antigravity, true, None, &env_opts);
 
     assert!(matches!(
         clean_res,
@@ -342,7 +342,7 @@ async fn workspace_trust_policy_script_scanning_toctou_and_native_writers() {
     )
     .expect("write .mcp.json");
 
-    let needs = prepare_workspace_pre_trust(&ws, ProviderKind::Codex, true, None, &env_opts);
+    let needs = prepare_workspace_pre_trust(&ws, ProviderType::Codex, true, None, &env_opts);
 
     let (bundle_hash, digests) = match needs {
         WorkspaceTrustPrepareResult::NeedsApproval {
@@ -389,7 +389,7 @@ async fn workspace_trust_policy_script_scanning_toctou_and_native_writers() {
 
     let approve_res = approve_workspace_scripts_and_pre_trust(
         &ws,
-        Some(ProviderKind::Codex),
+        Some(ProviderType::Codex),
         true,
         None,
         bundle_hash.clone(),
@@ -445,7 +445,7 @@ async fn workspace_trust_policy_script_scanning_toctou_and_native_writers() {
 
     let after_tamper = prepare_workspace_pre_trust(
         &ws,
-        ProviderKind::Codex,
+        ProviderType::Codex,
         true,
         Some(&saved_trust),
         &env_opts,
@@ -462,7 +462,7 @@ async fn workspace_trust_policy_script_scanning_toctou_and_native_writers() {
 
     let toctou_res = approve_workspace_scripts_and_pre_trust(
         &ws,
-        Some(ProviderKind::Codex),
+        Some(ProviderType::Codex),
         true,
         Some(&saved_trust),
         bundle_hash,

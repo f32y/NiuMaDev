@@ -1522,8 +1522,8 @@ fn subagent_status_to_phase(status: SubagentStatus) -> ChatPhase {
 mod tests {
     use nmd_base::id::{ExternalChatId, WorkspaceId};
     use nmd_protocol::chat::{ChatBackendMeta, SubagentStreamEvent};
-    use nmd_protocol::provider::ProviderKind;
-    use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
+    use nmd_protocol::provider::ProviderType;
+    use nmd_protocol::workspace::{ChatLifecycle, ChatType};
     use nmd_storage::records::{ChatRecord, WorkspaceConfig};
     use tempfile::TempDir;
 
@@ -1558,7 +1558,7 @@ mod tests {
                 chat_id: chat_id.clone(),
                 workspace_id: ws_id,
                 provider_id: None,
-                provider_kind: ProviderKind::Claude,
+                provider_type: ProviderType::Claude,
                 external_chat_id: ExternalChatId::from("ext-sub-test"),
                 cwd: dir.path().to_string_lossy().to_string(),
                 title: "Subagent Test".to_string(),
@@ -1566,7 +1566,7 @@ mod tests {
                 lifecycle: ChatLifecycle::Open,
                 hibernated: false,
                 pinned: false,
-                chat_kind: ChatKind::Main,
+                chat_type: ChatType::Main,
                 parent_chat_id: None,
                 forked_from_turn: None,
                 forked_from_item_id: None,

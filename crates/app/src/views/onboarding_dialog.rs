@@ -16,7 +16,7 @@ use nmd_chat::provider_ops::{
 };
 use nmd_chat_ui::ProviderIcon;
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 use nmd_storage::preferences::{LocalePreference, ThemePreference};
 use nmd_storage::provider::ProviderOptions;
 use nmd_ui::{
@@ -67,7 +67,7 @@ struct HarnessRowState {
     acp_preset_id: Option<&'static str>,
     name: String,
     icon: String,
-    kind: ProviderKind,
+    ty: ProviderType,
     is_builtin: bool,
     detect_state: OnboardingDetectState,
     resolved_path: Option<String>,
@@ -108,7 +108,7 @@ impl HarnessRowState {
             acp_preset_id: candidate.acp_preset_id,
             name: candidate.name,
             icon: candidate.icon,
-            kind: candidate.kind,
+            ty: candidate.ty,
             is_builtin: candidate.is_builtin,
             detect_state: candidate.detect_state,
             resolved_path: candidate.resolved_path,
@@ -119,7 +119,7 @@ impl HarnessRowState {
     }
 
     fn is_acp_preset(&self) -> bool {
-        self.kind == ProviderKind::Acp && self.acp_preset_id.is_some()
+        self.ty == ProviderType::Acp && self.acp_preset_id.is_some()
     }
 }
 
@@ -1207,8 +1207,8 @@ impl OnboardingDialog {
         let is_default = self.selected_default_key.as_deref() == Some(row.key.as_str());
         let is_not_found = row.detect_state == OnboardingDetectState::NotFound;
 
-        let logo = resolve_provider_logo(Some(row.kind), Some(&row.icon))
-            .or_else(|| resolve_provider_logo(Some(row.kind), Some(&row.name)));
+        let logo = resolve_provider_logo(Some(row.ty), Some(&row.icon))
+            .or_else(|| resolve_provider_logo(Some(row.ty), Some(&row.name)));
 
         let mut title_line = div().flex().items_center().gap(px(6.0)).min_w_0().child(
             div()

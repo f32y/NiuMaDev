@@ -5,10 +5,10 @@ use std::{fs, mem};
 
 use nmd_base::id::{ExternalChatId, ToolCallId, TranscriptItemId};
 use nmd_protocol::chat::{
-    AssistantMessageItem, BlobRef, NoticeItem, NoticeKind, NoticeLevel, ThoughtItem, ToolCallItem,
+    AssistantMessageItem, BlobRef, NoticeItem, NoticeLevel, NoticeType, ThoughtItem, ToolCallItem,
     ToolCallStatus, TranscriptItem, UserMessageItem,
 };
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{
     ExternalChatPreview, ExternalChatPreviewMessage, ExternalChatPreviewRole, ExternalChatSource,
 };
@@ -324,7 +324,7 @@ pub fn parse_claude_summary(
 
     Some(ParsedExternalSummary {
         source: ExternalChatSource::Claude,
-        provider_kind: ProviderKind::Claude,
+        provider_type: ProviderType::Claude,
         external_chat_id: external_id,
         file_path: path.to_string_lossy().to_string(),
         watermark,
@@ -730,7 +730,7 @@ pub fn hydrate_claude_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem
                                     tool_call_id,
                                     name,
                                     title,
-                                    tool_kind,
+                                    tool_type: tool_kind,
                                     status: ToolCallStatus::Completed,
                                     locations,
                                     diffs: None,
@@ -801,7 +801,7 @@ pub fn hydrate_claude_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem
                     id: next_id("notice"),
                     turn: current_turn.max(1),
                     level: NoticeLevel::Info,
-                    notice_kind: NoticeKind::ContextCompacted,
+                    notice_type: NoticeType::ContextCompacted,
                     message,
                     created_at_ms,
                 })));

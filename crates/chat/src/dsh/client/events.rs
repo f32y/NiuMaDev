@@ -6,7 +6,7 @@ use std::sync::Arc;
 use nmd_base::FieldPatch;
 use nmd_base::id::{BackgroundTaskId, SubagentId, ToolCallId};
 use nmd_protocol::chat::{
-    BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, ContextUsage, SlashCommandKind,
+    BackgroundTask, BackgroundTaskStatus, BackgroundTaskType, ContextUsage, SlashCommandType,
     SubagentStatus, ToolCallStatus,
 };
 use parking_lot::Mutex;
@@ -291,7 +291,7 @@ pub(super) fn spawn_server_message_pump(
                                 guard.registered_commands.clear();
 
                                 for cmd in &commands {
-                                    if cmd.kind == SlashCommandKind::Command {
+                                    if cmd.command_type == SlashCommandType::Command {
                                         guard
                                             .registered_commands
                                             .insert(cmd.name.to_ascii_lowercase());
@@ -938,7 +938,7 @@ pub(super) fn dsh_tool_call_started_event(parsed: ParsedDshToolCall) -> Transcri
         tool_call_id: ToolCallId::from(parsed.call_id),
         name: parsed.name,
         title: parsed.title,
-        tool_kind: parsed.tool_kind,
+        tool_kind: parsed.tool_type,
         status: ToolCallStatus::InProgress,
         locations: parsed.locations,
         input_text: parsed.input_text,
@@ -1132,7 +1132,7 @@ pub(super) fn handle_session_event(
                 let task = BackgroundTask {
                     task_id: BackgroundTaskId::from(job_id),
                     group_id: "default".to_string(),
-                    task_kind: BackgroundTaskKind::Command,
+                    task_type: BackgroundTaskType::Command,
                     label: obj
                         .get("label")
                         .and_then(Value::as_str)

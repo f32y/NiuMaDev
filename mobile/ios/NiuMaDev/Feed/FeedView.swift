@@ -307,8 +307,8 @@ struct FeedEntryRow: View {
             EmptyView()
         case .permission(let requestId, let toolName, let title, let optionsJson):
             let options = decodePermissionOptions(optionsJson)
-            let allowOnce = options.first { $0.kind == "allow_once" } ?? options.first
-            let rejectOnce = options.first { $0.kind == "reject_once" }
+            let allowOnce = options.first { $0.optionType == "allow_once" } ?? options.first
+            let rejectOnce = options.first { $0.optionType == "reject_once" }
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
@@ -438,7 +438,7 @@ struct FeedEntryRow: View {
 private struct InlinePermissionOption: Decodable {
     let optionId: String
     let name: String
-    let kind: String
+    let optionType: String
 }
 
 struct EmptyPairedStateView: View {

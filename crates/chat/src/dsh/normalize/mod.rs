@@ -16,9 +16,9 @@ use std::collections::HashSet;
 use nmd_base::id::BackgroundTaskId;
 use nmd_base::utils::normalize_supported_image_media_type;
 use nmd_protocol::chat::{
-    BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, ChatSessionStats, ContextComposition,
+    BackgroundTask, BackgroundTaskStatus, BackgroundTaskType, ChatSessionStats, ContextComposition,
     ContextSegment, ContextUsage, ContextUsageScope, PlanStep, PlanStepStatus, ScopedTokenUsage,
-    SlashCommand, SlashCommandKind, TokenUsageBreakdown,
+    SlashCommand, SlashCommandType, TokenUsageBreakdown,
 };
 use serde_json::{Value, json};
 
@@ -481,9 +481,9 @@ pub fn normalize_dsh_commands_and_skills(
     let mut seen = HashSet::new();
     let mut out = Vec::new();
 
-    for (source, kind) in [
-        (commands_val, SlashCommandKind::Command),
-        (skills_val, SlashCommandKind::Skill),
+    for (source, ty) in [
+        (commands_val, SlashCommandType::Command),
+        (skills_val, SlashCommandType::Skill),
     ] {
         let Some(source) = source else {
             continue;
@@ -542,7 +542,7 @@ pub fn normalize_dsh_commands_and_skills(
             out.push(SlashCommand {
                 name: name.to_string(),
                 description,
-                kind,
+                command_type: ty,
                 argument_hint,
                 path,
             });
@@ -657,21 +657,21 @@ pub fn normalize_dsh_job_view(raw: &Value) -> Option<BackgroundTask> {
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    let kind = if kind_str.contains("bash")
+    let ty = if kind_str.contains("bash")
         || kind_str.contains("shell")
         || kind_str.contains("command")
         || kind_str.contains("exec")
     {
-        BackgroundTaskKind::Command
+        BackgroundTaskType::Command
     } else if kind_str.contains("workflow") {
-        BackgroundTaskKind::Workflow
+        BackgroundTaskType::Workflow
     } else if kind_str.contains("monitor")
         || kind_str.contains("watch")
         || kind_str.contains("cron")
     {
-        BackgroundTaskKind::Monitor
+        BackgroundTaskType::Monitor
     } else {
-        BackgroundTaskKind::Unknown
+        BackgroundTaskType::Unknown
     };
 
     let status = match obj.get("status").and_then(Value::as_str) {
@@ -707,7 +707,7 @@ pub fn normalize_dsh_job_view(raw: &Value) -> Option<BackgroundTask> {
     Some(BackgroundTask {
         task_id: BackgroundTaskId::from(task_id),
         group_id: "default".to_string(),
-        task_kind: kind,
+        task_type: ty,
         label: obj
             .get("label")
             .and_then(Value::as_str)

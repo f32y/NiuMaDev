@@ -9,10 +9,10 @@ use nmd_base::FieldPatch;
 use nmd_base::id::{BackgroundTaskId, ExternalChatId, SubagentId, ToolCallId};
 use nmd_platform::ProcessTracker;
 use nmd_protocol::chat::{
-    ArtifactKind, ArtifactStatus, BackgroundTask, ChatConfigOption, ChatSessionStats,
+    ArtifactStatus, ArtifactType, BackgroundTask, ChatConfigOption, ChatSessionStats,
     ContextComposition, ContextUsage, FileReference, NoticeLevel, PermissionPrompt, PlanStep,
     QuestionPrompt, RewindCapabilities, RewindScope, SlashCommand, SteeringMode, SubagentOperation,
-    SubagentStatus, SubagentStopOutcome, ToolCallKind, ToolCallStatus, ToolDiff, ToolLocation,
+    SubagentStatus, SubagentStopOutcome, ToolCallStatus, ToolCallType, ToolDiff, ToolLocation,
     UrlPrompt,
 };
 use nmd_storage::mcp::McpServerConfig;
@@ -97,7 +97,7 @@ impl ClientCapabilities {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TurnCheckpointKind {
+pub enum TurnCheckpointType {
     UserMessage,
     AssistantMessage,
     RemoteTurn,
@@ -424,7 +424,7 @@ pub struct ToolCallUpdateData {
     pub tool_call_id: ToolCallId,
     pub name: Option<String>,
     pub title: Option<String>,
-    pub tool_kind: Option<ToolCallKind>,
+    pub tool_type: Option<ToolCallType>,
     pub status: Option<ToolCallStatus>,
     pub locations: Vec<ToolLocation>,
     pub diffs: Vec<ToolDiff>,
@@ -510,7 +510,7 @@ pub enum TranscriptEvent {
         tool_call_id: ToolCallId,
         name: String,
         title: String,
-        tool_kind: ToolCallKind,
+        tool_kind: ToolCallType,
         status: ToolCallStatus,
         locations: Vec<ToolLocation>,
         input_text: Option<String>,
@@ -588,7 +588,7 @@ pub struct LoadedSubagentHistory {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArtifactUpsertData {
     pub artifact_id: String,
-    pub artifact_kind: ArtifactKind,
+    pub artifact_type: ArtifactType,
     pub title: String,
     pub summary: Option<String>,
     pub path: Option<String>,
@@ -632,7 +632,7 @@ pub enum ClientEvent {
         tool_call_id: ToolCallId,
         name: String,
         title: String,
-        tool_kind: ToolCallKind,
+        tool_kind: ToolCallType,
         status: ToolCallStatus,
         locations: Vec<ToolLocation>,
         input_text: Option<String>,
@@ -692,7 +692,7 @@ pub enum ClientEvent {
         elicitation_id: String,
     },
     TurnCheckpointRecorded {
-        kind: TurnCheckpointKind,
+        ty: TurnCheckpointType,
         id: String,
     },
     ContextCompacted {

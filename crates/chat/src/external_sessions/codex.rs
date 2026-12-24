@@ -8,7 +8,7 @@ use nmd_protocol::chat::{
     AssistantMessageItem, AsyncQuestionAttachment, BlobRef, ThoughtItem, ToolCallItem,
     ToolCallStatus, TranscriptItem, UserMessageItem,
 };
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{
     ExternalChatPreview, ExternalChatPreviewMessage, ExternalChatPreviewRole, ExternalChatSource,
 };
@@ -393,7 +393,7 @@ pub fn parse_codex_summary(
 
     Some(ParsedExternalSummary {
         source: ExternalChatSource::Codex,
-        provider_kind: ProviderKind::Codex,
+        provider_type: ProviderType::Codex,
         external_chat_id: ExternalChatId::from(resolved_id),
         file_path: path.to_string_lossy().to_string(),
         watermark,
@@ -773,7 +773,7 @@ pub fn hydrate_codex_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem>
                             tool_call_id,
                             name,
                             title,
-                            tool_kind,
+                            tool_type: tool_kind,
                             status: ToolCallStatus::Completed,
                             locations,
                             diffs: None,

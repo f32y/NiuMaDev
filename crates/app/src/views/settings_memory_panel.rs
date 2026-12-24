@@ -16,7 +16,7 @@ use super::workspace_view::WorkspaceView;
 use crate::app_state::AppState;
 use crate::memory::format_mib;
 use crate::memory_diagnostics::{
-    SharedProcessPoolMemory, TabMemoryKind, TabMemoryRow, TabMemorySnapshot, TabMemoryStatus,
+    SharedProcessPoolMemory, TabMemoryRow, TabMemorySnapshot, TabMemoryStatus, TabMemoryType,
     capture_main_thread_inputs,
 };
 
@@ -188,29 +188,29 @@ impl MemoryDiagnosticsPanel {
         cx.notify();
     }
 
-    fn focus_tab(&mut self, kind: &TabMemoryKind, cx: &mut Context<Self>) {
-        self.store.update(cx, |store, cx| match kind {
-            TabMemoryKind::Chat(chat_id) => store.select_chat(chat_id, cx),
-            TabMemoryKind::Terminal(term_id) => store.select_terminal(term_id, cx),
+    fn focus_tab(&mut self, ty: &TabMemoryType, cx: &mut Context<Self>) {
+        self.store.update(cx, |store, cx| match ty {
+            TabMemoryType::Chat(chat_id) => store.select_chat(chat_id, cx),
+            TabMemoryType::Terminal(term_id) => store.select_terminal(term_id, cx),
         });
 
         self.overlays
             .update(cx, |overlays, cx| overlays.dismiss_dialogs(cx));
     }
 
-    fn hibernate_tab(&mut self, kind: &TabMemoryKind, cx: &mut Context<Self>) {
-        self.store.update(cx, |store, cx| match kind {
-            TabMemoryKind::Chat(chat_id) => store.hibernate_chat(chat_id, cx),
-            TabMemoryKind::Terminal(term_id) => store.hibernate_terminal(term_id, cx),
+    fn hibernate_tab(&mut self, ty: &TabMemoryType, cx: &mut Context<Self>) {
+        self.store.update(cx, |store, cx| match ty {
+            TabMemoryType::Chat(chat_id) => store.hibernate_chat(chat_id, cx),
+            TabMemoryType::Terminal(term_id) => store.hibernate_terminal(term_id, cx),
         });
 
         self.refresh(cx);
     }
 
-    fn close_tab(&mut self, kind: &TabMemoryKind, cx: &mut Context<Self>) {
-        let _ = self.store.update(cx, |store, cx| match kind {
-            TabMemoryKind::Chat(chat_id) => store.close_chat_tab(chat_id, cx),
-            TabMemoryKind::Terminal(term_id) => store.close_terminal_tab(term_id, cx),
+    fn close_tab(&mut self, ty: &TabMemoryType, cx: &mut Context<Self>) {
+        let _ = self.store.update(cx, |store, cx| match ty {
+            TabMemoryType::Chat(chat_id) => store.close_chat_tab(chat_id, cx),
+            TabMemoryType::Terminal(term_id) => store.close_terminal_tab(term_id, cx),
         });
 
         self.refresh(cx);
@@ -487,13 +487,13 @@ impl MemoryDiagnosticsPanel {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let row_key = row.kind.stable_key();
+        let row_key = row.ty.stable_key();
         let expanded = self.expanded_keys.contains(&row_key);
         let toggle_key = row_key.clone();
 
-        let type_icon = match row.kind {
-            TabMemoryKind::Chat(_) => IconName::Bot,
-            TabMemoryKind::Terminal(_) => IconName::Terminal,
+        let type_icon = match row.ty {
+            TabMemoryType::Chat(_) => IconName::Bot,
+            TabMemoryType::Terminal(_) => IconName::Terminal,
         };
 
         let chevron_icon = if expanded {
@@ -691,9 +691,9 @@ impl MemoryDiagnosticsPanel {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let kind_focus = row.kind.clone();
-        let kind_hibernate = row.kind.clone();
-        let kind_close = row.kind.clone();
+        let kind_focus = row.ty.clone();
+        let kind_hibernate = row.ty.clone();
+        let kind_close = row.ty.clone();
 
         let mut proc_section = div()
             .flex()
@@ -1030,8 +1030,8 @@ impl Render for MemoryDiagnosticsPanel {
             .iter()
             .filter(|row| match self.filter {
                 TabMemoryFilter::All => true,
-                TabMemoryFilter::Chat => matches!(row.kind, TabMemoryKind::Chat(_)),
-                TabMemoryFilter::Terminal => matches!(row.kind, TabMemoryKind::Terminal(_)),
+                TabMemoryFilter::Chat => matches!(row.ty, TabMemoryType::Chat(_)),
+                TabMemoryFilter::Terminal => matches!(row.ty, TabMemoryType::Terminal(_)),
                 TabMemoryFilter::ActiveOnly => row.status != TabMemoryStatus::Hibernated,
             })
             .collect();

@@ -12,7 +12,7 @@ use nmd_chat::provider_ops::{
 };
 use nmd_chat::runtime::{ChatRuntime, ResumeChatRequest};
 use nmd_protocol::chat::{ChatConfigOption, is_thought_level_option_id};
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 use nmd_storage::Database;
 use nmd_storage::provider::{ModelThoughtLevelsPolicy, ProviderConfig};
 use parking_lot::Mutex;
@@ -62,7 +62,7 @@ pub(super) fn resolve_startup_mode_target(
     pre_start: &PreStartChatOptions,
     live_options: &[ChatConfigOption],
 ) -> Option<String> {
-    let provider_kind = provider.kind();
+    let provider_kind = provider.ty();
 
     let desired = pre_start
         .saved_mode
@@ -151,7 +151,7 @@ pub(super) fn resolve_startup_model_target_with_source(
         if let Some(model_opt) = live_model_opt
             && !model_opt.options.is_empty()
             && let Some(matched) =
-                resolve_saved_model_choice(provider.kind(), saved, &model_opt.options)
+                resolve_saved_model_choice(provider.ty(), saved, &model_opt.options)
         {
             return Some((matched.to_string(), StartupModelSource::SavedChat));
         }
@@ -248,7 +248,7 @@ pub(super) async fn start_or_reconnect_chat(
     debug!(
         chat_id = chat_id.as_str(),
         provider_id = provider.id.as_str(),
-        provider_kind = provider.kind().as_str(),
+        provider_kind = provider.ty().as_str(),
         force_reconnect,
         custom_api_endpoint = %sanitize_endpoint_for_log(provider.options.custom_api_endpoint()),
         custom_api_key_redacted = provider
@@ -285,7 +285,7 @@ pub(super) async fn start_or_reconnect_chat(
             chat_id = chat_id.as_str(),
             workspace_id = workspace_id.as_str(),
             provider_id = provider.id.as_str(),
-            provider_kind = provider.kind().as_str(),
+            provider_kind = provider.ty().as_str(),
             force_reconnect,
             error = %err,
             "failed to start or reconnect chat session"
@@ -488,7 +488,7 @@ pub(super) async fn flush_pending_options_after_start(
             // placeholder value.
             let force_thought_sync = is_thought_opt
                 && is_startup_reconcile_pass
-                && provider.kind() == ProviderKind::Claude;
+                && provider.ty() == ProviderType::Claude;
 
             let (target_id, already_matches) = match matched {
                 Some(opt) => (
@@ -668,7 +668,7 @@ pub(super) async fn apply_configured_default_thought_level(
 
     // Claude Code synthesizes a `"high"` placeholder before `system/init` reports the CLI's real
     // `effortLevel`, so always push configured defaults on startup instead of skipping on match.
-    if provider.kind() != ProviderKind::Claude && current_value == desired_effort {
+    if provider.ty() != ProviderType::Claude && current_value == desired_effort {
         return;
     }
 

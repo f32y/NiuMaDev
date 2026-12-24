@@ -31,10 +31,10 @@ use nmd_protocol::chat::{
     FileReference, MCP_ALLOW_ALWAYS_OPTION_ID, RewindScope, StoredComposerDraft,
     SubagentStopOutcome, SubagentStreamEvent, SubagentViewSnapshot, ViewSlots,
 };
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 use nmd_protocol::quota::ProviderQuotaSnapshot;
 use nmd_protocol::token_usage::TokenUsageSnapshot;
-use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
+use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
@@ -217,7 +217,7 @@ pub fn new_local_chat_record(
         chat_id: chat_id.clone(),
         workspace_id: workspace_id.clone(),
         provider_id: Some(provider.id.clone()),
-        provider_kind: provider.kind(),
+        provider_type: provider.ty(),
         external_chat_id: ExternalChatId::from(format!("local-{}", chat_id.as_str())),
         cwd,
         title: resolved_title,
@@ -225,7 +225,7 @@ pub fn new_local_chat_record(
         lifecycle: ChatLifecycle::Open,
         hibernated: false,
         pinned: false,
-        chat_kind: ChatKind::Main,
+        chat_type: ChatType::Main,
         parent_chat_id: None,
         forked_from_turn: None,
         forked_from_item_id: None,
@@ -1002,19 +1002,19 @@ impl ChatRuntime {
             .await
     }
 
-    /// Creates a `ChatKind::Side` conversation branched from `source_chat_id` without interrupting
+    /// Creates a `ChatType::Side` conversation branched from `source_chat_id` without interrupting
     /// a running source chat. Does not copy parent transcript rows into the side chat; context is
-    /// inherited via native fork (when idle and supported) or a read-only `ChatKind::Side` digest.
+    /// inherited via native fork (when idle and supported) or a read-only `ChatType::Side` digest.
     pub async fn create_side_chat(
         &self,
         source_chat_id: &ChatId,
         title: Option<String>,
     ) -> Result<ChatRecord, ChatError> {
-        self.fork_local_chat_internal(source_chat_id, title, None, Some(ChatKind::Side), false)
+        self.fork_local_chat_internal(source_chat_id, title, None, Some(ChatType::Side), false)
             .await
     }
 
-    /// Promotes a `ChatKind::Side` chat into a regular `ChatKind::Main` conversation.
+    /// Promotes a `ChatType::Side` chat into a regular `ChatType::Main` conversation.
     pub async fn promote_side_chat(
         &self,
         side_chat_id: &ChatId,
@@ -1026,7 +1026,7 @@ impl ChatRuntime {
             .db
             .write(move |db| {
                 let patch = ChatRecordPatch {
-                    chat_kind: Some(ChatKind::Main),
+                    chat_type: Some(ChatType::Main),
                     lifecycle: Some(ChatLifecycle::Open),
                     hibernated: Some(false),
                     archived_at_ms: FieldPatch::Clear,
@@ -1052,7 +1052,7 @@ impl ChatRuntime {
         source_chat_id: &ChatId,
         title: Option<String>,
         up_to_turn: Option<u32>,
-        target_chat_kind: Option<ChatKind>,
+        target_chat_kind: Option<ChatType>,
         copy_transcript: bool,
     ) -> Result<ChatRecord, ChatError> {
         let mut allow_native_fork = true;
@@ -1076,7 +1076,7 @@ impl ChatRuntime {
                         title,
                         up_to_turn,
                         allow_native_fork,
-                        target_chat_kind,
+                        target_chat_type: target_chat_kind,
                         copy_transcript,
                     },
                 ))
@@ -1514,7 +1514,7 @@ impl ChatRuntime {
         &self,
         chat_id: &ChatId,
         provider_id: ProviderId,
-        provider_kind: ProviderKind,
+        provider_kind: ProviderType,
     ) {
         if let Some(chat) = self.get_active_chat(chat_id)
             && !chat.is_live()
@@ -1949,7 +1949,7 @@ mod tests {
             .await
             .expect("seed default providers")
             .into_iter()
-            .find(|p| p.kind() == ProviderKind::Claude)
+            .find(|p| p.ty() == ProviderType::Claude)
             .expect("claude builtin");
 
         let record = runtime
@@ -2023,7 +2023,7 @@ mod tests {
         use tempfile::TempDir;
 
         use crate::builtin_mcp::HTML_RENDER_MCP_SERVER_NAME;
-        use crate::shared_mcp::SharedMcpStatusKind;
+        use crate::shared_mcp::SharedMcpStatusType;
 
         let dir = TempDir::new().expect("temp dir");
         let db = Database::open_in_memory().expect("in-memory sqlite");
@@ -2094,7 +2094,7 @@ mod tests {
             .cloned()
             .expect("failed status recorded");
 
-        assert_eq!(status.state, SharedMcpStatusKind::Failed);
+        assert_eq!(status.state, SharedMcpStatusType::Failed);
         assert!(status.detail.as_deref().is_some_and(|d| !d.is_empty()));
 
         runtime.shutdown().await;

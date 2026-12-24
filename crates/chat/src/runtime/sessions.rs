@@ -9,8 +9,8 @@ use nmd_base::id::{ChatId, ExternalChatId, ProviderId, WorkspaceId};
 use nmd_protocol::chat::{
     ChatBackendMeta, ChatPatch, ChatPhase, ChatSnapshot, TranscriptItem, ViewSlots,
 };
-use nmd_protocol::provider::ProviderKind;
-use nmd_protocol::workspace::{ChatKind, ChatLifecycle, ExternalChatSyncState};
+use nmd_protocol::provider::ProviderType;
+use nmd_protocol::workspace::{ChatLifecycle, ChatType, ExternalChatSyncState};
 use nmd_storage::CoalesceKey;
 use nmd_storage::mcp::McpServerConfig;
 use nmd_storage::provider::{ProviderConfig, ProviderOptions};
@@ -202,7 +202,7 @@ impl ChatRuntime {
         let debug_log_path = self.resolve_debug_log_path(provider);
 
         let discovered_models =
-            if provider.kind() == ProviderKind::Dsh && provider_has_custom_endpoint(provider) {
+            if provider.ty() == ProviderType::Dsh && provider_has_custom_endpoint(provider) {
                 self.load_provider_discovered_models(&provider.id).await
             } else {
                 Vec::new()
@@ -340,7 +340,7 @@ impl ChatRuntime {
             chat_id: chat_id.clone(),
             workspace_id: request.workspace_id,
             provider_id: Some(request.provider.id.clone()),
-            provider_kind: request.provider.kind(),
+            provider_type: request.provider.ty(),
             external_chat_id: session_start.external_chat_id,
             cwd: request.cwd,
             title: title.clone(),
@@ -348,7 +348,7 @@ impl ChatRuntime {
             lifecycle: ChatLifecycle::Open,
             hibernated: false,
             pinned: false,
-            chat_kind: ChatKind::Main,
+            chat_type: ChatType::Main,
             parent_chat_id: None,
             forked_from_turn: None,
             forked_from_item_id: None,
@@ -610,7 +610,7 @@ impl ChatRuntime {
                         build_fork_handoff_digest(
                             record.effective_title(),
                             &persisted_items,
-                            record.chat_kind,
+                            record.chat_type,
                             DEFAULT_HANDOFF_CHAR_BUDGET,
                         )
                     } else {
@@ -690,7 +690,7 @@ impl ChatRuntime {
 
             dormant.sync_provider(
                 request.provider.id.clone(),
-                request.provider.kind(),
+                request.provider.ty(),
                 Some(Arc::clone(&self.thought_level_memory)),
             );
 
@@ -841,7 +841,7 @@ impl ChatRuntime {
                 let resolved_provider_id = record
                     .provider_id
                     .clone()
-                    .unwrap_or_else(|| ProviderId::from(record.provider_kind.as_str()));
+                    .unwrap_or_else(|| ProviderId::from(record.provider_type.as_str()));
 
                 let auto_allow_mcp = db
                     .get_provider(&resolved_provider_id)

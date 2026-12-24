@@ -831,7 +831,7 @@ fn resolve_effective_thought_option_supports_inherit_disabled_custom_and_native_
 
 #[test]
 fn antigravity_mode_defaults_template_override_and_saved_model_suffix_resolution() {
-    use nmd_protocol::provider::ProviderKind;
+    use nmd_protocol::provider::ProviderType;
     use nmd_storage::provider::{
         AcpProviderOptions, AntigravityProviderOptions, ModelThoughtLevelSpec,
         ModelThoughtLevelsPolicy,
@@ -964,7 +964,7 @@ fn antigravity_mode_defaults_template_override_and_saved_model_suffix_resolution
 
     assert_eq!(
         resolve_saved_model_choice(
-            ProviderKind::Antigravity,
+            ProviderType::Antigravity,
             "gemini-4-neon-xhigh",
             &live_template[1].options
         ),

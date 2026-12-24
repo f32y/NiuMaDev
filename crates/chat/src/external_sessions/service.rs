@@ -10,9 +10,9 @@ use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId};
 use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::{ChatBackendMeta, ExternalImportMeta, TranscriptItem};
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{
-    ChatKind, ChatLifecycle, ExternalChatCandidate, ExternalChatImportOutcome, ExternalChatPreview,
+    ChatLifecycle, ChatType, ExternalChatCandidate, ExternalChatImportOutcome, ExternalChatPreview,
     ExternalChatSource, ExternalChatSyncState,
 };
 use nmd_storage::blob_store::BlobStore;
@@ -54,7 +54,7 @@ pub const MAX_PREVIEW_MESSAGES: usize = 200;
 #[derive(Clone, Debug)]
 pub struct DiscoveredRemoteChat {
     pub provider_id: ProviderId,
-    pub provider_kind: ProviderKind,
+    pub provider_type: ProviderType,
     pub chat: ListedExternalChat,
 }
 
@@ -62,8 +62,8 @@ pub struct DiscoveredRemoteChat {
 #[derive(Default)]
 pub struct ExternalScanDbSnapshot {
     cache_by_path: HashMap<String, ExternalChatCacheRecord>,
-    existing_index: HashMap<(ProviderKind, ExternalChatId), ChatRecord>,
-    tombstones: HashSet<(ProviderKind, ExternalChatId)>,
+    existing_index: HashMap<(ProviderType, ExternalChatId), ChatRecord>,
+    tombstones: HashSet<(ProviderType, ExternalChatId)>,
 }
 
 /// Cache mutations produced by a lock-free disk scan, ready to commit under a brief DB transaction.
@@ -419,10 +419,10 @@ pub fn run_parallel_external_disk_scan(
     };
 
     // Deduplicate by (provider_kind, external_chat_id).
-    let mut by_key: HashMap<(ProviderKind, ExternalChatId), ExternalChatCandidate> = HashMap::new();
+    let mut by_key: HashMap<(ProviderType, ExternalChatId), ExternalChatCandidate> = HashMap::new();
 
     for (summary, matched_providers) in parsed_entries {
-        let key = (summary.provider_kind, summary.external_chat_id.clone());
+        let key = (summary.provider_type, summary.external_chat_id.clone());
         let cwd_matches = is_path_in_workspace(summary.cwd.as_deref(), workspace);
         let existing = snapshot.existing_index.get(&key);
         let was_deleted = snapshot.tombstones.contains(&key);
@@ -435,8 +435,8 @@ pub fn run_parallel_external_disk_scan(
 
         let candidate = ExternalChatCandidate {
             source: summary.source,
-            provider_kind: summary.provider_kind,
-            backend_id: summary.provider_kind.as_str().to_string(),
+            provider_type: summary.provider_type,
+            backend_id: summary.provider_type.as_str().to_string(),
             external_chat_id: summary.external_chat_id,
             title: summary.title,
             cwd: summary.cwd,
@@ -559,14 +559,14 @@ pub fn merge_remote_external_chats(
     let tombstones = db.list_deleted_tombstones().unwrap_or_default();
     let fallback_now = now_ms();
 
-    let mut by_key: HashMap<(ProviderKind, ExternalChatId), ExternalChatCandidate> = existing
+    let mut by_key: HashMap<(ProviderType, ExternalChatId), ExternalChatCandidate> = existing
         .drain(..)
-        .map(|cand| ((cand.provider_kind, cand.external_chat_id.clone()), cand))
+        .map(|cand| ((cand.provider_type, cand.external_chat_id.clone()), cand))
         .collect();
 
     for discovered in remote {
         let key = (
-            discovered.provider_kind,
+            discovered.provider_type,
             discovered.chat.external_chat_id.clone(),
         );
 
@@ -575,11 +575,11 @@ pub fn merge_remote_external_chats(
         let existing_rec = existing_index.get(&key);
         let was_deleted = tombstones.contains(&key);
 
-        let source = match discovered.provider_kind {
-            ProviderKind::Antigravity => ExternalChatSource::Antigravity,
-            ProviderKind::Claude => ExternalChatSource::Claude,
-            ProviderKind::Codex => ExternalChatSource::Codex,
-            ProviderKind::Dsh | ProviderKind::Acp => ExternalChatSource::Acp,
+        let source = match discovered.provider_type {
+            ProviderType::Antigravity => ExternalChatSource::Antigravity,
+            ProviderType::Claude => ExternalChatSource::Claude,
+            ProviderType::Codex => ExternalChatSource::Codex,
+            ProviderType::Dsh | ProviderType::Acp => ExternalChatSource::Acp,
         };
 
         let updated_at_ms = discovered.chat.updated_at_ms.unwrap_or(fallback_now);
@@ -590,12 +590,12 @@ pub fn merge_remote_external_chats(
             .as_deref()
             .map(|t| single_line_truncate(t, 120))
             .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| format!("{} Session", discovered.provider_kind.as_str()));
+            .unwrap_or_else(|| format!("{} Session", discovered.provider_type.as_str()));
 
         let candidate = ExternalChatCandidate {
             source,
-            provider_kind: discovered.provider_kind,
-            backend_id: discovered.provider_kind.as_str().to_string(),
+            provider_type: discovered.provider_type,
+            backend_id: discovered.provider_type.as_str().to_string(),
             external_chat_id: discovered.chat.external_chat_id,
             title,
             cwd,
@@ -716,11 +716,11 @@ pub fn commit_prepared_external_chat(
 ) -> Result<(ChatRecord, ExternalChatImportOutcome), StorageError> {
     let import_now = now_ms();
 
-    let _ = tx.clear_deleted_tombstone(candidate.provider_kind, &candidate.external_chat_id);
+    let _ = tx.clear_deleted_tombstone(candidate.provider_type, &candidate.external_chat_id);
 
     if let Some(mut existing) = tx
         .read()
-        .find_chat_by_external_id(candidate.provider_kind, &candidate.external_chat_id)?
+        .find_chat_by_external_id(candidate.provider_type, &candidate.external_chat_id)?
     {
         let prev_lifecycle = existing.lifecycle;
 
@@ -883,7 +883,7 @@ pub fn commit_prepared_external_chat(
         chat_id: chat_id.clone(),
         workspace_id: workspace.id.clone(),
         provider_id: Some(provider.id.clone()),
-        provider_kind: provider.kind(),
+        provider_type: provider.ty(),
         external_chat_id: candidate.external_chat_id.clone(),
         cwd: workspace.root_path.clone(),
         title,
@@ -891,7 +891,7 @@ pub fn commit_prepared_external_chat(
         lifecycle: ChatLifecycle::Closed,
         hibernated: false,
         pinned: false,
-        chat_kind: ChatKind::Main,
+        chat_type: ChatType::Main,
         parent_chat_id: None,
         forked_from_turn: None,
         forked_from_item_id: None,
@@ -937,19 +937,19 @@ pub async fn import_external_chat(
     provider: ProviderConfig,
     candidate: ExternalChatCandidate,
 ) -> Result<(ChatRecord, ExternalChatImportOutcome), ChatError> {
-    if candidate.provider_kind != provider.kind() {
+    if candidate.provider_type != provider.ty() {
         return Err(ChatError::invalid_request(format!(
             "Provider kind {} does not match session kind {}",
-            provider.kind().as_str(),
-            candidate.provider_kind.as_str()
+            provider.ty().as_str(),
+            candidate.provider_type.as_str()
         )));
     }
 
-    let kind = candidate.provider_kind;
+    let ty = candidate.provider_type;
     let ext_id = candidate.external_chat_id.clone();
 
     let exists = db
-        .read(move |db| Ok(db.find_chat_by_external_id(kind, &ext_id)?.is_some()))
+        .read(move |db| Ok(db.find_chat_by_external_id(ty, &ext_id)?.is_some()))
         .await?;
 
     let should_hydrate = !exists || candidate.has_external_update == Some(true);
@@ -981,24 +981,24 @@ pub async fn import_external_chat(
 
 fn build_existing_chat_index(
     db: DbRead<'_>,
-) -> HashMap<(ProviderKind, ExternalChatId), ChatRecord> {
+) -> HashMap<(ProviderType, ExternalChatId), ChatRecord> {
     let chats = db
         .list_chats(&ChatListFilter {
             workspace_id: None,
             include_archived: true,
-            chat_kind: None,
+            chat_type: None,
             parent_chat_id: None,
         })
         .unwrap_or_default();
 
-    let mut index: HashMap<(ProviderKind, ExternalChatId), ChatRecord> = HashMap::new();
+    let mut index: HashMap<(ProviderType, ExternalChatId), ChatRecord> = HashMap::new();
 
     for record in chats {
         if record.external_chat_id.as_str().starts_with("local-") {
             continue;
         }
 
-        let key = (record.provider_kind, record.external_chat_id.clone());
+        let key = (record.provider_type, record.external_chat_id.clone());
 
         index
             .entry(key)
@@ -1014,7 +1014,7 @@ fn build_existing_chat_index(
 }
 
 fn chat_record_priority(record: &ChatRecord) -> (u8, u8, u64) {
-    let kind_rank = if record.chat_kind == ChatKind::Main {
+    let kind_rank = if record.chat_type == ChatType::Main {
         1
     } else {
         0
@@ -1042,7 +1042,7 @@ fn lookup_cached_summary(
 
     Some(ParsedExternalSummary {
         source: rec.source,
-        provider_kind: rec.provider_kind,
+        provider_type: rec.provider_type,
         external_chat_id: rec.external_chat_id.clone(),
         file_path: rec.file_path.clone(),
         watermark,
@@ -1065,7 +1065,7 @@ fn summary_to_cache_record(
     ExternalChatCacheRecord {
         file_path: summary.file_path.clone(),
         source: summary.source,
-        provider_kind: summary.provider_kind,
+        provider_type: summary.provider_type,
         external_chat_id: summary.external_chat_id.clone(),
         mtime_ms: summary.watermark.mtime_ms as i64,
         size_bytes: summary.watermark.size_bytes,

@@ -448,7 +448,7 @@ impl ProvidersSettingsPanel {
                     return;
                 };
 
-                quick_add_env_presets(Some(draft.base.kind()))
+                quick_add_env_presets(Some(draft.base.ty()))
             }
             EnvEditorTarget::Global => quick_add_env_presets(None),
         };
@@ -857,7 +857,7 @@ impl ProvidersSettingsPanel {
 
                 (
                     draft.env.rows.as_slice(),
-                    quick_add_env_presets(Some(draft.base.kind())),
+                    quick_add_env_presets(Some(draft.base.ty())),
                     draft.env.selected_preset_index,
                 )
             }

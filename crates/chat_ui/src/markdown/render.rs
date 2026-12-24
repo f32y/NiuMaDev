@@ -22,7 +22,7 @@ use super::inline_math::InlineMathTextElement;
 use super::parser::{build_collapsed_code_preview, build_streaming_code_tail_preview};
 use super::table::{ResizableMarkdownTable, TableColResizeHandler, TableColWidths};
 use super::{
-    FootnoteItem, INITIAL_VISIBLE_CODE_LINES, INITIAL_VISIBLE_TABLE_ROWS, InlineSpanKind,
+    FootnoteItem, INITIAL_VISIBLE_CODE_LINES, INITIAL_VISIBLE_TABLE_ROWS, InlineSpanType,
     MarkdownBlock, StyledSpans, TableAlignment, blockquote_child_block_idx,
     footnote_child_block_idx, list_item_child_block_idx,
 };
@@ -968,8 +968,8 @@ fn collect_span_links(spans: &StyledSpans) -> Vec<(Range<usize>, SharedString)> 
     spans
         .runs
         .iter()
-        .filter_map(|run| match &run.kind {
-            InlineSpanKind::Link(href) => Some((run.range.clone(), href.clone())),
+        .filter_map(|run| match &run.ty {
+            InlineSpanType::Link(href) => Some((run.range.clone(), href.clone())),
             _ => None,
         })
         .collect()
@@ -1075,7 +1075,7 @@ pub(super) fn build_span_highlights(
 
         prev_end = prev_end.max(end);
 
-        let style = style_for_inline_span(&run.kind, theme);
+        let style = style_for_inline_span(&run.ty, theme);
 
         styled_runs.push((start..end, style));
     }
@@ -1170,33 +1170,33 @@ pub(super) fn build_span_highlights(
     merged
 }
 
-fn style_for_inline_span(kind: &InlineSpanKind, theme: &Theme) -> HighlightStyle {
-    match kind {
-        InlineSpanKind::Bold => HighlightStyle {
+fn style_for_inline_span(ty: &InlineSpanType, theme: &Theme) -> HighlightStyle {
+    match ty {
+        InlineSpanType::Bold => HighlightStyle {
             font_weight: Some(FontWeight::SEMIBOLD),
             ..HighlightStyle::default()
         },
-        InlineSpanKind::Italic => HighlightStyle {
+        InlineSpanType::Italic => HighlightStyle {
             font_style: Some(FontStyle::Italic),
             ..HighlightStyle::default()
         },
-        InlineSpanKind::BoldItalic => HighlightStyle {
+        InlineSpanType::BoldItalic => HighlightStyle {
             font_weight: Some(FontWeight::SEMIBOLD),
             font_style: Some(FontStyle::Italic),
             ..HighlightStyle::default()
         },
-        InlineSpanKind::Code => HighlightStyle {
+        InlineSpanType::Code => HighlightStyle {
             color: Some(theme.fg_primary),
             background_color: Some(theme.bg_inline_code),
             ..HighlightStyle::default()
         },
-        InlineSpanKind::Math => HighlightStyle {
+        InlineSpanType::Math => HighlightStyle {
             color: Some(theme.fg_primary),
             font_style: Some(FontStyle::Italic),
             background_color: Some(theme.bg_inline_code),
             ..HighlightStyle::default()
         },
-        InlineSpanKind::Strikethrough => HighlightStyle {
+        InlineSpanType::Strikethrough => HighlightStyle {
             color: Some(theme.fg_muted),
             strikethrough: Some(StrikethroughStyle {
                 thickness: px(1.0),
@@ -1204,7 +1204,7 @@ fn style_for_inline_span(kind: &InlineSpanKind, theme: &Theme) -> HighlightStyle
             }),
             ..HighlightStyle::default()
         },
-        InlineSpanKind::Link(_) => HighlightStyle {
+        InlineSpanType::Link(_) => HighlightStyle {
             color: Some(theme.accent),
             underline: Some(UnderlineStyle {
                 thickness: px(1.0),
@@ -1214,7 +1214,7 @@ fn style_for_inline_span(kind: &InlineSpanKind, theme: &Theme) -> HighlightStyle
             }),
             ..HighlightStyle::default()
         },
-        InlineSpanKind::FootnoteRef => HighlightStyle {
+        InlineSpanType::FootnoteRef => HighlightStyle {
             color: Some(theme.accent),
             font_weight: Some(FontWeight::MEDIUM),
             ..HighlightStyle::default()

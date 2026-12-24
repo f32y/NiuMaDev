@@ -232,7 +232,7 @@ impl ResumeSessionDialog {
                         let (provider_name, provider_logo, _) = resolve_chat_provider_meta(
                             store,
                             record.provider_id.as_ref(),
-                            record.provider_kind,
+                            record.provider_type,
                         );
 
                         let is_active = active_chat_id.as_ref() == Some(&record.chat_id);

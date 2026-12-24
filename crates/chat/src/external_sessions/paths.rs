@@ -8,8 +8,8 @@ use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_ascii_ellip
 use nmd_base::id::{ExternalChatId, ProviderId};
 use nmd_base::path::{is_windows_drive_path, normalize_local_path, parse_file_uri_to_local_path};
 use nmd_platform::path::{resolve_home_dir, resolve_home_dir_from_lookup};
-use nmd_protocol::chat::{ToolCallKind, ToolLocation};
-use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::chat::{ToolCallType, ToolLocation};
+use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::ExternalChatSource;
 use nmd_storage::provider::{ProviderConfig, ProviderOptions};
 use nmd_storage::records::WorkspaceConfig;
@@ -24,7 +24,7 @@ use crate::mcp_approvals::{
 #[derive(Clone, Debug)]
 pub struct ParsedExternalSummary {
     pub source: ExternalChatSource,
-    pub provider_kind: ProviderKind,
+    pub provider_type: ProviderType,
     pub external_chat_id: ExternalChatId,
     pub file_path: String,
     pub watermark: FileWatermark,
@@ -462,15 +462,15 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// Classifies a tool name into `ToolCallKind` and builds a concise human-readable title.
-pub fn infer_tool_kind_and_title(name: &str, input: Option<&Value>) -> (ToolCallKind, String) {
+/// Classifies a tool name into `ToolCallType` and builds a concise human-readable title.
+pub fn infer_tool_kind_and_title(name: &str, input: Option<&Value>) -> (ToolCallType, String) {
     let lower = name.trim().to_ascii_lowercase();
 
-    let kind = if matches!(
+    let ty = if matches!(
         lower.as_str(),
         "read" | "read_file" | "view_file" | "view_file_outline" | "view_code_item"
     ) {
-        ToolCallKind::Read
+        ToolCallType::Read
     } else if matches!(
         lower.as_str(),
         "edit"
@@ -484,14 +484,14 @@ pub fn infer_tool_kind_and_title(name: &str, input: Option<&Value>) -> (ToolCall
             | "write_to_file"
             | "apply_patch"
     ) {
-        ToolCallKind::Edit
+        ToolCallType::Edit
     } else if matches!(lower.as_str(), "delete" | "delete_file" | "remove_file") {
-        ToolCallKind::Delete
+        ToolCallType::Delete
     } else if matches!(
         lower.as_str(),
         "glob" | "grep" | "grep_search" | "find_by_name" | "list_dir" | "search"
     ) {
-        ToolCallKind::Search
+        ToolCallType::Search
     } else if matches!(
         lower.as_str(),
         "bash"
@@ -502,16 +502,16 @@ pub fn infer_tool_kind_and_title(name: &str, input: Option<&Value>) -> (ToolCall
             | "execute"
             | "command_status"
     ) {
-        ToolCallKind::Execute
+        ToolCallType::Execute
     } else if matches!(
         lower.as_str(),
         "websearch" | "webfetch" | "search_web" | "read_url_content" | "fetch"
     ) {
-        ToolCallKind::Fetch
+        ToolCallType::Fetch
     } else if lower.contains("think") || lower.contains("reason") {
-        ToolCallKind::Think
+        ToolCallType::Think
     } else {
-        ToolCallKind::Other
+        ToolCallType::Other
     };
 
     if let Some(target) = extract_mcp_target_from_tool_and_input(name, input) {
@@ -524,7 +524,7 @@ pub fn infer_tool_kind_and_title(name: &str, input: Option<&Value>) -> (ToolCall
             formatted.title
         };
 
-        return (kind, single_line_truncate(&title, 120));
+        return (ty, single_line_truncate(&title, 120));
     }
 
     let detail = input.and_then(extract_tool_title_detail);
@@ -534,7 +534,7 @@ pub fn infer_tool_kind_and_title(name: &str, input: Option<&Value>) -> (ToolCall
         _ => name.to_string(),
     };
 
-    (kind, single_line_truncate(&title, 120))
+    (ty, single_line_truncate(&title, 120))
 }
 
 /// Extracts expandable command or MCP argument text from structured tool call input JSON.

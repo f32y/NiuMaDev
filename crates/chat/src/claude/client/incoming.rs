@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use nmd_base::id::{BackgroundTaskId, ToolCallId};
 use nmd_protocol::chat::{
-    BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, SlashCommandKind,
+    BackgroundTask, BackgroundTaskStatus, BackgroundTaskType, SlashCommandType,
     TokenUsageBreakdown, ToolCallStatus,
 };
 use parking_lot::Mutex;
@@ -17,7 +17,7 @@ use super::control::{
 use super::{ClaudeClientCore, spawn_refresh_context_composition};
 use crate::agent_client::{
     ClientEvent, LiveRateLimitEvent, PromptOutcome, PromptStopReason, ToolCallUpdateData,
-    TranscriptEvent, TranscriptTarget, TurnCheckpointKind, TurnUsageMetricsScope,
+    TranscriptEvent, TranscriptTarget, TurnCheckpointType, TurnUsageMetricsScope,
     emit_transcript_event, extract_inline_image_from_block, normalize_chat_title,
 };
 use crate::claude::normalize::{
@@ -107,7 +107,7 @@ pub(super) fn handle_system_message(
             let slash_commands = parse_commands_list(message.get("slash_commands"));
 
             let skills =
-                parse_commands_list_with_kind(message.get("skills"), SlashCommandKind::Skill);
+                parse_commands_list_with_kind(message.get("skills"), SlashCommandType::Skill);
 
             let has_command_update = !slash_commands.is_empty() || !skills.is_empty();
 
@@ -231,7 +231,7 @@ pub(super) fn handle_system_message(
             let incoming_cmds = parse_commands_list(message.get("commands"));
 
             let incoming_skills =
-                parse_commands_list_with_kind(message.get("skills"), SlashCommandKind::Skill);
+                parse_commands_list_with_kind(message.get("skills"), SlashCommandType::Skill);
 
             let combined = merge_claude_commands(&incoming_cmds, &incoming_skills);
 
@@ -257,7 +257,7 @@ pub(super) fn handle_system_message(
                     tool_call_id: ToolCallId::from(tool_id),
                     name: None,
                     title: None,
-                    tool_kind: None,
+                    tool_type: None,
                     status: Some(ToolCallStatus::Failed),
                     locations: Vec::new(),
                     diffs: Vec::new(),
@@ -381,7 +381,7 @@ pub(super) fn handle_task_system_event(
     let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(BackgroundTask {
         task_id: BackgroundTaskId::from(task_id),
         group_id: "default".to_string(),
-        task_kind: BackgroundTaskKind::Command,
+        task_type: BackgroundTaskType::Command,
         label,
         status,
         started_at_ms: now,
@@ -722,7 +722,7 @@ pub(super) fn handle_assistant_message(
             .filter(|val| !val.is_empty())
         {
             let _ = events_tx.send(ClientEvent::TurnCheckpointRecorded {
-                kind: TurnCheckpointKind::AssistantMessage,
+                ty: TurnCheckpointType::AssistantMessage,
                 id: uuid.to_string(),
             });
         }
@@ -937,7 +937,7 @@ pub(super) fn handle_assistant_message(
                         tool_call_id: ToolCallId::from(tool_id),
                         name: Some(tool_name.to_string()),
                         title: Some(title),
-                        tool_kind: Some(tool_kind),
+                        tool_type: Some(tool_kind),
                         locations,
                         input_text,
                         ..ToolCallUpdateData::default()
@@ -998,7 +998,7 @@ pub(super) fn handle_user_message(
                 .filter(|val| !val.is_empty())
         {
             let _ = events_tx.send(ClientEvent::TurnCheckpointRecorded {
-                kind: TurnCheckpointKind::UserMessage,
+                ty: TurnCheckpointType::UserMessage,
                 id: uuid.to_string(),
             });
         }

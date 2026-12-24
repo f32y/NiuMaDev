@@ -9,12 +9,12 @@ use nmd_base::id::{
 use serde::{Deserialize, Serialize};
 
 use super::background_tasks::{
-    BackgroundTask, BackgroundTaskKind, BackgroundTaskResourceLink, BackgroundTaskStatus,
+    BackgroundTask, BackgroundTaskResourceLink, BackgroundTaskStatus, BackgroundTaskType,
 };
 use super::html_render::extract_html_render_ref_from_tool_output;
 use super::interactions::{
     AsyncQuestionAttachment, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
-    QuestionAnswerRequestKind,
+    QuestionAnswerRequestType,
 };
 use super::session::PlanStep;
 use super::subagents::SubagentSummary;
@@ -38,7 +38,7 @@ pub struct HtmlRenderRef {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum FileReferenceKind {
+pub enum FileReferenceType {
     File,
     Directory,
 }
@@ -48,7 +48,7 @@ pub enum FileReferenceKind {
 pub struct FileReference {
     pub relative_path: String,
     pub absolute_path: String,
-    pub kind: FileReferenceKind,
+    pub reference_type: FileReferenceType,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -63,7 +63,7 @@ pub enum ToolCallStatus {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ToolCallKind {
+pub enum ToolCallType {
     Read,
     Edit,
     Delete,
@@ -86,7 +86,7 @@ pub struct ToolLocation {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ToolDiffChangeKind {
+pub enum ToolDiffChangeType {
     Added,
     Edited,
     Deleted,
@@ -140,7 +140,7 @@ pub struct ToolDiff {
     #[serde(default)]
     pub new_text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub change_kind: Option<ToolDiffChangeKind>,
+    pub change_type: Option<ToolDiffChangeType>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncated: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -157,13 +157,13 @@ pub enum NoticeLevel {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum NoticeKind {
+pub enum NoticeType {
     #[default]
     General,
     ContextCompacted,
 }
 
-impl NoticeKind {
+impl NoticeType {
     pub fn is_general(&self) -> bool {
         matches!(self, Self::General)
     }
@@ -222,7 +222,7 @@ pub struct ToolCallItem {
     pub tool_call_id: ToolCallId,
     pub name: String,
     pub title: String,
-    pub tool_kind: ToolCallKind,
+    pub tool_type: ToolCallType,
     pub status: ToolCallStatus,
     #[serde(default)]
     pub locations: Vec<ToolLocation>,
@@ -246,7 +246,7 @@ pub struct ToolCallItem {
 pub struct QuestionAnswerItem {
     pub id: TranscriptItemId,
     pub turn: u32,
-    pub request_kind: QuestionAnswerRequestKind,
+    pub request_type: QuestionAnswerRequestType,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default)]
@@ -269,8 +269,8 @@ pub struct NoticeItem {
     pub id: TranscriptItemId,
     pub turn: u32,
     pub level: NoticeLevel,
-    #[serde(default, skip_serializing_if = "NoticeKind::is_general")]
-    pub notice_kind: NoticeKind,
+    #[serde(default, skip_serializing_if = "NoticeType::is_general")]
+    pub notice_type: NoticeType,
     pub message: String,
     pub created_at_ms: u64,
 }
@@ -305,7 +305,7 @@ pub struct BackgroundTaskItem {
     pub turn: u32,
     pub task_id: BackgroundTaskId,
     pub group_id: String,
-    pub task_kind: BackgroundTaskKind,
+    pub task_type: BackgroundTaskType,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
@@ -360,7 +360,7 @@ impl BackgroundTaskItem {
             task_id: self.task_id.clone(),
             group_id: self.group_id.clone(),
             turn: self.turn,
-            task_kind: self.task_kind,
+            task_type: self.task_type,
             label: self.label.clone(),
             command: self.command.clone(),
             cwd: self.cwd.clone(),
@@ -386,7 +386,7 @@ impl BackgroundTaskItem {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ArtifactKind {
+pub enum ArtifactType {
     #[default]
     Plan,
     Document,
@@ -410,7 +410,7 @@ pub struct ArtifactItem {
     pub turn: u32,
     pub artifact_id: String,
     #[serde(default)]
-    pub artifact_kind: ArtifactKind,
+    pub artifact_type: ArtifactType,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,

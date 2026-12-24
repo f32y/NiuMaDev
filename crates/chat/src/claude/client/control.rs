@@ -3,7 +3,7 @@
 use std::mem;
 use std::sync::Arc;
 
-use nmd_protocol::chat::SlashCommandKind;
+use nmd_protocol::chat::SlashCommandType;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -111,7 +111,7 @@ pub(super) fn handle_control_response(core: &Arc<Mutex<ClaudeClientCore>>, messa
         let init_commands = parse_commands_list(body.get("commands"));
 
         let init_skills =
-            parse_commands_list_with_kind(body.get("skills"), SlashCommandKind::Skill);
+            parse_commands_list_with_kind(body.get("skills"), SlashCommandType::Skill);
 
         // Cache initialize command metadata in the pump loop before reading the next stdout
         // line so a back-to-back `system/init` frame cannot race ahead with name-only entries.
