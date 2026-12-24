@@ -582,6 +582,39 @@ def check_clippy() -> int:
     return failed
 
 
+def check_macos() -> int:
+    if sys.platform == "darwin":
+        return 0
+
+    top_proc = run_cmd(["git", "rev-parse", "--show-toplevel"])
+    repo_root = (
+        top_proc.stdout.decode("utf-8", errors="replace").strip()
+        if top_proc.returncode == 0
+        else os.getcwd()
+    )
+    script_path = os.path.join(repo_root, "scripts", "check-macos.py")
+    proc = run_cmd(
+        [
+            sys.executable,
+            script_path,
+            "--staged",
+            "--quiet",
+            "--message-format=short",
+        ],
+        combine_stderr=True,
+    )
+    if proc.returncode == 0:
+        return 0
+
+    output = proc.stdout.decode("utf-8", errors="replace").rstrip()
+    error_lines = [
+        line for line in output.splitlines() if CLIPPY_ERROR_RE.search(line)
+    ]
+    reported = "\n".join(error_lines) if error_lines else output
+    sys.stderr.write(f"pre-commit: macos-check errors\n\n{reported}\n\n")
+    return 1
+
+
 CHECKS = {
     "ai-docs-separate": check_ai_docs_separate,
     "third-party-separate": check_third_party_separate,
@@ -591,6 +624,7 @@ CHECKS = {
     "no-xcode-signing-identity": check_no_xcode_signing_identity,
     "readability": check_readability,
     "clippy": check_clippy,
+    "macos-check": check_macos,
 }
 
 

@@ -20,8 +20,15 @@ const FRAMEWORK_DIR_ENV: &str = "NMD_SPARKLE_FRAMEWORK_DIR";
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed={FRAMEWORK_DIR_ENV}");
+    println!("cargo:rerun-if-env-changed=DOCS_RS");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+        return;
+    }
+
+    // Non-macOS metadata checks set DOCS_RS because they lack `shasum`/`ditto`
+    // and `cargo check` never links `Sparkle.framework`.
+    if env::var_os("DOCS_RS").is_some() {
         return;
     }
 
