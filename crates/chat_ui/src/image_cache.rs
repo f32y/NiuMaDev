@@ -2012,6 +2012,26 @@ pub struct ViewedImageStripItem {
     pub pending: bool,
 }
 
+fn build_ready_viewed_images_gallery(
+    items: &[ViewedImageStripItem],
+) -> Option<Rc<[ImageGalleryItem]>> {
+    let ready_count = items.iter().filter(|entry| !entry.pending).count();
+
+    if ready_count == 0 {
+        return None;
+    }
+
+    let mut ready = Vec::with_capacity(ready_count);
+
+    for entry in items {
+        if !entry.pending {
+            ready.push(entry.item.clone());
+        }
+    }
+
+    Some(Rc::from(ready))
+}
+
 /// Renders a compact, aspect-ratio-preserving horizontal strip of images viewed or emitted by
 /// tools inside a `WorkGroup`.
 ///
@@ -2032,22 +2052,7 @@ pub fn render_viewed_images_strip(
 ) -> AnyElement {
     let theme = cx.theme();
     let border_hover = theme.border_strong;
-
-    let mut ready_gallery_vec = Vec::with_capacity(items.len());
-    let mut ready_index_by_slot: Vec<Option<usize>> = Vec::with_capacity(items.len());
-
-    for entry in items {
-        if entry.pending {
-            ready_index_by_slot.push(None);
-        } else {
-            let idx = ready_gallery_vec.len();
-
-            ready_gallery_vec.push(entry.item.clone());
-            ready_index_by_slot.push(Some(idx));
-        }
-    }
-
-    let gallery: Rc<[ImageGalleryItem]> = Rc::from(ready_gallery_vec);
+    let gallery = build_ready_viewed_images_gallery(items);
 
     let mut strip = div()
         .flex()
@@ -2056,6 +2061,8 @@ pub fn render_viewed_images_strip(
         .gap(px(8.0))
         .w_full()
         .min_w_0();
+
+    let mut next_ready_idx = 0usize;
 
     for (slot_idx, entry) in items.iter().enumerate() {
         let tile_id = SharedString::from(format!("{id_prefix}-viewed-{slot_idx}"));
@@ -2102,7 +2109,9 @@ pub fn render_viewed_images_strip(
             pending_images,
         );
 
-        let gallery_idx = ready_index_by_slot[slot_idx].unwrap_or(0);
+        let gallery_idx = next_ready_idx;
+
+        next_ready_idx += 1;
 
         let card: AnyElement = match cached {
             Some(ImageCacheEntry::Ready(asset)) => {
@@ -2132,34 +2141,36 @@ pub fn render_viewed_images_strip(
                             .object_fit(ObjectFit::Contain),
                     );
 
-                if let Some(handler) = on_open_image.cloned() {
-                    let gallery_for_click = Rc::clone(&gallery);
+                if let Some(gallery_ref) = gallery.as_ref() {
+                    if let Some(handler) = on_open_image.cloned() {
+                        let gallery_for_click = Rc::clone(gallery_ref);
 
-                    frame = frame
-                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                        })
-                        .on_click(move |_event: &ClickEvent, window, cx| {
-                            cx.stop_propagation();
+                        frame = frame
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .on_click(move |_event: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
 
-                            handler(
-                                ImageLightboxRequest {
-                                    images: gallery_for_click.to_vec(),
-                                    initial_index: gallery_idx,
-                                },
-                                window,
-                                cx,
-                            );
-                        });
+                                handler(
+                                    ImageLightboxRequest {
+                                        images: gallery_for_click.to_vec(),
+                                        initial_index: gallery_idx,
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            });
+                    }
+
+                    frame = attach_image_context_menu(
+                        frame,
+                        Rc::clone(gallery_ref),
+                        gallery_idx,
+                        on_context_menu,
+                    );
                 }
-
-                frame = attach_image_context_menu(
-                    frame,
-                    Rc::clone(&gallery),
-                    gallery_idx,
-                    on_context_menu,
-                );
 
                 frame.into_any_element()
             }
@@ -2194,8 +2205,17 @@ pub fn render_viewed_images_strip(
                             .child(entry.item.label.clone()),
                     );
 
-                attach_image_context_menu(tile, Rc::clone(&gallery), gallery_idx, on_context_menu)
+                if let Some(gallery_ref) = gallery.as_ref() {
+                    attach_image_context_menu(
+                        tile,
+                        Rc::clone(gallery_ref),
+                        gallery_idx,
+                        on_context_menu,
+                    )
                     .into_any_element()
+                } else {
+                    tile.into_any_element()
+                }
             }
             None => {
                 let (w, h) = match peek_image_dimensions(&entry.item.source) {
@@ -2951,5 +2971,42 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn viewed_images_gallery_skips_allocation_for_pending_only_and_preserves_ready_order() {
+        let make_item = |label: &str, pending: bool| ViewedImageStripItem {
+            item: ImageGalleryItem {
+                source: ImageSourceRef::LocalFile {
+                    path: SharedString::from(format!("/tmp/{label}.png")),
+                },
+                label: SharedString::from(label.to_string()),
+                alt: None,
+                authored_width_px: None,
+                authored_height_px: None,
+            },
+            pending,
+        };
+
+        assert!(build_ready_viewed_images_gallery(&[]).is_none());
+        assert!(
+            build_ready_viewed_images_gallery(&[
+                make_item("pending-1", true),
+                make_item("pending-2", true),
+            ])
+            .is_none()
+        );
+
+        let mixed = [
+            make_item("pending-a", true),
+            make_item("ready-1", false),
+            make_item("pending-b", true),
+            make_item("ready-2", false),
+        ];
+
+        let gallery = build_ready_viewed_images_gallery(&mixed).expect("ready images present");
+        let labels: Vec<&str> = gallery.iter().map(|entry| entry.label.as_ref()).collect();
+
+        assert_eq!(labels, vec!["ready-1", "ready-2"]);
     }
 }
