@@ -4796,6 +4796,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "nmd_bot"
+version = "0.1.0"
+dependencies = [
+ "nmd_base",
+ "nmd_chat",
+ "nmd_platform",
+ "nmd_protocol",
+ "nmd_storage",
+ "parking_lot 0.13.0",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "nmd_chat"
 version = "0.1.0"
 dependencies = [
