@@ -190,6 +190,8 @@ pub struct McpVerifyOutcome {
     pub latency_ms: u64,
 }
 
+pub(super) type ProviderOptionTemplateCache = Mutex<HashMap<ProviderId, Arc<[ChatConfigOption]>>>;
+
 struct AppRuntimeInner {
     data_dir: Option<PathBuf>,
     trust_agent_home: Option<PathBuf>,
@@ -210,7 +212,7 @@ struct AppRuntimeInner {
     startup_purge_needs_blob_prune: AtomicBool,
     pending_options: Mutex<HashMap<ChatId, PendingChatOptions>>,
     chat_start_locks: Mutex<HashMap<ChatId, Arc<AsyncMutex<()>>>>,
-    provider_option_templates: Mutex<HashMap<ProviderId, Vec<ChatConfigOption>>>,
+    provider_option_templates: ProviderOptionTemplateCache,
     #[cfg(test)]
     external_scan_roots_override: Mutex<Option<ExternalScanRootsOverride>>,
     #[cfg(test)]

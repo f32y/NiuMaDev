@@ -392,8 +392,7 @@ async fn startup_model_switch_failure_aborts_explicit_and_default_models_but_tol
     let pending_map: Arc<Mutex<HashMap<ChatId, PendingChatOptions>>> =
         Arc::new(Mutex::new(HashMap::new()));
 
-    let template_cache: Arc<Mutex<HashMap<ProviderId, Vec<ChatConfigOption>>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let template_cache: Arc<ProviderOptionTemplateCache> = Arc::new(Mutex::new(HashMap::new()));
 
     // 1. Queued custom model failure aborts startup instead of falling back to default.
     let chat_explicit = runtime
@@ -757,8 +756,7 @@ async fn startup_preserves_prestart_thought_level_when_provider_has_default_mode
     let pending_map: Arc<Mutex<HashMap<ChatId, PendingChatOptions>>> =
         Arc::new(Mutex::new(HashMap::new()));
 
-    let template_cache: Arc<Mutex<HashMap<ProviderId, Vec<ChatConfigOption>>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let template_cache: Arc<ProviderOptionTemplateCache> = Arc::new(Mutex::new(HashMap::new()));
 
     // 1. User switches thought_level before start without switching model, while provider configures
     //    default_model + default_thought_level and backend boots on a different model/effort.
@@ -1085,8 +1083,7 @@ async fn startup_forces_claude_placeholder_effort_sync_and_preserves_custom_acp_
     let pending_map: Arc<Mutex<HashMap<ChatId, PendingChatOptions>>> =
         Arc::new(Mutex::new(HashMap::new()));
 
-    let template_cache: Arc<Mutex<HashMap<ProviderId, Vec<ChatConfigOption>>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let template_cache: Arc<ProviderOptionTemplateCache> = Arc::new(Mutex::new(HashMap::new()));
 
     // 1. Claude synthesizes "high" before system/init; explicit pre-start "high" must STILL push
     //    set_config_option("thought_level", "high") so CLI settings (e.g. "medium") don't win.
@@ -1829,4 +1826,41 @@ async fn desktop_queue_ops_map_not_found_and_validation_errors(cx: &mut gpui::Te
 
     assert!(empty_rx.await.unwrap().is_err());
     assert_eq!(miss_rx.await.unwrap(), Ok(false));
+}
+
+#[test]
+fn provider_option_template_cache_reuses_arc_on_equal_options_and_replaces_on_change() {
+    let cache: ProviderOptionTemplateCache = Mutex::new(HashMap::new());
+    let provider_id = ProviderId::from("antigravity");
+    let options = sample_antigravity_live_options();
+
+    store_provider_option_template(&cache, &provider_id, &options);
+
+    let first = cache.lock().get(&provider_id).cloned().unwrap();
+
+    // Identical options keep the existing Arc allocation untouched.
+    store_provider_option_template(&cache, &provider_id, &options);
+
+    let second = cache.lock().get(&provider_id).cloned().unwrap();
+
+    assert!(Arc::ptr_eq(&first, &second));
+
+    // Empty slices never overwrite a populated template.
+    store_provider_option_template(&cache, &provider_id, &[]);
+
+    let after_empty = cache.lock().get(&provider_id).cloned().unwrap();
+
+    assert!(Arc::ptr_eq(&first, &after_empty));
+
+    // Modified options swap in a new Arc slice.
+    let mut changed = options;
+
+    changed[0].current_value = "auto".to_string();
+
+    store_provider_option_template_owned(&cache, &provider_id, changed);
+
+    let third = cache.lock().get(&provider_id).cloned().unwrap();
+
+    assert!(!Arc::ptr_eq(&first, &third));
+    assert_eq!(third[0].current_value, "auto");
 }

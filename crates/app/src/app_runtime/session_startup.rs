@@ -18,7 +18,7 @@ use nmd_storage::provider::{ModelThoughtLevelsPolicy, ProviderConfig};
 use parking_lot::Mutex;
 use tracing::{debug, warn};
 
-use super::PromptActionError;
+use super::{PromptActionError, ProviderOptionTemplateCache};
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct PreStartChatOptions {
@@ -176,12 +176,54 @@ pub(super) fn resolve_startup_model_target_with_source(
     })
 }
 
+pub(super) fn store_provider_option_template(
+    cache: &ProviderOptionTemplateCache,
+    provider_id: &ProviderId,
+    options: &[ChatConfigOption],
+) {
+    if options.is_empty() {
+        return;
+    }
+
+    let existing = cache.lock().get(provider_id).cloned();
+
+    if existing.as_deref() == Some(options) {
+        return;
+    }
+
+    let next: Arc<[ChatConfigOption]> = Arc::from(options.to_vec());
+    let previous = cache.lock().insert(provider_id.clone(), next);
+
+    drop(previous);
+}
+
+pub(super) fn store_provider_option_template_owned(
+    cache: &ProviderOptionTemplateCache,
+    provider_id: &ProviderId,
+    options: Vec<ChatConfigOption>,
+) {
+    if options.is_empty() {
+        return;
+    }
+
+    let existing = cache.lock().get(provider_id).cloned();
+
+    if existing.as_deref() == Some(options.as_slice()) {
+        return;
+    }
+
+    let next: Arc<[ChatConfigOption]> = Arc::from(options);
+    let previous = cache.lock().insert(provider_id.clone(), next);
+
+    drop(previous);
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn start_or_reconnect_chat(
     runtime: &Arc<ChatRuntime>,
     db: &Database,
     pending_options_map: &Mutex<HashMap<ChatId, PendingChatOptions>>,
-    template_cache: &Mutex<HashMap<ProviderId, Vec<ChatConfigOption>>>,
+    template_cache: &ProviderOptionTemplateCache,
     chat_id: &ChatId,
     workspace_id: &WorkspaceId,
     provider: &ProviderConfig,
@@ -308,11 +350,7 @@ pub(super) async fn start_or_reconnect_chat(
         "chat session ready after pending option flush"
     );
 
-    if !final_options.is_empty() {
-        template_cache
-            .lock()
-            .insert(provider.id.clone(), final_options);
-    }
+    store_provider_option_template_owned(template_cache, &provider.id, final_options);
 
     flush_result?;
 

@@ -2281,8 +2281,7 @@ impl WorkspaceView {
 
             let mut effective_options = if !slots.config_options.is_empty() {
                 if is_live {
-                    bridge
-                        .cache_provider_option_template(&provider.id, slots.config_options.clone());
+                    bridge.cache_provider_option_template(&provider.id, &slots.config_options);
                 }
 
                 apply_provider_model_curation(

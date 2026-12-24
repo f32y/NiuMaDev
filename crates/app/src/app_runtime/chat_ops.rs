@@ -39,7 +39,7 @@ use uuid::Uuid;
 
 use super::session_startup::{
     PreStartChatOptions, find_config_option_value, flush_pending_options_after_start,
-    start_or_reconnect_chat,
+    start_or_reconnect_chat, store_provider_option_template,
 };
 use super::{
     AppRuntime, AttachedChat, OpenedSubagent, PromptActionError, RecoveredChatStream, now_ms,
@@ -896,20 +896,15 @@ impl AppRuntime {
     pub fn cache_provider_option_template(
         &self,
         provider_id: &ProviderId,
-        options: Vec<ChatConfigOption>,
+        options: &[ChatConfigOption],
     ) {
-        if !options.is_empty() {
-            self.inner
-                .provider_option_templates
-                .lock()
-                .insert(provider_id.clone(), options);
-        }
+        store_provider_option_template(&self.inner.provider_option_templates, provider_id, options);
     }
 
     pub fn provider_option_template(
         &self,
         provider_id: &ProviderId,
-    ) -> Option<Vec<ChatConfigOption>> {
+    ) -> Option<Arc<[ChatConfigOption]>> {
         self.inner
             .provider_option_templates
             .lock()
