@@ -111,7 +111,6 @@ impl FeedView {
             if feed_active || this.relative_time_task.is_some() {
                 this.sync_relative_time_timer(cx);
             }
-
             if feed_active {
                 cx.notify();
             }
@@ -132,7 +131,6 @@ impl FeedView {
             relative_time_task: None,
             _subscriptions: vec![store_sub, theme_sub, locale_sub],
         };
-
         view.sync_relative_time_timer(cx);
 
         view
@@ -144,7 +142,6 @@ impl FeedView {
         }
 
         self.window_visible = visible;
-
         self.sync_relative_time_timer(cx);
 
         if visible && self.store.read(cx).active_surface() == ActiveSurface::Feed {
@@ -196,10 +193,8 @@ impl FeedView {
         if self.pending_done.contains_key(&chat_id) {
             return;
         }
-
         if cx.reduce_motion() {
             self.finish_mark_done(&chat_id, cx);
-
             return;
         }
 
@@ -209,7 +204,6 @@ impl FeedView {
             cx.background_executor()
                 .timer(Duration::from_millis(FEED_CARD_COMPLETE_UNDO_MS))
                 .await;
-
             let _ = this.update(cx, |this, cx| {
                 this.finish_mark_done(&target, cx);
             });
@@ -224,7 +218,6 @@ impl FeedView {
         );
 
         self.ensure_countdown_ticker(cx);
-
         cx.notify();
     }
 
@@ -233,7 +226,6 @@ impl FeedView {
             if self.pending_done.is_empty() {
                 self.countdown_ticker = None;
             }
-
             cx.notify();
         }
     }
@@ -241,7 +233,6 @@ impl FeedView {
     fn finish_mark_done(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
         self.pending_done.remove(chat_id);
         self.dismissed_chats.insert(chat_id.clone());
-
         self.cached_model.dirty = true;
 
         if self.pending_done.is_empty() {
@@ -249,11 +240,9 @@ impl FeedView {
         }
 
         let chat_id_owned = chat_id.clone();
-
         self.store.update(cx, |store, cx| {
             store.mark_chat_read(&chat_id_owned, cx);
         });
-
         cx.notify();
     }
 
@@ -272,7 +261,6 @@ impl FeedView {
                     .update(cx, |this, cx| {
                         if this.pending_done.is_empty() {
                             this.countdown_ticker = None;
-
                             return false;
                         }
 
@@ -375,7 +363,6 @@ impl FeedView {
 
         let completing_remaining = self.pending_done.get(&chat.chat_id).map(|entry| {
             let elapsed = entry.started_at.elapsed().as_secs_f32() * 1000.0;
-
             (1.0 - elapsed / FEED_CARD_COMPLETE_UNDO_MS as f32).clamp(0.0, 1.0)
         });
 
@@ -410,7 +397,6 @@ impl FeedView {
 
         let on_open: FeedCardAction = Rc::new(move |_window, cx| {
             let target = chat_id_open.clone();
-
             store_open.update(cx, |store, cx| {
                 store.select_chat(&target, cx);
             });
@@ -483,7 +469,6 @@ impl FeedView {
         let on_pause: Option<FeedCardAction> = if data.status == FeedCardStatus::Working {
             let bridge = self.store.read(cx).runtime().clone();
             let target_chat = chat.chat_id.clone();
-
             Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
                 bridge.cancel_turn(target_chat.clone(), cx, |_res, _cx| {});
             }) as FeedCardAction)
@@ -496,7 +481,6 @@ impl FeedView {
 
         let on_mark_done: FeedCardAction = Rc::new(move |_window, cx| {
             let target = chat_id_done.clone();
-
             entity_done.update(cx, |this, cx| {
                 this.start_mark_done(target, cx);
             });
@@ -550,7 +534,6 @@ impl FeedView {
         }
 
         let store_ref = self.store.read(cx);
-
         self.cached_model.workspace_names.clear();
 
         self.cached_model.workspace_names.extend(
@@ -573,7 +556,6 @@ impl FeedView {
         self.cached_model
             .chats
             .sort_by_key(|chat| Reverse(chat.updated_at_ms));
-
         self.cached_model.needs_you.clear();
         self.cached_model.working.clear();
         self.cached_model.unread.clear();
@@ -595,7 +577,6 @@ impl FeedView {
 impl Render for FeedView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_feed_model(cx);
-
         let theme = cx.theme();
         let current_ms = now_ms();
         let model = &self.cached_model;
@@ -736,7 +717,6 @@ impl Render for FeedView {
                         .get(&chat.workspace_id)
                         .map(String::as_str)
                         .unwrap_or("");
-
                     group_col = group_col.child(self.render_card(chat, ws_name, current_ms, cx));
                 }
 

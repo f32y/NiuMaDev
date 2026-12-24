@@ -98,37 +98,31 @@ impl SelectOption {
 
     pub fn leading_icon(mut self, icon: IconName) -> Self {
         self.leading = Some(SelectLeading::Icon(icon));
-
         self
     }
 
     pub fn leading_color(mut self, color: Hsla) -> Self {
         self.leading = Some(SelectLeading::ColorDot(color));
-
         self
     }
 
     pub fn leading_split_color(mut self, left: Hsla, right: Hsla) -> Self {
         self.leading = Some(SelectLeading::SplitColorDot(left, right));
-
         self
     }
 
     pub fn trailing_mono(mut self, text: impl Into<SharedString>) -> Self {
         self.trailing_mono = Some(text.into());
-
         self
     }
 
     pub fn leading_svg_path(mut self, path: impl Into<SharedString>) -> Self {
         self.leading = Some(SelectLeading::SvgPath(path.into()));
-
         self
     }
 
     pub fn warn_highlight(mut self, warn: bool) -> Self {
         self.warn_highlight = warn;
-
         self
     }
 }
@@ -185,85 +179,71 @@ impl Select {
 
     pub fn align(mut self, align: SelectAlign) -> Self {
         self.align = align;
-
         self
     }
 
     pub fn compact(mut self, compact: bool) -> Self {
         self.compact = compact;
-
         self
     }
 
     pub fn open_upward(mut self, open_upward: bool) -> Self {
         self.open_upward = open_upward;
-
         self
     }
 
     pub fn warn_highlight(mut self, warn: bool) -> Self {
         self.warn_highlight = warn;
-
         self
     }
 
     pub fn leading_icon(mut self, icon: IconName) -> Self {
         self.leading = Some(SelectLeading::Icon(icon));
-
         self
     }
 
     pub fn leading_svg_path(mut self, path: impl Into<SharedString>) -> Self {
         self.leading = Some(SelectLeading::SvgPath(path.into()));
-
         self
     }
 
     pub fn leading_color(mut self, color: Hsla) -> Self {
         self.leading = Some(SelectLeading::ColorDot(color));
-
         self
     }
 
     pub fn leading_split_color(mut self, left: Hsla, right: Hsla) -> Self {
         self.leading = Some(SelectLeading::SplitColorDot(left, right));
-
         self
     }
 
     pub fn min_width(mut self, width: Pixels) -> Self {
         self.min_width = width;
-
         self
     }
 
     pub fn menu_width(mut self, width: Pixels) -> Self {
         self.menu_width = Some(width);
-
         self
     }
 
     pub fn priority(mut self, priority: usize) -> Self {
         self.priority = priority;
-
         self
     }
 
     pub fn mounted(mut self, mounted: bool) -> Self {
         self.mounted = Some(mounted);
-
         self
     }
 
     pub fn tooltip(mut self, builder: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
         self.tooltip = Some(Box::new(builder));
-
         self
     }
 
     pub fn on_select(mut self, handler: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(handler));
-
         self
     }
 
@@ -272,7 +252,6 @@ impl Select {
         handler: impl Fn(&bool, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_open_change = Some(Rc::new(handler));
-
         self
     }
 }
@@ -280,7 +259,6 @@ impl Select {
 impl Disableable for Select {
     fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
-
         self
     }
 }
@@ -416,21 +394,17 @@ impl RenderOnce for Select {
             {
                 trigger = trigger.on_mouse_down(MouseButton::Left, move |_event, window, cx| {
                     cx.stop_propagation();
-
                     on_open_change(&true, window, cx);
                 });
             }
         }
 
         let mut root = div().flex().flex_col();
-
         root = match self.align {
             SelectAlign::Left => root.items_start(),
             SelectAlign::Right => root.items_end(),
         };
-
         root = root.child(trigger);
-
         let is_mounted = self.mounted.unwrap_or(self.open);
 
         if is_mounted && !self.disabled {
@@ -519,7 +493,6 @@ impl RenderOnce for Select {
                 }
 
                 content = content.child(text_col);
-
                 let mut trailing = div().flex().items_center().gap(px(8.0)).flex_shrink_0();
 
                 if let Some(mono) = option.trailing_mono {
@@ -548,7 +521,6 @@ impl RenderOnce for Select {
                 if is_selected {
                     trailing = trailing
                         .child(Icon::new(IconName::Check).size(px(14.0)).color(label_color));
-
                     item = item.bg(theme.bg_control).child(trailing);
                 } else {
                     item = item.hover(move |s| s.bg(row_hover_bg)).child(trailing);
@@ -561,7 +533,6 @@ impl RenderOnce for Select {
                         if let Some(handler) = &on_select {
                             handler(&index, window, cx);
                         }
-
                         if let Some(close) = &on_close {
                             close(&false, window, cx);
                         }

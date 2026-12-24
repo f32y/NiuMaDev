@@ -39,7 +39,6 @@ fn queued_answer_ids(queue: &[QueuedPromptItem]) -> SmallVec<[&str; 4]> {
 
     // Reordering replies does not change the badges or actions on their question rows.
     ids.sort_unstable();
-
     ids
 }
 
@@ -75,7 +74,6 @@ impl ChatView {
             &loaded,
             self.cursor.start_index,
         );
-
         let turns_changed = *self.minimap_turns != merged;
         let prev_len = self.minimap_turns.len();
 
@@ -107,7 +105,6 @@ impl ChatView {
         };
 
         let active_changed = self.active_turn_index != next_active;
-
         self.active_turn_index = next_active;
 
         if turns_changed || active_changed {
@@ -121,11 +118,9 @@ impl ChatView {
         if self.compact_subagent_mode {
             return true;
         }
-
         let Some(last_turn) = self.minimap_turns.last() else {
             return false;
         };
-
         let Some(last_user_row_ix) = last_turn.row_index else {
             return false;
         };
@@ -142,7 +137,6 @@ impl ChatView {
         if !matches_last_user {
             return false;
         }
-
         if rows[last_user_row_ix + 1..]
             .iter()
             .any(|row| matches!(row.as_ref(), PreparedRow::UserMessage(_)))
@@ -162,12 +156,10 @@ impl ChatView {
         if last_turn.assistant_preview != next_preview {
             let prev_len = last_turn.assistant_preview.as_deref().map_or(0, str::len);
             let next_len = next_preview.as_deref().map_or(0, str::len);
-
             self.cached_minimap_text_bytes = self
                 .cached_minimap_text_bytes
                 .saturating_sub(prev_len)
                 .saturating_add(next_len);
-
             let mut next_turns = self.minimap_turns.to_vec();
 
             if let Some(tail) = next_turns.last_mut() {
@@ -175,7 +167,6 @@ impl ChatView {
             }
 
             self.minimap_turns = Rc::from(next_turns);
-
             self.emit_minimap_state(cx);
         }
 
@@ -200,14 +191,12 @@ impl ChatView {
         self.active_turn_index = next_active;
         self.minimap_left_gutter_px = left_gutter_px;
         self.minimap_viewport_height_px = viewport_height_px;
-
         self.emit_minimap_state(cx);
     }
 
     pub(super) fn set_plan_docked(&mut self, docked: bool, cx: &mut Context<Self>) {
         if self.plan_docked != docked {
             self.plan_docked = docked;
-
             cx.emit(ChatViewEvent::PlanDockedChanged {
                 chat_id: self.chat_id.clone(),
                 docked,
@@ -222,7 +211,6 @@ impl ChatView {
 
         if self.subagents_docked != docked {
             self.subagents_docked = docked;
-
             cx.emit(ChatViewEvent::SubagentsDockedChanged {
                 chat_id: self.chat_id.clone(),
                 docked,
@@ -263,19 +251,13 @@ impl ChatView {
 
     pub(super) fn refresh_row_index_caches(&mut self) {
         let rows = self.grouper.rows();
-
         self.rows_generation = self.rows_generation.wrapping_add(1);
         self.find_content_generation = self.find_content_generation.wrapping_add(1);
-
         self.cached_row_index_by_key.clear();
         self.cached_row_index_by_key.reserve(rows.len());
-
         self.cached_row_index_key_bytes = 0;
-
         self.cached_turns_with_footer.clear();
-
         self.cached_inline_plan_row_index = None;
-
         self.cached_active_subagent_row_indices.clear();
 
         for (idx, row) in rows.iter().enumerate() {
@@ -341,7 +323,6 @@ impl ChatView {
 
         if prev_active != next_active {
             self.cached_active_action_target = next_active;
-
             cx.notify();
         }
     }
@@ -355,7 +336,6 @@ impl ChatView {
 
         if self.cached_active_action_target != next_active {
             self.cached_active_action_target = next_active;
-
             cx.notify();
         }
     }
@@ -389,9 +369,7 @@ impl ChatView {
                 }
                 _ => None,
             })?;
-
         let truncated = truncate_preview_text(preview, 120);
-
         (!truncated.is_empty()).then(|| SharedString::from(truncated))
     }
 
@@ -426,7 +404,6 @@ impl ChatView {
             for part in &parts {
                 for _ in part.lines() {
                     lines += 1;
-
                     if lines > SYNC_COPY_MAX_LINES {
                         break;
                     }
@@ -454,13 +431,11 @@ impl ChatView {
         }
 
         let owned_parts: Vec<String> = parts.into_iter().map(str::to_owned).collect();
-
         let bg_task =
             cx.background_spawn(async move { SharedString::from(owned_parts.join("\n\n")) });
 
         cx.spawn(async move |this, cx| {
             let joined = bg_task.await;
-
             let _ = this.update(cx, |_this, cx| {
                 cx.emit(ChatViewEvent::CopyText(joined));
                 cx.emit(ChatViewEvent::FocusComposer);
@@ -490,9 +465,7 @@ impl ChatView {
             .map(|entry| entry.turn)
             .max()
             .unwrap_or(0);
-
         let latest = max_item_turn.max(max_pending_turn).max(max_outline_turn);
-
         turn >= latest
     }
 
@@ -503,9 +476,7 @@ impl ChatView {
     pub fn set_chat_width(&mut self, width: ChatWidthPreference, cx: &mut Context<Self>) {
         if self.chat_width != width {
             self.chat_width = width;
-
             self.list_state.remeasure();
-
             cx.notify();
         }
     }
@@ -550,15 +521,12 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> TranscriptItemId {
         self.next_optimistic_seq = self.next_optimistic_seq.saturating_add(1);
-
         let id = TranscriptItemId::from(format!("optimistic-user-{}", self.next_optimistic_seq));
         let created_at = now_ms();
-
         let next_turn = self
             .items
             .last()
             .map_or(1, |item| item.turn().saturating_add(1));
-
         let references_opt = (!references.is_empty()).then_some(references);
 
         let pending_item = UserMessageItem {
@@ -573,9 +541,7 @@ impl ChatView {
         self.cached_pending_user_bytes = self
             .cached_pending_user_bytes
             .saturating_add(mem::size_of::<UserMessageItem>() + pending_item.text.capacity());
-
         self.pending_user_messages.push(pending_item);
-
         self.pending_status_label = status_label;
         self.optimistic_turn_started_at_ms = Some(created_at);
 
@@ -591,26 +557,20 @@ impl ChatView {
             if self.optimistic_previous_phase.is_none() {
                 self.optimistic_previous_phase = Some(self.slots.phase);
             }
-
             self.slots.phase = next_phase;
         }
 
         self.clear_deferred_stream_flush(true);
-
         let update = self.reconcile_rows_and_schedule(false, cx);
-
         self.apply_list_update(update, false);
         self.list_state.set_follow_mode(FollowMode::Tail);
-
         self.show_scroll_to_bottom = false;
         self.scrolling_to_bottom = false;
         self.pinned_jump_turn = None;
-
         self.reconcile_docked_presence(cx);
 
         self.rebuild_minimap_turns(cx);
         self.sync_elapsed_ticker(cx);
-
         cx.notify();
 
         id
@@ -623,22 +583,18 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let before = self.pending_user_messages.len();
-
         let mut kept_bytes = 0usize;
 
         self.pending_user_messages.retain(|item| {
             let keep = &item.id != item_id;
-
             if keep {
                 kept_bytes = kept_bytes
                     .saturating_add(mem::size_of::<UserMessageItem>() + item.text.capacity());
             }
-
             keep
         });
 
         self.cached_pending_user_bytes = kept_bytes;
-
         let cleared_status = self.pending_status_label.take().is_some();
 
         if self.pending_user_messages.is_empty() {
@@ -657,10 +613,8 @@ impl ChatView {
 
         if self.pending_user_messages.len() != before || cleared_status {
             let update = self.reconcile_rows_and_schedule(false, cx);
-
             self.apply_list_update(update, false);
             self.rebuild_minimap_turns(cx);
-
             cx.notify();
         }
     }
@@ -732,9 +686,7 @@ impl ChatView {
 
     fn alloc_item_version(&mut self) -> u64 {
         let ver = self.next_item_version;
-
         self.next_item_version = self.next_item_version.wrapping_add(1).max(1);
-
         ver
     }
 
@@ -744,7 +696,6 @@ impl ChatView {
         self.item_versions.clear();
         self.item_versions.reserve(self.items.len());
         self.cached_user_seq_by_id.clear();
-
         let mut total = 0usize;
 
         for (offset, item) in self.items.iter().enumerate() {
@@ -754,20 +705,14 @@ impl ChatView {
             }
 
             let bytes = item.estimated_bytes();
-
             total = total.saturating_add(bytes);
-
             self.item_bytes.push(bytes);
-
             let ver = self.next_item_version;
-
             self.next_item_version = self.next_item_version.wrapping_add(1).max(1);
-
             self.item_versions.push(ver);
         }
 
         self.cached_items_bytes = total;
-
         self.cached_changed_file_count.set(None);
     }
 
@@ -791,7 +736,6 @@ impl ChatView {
                     .cached_items_bytes
                     .saturating_sub(*slot)
                     .saturating_add(next_bytes);
-
                 *slot = next_bytes;
             }
 
@@ -830,7 +774,6 @@ impl ChatView {
         needed_parses: Option<&mut Vec<TranscriptItemId>>,
     ) -> GrouperUpdate {
         self.reconcile_count.set(self.reconcile_count.get() + 1);
-
         let fast_tail_only = mem::take(&mut self.tail_streaming_delta_only);
 
         if fast_tail_only && preparsed.is_none() {
@@ -846,7 +789,6 @@ impl ChatView {
                     self.rows_generation = self.rows_generation.wrapping_add(1);
                     self.find_content_generation = self.find_content_generation.wrapping_add(1);
                 }
-
                 return update;
             }
         }
@@ -875,12 +817,10 @@ impl ChatView {
 
     fn invalidate_assistant_parse_item(&mut self, item_id: &TranscriptItemId) {
         self.grouper.invalidate_assistant_parse_cache(item_id);
-
         let slot = self
             .assistant_parse_slots
             .entry(item_id.clone())
             .or_default();
-
         slot.item_gen = slot.item_gen.wrapping_add(1);
         slot.in_flight = None;
         slot.pending_followup = None;
@@ -910,7 +850,6 @@ impl ChatView {
         let Some((idx, msg)) = found else {
             return false;
         };
-
         if msg.text.is_empty() {
             return false;
         }
@@ -930,7 +869,6 @@ impl ChatView {
             .assistant_parse_slots
             .entry(item_id.clone())
             .or_default();
-
         let item_gen = slot.item_gen;
 
         if let Some(in_flight) = slot.in_flight
@@ -943,12 +881,10 @@ impl ChatView {
 
             if in_flight.streaming && streaming {
                 let prev = slot.pending_followup;
-
                 slot.pending_followup = Some(PendingAssistantParse {
                     count_reconcile: count_reconcile || prev.is_some_and(|p| p.count_reconcile),
                     refresh_minimap: refresh_minimap || prev.is_some_and(|p| p.refresh_minimap),
                 });
-
                 return true;
             }
         }
@@ -964,7 +900,6 @@ impl ChatView {
         });
 
         slot.pending_followup = None;
-
         let bg_task = cx.background_spawn(async move { job.run() });
 
         cx.spawn(async move |this, cx| {
@@ -1004,7 +939,6 @@ impl ChatView {
         let Some(slot) = self.assistant_parse_slots.get_mut(&item_id) else {
             return;
         };
-
         if slot.item_gen != item_gen {
             return;
         }
@@ -1028,11 +962,9 @@ impl ChatView {
 
         if !self.window_visible {
             self.deferred_rows_dirty = true;
-
             if refresh_minimap {
                 self.deferred_minimap_dirty = true;
             }
-
             return;
         }
 
@@ -1048,7 +980,6 @@ impl ChatView {
 
         let Some((idx, msg)) = found_item else {
             self.assistant_parse_slots.remove(&item_id);
-
             return;
         };
 
@@ -1066,7 +997,6 @@ impl ChatView {
 
         if !is_stale {
             slot.last_applied_version = parsed.item_version;
-
             let preview_now_present = parsed.preview_text.is_some();
 
             if count_reconcile {
@@ -1080,7 +1010,6 @@ impl ChatView {
                     self.rows_generation = self.rows_generation.wrapping_add(1);
                     self.find_content_generation = self.find_content_generation.wrapping_add(1);
                 }
-
                 update
             } else {
                 // Row did not exist yet (for example, message started empty); reconcile once to
@@ -1140,11 +1069,9 @@ impl ChatView {
             .position(|pending| pending.text.trim() == arrived_user_text.trim())
         {
             let removed = self.pending_user_messages.remove(pos);
-
             self.cached_pending_user_bytes = self
                 .cached_pending_user_bytes
                 .saturating_sub(mem::size_of::<UserMessageItem>() + removed.text.capacity());
-
             self.pending_status_label = None;
         }
     }
@@ -1162,7 +1089,6 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let (snapshot, preparsed) = prepared.into_parts();
-
         self.apply_snapshot_with_preparsed(snapshot, preparsed, cx);
     }
 
@@ -1177,11 +1103,9 @@ impl ChatView {
         let prev_phase = self.slots.phase;
         let prev_title = self.slots.title.clone();
         let prev_metrics = self.slots.turn_metrics.clone();
-
         self.cursor = snapshot.cursor;
         self.items = snapshot.items;
         self.slots = snapshot.slots;
-
         self.rebuild_item_tracking();
         self.minimap_preview_cache.clear();
         self.find.row_input_cache.clear();
@@ -1189,7 +1113,6 @@ impl ChatView {
         self.bump_local_media_epoch();
 
         self.rebuild_attention_subagents();
-
         self.optimistic_previous_phase = None;
         self.hovered_message_row = None;
         self.loading_older_history = false;
@@ -1209,11 +1132,9 @@ impl ChatView {
             self.bg_task_outputs.retain(|id, state| {
                 let keep = matches!(state, BackgroundTaskOutputState::Loaded(_))
                     && live_bg_ids.contains(id);
-
                 if keep {
                     kept_bytes = kept_bytes.saturating_add(Self::bg_task_output_entry_bytes(state));
                 }
-
                 keep
             });
 
@@ -1221,14 +1142,10 @@ impl ChatView {
         }
 
         self.clear_deferred_stream_flush(true);
-
         self.assistant_parse_epoch = self.assistant_parse_epoch.wrapping_add(1);
-
         self.assistant_parse_slots.clear();
         self.grouper.clear_background_parse_state();
-
         self.last_stream_reconcile_at = None;
-
         self.stream_fade_items.clear();
         self.stream_fade_states.borrow_mut().clear();
 
@@ -1282,12 +1199,9 @@ impl ChatView {
         }
 
         let preparsed_opt = (!preparsed.is_empty()).then_some(&mut preparsed);
-
         let update =
             self.reconcile_rows_with_mode(preparsed_opt, AssistantParseMode::SyncFallback, None);
-
         self.apply_list_update(update, true);
-
         self.selection = None;
         self.selection_menu_open = false;
         self.popup_menu = None;
@@ -1295,16 +1209,13 @@ impl ChatView {
         *self.cached_selection_meta.borrow_mut() = None;
 
         self.list_state.set_follow_mode(FollowMode::Tail);
-
         self.show_scroll_to_bottom = false;
         self.scrolling_to_bottom = false;
         self.pinned_jump_turn = None;
-
         self.reconcile_docked_presence(cx);
 
         self.rebuild_minimap_turns(cx);
         self.sync_elapsed_ticker(cx);
-
         let prev_latest_activity = self.latest_activity_at_ms;
 
         self.latest_activity_at_ms = derive_last_chat_activity_at_ms(&self.items)
@@ -1354,9 +1265,7 @@ impl ChatView {
 
         let mut batch_tail_streaming_only =
             !self.deferred_rows_dirty || self.tail_streaming_delta_only;
-
         let mut touched_tail_streaming = false;
-
         let fade_now = cx.background_executor().now();
 
         let fade_duration_ms = if !self.window_visible || cx.reduce_motion() {
@@ -1371,14 +1280,11 @@ impl ChatView {
             if patch.chat_id != self.chat_id {
                 continue;
             }
-
             if patch.to_revision <= self.cursor.revision {
                 continue;
             }
-
             if patch.from_revision > self.cursor.revision {
                 summary.revision_gap = true;
-
                 break;
             }
 
@@ -1387,7 +1293,6 @@ impl ChatView {
                     ViewOp::AppendText { item_id, delta } => {
                         let mut appended_stream = false;
                         let mut mutated_idx: Option<usize> = None;
-
                         let last_idx = self.items.len().checked_sub(1);
 
                         if let Some((idx, item)) = self
@@ -1400,7 +1305,6 @@ impl ChatView {
                             match item {
                                 TranscriptItem::AssistantMessage(msg) => {
                                     msg.text.push_str(delta);
-
                                     summary.items_changed = true;
                                     appended_stream = true;
                                     mutated_idx = Some(idx);
@@ -1422,7 +1326,6 @@ impl ChatView {
                                 }
                                 TranscriptItem::Thought(thought) => {
                                     thought.text.push_str(delta);
-
                                     summary.items_changed = true;
                                     appended_stream = true;
                                     mutated_idx = Some(idx);
@@ -1442,14 +1345,12 @@ impl ChatView {
                         if let Some(idx) = mutated_idx {
                             self.refresh_item_bytes_and_version_at(idx);
                         }
-
                         if appended_stream {
                             self.mark_item_streaming(item_id, fade_now, fade_duration_ms, true);
                         }
                     }
                     ViewOp::SetStreaming { item_id, streaming } => {
                         batch_tail_streaming_only = false;
-
                         let mut changed_stream_state = false;
                         let mut mutated_idx: Option<usize> = None;
 
@@ -1516,7 +1417,6 @@ impl ChatView {
                         if *from_index >= self.cursor.start_index {
                             let local_start =
                                 (*from_index - self.cursor.start_index).min(self.items.len());
-
                             let local_end = (local_start + *delete_count).min(self.items.len());
 
                             for incoming in items {
@@ -1535,12 +1435,10 @@ impl ChatView {
                                         media_may_have_changed = true;
                                         self.pending_status_label = None;
                                         self.optimistic_turn_started_at_ms = None;
-
                                         self.settle_all_streaming_fades(fade_now, fade_duration_ms);
                                     }
                                     TranscriptItem::UserMessage(user) => {
                                         user_message_arrived = true;
-
                                         self.clear_acknowledged_pending(&user.text);
                                     }
                                     TranscriptItem::AssistantMessage(msg) => {
@@ -1611,15 +1509,11 @@ impl ChatView {
                             let shifts_later_user_row = self.items[local_end..]
                                 .iter()
                                 .any(|item| matches!(item, TranscriptItem::UserMessage(_)));
-
                             let removed_bytes: usize =
                                 self.item_bytes[local_start..local_end].iter().sum();
-
                             let new_bytes: Vec<usize> =
                                 items.iter().map(TranscriptItem::estimated_bytes).collect();
-
                             let added_bytes: usize = new_bytes.iter().sum();
-
                             let mut new_versions = Vec::with_capacity(items.len());
 
                             for _ in 0..items.len() {
@@ -1676,9 +1570,7 @@ impl ChatView {
                             let incoming_has_user = items
                                 .iter()
                                 .any(|item| matches!(item, TranscriptItem::UserMessage(_)));
-
                             let len_changed = (local_end - local_start) != items.len();
-
                             self.items
                                 .splice(local_start..local_end, items.iter().cloned());
 
@@ -1687,15 +1579,12 @@ impl ChatView {
                             }
 
                             self.item_bytes.splice(local_start..local_end, new_bytes);
-
                             self.item_versions
                                 .splice(local_start..local_end, new_versions);
-
                             self.cached_items_bytes = self
                                 .cached_items_bytes
                                 .saturating_sub(removed_bytes)
                                 .saturating_add(added_bytes);
-
                             self.cursor.end_index = self.cursor.start_index + self.items.len();
                             self.cursor.total_items = self.cursor.end_index;
                             summary.items_changed = true;
@@ -1710,9 +1599,7 @@ impl ChatView {
                                 .saturating_add(*delete_count)
                                 .saturating_sub(self.cursor.start_index)
                                 .min(self.items.len());
-
                             let removed_bytes: usize = self.item_bytes[0..overlap].iter().sum();
-
                             let mut drained_assistant_ids: Vec<TranscriptItemId> = Vec::new();
                             let mut drained_user_ids: Vec<TranscriptItemId> = Vec::new();
                             let mut drained_tool_diffs = false;
@@ -1752,16 +1639,12 @@ impl ChatView {
                             self.items.drain(0..overlap);
                             self.item_bytes.drain(0..overlap);
                             self.item_versions.drain(0..overlap);
-
                             self.cached_items_bytes =
                                 self.cached_items_bytes.saturating_sub(removed_bytes);
-
                             self.cursor.start_index = *from_index;
                             self.cursor.end_index = self.cursor.start_index + self.items.len();
                             self.cursor.total_items = self.cursor.end_index;
-
                             self.sync_user_seq_index_from(0);
-
                             summary.items_changed = true;
                             minimap_turns_dirty = true;
                         }
@@ -1778,7 +1661,6 @@ impl ChatView {
                             ViewSlotPatch::QueuedPrompts(queued) => {
                                 let previous =
                                     self.slots.queued_prompts.as_deref().unwrap_or_default();
-
                                 queued_answers_changed |=
                                     queued_answer_ids(previous) != queued_answer_ids(queued);
                             }
@@ -1864,11 +1746,9 @@ impl ChatView {
             if minimap_turns_dirty {
                 self.deferred_minimap_dirty = true;
             }
-
             if self.slots.plan.is_empty() || !self.is_turn_active() {
                 self.set_plan_docked(false, cx);
             }
-
             if !self.has_active_subagents() {
                 self.set_subagents_docked(false, cx);
             }
@@ -1888,7 +1768,6 @@ impl ChatView {
 
         if needs_row_reconcile {
             self.deferred_rows_dirty = true;
-
             self.tail_streaming_delta_only = batch_tail_streaming_only
                 && touched_tail_streaming
                 && !summary.phase_changed
@@ -1931,7 +1810,6 @@ impl ChatView {
         if self.inline_plan_row_index().is_none() {
             self.set_plan_docked(false, cx);
         }
-
         if !self.has_active_subagents() {
             self.set_subagents_docked(false, cx);
         }
@@ -1953,7 +1831,6 @@ impl ChatView {
         let rows_dirty = self.deferred_rows_dirty;
         let minimap_dirty = self.deferred_minimap_dirty;
         let fast_tail_only = self.tail_streaming_delta_only;
-
         self.clear_deferred_stream_flush(true);
 
         if !rows_dirty && !minimap_dirty {
@@ -1971,7 +1848,6 @@ impl ChatView {
                     .can_fast_update_streaming_assistant(msg, tail_version)
             {
                 let item_id = msg.id.clone();
-
                 if self.schedule_assistant_parse(&item_id, true, minimap_dirty, cx) {
                     return;
                 }
@@ -1980,9 +1856,7 @@ impl ChatView {
 
         if rows_dirty {
             self.tail_streaming_delta_only = fast_tail_only;
-
             let update = self.reconcile_rows_and_schedule(minimap_dirty, cx);
-
             self.apply_list_update(update, false);
             self.reconcile_selection_after_rows_changed();
             self.sync_elapsed_ticker(cx);
@@ -1995,7 +1869,6 @@ impl ChatView {
         if minimap_dirty {
             if in_render {
                 let weak_self = cx.weak_entity();
-
                 cx.defer(move |cx| {
                     let _ = weak_self.update(cx, |this, cx| {
                         this.rebuild_minimap_turns(cx);
@@ -2015,18 +1888,14 @@ impl ChatView {
         let target_interval = self
             .frame_rate_limit
             .frame_interval(self.display_refresh_interval);
-
         let now = cx.background_executor().now();
-
         let elapsed = self
             .last_stream_reconcile_at
             .map(|last| now.saturating_duration_since(last));
 
         if elapsed.is_none_or(|delta| delta >= target_interval) {
             self.deferred_flush_task = None;
-
             self.flush_deferred_stream_updates(cx);
-
             return;
         }
 
@@ -2053,10 +1922,8 @@ impl ChatView {
 
         self.deferred_flush_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(remaining).await;
-
             let _ = this.update(cx, |this, cx| {
                 this.deferred_flush_task = None;
-
                 this.flush_deferred_stream_updates(cx);
             });
         }));
@@ -2073,7 +1940,6 @@ impl ChatView {
 
         self.pending_vsync_flush = true;
         self.vsync_flush_generation = self.vsync_flush_generation.wrapping_add(1);
-
         let generation = self.vsync_flush_generation;
         let weak_self = cx.weak_entity();
 
@@ -2084,9 +1950,7 @@ impl ChatView {
                         if this.vsync_flush_generation != generation {
                             return;
                         }
-
                         this.pending_vsync_flush = false;
-
                         this.flush_deferred_stream_updates(cx);
                     });
                 });
@@ -2095,7 +1959,6 @@ impl ChatView {
 
         if !scheduled {
             self.pending_vsync_flush = false;
-
             self.flush_deferred_stream_updates(cx);
         }
     }
@@ -2114,12 +1977,10 @@ impl ChatView {
                     self.slots.phase = *next_phase;
                     summary.phase_changed = true;
                     summary.composer_slots_changed = true;
-
                     let is_terminal_phase = matches!(
                         *next_phase,
                         ChatPhase::Error | ChatPhase::AuthRequired | ChatPhase::Closed
                     );
-
                     let is_idle_after_ack =
                         matches!(*next_phase, ChatPhase::Idle | ChatPhase::Ready)
                             && self.pending_user_messages.is_empty();
@@ -2158,9 +2019,7 @@ impl ChatView {
             ViewSlotPatch::PendingPermissions(perms) => {
                 if self.slots.pending_permissions != *perms {
                     self.slots.pending_permissions = perms.clone();
-
                     self.rebuild_attention_subagents();
-
                     summary.items_changed = true;
                     summary.composer_slots_changed = true;
                 }
@@ -2170,9 +2029,7 @@ impl ChatView {
 
                 if self.slots.pending_questions != next {
                     self.slots.pending_questions = next;
-
                     self.rebuild_attention_subagents();
-
                     summary.items_changed = true;
                     summary.composer_slots_changed = true;
                 }
@@ -2182,9 +2039,7 @@ impl ChatView {
 
                 if self.slots.pending_url_elicitations != next {
                     self.slots.pending_url_elicitations = next;
-
                     self.rebuild_attention_subagents();
-
                     summary.items_changed = true;
                     summary.composer_slots_changed = true;
                 }
@@ -2221,7 +2076,6 @@ impl ChatView {
             }
             ViewSlotPatch::SupportsImages(supported) => {
                 let next = Some(*supported);
-
                 if self.slots.supports_images != next {
                     self.slots.supports_images = next;
                     summary.composer_slots_changed = true;
@@ -2229,7 +2083,6 @@ impl ChatView {
             }
             ViewSlotPatch::QueuedPrompts(queued) => {
                 let next = Some(queued.clone());
-
                 if self.slots.queued_prompts != next {
                     self.slots.queued_prompts = next;
                     summary.composer_slots_changed = true;
@@ -2243,7 +2096,6 @@ impl ChatView {
             }
             ViewSlotPatch::SteeringMode(mode) => {
                 let next = Some(*mode);
-
                 if self.slots.steering_mode != next {
                     self.slots.steering_mode = next;
                     summary.composer_slots_changed = true;
@@ -2260,7 +2112,6 @@ impl ChatView {
             }
             ViewSlotPatch::Subagents(subagents) => {
                 let next = Some(subagents.clone());
-
                 if self.slots.subagents != next {
                     self.slots.subagents = next;
                     summary.composer_slots_changed = true;
@@ -2268,7 +2119,6 @@ impl ChatView {
             }
             ViewSlotPatch::BackgroundTasks(tasks) => {
                 let next = Some(tasks.clone());
-
                 if self.slots.background_tasks != next {
                     self.slots.background_tasks = next;
                     summary.composer_slots_changed = true;
@@ -2285,7 +2135,6 @@ impl ChatView {
             }
             ViewSlotPatch::RewindCapabilities(caps) => {
                 let next = Some(*caps);
-
                 if self.slots.rewind_capabilities != next {
                     self.slots.rewind_capabilities = next;
                     summary.items_changed = true;
@@ -2344,15 +2193,12 @@ impl ChatView {
 
         if older_items.is_empty() || new_start_index >= self.cursor.start_index {
             self.cursor.start_index = self.cursor.start_index.min(new_start_index);
-
             cx.notify();
-
             return;
         }
 
         // Freeze scroll anchor before prepending rows so the viewport never jumps upward.
         self.list_state.freeze_scroll_position();
-
         let mut merged_bytes = Vec::with_capacity(older_items.len() + self.item_bytes.len());
         let mut merged_versions = Vec::with_capacity(older_items.len() + self.item_versions.len());
         let mut added_bytes = 0usize;
@@ -2373,9 +2219,7 @@ impl ChatView {
             }
 
             let bytes = item.estimated_bytes();
-
             added_bytes = added_bytes.saturating_add(bytes);
-
             merged_bytes.push(bytes);
             merged_versions.push(self.alloc_item_version());
         }
@@ -2386,22 +2230,17 @@ impl ChatView {
 
         merged_bytes.append(&mut self.item_bytes);
         merged_versions.append(&mut self.item_versions);
-
         self.item_bytes = merged_bytes;
         self.item_versions = merged_versions;
         self.cached_items_bytes = self.cached_items_bytes.saturating_add(added_bytes);
-
         let mut merged = Vec::with_capacity(older_items.len() + self.items.len());
-
         merged.extend(older_items);
         merged.append(&mut self.items);
-
         self.items = merged;
         self.cursor.start_index = new_start_index;
         self.cursor.total_items = total_items.max(self.cursor.start_index + self.items.len());
 
         let preparsed_opt = (!preparsed.is_empty()).then_some(&mut preparsed);
-
         let mut needed_parses = Vec::new();
 
         let update = self.reconcile_rows_with_mode(
@@ -2417,14 +2256,12 @@ impl ChatView {
         self.apply_list_update(update, false);
         self.reconcile_selection_after_rows_changed();
         self.rebuild_minimap_turns(cx);
-
         cx.notify();
     }
 
     pub fn mark_history_load_failed(&mut self, cx: &mut Context<Self>) {
         if self.loading_older_history {
             self.loading_older_history = false;
-
             cx.notify();
         }
     }
@@ -2432,11 +2269,8 @@ impl ChatView {
     pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
         self.pinned_jump_turn = None;
         self.scrolling_to_bottom = true;
-
         self.list_state.scroll_to_end_smooth();
-
         self.show_scroll_to_bottom = false;
-
         cx.notify();
     }
 
@@ -2524,7 +2358,6 @@ mod tests {
     #[gpui::test]
     async fn streaming_deltas_parse_off_thread_and_finalize_footnotes(cx: &mut TestAppContext) {
         init_env(cx);
-
         let chat_id = ChatId::from("chat-bg-stream");
         let snapshot = streaming_snapshot(&chat_id, "a1", "See note[^1].\n\nInitial tail");
         let preparsed = preparse_transcript_markdown(&snapshot.items);
@@ -2536,7 +2369,6 @@ mod tests {
                 ChatWidthPreference::Comfortable,
                 cx,
             );
-
             view.apply_snapshot_with_preparsed(snapshot, preparsed, cx);
 
             view
@@ -2644,7 +2476,6 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         init_env(cx);
-
         let chat_id = ChatId::from("chat-bg-stale");
         let snapshot = streaming_snapshot(&chat_id, "a1", "Alpha");
 
@@ -2655,7 +2486,6 @@ mod tests {
                 ChatWidthPreference::Comfortable,
                 cx,
             );
-
             view.apply_snapshot(snapshot, cx);
 
             view
@@ -2781,14 +2611,12 @@ mod tests {
 
         cx.background_executor
             .advance_clock(Duration::from_millis(20));
-
         cx.run_until_parked();
 
         view.read_with(cx, |view, _| {
             let PreparedRow::AssistantMarkdown(row) = view.grouper.rows()[0].as_ref() else {
                 panic!("expected assistant row");
             };
-
             assert_eq!(row.preview_text.as_deref(), Some("Replaced second"));
         });
 
@@ -2819,7 +2647,6 @@ mod tests {
             let PreparedRow::AssistantMarkdown(row) = view.grouper.rows()[0].as_ref() else {
                 panic!("expected assistant row");
             };
-
             assert_eq!(row.preview_text.as_deref(), Some("Fresh snapshot"));
         });
     }

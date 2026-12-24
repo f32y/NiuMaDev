@@ -38,19 +38,16 @@ impl FloatingScrollPill {
 
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = icon;
-
         self
     }
 
     pub fn height(mut self, height: Pixels) -> Self {
         self.height = height;
-
         self
     }
 
     pub fn debug_selector(mut self, selector: impl Fn() -> String + 'static) -> Self {
         self.debug_selector = Some(Box::new(selector));
-
         self
     }
 
@@ -59,7 +56,6 @@ impl FloatingScrollPill {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_click = Some(Box::new(handler));
-
         self
     }
 }
@@ -67,9 +63,7 @@ impl FloatingScrollPill {
 impl RenderOnce for FloatingScrollPill {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-
         let mut surface = theme.bg_popover;
-
         surface.a = 1.0;
 
         let mut hover_bg = blend_hsla(
@@ -77,16 +71,11 @@ impl RenderOnce for FloatingScrollPill {
             theme.fg_primary,
             if theme.is_dark() { 0.08 } else { 0.04 },
         );
-
         hover_bg.a = 1.0;
-
         let radius = self.height * 0.5;
         let compact = self.height <= px(28.0);
-
         let text_size = if compact { px(11.5) } else { px(12.0) };
-
         let icon_size = if compact { px(12.0) } else { px(13.0) };
-
         let gap = if compact { px(5.0) } else { px(6.0) };
 
         let mut pill = div()

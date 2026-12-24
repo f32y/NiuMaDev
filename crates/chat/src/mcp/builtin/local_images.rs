@@ -62,22 +62,18 @@ pub(super) fn inline_local_raster_images(
             Ok((bytes, _)) => {
                 let Some(mime) = sniff_image_media_type(&bytes) else {
                     missing.push(image_path);
-
                     continue;
                 };
-
                 if !matches!(
                     mime,
                     "image/png" | "image/jpeg" | "image/webp" | "image/gif"
                 ) {
                     missing.push(image_path);
-
                     continue;
                 }
 
                 let encoded = BASE64_STANDARD.encode(&bytes);
                 let data_uri = format!("data:{mime};base64,{encoded}");
-
                 data_uri_by_path.insert(image_path, data_uri);
             }
             Err(err) if err.contains("size limit") => {
@@ -106,7 +102,6 @@ pub(super) fn inline_local_raster_images(
         };
 
         let original_len = reference.end.saturating_sub(reference.start);
-
         assembled_bytes = assembled_bytes
             .saturating_add(data_uri.len())
             .saturating_sub(original_len);
@@ -120,7 +115,6 @@ pub(super) fn inline_local_raster_images(
 
         out.push_str(&html[cursor..reference.start]);
         out.push_str(data_uri);
-
         cursor = reference.end;
     }
 
@@ -133,7 +127,6 @@ pub(super) fn inline_local_raster_images(
 /// nodes) for quoted absolute local image paths or CSS `url(/path/to/img.png)` references.
 fn find_local_image_matches(html: &str) -> Vec<LocalImageMatch> {
     let bytes = html.as_bytes();
-
     let mut matches = Vec::new();
     let mut i = 0usize;
 
@@ -163,7 +156,6 @@ fn find_local_image_matches(html: &str) -> Vec<LocalImageMatch> {
                 b'>' => break,
                 b'"' | b'\'' => {
                     let quote = bytes[tag_end];
-
                     tag_end += 1;
 
                     while tag_end < bytes.len() && bytes[tag_end] != quote {
@@ -192,17 +184,13 @@ fn find_local_image_matches(html: &str) -> Vec<LocalImageMatch> {
             }
 
             let tag_name = &html[pos + 1..name_end];
-
             scan_local_image_refs_in_slice(html, name_end, tag_end, true, &mut matches);
 
             if tag_name.eq_ignore_ascii_case("script") || tag_name.eq_ignore_ascii_case("style") {
                 let close_tag = format!("</{}", tag_name.to_ascii_lowercase());
-
                 let content_end =
                     find_ascii_case_insensitive(html, after_tag, &close_tag).unwrap_or(bytes.len());
-
                 scan_local_image_refs_in_slice(html, after_tag, content_end, false, &mut matches);
-
                 i = bytes[content_end..]
                     .iter()
                     .position(|&b| b == b'>')
@@ -228,7 +216,6 @@ fn scan_local_image_refs_in_slice(
     const MAX_PATH_BYTES: usize = 2048;
 
     let bytes = html.as_bytes();
-
     let mut i = range_start;
 
     while i < range_end {
@@ -237,7 +224,6 @@ fn scan_local_image_refs_in_slice(
         if matches!(b, b'"' | b'\'' | b'`') {
             let quote = b;
             let content_start = i + 1;
-
             let mut end = content_start;
 
             while end < range_end

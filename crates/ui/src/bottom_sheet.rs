@@ -55,49 +55,41 @@ impl BottomSheet {
 
     pub fn min_height(mut self, min_height: Pixels) -> Self {
         self.min_height = Some(min_height);
-
         self
     }
 
     pub fn backdrop_px(mut self, padding: Pixels) -> Self {
         self.backdrop_px = padding;
-
         self
     }
 
     pub fn backdrop_pt(mut self, padding: Pixels) -> Self {
         self.backdrop_pt = Some(padding);
-
         self
     }
 
     pub fn specular_top(mut self, enabled: bool) -> Self {
         self.specular_top = enabled;
-
         self
     }
 
     pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
         self.focus_handle = Some(handle);
-
         self
     }
 
     pub fn panel_debug_selector(mut self, selector: impl Fn() -> String + 'static) -> Self {
         self.panel_debug_selector = Some(Box::new(selector));
-
         self
     }
 
     pub fn backdrop_debug_selector(mut self, selector: impl Fn() -> String + 'static) -> Self {
         self.backdrop_debug_selector = Some(Box::new(selector));
-
         self
     }
 
     pub fn on_close(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_close = Some(Rc::new(handler));
-
         self
     }
 
@@ -106,7 +98,6 @@ impl BottomSheet {
         handler: impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_key_down = Some(Rc::new(handler));
-
         self
     }
 
@@ -115,13 +106,11 @@ impl BottomSheet {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_panel_click = Some(Rc::new(handler));
-
         self
     }
 
     pub fn child(mut self, child: impl IntoElement) -> Self {
         self.children.push(child.into_any_element());
-
         self
     }
 }
@@ -154,7 +143,6 @@ impl RenderOnce for BottomSheet {
             })
             .on_click(move |event, window, cx| {
                 cx.stop_propagation();
-
                 if let Some(handler) = &on_panel_click {
                     handler(event, window, cx);
                 }
@@ -163,7 +151,6 @@ impl RenderOnce for BottomSheet {
         if let Some(selector) = self.panel_debug_selector {
             panel = panel.debug_selector(selector);
         }
-
         if let Some(min_h) = self.min_height {
             panel = panel.min_h(min_h);
         }
@@ -192,11 +179,9 @@ impl RenderOnce for BottomSheet {
         if let Some(selector) = self.backdrop_debug_selector {
             backdrop = backdrop.debug_selector(selector);
         }
-
         if let Some(pt) = self.backdrop_pt {
             backdrop = backdrop.pt(pt);
         }
-
         if let Some(handle) = self.focus_handle {
             backdrop = backdrop.track_focus(&handle);
         }
@@ -209,7 +194,6 @@ impl RenderOnce for BottomSheet {
             backdrop = backdrop.on_key_down(move |event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     cx.stop_propagation();
-
                     close(window, cx);
                 }
             });

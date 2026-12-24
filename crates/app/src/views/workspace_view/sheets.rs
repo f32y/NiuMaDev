@@ -42,13 +42,10 @@ impl WorkspaceView {
             && existing_chat_id == &chat_id
         {
             let sheet = sheet.clone();
-
             sheet.update(cx, |sheet, cx| {
                 sheet.switch_subagent(subagent_id, cx);
             });
-
             self.schedule_focus_subagent_sheet(&sheet, cx);
-
             cx.notify();
 
             return;
@@ -114,15 +111,11 @@ impl WorkspaceView {
         });
 
         let event_chat_id = chat_id.clone();
-
         let sub = cx.subscribe(&sheet, move |this, _sheet, event, cx| {
             this.handle_subagent_sheet_event(event_chat_id.clone(), event, cx);
         });
-
         self.schedule_focus_subagent_sheet(&sheet, cx);
-
         self.subagent_sheet = Some((chat_id, sheet, sub));
-
         cx.notify();
     }
 
@@ -140,7 +133,6 @@ impl WorkspaceView {
             if let Some(state) = self.chat_states.get_mut(&chat_id) {
                 state.open_subagent_id = None;
             }
-
             self.prune_chat_state_if_empty(&chat_id);
         }
 
@@ -174,7 +166,6 @@ impl WorkspaceView {
         if let Some((_, sheet, _)) = &self.subagent_sheet {
             let sheet = sheet.clone();
             let auto_load_external_images = self.last_slice.auto_load_external_images;
-
             sheet.update(cx, |sheet, cx| {
                 sheet.set_chat_width(chat_width, cx);
                 sheet.set_auto_load_external_images(auto_load_external_images, cx);
@@ -219,7 +210,6 @@ impl WorkspaceView {
                     && sheet_chat_id == &target_chat_id
                 {
                     let sheet = sheet.clone();
-
                     sheet.update(cx, |sheet, cx| {
                         sheet.mark_stop_finished(cx);
                     });
@@ -419,7 +409,6 @@ impl WorkspaceView {
             SubagentSheetEvent::FocusSheet => {
                 if let Some((_, sheet, _)) = &self.subagent_sheet {
                     let sheet = sheet.clone();
-
                     self.schedule_focus_subagent_sheet(&sheet, cx);
                 }
             }
@@ -495,7 +484,6 @@ impl WorkspaceView {
             {
                 return Some(task);
             }
-
             if let Some(task) = pane.items().iter().rev().find_map(|item| match item {
                 TranscriptItem::BackgroundTask(bt) if bt.task_id == *task_id => {
                     Some(bt.to_background_task())
@@ -537,17 +525,14 @@ impl WorkspaceView {
         else {
             return;
         };
-
         let Some(task) = self.resolve_background_task_for_chat(&chat_id, &task_id, cx) else {
             let _ = pane_weak.update(cx, |pane, cx| {
                 pane.set_background_task_output(task_id, None, cx);
             });
-
             return;
         };
 
         let bridge = self.store.read(cx).runtime().clone();
-
         fetch_background_task_output_into_pane(&bridge, chat_id, task, pane_weak, task_id, cx);
     }
 
@@ -582,20 +567,16 @@ impl WorkspaceView {
             && existing_chat_id == &chat_id
         {
             let sheet = sheet.clone();
-
             sheet.update(cx, |sheet, cx| {
                 sheet.switch_task(task, cx);
             });
-
             self.schedule_focus_background_task_sheet(&sheet, cx);
-
             cx.notify();
 
             return;
         }
 
         let bridge = self.store.read(cx).runtime().clone();
-
         let output_loader: BackgroundTaskOutputLoader =
             Rc::new(move |chat_id, task, cx, on_loaded| {
                 bridge.read_background_task_output(chat_id, task, cx, on_loaded);
@@ -603,19 +584,15 @@ impl WorkspaceView {
 
         let window_visible = self.window_visible;
         let event_chat_id = chat_id.clone();
-
         let sheet = cx.new(|cx| {
             BackgroundTaskSheet::new(output_loader, chat_id.clone(), task, window_visible, cx)
         });
-
         let sub = cx.subscribe(&sheet, move |this, _sheet, event, cx| {
             this.handle_background_task_sheet_event(event_chat_id.clone(), event, cx);
         });
 
         self.schedule_focus_background_task_sheet(&sheet, cx);
-
         self.background_task_sheet = Some((chat_id, sheet, sub));
-
         cx.notify();
     }
 
@@ -628,7 +605,6 @@ impl WorkspaceView {
         match event {
             BackgroundTaskSheetEvent::Close => {
                 self.background_task_sheet = None;
-
                 cx.notify();
             }
             BackgroundTaskSheetEvent::StopTask(task_id) => {
@@ -636,9 +612,7 @@ impl WorkspaceView {
             }
             BackgroundTaskSheetEvent::CopyCommand(cmd) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(cmd.to_string()));
-
                 let msg = tr!(cx, "background_task.command_copied");
-
                 self.overlays.toast_ok(msg, None, cx);
             }
         }
@@ -660,7 +634,6 @@ impl WorkspaceView {
                     && sheet_chat_id == &target_chat
                 {
                     let sheet = sheet.clone();
-
                     sheet.update(cx, |sheet, cx| {
                         sheet.mark_stop_finished(cx);
                     });

@@ -15,7 +15,6 @@ pub fn strip_windows_verbatim_prefix(raw: &str) -> String {
 
         return rest.to_string();
     }
-
     if let Some(rest) = raw.strip_prefix("//?/") {
         if rest.len() >= 4
             && rest.as_bytes()[..3].eq_ignore_ascii_case(b"UNC")
@@ -86,7 +85,6 @@ pub fn strip_windows_drive_leading_slash(path: &str) -> &str {
 /// Returns true when `path` starts with a Windows drive prefix (`C:`, `C:/...`, or `C:\...`).
 pub fn is_windows_drive_path(path: &str) -> bool {
     let bytes = path.as_bytes();
-
     bytes.len() >= 2
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
@@ -97,7 +95,6 @@ pub fn is_windows_drive_path(path: &str) -> bool {
 /// `/C:/...` drive paths and `~/...` home-relative paths.
 pub fn is_local_absolute_path(path: &str) -> bool {
     let clean = strip_windows_drive_leading_slash(path.trim());
-
     clean.starts_with('/')
         || clean.starts_with("\\\\")
         || clean.starts_with("~/")
@@ -130,9 +127,7 @@ pub fn is_network_or_device_path(raw: &str) -> bool {
         .next()
         .unwrap_or("")
         .trim_end_matches([' ', '.']);
-
     let stem = base.split('.').next().unwrap_or("");
-
     is_windows_device_stem(stem)
 }
 
@@ -156,7 +151,6 @@ fn is_windows_device_stem(stem: &str) -> bool {
     };
 
     let mut chars = rest.chars();
-
     matches!(
         (chars.next(), chars.next()),
         (Some('0'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}'), None)
@@ -185,11 +179,9 @@ pub fn parse_file_uri_to_local_path(raw: &str) -> Option<String> {
 /// accepting local machine hostnames emitted by shell integration hooks.
 pub fn normalize_osc7_cwd(raw: &str) -> String {
     let trimmed = raw.trim();
-
     if let Some(decoded) = parse_file_uri_internal(trimmed, true) {
         return decoded;
     }
-
     strip_windows_drive_leading_slash(trimmed).to_string()
 }
 
@@ -203,7 +195,6 @@ pub fn normalize_local_path(raw: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-
     if let Some(decoded) = parse_file_uri_to_local_path(trimmed) {
         return decoded;
     }
@@ -242,7 +233,6 @@ pub fn relative_path_within_root(path: &str, workspace_root: &str) -> Option<Str
             .filter(|rest| !rest.is_empty())
             .map(str::to_string);
     }
-
     if norm_path.len() <= trimmed_root.len() {
         return None;
     }
@@ -294,17 +284,14 @@ fn parse_file_uri_internal(raw: &str, allow_any_host: bool) -> Option<String> {
         && rest.as_bytes().get(9).is_none_or(|&b| b == b'/')
     {
         let tail = &rest[9..];
-
         if tail.is_empty() {
             return None;
         }
-
         tail
     } else if starts_with_windows_drive_or_encoded(rest) {
         rest
     } else if allow_any_host {
         let slash = rest.find('/')?;
-
         &rest[slash..]
     } else {
         return None;
@@ -338,7 +325,6 @@ fn starts_with_windows_drive_or_encoded(input: &str) -> bool {
 /// Decodes percent-encoded `%XX` byte sequences in `input`, leaving invalid sequences intact.
 pub fn percent_decode_bytes(input: &str) -> Vec<u8> {
     let raw = input.as_bytes();
-
     let mut out = Vec::with_capacity(raw.len());
     let mut idx = 0;
 
@@ -348,14 +334,11 @@ pub fn percent_decode_bytes(input: &str) -> Vec<u8> {
             && let (Some(hi), Some(lo)) = (hex_nibble(raw[idx + 1]), hex_nibble(raw[idx + 2]))
         {
             out.push((hi << 4) | lo);
-
             idx += 3;
-
             continue;
         }
 
         out.push(raw[idx]);
-
         idx += 1;
     }
 
@@ -414,13 +397,11 @@ pub fn split_display_file_path(
     let relative = workspace_root
         .and_then(|root| relative_path_within_root(&normalized, root))
         .unwrap_or(normalized);
-
     let cleaned = relative.strip_prefix("./").unwrap_or(&relative);
 
     match cleaned.rsplit_once('/') {
         Some((dir, base)) if !base.is_empty() => {
             let dir_opt = (!dir.is_empty() && dir != ".").then(|| dir.to_string());
-
             (base.to_string(), dir_opt)
         }
         _ => (cleaned.to_string(), None),

@@ -381,13 +381,10 @@ impl ChatTranscriptHost {
 
     pub fn bind_chat(&self, chat: &Entity<ChatView>, cx: &mut App) {
         let scrollbar_id = self.scrollbar.entity_id();
-
         let (list_state, list_padding) = chat.update(cx, |view, _| {
             view.set_external_scrollbar(Some(scrollbar_id));
-
             (view.list_state(), view.list_vertical_padding())
         });
-
         let chat_entity_id = chat.entity_id();
 
         self.scrollbar.update(cx, |sb, cx| {
@@ -447,9 +444,7 @@ impl ChatView {
     ) -> Self {
         let list_state = ListState::new(0, ListAlignment::Bottom, px(LIST_OVERDRAW_PX))
             .estimate_unmeasured_heights();
-
         list_state.set_follow_mode(FollowMode::Tail);
-
         let weak_self = cx.weak_entity();
         let list_for_handler = list_state.clone();
 
@@ -477,7 +472,6 @@ impl ChatView {
                     if scrollbar_dragging || is_following_tail {
                         this.pinned_jump_turn = None;
                     }
-
                     if scrollbar_dragging {
                         this.clear_find_pending_center();
                     }
@@ -538,7 +532,6 @@ impl ChatView {
                     if near_top && this.has_more_history() && !this.loading_older_history {
                         this.loading_older_history = true;
                         should_notify = true;
-
                         cx.emit(ChatViewEvent::LoadOlderHistory {
                             chat_id: this.chat_id.clone(),
                             before_index: this.cursor.start_index,
@@ -554,7 +547,6 @@ impl ChatView {
 
         let mut last_typography = {
             let t = cx.theme();
-
             (
                 t.typography.body_font_size.to_bits(),
                 t.typography.body_line_height.to_bits(),
@@ -573,12 +565,10 @@ impl ChatView {
 
             if last_typography != next_typography {
                 last_typography = next_typography;
-
                 this.list_state.remeasure();
             }
 
             sync_html_webview_theme(cx);
-
             cx.notify();
         });
 
@@ -595,10 +585,8 @@ impl ChatView {
 
         let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
             this.sync_find_input_locale(cx);
-
             cx.notify();
         });
-
         let focus_handle = cx.focus_handle();
         let row_callbacks = ChatRowCallbacks::new(cx.weak_entity());
 
@@ -727,20 +715,16 @@ impl ChatView {
         let items_bytes = self.cached_items_bytes;
         let pending_user_bytes = self.cached_pending_user_bytes;
         let bg_outputs_bytes = self.cached_bg_task_outputs_bytes;
-
         let outline_bytes = self.outline_entries.capacity() * size_of::<OutlineEntry>()
             + self.cached_outline_text_bytes;
-
         let minimap_bytes =
             self.minimap_turns.len() * size_of::<MinimapTurn>() + self.cached_minimap_text_bytes;
-
         let row_index_bytes = self.cached_row_index_by_key.capacity()
             * (size_of::<(SharedString, usize)>() + 1)
             + self.cached_row_index_key_bytes;
 
         let stream_fade_bytes = self.stream_fade_items.capacity()
             * (size_of::<(TranscriptItemId, StreamFadeItemState)>() + 1);
-
         let grouper_bytes = self.grouper.estimated_bytes();
 
         size_of::<Self>()
@@ -778,7 +762,6 @@ impl ChatView {
     pub fn set_compact_subagent_mode(&mut self, compact: bool, cx: &mut Context<Self>) {
         if self.compact_subagent_mode != compact {
             self.compact_subagent_mode = compact;
-
             cx.notify();
         }
     }
@@ -813,12 +796,9 @@ impl ChatView {
 
         if !visible {
             self.clear_deferred_stream_flush(false);
-
             self.elapsed_ticker = None;
-
             self.stream_fade_items.clear();
             self.stream_fade_states.borrow_mut().clear();
-
             return;
         }
 
@@ -838,7 +818,6 @@ impl ChatView {
 
         if self.window_visible && (self.deferred_rows_dirty || self.deferred_minimap_dirty) {
             self.deferred_flush_task = None;
-
             self.flush_deferred_stream_updates(cx);
         }
     }
@@ -870,9 +849,7 @@ impl ChatView {
     pub fn set_auto_load_external_images(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if self.auto_load_external_images != enabled {
             self.auto_load_external_images = enabled;
-
             self.list_state.remeasure();
-
             cx.notify();
         }
     }
@@ -892,7 +869,6 @@ impl ChatView {
             Some(TranscriptPopupMenu::SelectionContext(_))
         ) {
             self.popup_menu = None;
-
             true
         } else {
             false
@@ -926,9 +902,7 @@ impl ChatView {
         };
 
         self.cancel_pending_drag(cx);
-
         self.selection_menu_open = false;
-
         window.focus(&self.focus_handle, cx);
 
         self.set_popup_menu(TranscriptPopupMenu::ImageContext(ImageContextMenuState {
@@ -1034,14 +1008,12 @@ impl ChatView {
 
     fn prune_expired_stream_fades(&mut self, now: Instant) {
         let before = self.stream_fade_items.len();
-
         self.stream_fade_items.retain(|_, state| {
             !matches!(state, StreamFadeItemState::SettlingUntil(deadline) if now >= *deadline)
         });
 
         if self.stream_fade_items.len() != before {
             let active = &self.stream_fade_items;
-
             self.stream_fade_states
                 .borrow_mut()
                 .retain_items(|item_id| active.contains_key(item_id));
@@ -1067,7 +1039,6 @@ impl ChatView {
                 if upgrade_animate_initial {
                     *animate_initial = true;
                 }
-
                 *last_update_at = Some(now);
             }
             Some(slot) => {
@@ -1092,7 +1063,6 @@ impl ChatView {
         if duration_ms == 0 {
             self.stream_fade_items.remove(item_id);
             self.stream_fade_states.borrow_mut().remove_item(item_id);
-
             return;
         }
 
@@ -1101,7 +1071,6 @@ impl ChatView {
             Some(StreamFadeItemState::Streaming { .. })
         ) {
             let deadline = now + Duration::from_millis(duration_ms + STREAM_FADE_SETTLE_GRACE_MS);
-
             self.stream_fade_items.insert(
                 item_id.clone(),
                 StreamFadeItemState::SettlingUntil(deadline),
@@ -1113,7 +1082,6 @@ impl ChatView {
         if duration_ms == 0 {
             self.stream_fade_items.clear();
             self.stream_fade_states.borrow_mut().clear();
-
             return;
         }
 
@@ -1141,7 +1109,6 @@ impl ChatView {
                 && let Some(preview) = assistant.preview_text.as_deref()
             {
                 let compact = truncate_preview_text(preview, 200);
-
                 if !compact.is_empty() {
                     return Some(compact);
                 }
@@ -1178,7 +1145,6 @@ impl ChatView {
         }
 
         let count = paths.len();
-
         self.cached_changed_file_count.set(Some(count));
 
         count
@@ -1211,12 +1177,10 @@ impl ChatView {
     pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
         self.pinned_jump_turn = None;
         self.scrolling_to_bottom = false;
-
         self.list_state.scroll_to(ListOffset {
             item_ix: 0,
             offset_in_item: px(0.0),
         });
-
         cx.notify();
     }
 
@@ -1242,7 +1206,6 @@ impl ChatView {
             .sum();
 
         self.outline_entries = entries;
-
         self.rebuild_minimap_turns(cx);
     }
 
@@ -1253,13 +1216,11 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let clamped_turn = turn_index.min(self.minimap_turns.len().saturating_sub(1));
-
         self.pinned_jump_turn = Some(clamped_turn);
         self.scrolling_to_bottom = false;
 
         if self.active_turn_index != Some(clamped_turn) {
             self.active_turn_index = Some(clamped_turn);
-
             self.emit_minimap_state(cx);
         }
 
@@ -1267,7 +1228,6 @@ impl ChatView {
             item_ix: row_index,
             offset_in_item: px(0.0),
         });
-
         cx.notify();
     }
 
@@ -1358,12 +1318,10 @@ impl ChatView {
 
         self.pinned_jump_turn = None;
         self.scrolling_to_bottom = false;
-
         self.list_state.scroll_to_smooth(ListOffset {
             item_ix: row_index,
             offset_in_item: px(0.0),
         });
-
         cx.notify();
 
         true
@@ -1372,11 +1330,8 @@ impl ChatView {
     pub fn scroll_by_wheel(&mut self, delta: ScrollDelta, cx: &mut Context<Self>) {
         self.pinned_jump_turn = None;
         self.scrolling_to_bottom = false;
-
         let pixel_delta = delta.pixel_delta(px(20.0));
-
         self.list_state.scroll_by(-pixel_delta.y);
-
         cx.notify();
     }
 
@@ -1394,12 +1349,9 @@ impl ChatView {
         }
 
         self.fork_info = fork_info;
-
         let update = self.reconcile_rows_and_schedule(false, cx);
-
         self.apply_list_update(update, false);
         self.rebuild_minimap_turns(cx);
-
         cx.notify();
     }
 }
@@ -1420,13 +1372,11 @@ impl Render for ChatView {
         }
 
         self.schedule_find_index_if_stale(false, cx);
-
         let has_plan_card = self.inline_plan_row_index().is_some();
         let track_subagents = !self.compact_subagent_mode && self.has_active_subagents();
 
         if !has_plan_card && self.plan_docked {
             let weak_self = cx.weak_entity();
-
             cx.defer(move |cx| {
                 let _ = weak_self.update(cx, |this, cx| {
                     this.set_plan_docked(false, cx);
@@ -1436,7 +1386,6 @@ impl Render for ChatView {
 
         if !track_subagents && self.subagents_docked {
             let weak_self = cx.weak_entity();
-
             cx.defer(move |cx| {
                 let _ = weak_self.update(cx, |this, cx| {
                     this.set_subagents_docked(false, cx);
@@ -1467,11 +1416,9 @@ impl Render for ChatView {
 
             if let Some(fork_info) = &self.fork_info {
                 let mut banner_col = div().w_full().mx_auto().pt(px(12.0));
-
                 if let Some(max_w) = chat_max_width_px(self.chat_width) {
                     banner_col = banner_col.max_w(px(max_w));
                 }
-
                 empty = empty.child(banner_col.child(render_fork_banner(fork_info, entity, cx)));
             }
 
@@ -1520,17 +1467,13 @@ impl Render for ChatView {
             if !pending_highlights.is_empty() {
                 dispatch_highlight_requests(pending_highlights, list_entity.downgrade(), cx);
             }
-
             if !pending_images.is_empty() {
                 let loader = list_entity.read(cx).image_loader.clone();
-
                 dispatch_image_requests(pending_images, loader, list_entity.downgrade(), cx);
             }
-
             if !pending_mermaid.is_empty() {
                 dispatch_mermaid_requests(pending_mermaid, list_entity.downgrade(), cx);
             }
-
             if !pending_math.is_empty() {
                 dispatch_math_requests(pending_math, list_entity.downgrade(), cx);
             }
@@ -1580,15 +1523,12 @@ impl Render for ChatView {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 if this.handle_find_shortcut_key(event, cx) {
                     cx.stop_propagation();
-
                     return;
                 }
-
                 this.handle_key_down(event, cx);
             }))
             .on_scroll(cx.listener(|this, _event: &ScrollEvent, _window, cx| {
                 this.scrolling_to_bottom = false;
-
                 this.clear_pinned_jump();
                 this.clear_find_pending_center();
                 this.dismiss_floating_menus(cx);
@@ -1615,17 +1555,14 @@ impl Render for ChatView {
                     move |_bounds, _window, _cx| {
                         reset_selection.borrow_mut().clear();
                         reset_find_rect.set(None);
-
                         let mut probe = reset_probe.borrow_mut();
 
                         if has_plan_card {
                             probe.plan_card_bounds = None;
                         }
-
                         if track_subagents {
                             probe.active_subagent_bounds.clear();
                         }
-
                         if track_minimap {
                             probe.row_bounds.clear();
                         }
@@ -1665,7 +1602,6 @@ impl Render for ChatView {
                         if viewport_bounds.size.height <= px(0.0) {
                             return;
                         }
-
                         let Some(entity) = weak_probe.upgrade() else {
                             return;
                         };
@@ -1676,15 +1612,12 @@ impl Render for ChatView {
                         {
                             let raw_show_button = compute_show_scroll_to_bottom(&list_handle);
                             let scrollbar_dragging = list_handle.is_scrollbar_dragging();
-
                             let scroll_top_px =
                                 -f32::from(list_handle.scroll_px_offset_for_scrollbar().y);
-
                             let next_top_fade = scroll_top_px > 2.0;
 
                             let (prev_show_button, scrolling_to_bottom, prev_top_fade) = {
                                 let view = entity.read(cx);
-
                                 (
                                     view.show_scroll_to_bottom,
                                     view.scrolling_to_bottom,
@@ -1694,7 +1627,6 @@ impl Render for ChatView {
 
                             let clear_scrolling_flag =
                                 scrolling_to_bottom && (!raw_show_button || scrollbar_dragging);
-
                             let next_scrolling = scrolling_to_bottom && !clear_scrolling_flag;
                             let next_show_button = raw_show_button && !next_scrolling;
 
@@ -1725,12 +1657,10 @@ impl Render for ChatView {
                                 card_bounds.bottom() > viewport_bounds.top()
                                     && card_bounds.top() < viewport_bounds.bottom()
                             });
-
                             let next_docked = !visible;
 
                             if entity.read(cx).is_plan_docked() != next_docked {
                                 let entity_plan = entity.clone();
-
                                 cx.defer(move |cx| {
                                     entity_plan.update(cx, |this, cx| {
                                         this.set_plan_docked(next_docked, cx);
@@ -1745,12 +1675,10 @@ impl Render for ChatView {
                                     card_bounds.bottom() > viewport_bounds.top()
                                         && card_bounds.top() < viewport_bounds.bottom()
                                 });
-
                             let next_docked = !any_visible;
 
                             if entity.read(cx).is_subagents_docked() != next_docked {
                                 let entity_sub = entity.clone();
-
                                 cx.defer(move |cx| {
                                     entity_sub.update(cx, |this, cx| {
                                         this.set_subagents_docked(next_docked, cx);
@@ -1791,10 +1719,8 @@ impl Render for ChatView {
                             };
 
                             let left_gutter_px = ((viewport_w - content_w) * 0.5).max(0.0);
-
                             let scroll_top_px =
                                 -f32::from(list_handle.scroll_px_offset_for_scrollbar().y);
-
                             let max_scroll_px = f32::from(list_handle.max_offset_for_scrollbar().y);
                             let is_following_tail = list_handle.is_following_tail();
 
@@ -1837,7 +1763,6 @@ impl Render for ChatView {
         if self.show_top_fade && !self.grouper.is_empty() {
             container = container.child(EdgeFadeMask::top(theme.bg_canvas, px(28.0)));
         }
-
         if !self.grouper.is_empty() {
             container = container.child(EdgeFadeMask::bottom(theme.bg_canvas, px(36.0)));
         }
@@ -1856,7 +1781,6 @@ impl Render for ChatView {
 
                         if last_sb.get() != sample {
                             last_sb.set(sample);
-
                             cx.defer(move |cx| {
                                 cx.notify(sb_view);
                             });
@@ -1910,7 +1834,6 @@ impl Render for ChatView {
                     .debug_selector(|| "chat-scroll-to-bottom".to_string())
                     .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
                         this.scroll_to_bottom(cx);
-
                         cx.emit(ChatViewEvent::FocusComposer);
                     })),
             );
@@ -1933,7 +1856,6 @@ impl Render for ChatView {
                     if has_text {
                         let (detected, callbacks) =
                             self.build_selection_menu_payload(detected, in_shell_block, cx);
-
                         let entity_dismiss = cx.entity().clone();
 
                         let on_dismiss = Rc::new(move |_window: &mut Window, cx: &mut App| {
@@ -1990,10 +1912,8 @@ impl Render for ChatView {
                                     images: vec![item.clone()],
                                     initial_index: 0,
                                 };
-
                                 entity_preview.update(cx, |this, cx| {
                                     this.dismiss_floating_menus(cx);
-
                                     cx.emit(ChatViewEvent::OpenImageLightbox(request));
                                 });
                             }) as Rc<dyn Fn(&mut Window, &mut App)>
@@ -2009,10 +1929,8 @@ impl Render for ChatView {
 
                         Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
                             let path = path.clone();
-
                             entity_rev.update(cx, |this, cx| {
                                 this.dismiss_floating_menus(cx);
-
                                 cx.emit(ChatViewEvent::RevealFile(path));
                             });
                         })
@@ -2028,10 +1946,8 @@ impl Render for ChatView {
 
                         Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
                             let path = path.clone();
-
                             entity_ref.update(cx, |this, cx| {
                                 this.dismiss_floating_menus(cx);
-
                                 cx.emit(ChatViewEvent::AddFileReference(path));
                             });
                         })
@@ -2046,10 +1962,8 @@ impl Render for ChatView {
 
                     Rc::new(move |_window: &mut Window, cx: &mut App| {
                         let rel = rel.clone();
-
                         entity_rel.update(cx, |this, cx| {
                             this.dismiss_floating_menus(cx);
-
                             cx.emit(ChatViewEvent::CopyText(rel));
                         });
                     }) as Rc<dyn Fn(&mut Window, &mut App)>
@@ -2058,7 +1972,6 @@ impl Render for ChatView {
                 let callbacks = LinkMenuCallbacks {
                     on_open_default: Rc::new(move |_window, cx| {
                         let target = open_target.clone();
-
                         entity_open.update(cx, |this, cx| {
                             this.dismiss_floating_menus(cx);
                             this.open_detected_target(&target, cx);
@@ -2069,10 +1982,8 @@ impl Render for ChatView {
                     on_add_reference,
                     on_copy_primary: Rc::new(move |_window, cx| {
                         let text = primary_copy_text.clone();
-
                         entity_copy.update(cx, |this, cx| {
                             this.dismiss_floating_menus(cx);
-
                             cx.emit(ChatViewEvent::CopyText(text));
                         });
                     }),
@@ -2085,7 +1996,6 @@ impl Render for ChatView {
                 };
 
                 let viewport_bounds = self.frame_probe.borrow().viewport_bounds;
-
                 container =
                     container.child(render_link_menu(link_state, viewport_bounds, callbacks, cx));
             }
@@ -2112,10 +2022,8 @@ impl Render for ChatView {
 
                                 let copy_path: SelectionMenuAction = Rc::new(move |_window, cx| {
                                     let text = full_path.clone();
-
                                     entity_cp.update(cx, |this, cx| {
                                         this.dismiss_floating_menus(cx);
-
                                         cx.emit(ChatViewEvent::CopyText(text));
                                     });
                                 });
@@ -2126,10 +2034,8 @@ impl Render for ChatView {
 
                                     Rc::new(move |_window: &mut Window, cx: &mut App| {
                                         let text = rel.clone();
-
                                         entity_rel.update(cx, |this, cx| {
                                             this.dismiss_floating_menus(cx);
-
                                             cx.emit(ChatViewEvent::CopyText(text));
                                         });
                                     }) as SelectionMenuAction
@@ -2140,10 +2046,8 @@ impl Render for ChatView {
 
                                 let open_file: SelectionMenuAction = Rc::new(move |_window, cx| {
                                     let target = open_path.clone();
-
                                     entity_open.update(cx, |this, cx| {
                                         this.dismiss_floating_menus(cx);
-
                                         cx.emit(ChatViewEvent::OpenFile(target));
                                     });
                                 });
@@ -2154,10 +2058,8 @@ impl Render for ChatView {
                                 let reveal_file: SelectionMenuAction =
                                     Rc::new(move |_window, cx| {
                                         let target = reveal_path.clone();
-
                                         entity_rev.update(cx, |this, cx| {
                                             this.dismiss_floating_menus(cx);
-
                                             cx.emit(ChatViewEvent::RevealFile(target));
                                         });
                                     });
@@ -2179,10 +2081,8 @@ impl Render for ChatView {
 
                             let copy_url: SelectionMenuAction = Rc::new(move |_window, cx| {
                                 let text = copy_u.clone();
-
                                 entity_cu.update(cx, |this, cx| {
                                     this.dismiss_floating_menus(cx);
-
                                     cx.emit(ChatViewEvent::CopyText(text));
                                 });
                             });
@@ -2192,10 +2092,8 @@ impl Render for ChatView {
 
                             let open_url: SelectionMenuAction = Rc::new(move |_window, cx| {
                                 let target = open_u.clone();
-
                                 entity_ou.update(cx, |this, cx| {
                                     this.dismiss_floating_menus(cx);
-
                                     cx.emit(ChatViewEvent::OpenUrl(target));
                                 });
                             });
@@ -2210,16 +2108,13 @@ impl Render for ChatView {
                     let callbacks = ImageContextMenuCallbacks {
                         on_view_lightbox: Rc::new(move |_window, cx| {
                             let req = gallery_for_view.clone();
-
                             entity_view.update(cx, |this, cx| {
                                 this.dismiss_floating_menus(cx);
-
                                 cx.emit(ChatViewEvent::OpenImageLightbox(req));
                             });
                         }),
                         on_copy_image: Rc::new(move |_window, cx| {
                             let src = source_for_copy.clone();
-
                             entity_copy.update(cx, |this, cx| {
                                 this.dismiss_floating_menus(cx);
                                 this.copy_image_from_context_menu(src, cx);
@@ -2227,7 +2122,6 @@ impl Render for ChatView {
                         }),
                         on_save_image: Rc::new(move |_window, cx| {
                             let item = item_for_save.clone();
-
                             entity_save.update(cx, |this, cx| {
                                 this.dismiss_floating_menus(cx);
                                 this.save_image_from_context_menu(item, cx);
@@ -2269,7 +2163,6 @@ impl Render for ChatView {
                     {
                         let (detected, callbacks) =
                             self.build_selection_menu_payload(detected, in_shell_block, cx);
-
                         let viewport_bounds = self.frame_probe.borrow().viewport_bounds;
 
                         container = container.child(render_selection_menu(
@@ -2317,7 +2210,6 @@ fn compute_show_scroll_to_bottom(list_handle: &ListState) -> bool {
     if list_handle.item_count() == 0 || list_handle.is_following_tail() {
         return false;
     }
-
     if list_handle.is_scrolled_to_end().unwrap_or(true) {
         return false;
     }
@@ -2331,7 +2223,6 @@ fn compute_show_scroll_to_bottom(list_handle: &ListState) -> bool {
 
     let scroll_top_px = -f32::from(list_handle.scroll_px_offset_for_scrollbar().y);
     let scroll_max_with_padding = max_scroll_px + LIST_VERTICAL_PADDING_PX;
-
     scroll_max_with_padding - scroll_top_px > SCROLL_TO_BOTTOM_THRESHOLD_PX
 }
 

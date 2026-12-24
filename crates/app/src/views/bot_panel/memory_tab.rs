@@ -18,9 +18,7 @@ impl BotPanelView {
 
         self.memory_loading = true;
         self.memory_load_error = None;
-
         cx.notify();
-
         let runtime = self.store.read(cx).runtime().clone();
         let files_fut = runtime.read_bot_home_files(self.bot_id.clone(), cx);
         let history_fut = runtime.list_bot_memory_history(self.bot_id.clone(), 25, cx);
@@ -39,16 +37,13 @@ impl BotPanelView {
                             this.soul_editor.update(cx, |editor, cx| {
                                 editor.set_text(&files.soul, window, cx);
                             });
-
                             this.memory_editor.update(cx, |editor, cx| {
                                 editor.set_text(&files.memory, window, cx);
                             });
-
                             this.memory_history = history;
                             this.memory_loaded = true;
                             this.memory_loading = false;
                             this.memory_load_error = None;
-
                             cx.notify();
                         });
                     });
@@ -57,7 +52,6 @@ impl BotPanelView {
                     let _ = this.update(cx, |this, cx| {
                         this.memory_loading = false;
                         this.memory_load_error = Some(err.to_string());
-
                         cx.notify();
                     });
                 }
@@ -71,7 +65,6 @@ impl BotPanelView {
         let current_ms = now_ms();
         let store_home = self.store.clone();
         let bot_id_home = self.bot_id.clone();
-
         let mut container = div().flex().flex_col().gap(px(12.0)).w_full();
 
         container = container.child(
@@ -319,20 +312,15 @@ impl BotPanelView {
 
         let content = self.soul_editor.read(cx).text().to_string();
         let runtime = self.store.read(cx).runtime().clone();
-
         self.memory_saving = true;
-
         cx.notify();
-
         let fut = runtime.save_bot_soul(self.bot_id.clone(), content, cx);
         let overlays = self.overlays.downgrade();
 
         cx.spawn(async move |this, cx| {
             let res = fut.await;
-
             let _ = this.update(cx, |this, cx| {
                 this.memory_saving = false;
-
                 cx.notify();
             });
 
@@ -369,11 +357,8 @@ impl BotPanelView {
 
         let content = self.memory_editor.read(cx).text().to_string();
         let runtime = self.store.read(cx).runtime().clone();
-
         self.memory_saving = true;
-
         cx.notify();
-
         let fut = runtime.save_bot_owner_memory(self.bot_id.clone(), content, cx);
         let overlays = self.overlays.downgrade();
 
@@ -382,11 +367,9 @@ impl BotPanelView {
 
             let _ = this.update(cx, |this, cx| {
                 this.memory_saving = false;
-
                 if let Ok(Some(entry)) = &res {
                     this.memory_history.insert(0, entry.clone());
                 }
-
                 cx.notify();
             });
 
@@ -422,11 +405,8 @@ impl BotPanelView {
         }
 
         let runtime = self.store.read(cx).runtime().clone();
-
         self.memory_saving = true;
-
         cx.notify();
-
         let fut = runtime.undo_bot_memory_history(self.bot_id.clone(), history_id, cx);
         let overlays = self.overlays.downgrade();
         let window_handle = self.window_handle;
@@ -441,13 +421,10 @@ impl BotPanelView {
                     let _ = window_handle.update(cx, |_, window, cx| {
                         let _ = this.update(cx, |this, cx| {
                             this.memory_saving = false;
-
                             this.memory_editor.update(cx, |editor, cx| {
                                 editor.set_text(&restored_text, window, cx);
                             });
-
                             this.memory_history.insert(0, entry);
-
                             cx.notify();
                         });
                     });
@@ -464,7 +441,6 @@ impl BotPanelView {
                 Err(err) => {
                     let _ = this.update(cx, |this, cx| {
                         this.memory_saving = false;
-
                         cx.notify();
                     });
 

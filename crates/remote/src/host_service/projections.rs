@@ -28,7 +28,6 @@ impl RemoteHostService {
 
         let (bound, lan_wt_active) = {
             let transport = self.inner.transport.lock();
-
             (
                 transport.bound_lan_addr,
                 transport.bound_lan_wt_addr.is_some(),
@@ -146,14 +145,12 @@ impl RemoteHostService {
 
     pub(super) async fn build_chat_summary(&self, chat_id: &ChatId) -> Option<RemoteChatSummary> {
         let record = self.inner.runtime.get_chat(chat_id).await.ok().flatten()?;
-
         Some(self.record_to_summary(record))
     }
 
     pub(super) fn record_to_summary(&self, record: ChatRecord) -> RemoteChatSummary {
         let rt = &self.inner.runtime;
         let has_unread = self.inner.unread_chats.lock().contains(&record.chat_id);
-
         let provider_id = record
             .provider_id
             .clone()
@@ -184,7 +181,6 @@ impl RemoteHostService {
 
         if let Some(snap) = rt.chat_snapshot(&record.chat_id, Some(10)) {
             let derived = derive_view_slots_activity(&snap.slots);
-
             phase = snap.slots.phase;
             is_hibernated = !rt.is_chat_live(&record.chat_id) && record.hibernated;
             has_pending_permission = derived.has_pending_permission;
@@ -199,7 +195,6 @@ impl RemoteHostService {
             for item in snap.items.iter().rev() {
                 if let TranscriptItem::AssistantMessage(msg) = item {
                     latest_preview = format_assistant_reply_preview(&msg.text, 140);
-
                     break;
                 }
             }
@@ -238,13 +233,10 @@ impl RemoteHostService {
             self.list_remote_providers(),
             self.list_remote_chats(),
         );
-
         let workspaces: HashMap<WorkspaceId, String> =
             ws_list.into_iter().map(|ws| (ws.id, ws.name)).collect();
-
         let providers: HashMap<ProviderId, String> =
             prov_list.into_iter().map(|p| (p.id, p.name)).collect();
-
         let mut entries = Vec::new();
 
         for chat in chats {
@@ -285,7 +277,6 @@ impl RemoteHostService {
                 .get(&chat.workspace_id)
                 .cloned()
                 .unwrap_or_else(|| "Workspace".to_string());
-
             let provider_name = providers
                 .get(&chat.provider_id)
                 .cloned()
@@ -327,14 +318,12 @@ impl RemoteHostService {
                 options: perm.options.clone(),
             });
         }
-
         if let Some(question) = slots.first_blocking_question() {
             return Some(RemoteFeedBlocker::Question {
                 request_id: question.question_request_id.clone(),
                 title: question_prompt_title(question),
             });
         }
-
         if let Some(url_prompt) = slots
             .pending_url_elicitations
             .as_ref()
@@ -346,7 +335,6 @@ impl RemoteHostService {
                 message: url_prompt.message.clone(),
             });
         }
-
         if let Some(art) = slots.latest_plan_artifact.as_ref()
             && art.request_feedback
             && art.status == ArtifactStatus::AwaitingReview
@@ -381,7 +369,6 @@ impl RemoteHostService {
             .load_history_tail(chat_id, page_size)
             .await
             .map_err(chat_err)?;
-
         let start_index = page.first_seq.unwrap_or(0).max(0) as usize;
         let end_index = start_index + page.items.len();
 

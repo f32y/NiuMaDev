@@ -70,7 +70,6 @@ impl AppState {
 
         if let Some(chat_id) = target_chat_id {
             self.last_evicted_chat_id = self.background_views.touch(chat_id);
-
             self.clear_foreground_chat_unread();
         }
 
@@ -102,11 +101,9 @@ impl AppState {
 
         if same_target {
             self.mark_chat_read(chat_id, cx);
-
             if self.pending_chat_jump.is_some() {
                 self.notify_changed(StateChange::LAYOUT, cx);
             }
-
             return;
         }
 
@@ -122,7 +119,6 @@ impl AppState {
 
         #[cfg(not(test))]
         dismiss_os_notification(chat_id);
-
         self.nav_history.push(self.current_nav_target());
         self.persist_active_selection(false);
         self.notify_changed(StateChange::FEED, cx);
@@ -159,21 +155,17 @@ impl AppState {
             workspace.root_path.clone(),
             title,
         );
-
         let mut summary = ChatSummary::from(record);
-
         summary.persisted = false;
-
         self.chats.insert(0, summary.clone());
+
         self.uncollapse_workspace(&workspace.id);
         self.prepend_workspace_tab_key(&workspace.id, chat_tab_order_key(&summary.chat_id));
-
         self.active_workspace_id = Some(workspace.id);
         self.active_chat_id = Some(summary.chat_id.clone());
         self.active_terminal_id = None;
         self.active_surface = ActiveSurface::Workspace;
         self.last_evicted_chat_id = self.background_views.touch(summary.chat_id.clone());
-
         self.nav_history.push(self.current_nav_target());
         self.persist_active_selection(true);
         self.notify_changed(StateChange::CHATS_CATALOG.union(StateChange::FEED), cx);
@@ -194,15 +186,12 @@ impl AppState {
         let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) else {
             return false;
         };
-
         if chat.persisted {
             return false;
         }
 
         chat.persisted = true;
-
         let record = chat.to_local_chat_record();
-
         self.runtime.persist_local_chat(record);
 
         true
@@ -232,29 +221,24 @@ impl AppState {
         }
 
         let is_empty = draft.is_empty();
-
         let is_whitespace_only = draft.text.trim().is_empty()
             && draft.attachments.is_empty()
             && draft.references.is_empty();
 
         if is_empty {
             let had_cached = self.drafts.remove(chat_id).is_some();
-
             if had_cached || self.is_chat_persisted(chat_id) {
                 self.runtime.delete_draft(chat_id);
             }
-
             return;
         }
 
         if !self.is_chat_persisted(chat_id) && is_whitespace_only {
             return;
         }
-
         if self.drafts.get(chat_id) == Some(&draft) {
             return;
         }
-
         if !self.is_chat_persisted(chat_id) {
             self.ensure_chat_persisted(chat_id);
         }
@@ -267,7 +251,6 @@ impl AppState {
     /// GPUI observers.
     pub fn clear_chat_draft(&mut self, chat_id: &ChatId) {
         let had_cached = self.drafts.remove(chat_id).is_some();
-
         if had_cached || self.is_chat_persisted(chat_id) {
             self.runtime.delete_draft(chat_id);
         }
@@ -284,7 +267,6 @@ impl AppState {
         };
 
         let chat = &self.chats[pos];
-
         let custom = raw_title
             .map(normalize_chat_title)
             .filter(|title| !title.is_empty());
@@ -301,7 +283,6 @@ impl AppState {
         };
 
         let slot = &mut self.chats[pos];
-
         slot.has_custom_title = custom.is_some();
 
         if let Some(custom_title) = custom {
@@ -310,13 +291,11 @@ impl AppState {
             let restored = live_effective_title
                 .filter(|t| !t.is_empty())
                 .unwrap_or_else(|| slot.auto_title.clone());
-
             slot.auto_title = restored.clone();
             slot.title = restored;
         }
 
         slot.updated_at_ms = updated_at_ms;
-
         self.notify_changed(StateChange::CHATS_CATALOG.union(StateChange::FEED), cx);
 
         Ok(())
@@ -337,14 +316,12 @@ impl AppState {
         cx: &mut Context<Self>,
     ) -> Task<Result<ChatSummary>> {
         self.ensure_chat_persisted(source_chat_id);
-
         let fork_task = self
             .runtime
             .fork_local_chat(source_chat_id, None, up_to_turn, cx);
 
         cx.spawn(async move |this, cx| {
             let forked = fork_task.await?;
-
             this.update(cx, |this, cx| Ok(this.apply_forked_chat(forked, cx)))?
         })
     }
@@ -355,17 +332,14 @@ impl AppState {
         cx: &mut Context<Self>,
     ) -> ChatSummary {
         let summary = ChatSummary::from(forked);
-
         self.chats.insert(0, summary.clone());
         self.uncollapse_workspace(&summary.workspace_id);
         self.prepend_workspace_tab_key(&summary.workspace_id, chat_tab_order_key(&summary.chat_id));
-
         self.active_workspace_id = Some(summary.workspace_id.clone());
         self.active_chat_id = Some(summary.chat_id.clone());
         self.active_terminal_id = None;
         self.active_surface = ActiveSurface::Workspace;
         self.last_evicted_chat_id = self.background_views.touch(summary.chat_id.clone());
-
         self.nav_history.push(self.current_nav_target());
 
         self.persist_desktop_ui(DesktopUiStatePatch {
@@ -384,7 +358,6 @@ impl AppState {
 
     pub fn hibernate_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
         self.pending_warm_chats.remove(chat_id);
-
         nmd_chat_ui::release_chat_html_previews(chat_id, cx);
 
         if self.is_chat_persisted(chat_id) {
@@ -394,7 +367,6 @@ impl AppState {
         }
 
         self.background_views.remove(chat_id);
-
         let mut changed = false;
 
         if let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id)
@@ -409,7 +381,6 @@ impl AppState {
         if self.hibernate_chat_drawer_inner(chat_id) {
             changed = true;
         }
-
         if changed {
             self.notify_changed(StateChange::CHATS_CATALOG.union(StateChange::FEED), cx);
         }
@@ -429,7 +400,6 @@ impl AppState {
 
         if let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) {
             chat.hibernated = false;
-
             found = Some((
                 chat.workspace_id.clone(),
                 chat.persisted,
@@ -454,7 +424,6 @@ impl AppState {
             self.runtime.mark_chat_resumed(chat_id);
             self.pending_warm_chats.insert(chat_id.clone());
             self.resume_chat_drawer_inner(chat_id);
-
             let bridge = self.runtime.clone();
             let target_chat_id = chat_id.clone();
 
@@ -477,7 +446,6 @@ impl AppState {
                         chat.last_mode_id = last_mode_id;
                         chat.last_model_id = last_model_id;
                         chat.last_thought_level = last_thought_level;
-
                         this.notify_changed(
                             StateChange::CHATS_CATALOG.union(StateChange::FEED),
                             cx,
@@ -539,9 +507,7 @@ impl AppState {
             &provider,
             cx,
         );
-
         let mut summary = ChatSummary::from(record);
-
         summary.persisted = false;
 
         if let Some(pos) = self.chats.iter().position(|chat| &chat.chat_id == chat_id) {
@@ -552,7 +518,6 @@ impl AppState {
 
         // Preserve any bound bottom terminal drawer across `/new` and `/clear` resets.
         self.rebind_or_destroy_chat_drawers(chat_id, &summary.chat_id);
-
         nmd_chat_ui::release_chat_html_previews(chat_id, cx);
 
         self.replace_workspace_tab_key(
@@ -614,7 +579,6 @@ impl AppState {
 
         for chat_id in &target_ids {
             self.pending_warm_chats.remove(chat_id);
-
             nmd_chat_ui::release_chat_html_previews(chat_id, cx);
 
             if self.is_chat_persisted(chat_id) {
@@ -732,7 +696,6 @@ impl AppState {
         let Some(chat_idx) = self.chats.iter().position(|chat| &chat.chat_id == chat_id) else {
             return Ok(false);
         };
-
         if self.chats[chat_idx].pinned == pinned {
             return Ok(false);
         }
@@ -740,12 +703,9 @@ impl AppState {
         let now = now_ms();
         let workspace_id = self.chats[chat_idx].workspace_id.clone();
         let persisted = self.chats[chat_idx].persisted;
-
         self.chats[chat_idx].pinned = pinned;
         self.chats[chat_idx].updated_at_ms = now;
-
         self.sync_workspace_tab_order_for(&workspace_id);
-
         let key = chat_tab_order_key(chat_id);
 
         let pinned_other_count = self
@@ -758,9 +718,7 @@ impl AppState {
 
         if let Some(entries) = self.workspace_tab_order.get_mut(&workspace_id) {
             entries.retain(|item| item != &key);
-
             let insert_idx = pinned_other_count.min(entries.len());
-
             entries.insert(insert_idx, key);
         }
 
@@ -775,7 +733,6 @@ impl AppState {
             workspace_tab_order: Some(self.workspace_tab_order.clone()),
             ..DesktopUiStatePatch::default()
         });
-
         self.notify_changed(StateChange::LAYOUT, cx);
 
         Ok(true)
@@ -830,7 +787,6 @@ impl AppState {
             if let Some(source_id) = candidate_replace {
                 if !self.is_chat_persisted(&source_id) {
                     self.activate_existing_chat_discarding_empty(&existing, Some(&source_id), cx);
-
                     return Task::ready(Ok(existing));
                 }
 
@@ -854,7 +810,6 @@ impl AppState {
                         let discard_id = db_is_empty.then_some(&source_id).filter(|src| {
                             this.can_replace_empty_chat(src, &target.chat_id, &target.workspace_id)
                         });
-
                         this.activate_existing_chat_discarding_empty(&target, discard_id, cx);
 
                         Ok(target)
@@ -869,22 +824,18 @@ impl AppState {
 
         let bridge = self.runtime.clone();
         let chat_id = chat_id.clone();
-
         let replace_source = replace_empty_chat_id
             .filter(|src| *src != &chat_id && self.has_open_chat(src))
             .cloned();
-
         let replace_source_persisted = replace_source
             .as_ref()
             .is_some_and(|src| self.is_chat_persisted(src));
 
         cx.spawn(async move |this, cx| {
             let db_empty_check = replace_source.as_ref().filter(|_| replace_source_persisted);
-
             let (record, db_checked_empty) = bridge
                 .reopen_chat_tab_with_empty_check(&chat_id, db_empty_check)
                 .await?;
-
             let record = record.context("conversation not found")?;
 
             let source_empty_in_db = if replace_source_persisted {
@@ -898,7 +849,6 @@ impl AppState {
                     source_empty_in_db
                         && this.can_replace_empty_chat(src, &record.chat_id, &record.workspace_id)
                 });
-
                 Ok(this.apply_reopened_chat(record, replace_id, cx))
             })?
         })
@@ -913,7 +863,6 @@ impl AppState {
         if source_chat_id == target_chat_id {
             return false;
         }
-
         let Some(source) = self
             .chats
             .iter()
@@ -921,18 +870,15 @@ impl AppState {
         else {
             return false;
         };
-
         if &source.workspace_id != target_workspace_id
             || source.has_content()
             || source.phase.is_working()
         {
             return false;
         }
-
         if self.runtime.chat_has_live_items(source_chat_id) {
             return false;
         }
-
         if self
             .drafts
             .get(source_chat_id)
@@ -940,7 +886,6 @@ impl AppState {
         {
             return false;
         }
-
         if self
             .right_panels
             .get(source_chat_id)
@@ -974,7 +919,6 @@ impl AppState {
         self.external_sync_statuses.remove(source_chat_id);
         self.background_views.remove(source_chat_id);
         self.right_panels.remove(source_chat_id);
-
         self.nav_history
             .replace_chat(source_chat_id, target_chat_id);
     }
@@ -1012,7 +956,6 @@ impl AppState {
 
         if existing.hibernated {
             self.resume_chat_inner(&existing.chat_id, true, cx);
-
             return;
         }
 
@@ -1059,9 +1002,7 @@ impl AppState {
             let discard_id = replace_empty_chat_id.filter(|src| {
                 self.can_replace_empty_chat(src, &existing.chat_id, &existing.workspace_id)
             });
-
             self.activate_existing_chat_discarding_empty(&existing, discard_id, cx);
-
             return existing;
         }
 
@@ -1074,11 +1015,8 @@ impl AppState {
                 .position(|chat| &chat.chat_id == source_id)
         {
             let source_persisted = self.chats[pos].persisted;
-
             self.retire_replaced_empty_chat(source_id, &summary.chat_id, source_persisted, cx);
-
             self.chats[pos] = summary.clone();
-
             self.uncollapse_workspace(&summary.workspace_id);
 
             self.replace_workspace_tab_key(
@@ -1094,7 +1032,6 @@ impl AppState {
         } else {
             self.chats.insert(0, summary.clone());
             self.uncollapse_workspace(&summary.workspace_id);
-
             self.prepend_workspace_tab_key(
                 &summary.workspace_id,
                 chat_tab_order_key(&summary.chat_id),
@@ -1159,13 +1096,11 @@ impl AppState {
         let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) else {
             return;
         };
-
         if chat.has_external_update == has_update {
             return;
         }
 
         chat.has_external_update = has_update;
-
         self.notify_changed(StateChange::CHATS_CATALOG.union(StateChange::FEED), cx);
     }
 
@@ -1197,7 +1132,6 @@ impl AppState {
 
             if prev != Some(&status) {
                 self.external_sync_statuses.insert(chat_id.clone(), status);
-
                 changed = true;
             }
 
@@ -1262,7 +1196,6 @@ impl AppState {
 
         for record in open_records {
             let summary = ChatSummary::from(record);
-
             affected_workspaces.insert(summary.workspace_id.clone());
             self.external_sync_statuses.remove(&summary.chat_id);
 
@@ -1298,13 +1231,11 @@ impl AppState {
                 .cloned()
         {
             self.uncollapse_workspace(&target.workspace_id);
-
             self.active_workspace_id = Some(target.workspace_id.clone());
             self.active_chat_id = Some(target.chat_id.clone());
             self.active_terminal_id = None;
             self.active_surface = ActiveSurface::Workspace;
             self.last_evicted_chat_id = self.background_views.touch(target.chat_id.clone());
-
             self.nav_history.push(self.current_nav_target());
         }
 
@@ -1332,7 +1263,6 @@ impl AppState {
             if let Some(registry) = self.runtime.terminal_registry() {
                 registry.remove_and_shutdown(&drawer_id);
             }
-
             self.runtime.delete_terminal(&drawer_id);
 
             self.terminals.retain(|term| term.id != drawer_id);
@@ -1356,7 +1286,6 @@ impl AppState {
 
         if target_has_drawer {
             self.destroy_chat_drawers(from_chat_id);
-
             return;
         }
 
@@ -1386,9 +1315,7 @@ impl AppState {
         // Destroy any bound terminal drawer and inline HTML WebViews when a chat tab is closed,
         // archived, or deleted.
         self.destroy_chat_drawers(chat_id);
-
         nmd_chat_ui::release_chat_html_previews(chat_id, cx);
-
         self.chats.retain(|chat| &chat.chat_id != chat_id);
         self.drafts.remove(chat_id);
         self.pending_warm_chats.remove(chat_id);
@@ -1399,7 +1326,6 @@ impl AppState {
         if let Some(ws_id) = &workspace_id {
             self.sync_workspace_tab_order_for(ws_id);
         }
-
         if self.active_chat_id.as_ref() == Some(chat_id) {
             self.select_replacement_tab_after_close(workspace_id.as_ref());
         }
@@ -1410,7 +1336,6 @@ impl AppState {
             .workspace_tab_order
             .entry(workspace_id.clone())
             .or_default();
-
         entry.retain(|item| item != &key);
         entry.insert(0, key);
         self.sync_workspace_tab_order_for(workspace_id);
@@ -1483,7 +1408,6 @@ impl AppState {
             .filter(|chat| &chat.workspace_id == workspace_id && chat.pinned)
             .map(|chat| chat_tab_order_key(&chat.chat_id))
             .collect();
-
         let pinned_keys: HashSet<&str> = pinned_key_strings.iter().map(String::as_str).collect();
 
         if !pinned_keys.is_empty() {
@@ -1574,7 +1498,6 @@ impl AppState {
                 self.active_chat_id = Some(chat_id.clone());
                 self.active_terminal_id = None;
                 self.last_evicted_chat_id = self.background_views.touch(chat_id);
-
                 self.clear_foreground_chat_unread();
             }
             Some((ws_id, WorkspaceTabRef::Terminal(term_id))) => {
@@ -1602,33 +1525,27 @@ impl AppState {
         }
 
         self.sync_workspace_tab_order_for(workspace_id);
-
         let src_key = source.order_key();
         let dst_key = target.order_key();
 
         let Some(entries) = self.workspace_tab_order.get_mut(workspace_id) else {
             return;
         };
-
         let Some(src_idx) = entries.iter().position(|entry| entry == &src_key) else {
             return;
         };
-
         let Some(dst_idx) = entries.iter().position(|entry| entry == &dst_key) else {
             return;
         };
 
         let moved = entries.remove(src_idx);
-
         entries.insert(dst_idx, moved);
 
         self.align_workspace_chats_with_tab_order(workspace_id);
-
         self.persist_desktop_ui(DesktopUiStatePatch {
             workspace_tab_order: Some(self.workspace_tab_order.clone()),
             ..DesktopUiStatePatch::default()
         });
-
         self.notify_changed(StateChange::LAYOUT, cx);
     }
 
@@ -1663,7 +1580,6 @@ impl AppState {
         let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) else {
             return false;
         };
-
         if chat.phase == phase {
             return false;
         }
@@ -1672,7 +1588,6 @@ impl AppState {
         let raw_title = chat.title.clone();
         let latest_preview = chat.activity.latest_preview.clone();
         let pending_blocker_title = chat.activity.pending_blocker_title.clone();
-
         chat.phase = phase;
 
         let is_foreground_chat = self.window_visible
@@ -1812,13 +1727,11 @@ impl AppState {
         let Some(chat) = self.chats.iter_mut().find(|c| &c.chat_id == chat_id) else {
             return;
         };
-
         if !chat.activity.has_unread {
             return;
         }
 
         chat.activity.has_unread = false;
-
         self.notify_changed(StateChange::FEED, cx);
     }
 
@@ -1835,7 +1748,6 @@ impl AppState {
         #[cfg(test)]
         if let Some(sink) = self.notification_sink.as_ref() {
             sink(notification);
-
             return;
         }
 
@@ -1854,7 +1766,6 @@ impl AppState {
         let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) else {
             return false;
         };
-
         if chat.title == trimmed {
             return false;
         }
@@ -1878,7 +1789,6 @@ impl AppState {
         if updated_at_ms == 0 {
             return false;
         }
-
         let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) else {
             return false;
         };
@@ -1905,7 +1815,6 @@ impl AppState {
         let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) else {
             return false;
         };
-
         if chat.last_activity_at_ms.is_none() {
             return false;
         }
@@ -1961,7 +1870,6 @@ impl AppState {
 
         if let Some((phase, approval_label)) = phase_update {
             changed |= self.apply_chat_phase_mut(chat_id, phase, approval_label, cx);
-
             if phase.is_working() {
                 changed |= self.apply_clear_external_sync_modified_mut(chat_id);
             }
@@ -1990,11 +1898,9 @@ impl AppState {
         let Some(pos) = self.chats.iter().position(|chat| &chat.chat_id == chat_id) else {
             bail!("conversation not found");
         };
-
         if &self.chats[pos].provider_id == provider_id {
             return Ok(false);
         }
-
         let Some(provider) = self.provider_by_id(provider_id) else {
             bail!("provider not found");
         };
@@ -2009,14 +1915,12 @@ impl AppState {
         }
 
         let chat = &mut self.chats[pos];
-
         chat.provider_id = provider_id.clone();
         chat.provider_type = provider_kind;
         chat.last_mode_id = None;
         chat.last_model_id = None;
         chat.last_thought_level = None;
         chat.updated_at_ms = now_ms();
-
         self.notify_changed(StateChange::CHATS_CATALOG.union(StateChange::FEED), cx);
 
         Ok(true)

@@ -45,7 +45,6 @@ impl BotPanelView {
                     .on_click(cx.listener(|this, _ev, _window, cx| {
                         this.show_new_automation_form = !this.show_new_automation_form;
                         this.new_auto_preset_open = false;
-
                         cx.notify();
                     })),
             ),
@@ -64,11 +63,9 @@ impl BotPanelView {
             )));
         } else {
             let mut list = div().flex().flex_col().gap(px(8.0)).w_full();
-
             for auto in automations.iter() {
                 list = list.child(self.render_automation_card(auto, cx));
             }
-
             container = container.child(list);
         }
 
@@ -79,7 +76,6 @@ impl BotPanelView {
         let theme = cx.theme();
         let this_open = cx.entity().clone();
         let this_select = cx.entity().clone();
-
         let preset_options: Vec<SelectOption> = AutomationPresetChoice::ALL
             .iter()
             .map(|preset| SelectOption::new(preset_label(*preset, cx)))
@@ -121,7 +117,6 @@ impl BotPanelView {
                             this_open.update(cx, |this, cx| {
                                 if this.new_auto_preset_open != open {
                                     this.new_auto_preset_open = open;
-
                                     cx.notify();
                                 }
                             });
@@ -130,7 +125,6 @@ impl BotPanelView {
                             this_select.update(cx, |this, cx| {
                                 this.new_auto_preset = AutomationPresetChoice::from_index(idx);
                                 this.new_auto_preset_open = false;
-
                                 cx.notify();
                             });
                         }),
@@ -270,7 +264,6 @@ impl BotPanelView {
                                     |this, &checked, _window, cx| {
                                         if this.new_auto_use_home_chat != checked {
                                             this.new_auto_use_home_chat = checked;
-
                                             cx.notify();
                                         }
                                     },
@@ -352,7 +345,6 @@ impl BotPanelView {
                                 if !this.expanded_keys.remove(&expand_key_click) {
                                     this.expanded_keys.insert(expand_key_click.clone());
                                 }
-
                                 cx.notify();
                             }))
                             .child(Icon::new(IconName::Clock).size(px(13.0)).color(
@@ -506,7 +498,6 @@ impl BotPanelView {
         cx: &Context<Self>,
     ) -> Div {
         let theme = cx.theme();
-
         let ts = format_exact_timestamp(run.started_at_ms.unwrap_or(run.created_at_ms), current_ms)
             .unwrap_or_default();
 
@@ -638,7 +629,6 @@ impl BotPanelView {
         if name.is_empty() || prompt.is_empty() {
             return;
         }
-
         let Some(schedule) = self.build_schedule_from_form(cx) else {
             self.overlays.update(cx, |overlays, cx| {
                 overlays.push_toast(
@@ -653,7 +643,6 @@ impl BotPanelView {
         };
 
         let precheck_raw = self.new_auto_precheck.read(cx).text().trim().to_string();
-
         let precheck = (!precheck_raw.is_empty()).then_some(BotAutomationPrecheck {
             command: precheck_raw,
             timeout_secs: DEFAULT_BOT_PRECHECK_TIMEOUT_SECS,
@@ -678,30 +667,22 @@ impl BotPanelView {
         };
 
         let runtime = self.store.read(cx).runtime().clone();
-
         self.automation_busy = true;
         self.show_new_automation_form = false;
-
         self.new_auto_name
             .update(cx, |input, cx| input.clear(window, cx));
-
         self.new_auto_prompt
             .update(cx, |input, cx| input.clear(window, cx));
-
         self.new_auto_precheck
             .update(cx, |input, cx| input.clear(window, cx));
-
         cx.notify();
-
         let fut = runtime.create_bot_automation(request, cx);
         let overlays = self.overlays.downgrade();
 
         cx.spawn(async move |this, cx| {
             let res = fut.await;
-
             let _ = this.update(cx, |this, cx| {
                 this.automation_busy = false;
-
                 cx.notify();
             });
 
@@ -750,7 +731,6 @@ impl BotPanelView {
             enabled: Some(enabled),
             missed_run_grace_ms: None,
         };
-
         let fut = runtime.update_bot_automation(request, cx);
         let overlays = self.overlays.downgrade();
 

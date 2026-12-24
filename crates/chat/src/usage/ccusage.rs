@@ -52,7 +52,6 @@ pub(crate) enum CcusageRunError {
 /// Converts a millisecond UTC epoch timestamp into the host's local calendar date.
 pub fn local_date_from_ms(now_ms: u64) -> NaiveDate {
     let millis = i64::try_from(now_ms).unwrap_or(i64::MAX);
-
     DateTime::<Utc>::from_timestamp_millis(millis)
         .map(|dt| dt.with_timezone(&Local).date_naive())
         .unwrap_or_else(|| Local::now().date_naive())
@@ -62,7 +61,6 @@ pub fn local_date_from_ms(now_ms: u64) -> NaiveDate {
 pub fn compute_since_date(range_days: u32, anchor: NaiveDate) -> NaiveDate {
     let clamped = clamp_token_usage_range_days(Some(range_days));
     let offset = u64::from(clamped.saturating_sub(1));
-
     anchor.checked_sub_days(Days::new(offset)).unwrap_or(anchor)
 }
 
@@ -123,15 +121,12 @@ fn finite_non_negative_u64(value: Option<&Value>) -> u64 {
     let Some(val) = value else {
         return 0;
     };
-
     if let Some(u) = val.as_u64() {
         return u;
     }
-
     if let Some(i) = val.as_i64() {
         return u64::try_from(i).unwrap_or(0);
     }
-
     if let Some(f) = val.as_f64()
         && f.is_finite()
         && f > 0.0
@@ -146,7 +141,6 @@ fn finite_non_negative_f64(value: Option<&Value>) -> f64 {
     let Some(f) = value.and_then(Value::as_f64) else {
         return 0.0;
     };
-
     if f.is_finite() && f > 0.0 { f } else { 0.0 }
 }
 
@@ -195,7 +189,6 @@ fn normalize_model_breakdowns(raw: Option<&Value>) -> Vec<TokenUsageModelBreakdo
         let Some(record) = entry.as_object() else {
             continue;
         };
-
         let Some(model_name) = extract_str_any(record, &["modelName", "model"]) else {
             continue;
         };
@@ -204,12 +197,10 @@ fn normalize_model_breakdowns(raw: Option<&Value>) -> Vec<TokenUsageModelBreakdo
         let output_tokens = finite_non_negative_u64(record.get("outputTokens"));
         let cache_creation_tokens = finite_non_negative_u64(record.get("cacheCreationTokens"));
         let cache_read_tokens = finite_non_negative_u64(record.get("cacheReadTokens"));
-
         let summed = input_tokens
             .saturating_add(output_tokens)
             .saturating_add(cache_creation_tokens)
             .saturating_add(cache_read_tokens);
-
         let reported_total = finite_non_negative_u64(record.get("totalTokens"));
 
         out.push(TokenUsageModelBreakdown {
@@ -249,11 +240,9 @@ fn normalize_agent_breakdowns(
             let Some(record) = item.as_object() else {
                 continue;
             };
-
             let Some(agent) = extract_str_any(record, &["agent"]) else {
                 continue;
             };
-
             if agent == "all" {
                 continue;
             }
@@ -262,12 +251,10 @@ fn normalize_agent_breakdowns(
             let output_tokens = finite_non_negative_u64(record.get("outputTokens"));
             let cache_creation_tokens = finite_non_negative_u64(record.get("cacheCreationTokens"));
             let cache_read_tokens = finite_non_negative_u64(record.get("cacheReadTokens"));
-
             let summed = input_tokens
                 .saturating_add(output_tokens)
                 .saturating_add(cache_creation_tokens)
                 .saturating_add(cache_read_tokens);
-
             let total_tokens = finite_non_negative_u64(record.get("totalTokens")).max(summed);
             let model_breakdowns = normalize_model_breakdowns(record.get("modelBreakdowns"));
             let models_used = string_list(record.get("modelsUsed"));
@@ -331,17 +318,14 @@ fn normalize_day_entry(raw: &Value) -> Option<TokenUsageDayEntry> {
     let output_tokens = finite_non_negative_u64(record.get("outputTokens"));
     let cache_creation_tokens = finite_non_negative_u64(record.get("cacheCreationTokens"));
     let cache_read_tokens = finite_non_negative_u64(record.get("cacheReadTokens"));
-
     let summed = input_tokens
         .saturating_add(output_tokens)
         .saturating_add(cache_creation_tokens)
         .saturating_add(cache_read_tokens);
-
     let total_tokens = finite_non_negative_u64(record.get("totalTokens")).max(summed);
 
     let total_cost =
         finite_non_negative_f64(record.get("totalCost").or_else(|| record.get("cost")));
-
     let model_breakdowns = normalize_model_breakdowns(record.get("modelBreakdowns"));
     let raw_models = string_list(record.get("modelsUsed"));
 
@@ -415,17 +399,14 @@ fn normalize_session_entry(raw: &Value) -> Option<TokenUsageSessionEntry> {
     let output_tokens = finite_non_negative_u64(record.get("outputTokens"));
     let cache_creation_tokens = finite_non_negative_u64(record.get("cacheCreationTokens"));
     let cache_read_tokens = finite_non_negative_u64(record.get("cacheReadTokens"));
-
     let summed = input_tokens
         .saturating_add(output_tokens)
         .saturating_add(cache_creation_tokens)
         .saturating_add(cache_read_tokens);
-
     let total_tokens = finite_non_negative_u64(record.get("totalTokens")).max(summed);
 
     let total_cost =
         finite_non_negative_f64(record.get("totalCost").or_else(|| record.get("cost")));
-
     let model_breakdowns = normalize_model_breakdowns(record.get("modelBreakdowns"));
     let raw_models = string_list(record.get("modelsUsed"));
 
@@ -462,15 +443,12 @@ fn sum_daily_totals(daily: &[TokenUsageDayEntry]) -> TokenUsageTotals {
     for day in daily {
         totals.input_tokens = totals.input_tokens.saturating_add(day.input_tokens);
         totals.output_tokens = totals.output_tokens.saturating_add(day.output_tokens);
-
         totals.cache_creation_tokens = totals
             .cache_creation_tokens
             .saturating_add(day.cache_creation_tokens);
-
         totals.cache_read_tokens = totals
             .cache_read_tokens
             .saturating_add(day.cache_read_tokens);
-
         totals.total_tokens = totals.total_tokens.saturating_add(day.total_tokens);
         totals.total_cost += day.total_cost;
     }
@@ -487,14 +465,11 @@ fn normalize_totals(raw_totals: Option<&Value>, daily: &[TokenUsageDayEntry]) ->
     let output_tokens = finite_non_negative_u64(record.get("outputTokens"));
     let cache_creation_tokens = finite_non_negative_u64(record.get("cacheCreationTokens"));
     let cache_read_tokens = finite_non_negative_u64(record.get("cacheReadTokens"));
-
     let summed = input_tokens
         .saturating_add(output_tokens)
         .saturating_add(cache_creation_tokens)
         .saturating_add(cache_read_tokens);
-
     let total_tokens = finite_non_negative_u64(record.get("totalTokens")).max(summed);
-
     let total_cost =
         finite_non_negative_f64(record.get("totalCost").or_else(|| record.get("cost")));
 
@@ -514,7 +489,6 @@ fn parse_session_activity_ms(raw: Option<&str>) -> Option<u64> {
     if raw.is_empty() {
         return None;
     }
-
     if let Ok(dt) = DateTime::parse_from_rfc3339(raw) {
         return u64::try_from(dt.timestamp_millis()).ok();
     }
@@ -522,7 +496,6 @@ fn parse_session_activity_ms(raw: Option<&str>) -> Option<u64> {
     // Fallback for plain YYYY-MM-DD dates emitted by older ccusage builds.
     let date = NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok()?;
     let dt = date.and_hms_opt(0, 0, 0)?;
-
     u64::try_from(Utc.from_utc_datetime(&dt).timestamp_millis()).ok()
 }
 
@@ -559,7 +532,6 @@ fn select_bounded_recent_sessions(
             .entry(key.clone())
             .or_insert_with(|| {
                 agent_order.push(key);
-
                 Vec::new()
             })
             .push(idx);
@@ -568,7 +540,6 @@ fn select_bounded_recent_sessions(
     // Reserve a fair slice per agent so one high-volume agent cannot crowd out
     // recent sessions from other agents when filtering in Token Statistics.
     let per_agent_floor = (limit / by_agent.len().max(1)).clamp(1, 10);
-
     let mut selected_indices = HashSet::with_capacity(limit);
 
     for key in &agent_order {
@@ -577,7 +548,6 @@ fn select_bounded_recent_sessions(
                 if selected_indices.len() >= limit {
                     break;
                 }
-
                 selected_indices.insert(idx);
             }
         }
@@ -587,7 +557,6 @@ fn select_bounded_recent_sessions(
         if selected_indices.len() >= limit {
             break;
         }
-
         selected_indices.insert(idx);
     }
 
@@ -595,7 +564,6 @@ fn select_bounded_recent_sessions(
         .into_iter()
         .map(|idx| sorted[idx].clone())
         .collect();
-
     selected.sort_by(compare_session_recency);
 
     selected
@@ -635,20 +603,16 @@ pub fn normalize_ccusage_response(
 
     let daily: Vec<TokenUsageDayEntry> = daily_by_date.into_values().collect();
     let totals = normalize_totals(payload.get("totals"), &daily);
-
     let raw_sessions = payload
         .get("session")
         .and_then(Value::as_array)
         .or_else(|| payload.get("sessions").and_then(Value::as_array));
-
     let sessions_loaded = include_sessions && raw_sessions.is_some();
 
     let sessions = if let Some(items) = raw_sessions {
         let mut parsed: Vec<TokenUsageSessionEntry> =
             items.iter().filter_map(normalize_session_entry).collect();
-
         parsed.sort_by(compare_session_recency);
-
         select_bounded_recent_sessions(&parsed, TOKEN_USAGE_MAX_RECENT_SESSIONS)
     } else {
         Vec::new()
@@ -755,10 +719,8 @@ pub async fn probe_ccusage_token_usage(
 
         async move {
             let args = build_ccusage_args(since_date_obj, &timezone, include_sessions, offline_npx);
-
             let output =
                 run_ccusage_command(executable, args, &cwd, &env, timeout_duration).await?;
-
             let payload = parse_ccusage_json(&output.stdout);
 
             if payload.is_none() {

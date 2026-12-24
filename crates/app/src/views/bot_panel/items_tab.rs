@@ -101,11 +101,8 @@ impl BotPanelView {
         for filter in ITEM_FILTERS {
             let is_selected = self.item_filter == filter;
             let label = item_filter_label(filter, cx);
-
             let bg = if is_selected { accent_soft } else { bg_control };
-
             let fg = if is_selected { accent } else { fg_secondary };
-
             let dom_key = filter.map_or("all", BotItemStatus::as_str);
 
             chips = chips.child(
@@ -126,7 +123,6 @@ impl BotPanelView {
                     .on_click(cx.listener(move |this, _ev, _window, cx| {
                         if this.item_filter != filter {
                             this.item_filter = filter;
-
                             cx.notify();
                         }
                     }))
@@ -145,7 +141,6 @@ impl BotPanelView {
                 })
                 .on_click(cx.listener(|this, _ev, _window, cx| {
                     this.show_new_item_form = !this.show_new_item_form;
-
                     cx.notify();
                 })),
         );
@@ -165,11 +160,9 @@ impl BotPanelView {
             )));
         } else {
             let mut list = div().flex().flex_col().gap(px(8.0)).w_full();
-
             for item in items.iter() {
                 list = list.child(self.render_item_card(item, cx));
             }
-
             container = container.child(list);
         }
 
@@ -333,10 +326,8 @@ impl BotPanelView {
                 .ghost()
                 .on_click(cx.listener(move |this, _ev, window, cx| {
                     this.answering_item_id = Some(select_id.clone());
-
                     this.answer_input
                         .update(cx, |input, cx| input.clear(window, cx));
-
                     cx.notify();
                 })),
             );
@@ -570,7 +561,6 @@ impl BotPanelView {
 
         if self.expanded_keys.remove(&key) {
             cx.notify();
-
             return;
         }
 
@@ -578,7 +568,6 @@ impl BotPanelView {
 
         if !self.loading_item_details.contains(&item_id) {
             self.loading_item_details.insert(item_id.clone());
-
             let runtime = self.store.read(cx).runtime().clone();
             let target_id = item_id.clone();
 
@@ -589,11 +578,9 @@ impl BotPanelView {
 
                 let _ = this.update(cx, |this, cx| {
                     this.loading_item_details.remove(&target_id);
-
                     if let Ok(detail) = res {
                         this.item_details.insert(target_id, detail);
                     }
-
                     cx.notify();
                 });
             })
@@ -627,26 +614,19 @@ impl BotPanelView {
         };
 
         self.item_busy = true;
-
         self.new_item_title
             .update(cx, |input, cx| input.clear(window, cx));
-
         self.new_item_desc
             .update(cx, |input, cx| input.clear(window, cx));
-
         self.show_new_item_form = false;
-
         cx.notify();
-
         let fut = runtime.create_bot_item(request, cx);
         let overlays = self.overlays.downgrade();
 
         cx.spawn(async move |this, cx| {
             let res = fut.await;
-
             let _ = this.update(cx, |this, cx| {
                 this.item_busy = false;
-
                 cx.notify();
             });
 
@@ -689,12 +669,9 @@ impl BotPanelView {
         }
 
         let runtime = self.store.read(cx).runtime().clone();
-
         self.item_busy = true;
-
         self.answer_input
             .update(cx, |input, cx| input.clear(window, cx));
-
         cx.notify();
 
         let fut = runtime.answer_bot_item(
@@ -711,9 +688,7 @@ impl BotPanelView {
 
             let _ = this.update(cx, |this, cx| {
                 this.item_busy = false;
-
                 this.item_details.remove(&item_id);
-
                 cx.notify();
             });
 
@@ -765,16 +740,13 @@ impl BotPanelView {
             comment: None,
             actor_type: BotActorType::Owner,
         };
-
         let fut = runtime.update_bot_item(request, cx);
         let overlays = self.overlays.downgrade();
 
         cx.spawn(async move |this, cx| {
             let res = fut.await;
-
             let _ = this.update(cx, |this, cx| {
                 this.item_details.remove(&item_id);
-
                 cx.notify();
             });
 
@@ -834,7 +806,6 @@ fn format_item_event_summary(event_type: BotItemEventType, payload: &Value) -> S
                 .get("to")
                 .and_then(|v| v.as_str())
                 .unwrap_or("updated");
-
             format!("Status -> {to}")
         }
         BotItemEventType::Asked => payload

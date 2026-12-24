@@ -58,11 +58,9 @@ struct ChatSessionView: View {
                         if session.state.isHibernatedPreview {
                             hibernatedBanner
                         }
-
                         if slots.hasActivePlan {
                             dockedPlanBar
                         }
-
                         if let err = session.bannerError ?? session.state.errorMessage ?? slots.lastError {
                             errorBanner(err)
                         }
@@ -181,20 +179,15 @@ struct ChatSessionView: View {
         }
         .onAppear {
             session.attach()
-
             adoptNotificationDirectiveIfNeeded()
         }
         .onDisappear {
             autoPromptTimeoutTask?.cancel()
-
             autoPromptTimeoutTask = nil
-
             pendingSheetPresentTask?.cancel()
-
             pendingSheetPresentTask = nil
             pendingAutoPrompt = nil
             awaitingPostConnectRefresh = false
-
             session.detach()
         }
         .onChange(of: model.pendingChatDirective?.id) { _, _ in
@@ -249,7 +242,6 @@ struct ChatSessionView: View {
         .sheet(item: $activePermission) { prompt in
             ApprovalSheet(prompt: prompt) { optionId in
                 session.respondPermission(requestId: prompt.permissionRequestId, optionId: optionId)
-
                 activePermission = nil
             }
         }
@@ -259,14 +251,12 @@ struct ChatSessionView: View {
                 stepByStep: model.stepByStepQuestions
             ) { answers in
                 session.respondQuestion(requestId: prompt.questionRequestId, answers: answers)
-
                 activeQuestion = nil
             }
         }
         .sheet(item: $activeUrlPrompt) { prompt in
             UrlElicitationSheet(prompt: prompt) { action in
                 session.respondUrl(requestId: prompt.elicitationRequestId, action: action)
-
                 activeUrlPrompt = nil
             }
         }
@@ -276,7 +266,6 @@ struct ChatSessionView: View {
 
                 Task {
                     let found = await session.loadHistoryUntil(itemId: itemId)
-
                     if found {
                         scrollTargetId = itemId
                     }
@@ -290,7 +279,6 @@ struct ChatSessionView: View {
                 }
             } onForked: { newRoute in
                 showingRewindFork = false
-
                 model.openChat(hostId: newRoute.hostId, chatId: newRoute.chatId)
             }
         }
@@ -322,7 +310,6 @@ struct ChatSessionView: View {
                     try? await model.deleteChat(hostId: route.hostId, chatId: route.chatId)
                 }
             }
-
             Button(tr("Cancel"), role: .cancel) {}
         } message: {
             Text(tr("This permanently removes the session and its conversation history on the host."))
@@ -353,13 +340,10 @@ struct ChatSessionView: View {
         HStack(spacing: 10) {
             Image(systemName: "moon.zzz.fill")
                 .foregroundStyle(Theme.attention)
-
             Text(tr("Hibernated preview. Wake session to send messages or stream updates."))
                 .font(.caption)
                 .foregroundStyle(Theme.ink)
-
             Spacer()
-
             Button(tr("Wake")) {
                 session.wakeAndAttach()
             }
@@ -372,7 +356,6 @@ struct ChatSessionView: View {
 
     private var dockedPlanBar: some View {
         let completed = slots.plan.filter { $0.status == "completed" }.count
-
         let activeStep = slots.plan.first { $0.status == "in_progress" }
             ?? slots.plan.first { $0.status != "completed" }
 
@@ -455,14 +438,11 @@ struct ChatSessionView: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.caption)
                 .foregroundStyle(Theme.danger)
-
             Text(message)
                 .font(.caption)
                 .foregroundStyle(Theme.danger)
                 .lineLimit(3)
-
             Spacer()
-
             Button(tr("Retry")) {
                 session.reload()
             }
@@ -478,7 +458,6 @@ struct ChatSessionView: View {
             if session.state.isLoading && session.state.rows.isEmpty {
                 VStack(spacing: 12) {
                     ProgressView()
-
                     Text(tr("Loading conversation..."))
                         .font(.caption)
                         .foregroundStyle(Theme.secondary)
@@ -489,7 +468,6 @@ struct ChatSessionView: View {
                     Image(systemName: "sparkles")
                         .font(.largeTitle)
                         .foregroundStyle(Theme.accent.opacity(0.6))
-
                     Text(tr("Start a conversation"))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(Theme.secondary)
@@ -562,7 +540,6 @@ struct ChatSessionView: View {
                             let distanceFromBottom = contentHeight - geo.visibleRect.maxY
                             let nearBottom = !scrollable || distanceFromBottom <= 80
                             let nearTop = scrollable && geo.visibleRect.minY <= 120
-
                             return ScrollEdgeState(nearBottom: nearBottom, nearTop: nearTop)
                         } action: { oldValue, newValue in
                             if newValue.nearBottom {
@@ -573,7 +550,6 @@ struct ChatSessionView: View {
                                 if isNearBottom {
                                     isNearBottom = false
                                 }
-
                                 hasUserScrolledUp = true
                             }
 
@@ -605,26 +581,21 @@ struct ChatSessionView: View {
                         .onChange(of: scrollToBottomToken) { _, _ in
                             isNearBottom = true
                             hasUserScrolledUp = false
-
                             scrollToBottom(proxy: proxy, animated: true, settleLazyLayout: true)
                         }
                         .onChange(of: scrollTargetId) { _, target in
                             guard let target else { return }
-
                             isNearBottom = false
                             hasUserScrolledUp = true
-
                             withAnimation(.easeInOut(duration: 0.25)) {
                                 proxy.scrollTo(target, anchor: .center)
                             }
-
                             scrollTargetId = nil
                         }
 
                         if !isNearBottom {
                             ScrollToBottomButton {
                                 isNearBottom = true
-
                                 scrollToBottom(proxy: proxy, animated: true)
                             }
                             .padding(.bottom, 12)
@@ -652,7 +623,6 @@ struct ChatSessionView: View {
                 proxy.scrollTo("transcript-bottom", anchor: .bottom)
             }
         }
-
         perform()
 
         if !animated || settleLazyLayout {
@@ -665,7 +635,6 @@ struct ChatSessionView: View {
 
                 if settleLazyLayout {
                     try? await Task.sleep(for: .milliseconds(120))
-
                     if isNearBottom {
                         proxy.scrollTo("transcript-bottom", anchor: .bottom)
                     }
@@ -676,12 +645,10 @@ struct ChatSessionView: View {
 
     private func loadOlder(proxy: ScrollViewProxy) {
         guard session.state.hasOlder, !session.isLoadingOlder else { return }
-
         let anchor = session.state.rows.first?.primaryItemId
 
         Task { @MainActor in
             let loaded = await session.loadOlderPage()
-
             if loaded, let anchor {
                 await Task.yield()
                 proxy.scrollTo(anchor, anchor: .top)
@@ -704,7 +671,6 @@ struct ChatSessionView: View {
                                 Text(tr("Approval Required"))
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(Theme.ink)
-
                                 Text(perm.title)
                                     .font(.caption2)
                                     .foregroundStyle(Theme.secondary)
@@ -739,7 +705,6 @@ struct ChatSessionView: View {
                                 Text(tr("Question from Agent"))
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(Theme.ink)
-
                                 Text(q.message ?? q.questions.first?.prompt ?? "")
                                     .font(.caption2)
                                     .foregroundStyle(Theme.secondary)
@@ -774,7 +739,6 @@ struct ChatSessionView: View {
                                 Text(urlPrompt.displayHost)
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(Theme.ink)
-
                                 Text(urlPrompt.message)
                                     .font(.caption2)
                                     .foregroundStyle(Theme.secondary)
@@ -859,7 +823,6 @@ struct ChatSessionView: View {
         }
 
         model.consumeChatDirective(id: directive.id)
-
         isNearBottom = true
         hasUserScrolledUp = false
         scrollToBottomToken &+= 1
@@ -870,7 +833,6 @@ struct ChatSessionView: View {
 
         pendingAutoPrompt = directive
         awaitingPostConnectRefresh = session.state.isLoading || !session.isHostOnline
-
         scheduleAutoPromptTimeout(seconds: awaitingPostConnectRefresh ? 12.0 : 3.0)
         tryFulfillPendingAutoPrompt()
     }
@@ -883,19 +845,14 @@ struct ChatSessionView: View {
         if let target = resolveAutoPromptTarget(for: directive.kind) {
             pendingAutoPrompt = nil
             awaitingPostConnectRefresh = false
-
             autoPromptTimeoutTask?.cancel()
-
             autoPromptTimeoutTask = nil
-
             presentAutoPrompt(target)
-
             return
         }
 
         if awaitingPostConnectRefresh && !session.state.isLoading && session.isHostOnline {
             awaitingPostConnectRefresh = false
-
             scheduleAutoPromptTimeout(seconds: 1.5)
         }
     }
@@ -905,9 +862,7 @@ struct ChatSessionView: View {
 
         autoPromptTimeoutTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(seconds))
-
             guard !Task.isCancelled else { return }
-
             pendingAutoPrompt = nil
             awaitingPostConnectRefresh = false
             autoPromptTimeoutTask = nil
@@ -924,17 +879,14 @@ struct ChatSessionView: View {
             if let perm = permissions.first(where: { !$0.isQuestion }) ?? permissions.first {
                 return .permission(perm)
             }
-
             return nil
         case .questionAsked:
             if let question = questions.first {
                 return .question(question)
             }
-
             if let perm = permissions.first(where: { $0.isQuestion }) {
                 return .permission(perm)
             }
-
             if let url = urls.first {
                 return .url(url)
             }
@@ -944,21 +896,17 @@ struct ChatSessionView: View {
             if let artifact = awaitingReviewArtifact {
                 return .artifact(artifact)
             }
-
             return nil
         case .none:
             if let perm = permissions.first {
                 return .permission(perm)
             }
-
             if let question = questions.first {
                 return .question(question)
             }
-
             if let url = urls.first {
                 return .url(url)
             }
-
             if let artifact = awaitingReviewArtifact {
                 return .artifact(artifact)
             }
@@ -1017,16 +965,12 @@ struct ChatSessionView: View {
 
         if hasAnyPresentedSheet {
             dismissLocalSheets()
-
             pendingSheetPresentTask?.cancel()
 
             pendingSheetPresentTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(350))
-
                 guard !Task.isCancelled, isTargetStillPending(target) else { return }
-
                 applyAutoPrompt(target)
-
                 pendingSheetPresentTask = nil
             }
         } else {

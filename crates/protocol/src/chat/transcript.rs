@@ -181,7 +181,6 @@ impl PrecomputedToolDiff {
             .iter()
             .map(|hunk| 32 + hunk.lines.iter().map(|line| 24 + line.len()).sum::<usize>())
             .sum();
-
         48 + hunk_bytes
     }
 }
@@ -577,16 +576,12 @@ impl TranscriptItem {
         match self {
             Self::AssistantMessage(item) if item.streaming => {
                 let mut cloned = item.as_ref().clone();
-
                 cloned.streaming = false;
-
                 Self::AssistantMessage(Box::new(cloned))
             }
             Self::Thought(item) if item.streaming => {
                 let mut cloned = item.as_ref().clone();
-
                 cloned.streaming = false;
-
                 Self::Thought(Box::new(cloned))
             }
             other => other.clone(),
@@ -716,7 +711,6 @@ impl TranscriptItem {
                     .diffs
                     .as_ref()
                     .map_or(0, |d| d.iter().map(tool_diff_bytes).sum());
-
                 let render = item
                     .html_render
                     .as_ref()

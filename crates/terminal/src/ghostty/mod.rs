@@ -174,7 +174,6 @@ impl Drop for GhosttyTerminal {
 
         // Drain any cross-thread BlockRefs before freeing the terminal and its BlockSet.
         self.block_lifetime.close_and_wait();
-
         unsafe { ghostty_terminal_free(self.terminal) };
 
         // SAFETY: `self.terminal` is freed so libghostty-vt can no longer invoke callbacks.
@@ -189,7 +188,6 @@ impl GhosttyTerminal {
         }
 
         let vt_allocator = CountingAllocator::new();
-
         let mut terminal = ptr::null_mut();
 
         VtError::from_code(unsafe {
@@ -211,10 +209,8 @@ impl GhosttyTerminal {
             )
         }) {
             cleanup_on_err(terminal);
-
             return Err(err);
         }
-
         if let Err(err) = VtError::from_code(unsafe {
             ghostty_terminal_set(
                 terminal,
@@ -223,7 +219,6 @@ impl GhosttyTerminal {
             )
         }) {
             cleanup_on_err(terminal);
-
             return Err(err);
         }
 
@@ -240,7 +235,6 @@ impl GhosttyTerminal {
                 )
             }) {
                 cleanup_on_err(terminal);
-
                 return Err(err);
             }
         }
@@ -249,7 +243,6 @@ impl GhosttyTerminal {
             Ok(reader) => reader,
             Err(err) => {
                 cleanup_on_err(terminal);
-
                 return Err(err);
             }
         };
@@ -258,7 +251,6 @@ impl GhosttyTerminal {
             Ok(state) => state,
             Err(err) => {
                 cleanup_on_err(terminal);
-
                 return Err(err);
             }
         };
@@ -267,7 +259,6 @@ impl GhosttyTerminal {
             Ok(enc) => enc,
             Err(err) => {
                 cleanup_on_err(terminal);
-
                 return Err(err);
             }
         };
@@ -276,7 +267,6 @@ impl GhosttyTerminal {
             Ok(enc) => enc,
             Err(err) => {
                 cleanup_on_err(terminal);
-
                 return Err(err);
             }
         };
@@ -293,19 +283,16 @@ impl GhosttyTerminal {
             )
         }) {
             cleanup_on_err(terminal);
-
             return Err(err);
         }
 
         register_png_decoder();
         set_kitty_storage_limit(terminal, config.kitty_storage_limit_bytes as u64);
-
         let callbacks = unsafe { install_callbacks(terminal) };
 
         if config.enable_conpty_grapheme_clustering {
             // Align grapheme width measurement with ConPTY's permanent mode 2027.
             let seq = b"\x1b[?2027h";
-
             unsafe {
                 ghostty_terminal_vt_write(terminal, seq.as_ptr(), seq.len());
             }
@@ -330,7 +317,6 @@ impl GhosttyTerminal {
             override_stale: false,
             vt_allocator,
         };
-
         instance.set_palette(&config.palette);
 
         Ok(instance)
@@ -399,7 +385,6 @@ impl GhosttyTerminal {
         }
 
         self.palette_epoch = self.palette_epoch.wrapping_add(1);
-
         self.block_lifetime.update_palette(raw_palette);
     }
 
@@ -452,11 +437,9 @@ impl GhosttyTerminal {
 
     pub fn read_modes(&self) -> TerminalModes {
         let mut modes = TerminalModes::empty();
-
         modes.set(TerminalModes::SHOW_CURSOR, self.mode(mode::CURSOR_VISIBLE));
         modes.set(TerminalModes::APP_CURSOR, self.mode(mode::CURSOR_KEYS));
         modes.set(TerminalModes::APP_KEYPAD, self.mode(mode::KEYPAD_KEYS));
-
         modes.set(
             TerminalModes::MOUSE_REPORT_CLICK,
             self.mode(mode::MOUSE_NORMAL),
@@ -467,7 +450,6 @@ impl GhosttyTerminal {
         modes.set(TerminalModes::SGR_MOUSE, self.mode(mode::MOUSE_SGR));
         modes.set(TerminalModes::UTF8_MOUSE, self.mode(mode::MOUSE_UTF8));
         modes.set(TerminalModes::URXVT_MOUSE, self.mode(mode::MOUSE_URXVT));
-
         modes.set(
             TerminalModes::SGR_PIXELS_MOUSE,
             self.mode(mode::MOUSE_SGR_PIXELS),
@@ -477,7 +459,6 @@ impl GhosttyTerminal {
             TerminalModes::ALTERNATE_SCROLL,
             self.mode(mode::MOUSE_ALTERNATE_SCROLL),
         );
-
         modes.set(
             TerminalModes::BRACKETED_PASTE,
             self.mode(mode::BRACKETED_PASTE),
@@ -487,12 +468,10 @@ impl GhosttyTerminal {
         modes.set(TerminalModes::LINE_WRAP, self.mode(mode::WRAPAROUND));
         modes.set(TerminalModes::INSERT, self.mode(mode::INSERT));
         modes.set(TerminalModes::ALT_SCREEN, self.mode(mode::ALT_SCREEN));
-
         modes.set(
             TerminalModes::ALT_ESC_PREFIX,
             self.mode(mode::ALT_ESC_PREFIX),
         );
-
         modes.set(TerminalModes::SYNC_OUTPUT, self.mode(mode::SYNC_OUTPUT));
 
         let mut kitty_flags: u8 = 0;
@@ -509,7 +488,6 @@ impl GhosttyTerminal {
                 TerminalModes::DISAMBIGUATE_ESC_CODES,
                 kitty_flags & KITTY_KEY_DISAMBIGUATE != 0,
             );
-
             modes.set(
                 TerminalModes::REPORT_EVENT_TYPES,
                 kitty_flags & KITTY_KEY_REPORT_EVENTS != 0,
@@ -519,12 +497,10 @@ impl GhosttyTerminal {
                 TerminalModes::REPORT_ALTERNATE_KEYS,
                 kitty_flags & KITTY_KEY_REPORT_ALTERNATES != 0,
             );
-
             modes.set(
                 TerminalModes::REPORT_ALL_KEYS_AS_ESC,
                 kitty_flags & KITTY_KEY_REPORT_ALL != 0,
             );
-
             modes.set(
                 TerminalModes::REPORT_ASSOCIATED_TEXT,
                 kitty_flags & KITTY_KEY_REPORT_ASSOCIATED != 0,
@@ -580,10 +556,8 @@ impl GhosttyTerminal {
         VtError::from_code(unsafe {
             ghostty_terminal_resize(self.terminal, cols, rows, cell_width_px, cell_height_px)
         })?;
-
         self.cols = cols;
         self.rows = rows;
-
         self.live_scrollback.invalidate();
 
         self.update_scrollbar_override();
@@ -596,14 +570,11 @@ impl GhosttyTerminal {
     /// blank after a resize created trailing blank space.
     fn update_scrollbar_override(&mut self) {
         let was_overridden = self.scrollbar_override.take().is_some();
-
         self.override_stale = false;
-
         let raw = self.raw_scrollbar();
 
         if self.has_only_trailing_blanks(raw) {
             self.scroll_viewport_raw(VtTerminalScrollViewportTag::TOP, 0);
-
             self.scrollbar_override = Some(ScrollbarInfo {
                 total: raw.len,
                 offset: 0,
@@ -649,7 +620,6 @@ impl GhosttyTerminal {
         if let Some(override_info) = self.scrollbar_override {
             return override_info;
         }
-
         self.raw_scrollbar()
     }
 
@@ -675,7 +645,6 @@ impl GhosttyTerminal {
         if self.override_stale {
             self.update_scrollbar_override();
         }
-
         if self.scrollbar_override.is_some() {
             return;
         }
@@ -687,7 +656,6 @@ impl GhosttyTerminal {
         if self.override_stale {
             self.update_scrollbar_override();
         }
-
         if self.scrollbar_override.is_some() {
             return;
         }
@@ -781,7 +749,6 @@ impl GhosttyTerminal {
 
     pub fn finish_block(&mut self) -> VtResult<Option<BlockHandle>> {
         let mut handle = VtBlockHandle::default();
-
         let finished = VtError::optional(unsafe {
             ghostty_terminal_finish_block(self.terminal, &mut handle)
         })?;
@@ -795,7 +762,6 @@ impl GhosttyTerminal {
 
     pub fn clear_blocks(&mut self) {
         self.live_scrollback.invalidate();
-
         unsafe { ghostty_terminal_clear_blocks(self.terminal) }
     }
 
@@ -805,7 +771,6 @@ impl GhosttyTerminal {
 
     pub fn block_at(&self, index: usize) -> Option<BlockHandle> {
         let mut handle = VtBlockHandle::default();
-
         (unsafe { ghostty_terminal_block_at(self.terminal, index, &mut handle) }
             == VtResultCode::SUCCESS)
             .then_some(BlockHandle::from_raw(handle))
@@ -813,7 +778,6 @@ impl GhosttyTerminal {
 
     pub fn block_row_count(&self, handle: BlockHandle) -> Option<usize> {
         let mut rows: usize = 0;
-
         (unsafe { ghostty_terminal_block_row_count(self.terminal, handle.to_raw(), &mut rows) }
             == VtResultCode::SUCCESS)
             .then_some(rows)
@@ -827,7 +791,6 @@ impl GhosttyTerminal {
         let Some(block) = self.block_reader().acquire(handle) else {
             return Vec::new();
         };
-
         self.kitty.block_placements(self.terminal, &block)
     }
 
@@ -837,7 +800,6 @@ impl GhosttyTerminal {
 
     pub fn viewport_top_screen(&self) -> Option<u32> {
         let grid_ref = self.grid_ref_at(VtPointTag::VIEWPORT, 0, 0).ok()?;
-
         let mut out = VtPointCoordinate::default();
 
         let found = VtError::optional(unsafe {
@@ -927,7 +889,6 @@ impl GhosttyTerminal {
         };
 
         let mut grid_ref = VtGridRef::default();
-
         VtError::from_code(unsafe {
             ghostty_terminal_grid_ref(self.terminal, point, &mut grid_ref)
         })?;
@@ -950,7 +911,6 @@ impl GhosttyTerminal {
         }
 
         let bytes = unsafe { slice::from_raw_parts(value.ptr, value.len) };
-
         String::from_utf8_lossy(bytes).into_owned()
     }
 }

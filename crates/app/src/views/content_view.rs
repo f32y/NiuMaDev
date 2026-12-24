@@ -81,10 +81,8 @@ impl ContentView {
 
         let _tokio_probe_task = cx.spawn(async move |pane, cx| {
             let ready = probe_task.await.is_ok();
-
             let _ = pane.update(cx, |this, cx| {
                 this.tokio_ready = ready;
-
                 cx.notify();
             });
         });
@@ -115,12 +113,10 @@ impl ContentView {
                 .max_lines(6)
                 .placeholder("Ask anything... (Shift+Enter for newline)")
         });
-
         let prompt_area_for_state = prompt_area.clone();
 
         let mut last_gallery_state = {
             let s = store.read(cx);
-
             (
                 s.active_surface() == ActiveSurface::Gallery,
                 s.settings_revision(),
@@ -129,7 +125,6 @@ impl ContentView {
 
         let state_sub = cx.observe(&store, move |this, store, cx| {
             let s = store.read(cx);
-
             let next_state = (
                 s.active_surface() == ActiveSurface::Gallery,
                 s.settings_revision(),
@@ -151,11 +146,9 @@ impl ContentView {
             };
 
             this.open_select.close_immediately(cx);
-
             prompt_area_for_state.update(cx, |area, cx| {
                 area.set_submit_shortcut(shortcut, cx);
             });
-
             cx.notify();
         });
 
@@ -262,7 +255,6 @@ impl ContentView {
         };
 
         self.toast_cycle += 1;
-
         self.push_toast(tone, title, Some(SharedString::new_static(desc)), cx);
     }
 
@@ -298,7 +290,6 @@ impl ContentView {
         };
 
         let volume = self.volume_percent;
-
         let mut provider_grid = div().flex().flex_wrap().gap(px(8.0));
 
         for (index, logo) in ProviderLogo::ALL.iter().copied().enumerate() {
@@ -471,7 +462,6 @@ impl ContentView {
                                 .on_open(move |bounds, _window, cx| {
                                     this_menu.update(cx, |this, cx| {
                                         this.open_select.close_immediately(cx);
-
                                         this.context_menu
                                             .open(GalleryMenuAnchor::Button(bounds), cx);
                                     });
@@ -498,7 +488,6 @@ impl ContentView {
                                     .value_label(format!("{}%", volume.round() as i32))
                                     .on_change(cx.listener(|this, &val, _window, cx| {
                                         this.volume_percent = val;
-
                                         cx.notify();
                                     })),
                             ),
@@ -774,7 +763,6 @@ impl ContentView {
                                 }))
                                 .on_select(cx.listener(|this, &index, _window, cx| {
                                     this.gallery_select_index = index;
-
                                     cx.notify();
                                 })),
                             )
@@ -795,7 +783,6 @@ impl ContentView {
                                 )
                                 .on_select(cx.listener(|this, &index, _window, cx| {
                                     this.gallery_segment = index;
-
                                     cx.notify();
                                 })),
                             )
@@ -803,7 +790,6 @@ impl ContentView {
                                 ToggleSwitch::new("gallery-toggle", toggle_on).on_toggle(
                                     cx.listener(|this, &checked, _window, cx| {
                                         this.gallery_toggle = checked;
-
                                         cx.notify();
                                     }),
                                 ),
@@ -813,7 +799,6 @@ impl ContentView {
                                     .label("Unmount closed panels")
                                     .on_toggle(cx.listener(|this, &checked, _window, cx| {
                                         this.gallery_checkbox = checked;
-
                                         cx.notify();
                                     })),
                             ),
@@ -830,7 +815,6 @@ impl ContentView {
                                     .description("Ask before sensitive operations.")
                                     .on_click(cx.listener(|this, _event, _window, cx| {
                                         this.gallery_radio_index = 0;
-
                                         cx.notify();
                                     })),
                             )
@@ -839,7 +823,6 @@ impl ContentView {
                                     .description("Automatically decide if commands run.")
                                     .on_click(cx.listener(|this, _event, _window, cx| {
                                         this.gallery_radio_index = 1;
-
                                         cx.notify();
                                     })),
                             ),
@@ -915,7 +898,6 @@ impl ContentView {
                                 )
                                 .on_toggle(cx.listener(|this, _event, _window, cx| {
                                     this.gallery_collapsible_open = !this.gallery_collapsible_open;
-
                                     cx.notify();
                                 }))
                                 .body(
@@ -1166,7 +1148,6 @@ impl Render for ContentView {
         if let Some(dialog) = self.render_active_dialog(cx) {
             root = root.child(dialog);
         }
-
         if let Some(menu) = self.render_context_menu(cx) {
             root = root.child(menu);
         }

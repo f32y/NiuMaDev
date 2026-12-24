@@ -86,11 +86,9 @@ fn scoped_window_id(display_name: &str) -> String {
     for ch in display_name.chars() {
         if ch.is_ascii_alphanumeric() {
             token.push(ch.to_ascii_lowercase());
-
             prev_sep = false;
         } else if !prev_sep {
             token.push('_');
-
             prev_sep = true;
         }
     }
@@ -126,7 +124,6 @@ fn is_claude_api_key_or_third_party(account: Option<&Map<String, Value>>) -> boo
     let Some(obj) = account else {
         return false;
     };
-
     if extract_str_any(obj, &["apiKeySource", "api_key_source"]).is_some() {
         return true;
     }
@@ -138,11 +135,9 @@ fn is_claude_api_key_or_third_party(account: Option<&Map<String, Value>>) -> boo
 fn percent_from_ratio(used: Option<f64>, limit: Option<f64>) -> Option<f64> {
     let used = used?;
     let limit = limit?;
-
     if !used.is_finite() || !limit.is_finite() || used < 0.0 || limit <= 0.0 {
         return None;
     }
-
     Some(clamp_quota_percent((used / limit) * 100.0))
 }
 
@@ -157,7 +152,6 @@ fn parse_spend_money(value: &Value) -> Option<(f64, String, u32)> {
     let currency = extract_str_any(obj, &["currency"])?;
     let exponent = obj.get("exponent")?.as_u64()?;
     let exponent = u32::try_from(exponent).ok()?;
-
     Some((amount_minor, currency.to_ascii_uppercase(), exponent))
 }
 
@@ -196,16 +190,13 @@ fn extract_claude_extra_usage(rate_limits: &Map<String, Value>) -> Option<QuotaE
     }
 
     let extra = rate_limits.get("extra_usage").and_then(Value::as_object)?;
-
     let currency_code = extract_str_any(extra, &["currency"])
         .map(|s| s.to_ascii_uppercase())
         .unwrap_or_else(|| "USD".to_string());
-
     let used_credits = extra
         .get("used_credits")
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite());
-
     let monthly_limit = extra
         .get("monthly_limit")
         .and_then(Value::as_f64)
@@ -279,7 +270,6 @@ pub fn normalize_claude_usage_response(
         .get("rate_limits_available")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-
     let rate_limits = resp.get("rate_limits").and_then(Value::as_object);
 
     if !rate_limits_available || rate_limits.is_none() {
@@ -308,14 +298,12 @@ pub fn normalize_claude_usage_response(
     }
 
     let rate_limits = rate_limits.expect("checked is_some above");
-
     let mut windows = Vec::new();
 
     for spec in STANDARD_WINDOWS {
         let Some(raw) = rate_limits.get(spec.key).and_then(Value::as_object) else {
             continue;
         };
-
         let Some(utilization) = raw
             .get("utilization")
             .and_then(Value::as_f64)
@@ -348,11 +336,9 @@ pub fn normalize_claude_usage_response(
             let Some(obj) = entry.as_object() else {
                 continue;
             };
-
             let Some(display_name) = extract_str_any(obj, &["display_name", "displayName"]) else {
                 continue;
             };
-
             let Some(utilization) = obj
                 .get("utilization")
                 .and_then(Value::as_f64)
@@ -367,7 +353,6 @@ pub fn normalize_claude_usage_response(
                 if overage_included.is_none() {
                     overage_included = Some(display_name);
                 }
-
                 continue;
             }
 
@@ -394,9 +379,7 @@ pub fn normalize_claude_usage_response(
     }
 
     let extra_usage = extract_claude_extra_usage(rate_limits);
-
     sort_quota_windows(&mut windows);
-
     let has_data = !windows.is_empty()
         || extra_usage
             .as_ref()
@@ -436,11 +419,9 @@ pub fn normalize_claude_rate_limit_event(
     let Some(obj) = info.as_object() else {
         return Vec::new();
     };
-
     let Some(limit_type) = extract_str_any(obj, &["rateLimitType", "rate_limit_type"]) else {
         return Vec::new();
     };
-
     let Some(utilization) = obj
         .get("utilization")
         .and_then(Value::as_f64)
@@ -469,7 +450,6 @@ pub fn normalize_claude_rate_limit_event(
             window_duration_mins: Some(spec.window_duration_mins),
         }];
     }
-
     if limit_type == OVERAGE_INCLUDED_EVENT_TYPE
         && let Some(display_name) = scoped_names.overage_included.as_deref()
     {
@@ -545,7 +525,6 @@ pub async fn probe_claude_usage_standalone(
         unset_env,
         debug_log_path: None,
     })?;
-
     let (transport, mut incoming_rx) =
         StdioLineTransport::start(stdout, stdin, StdioTransportConfig::default());
 
@@ -557,7 +536,6 @@ pub async fn probe_claude_usage_standalone(
             json!({ "subtype": "initialize" }),
         )
         .await?;
-
         let account = init_resp.get("account").cloned();
         let account_obj = account.as_ref().and_then(Value::as_object);
 
@@ -584,7 +562,6 @@ pub async fn probe_claude_usage_standalone(
             account,
         })
     };
-
     let result = timeout(timeout_duration, probe_fut).await;
 
     transport.close().await;
@@ -610,9 +587,7 @@ async fn send_ephemeral_control_request(
         "request_id": request_id,
         "request": request_body,
     });
-
     let encoded = serde_json::to_string(&payload)?;
-
     transport.write_line(&encoded).await?;
 
     while let Some(frame) = incoming_rx.recv().await {
@@ -621,25 +596,20 @@ async fn send_ephemeral_control_request(
                 let Ok(value) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
-
                 if value.get("type").and_then(Value::as_str) != Some("control_response") {
                     continue;
                 }
-
                 let Some(resp) = value.get("response").and_then(Value::as_object) else {
                     continue;
                 };
-
                 if resp.get("request_id").and_then(Value::as_str) != Some(request_id) {
                     continue;
                 }
-
                 if resp.get("subtype").and_then(Value::as_str) == Some("error") {
                     let msg = resp
                         .get("error")
                         .and_then(Value::as_str)
                         .unwrap_or("Claude control request failed");
-
                     return Err(ChatError::internal(msg));
                 }
 
@@ -648,7 +618,6 @@ async fn send_ephemeral_control_request(
             StdioIncoming::OversizedFrame { .. } => continue,
             StdioIncoming::Closed { error } => {
                 let reason = error.unwrap_or_else(|| "EOF".to_string());
-
                 return Err(ChatError::not_ready(format!(
                     "Claude usage probe exited before responding: {reason}"
                 )));

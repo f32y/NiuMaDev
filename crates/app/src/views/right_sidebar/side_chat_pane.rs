@@ -118,7 +118,6 @@ impl SideChatPane {
 
         let chat_view = cx.new(|cx| {
             let mut view = ChatView::new(chat_id.clone(), init.workspace_name, chat_width, cx);
-
             view.set_workspace_root(init.workspace_root);
             view.set_image_loader(image_loader.clone());
             view.set_html_loader(html_loader);
@@ -131,7 +130,6 @@ impl SideChatPane {
 
             view
         });
-
         chat_host.bind_chat(&chat_view, cx);
 
         let chat_sub = cx.subscribe(&chat_view, |this, _view, event, cx| match event {
@@ -142,7 +140,6 @@ impl SideChatPane {
                 cx.defer(move |cx| {
                     let _ = window_handle.update(cx, |_, window, cx| {
                         let handle = input.focus_handle(cx);
-
                         window.focus(&handle, cx);
                     });
                 });
@@ -173,16 +170,13 @@ impl SideChatPane {
 
         let prompt_cards = cx.new(|cx| {
             let mut panel = PromptCardsPanel::new(PromptCardsPanelStyle::SubagentSheet, cx);
-
             panel.set_image_loader(image_loader);
-
             panel
         });
 
         let prompt_cards_sub = cx.subscribe(&prompt_cards, |this, _panel, event, cx| {
             this.handle_prompt_cards_event(event, cx);
         });
-
         let placeholder = tr!(cx, "side_chat.input_placeholder");
         let submit_shortcut = map_submit_shortcut(send_shortcut);
 
@@ -208,7 +202,6 @@ impl SideChatPane {
             input.update(cx, |input, cx| {
                 input.set_text_and_emit(draft_text.as_str(), None, cx);
             });
-
             !draft_text.trim().is_empty()
         } else {
             false
@@ -222,7 +215,6 @@ impl SideChatPane {
                 let input_entity = this.input.clone();
 
                 let prev_suppress = this.suppress_draft_persist;
-
                 this.suppress_draft_persist = true;
 
                 let cleared = window_handle
@@ -237,10 +229,8 @@ impl SideChatPane {
 
                 if cleared {
                     this.clear_persisted_draft(cx);
-
                     if this.has_draft_text {
                         this.has_draft_text = false;
-
                         cx.notify();
                     }
                 } else if trimmed_non_empty {
@@ -258,7 +248,6 @@ impl SideChatPane {
 
                 if this.has_draft_text != next_has {
                     this.has_draft_text = next_has;
-
                     cx.notify();
                 }
 
@@ -302,7 +291,6 @@ impl SideChatPane {
 
             if this.send_shortcut != next_shortcut {
                 this.send_shortcut = next_shortcut;
-
                 this.input.update(cx, |input, cx| {
                     input.set_submit_shortcut(map_submit_shortcut(next_shortcut), cx);
                 });
@@ -310,11 +298,9 @@ impl SideChatPane {
 
             if this.chat_width != next_chat_width {
                 this.chat_width = next_chat_width;
-
                 this.chat_view.update(cx, |view, cx| {
                     view.set_chat_width(next_chat_width, cx);
                 });
-
                 cx.notify();
             }
 
@@ -327,17 +313,14 @@ impl SideChatPane {
 
         let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
             let next_placeholder = tr!(cx, "side_chat.input_placeholder");
-
             this.input.update(cx, |input, cx| {
                 input.set_placeholder(next_placeholder, cx);
             });
-
             cx.notify();
         });
 
         let initial_phase = init.entry.phase;
         let initial_title = init.entry.title.clone();
-
         cx.on_release(|this, cx| {
             this.flush_pending_draft(cx);
         })
@@ -380,7 +363,6 @@ impl SideChatPane {
                 locale_sub,
             ],
         };
-
         pane.attach_stream(cx);
         pane.load_prompt_history(cx);
 
@@ -398,7 +380,6 @@ impl SideChatPane {
 
     pub(crate) fn focus_input(&self, window: &mut Window, cx: &mut App) {
         let handle = self.input.focus_handle(cx);
-
         window.focus(&handle, cx);
     }
 
@@ -455,7 +436,6 @@ impl SideChatPane {
     pub(crate) fn set_promoting(&mut self, promoting: bool, cx: &mut Context<Self>) {
         if self.promoting != promoting {
             self.promoting = promoting;
-
             cx.notify();
         }
     }
@@ -508,12 +488,9 @@ impl SideChatPane {
 
     fn finish_history_input_update(&mut self, cx: &mut Context<Self>) {
         let next_has = !self.input.read(cx).text().trim().is_empty();
-
         self.sync_history_navigation_capture(cx);
-
         if self.has_draft_text != next_has {
             self.has_draft_text = next_has;
-
             cx.notify();
         }
     }
@@ -527,16 +504,13 @@ impl SideChatPane {
 
         if self.input.read(cx).text().is_empty() {
             self.flush_pending_draft(cx);
-
             return;
         }
 
         self.draft_save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DRAFT_SAVE_DEBOUNCE).await;
-
             let _ = this.update(cx, |this, cx| {
                 this.draft_save_task = None;
-
                 this.flush_pending_draft(cx);
             });
         }));
@@ -550,7 +524,6 @@ impl SideChatPane {
         }
 
         self.draft_dirty = false;
-
         let chat_id = self.entry.chat_id.clone();
 
         let draft = StoredComposerDraft {
@@ -572,9 +545,7 @@ impl SideChatPane {
     fn clear_persisted_draft(&mut self, cx: &mut App) {
         self.draft_save_task = None;
         self.draft_dirty = false;
-
         let chat_id = self.entry.chat_id.clone();
-
         self.store.update(cx, |store, _| {
             store.clear_chat_draft(&chat_id);
         });
@@ -586,7 +557,6 @@ impl SideChatPane {
             || self.entry.custom_title != next.custom_title
         {
             self.entry = next.clone();
-
             cx.notify();
         }
     }
@@ -597,7 +567,6 @@ impl SideChatPane {
         }
 
         self.window_visible = visible;
-
         self.chat_view.update(cx, |view, cx| {
             view.set_window_visible(visible, cx);
         });
@@ -624,21 +593,17 @@ impl SideChatPane {
             self.chat_view.update(cx, |view, cx| {
                 view.close_find(cx);
             });
-
             return true;
         }
 
         if self.confirming_delete {
             self.confirming_delete = false;
-
             cx.notify();
-
             return true;
         }
 
         if self.phase.is_working() {
             self.stop_generation(cx);
-
             return true;
         }
 
@@ -647,7 +612,6 @@ impl SideChatPane {
 
     pub(crate) fn stop_generation(&self, cx: &mut Context<Self>) {
         let runtime = self.store.read(cx).runtime().clone();
-
         runtime.cancel_turn(self.entry.chat_id.clone(), cx, |_, _| {});
     }
 
@@ -670,41 +634,32 @@ impl SideChatPane {
 
         let (bridge, provider) = {
             let store = self.store.read(cx);
-
             let provider = store
                 .provider_by_id(&self.entry.provider_id)
                 .or_else(|| store.default_provider())
                 .cloned();
-
             (store.runtime().clone(), provider)
         };
 
         let Some(provider) = provider else {
             self.overlays.toast_err("No provider configured", None, cx);
-
             return;
         };
-
         if !self.attached_live && bridge.chat_runtime().is_some() {
             self.attach_stream(cx);
         }
 
         if let Some(window) = clear_window {
             let prev_suppress = self.suppress_draft_persist;
-
             self.suppress_draft_persist = true;
-
             self.input.update(cx, |input, cx| {
                 input.clear(window, cx);
             });
-
             self.suppress_draft_persist = prev_suppress;
-
             self.clear_persisted_draft(cx);
 
             if self.has_draft_text {
                 self.has_draft_text = false;
-
                 cx.notify();
             }
         }
@@ -769,10 +724,8 @@ impl SideChatPane {
                     let _ = entity_weak.update(cx, |this, cx| {
                         this.sync_slots_from_chat_view(cx);
                     });
-
                     cx.update(|cx| {
                         let msg = tr!(cx, "side_chat.send_failed");
-
                         overlays.toast_err(msg, Some(SharedString::from(err.message)), cx);
                     });
                 }
@@ -844,7 +797,6 @@ impl SideChatPane {
                 {
                     let existing_has_content = {
                         let view = this.chat_view.read(cx);
-
                         view.cursor().revision > 0 || !view.items().is_empty()
                     };
 
@@ -859,7 +811,6 @@ impl SideChatPane {
 
                     this.attached_live = true;
                     this.patch_task = Some(this.spawn_patch_pump(patches_rx, cx));
-
                     this.sync_slots_from_chat_view(cx);
                 }
             });
@@ -886,7 +837,6 @@ impl SideChatPane {
 
                         let _ = this.update(cx, |this, cx| {
                             this.sync_slots_from_chat_view(cx);
-
                             if lagged || summary.revision_gap {
                                 this.recover_stream(cx);
                             }
@@ -921,10 +871,8 @@ impl SideChatPane {
                 this.chat_view.update(cx, |view, cx| {
                     view.apply_preparsed_snapshot(prepared_snapshot, cx);
                 });
-
                 this.attached_live = true;
                 this.patch_task = Some(this.spawn_patch_pump(patches_rx, cx));
-
                 this.sync_slots_from_chat_view(cx);
             });
         }));
@@ -933,7 +881,6 @@ impl SideChatPane {
     fn sync_slots_from_chat_view(&mut self, cx: &mut Context<Self>) {
         let (slots, latest_activity_at_ms): (ViewSlots, Option<u64>) = {
             let view = self.chat_view.read(cx);
-
             (view.slots().clone(), view.latest_activity_at_ms())
         };
 
@@ -952,14 +899,12 @@ impl SideChatPane {
             self.phase = slots.phase;
             header_changed = true;
         }
-
         if self.last_error != slots.last_error {
             self.last_error = slots.last_error.clone();
             header_changed = true;
         }
 
         let trimmed_title = slots.title.trim();
-
         let next_title = (!trimmed_title.is_empty() && trimmed_title != self.last_title)
             .then(|| trimmed_title.to_string());
 
@@ -1058,7 +1003,6 @@ impl SideChatPane {
                     .on_click(cx.listener(|this, _ev, _window, cx| {
                         if this.confirming_delete {
                             this.confirming_delete = false;
-
                             cx.notify();
                         }
                     })),
@@ -1133,7 +1077,6 @@ impl SideChatPane {
                                 .on_click(cx.listener(|this, _ev, _window, cx| {
                                     if !this.confirming_delete {
                                         this.confirming_delete = true;
-
                                         cx.notify();
                                     }
                                 })),
@@ -1209,7 +1152,6 @@ impl SideChatPane {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _ev, window, cx| {
                     let draft = this.input.read(cx).text().to_string();
-
                     this.submit_prompt(draft, Some(window), cx);
                 }))
                 .child(Icon::new(IconName::ArrowUp).size(px(14.0)).color(fg))

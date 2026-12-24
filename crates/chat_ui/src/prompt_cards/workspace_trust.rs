@@ -373,6 +373,5 @@ pub fn render_workspace_trust_modal(
 
 fn short_digest(hex: &str) -> &str {
     let end = hex.len().min(12);
-
     &hex[..end]
 }

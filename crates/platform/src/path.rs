@@ -61,7 +61,6 @@ where
         if let Some(profile) = non_empty("USERPROFILE") {
             return Some(PathBuf::from(profile));
         }
-
         if let (Some(drive), Some(path)) = (non_empty("HOMEDRIVE"), non_empty("HOMEPATH")) {
             return Some(PathBuf::from(format!("{drive}{path}")));
         }

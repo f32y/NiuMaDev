@@ -72,7 +72,6 @@ pub(super) fn spawn_message_pump(
                     if title_gen.is_ephemeral_thread(thread_id.as_deref()) {
                         let _ = responder
                             .respond_error(-32601, "not supported during title generation");
-
                         continue;
                     }
 
@@ -119,11 +118,9 @@ pub(super) fn append_command_output_tail(entry: &mut String, delta: &str) -> Str
 
     if entry.len() > MAX_COMMAND_OUTPUT_TAIL_BYTES {
         let mut cut = entry.len() - MAX_COMMAND_OUTPUT_TAIL_BYTES;
-
         while !entry.is_char_boundary(cut) {
             cut += 1;
         }
-
         entry.drain(..cut);
     }
 
@@ -166,7 +163,6 @@ pub(super) fn handle_codex_item_notification(
                         }
                     } else {
                         guard.last_compaction = None;
-
                         if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
                             guard.streamed_agent_items.insert(item_id.to_string());
                         }
@@ -200,7 +196,6 @@ pub(super) fn handle_codex_item_notification(
                         }
                     } else {
                         guard.last_compaction = None;
-
                         if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
                             guard.streamed_reasoning_items.insert(item_id.to_string());
                         }
@@ -277,7 +272,6 @@ pub(super) fn handle_codex_item_notification(
                     if child_tid.is_none() {
                         state.lock().last_compaction = None;
                     }
-
                     emit_transcript_event(events_tx, target, event);
                 }
             }
@@ -325,9 +319,7 @@ pub(super) fn handle_codex_item_notification(
                     {
                         let is_new = {
                             let mut guard = state.lock();
-
                             guard.last_compaction = None;
-
                             guard.seen_async_question_items.insert(msg_id.clone())
                         };
 
@@ -352,7 +344,6 @@ pub(super) fn handle_codex_item_notification(
                                 .is_some_and(|child| child.streamed_agent_items.contains(item_id))
                         } else {
                             guard.last_compaction = None;
-
                             guard.streamed_agent_items.contains(item_id)
                         }
                     };
@@ -395,7 +386,6 @@ pub(super) fn handle_codex_item_notification(
                             })
                         } else {
                             guard.last_compaction = None;
-
                             guard.streamed_reasoning_items.contains(item_id)
                         }
                     };
@@ -423,7 +413,6 @@ pub(super) fn handle_codex_item_notification(
                                 .and_then(|child| child.command_output_tails.remove(item_id))
                         } else {
                             guard.last_compaction = None;
-
                             guard.command_output_tails.remove(item_id)
                         }
                     };
@@ -466,19 +455,15 @@ pub(super) fn handle_notification(
 ) {
     let (active_thread_id, is_child_thread) = {
         let guard = state.lock();
-
         let is_child = incoming_thread_id
             .is_some_and(|tid| !tid.is_empty() && guard.active_thread_id.as_deref() != Some(tid));
-
         (guard.active_thread_id.clone(), is_child)
     };
 
     if is_child_thread && let Some(child_tid) = incoming_thread_id {
         handle_child_thread_notification(server, state, events_tx, child_tid, method, params);
-
         return;
     }
-
     if handle_codex_item_notification(
         server,
         state,
@@ -495,7 +480,6 @@ pub(super) fn handle_notification(
         "account/rateLimits/updated" => {
             if let Some(rate_limits) = params.get("rateLimits").cloned() {
                 let account = server.cached_account();
-
                 let _ = events_tx.send(ClientEvent::LiveRateLimit(LiveRateLimitEvent::Codex {
                     rate_limits,
                     account,
@@ -504,7 +488,6 @@ pub(super) fn handle_notification(
         }
         "thread/compacted" => {
             let turn_id = extract_codex_compaction_turn_id(params);
-
             let message = params
                 .as_object()
                 .and_then(extract_codex_compaction_message);
@@ -533,7 +516,6 @@ pub(super) fn handle_notification(
 
             let interrupt_target = {
                 let mut guard = state.lock();
-
                 guard.last_compaction = None;
 
                 if let Some(turn) = guard.active_turn.as_mut() {
@@ -541,7 +523,6 @@ pub(super) fn handle_notification(
                         && let Some(ref tid) = turn_id
                     {
                         turn.turn_id = Some(tid.clone());
-
                         let _ = turn.turn_id_tx.send(Some(tid.clone()));
                     }
 
@@ -550,7 +531,6 @@ pub(super) fn handle_notification(
                         && let Some(tid) = turn.turn_id.clone()
                     {
                         turn.interrupt_sent = true;
-
                         Some((turn.thread_id.clone(), tid))
                     } else {
                         None
@@ -596,7 +576,6 @@ pub(super) fn handle_notification(
                     .map(str::trim)
                     .filter(|val| !val.is_empty())
                     .unwrap_or("Codex turn failed");
-
                 settle_turn_with_error(state, message);
             }
         }
@@ -609,10 +588,8 @@ pub(super) fn handle_notification(
 
             if let Some(usage) = token_usage.and_then(extract_codex_context_usage) {
                 state.lock().last_turn_usage = Some(usage);
-
                 let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
             }
-
             if let Some(sample) = token_usage.and_then(extract_codex_turn_usage_metrics) {
                 let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
             }
@@ -691,11 +668,9 @@ pub(super) fn emit_codex_compaction_once(
 
         if duplicate {
             guard.last_compaction = None;
-
             false
         } else {
             guard.last_compaction = Some((effective_turn, source));
-
             true
         }
     };
@@ -759,7 +734,6 @@ pub(super) fn handle_child_thread_notification(
                 .entry(child_tid.to_string())
                 .or_default()
                 .parent_thread_id = Some(parent_tid.clone());
-
             Some((child_tid.to_string(), parent_tid))
         } else {
             None
@@ -771,7 +745,6 @@ pub(super) fn handle_child_thread_notification(
     if let Some((child_id, parent_tid)) = child_parent_to_register {
         server.register_child_thread(child_id, parent_tid);
     }
-
     if handle_codex_item_notification(
         server,
         state,
@@ -841,14 +814,11 @@ pub(super) fn handle_child_thread_notification(
                 .or_else(|| params.get("turnId").and_then(Value::as_str))
             {
                 let mut guard = state.lock();
-
                 let child = guard
                     .child_threads
                     .entry(child_tid.to_string())
                     .or_default();
-
                 child.active_turn_id = Some(turn_id.to_string());
-
                 child.streamed_agent_items.clear();
                 child.streamed_reasoning_items.clear();
             }
@@ -869,7 +839,6 @@ pub(super) fn handle_child_thread_notification(
             }
 
             let turn_obj = params.get("turn").and_then(Value::as_object);
-
             let raw_status = turn_obj
                 .and_then(|obj| obj.get("status"))
                 .and_then(Value::as_str)
@@ -991,7 +960,6 @@ pub(super) fn handle_server_request(
 ) {
     let attributed_subagent = incoming_thread_id.and_then(|tid| {
         let guard = state.lock();
-
         (!tid.is_empty() && guard.active_thread_id.as_deref() != Some(tid))
             .then(|| SubagentId::from(tid))
     });
@@ -1081,7 +1049,6 @@ pub(super) fn settle_turn_with_error(state: &Arc<Mutex<CodexClientState>>, messa
     let Some(mut turn) = finished else {
         return;
     };
-
     let Some(done_tx) = turn.done_tx.take() else {
         return;
     };
@@ -1106,14 +1073,12 @@ pub(super) fn settle_turn_from_status(
 
     let (finished, usage) = {
         let mut guard = state.lock();
-
         (guard.active_turn.take(), guard.last_turn_usage)
     };
 
     let Some(mut turn) = finished else {
         return;
     };
-
     let Some(done_tx) = turn.done_tx.take() else {
         return;
     };
@@ -1176,7 +1141,6 @@ pub(super) fn map_codex_error(error: ChatError) -> ChatError {
 
 pub(super) fn is_codex_method_unavailable(error: &ChatError) -> bool {
     let lower = error.to_string().to_ascii_lowercase();
-
     lower.contains("method not found")
         || lower.contains("unknown variant")
         || lower.contains("unknown method")
@@ -1237,7 +1201,6 @@ mod tests {
     #[test]
     fn codex_compaction_deduplicates_item_and_thread_notifications_for_same_turn() {
         let state = test_state();
-
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
 
         emit_codex_compaction_once(

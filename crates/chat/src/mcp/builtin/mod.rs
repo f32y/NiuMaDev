@@ -146,9 +146,7 @@ impl GrantStore {
         }
 
         let chat_id = grant.chat_id.clone();
-
         self.grants_by_token.insert(token.clone(), grant);
-
         self.tokens_by_chat
             .entry(chat_id)
             .or_default()
@@ -167,17 +165,13 @@ impl GrantStore {
                 "Built-in MCP server has been shut down",
             ));
         }
-
         if let Some(existing) = self.shared_tokens_by_scope.get(scope_key).cloned() {
             self.grants_by_token.insert(existing.clone(), grant);
-
             return Ok(existing);
         }
 
         let token = generate_bearer_token()?;
-
         self.grants_by_token.insert(token.clone(), grant);
-
         self.shared_tokens_by_scope
             .insert(scope_key.to_string(), token.clone());
 
@@ -221,7 +215,6 @@ impl GrantStore {
 
     fn dispose(&mut self) {
         self.disposed = true;
-
         self.grants_by_token.clear();
         self.tokens_by_chat.clear();
         self.shared_tokens_by_scope.clear();
@@ -253,9 +246,7 @@ impl BuiltinMcpServer {
         let port = listener.local_addr()?.port();
         let url = format!("http://127.0.0.1:{port}{MCP_PATH}");
         let grants = Arc::new(Mutex::new(GrantStore::new()));
-
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
-
         let loop_grants = Arc::clone(&grants);
         let loop_renders = Arc::clone(&html_renders);
         let loop_providers = Arc::clone(&tool_providers);
@@ -315,7 +306,6 @@ impl BuiltinMcpServer {
 
     pub fn issue_grant(&self, grant: BuiltinMcpGrant) -> Result<BuiltinMcpEndpoint, ChatError> {
         let token = generate_bearer_token()?;
-
         self.grants.lock().issue(grant, token.clone())?;
 
         Ok(BuiltinMcpEndpoint {
@@ -333,7 +323,6 @@ impl BuiltinMcpServer {
         grant: BuiltinMcpGrant,
     ) -> Result<BuiltinMcpEndpoint, ChatError> {
         let token = self.grants.lock().issue_shared(scope_key, grant)?;
-
         Ok(BuiltinMcpEndpoint {
             url: self.url.clone(),
             port: self.port,
@@ -404,7 +393,6 @@ async fn handle_http_request(
     if req.headers().contains_key(ORIGIN) || !is_allowed_host(req.headers(), listening_port) {
         return build_json_response(StatusCode::FORBIDDEN, &json!({ "error": "Forbidden" }));
     }
-
     if req.uri().path() != MCP_PATH {
         return build_json_response(StatusCode::NOT_FOUND, &json!({ "error": "Not found" }));
     }
@@ -499,7 +487,6 @@ async fn dispatch_json_rpc(
             }
 
             let mut tools = vec![html_render_tool_definition()];
-
             let providers = tool_providers.read().clone();
 
             for provider in &providers {
@@ -530,11 +517,9 @@ async fn handle_tools_call(
     let Some(params_obj) = params.and_then(Value::as_object) else {
         return json_rpc_error(req_id, -32602, "Invalid tools/call parameters");
     };
-
     let Some(tool_name) = params_obj.get("name").and_then(Value::as_str) else {
         return json_rpc_error(req_id, -32602, "Invalid tools/call parameters");
     };
-
     if grant
         .bot_context
         .as_ref()
@@ -543,7 +528,6 @@ async fn handle_tools_call(
         let result = CallToolResult::error(vec![ContentBlock::text(
             "Tool calls are disabled for this reply-only session.",
         )]);
-
         return json_rpc_result(req_id, serde_json::to_value(result).unwrap_or(Value::Null));
     }
 
@@ -586,7 +570,6 @@ async fn handle_tools_call(
         let result = CallToolResult::error(vec![ContentBlock::text(format!(
             "Session HTML render limit ({MAX_RENDERS_PER_SESSION}) reached."
         ))]);
-
         return json_rpc_result(req_id, serde_json::to_value(result).unwrap_or(Value::Null));
     }
 
@@ -605,19 +588,15 @@ async fn handle_tools_call(
             grants
                 .lock()
                 .record_render(&grant.chat_id, render_ref.render_id.clone());
-
             let summary = json!({
                 "htmlRender": render_ref,
                 "message": "Rendered inline in the conversation stream. Do not repeat or restate what the visual already shows."
             });
-
             let result = CallToolResult::structured(summary);
-
             json_rpc_result(req_id, serde_json::to_value(result).unwrap_or(Value::Null))
         }
         Err(message) => {
             let result = CallToolResult::error(vec![ContentBlock::text(message)]);
-
             json_rpc_result(req_id, serde_json::to_value(result).unwrap_or(Value::Null))
         }
     }

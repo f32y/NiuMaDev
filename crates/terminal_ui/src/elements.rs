@@ -193,9 +193,7 @@ impl TerminalRenderState {
         self.frame_cache.invalidate_theme();
         self.frozen_rows.clear();
         self.frozen_block_cols.clear();
-
         self.frozen_fetch_epoch = self.frozen_fetch_epoch.wrapping_add(1);
-
         self.in_flight_frozen_rows.clear();
         self.pending_frozen_row_fetches.clear();
         self.live_scrollback_rows.clear();
@@ -232,9 +230,7 @@ impl TerminalRenderState {
 
         if self.font_key.as_ref() != Some(&next_font) {
             self.last_cell = CellMetrics::measure(config, window);
-
             self.shaped_cache.invalidate_font();
-
             self.font_key = Some(next_font);
         }
 
@@ -253,13 +249,11 @@ impl TerminalRenderState {
     ) -> (CellMetrics, CellMetrics) {
         let prev_cell = self.last_cell;
         let measured = self.sync_font_and_theme(config, theme, window);
-
         let pty_size = measured
             .grid_size_for_bounds(f32::from(bounds.size.width), f32::from(bounds.size.height));
 
         if self.last_pty_size != Some(pty_size) {
             self.last_pty_size = Some(pty_size);
-
             session.resize(pty_size);
         }
 
@@ -308,7 +302,6 @@ impl BlockCatalogSnapshot {
 
     pub fn from_snapshot(blocks: &BlockSnapshot) -> Self {
         let entries = blocks.entries().to_vec();
-
         let mut line_offsets = Vec::with_capacity(entries.len());
         let mut headers = Vec::with_capacity(entries.len());
         let mut acc = 0usize;
@@ -316,7 +309,6 @@ impl BlockCatalogSnapshot {
         for entry in &entries {
             line_offsets.push(acc);
             headers.push(nmd_terminal::format_block_header_text(entry).map(SharedString::from));
-
             acc += entry.rows;
         }
 
@@ -367,10 +359,8 @@ impl Element for TerminalGridElement {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
-
         style.size.width = relative(1.0).into();
         style.size.height = relative(1.0).into();
-
         (window.request_layout(style, [], cx), ())
     }
 
@@ -396,7 +386,6 @@ impl Element for TerminalGridElement {
         state
             .hit_map
             .reset_for_frame(bounds, cell, ViewportMode::ClassicGrid);
-
         let frame = &self.input.frame;
         let has_scrollback = frame.scrollbar.total > frame.scrollbar.len;
         let used = used_live_rows(frame);
@@ -415,7 +404,6 @@ impl Element for TerminalGridElement {
         };
 
         let live_origin_y = state.hit_map.content_top + slack;
-
         state.hit_map.live_origin_y = live_origin_y;
 
         for row_idx in 0..frame.rows_data.len() {
@@ -454,11 +442,8 @@ impl Element for TerminalGridElement {
             .colors
             .bg_override
             .map_or(theme.background, |color| rgb_to_hsla(color, 1.0));
-
         window.paint_quad(fill(bounds, canvas_bg));
-
         let mut state = self.input.render_state.borrow_mut();
-
         let generations = self.input.generations.borrow();
 
         window.with_content_mask(Some(ContentMask::new(bounds)), |window| {
@@ -566,13 +551,10 @@ impl Element for BlockListElement {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
-
         style.size.width = relative(1.0).into();
         style.size.height = relative(1.0).into();
-
         let child_id = self.list_element.request_layout(window, cx);
         let layout_id = window.request_layout(style, [child_id], cx);
-
         (layout_id, ())
     }
 
@@ -627,13 +609,11 @@ impl Element for BlockListElement {
             .colors
             .bg_override
             .map_or(theme.background, |color| rgb_to_hsla(color, 1.0));
-
         window.paint_quad(fill(bounds, canvas_bg));
 
         // 1. Paint full-width 1px separators before the masked list without cloning `hit_map.chrome`.
         {
             let state = self.input.render_state.borrow();
-
             paint_block_separators(&state.hit_map.chrome, bounds, theme, window);
         }
 
@@ -647,7 +627,6 @@ impl Element for BlockListElement {
                 if phase != DispatchPhase::Capture || !bounds.contains(&event.position) {
                     return;
                 }
-
                 if !PaneController::should_report_mouse(modes, event.modifiers.shift) {
                     return;
                 }
@@ -665,7 +644,6 @@ impl Element for BlockListElement {
         // background fetch pass so `paint()` itself never acquires `BlockRef` or decodes pixels.
         let (row_reqs, img_reqs) = {
             let mut state = self.input.render_state.borrow_mut();
-
             (
                 mem::take(&mut state.pending_frozen_row_fetches),
                 mem::take(&mut state.pending_frozen_image_fetches),
@@ -674,7 +652,6 @@ impl Element for BlockListElement {
 
         if !row_reqs.is_empty() || !img_reqs.is_empty() {
             let pane_weak = self.input.pane.downgrade();
-
             cx.defer(move |cx| {
                 let _ = pane_weak.update(cx, |pane, cx| {
                     pane.dispatch_frozen_fetches(row_reqs, img_reqs, cx);
@@ -685,7 +662,6 @@ impl Element for BlockListElement {
         // 3. Paint full-width 4px status accent bars and cached top-right block headers outside list clip.
         {
             let mut state = self.input.render_state.borrow_mut();
-
             let state_ref = &mut *state;
 
             paint_block_chrome_foreground(
@@ -753,7 +729,6 @@ impl Element for BlockListItemElement {
         };
 
         let mut style = Style::default();
-
         style.size.width = relative(1.0).into();
         style.size.height = px(height_px).into();
 
@@ -770,7 +745,6 @@ impl Element for BlockListItemElement {
         _cx: &mut App,
     ) -> Self::PrepaintState {
         let mut state = self.input.render_state.borrow_mut();
-
         let cell = state.last_cell;
         let pad_px = ITEM_PAD_ROWS * cell.height_px;
         let bounds_top = f32::from(bounds.top());
@@ -781,12 +755,10 @@ impl Element for BlockListItemElement {
             .hit_map
             .pane_bounds
             .map_or(bounds_top, |b| f32::from(b.top()));
-
         let pane_height = state
             .hit_map
             .pane_bounds
             .map_or(f32::from(bounds.size.height), |b| f32::from(b.size.height));
-
         let item_top_in_vp = bounds_top - pane_top;
 
         let is_live = self.item_ix >= self.snapshot.catalog.entries.len();
@@ -878,9 +850,7 @@ impl Element for BlockListItemElement {
         let theme = &self.input.theme;
         let base_run = &self.input.base_run;
         let font_size = px(cell.font_size_px);
-
         let mut state = self.input.render_state.borrow_mut();
-
         let state_ref = &mut *state;
         let viewport_bounds = state_ref.hit_map.pane_bounds.unwrap_or(bounds);
 
@@ -915,7 +885,6 @@ impl Element for BlockListItemElement {
             // overscan fetch (`±32` rows) via `cx.defer` after the list paints.
             let mut built_rows: Vec<(usize, DisplayLine)> =
                 Vec::with_capacity(prepaint.visible_row_range.len());
-
             let mut any_visible_miss = false;
 
             for local_row in prepaint.visible_row_range.clone() {
@@ -1027,7 +996,6 @@ impl Element for BlockListItemElement {
                     search_matches: row_matches,
                     active_match_index: self.input.active_match_index,
                 };
-
                 paint_row_backgrounds(line, &params, window);
             }
 
@@ -1047,7 +1015,6 @@ impl Element for BlockListItemElement {
                     search_matches: &[],
                     active_match_index: None,
                 };
-
                 paint_row_foreground(line, &mut state_ref.shaped_cache, &params, window, cx);
             }
 
@@ -1113,17 +1080,14 @@ fn sync_live_scrollback_window(
         if state.last_live_scrollback_request.take().is_some() {
             session.set_live_scrollback_window(None);
         }
-
         return;
     }
 
     let sb_start = sb.start_row;
     let sb_end = sb.end_row();
     let missing_visible = vis_start < sb_start || vis_end > sb_end;
-
     let needs_more_above =
         vis_start > 0 && vis_start.saturating_sub(LIVE_SCROLLBACK_REFETCH_MARGIN) < sb_start;
-
     let needs_more_below = vis_end < scrollback_rows
         && vis_end.saturating_add(LIVE_SCROLLBACK_REFETCH_MARGIN) > sb_end;
 
@@ -1133,12 +1097,10 @@ fn sync_live_scrollback_window(
 
     let desired = vis_start.saturating_sub(LIVE_SCROLLBACK_OVERSCAN)
         ..(vis_end.saturating_add(LIVE_SCROLLBACK_OVERSCAN)).min(scrollback_rows);
-
     let key = (desired.clone(), sb.epoch);
 
     if state.last_live_scrollback_request.as_ref() != Some(&key) {
         state.last_live_scrollback_request = Some(key);
-
         session.set_live_scrollback_window(Some(desired));
     }
 }
@@ -1167,19 +1129,15 @@ fn paint_live_viewport_rows(
     let active_origin_y = origin_y + scrollback_rows as f32 * cell.height_px;
 
     let sb_range = visible_rows.start.min(scrollback_rows)..visible_rows.end.min(scrollback_rows);
-
     let active_start = visible_rows
         .start
         .saturating_sub(scrollback_rows)
         .min(frame.rows_data.len());
-
     let active_end = visible_rows
         .end
         .saturating_sub(scrollback_rows)
         .min(frame.rows_data.len());
-
     let active_range = active_start..active_end;
-
     let mut sb_built: Vec<(usize, DisplayLine)> = Vec::with_capacity(sb_range.len());
 
     if !sb_range.is_empty() {
@@ -1212,7 +1170,6 @@ fn paint_live_viewport_rows(
                     None,
                     (default_bg, default_fg),
                 );
-
                 state.live_scrollback_rows.insert(cache_key, built.clone());
 
                 built
@@ -1258,7 +1215,6 @@ fn paint_live_viewport_rows(
             search_matches: row_matches,
             active_match_index: input.active_match_index,
         };
-
         paint_row_backgrounds(line, &params, window);
     }
 
@@ -1288,7 +1244,6 @@ fn paint_live_viewport_rows(
             search_matches: row_matches,
             active_match_index: input.active_match_index,
         };
-
         paint_row_backgrounds(line, &params, window);
     }
 
@@ -1322,7 +1277,6 @@ fn paint_live_viewport_rows(
             search_matches: &[],
             active_match_index: None,
         };
-
         paint_row_foreground(line, &mut state.shaped_cache, &params, window, cx);
 
         if let Some(raw_row) = frame.live_scrollback.row(*local_row) {
@@ -1361,7 +1315,6 @@ fn paint_live_viewport_rows(
             search_matches: &[],
             active_match_index: None,
         };
-
         paint_row_foreground(line, &mut state.shaped_cache, &params, window, cx);
 
         if let Some(raw_row) = frame.row(row_idx) {
@@ -1387,7 +1340,6 @@ fn paint_live_viewport_rows(
         let cursor_occupied = frame
             .row(cursor_row)
             .is_some_and(|row| row.cells.iter().any(|c| c.col == frame.cursor.col));
-
         let cursor_color = frame
             .colors
             .cursor

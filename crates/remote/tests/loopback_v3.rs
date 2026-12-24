@@ -38,7 +38,6 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
     ))
     .await
     .unwrap();
-
     let providers = runtime.ensure_default_providers().await.unwrap();
     let provider = providers.first().cloned().unwrap();
 
@@ -56,7 +55,6 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
         created_at_ms: 100,
         updated_at_ms: 100,
     };
-
     runtime.upsert_workspace(&workspace, Some(0)).await.unwrap();
 
     let chat = runtime
@@ -90,18 +88,15 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
         })
         .await
         .unwrap();
-
     assert!(status.enabled);
     assert_eq!(status.lan_addresses.len(), 1);
 
     let pairing = host.start_pairing().await.unwrap();
-
     assert!(pairing.pairing_uri.starts_with("nmd://pair?v=3&"));
 
     // Client pairs using `nmd://pair?v=3&...`.
     let client_secrets =
         ClientSecretStore::open_with_key(dir.path().join("mobile"), [0x55u8; 32]).unwrap();
-
     let client_store = Arc::new(PairedHostStore::open(client_secrets).unwrap());
     let client_key = client_store.load_or_create_device_key().unwrap();
 
@@ -114,10 +109,8 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
     let paired_record = pair_with_uri(&client_key, &identity, &pairing.pairing_uri)
         .await
         .unwrap();
-
     assert_eq!(paired_record.host_id, host.host_id());
     assert_eq!(paired_record.host_name, "Loopback Mac");
-
     client_store.upsert(paired_record.clone()).unwrap();
 
     // Connect persistent client and wait for Online over LAN.
@@ -140,7 +133,6 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
             }) = events_rx.recv().await
             {
                 assert_eq!(path, RemoteConnectionPath::Lan);
-
                 break;
             }
         }
@@ -151,7 +143,6 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
     // Verify HostInfo RPC returns workspace, providers (without secrets), and chat.
     let info_val = client.request(RemoteCommand::HostInfo).await.unwrap();
     let info: RemoteHostInfo = serde_json::from_value(info_val).unwrap();
-
     assert_eq!(info.host_name, "Loopback Mac");
     assert_eq!(info.workspaces.len(), 1);
     assert!(!info.providers.is_empty());
@@ -180,25 +171,20 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
     let png_bytes = vec![
         0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R',
     ];
-
     let blob_ref = client
         .upload_blob("image/png".to_string(), png_bytes.clone())
         .await
         .unwrap();
-
     let (downloaded, meta) = client.download_blob(blob_ref.blob_id).await.unwrap();
-
     assert_eq!(downloaded, png_bytes);
     assert_eq!(meta.media_type, "image/png");
 
     // Verify HTML Render binary download.
     let html_ref = html_renders.put("<h1>Hello v3</h1>").unwrap();
-
     let (html_bytes, html_meta) = client
         .download_html_render(html_ref.render_id)
         .await
         .unwrap();
-
     assert_eq!(String::from_utf8(html_bytes).unwrap(), "<h1>Hello v3</h1>");
     assert!(html_meta.media_type.contains("text/html"));
 
@@ -225,22 +211,16 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
 
 async fn wt_send_msg(send: &mut wtransport::SendStream, payload: &[u8]) {
     let len = (payload.len() as u32).to_le_bytes();
-
     send.write_all(&len).await.unwrap();
     send.write_all(payload).await.unwrap();
 }
 
 async fn wt_recv_msg(recv: &mut wtransport::RecvStream) -> Vec<u8> {
     let mut len_buf = [0u8; 4];
-
     recv.read_exact(&mut len_buf).await.unwrap();
-
     let len = u32::from_le_bytes(len_buf) as usize;
-
     let mut buf = vec![0u8; len];
-
     recv.read_exact(&mut buf).await.unwrap();
-
     buf
 }
 
@@ -291,22 +271,17 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
         })
         .await
         .unwrap();
-
     assert!(status.lan_wt_active);
     assert_eq!(status.lan_wt_cert_hashes.len(), 1);
 
     let wt_addr = host.bound_lan_wt_addr().expect("WebTransport UDP bound");
     let pairing = host.start_pairing().await.unwrap();
-
     let web_url = pairing
         .web_pairing_url
         .as_deref()
         .expect("web pairing link present");
-
     assert!(web_url.starts_with("https://nmd.f32.io/#pair="));
-
     let parsed = PairingUri::parse(web_url).unwrap();
-
     assert_eq!(parsed.lan_wt_cert_hashes.len(), 1);
 
     let hash_bytes: [u8; 32] = URL_SAFE_NO_PAD
@@ -319,7 +294,6 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
         .with_bind_default()
         .with_server_certificate_hashes([Sha256Digest::new(hash_bytes)])
         .build();
-
     let wt_client = Endpoint::client(client_cfg).unwrap();
     let url = format!("https://127.0.0.1:{}/v3", wt_addr.port());
     let web_key = DeviceKey::generate().unwrap();
@@ -327,16 +301,11 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
     // 1. Pair over WebTransport using Noise IKpsk1 + RemoteDevicePlatform::Web.
     {
         let conn = wt_client.connect(&url).await.unwrap();
-
         let (mut send, mut recv) = conn.open_bi().await.unwrap().await.unwrap();
-
         let offer = Preface::pairing_offer().encode();
-
         wt_send_msg(&mut send, &offer).await;
-
         let answer_raw = wt_recv_msg(&mut recv).await;
         let answer = Preface::decode(&answer_raw).unwrap().encode();
-
         let prologue =
             build_noise_prologue(nmd_remote_core::PrefaceType::Pairing, &offer, &answer).unwrap();
 
@@ -359,14 +328,10 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
         let msg1 = hs
             .write_message(&serde_json::to_vec(&client_hello).unwrap())
             .unwrap();
-
         wt_send_msg(&mut send, &msg1).await;
-
         let msg2 = wt_recv_msg(&mut recv).await;
-
         let host_hello: RemoteHostHello =
             serde_json::from_slice(&hs.read_message(&msg2).unwrap()).unwrap();
-
         assert_eq!(host_hello.host_id, parsed.host_id);
         assert_eq!(host_hello.lan_wt_cert_hashes, parsed.lan_wt_cert_hashes);
     }
@@ -374,19 +339,13 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
     // 2. Open an authenticated channel over WebTransport using Noise IK and send Ping RPC.
     {
         let conn = wt_client.connect(&url).await.unwrap();
-
         let (mut send, mut recv) = conn.open_bi().await.unwrap().await.unwrap();
-
         let offer = Preface::channel_offer().encode();
-
         wt_send_msg(&mut send, &offer).await;
-
         let answer_raw = wt_recv_msg(&mut recv).await;
         let answer = Preface::decode(&answer_raw).unwrap().encode();
-
         let prologue =
             build_noise_prologue(nmd_remote_core::PrefaceType::Channel, &offer, &answer).unwrap();
-
         let mut hs =
             NoiseHandshake::initiator_ik(&web_key, &parsed.host_public_key, &prologue).unwrap();
 
@@ -401,28 +360,21 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
         let msg1 = hs
             .write_message(&serde_json::to_vec(&client_hello).unwrap())
             .unwrap();
-
         wt_send_msg(&mut send, &msg1).await;
-
         let msg2 = wt_recv_msg(&mut recv).await;
-
         let _host_hello: RemoteHostHello =
             serde_json::from_slice(&hs.read_message(&msg2).unwrap()).unwrap();
-
         let mut transport = hs.into_transport().unwrap();
         let mut reassembler = FrameReassembler::new();
 
         // First inbound message is HostReady event.
         let ready_ct = wt_recv_msg(&mut recv).await;
         let ready_pt = transport.decrypt(&ready_ct).unwrap();
-
         let (_, _, ready_payload) = reassembler
             .push_at_ms(decode_frame(&ready_pt).unwrap(), 100)
             .unwrap()
             .unwrap();
-
         let ready_msg: RemoteControlMessage = serde_json::from_slice(&ready_payload).unwrap();
-
         assert!(matches!(
             ready_msg,
             RemoteControlMessage::Event { event } if matches!(*event, RemoteEvent::HostReady { .. })
@@ -436,7 +388,6 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
             .iter()
             .find(|d| d.device_id == web_key.device_id())
             .expect("web device recorded");
-
         assert_eq!(web_entry.platform, RemoteDevicePlatform::Web);
         assert_eq!(web_entry.connection_path, RemoteConnectionPath::Lan);
         assert_eq!(web_entry.active_connections, 1);
@@ -455,18 +406,15 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
         .unwrap()
         {
             let ct = transport.encrypt(&frame).unwrap();
-
             wt_send_msg(&mut send, &ct).await;
         }
 
         let resp_ct = wt_recv_msg(&mut recv).await;
         let resp_pt = transport.decrypt(&resp_ct).unwrap();
-
         let (_, _, resp_payload) = reassembler
             .push_at_ms(decode_frame(&resp_pt).unwrap(), 200)
             .unwrap()
             .unwrap();
-
         let resp_msg: RemoteControlMessage = serde_json::from_slice(&resp_payload).unwrap();
 
         assert!(matches!(
@@ -507,13 +455,11 @@ async fn reconcile_transports_preserves_and_cleanly_rebinds_configured_lan_port(
 
     let port_a = {
         let sock = TcpListener::bind("127.0.0.1:0").unwrap();
-
         sock.local_addr().unwrap().port()
     };
 
     let port_b = {
         let sock = TcpListener::bind("127.0.0.1:0").unwrap();
-
         sock.local_addr().unwrap().port()
     };
 
@@ -543,7 +489,6 @@ async fn reconcile_transports_preserves_and_cleanly_rebinds_configured_lan_port(
             })
             .await
             .unwrap();
-
         assert_eq!(updated.lan_port, port_a);
         assert_eq!(host.bound_lan_addr().map(|a| a.port()), Some(port_a));
         assert_eq!(host.bound_lan_wt_addr().map(|a| a.port()), Some(port_a));
@@ -592,7 +537,6 @@ async fn reconcile_transports_preserves_and_cleanly_rebinds_configured_lan_port(
 
     assert_eq!(host.bound_lan_addr().map(|a| a.port()), Some(port_a));
     assert_eq!(host.bound_lan_wt_addr().map(|a| a.port()), Some(port_a));
-
     host.shutdown();
 }
 
@@ -623,8 +567,8 @@ async fn dual_relay_host_and_client_failover_when_primary_shuts_down() {
             .unwrap()
         }
     };
-
     let primary_relay = start_relay().await;
+
     let fallback_relay = start_relay().await;
     let primary_url = format!("http://{}", primary_relay.local_addr());
     let fallback_url = format!("http://{}", fallback_relay.local_addr());
@@ -682,12 +626,9 @@ async fn dual_relay_host_and_client_failover_when_primary_shuts_down() {
     .expect("both relays reached Connected");
 
     let pairing = host.start_pairing().await.unwrap();
-
     assert!(pairing.pairing_uri.contains("&rf="));
-
     let client_secrets =
         ClientSecretStore::open_with_key(dir.path().join("mobile"), [0x77u8; 32]).unwrap();
-
     let client_store = Arc::new(PairedHostStore::open(client_secrets).unwrap());
     let client_key = client_store.load_or_create_device_key().unwrap();
 
@@ -715,7 +656,6 @@ async fn dual_relay_host_and_client_failover_when_primary_shuts_down() {
     // Shut down primary relay BEFORE connecting persistent client -> client must seamlessly
     // fail over to the fallback relay and complete HostInfo RPC.
     primary_relay.shutdown().await;
-
     let (events_tx, mut events_rx) = broadcast::channel(64);
 
     let client = RemoteHostClient::spawn(
@@ -735,7 +675,6 @@ async fn dual_relay_host_and_client_failover_when_primary_shuts_down() {
             }) = events_rx.recv().await
             {
                 assert_eq!(path, RemoteConnectionPath::Relay);
-
                 break;
             }
         }
@@ -745,11 +684,8 @@ async fn dual_relay_host_and_client_failover_when_primary_shuts_down() {
 
     let info_val = client.request(RemoteCommand::HostInfo).await.unwrap();
     let info: RemoteHostInfo = serde_json::from_value(info_val).unwrap();
-
     assert_eq!(info.host_name, "Dual Relay Host");
-
     drop(client);
-
     host.shutdown();
     fallback_relay.shutdown().await;
 }
@@ -794,7 +730,6 @@ async fn v3_queue_rpc_replay_covers_errors_reorder_fallback_and_edit_clear() {
         created_at_ms: 100,
         updated_at_ms: 100,
     };
-
     runtime.upsert_workspace(&workspace, Some(0)).await.unwrap();
 
     let chat = runtime
@@ -809,7 +744,6 @@ async fn v3_queue_rpc_replay_covers_errors_reorder_fallback_and_edit_clear() {
 
     let port = {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-
         listener.local_addr().unwrap().port()
     };
 
@@ -834,10 +768,8 @@ async fn v3_queue_rpc_replay_covers_errors_reorder_fallback_and_edit_clear() {
     .unwrap();
 
     let pairing = host.start_pairing().await.unwrap();
-
     let client_secrets =
         ClientSecretStore::open_with_key(dir.path().join("mobile"), [0x77u8; 32]).unwrap();
-
     let client_store = Arc::new(PairedHostStore::open(client_secrets).unwrap());
     let client_key = client_store.load_or_create_device_key().unwrap();
 
@@ -850,9 +782,7 @@ async fn v3_queue_rpc_replay_covers_errors_reorder_fallback_and_edit_clear() {
     let paired = pair_with_uri(&client_key, &identity, &pairing.pairing_uri)
         .await
         .unwrap();
-
     client_store.upsert(paired.clone()).unwrap();
-
     let (events_tx, mut events_rx) = broadcast::channel(64);
 
     let client = RemoteHostClient::spawn(
@@ -914,7 +844,6 @@ async fn v3_queue_rpc_replay_covers_errors_reorder_fallback_and_edit_clear() {
         },
     ] {
         let err = client.request(cmd).await.expect_err("inactive chat error");
-
         assert!(matches!(
             err,
             RemoteTransportError::Rpc(ref rpc) if rpc.code == RemoteErrorCode::NotFound
@@ -928,7 +857,6 @@ async fn v3_queue_rpc_replay_covers_errors_reorder_fallback_and_edit_clear() {
         })
         .await
         .expect("QueueSetEditing(None) returns updated:true");
-
     assert_eq!(cleared_inactive, serde_json::json!({ "updated": true }));
 
     // 2. After ChatAttach, verify InvalidRequest on empty update, missing-item booleans,

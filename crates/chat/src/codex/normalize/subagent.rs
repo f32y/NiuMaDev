@@ -66,12 +66,10 @@ pub fn extract_codex_parent_thread_id(params: &Value) -> Option<String> {
     }
 
     let source = thread.get("source").and_then(Value::as_object)?;
-
     let sub_agent = source
         .get("subAgent")
         .or_else(|| source.get("sub_agent"))
         .and_then(Value::as_object)?;
-
     let spawn = sub_agent
         .get("thread_spawn")
         .or_else(|| sub_agent.get("threadSpawn"))
@@ -144,7 +142,6 @@ pub fn normalize_codex_collab_subagent_deltas(
         .trim();
 
     let agents_states = item.get("agentsStates").and_then(Value::as_object);
-
     let mut receiver_ids: Vec<String> = Vec::new();
 
     if let Some(single) = item.get("agentThreadId").and_then(Value::as_str) {
@@ -216,7 +213,6 @@ pub fn normalize_codex_collab_subagent_deltas(
         .get("status")
         .and_then(Value::as_str)
         .and_then(map_codex_subagent_status);
-
     let is_reopen = matches!(tool_name, "sendInput" | "resumeAgent");
     let is_close = tool_name == "closeAgent";
     let is_spawn = tool_name == "spawnAgent";
@@ -228,7 +224,6 @@ pub fn normalize_codex_collab_subagent_deltas(
             let state_obj = agents_states
                 .and_then(|map| map.get(&tid))
                 .and_then(Value::as_object);
-
             let state_status = state_obj
                 .and_then(|obj| obj.get("status"))
                 .and_then(Value::as_str)
@@ -303,7 +298,6 @@ pub fn normalize_codex_collab_subagent_deltas(
                 .map(|val| truncate_chars(val, MAX_RAW_INPUT_PREVIEW_CHARS));
 
             let agent_type = state_role.or_else(|| item_role.clone());
-
             let label = state_nickname
                 .or_else(|| item_nickname.clone())
                 .or_else(|| agent_type.clone());
@@ -359,7 +353,6 @@ pub fn normalize_codex_thread_read_history(
     subagent_id: &SubagentId,
 ) -> Option<LoadedSubagentHistory> {
     let thread = response.get("thread").and_then(Value::as_object)?;
-
     let mut events = Vec::new();
     let mut last_assistant_text: Option<String> = None;
 
@@ -394,7 +387,6 @@ pub fn normalize_codex_thread_read_history(
                             && !text.is_empty()
                         {
                             last_assistant_text = Some(text.to_string());
-
                             events.push(TranscriptEvent::AssistantTextDelta(text.to_string()));
                         }
 
@@ -404,7 +396,6 @@ pub fn normalize_codex_thread_read_history(
                     }
                     "reasoning" => {
                         let text = extract_reasoning_item_text(item);
-
                         if !text.is_empty() {
                             events.push(TranscriptEvent::ThoughtTextDelta(text));
                         }
@@ -413,7 +404,6 @@ pub fn normalize_codex_thread_read_history(
                         if let Some(started) = normalize_codex_item_started_event(item) {
                             events.push(started);
                         }
-
                         if let Some(completed) = normalize_codex_item_completed_event(item, None) {
                             events.push(completed);
                         }
@@ -469,7 +459,6 @@ pub fn normalize_codex_thread_read_history(
 
 fn push_unique_non_empty(list: &mut Vec<String>, raw: &str) {
     let trimmed = raw.trim();
-
     if !trimmed.is_empty() && !list.iter().any(|existing| existing == trimmed) {
         list.push(trimmed.to_string());
     }
@@ -484,7 +473,6 @@ fn extract_codex_user_message_text(item: &Map<String, Value>) -> String {
     {
         return text.to_string();
     }
-
     let Some(content) = item.get("content").and_then(Value::as_array) else {
         return String::new();
     };

@@ -45,7 +45,6 @@ pub(super) async fn load_prestart_chat_options(
     let clean = |val: Option<String>| {
         val.and_then(|raw| {
             let trimmed = raw.trim();
-
             (!trimmed.is_empty()).then(|| trimmed.to_string())
         })
     };
@@ -155,7 +154,6 @@ pub(super) fn resolve_startup_model_target_with_source(
         {
             return Some((matched.to_string(), StartupModelSource::SavedChat));
         }
-
         if is_allowed(saved) {
             return Some((saved.to_string(), StartupModelSource::SavedChat));
         }
@@ -193,7 +191,6 @@ pub(super) fn store_provider_option_template(
 
     let next: Arc<[ChatConfigOption]> = Arc::from(options.to_vec());
     let previous = cache.lock().insert(provider_id.clone(), next);
-
     drop(previous);
 }
 
@@ -214,7 +211,6 @@ pub(super) fn store_provider_option_template_owned(
 
     let next: Arc<[ChatConfigOption]> = Arc::from(options);
     let previous = cache.lock().insert(provider_id.clone(), next);
-
     drop(previous);
 }
 
@@ -294,7 +290,6 @@ pub(super) async fn start_or_reconnect_chat(
 
         PromptActionError::from_chat_error(err)
     })?;
-
     let initial_options = started.config_options();
 
     let initial_model_opt = initial_options.iter().find(|opt| {
@@ -330,7 +325,6 @@ pub(super) async fn start_or_reconnect_chat(
     started
         .record_local_external_write_and_followup(false)
         .await;
-
     let final_options = started.config_options();
 
     let final_model_current = final_options
@@ -352,7 +346,6 @@ pub(super) async fn start_or_reconnect_chat(
     );
 
     store_provider_option_template_owned(template_cache, &provider.id, final_options);
-
     flush_result?;
 
     Ok(started)
@@ -374,14 +367,11 @@ pub(super) async fn flush_pending_options_after_start(
             .lock()
             .remove(chat_id)
             .unwrap_or_default();
-
         let mut auto_injected_model_source: Option<StartupModelSource> = None;
-
         let is_startup_reconcile_pass = !applied_defaults;
 
         if !applied_defaults {
             applied_defaults = true;
-
             let live_options = active.config_options();
 
             if pending.mode.is_none()
@@ -411,7 +401,6 @@ pub(super) async fn flush_pending_options_after_start(
 
                 if let Some((target_model, source)) = resolved_target {
                     pending.set_startup_model_if_absent(target_model);
-
                     auto_injected_model_source = Some(source);
                 }
             }
@@ -475,7 +464,6 @@ pub(super) async fn flush_pending_options_after_start(
                         .is_some_and(|cat| cat.eq_ignore_ascii_case(&config_id))
                     || (is_thought_level_option_id(&config_id) && opt.is_thought_level())
             });
-
             let is_thought_opt = is_thought_level_option_id(&config_id)
                 || matched.is_some_and(ChatConfigOption::is_thought_level);
 
@@ -612,7 +600,6 @@ pub(super) async fn apply_configured_default_thought_level(
                     .is_some_and(|cat| cat.eq_ignore_ascii_case("model"))
         })
         .map(|opt| opt.current_value.as_str());
-
     let spec = settings.and_then(|s| active_model.and_then(|slug| s.thought_level_spec(slug)));
 
     if spec.is_some_and(|s| s.supported == ModelThoughtLevelsPolicy::Disabled) {
@@ -626,7 +613,6 @@ pub(super) async fn apply_configured_default_thought_level(
                 .map(|entry| entry.value.trim().to_string())
                 .filter(|val| !val.is_empty())
                 .collect();
-
             (!values.is_empty()).then_some(values)
         }
         _ => None,

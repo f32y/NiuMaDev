@@ -144,7 +144,6 @@ pub fn probe_platform_default_fonts_async(cx: &mut App) {
             false
         } else {
             state.probe_started = true;
-
             true
         }
     };
@@ -157,13 +156,10 @@ pub fn probe_platform_default_fonts_async(cx: &mut App) {
         let mut candidates: Vec<&'static str> = Vec::with_capacity(
             DEFAULT_UI_FONT_CANDIDATES.len() + DEFAULT_MONO_FONT_CANDIDATES.len() + 2,
         );
-
         candidates.extend_from_slice(DEFAULT_UI_FONT_CANDIDATES);
         candidates.extend_from_slice(DEFAULT_MONO_FONT_CANDIDATES);
-
         #[cfg(target_os = "windows")]
         candidates.extend_from_slice(WINDOWS_CAPTION_FONT_CANDIDATES);
-
         let flags = probe_installed_font_families(&candidates)?;
 
         let ui_len = DEFAULT_UI_FONT_CANDIDATES.len();
@@ -191,7 +187,6 @@ pub fn probe_platform_default_fonts_async(cx: &mut App) {
         #[cfg(target_os = "windows")]
         let next_caption = {
             let caption_flags = &flags[ui_len + mono_len..];
-
             WINDOWS_CAPTION_FONT_CANDIDATES
                 .iter()
                 .zip(caption_flags.iter().copied())
@@ -216,7 +211,6 @@ pub fn probe_platform_default_fonts_async(cx: &mut App) {
             if let Some(resolved) = probed {
                 #[cfg(target_os = "windows")]
                 let (next_ui, next_mono, next_caption) = resolved;
-
                 #[cfg(not(target_os = "windows"))]
                 let (next_ui, next_mono) = resolved;
 
@@ -236,7 +230,6 @@ pub fn probe_platform_default_fonts_async(cx: &mut App) {
                 // Platforms without a fast targeted probe (e.g. Linux) fall back to the
                 // background full catalog scan.
                 cx.global_mut::<PlatformFontDefaults>()._probe_task = None;
-
                 nmd_ui::ensure_system_fonts_loaded(cx, false);
             }
         });
@@ -461,16 +454,13 @@ impl AppState {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut workspaces = hydrated.workspaces;
-
         partition_pinned_first(&mut workspaces, |ws| ws.pinned);
-
         let bot_home_workspaces = hydrated.bot_home_workspaces;
         let removed_workspaces = hydrated.removed_workspaces;
 
         let providers = hydrated.providers;
         let global_env = hydrated.global_env;
         let provider_model_caches = hydrated.provider_model_caches;
-
         let mut chats: Vec<ChatSummary> =
             hydrated.chats.into_iter().map(ChatSummary::from).collect();
 
@@ -487,11 +477,9 @@ impl AppState {
             .into_iter()
             .map(|record| {
                 let mut summary = TerminalSummary::from(record);
-
                 if let Some(&root) = workspace_roots.get(&summary.workspace_id) {
                     summary.cwd = root.to_string();
                 }
-
                 summary
             })
             .collect();
@@ -513,23 +501,17 @@ impl AppState {
         let sidebar_open = !ui_state.sidebar_collapsed;
 
         let sidebar_width = clamp_sidebar_width(ui_state.sidebar_width as f32);
-
         let right_panel_sizing =
             hydrate_right_panel_sizing(ui_state.right_panel_width_bps, ui_state.right_panel_width);
-
         let terminal_drawer_height = clamp_terminal_drawer_height(ui_state.terminal_drawer_height);
         let window_bounds = ui_state.window_bounds;
 
         let has_existing_user_data =
             !workspaces.is_empty() || !chats.is_empty() || !provider_model_caches.is_empty();
-
         let onboarding_completed = ui_state.onboarding_completed || has_existing_user_data;
-
         let should_persist_legacy_onboarding =
             !ui_state.onboarding_completed && has_existing_user_data;
-
         let mut collapsed_workspaces = ui_state.collapsed_workspace_ids;
-
         collapsed_workspaces.sort_by(|left, right| left.as_str().cmp(right.as_str()));
         collapsed_workspaces.dedup();
 
@@ -636,7 +618,6 @@ impl AppState {
 
             let next_ui = defaults.default_ui_font_family.clone();
             let next_mono = defaults.default_mono_font_family.clone();
-
             this.apply_resolved_default_fonts(next_ui, next_mono, cx);
         });
 
@@ -647,11 +628,9 @@ impl AppState {
 
             let next_ui =
                 resolve_default_ui_font_family_with(|name| catalog.contains_case_insensitive(name));
-
             let next_mono = resolve_default_mono_font_family_with(|name| {
                 catalog.contains_case_insensitive(name)
             });
-
             this.apply_resolved_default_fonts(next_ui, next_mono, cx);
         });
 
@@ -748,8 +727,8 @@ impl AppState {
             _platform_font_defaults_sub,
             _font_catalog_sub,
         };
-
         store.apply_theme(cx);
+
         store.apply_locale(cx);
         store.sync_stream_coalesce();
 
@@ -761,7 +740,6 @@ impl AppState {
         }
 
         apply_keybindings(&store.preferences.keybindings, cx);
-
         cx.set_reduce_motion(store.preferences.reduce_motion);
 
         store
@@ -947,12 +925,10 @@ impl AppState {
         }
 
         self.onboarding_completed = completed;
-
         self.persist_desktop_ui(DesktopUiStatePatch {
             onboarding_completed: Some(completed),
             ..DesktopUiStatePatch::default()
         });
-
         self.notify_changed(StateChange::SETTINGS, cx);
     }
 
@@ -1051,13 +1027,11 @@ impl AppState {
 
     pub fn active_workspace(&self) -> Option<&WorkspaceConfig> {
         let id = self.active_workspace_id.as_ref()?;
-
         self.workspace_by_id(id)
     }
 
     pub fn active_chat(&self) -> Option<&ChatSummary> {
         let id = self.active_chat_id.as_ref()?;
-
         self.chats.iter().find(|chat| &chat.chat_id == id)
     }
 
@@ -1130,7 +1104,6 @@ impl AppState {
             .iter()
             .filter(|chat| &chat.workspace_id == workspace_id && !chat.pinned && is_chat_busy(chat))
             .count();
-
         busy_unpinned_chats + self.busy_terminal_count_in_workspace(workspace_id)
     }
 
@@ -1173,7 +1146,6 @@ impl AppState {
 
     pub fn active_terminal(&self) -> Option<&TerminalSummary> {
         let id = self.active_terminal_id.as_ref()?;
-
         self.terminals
             .iter()
             .find(|term| &term.id == id && term.is_workspace_tab())
@@ -1202,7 +1174,6 @@ impl AppState {
 
     pub fn effective_default_terminal_profile(&self) -> Option<TerminalProfile> {
         let merged = self.merged_terminal_profiles();
-
         resolve_effective_default_profile(
             &merged,
             self.preferences.terminal.default_profile_id.as_ref(),
@@ -1250,7 +1221,6 @@ impl AppState {
             Ok(()) => {
                 self.runtime_ready = true;
                 self.runtime_error = None;
-
                 self.start_quota_watchers(cx);
                 self.start_token_usage_watchers(cx);
                 self.start_bot_watchers(cx);
@@ -1270,14 +1240,12 @@ impl AppState {
         }
 
         self.window_visible = visible;
-
         self.sync_stream_coalesce();
 
         if visible {
             if self.clear_foreground_chat_unread() {
                 self.bump_revisions(StateChange::FEED);
             }
-
             cx.notify();
         }
     }
@@ -1295,7 +1263,6 @@ impl AppState {
 
                 if now.saturating_sub(self.last_quota_focus_check_ms) >= 2_000 {
                     self.last_quota_focus_check_ms = now;
-
                     self.refresh_provider_quotas(None, false, cx);
                     self.refresh_token_usage(RefreshTokenUsageOptions::default(), cx);
                 }
@@ -1311,7 +1278,6 @@ impl AppState {
         {
             return false;
         }
-
         let Some(active_chat_id) = self.active_chat_id.as_ref() else {
             return false;
         };
@@ -1326,7 +1292,6 @@ impl AppState {
         else {
             return false;
         };
-
         if !chat.activity.has_unread {
             return false;
         }
@@ -1349,9 +1314,7 @@ impl AppState {
         if self.display_refresh_interval == interval {
             return;
         }
-
         self.display_refresh_interval = interval;
-
         self.sync_stream_coalesce();
         self.notify_changed(StateChange::SETTINGS, cx);
     }
@@ -1362,7 +1325,6 @@ impl AppState {
             self.window_visible,
             self.display_refresh_interval,
         );
-
         self.runtime.set_stream_coalesce_ms(coalesce_ms);
     }
 
@@ -1370,9 +1332,7 @@ impl AppState {
         if self.system_appearance == appearance {
             return;
         }
-
         self.system_appearance = appearance;
-
         self.apply_theme(cx);
         self.notify_changed(StateChange::SETTINGS, cx);
     }
@@ -1420,7 +1380,6 @@ impl AppState {
         }
 
         self.window_bounds = Some(bounds);
-
         self.persist_desktop_ui(DesktopUiStatePatch {
             window_bounds: FieldPatch::Set(bounds),
             ..DesktopUiStatePatch::default()
@@ -1434,7 +1393,6 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         self.system_locale = locale;
-
         self.apply_locale(cx);
         self.notify_changed(StateChange::SETTINGS, cx);
     }
@@ -1457,7 +1415,6 @@ impl AppState {
             .unwrap_or(&builtins[0]);
 
         let motion = MotionConfig::new(self.preferences.reduce_motion);
-
         let typography = TypographyScale::new(
             self.preferences.font_size,
             self.preferences.transcript_font_size,
@@ -1486,7 +1443,6 @@ impl AppState {
         cx.set_text_rendering_mode(text_rendering_mode_for_antialiasing(
             self.preferences.font_antialiasing,
         ));
-
         cx.set_global(resolved);
         cx.set_global(diff_theme);
     }
@@ -1510,10 +1466,8 @@ impl AppState {
         }
 
         let mono_changed = self.default_mono_font_family != next_mono;
-
         self.default_ui_font_family = next_ui;
         self.default_mono_font_family = next_mono;
-
         self.apply_theme(cx);
 
         let change = if mono_changed {
@@ -1533,12 +1487,10 @@ impl AppState {
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
-
         self.persist_desktop_ui(DesktopUiStatePatch {
             sidebar_collapsed: Some(!self.sidebar_open),
             ..DesktopUiStatePatch::default()
         });
-
         self.notify_changed(StateChange::LAYOUT, cx);
     }
 
@@ -1551,21 +1503,17 @@ impl AppState {
 
         self.sidebar_width = clamped;
         self.sidebar_width_revision = self.sidebar_width_revision.wrapping_add(1);
-
         self.notify_layout_only_if_visible(cx);
     }
 
     pub fn commit_sidebar_width(&mut self, width: f32, cx: &mut Context<Self>) {
         let clamped = clamp_sidebar_width(width);
-
         self.sidebar_width = clamped;
         self.sidebar_width_revision = self.sidebar_width_revision.wrapping_add(1);
-
         self.persist_desktop_ui(DesktopUiStatePatch {
             sidebar_width: Some(clamped.round() as u32),
             ..DesktopUiStatePatch::default()
         });
-
         self.notify_layout_only_if_visible(cx);
     }
 
@@ -1590,7 +1538,6 @@ impl AppState {
             collapsed_workspace_ids: Some(self.collapsed_workspaces.clone()),
             ..DesktopUiStatePatch::default()
         });
-
         self.notify_changed(StateChange::LAYOUT, cx);
     }
 
@@ -1623,7 +1570,6 @@ impl AppState {
             .cloned()
         {
             self.select_workspace(&existing.id, cx);
-
             return Ok(existing);
         }
 
@@ -1638,18 +1584,14 @@ impl AppState {
         let Some(index) = self.workspaces.iter().position(|ws| &ws.id == workspace_id) else {
             bail!("workspace not found");
         };
-
         if !self.workspaces[index].temporary {
             return Ok(false);
         }
 
         let now = now_ms();
-
         self.runtime.activate_workspace(workspace_id, now);
-
         self.workspaces[index].temporary = false;
         self.workspaces[index].updated_at_ms = now;
-
         self.notify_changed(StateChange::SETTINGS.union(StateChange::FEED), cx);
 
         Ok(true)
@@ -1689,9 +1631,7 @@ impl AppState {
 
             if promoted {
                 let now = now_ms();
-
                 self.runtime.activate_workspace(&existing_id, now);
-
                 self.workspaces[existing_idx].temporary = false;
                 self.workspaces[existing_idx].updated_at_ms = now;
             }
@@ -1760,19 +1700,16 @@ impl AppState {
                 created_at_ms: now,
                 updated_at_ms: now,
             };
-
             self.runtime.upsert_workspace(&workspace);
 
             (workspace, false)
         };
 
         self.workspaces.push(workspace.clone());
-
         self.active_workspace_id = Some(workspace.id.clone());
         self.active_chat_id = None;
         self.active_terminal_id = None;
         self.active_surface = ActiveSurface::Workspace;
-
         self.nav_history.push(self.current_nav_target());
 
         self.persist_desktop_ui(DesktopUiStatePatch {
@@ -1792,7 +1729,6 @@ impl AppState {
         if restored_from_removed {
             let bridge = self.runtime.clone();
             let ws_restore = workspace.clone();
-
             let restore_task = gpui_tokio::Tokio::spawn(cx, async move {
                 bridge.restore_workspace_and_hydrate(ws_restore).await
             });
@@ -1833,7 +1769,6 @@ impl AppState {
             for record in restored.chats {
                 if !existing_chat_ids.contains(&record.chat_id) {
                     self.chats.push(ChatSummary::from(record));
-
                     added_chats = true;
                 }
             }
@@ -1848,13 +1783,10 @@ impl AppState {
             for record in restored.terminals {
                 if !existing_term_ids.contains(&record.id) {
                     let mut summary = TerminalSummary::from(record);
-
                     if !ws_root.trim().is_empty() {
                         summary.cwd = ws_root.clone();
                     }
-
                     self.terminals.push(summary);
-
                     added_terminals = true;
                 }
             }
@@ -1865,7 +1797,6 @@ impl AppState {
         for (chat_id, draft) in restored.drafts {
             if !draft.is_empty() && !self.drafts.contains_key(&chat_id) {
                 self.drafts.insert(chat_id, draft);
-
                 added_drafts = true;
             }
         }
@@ -1879,7 +1810,6 @@ impl AppState {
             for server in restored.mcp_servers {
                 if !existing_mcp_ids.contains(&server.id) {
                     self.mcp_servers.push(server);
-
                     added_mcp = true;
                 }
             }
@@ -1899,7 +1829,6 @@ impl AppState {
 
             if !exists {
                 self.repo_script_trusts.push(trust);
-
                 added_trusts = true;
             }
         }
@@ -1972,7 +1901,6 @@ impl AppState {
         if added_terminals {
             changes = changes.union(StateChange::TERMINALS);
         }
-
         if !changes.is_empty() {
             self.notify_changed(changes, cx);
         }
@@ -2021,12 +1949,10 @@ impl AppState {
         match mode {
             WorkspaceRemovalMode::DeleteWithData => {
                 self.removed_workspaces.retain(|ws| &ws.id != workspace_id);
-
                 let chat_ids: Vec<ChatId> = deleted_chats
                     .iter()
                     .map(|(chat_id, _)| chat_id.clone())
                     .collect();
-
                 self.runtime.delete_workspace(workspace_id, chat_ids, cx);
             }
             WorkspaceRemovalMode::RemoveOnly => {
@@ -2036,10 +1962,8 @@ impl AppState {
                     ws.pinned = false;
                     ws.temporary = false;
                     ws.updated_at_ms = now;
-
                     self.removed_workspaces
                         .retain(|existing| existing.id != ws.id);
-
                     self.removed_workspaces.push(ws);
                 }
 
@@ -2054,15 +1978,11 @@ impl AppState {
 
         self.uncollapse_workspace(workspace_id);
         self.workspace_tab_order.remove(workspace_id);
-
         self.mcp_servers
             .retain(|server| server.workspace_id.as_ref() != Some(workspace_id));
-
         self.repo_script_trusts
             .retain(|record| &record.workspace_id != workspace_id);
-
         self.chats.retain(|chat| &chat.workspace_id != workspace_id);
-
         self.terminals
             .retain(|term| &term.workspace_id != workspace_id);
 
@@ -2136,30 +2056,23 @@ impl AppState {
         let Some(src_idx) = self.workspaces.iter().position(|ws| &ws.id == workspace_id) else {
             return Ok(false);
         };
-
         if self.workspaces[src_idx].pinned == pinned {
             return Ok(false);
         }
 
         let now = now_ms();
-
         let mut workspace = self.workspaces.remove(src_idx);
-
         workspace.pinned = pinned;
         workspace.updated_at_ms = now;
 
         // Place pinned workspaces at the end of the pinned partition and unpinned
         // workspaces at the top of the unpinned partition right below pinned items.
         let insert_idx = self.workspaces.iter().take_while(|ws| ws.pinned).count();
-
         self.workspaces.insert(insert_idx, workspace);
-
         let ordered_ids: Vec<WorkspaceId> =
             self.workspaces.iter().map(|ws| ws.id.clone()).collect();
-
         self.runtime
             .set_workspace_pinned(workspace_id, pinned, now, &ordered_ids);
-
         self.notify_changed(StateChange::SETTINGS.union(StateChange::FEED), cx);
 
         Ok(true)
@@ -2174,26 +2087,20 @@ impl AppState {
         if source_id == target_id {
             return Ok(());
         }
-
         let Some(src_idx) = self.workspaces.iter().position(|ws| &ws.id == source_id) else {
             return Ok(());
         };
-
         let Some(dst_idx) = self.workspaces.iter().position(|ws| &ws.id == target_id) else {
             return Ok(());
         };
-
         if self.workspaces[src_idx].pinned != self.workspaces[dst_idx].pinned {
             return Ok(());
         }
 
         let moved = self.workspaces.remove(src_idx);
-
         self.workspaces.insert(dst_idx, moved);
-
         let ordered_ids: Vec<WorkspaceId> =
             self.workspaces.iter().map(|ws| ws.id.clone()).collect();
-
         self.runtime.reorder_workspaces(&ordered_ids);
 
         self.notify_changed(StateChange::SETTINGS.union(StateChange::FEED), cx);
@@ -2242,7 +2149,6 @@ impl AppState {
 
         if let Some(chat_id) = &self.active_chat_id {
             self.last_evicted_chat_id = self.background_views.touch(chat_id.clone());
-
             self.clear_foreground_chat_unread();
         }
 
@@ -2286,49 +2192,38 @@ impl AppState {
         if (change.0 & !ISOLATED_REVISIONS) != 0 {
             self.data_revision = self.data_revision.wrapping_add(1);
         }
-
         if change.contains(StateChange::SETTINGS) {
             self.settings_revision = self.settings_revision.wrapping_add(1);
         }
-
         if change.contains(StateChange::CHATS_CATALOG) {
             self.chats_catalog_revision = self.chats_catalog_revision.wrapping_add(1);
         }
-
         if change.contains(StateChange::FEED) {
             self.feed_revision = self.feed_revision.wrapping_add(1);
         }
-
         if change.contains(StateChange::QUOTA) {
             self.quota_revision = self.quota_revision.wrapping_add(1);
         }
-
         if change.contains(StateChange::TOKEN_USAGE) {
             self.token_usage_revision = self.token_usage_revision.wrapping_add(1);
         }
-
         if change.contains(StateChange::PROVIDER_MODEL_NOTICES) {
             self.provider_model_notices_revision =
                 self.provider_model_notices_revision.wrapping_add(1);
         }
-
         if change.contains(StateChange::PROVIDER_STATUS) {
             self.provider_status_revision = self.provider_status_revision.wrapping_add(1);
         }
-
         if change.contains(StateChange::PROVIDER_MODELS_REFRESHING) {
             self.provider_models_refreshing_revision =
                 self.provider_models_refreshing_revision.wrapping_add(1);
         }
-
         if change.contains(StateChange::BOTS) {
             self.bots_revision = self.bots_revision.wrapping_add(1);
         }
-
         if change.contains(StateChange::BOT_ITEMS) {
             self.bot_items_revision = self.bot_items_revision.wrapping_add(1);
         }
-
         if change.contains(StateChange::BOT_AUTOMATIONS) {
             self.bot_automations_revision = self.bot_automations_revision.wrapping_add(1);
         }
@@ -2336,7 +2231,6 @@ impl AppState {
 
     pub(super) fn notify_quota_only(&mut self, cx: &mut Context<Self>) {
         self.quota_revision = self.quota_revision.wrapping_add(1);
-
         if self.window_visible {
             cx.notify();
         }
@@ -2344,7 +2238,6 @@ impl AppState {
 
     pub(super) fn notify_token_usage_only(&mut self, cx: &mut Context<Self>) {
         self.token_usage_revision = self.token_usage_revision.wrapping_add(1);
-
         if self.window_visible {
             cx.notify();
         }
@@ -2352,7 +2245,6 @@ impl AppState {
 
     pub(super) fn notify_right_panel_only(&mut self, cx: &mut Context<Self>) {
         self.right_panel_revision = self.right_panel_revision.wrapping_add(1);
-
         if self.window_visible {
             cx.notify();
         }
@@ -2426,9 +2318,7 @@ impl AppState {
 
     fn start_token_usage_watchers(&mut self, cx: &mut Context<Self>) {
         let initial = self.runtime.get_token_usage();
-
         self.apply_token_usage_inner(initial);
-
         let mut rx = self.runtime.subscribe_token_usage();
 
         self.token_usage_watch_task = Some(cx.spawn(async move |this, cx| {
@@ -2490,7 +2380,6 @@ impl AppState {
 
     fn notify_changed(&mut self, change: StateChange, cx: &mut Context<Self>) {
         self.bump_revisions(change);
-
         if self.window_visible {
             cx.notify();
         }
@@ -2583,18 +2472,14 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         cx.background_executor.allow_parking();
-
         let temp_dir = TempDir::new().expect("temp data dir");
         let ws_root = temp_dir.path().join("workspace-root");
         let nested_dir = ws_root.join("subdir");
-
         fs::create_dir_all(&nested_dir).expect("create workspace dirs");
-
         let ws_root_str = ws_root.to_string_lossy().into_owned();
         let nested_str = nested_dir.to_string_lossy().into_owned();
 
         let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
         let initial_hydrated = bridge
             .rehydrate_state_for_test()
             .await
@@ -2610,7 +2495,6 @@ mod tests {
             let ws = store
                 .add_workspace(ws_root_str.clone(), Some("Repo".to_string()), cx)
                 .expect("add workspace");
-
             let term = store
                 .create_terminal_tab(Some(ws.id.clone()), None, None, cx)
                 .expect("create terminal");
@@ -2633,12 +2517,10 @@ mod tests {
 
         // Simulate a stale/legacy URI saved in SQLite before an app restart.
         bridge.update_terminal_meta(&term.id, "shell", "file:///C:/projects/demo", "pwsh");
-
         let rehydrated = bridge
             .rehydrate_state_for_test()
             .await
             .expect("rehydrate shell state");
-
         let rehydrated_store = cx.update(|cx| {
             cx.new(|cx| AppState::hydrate(bridge.clone(), rehydrated, WindowAppearance::Dark, cx))
         });
@@ -2647,7 +2529,6 @@ mod tests {
             let hydrated_term = store
                 .terminal_by_id(&term.id)
                 .expect("rehydrated terminal exists");
-
             assert_eq!(hydrated_term.cwd, workspace.root_path);
         });
     }
@@ -2657,7 +2538,6 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let bridge = AppRuntime::open_in_memory(dir.path()).unwrap();
         let initial = bridge.hydrate_initial_state().unwrap();
-
         let store = cx.update(|cx| {
             cx.new(|cx| AppState::hydrate(bridge.clone(), initial, WindowAppearance::Dark, cx))
         });
@@ -2666,7 +2546,6 @@ mod tests {
             let ws = s
                 .add_workspace(dir.path().to_string_lossy().into_owned(), None, cx)
                 .unwrap();
-
             let chat = s.create_chat(Some(ws.id), None, None, cx).unwrap();
             let id = &chat.chat_id;
 
@@ -2681,7 +2560,6 @@ mod tests {
             s.chats[0].last_mode_id = Some("plan".into());
             s.chats[0].last_model_id = Some("model".into());
             s.chats[0].last_thought_level = Some("high".into());
-
             bridge.queue_pending_mode(id, "plan".into());
 
             for persisted in [false, true] {
@@ -2691,7 +2569,6 @@ mod tests {
 
                 let before = s.chats[0].clone();
                 let revisions = (s.chats_catalog_revision(), s.feed_revision());
-
                 assert!(!s.switch_chat_provider(id, &chat.provider_id, cx).unwrap());
                 assert_eq!(s.chats[0], before);
                 assert_eq!((s.chats_catalog_revision(), s.feed_revision()), revisions);
@@ -2714,7 +2591,6 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let bridge = AppRuntime::open_in_memory(dir.path()).unwrap();
         let initial = bridge.hydrate_initial_state().unwrap();
-
         let store = cx.update(|cx| {
             cx.new(|cx| AppState::hydrate(bridge.clone(), initial, WindowAppearance::Dark, cx))
         });
@@ -2731,7 +2607,6 @@ mod tests {
             let chat = s
                 .create_chat(Some(ws.id.clone()), None, Some("Auto title".into()), cx)
                 .unwrap();
-
             let term = s
                 .create_terminal_tab(Some(ws.id.clone()), None, None, cx)
                 .unwrap();
@@ -2744,11 +2619,9 @@ mod tests {
                     s.feed_revision(),
                 )
             };
-
             let before = revisions(s);
 
             let mut same = ws.clone();
-
             same.name = " Repo ".into();
             same.updated_at_ms = 0;
             same.additional_dirs = vec![ws.root_path.clone(), " ".into()];
@@ -2757,34 +2630,24 @@ mod tests {
 
             s.rename_chat(&chat.chat_id, None, cx).unwrap();
             s.rename_terminal(&term.id, Some(" "), cx).unwrap();
-
             assert_eq!(revisions(s), before);
 
             // An explicit title matching the automatic title still pins it.
             s.rename_chat(&chat.chat_id, Some("Auto title"), cx)
                 .unwrap();
-
             let record = s.chats[0].to_local_chat_record();
-
             assert_eq!(record.custom_title.as_deref(), Some("Auto title"));
             assert!(super::ChatSummary::from(record).has_custom_title);
-
             s.rename_terminal(&term.id, Some("Console"), cx).unwrap();
-
             let pinned = revisions(s);
-
             assert_ne!(pinned, before);
 
             s.rename_chat(&chat.chat_id, Some(" Auto\n title "), cx)
                 .unwrap();
-
             s.rename_terminal(&term.id, Some(" Console "), cx).unwrap();
-
             assert_eq!(revisions(s), pinned);
-
             s.rename_chat(&chat.chat_id, None, cx).unwrap();
             s.rename_terminal(&term.id, None, cx).unwrap();
-
             assert!(!s.chats[0].has_custom_title);
             assert_eq!(s.chats[0].title, "Auto title");
             assert!(s.terminals[0].custom_title.is_none());
@@ -2803,11 +2666,9 @@ mod tests {
 
         let temp_dir = TempDir::new().expect("create temp dir");
         let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
         let hydrated = bridge
             .hydrate_initial_state()
             .expect("hydrate initial state");
-
         let store = cx.update(|cx| {
             cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
         });
@@ -2858,7 +2719,6 @@ mod tests {
             assert_eq!(s.chats_catalog_revision(), base_catalog);
             assert_eq!(s.feed_revision(), base_feed);
             assert_eq!(s.quota_revision(), base_quota + 1);
-
             s.quota_revision()
         });
 
@@ -2866,7 +2726,6 @@ mod tests {
         store.update(cx, |s, cx| {
             s.apply_provider_quotas(vec![snap], cx);
         });
-
         store.read_with(cx, |s, _| {
             assert_eq!(s.quota_revision(), rev_after_first);
             assert_eq!(s.data_revision(), base_data);
@@ -2896,14 +2755,11 @@ mod tests {
 
         cx.background_executor.allow_parking();
         cx.update(gpui_tokio::init);
-
         let temp_dir = TempDir::new().expect("create temp dir");
         let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
         let hydrated = bridge
             .hydrate_initial_state()
             .expect("hydrate initial state");
-
         let store = cx.update(|cx| {
             cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
         });
@@ -2915,7 +2771,6 @@ mod tests {
                 .cloned()
                 .expect("claude builtin provider")
         });
-
         let claude_id = claude.id.clone();
 
         let snap = ProviderQuotaSnapshot {
@@ -2946,7 +2801,6 @@ mod tests {
         store.update(cx, |s, cx| {
             s.apply_provider_quotas(vec![snap], cx);
         });
-
         store.read_with(cx, |s, _| {
             assert!(s.provider_quotas().contains_key(&claude_id));
         });
@@ -2959,20 +2813,16 @@ mod tests {
             )));
 
         let save_task = store.update(cx, |s, cx| s.save_provider(claude, cx));
-
         save_task.await.expect("save provider with custom endpoint");
-
         store.read_with(cx, |s, _| {
             assert!(!s.provider_quotas().contains_key(&claude_id));
         });
 
         // Refreshing a custom-endpoint provider is a strict no-op (zero speculative redraws).
         let quota_rev_before = store.read_with(cx, |s, _| s.quota_revision());
-
         store.update(cx, |s, cx| {
             s.refresh_provider_quotas(Some(claude_id.clone()), true, cx);
         });
-
         store.read_with(cx, |s, _| {
             assert_eq!(s.quota_revision(), quota_rev_before);
             assert!(!s.is_refreshing_all_quotas());
@@ -2987,11 +2837,9 @@ mod tests {
 
         let temp_dir = TempDir::new().expect("create temp dir");
         let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
         let hydrated = bridge
             .hydrate_initial_state()
             .expect("hydrate initial state");
-
         let store = cx.update(|cx| {
             cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
         });
@@ -3009,16 +2857,13 @@ mod tests {
             });
 
         let mut snap = TokenUsageSnapshot::idle(42, "Asia/Shanghai".into(), "2026-11-04".into());
-
         snap.status = TokenUsageStatus::Ok;
         snap.checked_at_ms = 1_765_800_000_000;
         snap.updated_at_ms = Some(1_765_800_000_000);
-
         snap.totals = TokenUsageTotals {
             total_tokens: 42_000,
             ..TokenUsageTotals::default()
         };
-
         store.update(cx, |s, cx| {
             s.apply_token_usage(snap.clone(), cx);
         });
@@ -3039,7 +2884,6 @@ mod tests {
         store.update(cx, |s, cx| {
             s.apply_token_usage(snap, cx);
         });
-
         store.read_with(cx, |s, _| {
             assert_eq!(s.token_usage_revision(), rev_after_first);
             assert_eq!(s.data_revision(), base_data);
@@ -3060,17 +2904,13 @@ mod tests {
 
         let temp_dir = TempDir::new().expect("create temp dir");
         let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
         let hydrated = bridge
             .hydrate_initial_state()
             .expect("hydrate initial state");
-
         let store = cx.update(|cx| {
             cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
         });
-
         let workspace_path = temp_dir.path().to_string_lossy().to_string();
-
         let ws = store
             .update(cx, |s, cx| s.add_workspace(workspace_path, None, cx))
             .expect("add workspace");
@@ -3078,9 +2918,7 @@ mod tests {
         let main_chat = store
             .update(cx, |s, cx| {
                 let chat = s.create_chat(Some(ws.id), None, None, cx)?;
-
                 s.ensure_chat_persisted(&chat.chat_id);
-
                 Ok::<_, anyhow::Error>(chat)
             })
             .expect("create main chat");
@@ -3152,9 +2990,7 @@ mod tests {
             assert_eq!(s.data_revision(), base_data);
             assert_eq!(s.chats_catalog_revision(), base_catalog);
             assert!(s.right_panel_revision() > rev_after_open);
-
             let panel = s.right_panel_state(&main_chat.chat_id);
-
             assert_eq!(panel.open_tabs.len(), 2);
             assert_eq!(panel.side_chats.len(), 2);
             assert_eq!(
@@ -3172,21 +3008,18 @@ mod tests {
             assert_eq!(s.data_revision(), base_data);
             assert_eq!(s.right_panel_width_revision(), base_right_width_rev + 1);
             assert!((s.right_panel_sizing().ratio().expect("ratio sizing") - 0.68).abs() < 0.001);
-
             s.right_panel_width_revision()
         });
 
         store.update(cx, |s, cx| {
             s.set_right_panel_ratio_live(0.68, cx);
         });
-
         store.read_with(cx, |s, _| {
             assert_eq!(s.right_panel_width_revision(), width_rev_after_drag);
         });
 
         // Maximizing/restoring isolates to right_panel_revision and resets when closing the panel.
         let rev_before_max = store.read_with(cx, |s, _| s.right_panel_revision());
-
         store.update(cx, |s, cx| {
             s.toggle_right_panel_maximized(&main_chat.chat_id, cx);
         });
@@ -3203,7 +3036,6 @@ mod tests {
         store.update(cx, |s, cx| {
             s.set_right_panel_open(&main_chat.chat_id, false, cx);
         });
-
         store.read_with(cx, |s, _| {
             assert!(!s.is_right_panel_open(&main_chat.chat_id));
             assert!(!s.is_right_panel_maximized(&main_chat.chat_id));
@@ -3213,7 +3045,6 @@ mod tests {
         store.update(cx, |s, cx| {
             s.set_right_panel_maximized(&main_chat.chat_id, true, cx);
         });
-
         store.read_with(cx, |s, _| {
             assert!(s.is_right_panel_open(&main_chat.chat_id));
             assert!(s.is_right_panel_maximized(&main_chat.chat_id));
@@ -3222,7 +3053,6 @@ mod tests {
         store.update(cx, |s, cx| {
             s.toggle_right_panel_maximized(&main_chat.chat_id, cx);
         });
-
         store.read_with(cx, |s, _| {
             assert!(s.is_right_panel_open(&main_chat.chat_id));
             assert!(!s.is_right_panel_maximized(&main_chat.chat_id));
@@ -3242,13 +3072,10 @@ mod tests {
 
         let rev_after_status = store.read_with(cx, |s, _| {
             assert_eq!(s.data_revision(), base_data);
-
             let panel = s.right_panel_state(&main_chat.chat_id);
             let entry = panel.side_chat(&s1.chat_id).expect("s1 exists");
-
             assert_eq!(entry.phase, ChatPhase::Prompting);
             assert_eq!(entry.title, "First question");
-
             s.right_panel_revision()
         });
 
@@ -3278,7 +3105,6 @@ mod tests {
 
         store.read_with(cx, |s, _| {
             let panel = s.right_panel_state(&main_chat.chat_id);
-
             assert_eq!(panel.open_tabs.len(), 1);
             assert_eq!(panel.side_chats.len(), 2);
             assert_eq!(panel.hidden_side_chats().len(), 1);
@@ -3292,7 +3118,6 @@ mod tests {
 
         store.read_with(cx, |s, _| {
             let panel = s.right_panel_state(&main_chat.chat_id);
-
             assert_eq!(panel.open_tabs.len(), 2);
             assert_eq!(panel.hidden_side_chats().len(), 0);
             assert_eq!(
@@ -3308,7 +3133,6 @@ mod tests {
 
         store.read_with(cx, |s, _| {
             let panel = s.right_panel_state(&main_chat.chat_id);
-
             assert_eq!(panel.open_tabs.len(), 1);
             assert_eq!(panel.side_chats.len(), 1);
             assert!(panel.side_chat(&s1.chat_id).is_none());
@@ -3325,16 +3149,13 @@ mod tests {
             })
             .await
             .expect("promote side chat");
-
         assert_eq!(promoted.chat_id, s2.chat_id);
         assert_eq!(promoted.parent_chat_id.as_ref(), Some(&main_chat.chat_id));
 
         store.read_with(cx, |s, _| {
             assert_eq!(s.chats().len(), 2);
             assert_eq!(s.active_chat_id(), Some(&s2.chat_id));
-
             let panel = s.right_panel_state(&main_chat.chat_id);
-
             assert!(panel.open_tabs.is_empty());
             assert!(panel.side_chats.is_empty());
         });
@@ -3349,7 +3170,6 @@ mod tests {
             nmd_ui::init(cx, WindowAppearance::Light);
             super::probe_platform_default_fonts_async(cx);
         });
-
         cx.run_until_parked();
 
         cx.read(|cx| {
@@ -3376,7 +3196,6 @@ mod tests {
 
             // Full system font catalog scan must remain lazy and untouched at startup.
             let (catalog, loading) = super::system_font_catalog_snapshot(cx);
-
             assert!(catalog.is_none() && !loading);
         });
     }
@@ -3388,11 +3207,9 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let bridge = AppRuntime::open_in_memory(dir.path()).unwrap();
         let hydrated = bridge.hydrate_initial_state().unwrap();
-
         let store = cx.update(|cx| {
             cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
         });
-
         let notify_count = Rc::new(Cell::new(0usize));
         let notify_counter = Rc::clone(&notify_count);
 
@@ -3417,7 +3234,6 @@ mod tests {
         store.update(cx, |s, cx| {
             s.apply_provider_statuses(Vec::new(), cx);
         });
-
         assert_eq!(notify_count.get(), 0);
 
         let model = DiscoveredProviderModel {
@@ -3452,7 +3268,6 @@ mod tests {
                 s.provider_status_revision(),
             )
         });
-
         assert_eq!(after_first.0, base_revs.0 + 1);
         assert_eq!(after_first.1, base_revs.1 + 1);
         assert_eq!(after_first.2, base_revs.2 + 1);
@@ -3460,11 +3275,9 @@ mod tests {
 
         // Identical snapshot produces zero notifications and zero revision bumps.
         let count_before_dup = notify_count.get();
-
         store.update(cx, |s, cx| {
             s.apply_provider_status(first_snap.clone(), cx);
         });
-
         assert_eq!(notify_count.get(), count_before_dup);
 
         // Routine re-probe with unchanged models and newer checked_at_ms bumps only status revision.
@@ -3472,7 +3285,6 @@ mod tests {
             checked_at_ms: 2000,
             ..first_snap
         };
-
         store.update(cx, |s, cx| {
             s.apply_provider_statuses(vec![routine_reprobe], cx);
         });
@@ -3485,7 +3297,6 @@ mod tests {
                 s.provider_status_revision(),
             )
         });
-
         assert_eq!(after_reprobe.0, after_first.0);
         assert_eq!(after_reprobe.1, after_first.1);
         assert_eq!(after_reprobe.2, after_first.2);
@@ -3499,11 +3310,9 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let bridge = AppRuntime::open_in_memory(dir.path()).unwrap();
         let hydrated = bridge.hydrate_initial_state().unwrap();
-
         let store = cx.update(|cx| {
             cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
         });
-
         let provider_id = store.read_with(cx, |s, _| s.providers()[0].id.clone());
 
         let snapshot_revs = |s: &AppState| {
@@ -3515,16 +3324,13 @@ mod tests {
                 s.provider_model_notices_revision(),
             )
         };
-
         let base = store.read_with(cx, |s, _| snapshot_revs(s));
 
         // Toggling refreshing state advances only provider_models_refreshing_revision.
         store.update(cx, |s, cx| {
             s.set_provider_models_refreshing(provider_id.clone(), true, cx);
         });
-
         let after_start = store.read_with(cx, |s, _| snapshot_revs(s));
-
         assert_eq!(after_start.0, base.0);
         assert_eq!(after_start.1, base.1);
         assert_eq!(after_start.2, base.2);
@@ -3542,7 +3348,6 @@ mod tests {
         });
 
         let after_empty_finish = store.read_with(cx, |s, _| snapshot_revs(s));
-
         assert_eq!(after_empty_finish.0, after_start.0);
         assert_eq!(after_empty_finish.1, after_start.1);
         assert_eq!(after_empty_finish.2, after_start.2);
@@ -3561,15 +3366,12 @@ mod tests {
         store.update(cx, |s, cx| {
             s.set_provider_models_refreshing(provider_id.clone(), true, cx);
         });
-
         let before_models = store.read_with(cx, |s, _| snapshot_revs(s));
-
         store.update(cx, |s, cx| {
             s.complete_provider_models_refresh(provider_id.clone(), Some(vec![model]), None, cx);
         });
 
         let after_models = store.read_with(cx, |s, _| snapshot_revs(s));
-
         assert_eq!(after_models.0, before_models.0 + 1);
         assert_eq!(after_models.1, before_models.1 + 1);
         assert_eq!(after_models.2, before_models.2 + 1);
@@ -3586,16 +3388,13 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let bridge = AppRuntime::open_in_memory(dir.path()).unwrap();
         let hydrated = bridge.hydrate_initial_state().unwrap();
-
         let store = cx.update(|cx| {
             cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
         });
-
         let ws = store.update(cx, |s, cx| {
             s.add_workspace(dir.path().to_string_lossy().into_owned(), None, cx)
                 .unwrap()
         });
-
         let notify_count = Rc::new(Cell::new(0usize));
         let notify_counter = Rc::clone(&notify_count);
 
@@ -3611,11 +3410,8 @@ mod tests {
         store.update(cx, |s, cx| {
             s.refresh_repo_script_trusts(cx);
         });
-
         let _ = bridge.list_repo_script_trusts().await.unwrap();
-
         cx.run_until_parked();
-
         assert_eq!(notify_count.get(), 0);
         assert_eq!(
             store.read_with(cx, |s, _| s.settings_revision()),
@@ -3624,7 +3420,6 @@ mod tests {
 
         // Revoking an untrusted workspace returns false and emits no notification.
         let revoked = store.update(cx, |s, cx| s.revoke_workspace_trust(&ws.id, cx).unwrap());
-
         assert!(!revoked);
         assert_eq!(notify_count.get(), 0);
         assert_eq!(
@@ -3640,13 +3435,10 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let bridge = AppRuntime::open_in_memory(dir.path()).unwrap();
         let hydrated = bridge.hydrate_initial_state().unwrap();
-
         let store = cx.update(|cx| {
             cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
         });
-
         let ws_path = dir.path().to_string_lossy().into_owned();
-
         let temp_ws = store.update(cx, |s, cx| {
             s.add_workspace_with_mode(ws_path.clone(), None, true, cx)
                 .unwrap()
@@ -3669,7 +3461,6 @@ mod tests {
         store.update(cx, |s, cx| {
             s.select_workspace(&temp_ws.id, cx);
         });
-
         assert_eq!(notify_count.get(), 0);
         assert_eq!(
             store.read_with(cx, |s, _| (
@@ -3684,14 +3475,11 @@ mod tests {
         let promoted = store.update(cx, |s, cx| {
             s.add_workspace(ws_path.clone(), None, cx).unwrap()
         });
-
         assert!(!promoted.temporary);
         assert_eq!(notify_count.get(), 1);
-
         let after_promote = store.read_with(cx, |s, _| {
             (s.data_revision(), s.settings_revision(), s.feed_revision())
         });
-
         assert_eq!(after_promote.0, base_revs.0 + 1);
         assert_eq!(after_promote.1, base_revs.1 + 1);
         assert_eq!(after_promote.2, base_revs.2 + 1);
@@ -3700,7 +3488,6 @@ mod tests {
         store.update(cx, |s, cx| {
             s.add_workspace(ws_path, None, cx).unwrap();
         });
-
         assert_eq!(notify_count.get(), 1);
     }
 
@@ -3726,15 +3513,12 @@ mod tests {
 
         cx.background_executor.allow_parking();
         cx.update(gpui_tokio::init);
-
         let dir = TempDir::new().unwrap();
         let bridge = AppRuntime::open_in_memory(dir.path()).unwrap();
         let hydrated = bridge.hydrate_initial_state().unwrap();
-
         let store = cx.update(|cx| {
             cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
         });
-
         let bot_id = BotId::from("bot-iso-1");
         let bot_ws_id = WorkspaceId::from("ws-bot-iso-1");
 
@@ -3760,7 +3544,6 @@ mod tests {
         store.update(cx, |s, cx| {
             s.upsert_bot_home_workspace(bot_home_ws, cx);
         });
-
         let notify_count = Rc::new(Cell::new(0usize));
         let notify_counter = Rc::clone(&notify_count);
 
@@ -3809,7 +3592,6 @@ mod tests {
                 active_run_count: 0,
             }],
         });
-
         store.update(cx, |s, cx| s.apply_bot_catalog(Arc::clone(&catalog), cx));
         // Identical catalog must be a no-op with zero revision bump and zero notify.
         store.update(cx, |s, cx| s.apply_bot_catalog(Arc::clone(&catalog), cx));
@@ -3833,7 +3615,6 @@ mod tests {
                 updated_at_ms: 200,
             }],
         });
-
         store.update(cx, |s, cx| s.apply_bot_items(Arc::clone(&items), cx));
         store.update(cx, |s, cx| s.apply_bot_items(Arc::clone(&items), cx));
 
@@ -3861,11 +3642,9 @@ mod tests {
         store.update(cx, |s, cx| {
             s.apply_bot_automations(Arc::clone(&automations), cx);
         });
-
         store.update(cx, |s, cx| {
             s.apply_bot_automations(Arc::clone(&automations), cx);
         });
-
         assert_eq!(notify_count.get(), 3);
 
         let after_snaps = store.read_with(cx, |s, _| {

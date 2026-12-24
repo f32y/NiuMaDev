@@ -73,57 +73,48 @@ impl MasterDetailLayout {
 
     pub fn debug_selector(mut self, selector: impl Fn() -> String + 'static) -> Self {
         self.debug_selector = Some(Box::new(selector));
-
         self
     }
 
     /// Renders a standard bordered left/right toolbar bar styled for full-bleed or card mode.
     pub fn toolbar_bar(mut self, left: impl IntoElement, right: impl IntoElement) -> Self {
         self.toolbar = Some((left.into_any_element(), right.into_any_element()));
-
         self
     }
 
     pub fn rail_width(mut self, width: Pixels) -> Self {
         self.rail_width = width;
-
         self
     }
 
     pub fn rail_bg(mut self, bg: Hsla) -> Self {
         self.rail_bg = Some(bg);
-
         self
     }
 
     pub fn rail_scroll_id(mut self, id: impl Into<SharedString>) -> Self {
         self.rail_scroll_id = id.into();
-
         self
     }
 
     pub fn rail_debug_selector(mut self, selector: impl Fn() -> String + 'static) -> Self {
         self.rail_debug_selector = Some(Box::new(selector));
-
         self
     }
 
     pub fn detail_scroll_id(mut self, id: impl Into<SharedString>) -> Self {
         self.detail_scroll_id = id.into();
-
         self
     }
 
     pub fn detail_padding(mut self, pad_x: Pixels, pad_y: Pixels) -> Self {
         self.detail_px = Some(pad_x);
         self.detail_py = Some(pad_y);
-
         self
     }
 
     pub fn detail_bg(mut self, bg: Hsla) -> Self {
         self.detail_bg = Some(bg);
-
         self
     }
 
@@ -132,7 +123,6 @@ impl MasterDetailLayout {
         handler: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_detail_mouse_down = Some(Box::new(handler));
-
         self
     }
 
@@ -140,13 +130,11 @@ impl MasterDetailLayout {
     pub fn bordered_card(mut self, body_height: Pixels) -> Self {
         self.bordered_card = true;
         self.fixed_body_height = Some(body_height);
-
         self
     }
 
     pub fn overlay(mut self, overlay: impl IntoElement) -> Self {
         self.overlays.push(overlay.into_any_element());
-
         self
     }
 }
@@ -154,7 +142,6 @@ impl MasterDetailLayout {
 impl RenderOnce for MasterDetailLayout {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-
         let mut rail_scroll_area =
             ScrollArea::new(self.rail_scroll_id, self.rail_scroll).child(self.rail_content);
 
@@ -179,7 +166,6 @@ impl RenderOnce for MasterDetailLayout {
         if let Some(px_val) = self.detail_px {
             detail_scroll_area = detail_scroll_area.px(px_val);
         }
-
         if let Some(py_val) = self.detail_py {
             detail_scroll_area = detail_scroll_area.py(py_val);
         }
@@ -303,49 +289,41 @@ impl RailItem {
 
     pub fn debug_selector(mut self, selector: impl Fn() -> String + 'static) -> Self {
         self.debug_selector = Some(Box::new(selector));
-
         self
     }
 
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
-
         self
     }
 
     pub fn muted(mut self, muted: bool) -> Self {
         self.muted = muted;
-
         self
     }
 
     pub fn compact(mut self) -> Self {
         self.compact = true;
-
         self
     }
 
     pub fn leading(mut self, leading: impl IntoElement) -> Self {
         self.leading = Some(leading.into_any_element());
-
         self
     }
 
     pub fn title_badge(mut self, badge: impl IntoElement) -> Self {
         self.title_badges.push(badge.into_any_element());
-
         self
     }
 
     pub fn subtitle(mut self, subtitle: impl IntoElement) -> Self {
         self.subtitle = Some(subtitle.into_any_element());
-
         self
     }
 
     pub fn trailing(mut self, trailing: impl IntoElement) -> Self {
         self.trailing = Some(trailing.into_any_element());
-
         self
     }
 
@@ -354,7 +332,6 @@ impl RailItem {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_click = Some(Box::new(handler));
-
         self
     }
 }
@@ -458,15 +435,12 @@ impl RenderOnce for RailItem {
         if let Some(selector) = self.debug_selector {
             row = row.debug_selector(selector);
         }
-
         if let Some(handler) = self.on_click {
             row = row.on_click(move |event, window, cx| handler(event, window, cx));
         }
-
         if let Some(trailing) = self.trailing {
             row = row.child(div().flex_shrink_0().child(trailing));
         }
-
         if self.selected {
             row = row.bg(theme.bg_control);
         }

@@ -457,7 +457,6 @@ pub fn apply_keybindings(overrides: &BTreeMap<String, Option<String>>, cx: &mut 
     let paused = cx
         .try_global::<ActiveShortcuts>()
         .is_some_and(ActiveShortcuts::is_paused);
-
     rebuild_keymap(overrides, paused, cx);
 }
 
@@ -482,15 +481,12 @@ fn rebuild_keymap(overrides: &BTreeMap<String, Option<String>>, paused: bool, cx
         overrides: overrides.clone(),
         paused,
     });
-
     cx.clear_key_bindings();
 
     if !paused {
         bind_input_keys(cx);
         bind_terminal_keys(cx);
-
         let os = cx.platform_info().os;
-
         let mut bindings = Vec::with_capacity(SHORTCUT_SPECS.len() + 13);
 
         type ActionFactory = fn() -> Box<dyn Action>;
@@ -589,7 +585,6 @@ pub fn resolve_shortcut_for_os(
     }
 
     let spec = SHORTCUT_SPECS.iter().find(|entry| entry.id == action_id)?;
-
     spec.default.for_os(os).map(normalize_shortcut_spec)
 }
 
@@ -597,7 +592,6 @@ fn resolve_active_shortcut(action_id: &str, cx: &App) -> Option<String> {
     let overrides = cx
         .try_global::<ActiveShortcuts>()
         .map(ActiveShortcuts::overrides);
-
     let empty = BTreeMap::new();
 
     resolve_shortcut_for_os(
@@ -615,7 +609,6 @@ pub fn is_escape_bound_to_stop_generation(cx: &App) -> bool {
 /// Formats the active shortcut for `action_id` for tooltips and `Kbd` pills on the host OS.
 pub fn shortcut_display_label(action_id: &str, cx: &App) -> Option<SharedString> {
     let effective = resolve_active_shortcut(action_id, cx)?;
-
     format_shortcut_for_os(&effective, cx.platform_info().os).map(SharedString::from)
 }
 
@@ -627,11 +620,9 @@ pub fn tooltip_for_action(
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     move |_window, cx| {
         let mut view = TooltipView::new(label.clone());
-
         if let Some(key) = shortcut_display_label(action_id, cx) {
             view = view.shortcut(key);
         }
-
         cx.new(|_| view).into()
     }
 }
@@ -661,7 +652,6 @@ pub fn find_shortcut_conflicts(
         let canonical = Keystroke::parse_with_os(&effective, os)
             .map(|ks| nmd_ui::format_single_keystroke(&ks, os))
             .unwrap_or(effective);
-
         by_binding.entry(canonical).or_default().push(spec.id);
     }
 
@@ -678,7 +668,6 @@ pub fn find_shortcut_conflicts(
                 .copied()
                 .filter(|&other| other != action_id)
                 .collect();
-
             conflicts.insert(action_id, others);
         }
     }

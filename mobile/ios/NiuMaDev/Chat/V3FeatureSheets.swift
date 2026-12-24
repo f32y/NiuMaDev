@@ -17,9 +17,7 @@ private final class SubagentSheetModel {
 
     func attach(core: MobileCore?, hostId: String, chatId: String, subagentId: String) {
         guard handle == nil, let core else { return }
-
         let observer = SubagentObserverBridge(model: self)
-
         self.bridge = observer
 
         do {
@@ -29,9 +27,7 @@ private final class SubagentSheetModel {
                 subagentId: subagentId,
                 observer: observer
             )
-
             handle = opened
-
             refresh()
         } catch let err as MobileError {
             errorMessage = err.friendlyMessage
@@ -42,26 +38,21 @@ private final class SubagentSheetModel {
 
     func detach() {
         handle?.detach()
-
         handle = nil
         bridge = nil
     }
 
     func refresh() {
         guard let handle else { return }
-
         let json = handle.renderStateJson()
-
         guard let data = json.data(using: .utf8),
               let decoded = try? JSONDecoder().decode(SubagentRenderPayload.self, from: data)
         else { return }
-
         payload = decoded
     }
 
     func loadOlder() {
         guard let handle else { return }
-
         Task.detached(priority: .userInitiated) {
             _ = try? handle.loadOlderPage()
         }
@@ -69,7 +60,6 @@ private final class SubagentSheetModel {
 
     func stop() {
         guard let handle else { return }
-
         Task.detached(priority: .userInitiated) {
             try? handle.stop()
         }
@@ -105,7 +95,6 @@ struct SubagentSheet: View {
     var body: some View {
         let summary = model.payload?.summary
         let status = summary?.status ?? subagent.status
-
         let canStop = (summary?.canStop ?? subagent.canStop ?? false)
             && (status == "running" || status == "pending")
 
@@ -234,9 +223,7 @@ private final class BackgroundTaskSheetModel {
 
     func attach(core: MobileCore?, hostId: String, chatId: String, taskId: String) {
         guard handle == nil, let core else { return }
-
         let observer = BackgroundTaskObserverBridge(model: self)
-
         self.bridge = observer
 
         do {
@@ -246,9 +233,7 @@ private final class BackgroundTaskSheetModel {
                 taskId: taskId,
                 observer: observer
             )
-
             handle = opened
-
             refreshFromHandle()
         } catch let err as MobileError {
             errorMessage = err.friendlyMessage
@@ -259,26 +244,21 @@ private final class BackgroundTaskSheetModel {
 
     func detach() {
         handle?.detach()
-
         handle = nil
         bridge = nil
     }
 
     func refreshFromHandle() {
         guard let handle else { return }
-
         let json = handle.snapshotJson()
-
         guard let data = json.data(using: .utf8),
               let decoded = try? JSONDecoder().decode(BackgroundTaskOutputSnapshotPayload.self, from: data)
         else { return }
-
         snapshot = decoded
     }
 
     func reload() {
         guard let handle else { return }
-
         Task.detached(priority: .userInitiated) {
             try? handle.refresh()
         }
@@ -286,7 +266,6 @@ private final class BackgroundTaskSheetModel {
 
     func stop() {
         guard let handle else { return }
-
         Task.detached(priority: .userInitiated) {
             try? handle.stop()
         }
@@ -319,7 +298,6 @@ struct BackgroundTaskSheet: View {
     var body: some View {
         let summary = model.snapshot?.summary
         let status = summary?.status ?? task.status
-
         let canStop = (summary?.canStop ?? task.canStop ?? false)
             && (status == "running" || status == "pending")
 
@@ -454,9 +432,7 @@ struct ArtifactSheet: View {
                         Label(artifact.artifactType.capitalized, systemImage: "doc.richtext")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(Theme.accent)
-
                         Spacer()
-
                         StatusBadge(
                             text: artifact.status.replacingOccurrences(of: "_", with: " ").capitalized,
                             color: artifact.status == "awaiting_review" ? Theme.attention : Theme.online
@@ -540,7 +516,6 @@ struct HtmlRenderSheet: View {
                 } else {
                     VStack(spacing: 10) {
                         ProgressView()
-
                         Text(tr("Loading HTML preview..."))
                             .font(.caption)
                             .foregroundStyle(Theme.secondary)
@@ -560,7 +535,6 @@ struct HtmlRenderSheet: View {
             .task(id: renderRef.renderId) {
                 guard let core else {
                     errorMessage = tr("Host is not connected.")
-
                     return
                 }
 
@@ -588,17 +562,13 @@ private struct SandboxedHTMLWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         let prefs = WKWebpagePreferences()
-
         prefs.allowsContentJavaScript = true
         config.defaultWebpagePreferences = prefs
         config.websiteDataStore = .nonPersistent()
-
         let webView = WKWebView(frame: .zero, configuration: config)
-
         webView.navigationDelegate = context.coordinator
         webView.isOpaque = false
         webView.backgroundColor = .clear
-
         webView.loadHTMLString(injectSandboxCSP(into: html), baseURL: nil)
 
         return webView
@@ -614,9 +584,7 @@ private struct SandboxedHTMLWebView: UIViewRepresentable {
 
         if let headRange = rawHtml.range(of: "<head>", options: .caseInsensitive) {
             var copy = rawHtml
-
             copy.insert(contentsOf: cspTag, at: headRange.upperBound)
-
             return copy
         }
 

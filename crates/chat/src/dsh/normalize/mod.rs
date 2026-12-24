@@ -105,15 +105,12 @@ pub fn extract_dsh_assistant_usage_metrics(data: &Value) -> Option<TurnUsageMetr
         let Some(item_obj) = item.as_object() else {
             continue;
         };
-
         if item_obj.get("type").and_then(Value::as_str) != Some("chunk") {
             continue;
         }
-
         let Some(chunk) = item_obj.get("chunk").and_then(Value::as_object) else {
             continue;
         };
-
         if chunk.get("type").and_then(Value::as_str) == Some("usage")
             && let Some(sample) = chunk.get("usage").and_then(parse_dsh_token_usage_sample)
         {
@@ -130,7 +127,6 @@ pub fn extract_dsh_assistant_event_usage_metrics(
     event: &serde_json::Map<String, Value>,
 ) -> Option<TurnUsageMetricsSample> {
     let data = event.get("data")?;
-
     let mut sample = extract_dsh_assistant_usage_metrics(data)?;
 
     if let Some(completed_ms) = json_u64(event.get("time"))
@@ -187,7 +183,6 @@ pub fn extract_dsh_assistant_stream_first_token_time(stream: &[Value]) -> Option
                 {
                     return Some(time0);
                 }
-
                 if let Some(time) = first_packed_run_token_time(obj, "args") {
                     return Some(time);
                 }
@@ -204,9 +199,7 @@ fn first_packed_run_token_time(
     fragments_key: &str,
 ) -> Option<u64> {
     let fragments = obj.get(fragments_key).and_then(Value::as_array)?;
-
     let mut time = json_u64(obj.get("time0"))?;
-
     let dt = obj.get("dt").and_then(Value::as_array);
 
     for (index, fragment) in fragments.iter().enumerate() {
@@ -214,7 +207,6 @@ fn first_packed_run_token_time(
             let delta = dt
                 .and_then(|arr| arr.get(index - 1))
                 .and_then(|val| json_u64(Some(val)))?;
-
             time = time.saturating_add(delta);
         }
 
@@ -241,7 +233,6 @@ pub fn normalize_dsh_token_usage_projection(raw: &Value) -> Option<TurnUsageMetr
     let uncached_input = json_u64(obj.get("uncachedInputTokens"))?;
     let cache_read = json_u64(obj.get("cacheReadTokens")).unwrap_or(0);
     let cache_write = json_u64(obj.get("cacheWriteTokens")).unwrap_or(0);
-
     let total_input_tokens = uncached_input
         .saturating_add(cache_read)
         .saturating_add(cache_write);
@@ -286,7 +277,6 @@ fn parse_dsh_token_usage_sample(raw: &Value) -> Option<TurnUsageMetricsSample> {
     let output_tokens = json_u64(obj.get("outputTokens"))?;
     let cached_read_tokens = json_u64(obj.get("cacheReadTokens"));
     let cache_write_tokens = json_u64(obj.get("cacheWriteTokens"));
-
     let total_input_tokens = input_tokens
         .saturating_add(cached_read_tokens.unwrap_or(0))
         .saturating_add(cache_write_tokens.unwrap_or(0));
@@ -322,7 +312,6 @@ pub fn normalize_dsh_token_usage_breakdown(raw: &Value) -> Option<TokenUsageBrea
         .unwrap_or(0)
         .saturating_add(cache_read.unwrap_or(0))
         .saturating_add(cache_write.unwrap_or(0));
-
     let total_tokens = input_total.saturating_add(output.unwrap_or(0));
 
     Some(TokenUsageBreakdown {
@@ -421,12 +410,10 @@ pub fn build_dsh_context_usage(
 
 pub fn normalize_dsh_context_pressure(raw: &Value) -> Option<ContextUsage> {
     let obj = raw.as_object()?;
-
     let used = obj
         .get("projectedTokens")
         .or_else(|| obj.get("pressureTokens"))
         .and_then(Value::as_f64)?;
-
     let window = obj.get("contextWindow").and_then(Value::as_f64)?;
 
     if !used.is_finite() || !window.is_finite() || window <= 0.0 {
@@ -503,7 +490,6 @@ pub fn normalize_dsh_commands_and_skills(
             let Some(obj) = entry.as_object() else {
                 continue;
             };
-
             let Some(name) = obj
                 .get("name")
                 .and_then(Value::as_str)
@@ -512,7 +498,6 @@ pub fn normalize_dsh_commands_and_skills(
             else {
                 continue;
             };
-
             if !seen.insert(name.to_ascii_lowercase()) {
                 continue;
             }
@@ -563,7 +548,6 @@ pub fn extract_dsh_session_title(projections: &Value) -> Option<String> {
     {
         return Some(title.to_string());
     }
-
     if let Some(title) = obj
         .get("sessionTitle")
         .and_then(Value::as_object)
@@ -594,7 +578,6 @@ pub fn extract_assistant_stream_record_updates(records: &[Value]) -> Vec<ClientE
             Some("text-chunks") => {
                 if let Some(texts) = obj.get("texts").and_then(Value::as_array) {
                     let combined: String = texts.iter().filter_map(Value::as_str).collect();
-
                     if !combined.is_empty() {
                         updates.push(ClientEvent::AssistantTextDelta { delta: combined });
                     }
@@ -603,7 +586,6 @@ pub fn extract_assistant_stream_record_updates(records: &[Value]) -> Vec<ClientE
             Some("reasoning-chunks") => {
                 if let Some(texts) = obj.get("texts").and_then(Value::as_array) {
                     let combined: String = texts.iter().filter_map(Value::as_str).collect();
-
                     if !combined.is_empty() {
                         updates.push(ClientEvent::ThoughtTextDelta { delta: combined });
                     }
@@ -741,7 +723,6 @@ pub fn normalize_dsh_job_view(raw: &Value) -> Option<BackgroundTask> {
 
 pub fn is_dsh_auth_error(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
-
     lower.contains("unauthorized")
         || lower.contains("invalid api key")
         || lower.contains("deepseek_api_key")
@@ -762,7 +743,6 @@ mod tests {
             "outputTokens": 2_500
         }))
         .expect("dsh breakdown");
-
         assert_eq!(breakdown.total_tokens, 17_500);
         assert_eq!(breakdown.input_tokens, Some(15_000));
         assert_eq!(breakdown.cache_read_input_tokens, Some(10_000));
@@ -771,7 +751,6 @@ mod tests {
 
         let usage = build_dsh_context_usage(Some(24_000), Some(128_000), Some(breakdown))
             .expect("dsh context usage");
-
         assert_eq!(usage.used_tokens, 24_000);
         assert_eq!(usage.window_tokens, 128_000);
         assert_eq!(usage.current, Some(TokenUsageBreakdown::total_only(24_000)));
@@ -792,7 +771,6 @@ mod tests {
             Some(128_000),
         )
         .expect("dsh composition");
-
         assert_eq!(composition.used_tokens, 20_000);
         assert_eq!(composition.max_tokens, Some(128_000));
         assert_eq!(composition.segments.len(), 3);

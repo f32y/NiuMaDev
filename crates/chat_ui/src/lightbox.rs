@@ -156,16 +156,12 @@ impl ImageLightboxView {
 
         self.zoom_reraster_task = None;
         self.mermaid_zoom_epoch = self.mermaid_zoom_epoch.wrapping_add(1);
-
         let target_index = request.initial_index.min(request.images.len() - 1);
-
         self.images = request.images;
         self.current_index = target_index;
         self.open = true;
-
         self.reset_viewport();
         self.begin_load_current(cx);
-
         cx.notify();
     }
 
@@ -178,10 +174,8 @@ impl ImageLightboxView {
 
         self.release_loaded_gpu_texture(cx);
         self.images.clear();
-
         self.current_index = 0;
         self.open = true;
-
         self.reset_viewport();
 
         self.loaded = LightboxLoadState::Mermaid(MermaidLightboxState {
@@ -220,9 +214,7 @@ impl ImageLightboxView {
 
         self.release_loaded_gpu_texture(cx);
         self.images.clear();
-
         self.current_index = 0;
-
         self.reset_viewport();
     }
 
@@ -281,10 +273,8 @@ impl ImageLightboxView {
         }
 
         self.current_index = index;
-
         self.reset_viewport();
         self.begin_load_current(cx);
-
         cx.notify();
     }
 
@@ -302,7 +292,6 @@ impl ImageLightboxView {
 
     pub fn zoom_in(&mut self, cx: &mut Context<Self>) {
         let next = (self.scale * LIGHTBOX_ZOOM_STEP).clamp(LIGHTBOX_MIN_SCALE, self.max_scale());
-
         if self.apply_zoom_at(next, None, cx) {
             cx.notify();
         }
@@ -310,7 +299,6 @@ impl ImageLightboxView {
 
     pub fn zoom_out(&mut self, cx: &mut Context<Self>) {
         let next = (self.scale / LIGHTBOX_ZOOM_STEP).clamp(LIGHTBOX_MIN_SCALE, self.max_scale());
-
         if self.apply_zoom_at(next, None, cx) {
             cx.notify();
         }
@@ -327,7 +315,6 @@ impl ImageLightboxView {
 
         self.reset_viewport();
         self.schedule_mermaid_reraster(cx);
-
         cx.notify();
     }
 
@@ -355,17 +342,14 @@ impl ImageLightboxView {
     fn schedule_mermaid_reraster(&mut self, cx: &mut Context<Self>) {
         let LightboxLoadState::Mermaid(state) = &self.loaded else {
             self.zoom_reraster_task = None;
-
             return;
         };
 
         let desired = desired_mermaid_raster_tier(self.scale);
-
         self.mermaid_zoom_epoch = self.mermaid_zoom_epoch.wrapping_add(1);
 
         if (desired - state.raster_tier).abs() < 0.01 {
             self.zoom_reraster_task = None;
-
             return;
         }
 
@@ -400,7 +384,6 @@ impl ImageLightboxView {
                     if let Ok(image) = result {
                         cx.drop_image(image, None);
                     }
-
                     return;
                 }
 
@@ -410,7 +393,6 @@ impl ImageLightboxView {
                     if let LightboxLoadState::Mermaid(state) = &mut view.loaded {
                         let prev_image = mem::replace(&mut state.current_image, next_image);
                         let prev_owned = mem::replace(&mut state.owns_current_texture, true);
-
                         state.raster_tier = desired;
 
                         if prev_owned {
@@ -424,7 +406,6 @@ impl ImageLightboxView {
                 }
             });
         });
-
         self.zoom_reraster_task = Some(task);
     }
 
@@ -436,12 +417,10 @@ impl ImageLightboxView {
         };
 
         self.load_epoch = self.load_epoch.wrapping_add(1);
-
         let epoch = self.load_epoch;
         let loader = self.loader.clone();
         let svg_renderer = cx.svg_renderer();
         let bg = cx.background_executor().clone();
-
         self.loaded = LightboxLoadState::Loading;
 
         let task = cx.spawn(async move |this, cx| {
@@ -456,7 +435,6 @@ impl ImageLightboxView {
                     if let Ok(asset) = result {
                         cx.drop_image(asset.render_image, None);
                     }
-
                     return;
                 }
 
@@ -470,11 +448,9 @@ impl ImageLightboxView {
                 }
 
                 view.load_task = None;
-
                 cx.notify();
             });
         });
-
         self.load_task = Some(task);
     }
 
@@ -546,7 +522,6 @@ impl ImageLightboxView {
         self.dragging = true;
         self.drag_start = event.position;
         self.drag_origin_offset = (self.offset_x, self.offset_y);
-
         cx.notify();
     }
 
@@ -557,9 +532,7 @@ impl ImageLightboxView {
 
         if event.pressed_button != Some(MouseButton::Left) {
             self.dragging = false;
-
             cx.notify();
-
             return;
         }
 
@@ -572,7 +545,6 @@ impl ImageLightboxView {
         if (next_x - self.offset_x).abs() >= 0.5 || (next_y - self.offset_y).abs() >= 0.5 {
             self.offset_x = next_x;
             self.offset_y = next_y;
-
             cx.notify();
         }
     }
@@ -580,7 +552,6 @@ impl ImageLightboxView {
     fn handle_stage_mouse_up(&mut self, cx: &mut Context<Self>) {
         if self.dragging {
             self.dragging = false;
-
             cx.notify();
         }
     }
@@ -591,7 +562,6 @@ impl ImageLightboxView {
         match key {
             "escape" => {
                 cx.stop_propagation();
-
                 cx.emit(ImageLightboxEvent::Close);
             }
             "left" => {
@@ -621,7 +591,6 @@ impl ImageLightboxView {
     fn copy_mermaid_source(&self, cx: &mut Context<Self>) {
         if let LightboxLoadState::Mermaid(state) = &self.loaded {
             cx.write_to_clipboard(ClipboardItem::new_string(state.source.to_string()));
-
             cx.emit(ImageLightboxEvent::SourceCopied);
         }
     }
@@ -671,7 +640,6 @@ impl ImageLightboxView {
         if let LightboxLoadState::Mermaid(state) = &self.loaded {
             let current_image = Arc::clone(&state.current_image);
             let background_rgba = state.background_rgba;
-
             let suggested_name = format!(
                 "{}.png",
                 sanitize_filename_component(state.title.as_ref(), "diagram")
@@ -746,7 +714,6 @@ impl Render for ImageLightboxView {
             LightboxLoadState::Ready(asset) => {
                 let dims = format!("{}×{}", asset.natural_width, asset.natural_height);
                 let size_str = format_byte_size(asset.byte_length);
-
                 Some(SharedString::from(format!("{dims} · {size_str}")))
             }
             LightboxLoadState::Mermaid(state) => Some(SharedString::from(format!(
@@ -757,15 +724,12 @@ impl Render for ImageLightboxView {
         };
 
         let is_mermaid = self.is_mermaid();
-
         let reveal_available = matches!(
             &self.loaded,
             LightboxLoadState::Ready(asset) if asset.reveal_path.is_some()
         );
-
         let zoom_pct = format!("{}%", (self.scale * 100.0).round() as u32);
         let hover_bg = theme.bg_control_hover;
-
         let mut left_header = div().flex().items_center().gap(px(8.0)).min_w_0().flex_1();
 
         if total_images > 1 {
@@ -1168,7 +1132,6 @@ impl Render for ImageLightboxView {
                     MouseButton::Left,
                     cx.listener(|_this, _event, _window, cx| {
                         cx.stop_propagation();
-
                         cx.emit(ImageLightboxEvent::Close);
                     }),
                 )
@@ -1199,7 +1162,6 @@ fn render_toolbar_icon_btn(
     if let Some(sel) = debug_selector {
         wrap = wrap.debug_selector(move || sel.to_string());
     }
-
     if let Some(tip) = tooltip {
         wrap = wrap.tooltip(tooltip_text(tip));
     }
@@ -1270,7 +1232,6 @@ pub fn compute_cursor_centered_offset(
     let Some(cursor) = cursor_pos else {
         return (current_offset.0 * ratio, current_offset.1 * ratio);
     };
-
     if f32::from(bounds.size.width) <= 0.0 || f32::from(bounds.size.height) <= 0.0 {
         return (current_offset.0 * ratio, current_offset.1 * ratio);
     }
@@ -1282,7 +1243,6 @@ pub fn compute_cursor_centered_offset(
 
     let next_x = rel_x - (rel_x - current_offset.0) * ratio;
     let next_y = rel_y - (rel_y - current_offset.1) * ratio;
-
     (next_x, next_y)
 }
 
@@ -1297,11 +1257,9 @@ fn render_lightbox_stage_image(
 ) -> AnyElement {
     let nat_w = natural_width.max(1) as f32;
     let nat_h = natural_height.max(1) as f32;
-
     let fit_scale = ((vp_w - 24.0).max(64.0) / nat_w)
         .min((vp_h - 24.0).max(64.0) / nat_h)
         .min(1.0);
-
     let draw_w = (nat_w * fit_scale * scale).max(24.0);
     let draw_h = (nat_h * fit_scale * scale).max(24.0);
     let left = (vp_w - draw_w) * 0.5 + offset.0;

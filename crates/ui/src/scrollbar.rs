@@ -111,10 +111,8 @@ impl ScrollbarState {
             cx.background_executor()
                 .timer(AUTO_HIDE_FADE_FRAME_INTERVAL)
                 .await;
-
             let _ = this.update(cx, |state, cx| {
                 state.fade_task = None;
-
                 App::notify(cx, view_id);
             });
         }));
@@ -128,7 +126,6 @@ impl ScrollbarState {
 
     fn schedule_auto_hide(&mut self, delay: Duration, view_id: EntityId, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
-
         self.revealed_until_timeout = true;
         self.hide_deadline = Some(now + delay);
 
@@ -151,7 +148,6 @@ impl ScrollbarState {
 
                                 if !state.hovered && state.drag_grab_offset.is_none() {
                                     state.revealed_until_timeout = false;
-
                                     App::notify(cx, view_id);
                                 }
 
@@ -193,9 +189,7 @@ impl ScrollbarState {
     fn reset_when_unscrollable(&mut self, auto_hide: bool) {
         self.hovered = false;
         self.drag_grab_offset = None;
-
         self.cancel_auto_hide();
-
         self.fade_task = None;
         self.fade_progress = if auto_hide { 0.0 } else { 1.0 };
         self.last_frame_at = None;
@@ -206,14 +200,12 @@ impl ScrollbarState {
         if reduce_motion {
             self.fade_progress = target;
             self.last_frame_at = None;
-
             return (target, false);
         }
 
         if (self.fade_progress - target).abs() <= 0.001 {
             self.fade_progress = target;
             self.last_frame_at = None;
-
             return (target, false);
         }
 
@@ -242,7 +234,6 @@ impl ScrollbarState {
 
         let p = self.fade_progress.clamp(0.0, 1.0);
         let eased = p * p * (3.0 - 2.0 * p);
-
         (eased, animating)
     }
 }
@@ -285,7 +276,6 @@ fn compute_thumb_metrics(
     };
 
     let scrollable_track = (track_extent - thumb_length).max(0.0);
-
     Some(ThumbMetrics {
         thumb_length,
         scrollable_track,
@@ -356,7 +346,6 @@ impl ScrollTarget {
                 if list.is_following_tail() || list.is_scrolled_to_end().unwrap_or(false) {
                     return max_scroll;
                 }
-
                 (-f32::from(list.scroll_px_offset_for_scrollbar().y)).clamp(0.0, max_scroll)
             }
             (Self::List(_), ScrollbarAxis::Horizontal) => 0.0,
@@ -400,12 +389,10 @@ impl ScrollTarget {
         match (self, axis) {
             (Self::Handle(handle), ScrollbarAxis::Vertical) => {
                 let current_x = handle.offset().x;
-
                 handle.set_offset(point(current_x, px(-scroll)));
             }
             (Self::Handle(handle), ScrollbarAxis::Horizontal) => {
                 let current_y = handle.offset().y;
-
                 handle.set_offset(point(px(-scroll), current_y));
             }
             (Self::List(list), ScrollbarAxis::Vertical) => {
@@ -541,7 +528,6 @@ impl Scrollbar {
     /// Overrides the idle, hover, and active thumb colors (for surfaces with an independent palette).
     pub fn thumb_colors(mut self, idle: Hsla, hover: Hsla, active: Hsla) -> Self {
         self.thumb_colors = Some((idle, hover, active));
-
         self
     }
 
@@ -549,14 +535,12 @@ impl Scrollbar {
     /// `ScrollTarget::Custom` scrollbar.
     pub fn scroll_viewport_bounds(mut self, bounds: Bounds<Pixels>) -> Self {
         self.scroll_viewport_bounds = Some(bounds);
-
         self
     }
 
     /// Assigns an explicit `ElementId` for scrollbars mounted inside dynamic loops.
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
         self.id = Some(id.into());
-
         self
     }
 
@@ -565,7 +549,6 @@ impl Scrollbar {
     /// `set_offset_from_scrollbar` includes it.
     pub fn list_vertical_padding(mut self, padding: Pixels) -> Self {
         self.list_vertical_padding = f32::from(padding).max(0.0);
-
         self
     }
 
@@ -574,16 +557,13 @@ impl Scrollbar {
         self.track_hit_width = THIN_TRACK_HIT_WIDTH;
         self.thumb_width = THIN_THUMB_WIDTH;
         self.thumb_edge_inset = THIN_THUMB_EDGE_INSET;
-
         self
     }
 
     /// Overrides the distance between the thumb and the outer track edge (clamped within the hit track).
     pub fn thumb_edge_inset(mut self, inset: Pixels) -> Self {
         let max_inset = (self.track_hit_width - self.thumb_width).max(0.0);
-
         self.thumb_edge_inset = f32::from(inset).clamp(0.0, max_inset);
-
         self
     }
 
@@ -591,7 +571,6 @@ impl Scrollbar {
     /// out after `delay` of inactivity.
     pub fn auto_hide(mut self, delay: Duration) -> Self {
         self.auto_hide_delay = Some(delay);
-
         self
     }
 
@@ -601,7 +580,6 @@ impl Scrollbar {
     /// the thumb is already visible or fading out.
     pub fn reveal_on_hover(mut self, reveal: bool) -> Self {
         self.reveal_on_hover = reveal;
-
         self
     }
 
@@ -609,7 +587,6 @@ impl Scrollbar {
     /// allowing the scrollbar itself to live in an isolated sibling `PaneSlot` view.
     pub fn notify_scroll_target(mut self, view_id: EntityId) -> Self {
         self.scroll_notify_view = Some(view_id);
-
         self
     }
 
@@ -620,7 +597,6 @@ impl Scrollbar {
         handler: impl Fn(bool, EntityId, &mut App) + 'static,
     ) -> Self {
         self.on_overflow_change = Some(Box::new(handler));
-
         self
     }
 }
@@ -719,11 +695,9 @@ impl RenderOnce for Scrollbar {
         let axis = self.axis;
 
         let state_id = self.id.unwrap_or(ElementId::CodeLocation(*self.caller));
-
         let state = window.use_keyed_state(state_id, cx, |_, _| {
             ScrollbarState::new(auto_hide_delay.is_some())
         });
-
         let target = self.target;
         let list_vertical_padding = self.list_vertical_padding;
 
@@ -737,7 +711,6 @@ impl RenderOnce for Scrollbar {
                 if let Some(handler) = &on_overflow_change {
                     handler(is_overflowing, current_view, cx);
                 }
-
                 if !is_overflowing {
                     if state
                         .read(cx)
@@ -812,7 +785,6 @@ impl RenderOnce for Scrollbar {
                         }
 
                         s.last_sample = Some(sample);
-
                         let is_dragging = s.drag_grab_offset.is_some();
                         let is_hovered = s.hovered;
 
@@ -835,7 +807,6 @@ impl RenderOnce for Scrollbar {
                     })
                 } else {
                     let s = state.read(cx);
-
                     (
                         s.drag_grab_offset.is_some(),
                         s.hovered || hitbox.is_hovered(window),
@@ -878,7 +849,6 @@ impl RenderOnce for Scrollbar {
 
                         let rel = (desired_thumb_start - (f32::from(track_start) + offset_axis))
                             .clamp(0.0, scrollable_track);
-
                         let ratio = rel / scrollable_track;
                         let next_scroll = ratio * max_scroll;
                         let prev_scroll = target.current_scroll(axis, max_scroll);
@@ -888,7 +858,6 @@ impl RenderOnce for Scrollbar {
                         }
 
                         target.set_scroll(axis, next_scroll, cx);
-
                         cx.notify(current_view);
 
                         if let Some(target_view) = scroll_notify_view
@@ -903,7 +872,6 @@ impl RenderOnce for Scrollbar {
 
                 if let Some(delay) = auto_hide_delay {
                     let state_scroll = state.clone();
-
                     let viewport_bounds =
                         scroll_viewport_override.unwrap_or_else(|| target.viewport_bounds(bounds));
 
@@ -925,7 +893,6 @@ impl RenderOnce for Scrollbar {
 
                                 let needs_fade =
                                     s.fade_progress < 0.999 || !s.revealed_until_timeout;
-
                                 s.schedule_auto_hide(delay, current_view, cx);
 
                                 needs_fade
@@ -957,7 +924,6 @@ impl RenderOnce for Scrollbar {
                         cx.stop_propagation();
 
                         target_down.drag_started();
-
                         let offset_axis = axis.point_coord(offset);
                         let event_pos = axis.point_coord(event.position);
                         let translated_start = axis.bounds_start(thumb_bounds) + offset_axis;
@@ -968,9 +934,7 @@ impl RenderOnce for Scrollbar {
 
                             state_down.update(cx, |s, _| {
                                 s.hovered = true;
-
                                 s.cancel_auto_hide();
-
                                 s.drag_grab_offset = Some(grab);
                             });
 
@@ -980,9 +944,7 @@ impl RenderOnce for Scrollbar {
 
                             state_down.update(cx, |s, _| {
                                 s.hovered = true;
-
                                 s.cancel_auto_hide();
-
                                 s.drag_grab_offset = Some(px(thumb_length_f32 * 0.5));
                             });
 
@@ -1009,9 +971,7 @@ impl RenderOnce for Scrollbar {
                             let event_pos = axis.point_coord(event.position);
                             let offset_axis = axis.point_coord(offset);
                             let desired_start = f32::from(event_pos - grab_offset);
-
                             scroll_move(desired_start, f32::from(offset_axis), cx);
-
                             return;
                         }
 
@@ -1019,7 +979,6 @@ impl RenderOnce for Scrollbar {
 
                         let (was_hovered, is_visible) = {
                             let s = state_move.read(cx);
-
                             (s.hovered, s.is_visible())
                         };
 
@@ -1084,7 +1043,6 @@ impl RenderOnce for Scrollbar {
                             && state_up.read(cx).drag_grab_offset.is_some()
                         {
                             target_up.drag_ended();
-
                             let over = hitbox_up.is_hovered(window);
 
                             state_up.update(cx, |s, cx| {
@@ -1151,7 +1109,6 @@ mod tests {
     fn compute_thumb_metrics_clamps_narrow_track_below_min_thumb_without_panicking() {
         // Track extent = 20 - 8 = 12 < MIN_THUMB_LENGTH (28). Must clamp safely to track extent.
         let metrics = compute_thumb_metrics(20.0, 20.0, 500.0).expect("narrow track metrics");
-
         assert_eq!(metrics.thumb_length, 12.0);
         assert_eq!(metrics.scrollable_track, 0.0);
     }
@@ -1159,12 +1116,9 @@ mod tests {
     #[test]
     fn compute_thumb_metrics_respects_min_thumb_and_proportional_sizing() {
         let tiny_ratio = compute_thumb_metrics(408.0, 400.0, 100_000.0).expect("min thumb");
-
         assert_eq!(tiny_ratio.thumb_length, MIN_THUMB_LENGTH);
         assert_eq!(tiny_ratio.scrollable_track, 400.0 - MIN_THUMB_LENGTH);
-
         let half = compute_thumb_metrics(208.0, 200.0, 200.0).expect("half ratio");
-
         assert!((half.thumb_length - 100.0).abs() < 0.01);
         assert!((half.scrollable_track - 100.0).abs() < 0.01);
     }
@@ -1182,7 +1136,6 @@ mod tests {
             max_scroll: 448.0,
             following_tail: true,
         };
-
         assert!(!is_user_scroll_delta(prev, next));
     }
 
@@ -1199,7 +1152,6 @@ mod tests {
             max_scroll: 400.0,
             following_tail: false,
         };
-
         assert!(is_user_scroll_delta(at_tail, scrolled_up));
 
         let scrolled_more = ScrollSample {
@@ -1207,7 +1159,6 @@ mod tests {
             max_scroll: 400.0,
             following_tail: false,
         };
-
         assert!(is_user_scroll_delta(scrolled_up, scrolled_more));
     }
 }

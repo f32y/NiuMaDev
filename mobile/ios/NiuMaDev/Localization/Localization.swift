@@ -34,7 +34,6 @@ final class LocalizationStore {
     var language: AppLanguage {
         didSet {
             UserDefaults.standard.set(language.rawValue, forKey: defaultsKey)
-
             reloadBundle()
         }
     }
@@ -43,9 +42,7 @@ final class LocalizationStore {
 
     private init() {
         let saved = UserDefaults.standard.string(forKey: defaultsKey) ?? AppLanguage.system.rawValue
-
         self.language = AppLanguage(rawValue: saved) ?? .system
-
         reloadBundle()
     }
 
@@ -64,7 +61,6 @@ final class LocalizationStore {
         guard let path = Bundle.main.path(forResource: code, ofType: "lproj") else {
             return nil
         }
-
         return Bundle(path: path)
     }
 

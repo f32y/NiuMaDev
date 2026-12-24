@@ -108,7 +108,6 @@ impl RemoteHostService {
                     })?;
 
                 let max_results = limit.unwrap_or(25).clamp(1, 100) as usize;
-
                 let result = rt
                     .file_index()
                     .search(&workspace, &query, max_results)
@@ -123,17 +122,14 @@ impl RemoteHostService {
                     .refresh_provider_quota(provider_id, force)
                     .await
                     .map_err(chat_err)?;
-
                 to_json_value(quotas)
             }
             RemoteCommand::FeedSnapshot => to_json_value(self.build_feed_snapshot().await),
             RemoteCommand::ChatList { workspace_id } => {
                 let mut chats = self.list_remote_chats().await;
-
                 if let Some(ws_id) = workspace_id {
                     chats.retain(|chat| chat.workspace_id == ws_id);
                 }
-
                 to_json_value(chats)
             }
             RemoteCommand::ChatCreate {
@@ -194,14 +190,11 @@ impl RemoteHostService {
                     .await
                     .map_err(chat_err)?
                     .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Chat not found"))?;
-
                 let provider = self.resolve_chat_provider(&record).await?;
-
                 let mcp_servers = rt
                     .effective_mcp_servers(&record.workspace_id)
                     .await
                     .unwrap_or_default();
-
                 rt.begin_resume_chat(&chat_id);
 
                 rt.resume_chat(ResumeChatRequest {
@@ -224,7 +217,6 @@ impl RemoteHostService {
             RemoteCommand::ChatGetCachedView { chat_id, page_size } => {
                 let limit = page_size.unwrap_or(DEFAULT_CHAT_PAGE_SIZE as u32) as usize;
                 let snapshot = self.build_cached_chat_snapshot(&chat_id, limit).await?;
-
                 to_json_value(snapshot)
             }
             RemoteCommand::ChatAttach {
@@ -233,7 +225,6 @@ impl RemoteHostService {
                 page_size,
             } => {
                 let limit = page_size.unwrap_or(DEFAULT_CHAT_PAGE_SIZE as u32) as usize;
-
                 self.inner.unread_chats.lock().remove(&chat_id);
 
                 if let Some(prev) = attached_chats.remove(&chat_id) {
@@ -266,7 +257,6 @@ impl RemoteHostService {
                 };
 
                 let forward_handle = spawn_chat_patch_forwarder(channel.clone(), patch_rx);
-
                 attached_chats.insert(chat_id, forward_handle);
 
                 to_json_value(attach_result)
@@ -277,12 +267,10 @@ impl RemoteHostService {
                 page_size,
             } => {
                 let limit = page_size.unwrap_or(DEFAULT_CHAT_PAGE_SIZE as u32) as usize;
-
                 let page = rt
                     .load_history_page_before(&chat_id, before_index as i64, limit)
                     .await
                     .map_err(chat_err)?;
-
                 let start_index = page.first_seq.unwrap_or(0).max(0) as usize;
                 let end_index = start_index + page.items.len();
 
@@ -304,12 +292,10 @@ impl RemoteHostService {
                 if let Some(handle) = attached_chats.remove(&chat_id) {
                     handle.abort();
                 }
-
                 Ok(json!({ "ok": true }))
             }
             RemoteCommand::ChatOutline { chat_id } => {
                 let outline = rt.outline(&chat_id).await.map_err(chat_err)?;
-
                 to_json_value(outline)
             }
             RemoteCommand::ChatRename { chat_id, title } => {
@@ -318,37 +304,30 @@ impl RemoteHostService {
                     .await
                     .map_err(chat_err)?
                     .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Chat not found"))?;
-
                 Ok(json!({ "title": updated.effective_title() }))
             }
             RemoteCommand::ChatHibernate { chat_id } => {
                 rt.hibernate_chat(&chat_id).await;
-
                 Ok(json!({ "ok": true }))
             }
             RemoteCommand::ChatClose { chat_id } => {
                 rt.close_chat(&chat_id).await;
-
                 Ok(json!({ "ok": true }))
             }
             RemoteCommand::ChatArchive { chat_id } => {
                 rt.archive_chat(&chat_id).await;
                 self.broadcast_chat_summary(&chat_id).await;
-
                 ok_json()
             }
             RemoteCommand::ChatUnarchive { chat_id } => {
                 rt.set_chat_lifecycle(&chat_id, ChatLifecycle::Open)
                     .await
                     .map_err(chat_err)?;
-
                 self.broadcast_chat_summary(&chat_id).await;
-
                 ok_json()
             }
             RemoteCommand::ChatDelete { chat_id } => {
                 let deleted = rt.delete_chat(&chat_id).await.map_err(chat_err)?;
-
                 Ok(json!({ "deleted": deleted }))
             }
             RemoteCommand::ChatFork {
@@ -360,9 +339,7 @@ impl RemoteHostService {
                     .await
                     .map_err(chat_err)?
                     .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Chat not found"))?;
-
                 let provider = self.resolve_chat_provider(&record).await?;
-
                 let mcp_servers = rt
                     .effective_mcp_servers(&record.workspace_id)
                     .await
@@ -398,9 +375,7 @@ impl RemoteHostService {
                     .await
                     .map_err(chat_err)?
                     .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Chat not found"))?;
-
                 let provider = self.resolve_chat_provider(&record).await?;
-
                 let mcp_servers = rt
                     .effective_mcp_servers(&record.workspace_id)
                     .await
@@ -428,7 +403,6 @@ impl RemoteHostService {
             RemoteCommand::ChatMarkRead { chat_id } => {
                 self.inner.unread_chats.lock().remove(&chat_id);
                 self.broadcast_chat_summary(&chat_id).await;
-
                 ok_json()
             }
             RemoteCommand::PromptSubmit {
@@ -456,21 +430,18 @@ impl RemoteHostService {
             }
             RemoteCommand::TurnCancel { chat_id } => {
                 rt.cancel_turn(&chat_id).await.map_err(chat_err)?;
-
                 Ok(json!({ "ok": true }))
             }
             RemoteCommand::QueueSteer { chat_id, item_id } => {
                 rt.steer_queued_prompt(&chat_id, &item_id)
                     .await
                     .map_err(chat_err)?;
-
                 Ok(json!({ "ok": true }))
             }
             RemoteCommand::QueueRemove { chat_id, item_id } => {
                 let removed = rt
                     .remove_queued_prompt(&chat_id, &item_id)
                     .map_err(chat_err)?;
-
                 Ok(json!({ "removed": removed }))
             }
             RemoteCommand::QueueUpdate {
@@ -481,7 +452,6 @@ impl RemoteHostService {
                 let updated = rt
                     .update_queued_prompt(&chat_id, &item_id, text, Vec::new(), Vec::new())
                     .map_err(chat_err)?;
-
                 Ok(json!({ "updated": updated }))
             }
             RemoteCommand::QueueReorder {
@@ -494,9 +464,7 @@ impl RemoteHostService {
                     .and_then(|slots| slots.queued_prompts)
                     .and_then(|list| list.iter().position(|entry| entry.id == item_id))
                     .unwrap_or(target_index as usize);
-
                 let delta = target_index as isize - current_idx as isize;
-
                 let moved = rt
                     .move_queued_prompt(&chat_id, &item_id, delta)
                     .map_err(chat_err)?;
@@ -509,7 +477,6 @@ impl RemoteHostService {
                         .map_err(chat_err)?
                 } else {
                     let _ = rt.clear_queued_prompt_editing(&chat_id);
-
                     true
                 };
 
@@ -517,17 +484,14 @@ impl RemoteHostService {
             }
             RemoteCommand::QueuePause { chat_id } => {
                 rt.pause_queue(&chat_id).map_err(chat_err)?;
-
                 Ok(json!({ "ok": true }))
             }
             RemoteCommand::QueueResume { chat_id } => {
                 rt.resume_queue(&chat_id).map_err(chat_err)?;
-
                 Ok(json!({ "ok": true }))
             }
             RemoteCommand::QueueClear { chat_id } => {
                 rt.clear_queue(&chat_id).map_err(chat_err)?;
-
                 Ok(json!({ "ok": true }))
             }
             RemoteCommand::ConfigSet {
@@ -536,17 +500,14 @@ impl RemoteHostService {
                 value,
             } => {
                 self.ensure_chat_live(&chat_id).await?;
-
                 rt.set_config_option(&chat_id, config_id, value)
                     .await
                     .map_err(chat_err)?;
-
                 Ok(json!({ "ok": true }))
             }
             RemoteCommand::ModeSet { chat_id, mode_id } => {
                 self.ensure_chat_live(&chat_id).await?;
                 rt.set_mode(&chat_id, mode_id).await.map_err(chat_err)?;
-
                 Ok(json!({ "ok": true }))
             }
             RemoteCommand::DraftSet {
@@ -560,7 +521,6 @@ impl RemoteHostService {
                     attachments,
                     references,
                 };
-
                 rt.set_draft(&chat_id, &draft).await.map_err(chat_err)?;
 
                 Ok(json!({ "ok": true }))
@@ -655,7 +615,6 @@ impl RemoteHostService {
                 if let Some(sub_rx) = rt.subscribe_subagent_events(&chat_id) {
                     let handle =
                         spawn_subagent_forwarder(channel.clone(), chat_id, subagent_id, sub_rx);
-
                     attached_subagents.insert(key, handle);
                 }
 
@@ -685,7 +644,6 @@ impl RemoteHostService {
                 if let Some(handle) = attached_subagents.remove(&(chat_id, subagent_id)) {
                     handle.abort();
                 }
-
                 Ok(json!({ "ok": true }))
             }
             RemoteCommand::SubagentStop {
@@ -696,7 +654,6 @@ impl RemoteHostService {
                     .stop_subagent(&chat_id, subagent_id)
                     .await
                     .map_err(chat_err)?;
-
                 to_json_value(outcome)
             }
             RemoteCommand::BackgroundTaskAttach { chat_id, task_id } => {
@@ -722,7 +679,6 @@ impl RemoteHostService {
                         task_id,
                         snapshot.chunks.iter().map(|c| c.text.len()).sum(),
                     );
-
                     attached_bgtasks.insert(key, poll_handle);
                 }
 
@@ -732,7 +688,6 @@ impl RemoteHostService {
                 if let Some(handle) = attached_bgtasks.remove(&(chat_id, task_id)) {
                     handle.abort();
                 }
-
                 Ok(json!({ "ok": true }))
             }
             RemoteCommand::BackgroundTaskStop { chat_id, task_id } => {
@@ -740,7 +695,6 @@ impl RemoteHostService {
                     .stop_background_task(&chat_id, task_id)
                     .await
                     .map_err(chat_err)?;
-
                 to_json_value(outcome)
             }
             RemoteCommand::BlobPutInit {
@@ -825,7 +779,6 @@ impl RemoteHostService {
             }
             RemoteCommand::PushRegister { registration } => {
                 let endpoint = registration.endpoint.trim().to_string();
-
                 let parsed_endpoint = url::Url::parse(&endpoint).map_err(|_| {
                     RemoteError::new(RemoteErrorCode::BadRequest, "Invalid push endpoint URL")
                 })?;
@@ -857,7 +810,6 @@ impl RemoteHostService {
                 }
 
                 let aad = push_key_aad(device_id);
-
                 let enc_key = rt
                     .cipher()
                     .encrypt_bytes_with_aad(&raw_key, aad.as_bytes())
@@ -902,7 +854,6 @@ impl RemoteHostService {
     pub(super) async fn finish_blob_upload(&self, meta: PendingBlobUpload, bytes: Vec<u8>) {
         if bytes.len() as u64 != meta.byte_length {
             warn!("discarded blob upload: byte length mismatch");
-
             return;
         }
 
@@ -945,14 +896,11 @@ impl RemoteHostService {
             .await
             .map_err(chat_err)?
             .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Chat not found"))?;
-
         let provider = self.resolve_chat_provider(&record).await?;
-
         let mcp_servers = rt
             .effective_mcp_servers(&record.workspace_id)
             .await
             .unwrap_or_default();
-
         rt.begin_resume_chat(chat_id);
 
         rt.resume_chat(ResumeChatRequest {

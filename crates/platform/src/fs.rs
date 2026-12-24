@@ -36,15 +36,10 @@ pub fn write_file_atomically(
     }
 
     let counter = ATOMIC_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-
     let mut temp_name = path.as_os_str().to_os_string();
-
     temp_name.push(format!(".tmp.{}.{}", process::id(), counter));
-
     let temp_path = PathBuf::from(temp_name);
-
     let mut open_opts = OpenOptions::new();
-
     open_opts.write(true).create_new(true);
 
     #[cfg(unix)]
@@ -56,17 +51,14 @@ pub fn write_file_atomically(
 
     let write_res = open_opts.open(&temp_path).and_then(|mut file| {
         file.write_all(bytes)?;
-
         if options.sync_all {
             file.sync_all()?;
         }
-
         Ok(())
     });
 
     if let Err(error) = write_res {
         let _ = fs::remove_file(&temp_path);
-
         return Err(error);
     }
 
@@ -76,7 +68,6 @@ pub fn write_file_atomically(
 
             if let Err(retry_error) = fs::rename(&temp_path, path) {
                 let _ = fs::remove_file(&temp_path);
-
                 return Err(if retry_error.kind() == io::ErrorKind::NotFound {
                     error
                 } else {

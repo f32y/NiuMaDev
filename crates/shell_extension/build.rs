@@ -32,12 +32,9 @@ fn main() {
 fn configure_windows_dll() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let def_path = manifest_dir.join("shell_extension.def");
-
     println!("cargo:rustc-link-arg-cdylib=/DEF:{}", def_path.display());
-
     let app_version = resolve_app_version();
     let revision = resolve_crate_revision(&manifest_dir).unwrap_or_else(|| app_version.clone());
-
     embed_version_resource(&app_version, &revision);
 }
 
@@ -104,9 +101,7 @@ BEGIN
 END
 "#
     );
-
     fs::write(&rc_path, rc_content).expect("write generated Windows DLL resource script");
-
     compile(&rc_path, NONE)
         .manifest_required()
         .expect("compile Windows DLL version resources");
@@ -120,7 +115,6 @@ fn parse_numeric_triple(version: &str) -> (u16, u16, u16) {
         .split(['-', '+'])
         .next()
         .unwrap_or("0.0.0");
-
     let mut parts = base.split('.').map(|part| part.parse::<u16>().unwrap_or(0));
 
     (

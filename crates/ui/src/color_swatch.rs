@@ -37,7 +37,6 @@ impl ColorSwatchPill {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_click = Some(Box::new(handler));
-
         self
     }
 }
@@ -45,7 +44,6 @@ impl ColorSwatchPill {
 impl Selectable for ColorSwatchPill {
     fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
-
         self
     }
 }

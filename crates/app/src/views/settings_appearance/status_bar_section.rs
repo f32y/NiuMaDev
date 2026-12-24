@@ -98,7 +98,6 @@ impl StatusBarEditorSection {
             }
 
             last_data_revision = data_rev;
-
             cx.notify();
         });
 
@@ -122,7 +121,6 @@ impl StatusBarEditorSection {
     ) {
         if self.status_bar_drop_target != target {
             self.status_bar_drop_target = target;
-
             cx.notify();
         }
     }
@@ -142,14 +140,11 @@ impl StatusBarEditorSection {
         self.status_bar_active_drag = None;
         self.status_bar_drop_target = None;
         self.status_bar_chip_hit_pos = None;
-
         let current = self.store.read(cx).preferences().status_bar_items.clone();
         let next = apply_status_bar_drop(&current, dragged_id, target_lane, insert_index);
-
         self.store.update(cx, |store, cx| {
             store.set_status_bar_items(next, cx);
         });
-
         cx.notify();
     }
 
@@ -162,10 +157,8 @@ impl StatusBarEditorSection {
         self.status_bar_active_drag = None;
         self.status_bar_drop_target = None;
         self.status_bar_chip_hit_pos = None;
-
         let current = self.store.read(cx).preferences().status_bar_items.clone();
         let next = apply_status_bar_drop(&current, id, target_lane, usize::MAX);
-
         self.store.update(cx, |store, cx| {
             store.set_status_bar_items(next, cx);
         });
@@ -211,7 +204,6 @@ impl StatusBarEditorSection {
                 None
             }
         });
-
         let lane_hovered = active_target.is_some();
 
         let badge = div()
@@ -346,10 +338,8 @@ impl StatusBarEditorSection {
                 let slug = status_bar_item_slug(item_id);
                 let label = status_bar_item_label(item_id, cx);
                 let is_dragging_self = active_drag.is_some_and(|dragged| dragged.id == item_id);
-
                 let show_left_caret =
                     active_target.is_some_and(|target| target.insert_index == idx);
-
                 let show_right_caret = idx + 1 == lane_len
                     && active_target.is_some_and(|target| target.insert_index == lane_len);
 
@@ -398,10 +388,8 @@ impl StatusBarEditorSection {
                     .cursor_grab()
                     .on_drag(drag_payload, move |dragged, _offset, _window, cx| {
                         let dragged_copy = dragged.clone();
-
                         let _ = panel_for_drag.update(cx, |this, cx| {
                             this.status_bar_active_drag = Some(dragged_copy);
-
                             cx.notify();
                         });
 
@@ -600,7 +588,6 @@ fn partition_status_bar_items(
     raw: &[StatusBarItemConfig],
 ) -> (Vec<StatusBarItemId>, Vec<StatusBarItemId>) {
     let normalized = normalize_status_bar_items(raw);
-
     let mut available = Vec::with_capacity(normalized.len());
     let mut active = Vec::with_capacity(normalized.len());
 
@@ -634,11 +621,9 @@ fn apply_status_bar_drop(
 
     let source = if let Some(idx) = active.iter().position(|&id| id == dragged_id) {
         active.remove(idx);
-
         Some((StatusBarLane::Active, idx))
     } else if let Some(idx) = available.iter().position(|&id| id == dragged_id) {
         available.remove(idx);
-
         Some((StatusBarLane::Available, idx))
     } else {
         None
@@ -660,9 +645,7 @@ fn apply_status_bar_drop(
     };
 
     let clamped = adjusted_index.min(target_list.len());
-
     target_list.insert(clamped, dragged_id);
-
     let mut next = Vec::with_capacity(active.len() + available.len());
 
     for id in active {
@@ -693,7 +676,6 @@ mod tests {
             StatusBarLane::Active,
             3,
         );
-
         let (avail, active) = partition_status_bar_items(&moved_forward);
 
         assert!(avail.is_empty());
@@ -714,7 +696,6 @@ mod tests {
             StatusBarLane::Active,
             1,
         );
-
         let (_, active_back) = partition_status_bar_items(&moved_back);
 
         assert_eq!(
@@ -731,10 +712,8 @@ mod tests {
     #[test]
     fn status_bar_drop_moves_between_lanes_and_handles_all_hidden() {
         let initial = create_default_status_bar_items();
-
         let hidden_one =
             apply_status_bar_drop(&initial, StatusBarItemId::Ttft, StatusBarLane::Available, 0);
-
         let (avail, active) = partition_status_bar_items(&hidden_one);
 
         assert_eq!(avail, vec![StatusBarItemId::Ttft]);
@@ -754,7 +733,6 @@ mod tests {
             StatusBarLane::Active,
             usize::MAX,
         );
-
         let (avail, active) = partition_status_bar_items(&restored);
 
         assert!(avail.is_empty());
@@ -782,7 +760,6 @@ mod tests {
         }
 
         let (avail, active) = partition_status_bar_items(&all_hidden);
-
         assert!(active.is_empty());
         assert_eq!(avail.len(), 4);
 
@@ -793,9 +770,7 @@ mod tests {
             StatusBarLane::Available,
             0,
         );
-
         let (avail_after, active_after) = partition_status_bar_items(&reordered_avail);
-
         assert!(active_after.is_empty());
         assert_eq!(avail_after[0], StatusBarItemId::TokensPerSec);
     }

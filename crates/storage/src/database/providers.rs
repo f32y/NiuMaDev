@@ -25,11 +25,9 @@ const PROVIDER_SELECT_COLUMNS: &str = "id, kind, name, icon, accent_color, enabl
 
 fn serialize_provider_options(options: &ProviderOptions) -> Result<String, StorageError> {
     let tagged = serde_json::to_value(options)?;
-
     let config = tagged
         .get("config")
         .ok_or_else(|| StorageError::InvalidInput("missing serialized provider config".into()))?;
-
     Ok(serde_json::to_string(config)?)
 }
 
@@ -38,7 +36,6 @@ fn deserialize_provider_options(
     options_json: &str,
 ) -> Result<ProviderOptions, serde_json::Error> {
     let config: Value = serde_json::from_str(options_json)?;
-
     serde_json::from_value(json!({
         "driver": ty.as_str(),
         "config": config,
@@ -61,7 +58,6 @@ fn decode_provider_row(row: &Row<'_>) -> SqliteResult<Option<ProviderConfig>> {
 
     let Some(ty) = ProviderType::parse(&kind_raw) else {
         warn!(provider_id = %id, kind = %kind_raw, "skipping provider row with unknown kind");
-
         return Ok(None);
     };
 
@@ -69,7 +65,6 @@ fn decode_provider_row(row: &Row<'_>) -> SqliteResult<Option<ProviderConfig>> {
         Ok(options) => options,
         Err(error) => {
             warn!(provider_id = %id, %error, "skipping provider row with invalid options_json");
-
             return Ok(None);
         }
     };
@@ -81,7 +76,6 @@ fn decode_provider_row(row: &Row<'_>) -> SqliteResult<Option<ProviderConfig>> {
             Ok(settings) => Some(settings),
             Err(error) => {
                 warn!(provider_id = %id, %error, "ignoring corrupted providers.models_json");
-
                 None
             }
         }
@@ -92,7 +86,6 @@ fn decode_provider_row(row: &Row<'_>) -> SqliteResult<Option<ProviderConfig>> {
             Ok(ttl) => ttl.normalize(),
             Err(error) => {
                 warn!(provider_id = %id, %error, "ignoring corrupted providers.cache_ttl_json");
-
                 None
             }
         }
@@ -123,9 +116,7 @@ impl DbRead<'_> {
              FROM providers
              WHERE id = ?1"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         let row = statement
             .query_row([provider_id.as_str()], decode_provider_row)
             .optional()?;
@@ -139,7 +130,6 @@ impl DbRead<'_> {
              FROM providers
              ORDER BY sort_order ASC, id ASC"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
 
         let mut rows = statement.query([])?;
@@ -161,7 +151,6 @@ impl DbRead<'_> {
         let mut statement = self.raw().prepare_cached(
             "SELECT models_json FROM provider_model_cache WHERE provider_id = ?1",
         )?;
-
         let raw: Option<String> = statement
             .query_row([provider_id.as_str()], |row| row.get(0))
             .optional()?;
@@ -180,7 +169,6 @@ impl DbRead<'_> {
         let mut statement = self
             .raw()
             .prepare_cached("SELECT provider_id, models_json FROM provider_model_cache")?;
-
         let mut rows = statement.query([])?;
         let mut caches = BTreeMap::new();
 
@@ -204,7 +192,6 @@ impl DbRead<'_> {
         let mut statement = self
             .raw()
             .prepare_cached("SELECT value_json FROM app_state WHERE key = ?1")?;
-
         let raw: Option<String> = statement
             .query_row([GLOBAL_ENV_STATE_KEY], |row| row.get(0))
             .optional()?;
@@ -220,12 +207,9 @@ impl DbRead<'_> {
 
         for provider in &mut providers {
             let secrets = self.list_provider_secrets(&provider.id)?;
-
             provider.env = redact_env_vars_for_client(&provider.env, &secrets);
-
             let redacted_api =
                 redact_custom_api_for_client(provider.options.custom_api(), &secrets);
-
             provider.options.set_custom_api(redacted_api);
         }
 
@@ -235,7 +219,6 @@ impl DbRead<'_> {
     pub fn get_global_env_redacted(&self) -> Result<Vec<ProviderEnvVar>, StorageError> {
         let env = self.get_global_env()?;
         let secrets = self.list_global_secrets()?;
-
         Ok(redact_env_vars_for_client(&env, &secrets))
     }
 
@@ -263,10 +246,8 @@ impl DbRead<'_> {
         let scope = SecretScope::Provider(provider.id.as_str());
 
         let env_vars = resolve_stored_env_vars(scope, &provider.env, &secrets, cipher);
-
         let custom_api_key =
             resolve_stored_custom_api_key(scope, provider.options.custom_api(), &secrets, cipher);
-
         let custom_api_secret_stored = secrets.contains_key(PROVIDER_CUSTOM_API_KEY_SECRET_NAME);
 
         Ok(ResolvedProviderSecrets {
@@ -280,14 +261,12 @@ impl DbRead<'_> {
         let mut statement = self
             .raw()
             .prepare_cached("SELECT env_name, ciphertext FROM global_secrets")?;
-
         let mut rows = statement.query([])?;
         let mut secrets = BTreeMap::new();
 
         while let Some(row) = rows.next()? {
             let env_name: String = row.get(0)?;
             let ciphertext: Vec<u8> = row.get(1)?;
-
             secrets.insert(env_name, ciphertext);
         }
 
@@ -301,14 +280,12 @@ impl DbRead<'_> {
         let mut statement = self.raw().prepare_cached(
             "SELECT env_name, ciphertext FROM provider_secrets WHERE provider_id = ?1",
         )?;
-
         let mut rows = statement.query([provider_id.as_str()])?;
         let mut secrets = BTreeMap::new();
 
         while let Some(row) = rows.next()? {
             let env_name: String = row.get(0)?;
             let ciphertext: Vec<u8> = row.get(1)?;
-
             secrets.insert(env_name, ciphertext);
         }
 
@@ -381,9 +358,7 @@ impl DbWrite<'_> {
         let mut statement = self
             .raw()
             .prepare_cached("DELETE FROM providers WHERE id = ?1")?;
-
         let changes = statement.execute([provider_id.as_str()])?;
-
         Ok(changes > 0)
     }
 
@@ -431,7 +406,6 @@ impl DbWrite<'_> {
     ) -> Result<SavedProviderSecrets, StorageError> {
         let existing_secrets = self.read().list_provider_secrets(&submitted.id)?;
         let scope = SecretScope::Provider(submitted.id.as_str());
-
         let mut prepared =
             prepare_env_vars_for_storage(scope, &submitted.env, &existing_secrets, cipher)?;
 
@@ -444,28 +418,20 @@ impl DbWrite<'_> {
         )?;
 
         let mut sanitized = submitted.clone();
-
         sanitized.env = prepared.sanitized_env;
-
         sanitized.options.set_custom_api(sanitized_api);
 
         let secrets_changed = prepared.encrypted_secrets != existing_secrets;
-
         self.transaction(|tx| {
             tx.upsert_provider(&sanitized, updated_at_ms)?;
-
             tx.replace_provider_secrets(&submitted.id, &prepared.encrypted_secrets, updated_at_ms)
         })?;
-
         let mut redacted = sanitized.clone();
-
         redacted.env = redact_env_vars_for_client(&redacted.env, &prepared.encrypted_secrets);
-
         let redacted_api = redact_custom_api_for_client(
             redacted.options.custom_api(),
             &prepared.encrypted_secrets,
         );
-
         redacted.options.set_custom_api(redacted_api);
 
         Ok(SavedProviderSecrets {
@@ -494,7 +460,6 @@ impl DbWrite<'_> {
 
         self.transaction(|tx| {
             tx.set_global_env(&prepared.sanitized_env, updated_at_ms)?;
-
             tx.replace_global_secrets(&prepared.encrypted_secrets, updated_at_ms)
         })?;
 
@@ -513,7 +478,6 @@ impl DbWrite<'_> {
     ) -> Result<(), StorageError> {
         self.transaction(|tx| {
             tx.upsert_provider(provider, updated_at_ms)?;
-
             tx.delete_provider_secrets(&provider.id)
         })
     }
@@ -536,7 +500,6 @@ impl DbWrite<'_> {
                 "INSERT INTO global_secrets (env_name, ciphertext, updated_at_ms)
                  VALUES (?1, ?2, ?3)",
             )?;
-
             let updated_at = u64_to_i64(updated_at_ms);
 
             for (env_name, ciphertext) in secrets {
@@ -557,7 +520,6 @@ impl DbWrite<'_> {
             let mut delete_stmt = tx
                 .raw()
                 .prepare_cached("DELETE FROM provider_secrets WHERE provider_id = ?1")?;
-
             delete_stmt.execute([provider_id.as_str()])?;
 
             if secrets.is_empty() {
@@ -568,7 +530,6 @@ impl DbWrite<'_> {
                 "INSERT INTO provider_secrets (provider_id, env_name, ciphertext, updated_at_ms)
                  VALUES (?1, ?2, ?3, ?4)",
             )?;
-
             let updated_at = u64_to_i64(updated_at_ms);
 
             for (env_name, ciphertext) in secrets {
@@ -591,9 +552,7 @@ impl DbWrite<'_> {
         let mut statement = self
             .raw()
             .prepare_cached("DELETE FROM provider_secrets WHERE provider_id = ?1")?;
-
         statement.execute([provider_id.as_str()])?;
-
         Ok(())
     }
 }

@@ -39,16 +39,12 @@ pub async fn start_runtime_env(
 ) -> ChatTestEnv {
     let temp = TempDir::new().expect("temp dir");
     let workspace_dir = temp.path().join("workspace");
-
     fs::create_dir_all(&workspace_dir).expect("create workspace");
-
     let db = Database::open(temp.path().join("nmd.sqlite")).expect("open sqlite");
 
     let blobs = Arc::new(BlobStore::open(temp.path().join("blobs")).expect("open blobs"));
-
     let html_renders =
         Arc::new(HtmlRenderStore::open(temp.path().join("html-renders")).expect("open renders"));
-
     let workspace_id = WorkspaceId::from(workspace_id);
     let seed_provider_owned = seed_provider.cloned();
 
@@ -71,17 +67,14 @@ pub async fn start_runtime_env(
         if let Some(provider) = seed_provider_owned.as_ref() {
             db.upsert_provider(provider, provider.sort_order.into())?;
         }
-
         db.upsert_workspace(&ws_seed, None)
     })
     .await
     .expect("seed runtime env");
 
     let mut config = ChatRuntimeConfig::new(db, Arc::clone(&blobs), Arc::clone(&html_renders));
-
     config.coalesce_ms = coalesce_ms;
     config.client_factory = Some(factory);
-
     let runtime = ChatRuntime::start(config).await.expect("start runtime");
 
     ChatTestEnv {
@@ -101,7 +94,6 @@ pub async fn wait_for_phase(chat: &Arc<ActiveChat>, target: ChatPhase, limit: Du
         if chat.phase() == target {
             return;
         }
-
         sleep(Duration::from_millis(10)).await;
     }
 
@@ -142,11 +134,9 @@ async fn wait_for_slot<T>(
 
     while Instant::now() < deadline {
         let (snap, _) = chat.attach(None);
-
         if let Some(value) = extract(&snap.slots) {
             return value;
         }
-
         sleep(Duration::from_millis(10)).await;
     }
 

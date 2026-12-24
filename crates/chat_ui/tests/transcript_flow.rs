@@ -129,11 +129,9 @@ fn mount_chat_view<'a>(
     workspace_name: &str,
 ) -> (ChatId, Entity<ChatView>, &'a mut VisualTestContext) {
     init_chat_ui_test(cx);
-
     let chat_id = ChatId::from(chat_id_str);
     let cid = chat_id.clone();
     let ws = workspace_name.to_string();
-
     let (pane, visual_cx) = cx.add_window_view(move |_window, cx| {
         ChatView::new(cid, ws, ChatWidthPreference::Comfortable, cx)
     });
@@ -145,7 +143,6 @@ fn click_debug(visual_cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = visual_cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("expected debug selector `{selector}` to be rendered"));
-
     visual_cx.simulate_click(bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
 }
@@ -156,7 +153,6 @@ fn streaming_markdown_handles_unclosed_code_fences_and_inline_markers() {
         "Here is a **partial bold\n\n```rust\nfn main() {\n    println!(\"hi\");",
         true,
     );
-
     assert_eq!(blocks.len(), 2);
 
     assert!(matches!(blocks[0], MarkdownBlock::Paragraph(_)));
@@ -178,7 +174,6 @@ fn streaming_markdown_handles_unclosed_code_fences_and_inline_markers() {
     }
 
     let closed_blocks = parse_markdown_blocks("```rust\nfn ok() {}\n```\n", false);
-
     assert_eq!(closed_blocks.len(), 1);
 
     match &closed_blocks[0] {
@@ -198,11 +193,8 @@ fn grouper_preserves_historical_arc_pointers_during_streaming_append() {
         user_item("u2", 2, "Second question", 3000),
         assistant_item("a2", 2, "Streaming start", true, 3200),
     ];
-
     grouper.reconcile(&items, &[], true);
-
     assert_eq!(grouper.len(), 5);
-
     let before_ptrs: Vec<Rc<PreparedRow>> = grouper.rows().to_vec();
 
     if let TranscriptItem::AssistantMessage(msg) = &mut items[4] {
@@ -210,7 +202,6 @@ fn grouper_preserves_historical_arc_pointers_during_streaming_append() {
     }
 
     let update = grouper.reconcile(&items, &[], true);
-
     assert_eq!(update, GrouperUpdate::Remeasure(4..5));
 
     for (idx, prev_row) in before_ptrs.iter().enumerate().take(4) {
@@ -235,9 +226,7 @@ fn grouper_merges_work_groups_and_aggregates_turn_diffs() {
         truncated: None,
         precomputed: None,
     };
-
     let stats = compute_tool_diff_summary(&diff);
-
     assert_eq!(stats.added, 2);
     assert_eq!(stats.deleted, 1);
 
@@ -278,9 +267,7 @@ fn grouper_merges_work_groups_and_aggregates_turn_diffs() {
         assistant_item("a1", 1, "Updated `lib.rs` cleanly.", false, 2000),
         turn_status_span("ts1", 1, TurnOutcome::Completed, 1000, 2100),
     ];
-
     grouper.reconcile(&items, &plan, false);
-
     assert_eq!(grouper.len(), 4);
 
     match grouper.rows()[1].as_ref() {
@@ -435,9 +422,7 @@ async fn chat_view_applies_streaming_patches_and_history_prepends(cx: &mut TestA
     });
 
     visual_cx.run_until_parked();
-
     let emitted = metrics_events.lock();
-
     assert_eq!(emitted.len(), 1);
     assert_eq!(emitted[0].as_ref(), Some(&settled_metrics));
 }
@@ -445,7 +430,6 @@ async fn chat_view_applies_streaming_patches_and_history_prepends(cx: &mut TestA
 #[gpui::test]
 async fn chat_view_wheel_scroll_handler_does_not_reborrow_list_state(cx: &mut TestAppContext) {
     let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-scroll-reborrow", "NiuMaDev");
-
     let mut items = Vec::new();
 
     for turn in 1..=25u32 {
@@ -497,7 +481,6 @@ async fn chat_view_wheel_scroll_handler_does_not_reborrow_list_state(cx: &mut Te
     });
 
     visual_cx.run_until_parked();
-
     assert!(pane.read_with(visual_cx, |pane, _| pane.show_scroll_to_bottom()));
 }
 
@@ -573,15 +556,10 @@ fn chat_status_ignores_async_questions_but_keeps_rpc_waits(cx: &mut TestAppConte
         };
 
         check(&slots, false, None);
-
         slots.pending_url_elicitations = Some(vec![url]);
-
         check(&slots, true, None);
-
         slots.pending_url_elicitations = None;
-
         slots.pending_questions.as_mut().unwrap().push(optional);
-
         check(&slots, true, Some("rpc"));
     });
 }
@@ -690,13 +668,10 @@ async fn chat_view_optimistic_user_message_reconciles_without_duplicates(cx: &mu
     let failed_id = pane.update(visual_cx, |pane, cx| {
         pane.push_optimistic_user_message("Will fail".to_string(), None, cx)
     });
-
     assert_ne!(pending_id, failed_id);
-
     pane.update(visual_cx, |pane, cx| {
         pane.rollback_optimistic_user_message(&failed_id, cx);
     });
-
     pane.read_with(visual_cx, |pane, _| {
         assert_eq!(pane.row_count(), 1);
     });
@@ -710,17 +685,14 @@ fn exact_timestamp_formats_same_day_same_year_and_prior_year() {
     let now_ms: u64 = 1_750_000_000_000;
 
     let same_day = format_exact_timestamp(now_ms, now_ms).expect("same-day timestamp");
-
     assert_eq!(same_day.len(), 5, "expected HH:MM, got {same_day}");
     assert_eq!(same_day.matches(':').count(), 1);
     assert!(!same_day.contains('-'));
 
     // 10 days earlier in June -> guaranteed same local year and different local date everywhere.
     let earlier_same_year_ms = now_ms - 10 * 86_400 * 1000;
-
     let same_year =
         format_exact_timestamp(earlier_same_year_ms, now_ms).expect("same-year timestamp");
-
     assert_eq!(same_year.len(), 11, "expected MM-DD HH:MM, got {same_year}");
     assert_eq!(same_year.matches('-').count(), 1);
     assert_eq!(same_year.matches(':').count(), 1);
@@ -856,7 +828,6 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
         .advance_clock(Duration::from_millis(45));
 
     let mid_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -878,17 +849,15 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(500));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     let settled_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     assert_eq!(
         settled_callbacks, 0,
         "settled action fade spring must not schedule idle frames"
     );
+
     assert!(
         visual_cx
             .debug_bounds("turn-actions:turn-footer-1")
@@ -940,13 +909,10 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
     });
 
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(500));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     pane.read_with(visual_cx, |pane, _| {
@@ -978,13 +944,10 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
     });
 
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(500));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     pane.read_with(visual_cx, |pane, _| {
@@ -1012,15 +975,11 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
     });
 
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(500));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("user-actions:user-u1").is_none());
     assert!(
         visual_cx
@@ -1039,13 +998,10 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
     });
 
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(500));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     let latest_user_key = pane.read_with(visual_cx, |pane, _| {
@@ -1060,7 +1016,6 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
 
     let latest_user_selector: &'static str =
         Box::leak(format!("user-actions:{latest_user_key}").into_boxed_str());
-
     assert!(visual_cx.debug_bounds(latest_user_selector).is_none());
     assert!(
         visual_cx
@@ -1078,13 +1033,10 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
     });
 
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(500));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     pane.read_with(visual_cx, |pane, _| {
@@ -1106,15 +1058,11 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
     });
 
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(500));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds(latest_user_selector).is_none());
 }
 
@@ -1333,7 +1281,6 @@ async fn chat_view_keeps_working_shimmer_until_normal_stop_and_inserts_interrupt
 #[test]
 fn imara_diff_computes_hunks_separators_shared_cache_and_bounds() {
     clear_diff_cache();
-
     let mut old_lines = Vec::new();
     let mut new_lines = Vec::new();
 
@@ -1344,7 +1291,6 @@ fn imara_diff_computes_hunks_separators_shared_cache_and_bounds() {
 
     new_lines[2] = "line 3 edited".to_string();
     new_lines[35] = "line 36 edited".to_string();
-
     new_lines.push("line 41 added".to_string());
 
     let diff = ToolDiff {
@@ -1355,7 +1301,6 @@ fn imara_diff_computes_hunks_separators_shared_cache_and_bounds() {
         truncated: None,
         precomputed: None,
     };
-
     let summary = compute_tool_diff_summary(&diff);
 
     assert_eq!(summary.added, 3);
@@ -1369,7 +1314,6 @@ fn imara_diff_computes_hunks_separators_shared_cache_and_bounds() {
     );
 
     let patch = summary.to_unified_patch();
-
     assert!(patch.starts_with("--- a/src/engine.rs\n+++ b/src/engine.rs\n"));
     assert!(patch.contains("@@ "));
     assert!(patch.contains("-line 3\n+line 3 edited\n"));
@@ -1378,7 +1322,6 @@ fn imara_diff_computes_hunks_separators_shared_cache_and_bounds() {
     // Grouping a turn with one edited ToolDiff computes WorkGroup and TurnDiffSummary through the
     // shared cache, reusing the exact `Arc<Vec<DiffPreviewLine>>` without recomputing.
     let before = diff_cache_stats();
-
     let mut grouper = TranscriptGrouper::new();
 
     let items = vec![
@@ -1394,11 +1337,9 @@ fn imara_diff_computes_hunks_separators_shared_cache_and_bounds() {
         ),
         assistant_item("a1", 1, "Updated engine.", false, 1_750_000_002_000),
     ];
-
     grouper.reconcile(&items, &[], false);
 
     let after = diff_cache_stats();
-
     assert!(
         after.hits >= before.hits + 2,
         "WorkGroup and TurnDiffSummary must hit the shared diff cache"
@@ -1447,7 +1388,6 @@ fn imara_diff_computes_hunks_separators_shared_cache_and_bounds() {
             truncated: None,
             precomputed: None,
         };
-
         let _ = compute_tool_diff_summary(&unique);
     }
 
@@ -1536,14 +1476,12 @@ async fn diff_card_caps_initial_lines_at_160_expands_and_copies_patch(cx: &mut T
             })
             .expect("turn footer key")
     });
-
     assert_eq!(footer_key.as_ref(), "turn-footer-1");
 
     // Review button opens both the TurnDiffSummary and every file DiffCard.
     pane.update(visual_cx, |pane, cx| {
         pane.review_diff_footer(footer_key.clone(), cx);
     });
-
     visual_cx.run_until_parked();
 
     // Advance the CollapsibleReveal spring to settled open height.
@@ -1551,9 +1489,7 @@ async fn diff_card_caps_initial_lines_at_160_expands_and_copies_patch(cx: &mut T
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(45));
-
         let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
     }
 
@@ -1568,12 +1504,10 @@ async fn diff_card_caps_initial_lines_at_160_expands_and_copies_patch(cx: &mut T
     let expand_bounds = visual_cx
         .debug_bounds("diff-expand:turn-footer-1-file-0")
         .expect("diff expand bar must appear for diffs over 160 lines");
-
     click_debug(visual_cx, "diff-copy:turn-footer-1-file-1");
 
     {
         let patches = copied.lock();
-
         assert_eq!(patches.len(), 1);
         assert!(patches[0].contains("--- a/src/small.rs"));
         assert!(patches[0].contains("+++ b/src/small.rs"));
@@ -1595,12 +1529,10 @@ async fn diff_card_caps_initial_lines_at_160_expands_and_copies_patch(cx: &mut T
 #[gpui::test]
 fn diff_body_culls_offscreen_lines_and_reuses_shaped_line_cache(cx: &mut TestAppContext) {
     clear_diff_shaped_line_cache();
-
     cx.update(|cx| {
         nmd_ui::init(cx, WindowAppearance::Dark);
         nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
-
     let chat_id = ChatId::from("chat-diff-culling");
 
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
@@ -1674,31 +1606,25 @@ fn diff_body_culls_offscreen_lines_and_reuses_shaped_line_cache(cx: &mut TestApp
         pane.review_diff_footer(footer_key.clone(), cx);
         pane.toggle_diff_body(SharedString::from(format!("{footer_key}-file-0")), cx);
     });
-
     visual_cx.run_until_parked();
 
     for _ in 0..8 {
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(45));
-
         let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
     }
 
     // Clear the cache once settled so we measure a single steady-state paint of the 600-line diff.
     visual_cx.update(|window, cx| {
         clear_diff_shaped_line_cache();
-
         window.refresh();
         window.simulate_next_frame(cx);
     });
 
     visual_cx.run_until_parked();
-
     let painted_count = visual_cx.update(|_window, _cx| diff_shaped_line_cache_len());
-
     assert!(
         painted_count > 0 && painted_count <= 80,
         "viewport culling must shape only visible rows of a 600-line diff, shaped {painted_count}"
@@ -1708,11 +1634,8 @@ fn diff_body_culls_offscreen_lines_and_reuses_shaped_line_cache(cx: &mut TestApp
         window.refresh();
         window.simulate_next_frame(cx);
     });
-
     visual_cx.run_until_parked();
-
     let after_repaint = visual_cx.update(|_window, _cx| diff_shaped_line_cache_len());
-
     assert_eq!(
         after_repaint, painted_count,
         "subsequent repaint at same scroll offset must reuse cached ShapedLines"
@@ -1722,10 +1645,8 @@ fn diff_body_culls_offscreen_lines_and_reuses_shaped_line_cache(cx: &mut TestApp
 #[test]
 fn syntax_highlight_enforces_streaming_size_bounds_theme_mapping_and_lru_caps() {
     clear_highlight_cache();
-
     let light_theme = Theme::default_light();
     let dark_theme = Theme::default_dark();
-
     assert_ne!(
         resolve_syntax_theme(&light_theme),
         resolve_syntax_theme(&dark_theme)
@@ -1734,9 +1655,7 @@ fn syntax_highlight_enforces_streaming_size_bounds_theme_mapping_and_lru_caps() 
     // 1. Streaming unclosed code fence must stay plain text and enqueue zero jobs.
     let lang = SharedString::from("rust");
     let sample = SharedString::from("pub fn greet(name: &str) -> usize {\n    name.len()\n}");
-
     let mut pending = Vec::new();
-
     assert!(
         peek_or_queue_code_highlight(Some(&lang), &sample, false, &light_theme, &mut pending)
             .is_none()
@@ -1749,7 +1668,6 @@ fn syntax_highlight_enforces_streaming_size_bounds_theme_mapping_and_lru_caps() 
     // 2. Oversized block (> 128 KiB) must fall back to plain text without enqueueing.
     let huge_code =
         SharedString::from("let x = 1;\n".repeat((MAX_HIGHLIGHT_BLOCK_BYTES / 10) + 64));
-
     assert!(huge_code.len() > MAX_HIGHLIGHT_BLOCK_BYTES);
     assert!(
         peek_or_queue_code_highlight(Some(&lang), &huge_code, true, &light_theme, &mut pending)
@@ -1763,7 +1681,6 @@ fn syntax_highlight_enforces_streaming_size_bounds_theme_mapping_and_lru_caps() 
     // 3. Closed normal Rust block highlights cleanly with valid UTF-8 byte ranges.
     let theme_name = resolve_syntax_theme(&dark_theme);
     let runs = highlight_code_blocking("rust", sample.as_ref(), theme_name);
-
     assert!(
         !runs.is_empty(),
         "Rust snippet must produce colored highlight spans"
@@ -1781,13 +1698,11 @@ fn syntax_highlight_enforces_streaming_size_bounds_theme_mapping_and_lru_caps() 
         "let s = \"{}\";\n",
         "a".repeat(MAX_HIGHLIGHT_LINE_BYTES + 64)
     );
-
     let mixed = format!("fn before() {{}}\n{long_line}fn after() {{}}");
     let mixed_runs = highlight_code_blocking("rust", &mixed, theme_name);
 
     let long_start = "fn before() {}\n".len();
     let long_end = long_start + long_line.len();
-
     assert!(!mixed_runs.is_empty());
     assert!(
         mixed_runs
@@ -1805,7 +1720,6 @@ fn syntax_highlight_enforces_streaming_size_bounds_theme_mapping_and_lru_caps() 
     }
 
     let stats = highlight_cache_stats();
-
     assert_eq!(stats.entries, MAX_HIGHLIGHT_CACHE_ENTRIES);
     assert!(stats.total_bytes <= MAX_HIGHLIGHT_CACHE_BYTES);
 }
@@ -1815,14 +1729,11 @@ async fn chat_view_lazy_highlights_closed_code_blocks_and_diffs_in_background(
     cx: &mut TestAppContext,
 ) {
     cx.background_executor.allow_parking();
-
     clear_highlight_cache();
-
     cx.update(|cx| {
         nmd_ui::init(cx, WindowAppearance::Dark);
         nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
-
     let chat_id = ChatId::from("chat-syntax-highlight");
 
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
@@ -1991,7 +1902,6 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
             2200,
         ),
     ];
-
     grouper.reconcile(&items, &plan, true);
 
     let plan_cards: Vec<(usize, u32)> = grouper
@@ -2003,7 +1913,6 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
             _ => None,
         })
         .collect();
-
     assert_eq!(plan_cards.len(), 1, "only latest turn must render PlanCard");
     assert_eq!(plan_cards[0].1, 2, "PlanCard must belong to latest turn");
 
@@ -2053,7 +1962,6 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
             2100,
         ),
     ];
-
     grouper.reconcile(&fallback_items, &plan, true);
 
     let fallback_work = grouper
@@ -2064,7 +1972,6 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
             _ => None,
         })
         .expect("fallback turn 2 work group");
-
     assert_eq!(fallback_work.focus_label.as_ref(), "Add inline task card");
 
     // While the turn is still active, all-Completed steps keep the live PlanCard mounted
@@ -2081,7 +1988,6 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
             priority: None,
         },
     ];
-
     grouper.reconcile(&fallback_items, &all_done_plan, true);
 
     assert!(
@@ -2094,7 +2000,6 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
 
     // Once the turn settles, the live PlanCard collapses into the turn's final WorkGroup chip.
     let mut settled_items = fallback_items;
-
     settled_items.push(assistant_item("a2-final", 2, "Done!", false, 2300));
 
     settled_items.push(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
@@ -2126,7 +2031,6 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
             _ => None,
         })
         .expect("done turn 2 work group");
-
     assert_eq!(done_work.plan_total, 2);
     assert_eq!(done_work.plan_completed, 2);
     assert_eq!(done_work.plan_steps.len(), 2);
@@ -2162,7 +2066,6 @@ fn live_plan_card_advances_above_trailing_work_and_prose_then_collapses_into_las
             1100,
         ),
     ];
-
     grouper.reconcile(&items, &plan, true);
 
     assert!(matches!(
@@ -2268,7 +2171,6 @@ fn live_plan_card_advances_above_trailing_work_and_prose_then_collapses_into_las
             priority: None,
         },
     ];
-
     grouper.reconcile(&items, &done_plan, true);
 
     assert!(matches!(
@@ -2488,7 +2390,6 @@ fn settled_completed_turn_plan_chip_promotes_trailing_in_progress_step_for_persi
             created_at_ms: 3300,
         })),
     ];
-
     grouper.reconcile(&items, &[], false);
 
     let wg_for = |turn: u32| -> &WorkGroupRow {
@@ -2501,7 +2402,6 @@ fn settled_completed_turn_plan_chip_promotes_trailing_in_progress_step_for_persi
             })
             .expect("work group for turn")
     };
-
     let wg1 = wg_for(1);
 
     assert_eq!(wg1.plan_completed, 2);
@@ -2513,13 +2413,10 @@ fn settled_completed_turn_plan_chip_promotes_trailing_in_progress_step_for_persi
     );
 
     let wg2 = wg_for(2);
-
     assert_eq!(wg2.plan_completed, 1);
     assert_eq!(wg2.plan_total, 2);
     assert_eq!(wg2.plan_steps[1].status, PlanStepStatus::InProgress);
-
     let wg3 = wg_for(3);
-
     assert_eq!(wg3.plan_completed, 1);
     assert_eq!(wg3.plan_total, 3);
     assert_eq!(wg3.plan_steps[1].status, PlanStepStatus::InProgress);
@@ -2578,7 +2475,6 @@ async fn chat_view_docks_plan_bar_only_when_inline_plan_card_scrolls_out_of_view
 
     items.push(user_item("u-latest", 11, "Latest prompt", 5000));
     items.push(assistant_item("a-latest", 11, "Short reply.", true, 5100));
-
     let total_items = items.len();
 
     pane.update(visual_cx, |pane, cx| {
@@ -2604,7 +2500,6 @@ async fn chat_view_docks_plan_bar_only_when_inline_plan_card_scrolls_out_of_view
     });
 
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds("inline-plan-card").is_some(),
         "inline PlanCard must be visible initially"
@@ -2635,7 +2530,6 @@ async fn chat_view_docks_plan_bar_only_when_inline_plan_card_scrolls_out_of_view
     });
 
     visual_cx.run_until_parked();
-
     assert!(
         pane.read_with(visual_cx, |pane, _| pane.is_plan_docked()),
         "PlanBar must dock once long output pushes inline PlanCard above the viewport"
@@ -2645,9 +2539,7 @@ async fn chat_view_docks_plan_bar_only_when_inline_plan_card_scrolls_out_of_view
     pane.update(visual_cx, |pane, cx| {
         pane.scroll_to_top(cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(
         pane.read_with(visual_cx, |pane, _| pane.is_plan_docked()),
         "PlanBar must remain docked when inline PlanCard is below the viewport"
@@ -2682,7 +2574,6 @@ async fn chat_view_docks_plan_bar_only_when_inline_plan_card_scrolls_out_of_view
     });
 
     visual_cx.run_until_parked();
-
     assert!(
         pane.read_with(visual_cx, |pane, _| pane.inline_plan_row_index().is_some()),
         "inline PlanCard must stay mounted while the turn is still streaming"
@@ -2841,25 +2732,19 @@ async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount
 
         (work, sg_ids, step_ids, footer)
     });
-
     assert_eq!(sg_ids.len(), 2, "expected Explore + Edit semantic groups");
     assert!(!step_ids.is_empty());
 
     let work_reveal_selector: &'static str =
         Box::leak(format!("work-group-reveal:{work_key}").into_boxed_str());
-
     let sg0_reveal_selector: &'static str =
         Box::leak(format!("semantic-group-reveal:{}", sg_ids[0]).into_boxed_str());
-
     let sg1_reveal_selector: &'static str =
         Box::leak(format!("semantic-group-reveal:{}", sg_ids[1]).into_boxed_str());
-
     let step0_reveal_selector: &'static str =
         Box::leak(format!("tool-step-reveal:{}", step_ids[0]).into_boxed_str());
-
     let footer_reveal_selector: &'static str =
         Box::leak(format!("diff-footer-reveal:{footer_key}").into_boxed_str());
-
     let file0_reveal_selector: &'static str =
         Box::leak(format!("diff-file-reveal:{footer_key}-file-0").into_boxed_str());
 
@@ -2870,17 +2755,13 @@ async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount
     pane.update(visual_cx, |pane, cx| {
         pane.toggle_work_group(work_key.clone(), cx);
     });
-
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(50));
 
     let frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(
         frames > 0,
         "WorkGroup expand must schedule animation frames"
@@ -2898,9 +2779,7 @@ async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(45));
-
         let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
     }
 
@@ -2926,16 +2805,13 @@ async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount
     pane.update(visual_cx, |pane, cx| {
         pane.toggle_semantic_group(sg_ids[0].clone(), cx);
     });
-
     visual_cx.run_until_parked();
 
     for _ in 0..8 {
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(45));
-
         let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
     }
 
@@ -2956,9 +2832,7 @@ async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount
     pane.update(visual_cx, |pane, cx| {
         pane.toggle_work_group(work_key.clone(), cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds(work_reveal_selector).is_some(),
         "WorkGroup must stay mounted while collapsing"
@@ -2967,11 +2841,8 @@ async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount
     visual_cx
         .background_executor
         .advance_clock(CollapsibleMotion::EXIT_DURATION + Duration::from_millis(60));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds(work_reveal_selector).is_none(),
         "WorkGroup subtree must unmount after collapse finishes"
@@ -2981,16 +2852,13 @@ async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount
     pane.update(visual_cx, |pane, cx| {
         pane.toggle_diff_footer(footer_key.clone(), cx);
     });
-
     visual_cx.run_until_parked();
 
     for _ in 0..8 {
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(45));
-
         let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
     }
 
@@ -3001,7 +2869,6 @@ async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount
             .size
             .height,
     );
-
     assert!(full_footer_h > 20.0);
     assert!(
         visual_cx.debug_bounds(file0_reveal_selector).is_none(),
@@ -3011,15 +2878,11 @@ async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount
     pane.update(visual_cx, |pane, cx| {
         pane.toggle_diff_footer(footer_key, cx);
     });
-
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(CollapsibleMotion::EXIT_DURATION + Duration::from_millis(60));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -3038,7 +2901,6 @@ async fn chat_view_streaming_text_fades_smoothly_settles_and_respects_reduce_mot
         init_ui(cx, WindowAppearance::Light);
         nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
-
     let chat_id = ChatId::from("chat-stream-fade");
 
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
@@ -3091,7 +2953,6 @@ async fn chat_view_streaming_text_fades_smoothly_settles_and_respects_reduce_mot
     );
 
     let idle_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     assert_eq!(idle_frames, 0, "settled history must schedule zero frames");
 
     // 2. Live streaming assistant message + appended burst fades smoothly across frames.
@@ -3131,15 +2992,11 @@ async fn chat_view_streaming_text_fades_smoothly_settles_and_respects_reduce_mot
         initial_alpha < 0.15,
         "initial streaming alpha should start near 0, got {initial_alpha}"
     );
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(80));
-
     let mid_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(mid_frames > 0, "active fade must schedule animation frames");
 
     let mid_alpha = pane
@@ -3180,15 +3037,12 @@ async fn chat_view_streaming_text_fades_smoothly_settles_and_respects_reduce_mot
     });
 
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(60));
 
     let settling_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(
         settling_frames > 0,
         "tail chunks must continue fading after SetStreaming(false)"
@@ -3204,9 +3058,7 @@ async fn chat_view_streaming_text_fades_smoothly_settles_and_respects_reduce_mot
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(320));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -3217,7 +3069,6 @@ async fn chat_view_streaming_text_fades_smoothly_settles_and_respects_reduce_mot
     );
 
     let settled_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     assert_eq!(
         settled_frames, 0,
         "settled streaming message must stop scheduling animation frames"
@@ -3258,7 +3109,6 @@ async fn chat_view_streaming_text_fades_smoothly_settles_and_respects_reduce_mot
     );
 
     let reduced_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     assert_eq!(
         reduced_frames, 0,
         "reduce_motion must schedule zero animation frames"
@@ -3271,7 +3121,6 @@ async fn chat_view_scrolling_away_and_back_to_bottom_never_retriggers_streaming_
 ) {
     let (chat_id, pane, visual_cx) =
         mount_chat_view(cx, "chat-stream-fade-scroll-remount", "NiuMaDev");
-
     let mut items = Vec::new();
 
     for turn in 1..=25u32 {
@@ -3357,9 +3206,7 @@ async fn chat_view_scrolling_away_and_back_to_bottom_never_retriggers_streaming_
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(240));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -3373,18 +3220,14 @@ async fn chat_view_scrolling_away_and_back_to_bottom_never_retriggers_streaming_
     pane.update(visual_cx, |pane, cx| {
         pane.scroll_to_top(cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(
         pane.read_with(visual_cx, |p, _| p.show_scroll_to_bottom()),
         "scrolling to top must move viewport away from tail row"
     );
-
     pane.update(visual_cx, |pane, cx| {
         pane.scroll_by_wheel(ScrollDelta::Pixels(point(px(0.0), px(-20_000.0))), cx);
     });
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -3395,7 +3238,6 @@ async fn chat_view_scrolling_away_and_back_to_bottom_never_retriggers_streaming_
     );
 
     let remount_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     assert_eq!(
         remount_frames, 0,
         "scrolling back to settled streaming text must schedule zero fade animation frames"
@@ -3429,20 +3271,16 @@ async fn chat_view_scrolling_away_and_back_to_bottom_never_retriggers_streaming_
         new_para_alpha < 0.15,
         "new paragraph fade should start near 0, got {new_para_alpha}"
     );
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(240));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     // 3. Stale off-screen text appended while scrolled away must not fade when scrolling back later.
     pane.update(visual_cx, |pane, cx| {
         pane.scroll_to_top(cx);
     });
-
     visual_cx.run_until_parked();
 
     pane.update(visual_cx, |pane, cx| {
@@ -3461,15 +3299,12 @@ async fn chat_view_scrolling_away_and_back_to_bottom_never_retriggers_streaming_
     });
 
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(500));
-
     pane.update(visual_cx, |pane, cx| {
         pane.scroll_by_wheel(ScrollDelta::Pixels(point(px(0.0), px(-20_000.0))), cx);
     });
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -3516,23 +3351,18 @@ fn grouper_places_fork_banner_and_boundary_around_inherited_turns() {
     };
 
     let mut grouper = TranscriptGrouper::new();
-
     grouper.reconcile_with_context(&items_with_status, &[], None, &[], false, Some(&fork_info));
-
     let rows = grouper.rows();
-
     assert!(matches!(rows[0].as_ref(), PreparedRow::ForkBanner(_)));
 
     let footer_1_idx = rows
         .iter()
         .position(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(f) if f.turn == 1))
         .expect("turn 1 footer");
-
     let boundary_idx = rows
         .iter()
         .position(|row| matches!(row.as_ref(), PreparedRow::ForkBoundary(_)))
         .expect("fork boundary");
-
     let user_2_idx = rows
         .iter()
         .position(|row| matches!(row.as_ref(), PreparedRow::UserMessage(u) if u.turn == 2))
@@ -3574,7 +3404,6 @@ fn grouper_places_fork_banner_and_boundary_around_inherited_turns() {
     );
 
     let rows = grouper.rows();
-
     let footer_1_idx = rows
         .iter()
         .position(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(f) if f.turn == 1))
@@ -3584,7 +3413,6 @@ fn grouper_places_fork_banner_and_boundary_around_inherited_turns() {
         .iter()
         .position(|row| matches!(row.as_ref(), PreparedRow::ForkBoundary(_)))
         .expect("fork boundary");
-
     let pending_idx = rows
         .iter()
         .position(|row| matches!(row.as_ref(), PreparedRow::UserMessage(u) if u.turn == 2))
@@ -3626,7 +3454,6 @@ fn grouper_places_fork_banner_and_boundary_around_inherited_turns() {
     );
 
     let rows = grouper.rows();
-
     let work_idx = rows
         .iter()
         .position(|row| matches!(row.as_ref(), PreparedRow::WorkGroup(w) if w.turn == 1))
@@ -3636,7 +3463,6 @@ fn grouper_places_fork_banner_and_boundary_around_inherited_turns() {
         .iter()
         .position(|row| matches!(row.as_ref(), PreparedRow::ForkBoundary(_)))
         .expect("fork boundary after work group");
-
     let user_2_idx = rows
         .iter()
         .position(|row| matches!(row.as_ref(), PreparedRow::UserMessage(u) if u.turn == 2))
@@ -3653,7 +3479,6 @@ fn grouper_places_fork_banner_and_boundary_around_inherited_turns() {
         forked_from_turn: Some(1),
         forked_from_item_id: Some(TranscriptItemId::from("unloaded-item")),
     };
-
     grouper.reconcile_with_context(&inherited_only, &[], None, &[], false, Some(&fork_unloaded));
 
     assert!(matches!(
@@ -3669,7 +3494,6 @@ fn grouper_places_fork_banner_and_boundary_around_inherited_turns() {
 
     // 5. Empty forked chat keeps grouper empty so ChatView renders empty state with top banner.
     grouper.reconcile_with_context(&[], &[], None, &[], false, Some(&fork_unloaded));
-
     assert!(grouper.is_empty());
 }
 
@@ -3681,7 +3505,6 @@ fn chat_view_fork_banner_renders_and_emits_open_parent_event(cx: &mut TestAppCon
         init_ui(cx, WindowAppearance::Light);
         nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
-
     let parent_id = ChatId::from("parent-origin");
     let chat_id = ChatId::from("fork-child");
 
@@ -3721,16 +3544,12 @@ fn chat_view_fork_banner_renders_and_emits_open_parent_event(cx: &mut TestAppCon
     });
 
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("fork-context-banner").is_some());
-
     let open_btn = visual_cx
         .debug_bounds("fork-open-parent-btn")
         .expect("empty fork open parent button");
-
     visual_cx.simulate_click(open_btn.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert_eq!(*opened_parent.lock(), Some(parent_id.clone()));
 
     // Populated forked chat renders banner, boundary divider, and reacts when parent is deleted.
@@ -3772,12 +3591,9 @@ fn chat_view_fork_banner_renders_and_emits_open_parent_event(cx: &mut TestAppCon
     });
 
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("fork-context-banner").is_some());
     assert!(visual_cx.debug_bounds("fork-boundary-divider").is_some());
-
     click_debug(visual_cx, "fork-open-parent-btn");
-
     assert_eq!(*opened_parent.lock(), Some(parent_id.clone()));
 
     // Deleted parent hides Open parent button while preserving the banner.
@@ -3795,7 +3611,6 @@ fn chat_view_fork_banner_renders_and_emits_open_parent_event(cx: &mut TestAppCon
     });
 
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("fork-context-banner").is_some());
     assert!(visual_cx.debug_bounds("fork-open-parent-btn").is_none());
 }
@@ -3810,7 +3625,6 @@ fn chat_view_renders_upgraded_markdown_tables_footnotes_linked_images_and_code_s
         init_ui(cx, WindowAppearance::Light);
         nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
-
     let chat_id = ChatId::from("chat-markdown-upgrades");
 
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
@@ -3872,10 +3686,8 @@ fn chat_view_renders_upgraded_markdown_tables_footnotes_linked_images_and_code_s
     });
 
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("assistant-a1-table-1").is_some());
     assert!(visual_cx.debug_bounds("assistant-a1-footnotes-5").is_some());
-
     click_debug(visual_cx, "assistant-a1-ext-img-2");
 
     click_debug(visual_cx, "assistant-a1-img-link-3");
@@ -3897,7 +3709,6 @@ fn chat_view_turn_diff_summary_paginates_beyond_20_files(cx: &mut TestAppContext
         init_ui(cx, WindowAppearance::Light);
         nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
-
     let chat_id = ChatId::from("chat-diff-pagination");
 
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
@@ -3954,17 +3765,13 @@ fn chat_view_turn_diff_summary_paginates_beyond_20_files(cx: &mut TestAppContext
     });
 
     visual_cx.run_until_parked();
-
     pane.update(visual_cx, |pane, cx| {
         pane.toggle_diff_footer(SharedString::from("turn-footer-1"), cx);
     });
-
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(500));
-
     visual_cx.update(|window, cx| window.simulate_next_frame(cx));
     visual_cx.run_until_parked();
 
@@ -4006,7 +3813,6 @@ fn chat_view_turn_diff_rows_expose_hover_open_and_reveal_actions(cx: &mut TestAp
         init_ui(cx, WindowAppearance::Light);
         nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
-
     let chat_id = ChatId::from("chat-diff-row-actions");
 
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
@@ -4085,24 +3891,19 @@ fn chat_view_turn_diff_rows_expose_hover_open_and_reveal_actions(cx: &mut TestAp
     });
 
     visual_cx.run_until_parked();
-
     pane.update(visual_cx, |pane, cx| {
         pane.toggle_diff_footer(SharedString::from("turn-footer-1"), cx);
     });
-
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(500));
-
     visual_cx.update(|window, cx| window.simulate_next_frame(cx));
     visual_cx.run_until_parked();
 
     let open_edited = visual_cx
         .debug_bounds("diff-row-open:turn-footer-1-file-0")
         .expect("edited file open button");
-
     let reveal_edited = visual_cx
         .debug_bounds("diff-row-reveal:turn-footer-1-file-0")
         .expect("edited file reveal button");
@@ -4117,7 +3918,6 @@ fn chat_view_turn_diff_rows_expose_hover_open_and_reveal_actions(cx: &mut TestAp
     let reveal_deleted = visual_cx
         .debug_bounds("diff-row-reveal:turn-footer-1-file-1")
         .expect("deleted file reveal button");
-
     visual_cx.simulate_click(open_edited.center(), Modifiers::none());
     visual_cx.simulate_click(reveal_edited.center(), Modifiers::none());
     visual_cx.simulate_click(reveal_deleted.center(), Modifiers::none());
@@ -4158,12 +3958,9 @@ fn split_display_file_path_strips_workspace_root_and_separates_dir() {
     use nmd_base::path::split_display_file_path;
 
     let (base, dir) = split_display_file_path("crates/chat_ui/src/diff_summary.rs", None);
-
     assert_eq!(base, "diff_summary.rs");
     assert_eq!(dir.as_deref(), Some("crates/chat_ui/src"));
-
     let (root_base, root_dir) = split_display_file_path("Cargo.toml", None);
-
     assert_eq!(root_base, "Cargo.toml");
     assert_eq!(root_dir, None);
 
@@ -4171,12 +3968,9 @@ fn split_display_file_path_strips_workspace_root_and_separates_dir() {
         "C:\\Projects\\Demo\\crates\\app\\src\\main.rs",
         Some("c:\\projects\\demo\\"),
     );
-
     assert_eq!(win_base, "main.rs");
     assert_eq!(win_dir.as_deref(), Some("crates/app/src"));
-
     let (dot_base, dot_dir) = split_display_file_path("./docs/readme.md", None);
-
     assert_eq!(dot_base, "readme.md");
     assert_eq!(dot_dir.as_deref(), Some("docs"));
 }
@@ -4201,7 +3995,6 @@ async fn lightbox_open_source_file_button_and_controls_hint_render_and_emit(
     ];
 
     init_chat_ui_test(cx);
-
     let expected_path = PathBuf::from("/tmp/sample-preview.png");
     let loader_path = expected_path.clone();
 
@@ -4213,7 +4006,6 @@ async fn lightbox_open_source_file_button_and_controls_hint_render_and_emit(
             file_stamp: None,
         })
     });
-
     let (lightbox, visual_cx) =
         cx.add_window_view(|_window, cx| ImageLightboxView::new(Some(loader), cx));
 
@@ -4260,7 +4052,6 @@ async fn lightbox_open_source_file_button_and_controls_hint_render_and_emit(
     }
 
     visual_cx.run_until_parked();
-
     assert!(
         lightbox.read_with(visual_cx, |lb, _| lb.is_ready()),
         "lightbox must decode local image"
@@ -4273,15 +4064,12 @@ async fn lightbox_open_source_file_button_and_controls_hint_render_and_emit(
     let open_bounds = visual_cx
         .debug_bounds("lightbox-open-file")
         .expect("open source file button");
-
     let reveal_bounds = visual_cx
         .debug_bounds("lightbox-reveal-file")
         .expect("reveal source file button");
-
     visual_cx.simulate_click(open_bounds.center(), Modifiers::none());
     visual_cx.simulate_click(reveal_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert_eq!(*opened_paths.lock(), vec![expected_path.clone()]);
     assert_eq!(*revealed_paths.lock(), vec![expected_path]);
 
@@ -4315,7 +4103,6 @@ async fn lightbox_open_source_file_button_and_controls_hint_render_and_emit(
     }
 
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds("lightbox-open-file").is_none(),
         "data URI image must not show open source file button"
@@ -4477,7 +4264,6 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
         assistant_item("a1", 1, "Reviewed.", false, 2_000),
         turn_status_item("s1", 1, TurnOutcome::Completed, 2_100),
     ];
-
     let total_items = items.len();
 
     pane.update(visual_cx, |pane, cx| {
@@ -4513,7 +4299,6 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
                     PreparedRow::WorkGroup(wg) => {
                         let sgs: Vec<SharedString> =
                             wg.semantic_groups.iter().map(|g| g.id.clone()).collect();
-
                         let mut reads = Vec::new();
                         let mut gens = Vec::new();
                         let mut blob_has_local = false;
@@ -4565,16 +4350,13 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
 
     for _ in 0..20 {
         visual_cx.run_until_parked();
-
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(40));
-
         visual_cx.update(|window, cx| window.simulate_next_frame(cx));
     }
 
     visual_cx.run_until_parked();
-
     assert_eq!(read_ids[0].as_ref(), "work-1-t-read-tool-t-read-read-0");
     assert_eq!(read_ids[1].as_ref(), "work-1-t-read-tool-t-read-read-1");
     assert_eq!(
@@ -4582,7 +4364,6 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
         "work-1-t-read-tool-t-read-failed-read-0"
     );
     assert_eq!(gen_ids[0].as_ref(), "work-1-t-read-tool-t-view-img");
-
     let read_thumb = visual_cx
         .debug_bounds("work-1-t-read-tool-t-read-read-0-local-img-0")
         .expect("Read local image thumbnail must render");
@@ -4603,13 +4384,10 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
     let view_img_thumb = visual_cx
         .debug_bounds("work-1-t-read-tool-t-view-img-gen-img-0")
         .expect("view_image local fallback thumbnail must render");
-
     visual_cx.simulate_click(read_thumb.center(), Modifiers::none());
     visual_cx.simulate_click(view_img_thumb.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     let requests = lightbox_requests.lock().clone();
-
     assert_eq!(requests.len(), 2);
 
     match &requests[0].images[0].source {
@@ -4673,25 +4451,19 @@ async fn link_menu_exposes_preview_image_only_for_local_image_links(cx: &mut Tes
     });
 
     visual_cx.run_until_parked();
-
     let img_link_bounds = pane
         .read_with(visual_cx, |pane, _| pane.link_bounds("./docs/arch.png"))
         .expect("local image link bounds");
-
     visual_cx.simulate_click(img_link_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("transcript-link-menu").is_some());
-
     click_debug(visual_cx, "link-menu-preview-image");
-
     assert!(
         visual_cx.debug_bounds("transcript-link-menu").is_none(),
         "clicking Preview image must dismiss link menu"
     );
 
     let requests = lightbox_requests.lock().clone();
-
     assert_eq!(requests.len(), 1);
     assert_eq!(
         requests[0].images[0].source,
@@ -4704,10 +4476,8 @@ async fn link_menu_exposes_preview_image_only_for_local_image_links(cx: &mut Tes
     let code_link_bounds = pane
         .read_with(visual_cx, |pane, _| pane.link_bounds("src/main.rs"))
         .expect("code file link bounds");
-
     visual_cx.simulate_click(code_link_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("transcript-link-menu").is_some());
     assert!(
         visual_cx.debug_bounds("link-menu-preview-image").is_none(),
@@ -4716,7 +4486,6 @@ async fn link_menu_exposes_preview_image_only_for_local_image_links(cx: &mut Tes
 
     visual_cx.simulate_keystrokes("escape");
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("transcript-link-menu").is_none());
 
     // External URL links ending with an image extension must not expose local Preview image.
@@ -4725,10 +4494,8 @@ async fn link_menu_exposes_preview_image_only_for_local_image_links(cx: &mut Tes
             pane.link_bounds("https://example.com/pic.png")
         })
         .expect("external image URL link bounds");
-
     visual_cx.simulate_click(ext_link_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("transcript-link-menu").is_some());
     assert!(
         visual_cx.debug_bounds("link-menu-preview-image").is_none(),
@@ -4770,11 +4537,9 @@ async fn right_clicking_transcript_links_opens_and_switches_link_menu(cx: &mut T
     });
 
     visual_cx.run_until_parked();
-
     let local_link_bounds = pane
         .read_with(visual_cx, |pane, _| pane.link_bounds("./docs/arch.png"))
         .expect("local link bounds");
-
     let ext_link_bounds = pane
         .read_with(visual_cx, |pane, _| pane.link_bounds("https://zed.dev"))
         .expect("external link bounds");
@@ -4793,7 +4558,6 @@ async fn right_clicking_transcript_links_opens_and_switches_link_menu(cx: &mut T
     );
 
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("transcript-link-menu").is_some());
     assert!(visual_cx.debug_bounds("link-menu-open-file").is_some());
     assert!(visual_cx.debug_bounds("link-menu-preview-image").is_some());
@@ -4812,18 +4576,15 @@ async fn right_clicking_transcript_links_opens_and_switches_link_menu(cx: &mut T
     );
 
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("transcript-link-menu").is_some());
     assert!(visual_cx.debug_bounds("link-menu-open-external").is_some());
     assert!(visual_cx.debug_bounds("link-menu-copy-url").is_some());
 
     // 3. Right-clicking outside links dismisses the open LinkMenu.
     let empty_pos = point(px(12.0), px(12.0));
-
     visual_cx.simulate_mouse_down(empty_pos, MouseButton::Right, Modifiers::none());
     visual_cx.simulate_mouse_up(empty_pos, MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("transcript-link-menu").is_none());
 
     // 4. Right-clicking an active text selection keeps the selection, hides the horizontal
@@ -4843,10 +4604,8 @@ async fn right_clicking_transcript_links_opens_and_switches_link_menu(cx: &mut T
     let plain_bounds = pane
         .read_with(visual_cx, |pane, _| pane.segment_bounds(1, 0))
         .expect("plain text bounds");
-
     let drag_start = point(plain_bounds.left() + px(4.0), plain_bounds.center().y);
     let drag_end = point(plain_bounds.right() - px(4.0), plain_bounds.center().y);
-
     visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
     visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
@@ -4864,11 +4623,9 @@ async fn right_clicking_transcript_links_opens_and_switches_link_menu(cx: &mut T
     );
 
     let selected_before = pane.read_with(visual_cx, |pane, _| pane.selected_text());
-
     assert!(!selected_before.trim().is_empty());
 
     let selected_pos = point(plain_bounds.left() + px(36.0), plain_bounds.center().y);
-
     visual_cx.simulate_mouse_down(selected_pos, MouseButton::Right, Modifiers::none());
     visual_cx.simulate_mouse_up(selected_pos, MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
@@ -4893,7 +4650,6 @@ async fn right_clicking_transcript_links_opens_and_switches_link_menu(cx: &mut T
 
     // 5. Right-clicking a second spot inside the same selection keeps the context menu open.
     let second_pos = point(plain_bounds.left() + px(16.0), plain_bounds.center().y);
-
     visual_cx.simulate_mouse_down(second_pos, MouseButton::Right, Modifiers::none());
     visual_cx.simulate_mouse_up(second_pos, MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
@@ -4908,7 +4664,6 @@ async fn right_clicking_transcript_links_opens_and_switches_link_menu(cx: &mut T
     let copy_bounds = visual_cx
         .debug_bounds("selection-context-copy")
         .expect("selection context copy bounds");
-
     visual_cx.simulate_mouse_down(copy_bounds.center(), MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_up(copy_bounds.center(), MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
@@ -4928,7 +4683,6 @@ async fn right_clicking_transcript_links_opens_and_switches_link_menu(cx: &mut T
     visual_cx.simulate_mouse_down(selected_pos, MouseButton::Right, Modifiers::none());
     visual_cx.simulate_mouse_up(selected_pos, MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("transcript-link-menu").is_none());
     assert!(
         visual_cx
@@ -4998,7 +4752,6 @@ async fn streaming_work_group_hides_live_tool_preview_until_expanded(cx: &mut Te
                         wg.focus_label.as_ref(),
                         "Checking StatefulInteractiveElement imports"
                     );
-
                     Some(wg.key.clone())
                 }
                 _ => None,
@@ -5008,17 +4761,13 @@ async fn streaming_work_group_hides_live_tool_preview_until_expanded(cx: &mut Te
 
     let root_selector: &'static str =
         Box::leak(format!("work-group-root:{work_key}").into_boxed_str());
-
     let header_selector: &'static str =
         Box::leak(format!("work-group-header:{work_key}").into_boxed_str());
-
     let reveal_selector: &'static str =
         Box::leak(format!("work-group-reveal:{work_key}").into_boxed_str());
-
     let root_bounds = visual_cx
         .debug_bounds(root_selector)
         .expect("collapsed streaming work group root bounds");
-
     let header_bounds = visual_cx
         .debug_bounds(header_selector)
         .expect("collapsed streaming work group header bounds");
@@ -5038,23 +4787,19 @@ async fn streaming_work_group_hides_live_tool_preview_until_expanded(cx: &mut Te
     pane.update(visual_cx, |pane, cx| {
         pane.toggle_work_group(work_key.clone(), cx);
     });
-
     visual_cx.run_until_parked();
 
     for _ in 0..8 {
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(45));
-
         let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
     }
 
     let reveal_bounds = visual_cx
         .debug_bounds(reveal_selector)
         .expect("expanded streaming work group reveal bounds");
-
     assert!(
         f32::from(reveal_bounds.size.height) > 10.0,
         "expanding streaming work group must reveal tool call details"
@@ -5068,7 +4813,6 @@ async fn scroll_to_bottom_button_hides_at_bottom_across_scroll_click_and_scrollb
     use gpui::MouseButton;
 
     let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-scroll-to-bottom-sync", "NiuMaDev");
-
     let mut items = Vec::new();
 
     for turn in 1..=25u32 {
@@ -5112,7 +4856,6 @@ async fn scroll_to_bottom_button_hides_at_bottom_across_scroll_click_and_scrollb
     });
 
     visual_cx.run_until_parked();
-
     assert!(
         !pane.read_with(visual_cx, |pane, _| pane.show_scroll_to_bottom()),
         "initial tail-following view must hide jump-to-bottom button"
@@ -5128,7 +4871,6 @@ async fn scroll_to_bottom_button_hides_at_bottom_across_scroll_click_and_scrollb
     });
 
     visual_cx.run_until_parked();
-
     assert!(pane.read_with(visual_cx, |pane, _| pane.show_scroll_to_bottom()));
 
     // Scroll down to within 10px of the bottom (inside bottom padding).
@@ -5141,7 +4883,6 @@ async fn scroll_to_bottom_button_hides_at_bottom_across_scroll_click_and_scrollb
     });
 
     visual_cx.run_until_parked();
-
     assert!(
         !pane.read_with(visual_cx, |pane, _| pane.show_scroll_to_bottom()),
         "button must hide once the viewport is within the bottom padding"
@@ -5157,9 +4898,7 @@ async fn scroll_to_bottom_button_hides_at_bottom_across_scroll_click_and_scrollb
     });
 
     visual_cx.run_until_parked();
-
     assert!(pane.read_with(visual_cx, |pane, _| pane.show_scroll_to_bottom()));
-
     pane.update(visual_cx, |pane, cx| {
         pane.scroll_to_bottom(cx);
     });
@@ -5168,11 +4907,8 @@ async fn scroll_to_bottom_button_hides_at_bottom_across_scroll_click_and_scrollb
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(25));
-
         let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
-
         assert!(
             !pane.read_with(visual_cx, |pane, _| pane.show_scroll_to_bottom()),
             "smooth scroll_to_bottom must not flash or strand the button"
@@ -5189,15 +4925,11 @@ async fn scroll_to_bottom_button_hides_at_bottom_across_scroll_click_and_scrollb
     });
 
     visual_cx.run_until_parked();
-
     assert!(pane.read_with(visual_cx, |pane, _| pane.show_scroll_to_bottom()));
-
     pane.update(visual_cx, |pane, cx| {
         pane.scroll_by_wheel(ScrollDelta::Pixels(point(px(0.0), px(-300.0))), cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(
         !pane.read_with(visual_cx, |pane, _| pane.show_scroll_to_bottom()),
         "returning to bottom via scroll_by_wheel must hide the button after layout"
@@ -5213,16 +4945,12 @@ async fn scroll_to_bottom_button_hides_at_bottom_across_scroll_click_and_scrollb
     });
 
     visual_cx.run_until_parked();
-
     assert!(pane.read_with(visual_cx, |pane, _| pane.show_scroll_to_bottom()));
-
     let viewport = visual_cx.update(|window, _| window.viewport_size());
     let track_bottom = point(viewport.width - px(5.0), viewport.height - px(8.0));
-
     visual_cx.simulate_mouse_down(track_bottom, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_up(track_bottom, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         !pane.read_with(visual_cx, |pane, _| pane.show_scroll_to_bottom()),
         "dragging or clicking the scrollbar to the bottom must hide the button"
@@ -5273,7 +5001,6 @@ async fn chat_view_optimistic_ready_chat_transitions_to_prompting_and_rolls_back
                 _ => None,
             })
             .collect();
-
         assert_eq!(user_texts, vec!["First message", "Second message"]);
     });
 
@@ -5292,7 +5019,6 @@ async fn chat_view_optimistic_ready_chat_transitions_to_prompting_and_rolls_back
                 _ => None,
             })
             .collect();
-
         assert_eq!(user_texts, vec!["First message"]);
     });
 
@@ -5347,7 +5073,6 @@ fn discarding_queued_answer_restores_question_button_without_other_patches(
     use nmd_protocol::chat::{AsyncQuestionAttachment, QueuedPromptItem};
 
     let (chat_id, pane, visual) = mount_chat_view(cx, "chat-queued-answer", "NiuMaDev");
-
     let mut question = assistant_item("q", 1, "Pick one", false, 1000);
 
     let TranscriptItem::AssistantMessage(message) = &mut question else {
@@ -5391,7 +5116,6 @@ fn discarding_queued_answer_restores_question_button_without_other_patches(
     });
 
     visual.run_until_parked();
-
     assert!(visual.debug_bounds("reopen-async-question-btn:q").is_none());
 
     pane.update(visual, |pane, cx| {
@@ -5409,7 +5133,6 @@ fn discarding_queued_answer_restores_question_button_without_other_patches(
     });
 
     visual.run_until_parked();
-
     assert!(visual.debug_bounds("reopen-async-question-btn:q").is_some());
 
     // Discarding a queued answer while the window is hidden must also flush on visibility restore.
@@ -5436,7 +5159,6 @@ fn discarding_queued_answer_restores_question_button_without_other_patches(
     });
 
     visual.run_until_parked();
-
     assert!(visual.debug_bounds("reopen-async-question-btn:q").is_none());
 
     pane.update(visual, |pane, cx| {
@@ -5458,7 +5180,6 @@ fn discarding_queued_answer_restores_question_button_without_other_patches(
     });
 
     visual.run_until_parked();
-
     assert!(visual.debug_bounds("reopen-async-question-btn:q").is_some());
 }
 
@@ -5554,15 +5275,12 @@ async fn question_answer_card_wraps_long_text_and_folds_optional_freeform(cx: &m
     let card = visual_cx
         .debug_bounds("question-answer-card:qa-qa-1")
         .expect("question answer card bounds");
-
     let header = visual_cx
         .debug_bounds("question-answer-header:qa-qa-1")
         .expect("question answer header bounds");
-
     let entry0 = visual_cx
         .debug_bounds("question-answer-entry:qa-qa-1:0")
         .expect("first question entry bounds");
-
     let entry1 = visual_cx
         .debug_bounds("question-answer-entry:qa-qa-1:1")
         .expect("second question entry bounds");
@@ -5570,15 +5288,12 @@ async fn question_answer_card_wraps_long_text_and_folds_optional_freeform(cx: &m
     let q0 = visual_cx
         .debug_bounds("question-answer-q:qa-qa-1:0")
         .expect("first question text bounds");
-
     let a0 = visual_cx
         .debug_bounds("question-answer-a:qa-qa-1:0")
         .expect("first answer text bounds");
-
     let q1 = visual_cx
         .debug_bounds("question-answer-q:qa-qa-1:1")
         .expect("second question text bounds");
-
     let a1 = visual_cx
         .debug_bounds("question-answer-a:qa-qa-1:1")
         .expect("second answer text bounds");
@@ -5668,15 +5383,12 @@ fn context_compacted_and_interrupted_render_as_unified_dividers_without_breaking
     });
 
     visual_cx.run_until_parked();
-
     let compacted_bounds = visual_cx
         .debug_bounds("context-compacted:notice-cmp-1")
         .expect("context compacted divider bounds");
-
     let interrupted_bounds = visual_cx
         .debug_bounds("turn-interrupted:turn-interrupted-1")
         .expect("interrupted divider bounds");
-
     assert!(compacted_bounds.size.width > px(200.0));
     assert!(interrupted_bounds.size.width > px(200.0));
     assert_eq!(compacted_bounds.size.height, interrupted_bounds.size.height);
@@ -5708,21 +5420,17 @@ fn context_compacted_and_interrupted_render_as_unified_dividers_without_breaking
     let start_bounds = pane
         .read_with(visual_cx, |pane, _| pane.segment_bounds(before_row, 0))
         .expect("before segment bounds");
-
     let end_bounds = pane
         .read_with(visual_cx, |pane, _| pane.segment_bounds(after_row, 0))
         .expect("after segment bounds");
-
     let drag_start = point(start_bounds.left() + px(2.0), start_bounds.center().y);
     let drag_end = point(end_bounds.right() - px(2.0), end_bounds.center().y);
-
     visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
     visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
 
     let selected = pane.read_with(visual_cx, |pane, _| pane.selected_text());
-
     assert!(selected.contains("Reply before compaction"));
     assert!(selected.contains("Reply after compaction"));
     assert!(!selected.contains("Conversation compacted"));
@@ -5829,25 +5537,19 @@ async fn chat_find_bar_searches_highlights_toggles_case_and_navigates_matches(
     });
 
     visual_cx.run_until_parked();
-
     pane.update_in(visual_cx, |pane, window, cx| {
         pane.open_find(window, cx);
-
         assert!(pane.is_find_open());
     });
-
     visual_cx.run_until_parked();
 
     let viewport_sel: &'static str =
         Box::leak(format!("chat-view:{}", chat_id.as_str()).into_boxed_str());
-
     let find_bar_sel: &'static str =
         Box::leak(format!("chat-find-bar:{}", chat_id.as_str()).into_boxed_str());
-
     let viewport_bounds = visual_cx
         .debug_bounds(viewport_sel)
         .expect("chat view viewport bounds");
-
     let find_bounds = visual_cx
         .debug_bounds(find_bar_sel)
         .expect("chat find bar bounds must be laid out when open");
@@ -5871,15 +5573,12 @@ async fn chat_find_bar_searches_highlights_toggles_case_and_navigates_matches(
     pane.update(visual_cx, |pane, cx| {
         pane.set_find_query("test", cx);
     });
-
     visual_cx.run_until_parked();
 
     pane.update(visual_cx, |pane, cx| {
         assert_eq!(pane.find_match_count(), 4);
         assert_eq!(pane.find_active_index(), Some(0));
-
         pane.find_next(cx);
-
         assert_eq!(pane.find_active_index(), Some(1));
     });
 
@@ -5888,7 +5587,6 @@ async fn chat_find_bar_searches_highlights_toggles_case_and_navigates_matches(
     // Shift+Enter captured on FindBar moves to the previous match.
     visual_cx.simulate_keystrokes("shift-enter");
     visual_cx.run_until_parked();
-
     assert_eq!(
         pane.read_with(visual_cx, |p, _| p.find_active_index()),
         Some(0)
@@ -5897,7 +5595,6 @@ async fn chat_find_bar_searches_highlights_toggles_case_and_navigates_matches(
     pane.update(visual_cx, |pane, cx| {
         // Wrap to last match when moving backwards from first match without earlier history.
         pane.find_prev(cx);
-
         assert_eq!(pane.find_active_index(), Some(3));
 
         // Case-sensitive mode restricts to exact lowercase "test" matches ("--tests" and "test").
@@ -5905,7 +5602,6 @@ async fn chat_find_bar_searches_highlights_toggles_case_and_navigates_matches(
     });
 
     visual_cx.run_until_parked();
-
     assert_eq!(pane.read_with(visual_cx, |p, _| p.find_match_count()), 2);
     assert_eq!(
         pane.read_with(visual_cx, |p, _| p.find_active_index()),
@@ -5915,7 +5611,6 @@ async fn chat_find_bar_searches_highlights_toggles_case_and_navigates_matches(
     // Escape captured on FindBar closes it.
     visual_cx.simulate_keystrokes("escape");
     visual_cx.run_until_parked();
-
     assert!(!pane.read_with(visual_cx, |p, _| p.is_find_open()));
 }
 
@@ -5924,7 +5619,6 @@ async fn chat_view_renders_latex_math_blocks_without_redundant_redraws(cx: &mut 
     use nmd_chat_ui::clear_math_cache;
 
     let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-latex-math", "NiuMaDev");
-
     visual_cx.update(|_window, cx| clear_math_cache(cx));
 
     let items = vec![assistant_item(
@@ -5985,16 +5679,12 @@ async fn chat_view_renders_latex_math_blocks_without_redundant_redraws(cx: &mut 
 
     // Warm cache must not trigger any additional background dispatches or redraws.
     let settled_renders = pane.read_with(visual_cx, |pane, _| pane.render_count());
-
     visual_cx.run_until_parked();
-
     let after_idle_renders = pane.read_with(visual_cx, |pane, _| pane.render_count());
-
     assert_eq!(
         after_idle_renders, settled_renders,
         "warm math cache must not cause redundant GPUI redraws"
     );
-
     visual_cx.update(|_window, cx| clear_math_cache(cx));
 }
 
@@ -6005,7 +5695,6 @@ async fn chat_view_renders_inline_math_flow_with_find_and_zero_extra_redraws(
     use nmd_chat_ui::clear_math_cache;
 
     let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-inline-math", "NiuMaDev");
-
     visual_cx.update(|_window, cx| clear_math_cache(cx));
 
     let items = vec![assistant_item(
@@ -6049,13 +5738,11 @@ async fn chat_view_renders_inline_math_flow_with_find_and_zero_extra_redraws(
         pane.open_find(window, cx);
         pane.set_find_query("mc^2", cx);
     });
-
     visual_cx.run_until_parked();
 
     pane.update(visual_cx, |pane, cx| {
         assert_eq!(pane.find_match_count(), 2);
         assert_eq!(pane.find_active_index(), Some(0));
-
         pane.close_find(cx);
     });
 
@@ -6063,16 +5750,12 @@ async fn chat_view_renders_inline_math_flow_with_find_and_zero_extra_redraws(
 
     // Warm inline math cache must not schedule any background jobs or redraws when idle.
     let settled_renders = pane.read_with(visual_cx, |pane, _| pane.render_count());
-
     visual_cx.run_until_parked();
-
     let after_idle_renders = pane.read_with(visual_cx, |pane, _| pane.render_count());
-
     assert_eq!(
         after_idle_renders, settled_renders,
         "warm inline math cache must not trigger extra GPUI redraws"
     );
-
     visual_cx.update(|_window, cx| clear_math_cache(cx));
 }
 
@@ -6083,7 +5766,6 @@ fn wide_markdown_table_and_code_block_mount_horizontal_scroll_containers_without
     use gpui::MouseButton;
 
     cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Dark));
-
     let chat_id = ChatId::from("chat-wide-table-code");
 
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
@@ -6109,7 +5791,6 @@ fn wide_markdown_table_and_code_block_mount_horizontal_scroll_containers_without
         ),
         long_code_line
     );
-
     let items = vec![assistant_item("a-wide", 1, &md, false, 1_000)];
 
     pane.update(visual_cx, |pane, cx| {
@@ -6134,11 +5815,9 @@ fn wide_markdown_table_and_code_block_mount_horizontal_scroll_containers_without
     });
 
     visual_cx.run_until_parked();
-
     let table_scroll_bounds = visual_cx
         .debug_bounds("assistant-a-wide-table-0-scroll")
         .expect("wide table HorizontalScrollArea must be mounted");
-
     let code_wrapped_bounds = visual_cx
         .debug_bounds("assistant-a-wide-code-1-scroll")
         .expect("wide code block body must be mounted");
@@ -6146,7 +5825,6 @@ fn wide_markdown_table_and_code_block_mount_horizontal_scroll_containers_without
     let short_code_bounds = visual_cx
         .debug_bounds("assistant-a-wide-code-2-scroll")
         .expect("short code block body must be mounted");
-
     let wrap_btn_bounds = visual_cx
         .debug_bounds("assistant-a-wide-code-1-wrap")
         .expect("wide code block header wrap toggle button must be mounted");
@@ -6163,15 +5841,12 @@ fn wide_markdown_table_and_code_block_mount_horizontal_scroll_containers_without
 
     // Turning off word wrap on the wide code block mounts its horizontal scrollbar container.
     let wrap_pos = wrap_btn_bounds.center();
-
     visual_cx.simulate_mouse_down(wrap_pos, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_up(wrap_pos, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
-
     let code_scroll_bounds = visual_cx
         .debug_bounds("assistant-a-wide-code-1-scroll")
         .expect("unwrapped wide code block HorizontalScrollArea must be mounted");
-
     let short_code_after_toggle = visual_cx
         .debug_bounds("assistant-a-wide-code-2-scroll")
         .expect("short code block body must stay mounted");
@@ -6192,7 +5867,6 @@ fn wide_markdown_table_and_code_block_mount_horizontal_scroll_containers_without
 
     // Settled frames must not cause continuous redraws.
     let settled = pane.read_with(visual_cx, |pane, _| pane.render_count());
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -6207,7 +5881,6 @@ fn wide_markdown_table_and_code_block_mount_horizontal_scroll_containers_without
         table_scroll_bounds.right() - px(16.0),
         table_scroll_bounds.bottom() - px(6.0),
     );
-
     visual_cx.simulate_mouse_down(table_track, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_up(table_track, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
@@ -6224,9 +5897,7 @@ fn wide_markdown_table_and_code_block_mount_horizontal_scroll_containers_without
     });
 
     visual_cx.run_until_parked();
-
     let after_interact = pane.read_with(visual_cx, |pane, _| pane.render_count());
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -6239,13 +5910,10 @@ fn wide_markdown_table_and_code_block_mount_horizontal_scroll_containers_without
     let wrap_btn_again = visual_cx
         .debug_bounds("assistant-a-wide-code-1-wrap")
         .expect("wrap toggle button remains mounted");
-
     let wrap_pos_again = wrap_btn_again.center();
-
     visual_cx.simulate_mouse_down(wrap_pos_again, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_up(wrap_pos_again, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
-
     let code_rewrapped_bounds = visual_cx
         .debug_bounds("assistant-a-wide-code-1-scroll")
         .expect("rewrapped code block body must be mounted");
@@ -6362,7 +6030,6 @@ async fn clicking_transcript_image_then_releasing_or_moving_below_never_selects_
 
     for _ in 0..40 {
         visual_cx.run_until_parked();
-
         visual_cx
             .background_executor
             .timer(Duration::from_millis(10))
@@ -6380,7 +6047,6 @@ async fn clicking_transcript_image_then_releasing_or_moving_below_never_selects_
     let inline_img_bounds = visual_cx
         .debug_bounds("assistant-a-img-md-img-1-inline-img-0")
         .expect("inline markdown image must render");
-
     let user_thumb_bounds = visual_cx
         .debug_bounds("user-u-img-att-img-0")
         .expect("user attachment thumbnail must render");
@@ -6505,11 +6171,9 @@ async fn unpressed_mouse_move_never_fabricates_or_extends_selection(cx: &mut Tes
     });
 
     visual_cx.run_until_parked();
-
     let first_para = pane
         .read_with(visual_cx, |p, _| p.segment_bounds(1, 0))
         .expect("first paragraph bounds");
-
     let second_para = pane
         .read_with(visual_cx, |p, _| p.segment_bounds(1, 1))
         .expect("second paragraph bounds");
@@ -6533,13 +6197,11 @@ async fn unpressed_mouse_move_never_fabricates_or_extends_selection(cx: &mut Tes
     // into paragraph 2.
     let drag_start = point(first_para.left() + px(2.0), first_para.center().y);
     let drag_mid = point(first_para.left() + px(50.0), first_para.center().y);
-
     visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_move(drag_mid, Some(MouseButton::Left), Modifiers::none());
     visual_cx.run_until_parked();
 
     let before_release_move = pane.read_with(visual_cx, |p, _| p.selected_text());
-
     assert!(
         !before_release_move.is_empty(),
         "real drag must produce a non-empty selection"
@@ -6565,7 +6227,6 @@ async fn streaming_work_group_collapses_multiline_tool_title_and_constrains_head
 ) {
     let (chat_id, pane, visual_cx) =
         mount_chat_view(cx, "chat-streaming-multiline-title", "NiuMaDev");
-
     let multiline_title = "Run \"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command \"@'\nimport os, glob, json\nprint('hello')\"";
 
     pane.update(visual_cx, |pane, cx| {
@@ -6639,10 +6300,8 @@ async fn streaming_work_group_collapses_multiline_tool_title_and_constrains_head
 
     let root_selector: &'static str =
         Box::leak(format!("work-group-root:{work_key}").into_boxed_str());
-
     let header_selector: &'static str =
         Box::leak(format!("work-group-header:{work_key}").into_boxed_str());
-
     let root_bounds = visual_cx
         .debug_bounds(root_selector)
         .expect("streaming work group root bounds");
@@ -6650,7 +6309,6 @@ async fn streaming_work_group_collapses_multiline_tool_title_and_constrains_head
     let header_bounds = visual_cx
         .debug_bounds(header_selector)
         .expect("streaming work group header bounds");
-
     assert!(
         header_bounds.right() <= root_bounds.right() + px(0.5),
         "streaming work group header must stay within root bounds (header={header_bounds:?}, root={root_bounds:?})"
@@ -6673,9 +6331,7 @@ fn work_group_keeps_viewed_images_visible_when_expanded(cx: &mut TestAppContext)
     ];
 
     init_chat_ui_test(cx);
-
     cx.update(clear_image_cache);
-
     let chat_id = ChatId::from("chat-viewed-work-images");
 
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
@@ -6749,7 +6405,6 @@ fn work_group_keeps_viewed_images_visible_when_expanded(cx: &mut TestAppContext)
 
         if let TranscriptItem::ToolCall(tc) = &mut view_second {
             tc.name = "view_image".to_string();
-
             tc.locations = vec![ToolLocation {
                 path: "docs/shot2.png".to_string(),
                 line: None,
@@ -6768,7 +6423,6 @@ fn work_group_keeps_viewed_images_visible_when_expanded(cx: &mut TestAppContext)
 
         if let TranscriptItem::ToolCall(tc) = &mut failed_read {
             tc.name = "read".to_string();
-
             tc.locations = vec![ToolLocation {
                 path: "docs/missing.png".to_string(),
                 line: None,
@@ -6814,7 +6468,6 @@ fn work_group_keeps_viewed_images_visible_when_expanded(cx: &mut TestAppContext)
                         2,
                         "failed reads must be skipped and duplicate paths deduplicated"
                     );
-
                     Some(wg.key.clone())
                 }
                 _ => None,
@@ -6824,9 +6477,7 @@ fn work_group_keeps_viewed_images_visible_when_expanded(cx: &mut TestAppContext)
 
     let strip_sel: &'static str =
         Box::leak(format!("work-group-viewed-images:{work_key}").into_boxed_str());
-
     let tile1_sel: &'static str = Box::leak(format!("{work_key}-viewed-1").into_boxed_str());
-
     assert!(
         visual_cx.debug_bounds(strip_sel).is_some(),
         "collapsed work group must display viewed-images strip"
@@ -6835,12 +6486,9 @@ fn work_group_keeps_viewed_images_visible_when_expanded(cx: &mut TestAppContext)
     let tile1_bounds = visual_cx
         .debug_bounds(tile1_sel)
         .expect("second viewed image tile bounds");
-
     visual_cx.simulate_click(tile1_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     let requests = lightbox_requests.lock().clone();
-
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].images.len(), 2);
     assert_eq!(requests[0].initial_index, 1);
@@ -6849,22 +6497,18 @@ fn work_group_keeps_viewed_images_visible_when_expanded(cx: &mut TestAppContext)
     pane.update(visual_cx, |pane, cx| {
         pane.toggle_work_group(work_key.clone(), cx);
     });
-
     visual_cx.run_until_parked();
     visual_cx.update(|window, cx| window.simulate_next_frame(cx));
     visual_cx.run_until_parked();
 
     let reveal_sel: &'static str =
         Box::leak(format!("work-group-reveal:{work_key}").into_boxed_str());
-
     let reveal_bounds = visual_cx
         .debug_bounds(reveal_sel)
         .expect("expanded work group tree must be mounted");
-
     let expanded_strip_bounds = visual_cx
         .debug_bounds(strip_sel)
         .expect("expanding work group must keep viewed-images strip visible");
-
     assert!(
         reveal_bounds.bottom() <= expanded_strip_bounds.top(),
         "viewed-images strip must sit below the expanded step tree"
@@ -6874,16 +6518,13 @@ fn work_group_keeps_viewed_images_visible_when_expanded(cx: &mut TestAppContext)
     pane.update(visual_cx, |pane, cx| {
         pane.toggle_work_group(work_key, cx);
     });
-
     visual_cx.run_until_parked();
     visual_cx.update(|window, cx| window.simulate_next_frame(cx));
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds(strip_sel).is_some(),
         "collapsing work group again must keep viewed-images strip visible"
     );
-
     cx.update(clear_image_cache);
 }
 
@@ -6905,9 +6546,7 @@ fn markdown_gallery_non_image_file_chip_and_external_click_to_load(cx: &mut Test
     ];
 
     init_chat_ui_test(cx);
-
     cx.update(clear_image_cache);
-
     let chat_id = ChatId::from("chat-md-gallery-and-external");
 
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
@@ -7006,14 +6645,11 @@ fn markdown_gallery_non_image_file_chip_and_external_click_to_load(cx: &mut Test
 
     // Non-image local markdown target degrades to clickable file chip (block idx 2).
     let file_chip_sel: &'static str = Box::leak(format!("{row_key}-img-file-2").into_boxed_str());
-
     let file_chip_bounds = visual_cx
         .debug_bounds(file_chip_sel)
         .expect("non-image markdown target must render as file link chip");
-
     visual_cx.simulate_click(file_chip_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert_eq!(
         opened_files.lock().as_slice(),
         &[SharedString::from("/repo/Cargo.toml")]
@@ -7022,20 +6658,16 @@ fn markdown_gallery_non_image_file_chip_and_external_click_to_load(cx: &mut Test
     // Clicking the second HTML image (block idx 1) opens the unified 2-image message gallery at index 1.
     let img2_sel: &'static str =
         Box::leak(format!("{row_key}-md-img-1-inline-img-0").into_boxed_str());
-
     let img2_bounds = visual_cx
         .debug_bounds(img2_sel)
         .expect("HTML img with authored width/height must render");
-
     assert!((f32::from(img2_bounds.size.width) - 240.0).abs() <= 2.0);
     assert!((f32::from(img2_bounds.size.height) - 120.0).abs() <= 2.0);
-
     visual_cx.simulate_click(img2_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
 
     {
         let reqs = lightbox_requests.lock();
-
         assert_eq!(reqs.len(), 1);
         assert_eq!(reqs[0].images.len(), 2);
         assert_eq!(reqs[0].initial_index, 1);
@@ -7044,11 +6676,9 @@ fn markdown_gallery_non_image_file_chip_and_external_click_to_load(cx: &mut Test
     // Clicking "Load image" on external image card (block idx 3) loads it inline via RemoteUrl.
     let load_btn_sel: &'static str =
         Box::leak(format!("{row_key}-ext-img-load-3").into_boxed_str());
-
     let load_btn_bounds = visual_cx
         .debug_bounds(load_btn_sel)
         .expect("external image card must expose Load image button");
-
     visual_cx.simulate_click(load_btn_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
     visual_cx.update(|window, cx| window.simulate_next_frame(cx));
@@ -7064,20 +6694,15 @@ fn markdown_gallery_non_image_file_chip_and_external_click_to_load(cx: &mut Test
 
     let ext_inline_sel: &'static str =
         Box::leak(format!("{row_key}-md-img-3-inline-img-0").into_boxed_str());
-
     let ext_inline_bounds = visual_cx
         .debug_bounds(ext_inline_sel)
         .expect("loaded external image must render inline");
-
     visual_cx.simulate_click(ext_inline_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     let reqs = lightbox_requests.lock();
-
     assert_eq!(reqs.len(), 2);
     assert_eq!(reqs[1].images.len(), 3);
     assert_eq!(reqs[1].initial_index, 2);
-
     cx.update(clear_image_cache);
 }
 
@@ -7092,20 +6717,15 @@ fn local_image_rewrite_revalidates_without_flicker_or_spurious_redraw(cx: &mut T
 
     fn make_png(w: u32, h: u32) -> Vec<u8> {
         let img = RgbaImage::from_pixel(w, h, Rgba([40, 120, 220, 255]));
-
         let mut out = Cursor::new(Vec::new());
-
         DynamicImage::ImageRgba8(img)
             .write_to(&mut out, ImageFormat::Png)
             .expect("encode png");
-
         out.into_inner()
     }
 
     init_chat_ui_test(cx);
-
     cx.update(clear_image_cache);
-
     let chat_id = ChatId::from("chat-local-rewrite-refresh");
 
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
@@ -7185,23 +6805,17 @@ fn local_image_rewrite_revalidates_without_flicker_or_spurious_redraw(cx: &mut T
 
     let img_sel: &'static str =
         Box::leak(format!("{row_key}-md-img-0-inline-img-0").into_boxed_str());
-
     let bounds_v1 = visual_cx.debug_bounds(img_sel).expect("v1 chart bounds");
-
     assert!((f32::from(bounds_v1.size.width) - 120.0).abs() <= 2.0);
     assert!((f32::from(bounds_v1.size.height) - 120.0).abs() <= 2.0);
 
     // Advance epoch WITHOUT changing file stamp -> background revalidation must NOT trigger a redraw.
     pane.update(visual_cx, |pane, cx| {
         pane.bump_local_media_epoch();
-
         cx.notify();
     });
-
     visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     let renders_after_trigger = pane.read_with(visual_cx, |pane, _| pane.render_count());
-
     visual_cx.run_until_parked();
     visual_cx.update(|window, cx| window.simulate_next_frame(cx));
 
@@ -7241,7 +6855,6 @@ fn local_image_rewrite_revalidates_without_flicker_or_spurious_redraw(cx: &mut T
     visual_cx.run_until_parked();
     visual_cx.update(|window, cx| window.simulate_next_frame(cx));
     visual_cx.run_until_parked();
-
     let bounds_v2 = visual_cx.debug_bounds(img_sel).expect("v2 chart bounds");
 
     assert!(
@@ -7250,7 +6863,6 @@ fn local_image_rewrite_revalidates_without_flicker_or_spurious_redraw(cx: &mut T
         bounds_v2.size
     );
     assert!((f32::from(bounds_v2.size.height) - 120.0).abs() <= 2.0);
-
     cx.update(clear_image_cache);
 }
 
@@ -7270,20 +6882,15 @@ fn inline_image_context_menu_actions_and_escape_dismiss(cx: &mut TestAppContext)
 
     fn make_png(w: u32, h: u32) -> Vec<u8> {
         let img = RgbaImage::from_pixel(w, h, Rgba([60, 140, 220, 255]));
-
         let mut out = Cursor::new(Vec::new());
-
         DynamicImage::ImageRgba8(img)
             .write_to(&mut out, ImageFormat::Png)
             .expect("encode png");
-
         out.into_inner()
     }
 
     init_chat_ui_test(cx);
-
     cx.update(clear_image_cache);
-
     let chat_id = ChatId::from("chat-image-context-menu");
 
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
@@ -7380,14 +6987,11 @@ fn inline_image_context_menu_actions_and_escape_dismiss(cx: &mut TestAppContext)
 
     let local_sel: &'static str =
         Box::leak(format!("{row_key}-md-img-0-inline-img-0").into_boxed_str());
-
     let remote_sel: &'static str =
         Box::leak(format!("{row_key}-md-img-1-inline-img-0").into_boxed_str());
-
     let local_bounds = visual_cx
         .debug_bounds(local_sel)
         .expect("local inline image bounds");
-
     let remote_bounds = visual_cx
         .debug_bounds(remote_sel)
         .expect("remote inline image bounds");
@@ -7403,7 +7007,6 @@ fn inline_image_context_menu_actions_and_escape_dismiss(cx: &mut TestAppContext)
         let bounds = visual_cx
             .debug_bounds(selector)
             .unwrap_or_else(|| panic!("expected menu item {selector}"));
-
         visual_cx.simulate_click(bounds.center(), Modifiers::none());
         visual_cx.run_until_parked();
     };
@@ -7495,15 +7098,11 @@ fn inline_image_context_menu_actions_and_escape_dismiss(cx: &mut TestAppContext)
     let save_dir = env::temp_dir().join(format!("nmd-image-ctx-save-test-{}", process::id()));
 
     let _ = fs::remove_dir_all(&save_dir);
-
     fs::create_dir_all(&save_dir).expect("create temp save dir");
-
     let target_file = save_dir.join("saved-diagram.png");
     let target_for_prompt = target_file.clone();
-
     right_click(visual_cx, local_bounds.center());
     click_menu_item(visual_cx, "image-context-save");
-
     assert!(
         visual_cx.did_prompt_for_new_path(),
         "Save image must invoke native save dialog"
@@ -7528,13 +7127,10 @@ fn inline_image_context_menu_actions_and_escape_dismiss(cx: &mut TestAppContext)
 
     // 5. Right-click remote image shows URL items and omits local file items.
     right_click(visual_cx, remote_bounds.center());
-
     assert!(visual_cx.debug_bounds("image-context-copy-url").is_some());
     assert!(visual_cx.debug_bounds("image-context-open-url").is_some());
     assert!(visual_cx.debug_bounds("image-context-open-file").is_none());
-
     click_menu_item(visual_cx, "image-context-open-url");
-
     assert_eq!(
         opened_urls.lock().as_slice(),
         &[SharedString::from("https://example.com/remote.png")]
@@ -7576,13 +7172,10 @@ fn user_bubble_standalone_media_and_collage_layout(cx: &mut TestAppContext) {
 
     fn make_png(w: u32, h: u32) -> Vec<u8> {
         let img = RgbaImage::from_pixel(w, h, Rgba([90, 160, 210, 255]));
-
         let mut out = Cursor::new(Vec::new());
-
         DynamicImage::ImageRgba8(img)
             .write_to(&mut out, ImageFormat::Png)
             .expect("encode png");
-
         out.into_inner()
     }
 
@@ -7595,9 +7188,7 @@ fn user_bubble_standalone_media_and_collage_layout(cx: &mut TestAppContext) {
     }
 
     init_chat_ui_test(cx);
-
     cx.update(clear_image_cache);
-
     let chat_id = ChatId::from("chat-user-collage");
 
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
@@ -7725,7 +7316,6 @@ fn user_bubble_standalone_media_and_collage_layout(cx: &mut TestAppContext) {
     let single_tile = visual_cx
         .debug_bounds("user-u-single-att-img-0")
         .expect("single user attachment tile");
-
     visual_cx.simulate_mouse_down(single_tile.center(), MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
     visual_cx.simulate_mouse_up(single_tile.center(), MouseButton::Right, Modifiers::none());
@@ -7745,11 +7335,9 @@ fn user_bubble_standalone_media_and_collage_layout(cx: &mut TestAppContext) {
     let collage_media = visual_cx
         .debug_bounds("user-media:user-u-collage")
         .expect("3-image collage media frame");
-
     let collage_bubble = visual_cx
         .debug_bounds("user-bubble:user-u-collage")
         .expect("mixed user text bubble");
-
     assert!(
         collage_media.bottom() <= collage_bubble.top(),
         "media collage must sit above the text bubble"
@@ -7758,15 +7346,12 @@ fn user_bubble_standalone_media_and_collage_layout(cx: &mut TestAppContext) {
     let tile0 = visual_cx
         .debug_bounds("user-u-collage-att-img-0")
         .expect("collage hero tile");
-
     let tile1 = visual_cx
         .debug_bounds("user-u-collage-att-img-1")
         .expect("collage top-right tile");
-
     let tile2 = visual_cx
         .debug_bounds("user-u-collage-att-img-2")
         .expect("collage bottom-right tile");
-
     assert!(tile0.right() <= tile1.left());
     assert!(tile1.bottom() <= tile2.top());
     assert!(f32::from(tile0.size.height) > f32::from(tile1.size.height) * 1.5);
@@ -7782,7 +7367,6 @@ fn user_bubble_standalone_media_and_collage_layout(cx: &mut TestAppContext) {
     let five_pair_left = visual_cx
         .debug_bounds("user-u-five-att-img-0")
         .expect("5-image pair tile 0");
-
     let five_lone = visual_cx
         .debug_bounds("user-u-five-att-img-4")
         .expect("5-image final lone tile");
@@ -7805,9 +7389,7 @@ fn failed_remote_inline_image_offers_open_in_browser_fallback(cx: &mut TestAppCo
     use parking_lot::Mutex;
 
     init_chat_ui_test(cx);
-
     cx.update(clear_image_cache);
-
     let chat_id = ChatId::from("chat-failed-remote-fallback");
 
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
@@ -7881,19 +7463,15 @@ fn failed_remote_inline_image_offers_open_in_browser_fallback(cx: &mut TestAppCo
 
     let open_btn_sel: &'static str =
         Box::leak(format!("{row_key}-md-img-0-failed-open-0").into_boxed_str());
-
     let open_btn_bounds = visual_cx
         .debug_bounds(open_btn_sel)
         .expect("failed remote image must display Open in browser button");
-
     visual_cx.simulate_click(open_btn_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert_eq!(
         opened_urls.lock().as_slice(),
         &[SharedString::from("https://example.com/blocked.png")]
     );
-
     cx.update(clear_image_cache);
 }
 
@@ -7912,18 +7490,14 @@ fn lightbox_save_image_writes_bytes_and_emits_save_success(cx: &mut TestAppConte
 
     fn make_png(w: u32, h: u32) -> Vec<u8> {
         let img = RgbaImage::from_pixel(w, h, Rgba([220, 80, 120, 255]));
-
         let mut out = Cursor::new(Vec::new());
-
         DynamicImage::ImageRgba8(img)
             .write_to(&mut out, ImageFormat::Png)
             .expect("encode png");
-
         out.into_inner()
     }
 
     init_chat_ui_test(cx);
-
     let png_bytes = Arc::new(make_png(64, 64));
     let png_for_loader = Arc::clone(&png_bytes);
 
@@ -7935,10 +7509,8 @@ fn lightbox_save_image_writes_bytes_and_emits_save_success(cx: &mut TestAppConte
             file_stamp: None,
         })
     });
-
     let (lightbox, visual_cx) =
         cx.add_window_view(|_window, cx| ImageLightboxView::new(Some(loader), cx));
-
     let saved_names = Arc::new(Mutex::new(Vec::<SharedString>::new()));
     let saved_sink = Arc::clone(&saved_names);
 
@@ -7969,23 +7541,17 @@ fn lightbox_save_image_writes_bytes_and_emits_save_success(cx: &mut TestAppConte
     visual_cx.run_until_parked();
     visual_cx.update(|window, cx| window.simulate_next_frame(cx));
     visual_cx.run_until_parked();
-
     let save_btn = visual_cx
         .debug_bounds("lightbox-save-image")
         .expect("lightbox toolbar must expose Save image button");
-
     let save_dir = env::temp_dir().join(format!("nmd-lightbox-save-test-{}", process::id()));
 
     let _ = fs::remove_dir_all(&save_dir);
-
     fs::create_dir_all(&save_dir).expect("create temp save dir");
-
     let target_file = save_dir.join("exported-preview.png");
     let target_for_prompt = target_file.clone();
-
     visual_cx.simulate_click(save_btn.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.did_prompt_for_new_path(),
         "lightbox Save button must open save path dialog"
@@ -7993,7 +7559,6 @@ fn lightbox_save_image_writes_bytes_and_emits_save_success(cx: &mut TestAppConte
 
     visual_cx.simulate_new_path_selection(move |_dir| Some(target_for_prompt));
     visual_cx.run_until_parked();
-
     assert_eq!(
         fs::read(&target_file).expect("read saved lightbox image"),
         png_bytes.as_ref().as_slice()
@@ -8002,7 +7567,6 @@ fn lightbox_save_image_writes_bytes_and_emits_save_success(cx: &mut TestAppConte
         saved_names.lock().as_slice(),
         &[SharedString::from("exported-preview.png")]
     );
-
     let _ = fs::remove_dir_all(&save_dir);
 }
 
@@ -8011,7 +7575,6 @@ fn user_bubble_clamps_wrapped_single_paragraph_without_newlines_and_toggles_expa
     cx: &mut TestAppContext,
 ) {
     init_chat_ui_test(cx);
-
     let chat_id = ChatId::from("chat-user-bubble-clamp");
 
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
@@ -8027,7 +7590,6 @@ fn user_bubble_clamps_wrapped_single_paragraph_without_newlines_and_toggles_expa
         .map(|i| format!("Line {i}"))
         .collect::<Vec<_>>()
         .join("\n");
-
     let eight_lines = (1..=8)
         .map(|i| format!("Line {i}"))
         .collect::<Vec<_>>()
@@ -8035,7 +7597,6 @@ fn user_bubble_clamps_wrapped_single_paragraph_without_newlines_and_toggles_expa
 
     // Zero newline characters: must wrap across ~12+ visual lines inside the 75% bubble width.
     let single_long_paragraph = "word_segment ".repeat(110).trim().to_string();
-
     assert!(!single_long_paragraph.contains('\n'));
 
     let items = vec![
@@ -8088,11 +7649,8 @@ fn user_bubble_clamps_wrapped_single_paragraph_without_newlines_and_toggles_expa
 
     // Initial settled render must schedule zero idle animation frames.
     visual_cx.run_until_parked();
-
     let initial_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert_eq!(
         initial_frames, 0,
         "initial collapsed user bubbles must not request idle animation frames"
@@ -8120,7 +7678,6 @@ fn user_bubble_clamps_wrapped_single_paragraph_without_newlines_and_toggles_expa
     let eight_collapsed_bubble = visual_cx
         .debug_bounds("user-bubble:user-u-eight")
         .expect("8-line user bubble must render");
-
     let eight_expand_btn = visual_cx
         .debug_bounds("user-bubble-expand:user-u-eight")
         .expect("8-line user bubble must render Show more button");
@@ -8159,7 +7716,6 @@ fn user_bubble_clamps_wrapped_single_paragraph_without_newlines_and_toggles_expa
     // 4. Clicking Show more animates smoothly on a critically damped spring and switches button to Collapse.
     visual_cx.simulate_click(wrap_expand_btn.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         pane.read_with(visual_cx, |p, _| p.selected_text().is_empty()),
         "clicking Show more must not start a phantom text selection"
@@ -8175,16 +7731,12 @@ fn user_bubble_clamps_wrapped_single_paragraph_without_newlines_and_toggles_expa
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(45));
-
     let mid_expand_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(
         mid_expand_frames > 0,
         "expanding user bubble must schedule animation frames while transitioning"
     );
-
     let wrap_mid_expand_bubble = visual_cx
         .debug_bounds("user-bubble:user-u-wrap")
         .expect("mid-expand user bubble bounds");
@@ -8194,23 +7746,18 @@ fn user_bubble_clamps_wrapped_single_paragraph_without_newlines_and_toggles_expa
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(45));
-
         let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
     }
 
     let idle_after_expand = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     assert_eq!(
         idle_after_expand, 0,
         "settled expanded user bubble must schedule zero idle animation frames"
     );
-
     let wrap_expanded_bubble = visual_cx
         .debug_bounds("user-bubble:user-u-wrap")
         .expect("expanded user bubble bounds");
-
     let wrap_collapse_btn = visual_cx
         .debug_bounds("user-bubble-collapse:user-u-wrap")
         .expect("expanded user bubble must switch button to Collapse");
@@ -8233,15 +7780,11 @@ fn user_bubble_clamps_wrapped_single_paragraph_without_newlines_and_toggles_expa
     // 5. Clicking Collapse animates smoothly back to the exact 7-line collapsed height and stops ticking.
     visual_cx.simulate_click(wrap_collapse_btn.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(35));
-
     let mid_collapse_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(
         mid_collapse_frames > 0,
         "collapsing user bubble must schedule animation frames while transitioning"
@@ -8255,19 +7798,15 @@ fn user_bubble_clamps_wrapped_single_paragraph_without_newlines_and_toggles_expa
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(45));
-
         let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
     }
 
     let idle_after_collapse = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     assert_eq!(
         idle_after_collapse, 0,
         "settled re-collapsed user bubble must schedule zero idle animation frames"
     );
-
     let wrap_recollapsed_bubble = visual_cx
         .debug_bounds("user-bubble:user-u-wrap")
         .expect("re-collapsed user bubble bounds");
@@ -8300,16 +7839,13 @@ fn user_bubble_clamps_wrapped_single_paragraph_without_newlines_and_toggles_expa
 #[gpui::test]
 fn user_bubble_recomputes_visual_line_clamp_when_width_changes(cx: &mut TestAppContext) {
     init_chat_ui_test(cx);
-
     let chat_id = ChatId::from("chat-user-bubble-resize");
-
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
         ChatView::new(chat_id.clone(), "NiuMaDev", ChatWidthPreference::Full, cx)
     });
 
     // Build a single-paragraph prompt (~5-6 lines wide at 1200px Full, >7 lines at Comfortable).
     let responsive_paragraph = "responsive_token_value ".repeat(26).trim().to_string();
-
     assert!(!responsive_paragraph.contains('\n'));
 
     let items = vec![TranscriptItem::UserMessage(Box::new(UserMessageItem {
@@ -8424,7 +7960,6 @@ fn user_bubble_collapsed_clips_selection_bounds_and_auto_expands_on_find(cx: &mu
     });
 
     let mut lines: Vec<String> = (1..=14).map(|i| format!("User line number {i}")).collect();
-
     lines[12] = "User line 13 HIDDEN_NEEDLE_LINE_13".to_string();
 
     let items = vec![TranscriptItem::UserMessage(Box::new(UserMessageItem {
@@ -8468,11 +8003,9 @@ fn user_bubble_collapsed_clips_selection_bounds_and_auto_expands_on_find(cx: &mu
     let expand_btn = visual_cx
         .debug_bounds("user-bubble-expand:user-u-find")
         .expect("14-line user bubble must start collapsed");
-
     let seg_bounds = pane
         .read_with(visual_cx, |p, _| p.segment_bounds(0, 0))
         .expect("collapsed user text segment must register visible bounds");
-
     assert!(
         seg_bounds.bottom() <= expand_btn.top(),
         "collapsed text selection bounds ({seg_bounds:?}) must stay strictly above Show more button ({expand_btn:?})"
@@ -8483,16 +8016,13 @@ fn user_bubble_collapsed_clips_selection_bounds_and_auto_expands_on_find(cx: &mu
         pane.open_find(window, cx);
         pane.set_find_query("HIDDEN_NEEDLE_LINE_13", cx);
     });
-
     visual_cx.run_until_parked();
 
     for _ in 0..8 {
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(45));
-
         let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
     }
 
@@ -8523,11 +8053,9 @@ fn user_bubble_collapsed_clips_selection_bounds_and_auto_expands_on_find(cx: &mu
 #[gpui::test]
 fn user_bubble_expand_snaps_immediately_under_reduce_motion(cx: &mut TestAppContext) {
     init_chat_ui_test(cx);
-
     cx.update(|cx| {
         cx.set_reduce_motion(true);
     });
-
     let chat_id = ChatId::from("chat-user-bubble-reduce-motion");
 
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
@@ -8575,26 +8103,21 @@ fn user_bubble_expand_snaps_immediately_under_reduce_motion(cx: &mut TestAppCont
     });
 
     visual_cx.run_until_parked();
-
     let collapsed_bubble = visual_cx
         .debug_bounds("user-bubble:user-u-rm")
         .expect("collapsed bubble bounds");
-
     let expand_btn = visual_cx
         .debug_bounds("user-bubble-expand:user-u-rm")
         .expect("expand button bounds");
-
     visual_cx.simulate_click(expand_btn.center(), Modifiers::none());
     visual_cx.run_until_parked();
 
     // Under reduce_motion, expanding must reach full height immediately with zero animation frames.
     let pending_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     assert_eq!(
         pending_frames, 0,
         "reduce_motion must skip animation frames when expanding user bubble"
     );
-
     let expanded_bubble = visual_cx
         .debug_bounds("user-bubble:user-u-rm")
         .expect("immediately expanded bubble bounds");
@@ -8610,9 +8133,7 @@ fn user_bubble_expand_snaps_immediately_under_reduce_motion(cx: &mut TestAppCont
 #[gpui::test]
 fn user_bubble_keeps_stable_width_across_expand_and_collapse(cx: &mut TestAppContext) {
     init_chat_ui_test(cx);
-
     let chat_id = ChatId::from("chat-user-bubble-stable-width");
-
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
         ChatView::new(chat_id.clone(), "NiuMaDev", ChatWidthPreference::Full, cx)
     });
@@ -8648,13 +8169,10 @@ fn user_bubble_keeps_stable_width_across_expand_and_collapse(cx: &mut TestAppCon
     // > 4 KB remaining text so the large-paste candidate probing branch is exercised.
     let mut large_paste_lines: Vec<String> =
         (1..=260).map(|i| format!("log line {i:03} ok")).collect();
-
     large_paste_lines[240] =
         "deep hidden line 241 with a noticeably longer diagnostic payload than lines 1..7"
             .to_string();
-
     let large_paste_msg = large_paste_lines.join("\n");
-
     assert!(large_paste_msg.len() > 4096);
 
     let items = vec![
@@ -8713,7 +8231,6 @@ fn user_bubble_keeps_stable_width_across_expand_and_collapse(cx: &mut TestAppCon
     let diag_collapsed = visual_cx
         .debug_bounds("user-bubble:user-u-diag")
         .expect("collapsed diagnostic bubble bounds");
-
     let diag_expand_btn = visual_cx
         .debug_bounds("user-bubble-expand:user-u-diag")
         .expect("diagnostic bubble must start collapsed");
@@ -8726,15 +8243,11 @@ fn user_bubble_keeps_stable_width_across_expand_and_collapse(cx: &mut TestAppCon
 
     visual_cx.simulate_click(diag_expand_btn.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(45));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     let diag_mid_expand = visual_cx
         .debug_bounds("user-bubble:user-u-diag")
         .expect("mid-expand diagnostic bubble bounds");
@@ -8743,16 +8256,13 @@ fn user_bubble_keeps_stable_width_across_expand_and_collapse(cx: &mut TestAppCon
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(45));
-
         let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
     }
 
     let diag_expanded = visual_cx
         .debug_bounds("user-bubble:user-u-diag")
         .expect("expanded diagnostic bubble bounds");
-
     let diag_collapse_btn = visual_cx
         .debug_bounds("user-bubble-collapse:user-u-diag")
         .expect("expanded diagnostic bubble must show collapse button");
@@ -8785,9 +8295,7 @@ fn user_bubble_keeps_stable_width_across_expand_and_collapse(cx: &mut TestAppCon
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(45));
-
         let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
     }
 
@@ -8807,7 +8315,6 @@ fn user_bubble_keeps_stable_width_across_expand_and_collapse(cx: &mut TestAppCon
     let narrow_collapsed = visual_cx
         .debug_bounds("user-bubble:user-u-narrow")
         .expect("collapsed narrow bubble bounds");
-
     let narrow_expand_btn = visual_cx
         .debug_bounds("user-bubble-expand:user-u-narrow")
         .expect("narrow 10-line bubble must start collapsed");
@@ -8826,9 +8333,7 @@ fn user_bubble_keeps_stable_width_across_expand_and_collapse(cx: &mut TestAppCon
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(45));
-
         let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
     }
 
@@ -8848,11 +8353,9 @@ fn user_bubble_keeps_stable_width_across_expand_and_collapse(cx: &mut TestAppCon
     let large_collapsed = visual_cx
         .debug_bounds("user-bubble:user-u-large")
         .expect("collapsed large-paste bubble bounds");
-
     let large_expand_btn = visual_cx
         .debug_bounds("user-bubble-expand:user-u-large")
         .expect("large-paste bubble must start collapsed");
-
     visual_cx.simulate_click(large_expand_btn.center(), Modifiers::none());
     visual_cx.run_until_parked();
 
@@ -8860,9 +8363,7 @@ fn user_bubble_keeps_stable_width_across_expand_and_collapse(cx: &mut TestAppCon
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(45));
-
         let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
     }
 
@@ -8886,7 +8387,6 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
     use nmd_chat_ui::TABLE_RESIZE_MIN_COL_WIDTH;
 
     init_chat_ui_test(cx);
-
     let chat_id = ChatId::from("chat-table-col-resize");
 
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
@@ -8904,7 +8404,6 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
         "| 1 | Interactive column resizing lets readers widen long descriptions or narrow short columns on demand without reflow jitter | Keeps horizontal scroll synergy active |\n",
         "| 2 | Double clicking any column boundary quickly restores default automatic column sizing | Preserves text selection isolation |"
     );
-
     let items = vec![assistant_item("a-resize", 1, md, false, 1_000)];
 
     pane.update(visual_cx, |pane, cx| {
@@ -8939,11 +8438,9 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
     let col0_initial = visual_cx
         .debug_bounds(COL0_KEY)
         .expect("col 0 initial bounds");
-
     let col1_initial = visual_cx
         .debug_bounds(COL1_KEY)
         .expect("col 1 initial bounds");
-
     let table_card_initial = visual_cx
         .debug_bounds(TABLE_KEY)
         .expect("table card initial bounds");
@@ -8953,7 +8450,6 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
     let drag_start = point(col1_initial.right(), body_divider_y);
     let drag_mid = point(col1_initial.right() + px(130.0), body_divider_y);
     let drag_end = point(col1_initial.right() + px(260.0), body_divider_y);
-
     visual_cx.simulate_mouse_move(drag_start, None, Modifiers::none());
     visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_move(drag_mid, Some(MouseButton::Left), Modifiers::none());
@@ -8964,15 +8460,12 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
     let col0_after_widen = visual_cx
         .debug_bounds(COL0_KEY)
         .expect("col 0 bounds after widen");
-
     let col1_after_widen = visual_cx
         .debug_bounds(COL1_KEY)
         .expect("col 1 bounds after widen");
-
     let col2_after_widen = visual_cx
         .debug_bounds(COL2_KEY)
         .expect("col 2 bounds after widen");
-
     let scroll_after_widen = visual_cx
         .debug_bounds(SCROLL_KEY)
         .expect("table scroll bounds after widen");
@@ -9007,11 +8500,9 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
         scroll_after_widen.right() - px(16.0),
         scroll_after_widen.bottom() - px(6.0),
     );
-
     visual_cx.simulate_mouse_down(track_right, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_up(track_right, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
-
     let col1_scrolled_right = visual_cx
         .debug_bounds(COL1_KEY)
         .expect("col 1 bounds while scrolled right");
@@ -9027,7 +8518,6 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
         scroll_after_widen.left() + px(16.0),
         scroll_after_widen.bottom() - px(6.0),
     );
-
     visual_cx.simulate_mouse_down(track_left, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_up(track_left, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
@@ -9036,14 +8526,11 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
     let col1_before_narrow = visual_cx
         .debug_bounds(COL1_KEY)
         .expect("col 1 bounds before narrow");
-
     let narrow_start = point(col1_before_narrow.right(), col1_before_narrow.center().y);
-
     let narrow_end = point(
         col1_before_narrow.right() - px(700.0),
         col1_before_narrow.center().y,
     );
-
     visual_cx.simulate_mouse_down(narrow_start, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_move(narrow_end, Some(MouseButton::Left), Modifiers::none());
     visual_cx.simulate_mouse_up(narrow_end, MouseButton::Left, Modifiers::none());
@@ -9052,7 +8539,6 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
     let col1_narrow = visual_cx
         .debug_bounds(COL1_KEY)
         .expect("col 1 bounds after narrow");
-
     let table_card_narrow = visual_cx
         .debug_bounds(TABLE_KEY)
         .expect("table card bounds after narrow");
@@ -9082,7 +8568,6 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
         .y
         .max(px(40.0))
         .min(table_card_narrow.bottom() - px(24.0));
-
     let reset_pos = point(col1_narrow.right(), visible_reset_y);
 
     visual_cx.simulate_event(MouseDownEvent {
@@ -9101,7 +8586,6 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
     });
 
     visual_cx.run_until_parked();
-
     let col1_reset = visual_cx
         .debug_bounds(COL1_KEY)
         .expect("col 1 bounds after double-click reset");
@@ -9120,7 +8604,6 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
     // 4. Releasing mouse outside the window (MouseMove with pressed_button = None) ends drag cleanly,
     // and settled hover/exit incurs zero idle redraws.
     let stray_start = point(col1_reset.right(), col1_reset.center().y);
-
     visual_cx.simulate_mouse_down(stray_start, MouseButton::Left, Modifiers::none());
 
     visual_cx.simulate_mouse_move(
@@ -9148,7 +8631,6 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
     });
 
     visual_cx.run_until_parked();
-
     let col1_after_released_move = visual_cx
         .debug_bounds(COL1_KEY)
         .expect("col 1 bounds after released move");
@@ -9164,7 +8646,6 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
     );
 
     let settled_renders = pane.read_with(visual_cx, |p, _| p.render_count());
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -9181,11 +8662,9 @@ fn markdown_table_column_resize_persists_across_virtualized_scroll_and_single_co
     use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
 
     init_chat_ui_test(cx);
-
     cx.update(|cx| {
         cx.set_reduce_motion(true);
     });
-
     let chat_id = ChatId::from("chat-table-resize-scroll-persist");
 
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
@@ -9202,7 +8681,6 @@ fn markdown_table_column_resize_persists_across_virtualized_scroll_and_single_co
         "| ---: | --- | --- |\n",
         "| 1 | Short summary column | Extra details column for scroll persistence check |"
     );
-
     let mut items = vec![assistant_item("a-top-table", 1, table_md, false, 1_000)];
 
     for idx in 2..=36u32 {
@@ -9253,7 +8731,6 @@ fn markdown_table_column_resize_persists_across_virtualized_scroll_and_single_co
     let col0_initial = visual_cx
         .debug_bounds(COL0_KEY)
         .expect("top table col 0 must be mounted");
-
     let col1_initial = visual_cx
         .debug_bounds(COL1_KEY)
         .expect("top table col 1 must be mounted");
@@ -9261,7 +8738,6 @@ fn markdown_table_column_resize_persists_across_virtualized_scroll_and_single_co
     // Resize both column 0 (+60px) and column 1 (+80px).
     let d0_start = point(col0_initial.right(), col0_initial.center().y);
     let d0_end = point(col0_initial.right() + px(60.0), col0_initial.center().y);
-
     visual_cx.simulate_mouse_down(d0_start, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_move(d0_end, Some(MouseButton::Left), Modifiers::none());
     visual_cx.simulate_mouse_up(d0_end, MouseButton::Left, Modifiers::none());
@@ -9270,10 +8746,8 @@ fn markdown_table_column_resize_persists_across_virtualized_scroll_and_single_co
     let col1_mid = visual_cx
         .debug_bounds(COL1_KEY)
         .expect("col 1 bounds after resizing col 0");
-
     let d1_start = point(col1_mid.right(), col1_mid.center().y);
     let d1_end = point(col1_mid.right() + px(80.0), col1_mid.center().y);
-
     visual_cx.simulate_mouse_down(d1_start, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_move(d1_end, Some(MouseButton::Left), Modifiers::none());
     visual_cx.simulate_mouse_up(d1_end, MouseButton::Left, Modifiers::none());
@@ -9282,7 +8756,6 @@ fn markdown_table_column_resize_persists_across_virtualized_scroll_and_single_co
     let col0_resized = visual_cx
         .debug_bounds(COL0_KEY)
         .expect("col 0 resized bounds");
-
     let col1_resized = visual_cx
         .debug_bounds(COL1_KEY)
         .expect("col 1 resized bounds");
@@ -9299,9 +8772,7 @@ fn markdown_table_column_resize_persists_across_virtualized_scroll_and_single_co
     pane.update(visual_cx, |pane, cx| {
         pane.scroll_to_bottom(cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds(TABLE_KEY).is_none(),
         "top table must be evicted from virtualized list when scrolled to bottom"
@@ -9311,13 +8782,10 @@ fn markdown_table_column_resize_persists_across_virtualized_scroll_and_single_co
     pane.update(visual_cx, |pane, cx| {
         pane.scroll_to_top(cx);
     });
-
     visual_cx.run_until_parked();
-
     let col0_returned = visual_cx
         .debug_bounds(COL0_KEY)
         .expect("col 0 bounds after scrolling back to top");
-
     let col1_returned = visual_cx
         .debug_bounds(COL1_KEY)
         .expect("col 1 bounds after scrolling back to top");
@@ -9350,11 +8818,9 @@ fn markdown_table_column_resize_persists_across_virtualized_scroll_and_single_co
     });
 
     visual_cx.run_until_parked();
-
     let col0_after_d1_reset = visual_cx
         .debug_bounds(COL0_KEY)
         .expect("col 0 after resetting col 1");
-
     let col1_after_d1_reset = visual_cx
         .debug_bounds(COL1_KEY)
         .expect("col 1 after resetting col 1");
@@ -9390,11 +8856,9 @@ fn markdown_table_column_resize_persists_across_virtualized_scroll_and_single_co
     });
 
     visual_cx.run_until_parked();
-
     let col0_final = visual_cx
         .debug_bounds(COL0_KEY)
         .expect("col 0 after resetting all columns");
-
     let col1_final = visual_cx
         .debug_bounds(COL1_KEY)
         .expect("col 1 after resetting all columns");
@@ -9463,7 +8927,6 @@ async fn drag_selection_snaps_to_nearest_char_boundary_while_links_and_double_cl
         visual_cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
         visual_cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
         visual_cx.run_until_parked();
-
         pane.read_with(visual_cx, |p, _| p.selected_text())
     };
 
@@ -9471,7 +8934,6 @@ async fn drag_selection_snaps_to_nearest_char_boundary_while_links_and_double_cl
     let char_a = pane
         .read_with(visual_cx, |p, _| p.segment_range_bounds(1, 0, 0..1))
         .expect("char A bounds");
-
     let char_b = pane
         .read_with(visual_cx, |p, _| p.segment_range_bounds(1, 0, 1..2))
         .expect("char B bounds");
@@ -9479,7 +8941,6 @@ async fn drag_selection_snaps_to_nearest_char_boundary_while_links_and_double_cl
     let char_d = pane
         .read_with(visual_cx, |p, _| p.segment_range_bounds(1, 0, 3..4))
         .expect("char D bounds");
-
     let a_left = point(char_a.left() + char_a.size.width * 0.15, char_a.center().y);
     let a_right = point(char_a.left() + char_a.size.width * 0.85, char_a.center().y);
     let b_left = point(char_b.left() + char_b.size.width * 0.1, char_b.center().y);
@@ -9500,7 +8961,6 @@ async fn drag_selection_snaps_to_nearest_char_boundary_while_links_and_double_cl
     let cjk_0 = pane
         .read_with(visual_cx, |p, _| p.segment_range_bounds(1, 1, 0..3))
         .expect("你 bounds");
-
     let cjk_3 = pane
         .read_with(visual_cx, |p, _| p.segment_range_bounds(1, 1, 9..12))
         .expect("界 bounds");
@@ -9509,7 +8969,6 @@ async fn drag_selection_snaps_to_nearest_char_boundary_while_links_and_double_cl
     let cjk_0_right = point(cjk_0.left() + cjk_0.size.width * 0.85, cjk_0.center().y);
     let cjk_3_left = point(cjk_3.left() + cjk_3.size.width * 0.15, cjk_3.center().y);
     let cjk_3_right = point(cjk_3.left() + cjk_3.size.width * 0.85, cjk_3.center().y);
-
     assert_eq!(drag_and_read(visual_cx, cjk_0_right, cjk_3_right), "好世界");
     assert_eq!(drag_and_read(visual_cx, cjk_3_right, cjk_0_right), "好世界");
     assert_eq!(drag_and_read(visual_cx, cjk_0_left, cjk_3_left), "你好世");
@@ -9518,7 +8977,6 @@ async fn drag_selection_snaps_to_nearest_char_boundary_while_links_and_double_cl
     let foo_last_o = pane
         .read_with(visual_cx, |p, _| p.segment_range_bounds(1, 2, 2..3))
         .expect("last 'o' of foo bounds");
-
     let foo_o_right = point(
         foo_last_o.left() + foo_last_o.size.width * 0.85,
         foo_last_o.center().y,
@@ -9551,12 +9009,10 @@ async fn drag_selection_snaps_to_nearest_char_boundary_while_links_and_double_cl
     let docs_last_s = pane
         .read_with(visual_cx, |p, _| p.segment_range_bounds(1, 2, 11..12))
         .expect("last 's' of docs link bounds");
-
     let docs_s_right = point(
         docs_last_s.left() + docs_last_s.size.width * 0.85,
         docs_last_s.center().y,
     );
-
     visual_cx.simulate_click(docs_s_right, Modifiers::none());
     visual_cx.run_until_parked();
 
@@ -9570,7 +9026,6 @@ async fn drag_selection_snaps_to_nearest_char_boundary_while_links_and_double_cl
     let read_last_d = pane
         .read_with(visual_cx, |p, _| p.segment_range_bounds(1, 3, 3..4))
         .expect("last 'd' of Read in inline-math paragraph");
-
     let read_d_right = point(
         read_last_d.left() + read_last_d.size.width * 0.85,
         read_last_d.center().y,
@@ -9602,12 +9057,10 @@ async fn drag_selection_snaps_to_nearest_char_boundary_while_links_and_double_cl
     let mathlink_last_k = pane
         .read_with(visual_cx, |p, _| p.segment_range_bounds(1, 3, 12..13))
         .expect("last 'k' of mathlink in inline-math paragraph");
-
     let mathlink_k_right = point(
         mathlink_last_k.left() + mathlink_last_k.size.width * 0.85,
         mathlink_last_k.center().y,
     );
-
     visual_cx.simulate_click(mathlink_k_right, Modifiers::none());
     visual_cx.run_until_parked();
 
@@ -9749,7 +9202,6 @@ async fn html_previews_do_not_load_webview_until_manual_click_and_release_on_clo
     // Configuring startup host hooks must never initialize the WebView runtime.
     visual_cx.update(|_window, cx| {
         configure_html_webview_host(Some(Duration::from_secs(60)), None, None, cx);
-
         assert_eq!(active_html_webview_count(cx), 0);
         assert!(!is_html_webview_runtime_alive(cx));
     });
@@ -9834,7 +9286,6 @@ async fn html_previews_do_not_load_webview_until_manual_click_and_release_on_clo
     let md_preview_tab_bounds = visual_cx
         .debug_bounds("assistant-a1-md-html-preview-tab-1")
         .expect("closed ```html block must show manual Preview tab");
-
     assert!(
         visual_cx.debug_bounds(TOOL_PREVIEW_SELECTOR).is_some(),
         "tool html_render card must render manual Preview button"
@@ -9856,7 +9307,6 @@ async fn html_previews_do_not_load_webview_until_manual_click_and_release_on_clo
     let tool_preview_btn_bounds = visual_cx
         .debug_bounds(TOOL_PREVIEW_SELECTOR)
         .expect("tool html_render Preview button stays visible after markdown preview expands");
-
     visual_cx.simulate_click(tool_preview_btn_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
 
@@ -9871,7 +9321,6 @@ async fn html_previews_do_not_load_webview_until_manual_click_and_release_on_clo
     // 4. Closing the chat tab immediately tears down all previews belonging to that chat.
     visual_cx.update(|_window, cx| {
         release_chat_html_previews(&chat_id, cx);
-
         assert_eq!(
             active_html_webview_count(cx),
             0,

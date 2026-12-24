@@ -162,7 +162,6 @@ pub fn build_display_line(
             && last.col + last.width == col
         {
             last.width += width;
-
             return;
         }
 
@@ -190,41 +189,32 @@ pub fn build_display_line(
         if cell.col > col {
             let gap = (cell.col - col) as usize;
             let start = text.len();
-
             for _ in 0..gap {
                 text.push('\u{00A0}');
             }
-
             push_run(&mut runs, text.len() - start, default_run);
         }
 
         let is_wide = cell.wide == CellWide::Wide;
-
         let width = if is_wide { 2u16 } else { 1u16 };
-
         let flags = cell.style.flags;
         let inverse = flags.contains(CellFlags::INVERSE);
-
         let mut fg = cell.style.fg.unwrap_or(default_fg);
         let mut bg = cell.style.bg;
 
         if inverse {
             let resolved_bg = bg.unwrap_or(default_bg);
-
             bg = Some(fg);
             fg = resolved_bg;
         }
 
         if flags.contains(CellFlags::FAINT) {
             let base_bg = bg.unwrap_or(default_bg);
-
             fg = fg.blend(base_bg, 0.55);
         }
-
         if flags.contains(CellFlags::INVISIBLE) {
             fg = bg.unwrap_or(default_bg);
         }
-
         if cursor_block_col == Some(cell.col) {
             fg = cursor_fg_bg.0;
             bg = Some(cursor_fg_bg.1);
@@ -237,15 +227,11 @@ pub fn build_display_line(
         }
 
         let raw_text = cell.text.as_str();
-
         let mut raw_chars = raw_text.chars();
-
         let first_char = raw_chars.next();
         let is_kitty_placeholder = first_char == Some(PLACEHOLDER);
-
         let is_vector =
             !is_wide && first_char.is_some_and(is_vector_glyph) && raw_chars.next().is_none();
-
         let start = text.len();
 
         if is_kitty_placeholder || raw_text.is_empty() {
@@ -256,7 +242,6 @@ pub fn build_display_line(
                 ch,
                 fg,
             });
-
             text.push('\u{00A0}');
         } else {
             for ch in raw_text.chars() {
@@ -266,7 +251,6 @@ pub fn build_display_line(
                     if ch != '\u{00A0}' {
                         has_visible_text = true;
                     }
-
                     text.push(ch);
                 }
             }
@@ -340,9 +324,7 @@ pub fn build_display_line(
             },
             strikethrough,
         };
-
         push_run(&mut runs, text.len() - start, run_style);
-
         col = cell.col.saturating_add(width);
     }
 
@@ -361,10 +343,8 @@ pub fn build_display_line(
 
 fn hash_display_line(text: &str, runs: &[StyleRun]) -> u64 {
     let mut hasher = FxHasher::default();
-
     text.hash(&mut hasher);
     runs.hash(&mut hasher);
-
     hasher.finish()
 }
 
@@ -399,7 +379,6 @@ impl ShapedLineCache {
     pub fn invalidate_font(&mut self) {
         self.lines.clear();
         self.headers.clear();
-
         self.headers_bytes = 0;
     }
 
@@ -459,10 +438,8 @@ impl ShapedLineCache {
         if self.headers.contains_key(&key) {
             return self.headers.get(&key).expect("verified header cache hit");
         }
-
         if self.headers.len() >= HEADER_CACHE_LIMIT {
             self.headers.clear();
-
             self.headers_bytes = 0;
         }
 
@@ -478,7 +455,6 @@ impl ShapedLineCache {
         let shaped = window
             .text_system()
             .shape_line(header.clone(), font_size, &[run], None);
-
         self.headers_bytes = self
             .headers_bytes
             .saturating_add(shaped_line_bytes(&shaped));
@@ -490,9 +466,7 @@ impl ShapedLineCache {
 fn build_gpui_runs(line: &DisplayLine, base: &TextRun) -> Vec<TextRun> {
     if line.runs().is_empty() {
         let mut run = base.clone();
-
         run.len = line.text().len();
-
         return vec![run];
     }
 
@@ -500,14 +474,12 @@ fn build_gpui_runs(line: &DisplayLine, base: &TextRun) -> Vec<TextRun> {
         .iter()
         .map(|run| {
             let mut text_run = base.clone();
-
             text_run.len = run.len;
             text_run.color = rgb(rgb_to_u32(run.fg)).into();
 
             if run.bold {
                 text_run.font.weight = FontWeight::BOLD;
             }
-
             if run.italic {
                 text_run.font.style = FontStyle::Italic;
             }
@@ -583,7 +555,6 @@ mod tests {
             None,
             (Rgb::new(0, 0, 0), Rgb::new(255, 255, 255)),
         );
-
         assert_eq!(line.vector_glyphs().len(), 1);
         assert_eq!(line.vector_glyphs()[0].ch, '─');
         assert!(!line.text().contains(PLACEHOLDER));

@@ -31,7 +31,6 @@ pub(super) fn composer_placeholder(shortcut: SendShortcut, cx: &App) -> SharedSt
         SendShortcut::Enter => tr!(cx, "composer.placeholder_enter"),
         SendShortcut::ModEnter => {
             let label = send_shortcut_label(SendShortcut::ModEnter, cx);
-
             tr!(cx, "composer.placeholder_cmd_enter", shortcut = label)
         }
     }
@@ -159,7 +158,6 @@ fn estimate_expanded_queued_row_height(text: &str) -> f32 {
 
     let wrapped_lines = chars.div_ceil(CHARS_PER_LINE).max(1);
     let estimated_lines = explicit_total.max(wrapped_lines).min(MAX_LINES) as f32;
-
     (estimated_lines * 17.0 + 18.0).min(152.0)
 }
 
@@ -209,9 +207,7 @@ pub(crate) fn compute_composer_height_with_prompt_state(
             .last_error
             .as_deref()
             .is_some_and(|msg| !msg.trim().is_empty());
-
         let guidance = resolve_auth_guidance(active_provider, session.provider_type);
-
         height +=
             estimate_auth_required_card_height(guidance.login_command.is_some(), has_error_detail);
     }

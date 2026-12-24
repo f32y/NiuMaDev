@@ -29,7 +29,6 @@ pub(crate) fn store_linux_key(
 
     if let Some(mut stdin) = child.stdin.take() {
         let encoded = hex::encode(key);
-
         stdin
             .write_all(encoded.as_bytes())
             .map_err(|err| format!("failed writing secret-tool stdin: {err}"))?;
@@ -62,7 +61,6 @@ pub(crate) fn load_linux_key(
 
     let text = String::from_utf8(output.stdout)
         .map_err(|_| "non-UTF-8 secret-tool response".to_string())?;
-
     decode_hex_secret_key(&text)
 }
 

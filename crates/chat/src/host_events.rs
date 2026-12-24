@@ -86,7 +86,6 @@ impl Default for HostEventBus {
 impl HostEventBus {
     pub fn new() -> Self {
         let (tx, _rx) = broadcast::channel(HOST_EVENT_CAPACITY);
-
         Self { tx }
     }
 
@@ -114,10 +113,8 @@ pub(crate) fn spawn_chat_event_observer(
     };
 
     let (initial_snapshot, mut rx) = active.attach(Some(20));
-
     let chat_id = active.chat_id();
     let workspace_id = active.workspace_id();
-
     let mut phase = initial_snapshot.slots.phase;
     let mut title = initial_snapshot.slots.title.clone();
 
@@ -152,7 +149,6 @@ pub(crate) fn spawn_chat_event_observer(
         .map(|art| art.artifact_id.clone());
 
     let mut last_error = initial_snapshot.slots.last_error.clone();
-
     let (mut latest_assistant_item_id, mut latest_assistant_text) =
         extract_latest_assistant_opt(&initial_snapshot.items)
             .map(|(id, text)| (Some(id), text))
@@ -230,7 +226,6 @@ fn process_patch(
                     match item {
                         TranscriptItem::UserMessage(_) => {
                             *state.latest_assistant_item_id = None;
-
                             state.latest_assistant_text.clear();
                         }
                         TranscriptItem::AssistantMessage(msg) => {
@@ -288,7 +283,6 @@ fn process_patch(
                     }
 
                     state.seen_permissions.clear();
-
                     state
                         .seen_permissions
                         .extend(perms.iter().map(|p| p.permission_request_id.clone()));
@@ -325,7 +319,6 @@ fn process_patch(
                     }
 
                     state.seen_questions.clear();
-
                     state
                         .seen_questions
                         .extend(questions.iter().map(|q| q.question_request_id.clone()));
@@ -354,14 +347,12 @@ fn process_patch(
                     }
 
                     state.seen_urls.clear();
-
                     state
                         .seen_urls
                         .extend(urls.iter().map(|u| u.elicitation_request_id.clone()));
                 }
                 ViewSlotPatch::LatestPlanArtifact(artifact) => {
                     summary_dirty = true;
-
                     let awaiting = artifact.as_ref().filter(|art| {
                         art.request_feedback && art.status == ArtifactStatus::AwaitingReview
                     });
@@ -400,7 +391,6 @@ fn process_patch(
 
     if let Some(phase_after) = next_phase {
         let prev = *state.phase;
-
         *state.phase = phase_after;
 
         if prev != phase_after {
@@ -512,14 +502,10 @@ mod tests {
     async fn observer_emits_turn_finished_when_spawned_from_non_tokio_thread() {
         let handle = Handle::current();
         let bus = HostEventBus::new();
-
         let mut rx = bus.subscribe();
-
         let chat_id = ChatId::from("chat-bg-thread");
         let workspace_id = WorkspaceId::from("ws-1");
-
         let (patch_tx, mut patch_rx) = broadcast::channel::<ChatPatch>(8);
-
         let bus_clone = bus.clone();
         let chat_id_clone = chat_id.clone();
         let workspace_id_clone = workspace_id.clone();
@@ -589,13 +575,11 @@ mod tests {
             let Ok(Ok(ev)) = timeout(Duration::from_secs(2), rx.recv()).await else {
                 break;
             };
-
             if let HostEvent::Attention(att) = ev
                 && att.ty == HostAttentionType::TurnFinished
                 && att.chat_id == chat_id
             {
                 got_turn_finished = true;
-
                 break;
             }
         }
@@ -606,12 +590,9 @@ mod tests {
     #[test]
     fn process_patch_emits_turn_settled_accurately_and_ignores_thought_deltas() {
         let bus = HostEventBus::new();
-
         let mut rx = bus.subscribe();
-
         let chat_id = ChatId::from("chat-settle");
         let workspace_id = WorkspaceId::from("ws-bot");
-
         let mut phase = ChatPhase::Idle;
         let mut title = "Scout".to_string();
         let mut seen_permissions = Vec::new();
@@ -663,7 +644,6 @@ mod tests {
                     {
                         assert_eq!(cid, chat_id);
                         assert_eq!(wid, workspace_id);
-
                         out.push((outcome, assistant_text));
                     }
                 }
@@ -675,7 +655,6 @@ mod tests {
         feed!(vec![ViewOp::ReplaceSlot {
             slot: ViewSlotPatch::Phase(ChatPhase::Ready),
         }]);
-
         assert!(drain_settled(&mut rx).is_empty());
 
         // Turn 1: UserMessage + Prompting, AssistantMessage + AppendText, Thought + AppendText, TurnStatus(Completed) + Ready.
@@ -780,7 +759,6 @@ mod tests {
         feed!(vec![ViewOp::ReplaceSlot {
             slot: ViewSlotPatch::Phase(ChatPhase::Error),
         }]);
-
         assert_eq!(
             drain_settled(&mut rx),
             vec![(TurnOutcome::Error, String::new())]

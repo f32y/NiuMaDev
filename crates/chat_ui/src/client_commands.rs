@@ -75,7 +75,6 @@ impl ClientCommandDescriptions {
 /// instead of inserting a trailing space for arguments.
 pub fn is_immediate_builtin_command(name: &str) -> bool {
     let normalized = name.trim().trim_start_matches('/').to_ascii_lowercase();
-
     matches!(
         normalized.as_str(),
         "new" | "clear" | "fork" | "resume" | "import"
@@ -147,19 +146,15 @@ pub fn merge_slash_commands(
         push_builtin("new", &descriptions.new);
         push_builtin("clear", &descriptions.clear);
     }
-
     if caps.allow_fork {
         push_builtin("fork", &descriptions.fork);
     }
-
     if caps.allow_resume {
         push_builtin("resume", &descriptions.resume);
     }
-
     if caps.allow_import {
         push_builtin("import", &descriptions.import);
     }
-
     if caps.allow_side {
         push_builtin("btw", &descriptions.btw);
         push_builtin("side", &descriptions.side);
@@ -287,7 +282,6 @@ mod tests {
             SlashCommand::command("clear", "Agent clear"),
             SlashCommand::command("compact", "Compact context"),
         ];
-
         let merged = merge_slash_commands(&agent, caps, &descriptions);
 
         let summary: Vec<(&str, bool, &str)> = merged

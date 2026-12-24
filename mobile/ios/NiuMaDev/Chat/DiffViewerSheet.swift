@@ -22,7 +22,6 @@ struct DiffViewerSheet: View {
 
     private var activeDiff: ToolDiffPayload? {
         guard selectedIndex >= 0, selectedIndex < input.diffs.count else { return nil }
-
         return input.diffs[selectedIndex]
     }
 
@@ -31,7 +30,6 @@ struct DiffViewerSheet: View {
             VStack(spacing: 0) {
                 if input.diffs.count > 1 {
                     fileSwitcher
-
                     Divider().overlay(Theme.rule)
                 }
 
@@ -177,26 +175,22 @@ struct DiffViewerSheet: View {
         computed = nil
         layoutMetrics = .empty
         errorMessage = nil
-
         guard let activeDiff else { return }
 
         do {
             let encoded = try JSONEncoder().encode(activeDiff)
             let raw = String(decoding: encoded, as: UTF8.self)
-
             let resultJson = try await Task.detached(priority: .userInitiated) {
                 try computeToolDiffJson(diffJson: raw)
             }.value
 
             guard let data = resultJson.data(using: .utf8) else {
                 errorMessage = tr("Invalid diff payload.")
-
                 return
             }
 
             let decoded = try JSONDecoder().decode(DiffResultPayload.self, from: data)
             let visible = showAllLines ? decoded.lines : Array(decoded.lines.prefix(initialLineLimit))
-
             layoutMetrics = DiffLayoutMetrics.measure(lines: visible)
             computed = decoded
         } catch let err as MobileError {
@@ -210,7 +204,6 @@ struct DiffViewerSheet: View {
         if raw.contains("\t") {
             return raw.replacingOccurrences(of: "\t", with: "    ")
         }
-
         return raw
     }
 
@@ -252,7 +245,6 @@ private struct DiffLayoutMetrics {
         let maxLineNum = lines.reduce(0) { acc, line in
             max(acc, Int(line.oldLine ?? 0), Int(line.newLine ?? 0))
         }
-
         let digitCount = max(3, String(max(1, maxLineNum)).count)
         let lineNumFont = UIFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
         let digitWidth = ceil(("8" as NSString).size(withAttributes: [.font: lineNumFont]).width)
@@ -263,11 +255,9 @@ private struct DiffLayoutMetrics {
         let candidates = lines
             .map { line -> (text: String, weight: Int) in
                 let expanded = DiffViewerSheet.displayText(line.text)
-
                 let weight = expanded.unicodeScalars.reduce(0) { sum, scalar in
                     sum + (scalar.isASCII ? 1 : 2)
                 }
-
                 return (expanded, weight)
             }
             .sorted { $0.weight > $1.weight }
@@ -277,7 +267,6 @@ private struct DiffLayoutMetrics {
 
         for candidate in candidates {
             let width = ceil((candidate.text as NSString).size(withAttributes: [.font: codeFont]).width)
-
             if width > maxTextWidth {
                 maxTextWidth = width
             }
@@ -287,7 +276,6 @@ private struct DiffLayoutMetrics {
         // leading padding (6) + oldLine + gap (4) + newLine + gap (6)
         // + prefix (14) + code text + trailing padding/spacer (28) + safety slack (12)
         let fixedWidth = 6 + lineNumberWidth + 4 + lineNumberWidth + 6 + 14 + 28 + 12
-
         return DiffLayoutMetrics(
             lineNumberWidth: lineNumberWidth,
             minContentWidth: fixedWidth + maxTextWidth

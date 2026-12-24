@@ -153,7 +153,6 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
                 }
 
                 work_turn = Some(thought.turn);
-
                 work_buf.push(WorkStep::Thought(thought.clone()));
             }
             TranscriptItem::ToolCall(tool) => {
@@ -163,10 +162,8 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
                     {
                         if work_turn != Some(tool.turn) {
                             flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
-
                             work_turn = Some(tool.turn);
                         }
-
                         work_focus = Some(label);
                     }
 
@@ -187,7 +184,6 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
                 }
 
                 work_turn = Some(tool.turn);
-
                 work_buf.push(WorkStep::ToolCall(tool.clone()));
             }
             TranscriptItem::Subagent(sub) => {
@@ -199,7 +195,6 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
                 }
 
                 subagent_turn = Some(sub.summary.turn);
-
                 subagent_buf.push(sub.as_ref().clone());
             }
             TranscriptItem::BackgroundTask(task) => {
@@ -211,7 +206,6 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
                 }
 
                 bgtask_turn = Some(task.turn);
-
                 bgtask_buf.push(task.as_ref().clone());
             }
             TranscriptItem::UserMessage(user) => {
@@ -241,28 +235,24 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
                 flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
                 flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
                 flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
-
                 rows.push(GroupedRow::Assistant(msg.clone()));
             }
             TranscriptItem::QuestionAnswer(qa) => {
                 flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
                 flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
                 flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
-
                 rows.push(GroupedRow::QuestionAnswer(qa.clone()));
             }
             TranscriptItem::Notice(notice) => {
                 flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
                 flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
                 flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
-
                 rows.push(GroupedRow::Notice(notice.clone()));
             }
             TranscriptItem::Artifact(artifact) => {
                 flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
                 flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
                 flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
-
                 rows.push(GroupedRow::Artifact(artifact.clone()));
             }
             TranscriptItem::TurnStatus(status) => {
@@ -275,7 +265,6 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
                 }
 
                 saw_turn_status = true;
-
                 rows.push(GroupedRow::TurnStatus(status.clone()));
             }
         }
@@ -304,10 +293,8 @@ fn flush_work(
 
     let Some(turn) = turn_slot.take() else {
         buf.clear();
-
         return;
     };
-
     if buf.is_empty() {
         return;
     }
@@ -340,7 +327,6 @@ fn flush_work(
             WorkStep::Thought(t) => {
                 if t.streaming {
                     is_streaming = true;
-
                     active_preview =
                         extract_thought_headline(&t.text).or_else(|| Some("Thinking…".to_string()));
                 } else {
@@ -380,10 +366,8 @@ fn flush_subagents(
 ) {
     let Some(turn) = turn_slot.take() else {
         buf.clear();
-
         return;
     };
-
     if buf.is_empty() {
         return;
     }
@@ -405,10 +389,8 @@ fn flush_bgtasks(
 ) {
     let Some(turn) = turn_slot.take() else {
         buf.clear();
-
         return;
     };
-
     if buf.is_empty() {
         return;
     }
@@ -469,7 +451,6 @@ fn flush_turn_diffs(rows: &mut Vec<GroupedRow>, turn: u32, diffs: &mut Vec<(Stri
             total_added = total_added.saturating_add(summary.added);
             total_deleted = total_deleted.saturating_add(summary.deleted);
             partial |= summary.truncated;
-
             files.push(summary);
         }
     }
@@ -574,7 +555,6 @@ fn summarize_input_text(input: &str) -> Option<String> {
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())?;
-
     let compact = collapse_whitespace(first_line);
 
     if compact.is_empty() {
@@ -590,15 +570,12 @@ fn tool_preview_label(tc: &ToolCallItem) -> String {
     if !is_generic_tool_title(&title) {
         return truncate_chars(&title, 100);
     }
-
     if let Some(diff) = tc.diffs.as_ref().and_then(|d| d.first()) {
         return short_display_path(&diff.path);
     }
-
     if let Some(loc) = tc.locations.first() {
         return short_display_path(&loc.path);
     }
-
     if let Some(summary) = tc.input_text.as_deref().and_then(summarize_input_text) {
         return summary;
     }
@@ -632,7 +609,6 @@ fn merge_change_kind(first: ToolDiffChangeType, next: ToolDiffChangeType) -> Too
 
 fn diff_line_counts(diff: &ToolDiff) -> (u32, u32) {
     let materialized = materialize_tool_diff(diff, MAX_DISPLAY_DIFF_LINES);
-
     (
         materialized.added.min(u32::MAX as usize) as u32,
         materialized.deleted.min(u32::MAX as usize) as u32,
@@ -704,7 +680,6 @@ mod tests {
                 created_at_ms: 20,
             })),
         ];
-
         let rows = group_transcript(&items, None);
 
         assert_eq!(rows.len(), 2);
@@ -717,9 +692,7 @@ mod tests {
         assert_eq!(rollup.files.len(), 1);
         assert_eq!(rollup.total_added, 1);
         assert_eq!(rollup.total_deleted, 0);
-
         let patch = format_unified_patch(&rollup.files[0].diff);
-
         assert!(patch.contains("--- a/src/lib.rs"));
         assert!(patch.contains("+fn b() {}"));
     }
@@ -786,9 +759,7 @@ mod tests {
                 created_at_ms: 25,
             })),
         ];
-
         let rows = group_transcript(&items, Some(1));
-
         assert_eq!(rows.len(), 1);
 
         let GroupedRow::WorkGroup(wg) = &rows[0] else {

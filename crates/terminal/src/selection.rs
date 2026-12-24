@@ -69,7 +69,6 @@ impl SelectionRange {
             SelectionMode::Block => {
                 let left = self.anchor.col.min(self.focus.col).min(last_col);
                 let right = self.anchor.col.max(self.focus.col).min(last_col);
-
                 Some((left, right))
             }
             SelectionMode::Line => Some((0, last_col)),
@@ -147,7 +146,6 @@ impl SelectionLine {
 
         let start = self.snap_start_col(start_col) as usize;
         let end = (end_col as usize).min(self.cells.len() - 1);
-
         let mut out = String::new();
 
         for (text, wide) in &self.cells[start..=end] {
@@ -173,11 +171,9 @@ impl SelectionLine {
         let Some((text, wide)) = self.cells.get(col) else {
             return CharClass::Space;
         };
-
         if *wide == CellWide::SpacerTail && col > 0 {
             return self.cell_class(col - 1);
         }
-
         let Some(first) = text.chars().next() else {
             return CharClass::Space;
         };
@@ -222,7 +218,6 @@ struct SurfaceBatchGuard<'a, S: SelectionSurface + ?Sized>(&'a S);
 impl<'a, S: SelectionSurface + ?Sized> SurfaceBatchGuard<'a, S> {
     fn new(surface: &'a S) -> Self {
         surface.begin_batch();
-
         Self(surface)
     }
 }
@@ -240,7 +235,6 @@ impl SelectionSurface for PublishedFrame {
 
     fn line(&self, index: usize) -> Option<SelectionLine> {
         let row = self.rows_data.get(index)?;
-
         Some(SelectionLine::from_snapshot_row(row, self.cols))
     }
 }
@@ -269,7 +263,6 @@ impl SelectionSurface for LiveBlockSurface<'_> {
     fn line(&self, index: usize) -> Option<SelectionLine> {
         let local_row = index.checked_sub(self.frozen_total_rows)?;
         let row = self.frame.live_block_row(local_row)?;
-
         Some(SelectionLine::from_snapshot_row(row, self.frame.cols))
     }
 }
@@ -288,7 +281,6 @@ pub fn selection_expand_needs_async(
         if point.line < frozen_lines {
             return true;
         }
-
         if mode != SelectionMode::Line {
             return false;
         }
@@ -306,7 +298,6 @@ pub fn selection_expand_needs_async(
             let Some(prev) = frame.live_block_row(start - 1) else {
                 break;
             };
-
             if !prev.meta.wrapped {
                 break;
             }
@@ -330,7 +321,6 @@ pub fn selection_expand_needs_async(
             let Some(curr) = frame.live_block_row(end) else {
                 break;
             };
-
             if !curr.meta.wrapped {
                 break;
             }
@@ -407,13 +397,11 @@ impl<'a> UnifiedSurface<'a> {
         frame: &'a PublishedFrame,
     ) -> Self {
         let entries = blocks.entries();
-
         let mut block_ends = Vec::with_capacity(entries.len());
         let mut acc = 0usize;
 
         for entry in entries {
             acc += entry.rows;
-
             block_ends.push(acc);
         }
 
@@ -445,9 +433,7 @@ impl SelectionSurface for UnifiedSurface<'_> {
 
     fn end_batch(&self) {
         let next = self.batch_depth.get().saturating_sub(1);
-
         self.batch_depth.set(next);
-
         if next == 0 {
             *self.cached_block.borrow_mut() = None;
         }
@@ -457,23 +443,19 @@ impl SelectionSurface for UnifiedSurface<'_> {
         if index >= self.frozen_total_rows {
             let local_row = index - self.frozen_total_rows;
             let row = self.frame.live_block_row(local_row)?;
-
             return Some(SelectionLine::from_snapshot_row(row, self.frame.cols));
         }
 
         let block_idx = self.block_ends.partition_point(|&end| end <= index);
         let entry = self.blocks.entries().get(block_idx)?;
-
         let block_start = block_idx
             .checked_sub(1)
             .and_then(|prev| self.block_ends.get(prev).copied())
             .unwrap_or(0);
-
         let local_row = index - block_start;
 
         if self.batch_depth.get() == 0 {
             let block_ref = self.reader.acquire(entry.handle)?;
-
             let snapshot = block_ref
                 .read_row(local_row, &self.palette)
                 .ok()
@@ -490,14 +472,11 @@ impl SelectionSurface for UnifiedSurface<'_> {
         if cached.as_ref().is_none_or(|(idx, _)| *idx != block_idx) {
             // Release any previously held BlockRef before acquiring the next block.
             *cached = None;
-
             let block_ref = self.reader.acquire(entry.handle)?;
-
             *cached = Some((block_idx, block_ref));
         }
 
         let (_, block_ref) = cached.as_ref()?;
-
         let snapshot = block_ref
             .read_row(local_row, &self.palette)
             .ok()
@@ -517,14 +496,12 @@ pub fn expand_word(surface: &impl SelectionSurface, point: SelectionPoint) -> Se
     let Some(line) = surface.line(point.line) else {
         return SelectionRange::new(point, point, SelectionMode::Word);
     };
-
     if line.cells.is_empty() {
         return SelectionRange::new(point, point, SelectionMode::Word);
     }
 
     let snapped = line.snap_start_col(point.col) as usize;
     let target = line.cell_class(snapped);
-
     let mut start = snapped;
     let mut end = line.snap_end_col(point.col) as usize;
 
@@ -561,7 +538,6 @@ pub fn expand_logical_line(
         let Some(prev) = surface.line(start_line - 1) else {
             break;
         };
-
         if !prev.wrapped {
             break;
         }
@@ -575,7 +551,6 @@ pub fn expand_logical_line(
         let Some(curr) = surface.line(end_line) else {
             break;
         };
-
         if !curr.wrapped {
             break;
         }
@@ -607,14 +582,12 @@ pub fn extract_selected_text(surface: &impl SelectionSurface, range: SelectionRa
     let (start, end) = range.ordered();
     let first_line = start.line.min(total - 1);
     let last_line = end.line.min(total - 1);
-
     let mut out = String::new();
 
     for line_idx in first_line..=last_line {
         let Some(line) = surface.line(line_idx) else {
             continue;
         };
-
         let Some((col_start, col_end)) = range.line_col_bounds(line_idx, line.cols) else {
             continue;
         };
@@ -622,7 +595,6 @@ pub fn extract_selected_text(surface: &impl SelectionSurface, range: SelectionRa
         let is_last = line_idx == last_line;
         let join_next = range.mode != SelectionMode::Block && line.wrapped && !is_last;
         let trim_end = !join_next;
-
         out.push_str(&line.slice_text(col_start, col_end, trim_end));
 
         if !is_last && !join_next {
@@ -704,7 +676,6 @@ mod tests {
 
         // Triple-click on row 1 selects both wrapped rows 0 and 1.
         let line_sel = expand_logical_line(&surface, SelectionPoint::new(1, 1));
-
         assert_eq!(line_sel.anchor, SelectionPoint::new(0, 0));
         assert_eq!(line_sel.focus, SelectionPoint::new(1, 5));
         assert_eq!(extract_selected_text(&surface, line_sel), "hello 世界!");
@@ -715,7 +686,6 @@ mod tests {
             SelectionPoint::new(1, 1),
             SelectionMode::Char,
         );
-
         assert_eq!(extract_selected_text(&surface, wide_single), "世");
 
         // Selecting cols 1..=2 covers both '世' (0..=1) and '界' (2..=3).
@@ -724,7 +694,6 @@ mod tests {
             SelectionPoint::new(1, 2),
             SelectionMode::Char,
         );
-
         assert_eq!(extract_selected_text(&surface, wide_pair), "世界");
     }
 
@@ -741,7 +710,6 @@ mod tests {
             SelectionPoint::new(2, 3),
             SelectionMode::Block,
         );
-
         assert_eq!(extract_selected_text(&surface, rect), "bcd\n234\nBCD");
     }
 
@@ -749,7 +717,6 @@ mod tests {
     fn word_selection_expands_identifier_tokens() {
         let surface = TestSurface(vec![make_row("foo src/main.rs:42 bar", 24, false)]);
         let range = expand_word(&surface, SelectionPoint::new(0, 8));
-
         assert_eq!(extract_selected_text(&surface, range), "src/main.rs:42");
     }
 
@@ -833,11 +800,8 @@ mod tests {
 
         // Long wrapped logical line (> 64 rows) in standard viewport mode also routes off-thread.
         let mut long_rows = vec![row_with_wrap(true); 70];
-
         long_rows.push(row_with_wrap(false));
-
         let mut long_frame = PublishedFrame::empty(80, long_rows.len() as u16, &palette);
-
         long_frame.rows_data = long_rows;
 
         assert!(selection_expand_needs_async(
@@ -851,7 +815,6 @@ mod tests {
 
         // `LiveBlockSurface` refuses frozen indices and reads live rows without FFI.
         let live_surface = LiveBlockSurface::new(&frame, 10);
-
         assert_eq!(live_surface.line_count(), 14);
         assert!(live_surface.line(9).is_none());
         assert!(live_surface.line(10).is_some());

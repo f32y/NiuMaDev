@@ -97,7 +97,6 @@ pub fn resolve_link(
             segments,
         } => {
             let path = resolve_existing_file(&raw_path, workspace_root)?;
-
             Some(ResolvedLink {
                 target: LinkTarget::WorkspaceFile { path, line, column },
                 segments,
@@ -148,11 +147,8 @@ fn parse_link_candidate_inner(
         if !wrapped_down {
             break;
         }
-
         let Some(next) = row_at(delta) else { break };
-
         joined.push_str(&next.text);
-
         wrapped_down = next.wrapped;
     }
 
@@ -162,10 +158,8 @@ fn parse_link_candidate_inner(
         let Some(prev) = row_at(-delta).filter(|row| row.wrapped) else {
             break;
         };
-
         back = delta;
         joined_col += prev.text.chars().count();
-
         joined.insert_str(0, &prev.text);
     }
 
@@ -175,7 +169,6 @@ fn parse_link_candidate_inner(
             segments: range_to_segments(range, width, back),
         }));
     }
-
     if let Some(candidate) = file_path_candidate_at_col(&joined, joined_col) {
         return Some(LinkCandidate::FilePath {
             raw_path: candidate.raw_path,
@@ -229,15 +222,12 @@ fn url_at_col(text: &str, col: usize) -> Option<(String, Range<usize>)> {
         .take_while(|&i| is_url_char(chars[i]))
         .last()
         .map_or(col, |i| i + 1);
-
     let token: String = chars[start..end].iter().collect();
     let lower = token.to_ascii_lowercase();
-
     let scheme_at = URL_SCHEMES
         .iter()
         .filter_map(|scheme| lower.find(scheme))
         .min()?;
-
     let mut url = token[scheme_at..].trim_end_matches(['.', ',', ';', ':', '!', '?', '\'']);
 
     for (open, close) in [('(', ')'), ('[', ']')] {
@@ -247,7 +237,6 @@ fn url_at_col(text: &str, col: usize) -> Option<(String, Range<usize>)> {
     }
 
     let url_range = start + scheme_at..start + scheme_at + url.len();
-
     (url_range.contains(&col) && open_allowed(url)).then(|| (url.to_string(), url_range))
 }
 
@@ -275,7 +264,6 @@ fn file_path_candidate_at_col(text: &str, col: usize) -> Option<FilePathCandidat
         .take_while(|&i| is_path_token_char(chars[i]))
         .last()
         .map_or(col, |i| i + 1);
-
     let raw_token: String = chars[start..end].iter().collect();
     let trimmed_left = raw_token.trim_start_matches(['(', '[', '\'', '"']);
     let left_trim = raw_token.len() - trimmed_left.len();
@@ -318,7 +306,6 @@ fn split_path_location(token: &str) -> (&str, Option<u32>, Option<u32>) {
 
         if let Some(line) = parts.next().and_then(|s| s.parse::<u32>().ok()) {
             let column = parts.next().and_then(|s| s.parse::<u32>().ok());
-
             if parts.next().is_none() {
                 return (&token[..open], Some(line), column);
             }
@@ -341,7 +328,6 @@ fn split_path_location(token: &str) -> (&str, Option<u32>, Option<u32>) {
 
         if let Ok(value) = suffix.parse::<u32>() {
             nums.push(value);
-
             path_part = prefix;
         } else {
             break;
@@ -405,11 +391,8 @@ mod tests {
     fn resolves_osc8_wrapped_url_and_workspace_file_locations() {
         let dir = tempfile::tempdir().unwrap();
         let src_dir = dir.path().join("src");
-
         fs::create_dir_all(&src_dir).unwrap();
-
         let file_path = src_dir.join("main.rs");
-
         fs::write(&file_path, "fn main() {}\n").unwrap();
 
         // Wrapped URL across two 20-char rows.
@@ -470,7 +453,6 @@ mod tests {
                 uri: "javascript:alert(1)".to_string(),
             }],
         };
-
         assert!(resolve_link(2, None, |delta| (delta == 0).then(|| unsafe_osc.clone())).is_none());
     }
 
@@ -481,7 +463,6 @@ mod tests {
             wrapped: false,
             hyperlinks: Vec::new(),
         };
-
         let url_cand = parse_link_candidate(10, |delta| (delta == 0).then(|| url_row.clone()))
             .expect("HTTP URL should parse without I/O");
 
@@ -497,7 +478,6 @@ mod tests {
             wrapped: false,
             hyperlinks: Vec::new(),
         };
-
         let path_cand = parse_link_candidate(15, |delta| (delta == 0).then(|| path_row.clone()))
             .expect("path token should parse as FilePath candidate");
 

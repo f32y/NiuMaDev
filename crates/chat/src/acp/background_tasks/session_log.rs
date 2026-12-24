@@ -20,7 +20,6 @@ pub fn read_antigravity_session_notification_texts(
     if !is_valid_antigravity_id(sid) {
         return Vec::new();
     }
-
     let Some(log_path) = find_antigravity_brain_log(roots, sid) else {
         return Vec::new();
     };
@@ -41,7 +40,6 @@ pub fn read_antigravity_session_notification_texts(
         if !is_system && !is_generic {
             return true;
         }
-
         let Some(content) = rec
             .get("content")
             .or_else(|| rec.get("text"))

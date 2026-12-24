@@ -69,7 +69,6 @@ fn render_question_chevron(id: SharedString, open: bool, color: Hsla) -> AnyElem
                 .with_epsilon(CollapsibleMotion::EPSILON),
             |icon, anim: AnimationPhase| {
                 let angle = anim.0.clamp(0.0, 1.0) * PI;
-
                 icon.with_transformation(Transformation::rotate(radians(angle)))
             },
         )
@@ -103,7 +102,6 @@ pub fn render_question_card(
 
     let (active_validation, answered_count, all_valid) =
         draft.summarize_validation(prompt, safe_index, cx);
-
     let is_last = safe_index + 1 >= total;
 
     let preview_title = active_field
@@ -300,7 +298,6 @@ pub fn render_question_card(
                         .ghost()
                         .on_click(move |_event, window, cx| {
                             cx.stop_propagation();
-
                             on_prev(-1, window, cx);
                         }),
                 )
@@ -317,7 +314,6 @@ pub fn render_question_card(
                         .ghost()
                         .on_click(move |_event, window, cx| {
                             cx.stop_propagation();
-
                             on_next(1, window, cx);
                         }),
                 ),
@@ -365,7 +361,6 @@ pub fn render_question_card(
                         .disabled(submitting)
                         .on_click(move |_event, window, cx| {
                             cx.stop_propagation();
-
                             on_cancel(window, cx);
                         }),
                 ),
@@ -422,7 +417,6 @@ pub fn render_question_card(
             if let Some(on_interact) = on_interact.as_ref() {
                 on_interact(window, cx);
             }
-
             if open && !card_focus_click.contains_focused(window, cx) {
                 window.focus(&card_focus_click, cx);
             }
@@ -685,7 +679,6 @@ fn render_question_prompt_markdown(
             .child(field.prompt.clone())
             .into_any_element();
     };
-
     if blocks.is_empty() {
         return div()
             .w_full()
@@ -699,7 +692,6 @@ fn render_question_prompt_markdown(
     }
 
     let row_key = format!("question-md-{}-{}", prompt.question_request_id, field.id);
-
     let mut pending_highlights = Vec::new();
     let mut pending_images = Vec::new();
     let mut pending_mermaid = Vec::new();
@@ -751,7 +743,6 @@ fn render_question_prompt_markdown(
         html_preview_owner: None,
         on_html_preview_action: None,
     };
-
     let body = render_markdown_blocks(blocks, &md_ctx, &mut pending, cx);
 
     if !pending_mermaid.is_empty()
@@ -766,18 +757,15 @@ fn render_question_prompt_markdown(
                 && let Some(entity) = panel.upgrade()
             {
                 let loader = entity.read(cx).image_loader.clone();
-
                 dispatch_image_requests(pending_images, loader, panel.clone(), cx);
             }
 
             if !pending_mermaid.is_empty() {
                 dispatch_mermaid_requests(pending_mermaid, panel.clone(), cx);
             }
-
             if !pending_math.is_empty() {
                 dispatch_math_requests(pending_math, panel.clone(), cx);
             }
-
             if !pending_highlights.is_empty() {
                 dispatch_highlight_requests(pending_highlights, panel, cx);
             }
@@ -808,7 +796,6 @@ fn render_active_question_controls(
         if let Some(min_items) = field.min_items {
             hint.push_str(&tr!(cx, "prompt.min_constraint", count = min_items));
         }
-
         if let Some(max_items) = field.max_items {
             hint.push_str(&tr!(cx, "prompt.max_constraint", count = max_items));
         }
@@ -924,11 +911,9 @@ fn render_active_question_controls(
         }
         (QuestionFieldType::Text, QuestionFieldDraft::TextArea(input)) => {
             let mut box_wrap = div().w_full();
-
             if submitting {
                 box_wrap = box_wrap.opacity(0.6);
             }
-
             section = section.child(box_wrap.child(input.clone()));
         }
         (
@@ -936,11 +921,9 @@ fn render_active_question_controls(
             QuestionFieldDraft::NumberInput(input),
         ) => {
             let mut box_wrap = div().w_full();
-
             if submitting {
                 box_wrap = box_wrap.opacity(0.6);
             }
-
             section = section.child(box_wrap.child(input.clone()));
         }
         _ => {}
@@ -1163,7 +1146,6 @@ fn render_inline_other_box(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-
     let mut input_wrap = div().w_full().min_w_0().child(input.clone());
 
     if is_multi && is_selected {

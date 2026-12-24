@@ -221,9 +221,7 @@ impl RemoteHostClient {
             lan_probe_tx,
             shutdown_tx,
         });
-
         let client = Self { inner };
-
         client.spawn_connection_loop(foreground_rx, dial_reset_rx, lan_probe_rx, shutdown_rx);
 
         client
@@ -263,7 +261,6 @@ impl RemoteHostClient {
         }
 
         bump_watch(&self.inner.dial_reset_tx);
-
         self.inner.wake_notify.notify_one();
     }
 
@@ -275,14 +272,12 @@ impl RemoteHostClient {
         }
 
         info!(host = %self.inner.host_id.as_str(), foreground, "client foreground state changed");
-
         let _ = self.inner.foreground_tx.send(foreground);
 
         if !foreground {
             if let Some(active) = self.inner.active.lock().take() {
                 active.channel.close(1000, "backgrounded");
             }
-
             self.fail_all_waiters("application entered background");
             self.set_state(HostConnectionState::Disconnected);
         } else {
@@ -292,30 +287,24 @@ impl RemoteHostClient {
 
     pub fn network_changed(&self) {
         debug!(host = %self.inner.host_id.as_str(), "network path changed");
-
         bump_watch(&self.inner.dial_reset_tx);
         bump_watch(&self.inner.lan_probe_tx);
-
         self.inner.wake_notify.notify_one();
     }
 
     pub fn retry_now(&self) {
         if !matches!(self.state(), HostConnectionState::Online { .. }) {
             info!(host = %self.inner.host_id.as_str(), "manual retry requested");
-
             bump_watch(&self.inner.dial_reset_tx);
-
             self.inner.wake_notify.notify_one();
         }
     }
 
     pub fn shutdown(&self) {
         let _ = self.inner.shutdown_tx.send(true);
-
         if let Some(active) = self.inner.active.lock().take() {
             active.channel.close(1000, "shutdown");
         }
-
         self.fail_all_waiters("client shut down");
         self.inner.wake_notify.notify_one();
     }
@@ -333,9 +322,7 @@ impl RemoteHostClient {
         let seq = self.inner.next_req_id.fetch_add(1, Ordering::Relaxed);
         let id = format!("remote-{seq}");
         let (tx, rx) = oneshot::channel();
-
         self.inner.waiters.lock().rpcs.insert(id.clone(), tx);
-
         let message = RemoteControlMessage::Request {
             id: id.clone(),
             command: Box::new(command),
@@ -343,7 +330,6 @@ impl RemoteHostClient {
 
         if let Err(err) = channel.send_control_async(&message).await {
             self.inner.waiters.lock().rpcs.remove(&id);
-
             return Err(err);
         }
 
@@ -354,7 +340,6 @@ impl RemoteHostClient {
             )),
             Err(_) => {
                 self.inner.waiters.lock().rpcs.remove(&id);
-
                 Err(RemoteTransportError::RequestTimeout)
             }
         }
@@ -367,7 +352,6 @@ impl RemoteHostClient {
         bytes: Vec<u8>,
     ) -> Result<BlobRef, RemoteTransportError> {
         let mut sha_hex = String::with_capacity(64);
-
         let digest = Sha256::digest(&bytes);
 
         for byte in digest {
@@ -385,7 +369,6 @@ impl RemoteHostClient {
                 sha256: sha_hex.clone(),
             })
             .await?;
-
         let init: RemoteBlobPutResult = serde_json::from_value(init_val)
             .map_err(|err| RemoteTransportError::Core(err.into()))?;
 
@@ -403,7 +386,6 @@ impl RemoteHostClient {
                             "host disconnected during upload".into(),
                         )
                     })?;
-
                 channel.send_binary_transfer(transfer_id, bytes).await?;
 
                 Ok(BlobRef {
@@ -438,7 +420,6 @@ impl RemoteHostClient {
         command: RemoteCommand,
     ) -> Result<(Vec<u8>, RemoteBinaryTransferMeta), RemoteTransportError> {
         let meta_val = self.request(command).await?;
-
         let meta: RemoteBinaryTransferMeta = serde_json::from_value(meta_val)
             .map_err(|err| RemoteTransportError::Core(err.into()))?;
 
@@ -450,7 +431,6 @@ impl RemoteHostClient {
             }
 
             let (tx, rx) = oneshot::channel();
-
             waiters.binaries.insert(meta.transfer_id, tx);
 
             rx
@@ -463,7 +443,6 @@ impl RemoteHostClient {
             )),
             Err(_) => {
                 self.inner.waiters.lock().binaries.remove(&meta.transfer_id);
-
                 Err(RemoteTransportError::RequestTimeout)
             }
         }
@@ -487,7 +466,6 @@ impl RemoteHostClient {
                 if *shutdown_rx.borrow() {
                     break;
                 }
-
                 if !*foreground_rx.borrow() {
                     tokio::select! {
                         changed = shutdown_rx.changed() => {
@@ -503,7 +481,6 @@ impl RemoteHostClient {
 
                     continue;
                 }
-
                 let Some(inner) = weak.upgrade() else {
                     break;
                 };
@@ -513,12 +490,10 @@ impl RemoteHostClient {
                 let Some(record) = client.inner.store.get(&client.inner.host_id) else {
                     break;
                 };
-
                 let Ok(host_pub) = record.host_public_key() else {
                     client.set_state(HostConnectionState::Unreachable {
                         message: "Invalid stored host public key".into(),
                     });
-
                     break;
                 };
 
@@ -547,7 +522,6 @@ impl RemoteHostClient {
 
                 let pref =
                     NetworkPreference::from_u8(client.inner.preference.load(Ordering::Relaxed));
-
                 let _ = dial_reset_rx.borrow_and_update();
 
                 let dial_started = Instant::now();
@@ -568,7 +542,6 @@ impl RemoteHostClient {
                         if changed.is_err() || *shutdown_rx.borrow() {
                             break;
                         }
-
                         None
                     }
 
@@ -579,7 +552,6 @@ impl RemoteHostClient {
 
                         if !*foreground_rx.borrow() {
                             debug!(host = %record.host_id.as_str(), "cancelled in-flight dial on background");
-
                             None
                         } else {
                             None
@@ -652,7 +624,6 @@ impl RemoteHostClient {
                         }
 
                         let (channel, rx) = spawn_encrypted_channel(ws, transport);
-
                         drop(client);
 
                         Self::run_active_session(
@@ -667,13 +638,10 @@ impl RemoteHostClient {
                     }
                     Err(RemoteTransportError::DeviceRevoked) => {
                         warn!(host = %record.host_id.as_str(), "remote host revoked this device");
-
                         client.set_state(HostConnectionState::Refused);
-
                         drop(client);
 
                         wait_for_manual_retry(&wake_notify, &mut shutdown_rx).await;
-
                         attempt = 0;
                     }
                     Err(RemoteTransportError::VersionMismatch { host_major }) => {
@@ -684,11 +652,9 @@ impl RemoteHostClient {
                         );
 
                         client.set_state(HostConnectionState::VersionMismatch { host_major });
-
                         drop(client);
 
                         wait_for_manual_retry(&wake_notify, &mut shutdown_rx).await;
-
                         attempt = 0;
                     }
                     Err(RemoteTransportError::ClosedAfterPreface) => {
@@ -703,18 +669,14 @@ impl RemoteHostClient {
 
                         if consecutive_preface_drops >= 2 {
                             client.set_state(HostConnectionState::Refused);
-
                             drop(client);
 
                             wait_for_manual_retry(&wake_notify, &mut shutdown_rx).await;
-
                             consecutive_preface_drops = 0;
                             attempt = 0;
                         } else {
                             drop(client);
-
                             let delay = BACKOFF_SECS[attempt.min(BACKOFF_SECS.len() - 1)];
-
                             attempt = attempt.saturating_add(1);
 
                             sleep_or_wake(
@@ -727,7 +689,6 @@ impl RemoteHostClient {
                     }
                     Err(RemoteTransportError::HostOffline) => {
                         consecutive_preface_drops = 0;
-
                         let delay =
                             OFFLINE_BACKOFF_SECS[attempt.min(OFFLINE_BACKOFF_SECS.len() - 1)];
 
@@ -739,17 +700,13 @@ impl RemoteHostClient {
                         );
 
                         client.set_state(HostConnectionState::Offline);
-
                         drop(client);
-
                         attempt = attempt.saturating_add(1);
-
                         sleep_or_wake(&wake_notify, Duration::from_secs(delay), &mut shutdown_rx)
                             .await;
                     }
                     Err(err) => {
                         consecutive_preface_drops = 0;
-
                         let delay = BACKOFF_SECS[attempt.min(BACKOFF_SECS.len() - 1)];
 
                         warn!(
@@ -763,11 +720,8 @@ impl RemoteHostClient {
                         client.set_state(HostConnectionState::Unreachable {
                             message: err.to_string(),
                         });
-
                         drop(client);
-
                         attempt = attempt.saturating_add(1);
-
                         sleep_or_wake(&wake_notify, Duration::from_secs(delay), &mut shutdown_rx)
                             .await;
                     }
@@ -786,16 +740,13 @@ impl RemoteHostClient {
     ) {
         if let Some(inner) = weak.upgrade() {
             let client = Self { inner };
-
             *client.inner.active.lock() = Some(ActiveChannelHandle {
                 channel: channel.clone(),
                 path,
             });
-
             client.set_state(HostConnectionState::Online { path });
         } else {
             channel.close(1000, "shutdown");
-
             return;
         }
 
@@ -804,9 +755,7 @@ impl RemoteHostClient {
         let _ = lan_probe_rx.borrow_and_update();
 
         let upgrade_timer = sleep(LAN_UPGRADE_INTERVAL);
-
         tokio::pin!(upgrade_timer);
-
         let mut upgrade_task: Option<JoinHandle<Option<(EncryptedChannel, EncryptedChannelRx)>>> =
             None;
 
@@ -815,7 +764,6 @@ impl RemoteHostClient {
                 changed = shutdown_rx.changed() => {
                     if changed.is_err() || *shutdown_rx.borrow() {
                         channel.close(1000, "shutdown");
-
                         break;
                     }
                 }
@@ -837,7 +785,6 @@ impl RemoteHostClient {
                         }
                     } else {
                         channel.close(1000, "shutdown");
-
                         break;
                     }
                 }
@@ -861,7 +808,6 @@ impl RemoteHostClient {
                             }
                         } else {
                             channel.close(1000, "shutdown");
-
                             break;
                         }
                     }
@@ -879,28 +825,23 @@ impl RemoteHostClient {
                         let Some(inner) = weak.upgrade() else {
                             new_ch.close(1000, "shutdown");
                             channel.close(1000, "shutdown");
-
                             break;
                         };
 
                         let client = Self { inner };
-
                         info!(
                             host = %client.inner.host_id.as_str(),
                             "upgraded active session from Relay to LAN"
                         );
 
                         channel.close(1000, "upgraded to LAN");
-
                         channel = new_ch;
                         rx = new_rx;
                         path = RemoteConnectionPath::Lan;
-
                         *client.inner.active.lock() = Some(ActiveChannelHandle {
                             channel: channel.clone(),
                             path,
                         });
-
                         client.set_state(HostConnectionState::Online { path });
                     }
                 }
@@ -908,7 +849,6 @@ impl RemoteHostClient {
                 inbound = rx.recv() => {
                     let Some(inner) = weak.upgrade() else {
                         channel.close(1000, "shutdown");
-
                         break;
                     };
 
@@ -928,7 +868,6 @@ impl RemoteHostClient {
                                     if waiters.early_binaries.len() < 16 {
                                         waiters.early_binaries.insert(transfer_id, bytes);
                                     }
-
                                     None
                                 }
                             };
@@ -957,7 +896,6 @@ impl RemoteHostClient {
                                 ?path,
                                 "active remote session stream ended"
                             );
-
                             break;
                         }
                     }
@@ -971,7 +909,6 @@ impl RemoteHostClient {
 
         if let Some(inner) = weak.upgrade() {
             let client = Self { inner };
-
             client.inner.active.lock().take();
             client.fail_all_waiters("connection closed");
         }
@@ -1072,7 +1009,6 @@ impl RemoteHostClient {
 
         if *current != next {
             *current = next.clone();
-
             let _ = self.inner.events_tx.send(ClientHostEvent::StateChanged {
                 host_id: self.inner.host_id.clone(),
                 state: next,
@@ -1083,7 +1019,6 @@ impl RemoteHostClient {
     fn fail_all_waiters(&self, reason: &str) {
         let (rpcs, binaries, early_binaries) = {
             let mut waiters = self.inner.waiters.lock();
-
             (
                 mem::take(&mut waiters.rpcs),
                 mem::take(&mut waiters.binaries),
@@ -1147,7 +1082,6 @@ fn ordered_relay_urls(relay: &RemoteRelayHint, preferred_url: Option<&str>) -> V
         && pos > 0
     {
         let chosen = urls.remove(pos);
-
         urls.insert(0, chosen);
     }
 
@@ -1208,7 +1142,6 @@ async fn race_dial_and_handshake(
                                 elapsed_ms = started.elapsed().as_millis() as u64,
                                 "LAN WebSocket connect timed out"
                             );
-
                             RemoteTransportError::HandshakeTimeout
                         })?
                         .map_err(|err| {
@@ -1221,7 +1154,6 @@ async fn race_dial_and_handshake(
 
                             RemoteTransportError::WebSocket(err.to_string())
                         })?;
-
                     let (ws, transport, host_hello) =
                         client_handshake(ws, &dk, &pub_key, psk_copy.as_ref(), &hello).await?;
 
@@ -1241,7 +1173,6 @@ async fn race_dial_and_handshake(
     }
 
     let relay_access_key = relay.map(|r| r.access_key.clone()).unwrap_or_default();
-
     let mut next_relay_idx: usize = 0;
     let mut best_error: Option<RemoteTransportError> = None;
 
@@ -1251,7 +1182,6 @@ async fn race_dial_and_handshake(
         };
 
         *idx += 1;
-
         let hid = host_id.clone();
         let access_key = relay_access_key.clone();
         let dk = device_key.clone();
@@ -1278,7 +1208,6 @@ async fn race_dial_and_handshake(
     };
 
     let relay_timer = sleep(LAN_HEAD_START);
-
     tokio::pin!(relay_timer);
 
     if try_relay && !try_lan {
@@ -1325,7 +1254,6 @@ async fn race_dial_and_handshake(
                 match finished {
                     Some(Ok(CandidateResult::Lan(Ok(winner)) | CandidateResult::Relay(Ok(winner)))) => {
                         join_set.abort_all();
-
                         return Ok(winner);
                     }
                     Some(Ok(CandidateResult::Relay(Err(err)))) => {
@@ -1369,16 +1297,12 @@ async fn dial_relay_and_handshake(
     let started = Instant::now();
     let ws_origin = to_ws_origin(relay_url)?;
     let url = format!("{ws_origin}/v3/client/{}", host_id.as_str());
-
     debug!(host = %host_id.as_str(), relay_url = %ws_origin, "connecting to relay");
-
     let mut request = url
         .into_client_request()
         .map_err(|err| RemoteTransportError::Config(err.to_string()))?;
-
     let auth = HeaderValue::from_str(&format!("Bearer {access_key}"))
         .map_err(|err| RemoteTransportError::Config(err.to_string()))?;
-
     request.headers_mut().insert("authorization", auth);
 
     let (mut ws, _) = timeout(RELAY_DIAL_TIMEOUT, connect_async(request))
@@ -1440,7 +1364,6 @@ async fn dial_relay_and_handshake(
                         if code == WS_CLOSE_HOST_OFFLINE {
                             return Err(RemoteTransportError::HostOffline);
                         }
-
                         if code == WS_CLOSE_RELAY_QUOTA {
                             return Err(RemoteTransportError::RelayQuotaExceeded);
                         }
@@ -1461,7 +1384,6 @@ async fn dial_relay_and_handshake(
             elapsed_ms = started.elapsed().as_millis() as u64,
             "timed out waiting for relay open frame"
         );
-
         RemoteTransportError::HostOffline
     })??;
 

@@ -68,7 +68,6 @@ fn cb_emit<T: 'static>(
     Rc::new(move |value, _window, cx| {
         let _ = weak.update(cx, |this, cx| {
             this.cancel_pending_drag(cx);
-
             cx.emit(make_event(value));
         });
     })
@@ -79,7 +78,6 @@ fn cb_update<T: 'static>(
     f: impl Fn(&mut ChatView, T, &mut Context<ChatView>) + 'static,
 ) -> ValueHandler<T> {
     let weak = weak.clone();
-
     Rc::new(move |value, _window, cx| {
         let _ = weak.update(cx, |this, cx| f(this, value, cx));
     })
@@ -107,7 +105,6 @@ impl ChatRowCallbacks {
 
         let on_image_context_menu: ImageContextMenuHandler = {
             let weak = weak.clone();
-
             Rc::new(move |request, window, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.open_image_context_menu(request, window, cx);
@@ -117,7 +114,6 @@ impl ChatRowCallbacks {
 
         let on_resize_table_columns: TableColResizeHandler = {
             let weak = weak.clone();
-
             Rc::new(move |table_key, next_widths, _window, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.set_table_col_widths(table_key, next_widths, cx);
@@ -127,7 +123,6 @@ impl ChatRowCallbacks {
 
         let on_html_preview_action: HtmlPreviewActionHandler = {
             let weak = weak.clone();
-
             Rc::new(move |action, window, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.handle_html_preview_action(action, window, cx);

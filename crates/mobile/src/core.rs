@@ -130,7 +130,6 @@ impl MobileCore {
 
         let (events_tx, mut events_rx) = broadcast::channel(EVENT_BUS_CAP);
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-
         let observer: Arc<dyn CoreObserver> = Arc::from(observer);
 
         let core = Arc::new(Self {
@@ -205,11 +204,8 @@ impl MobileCore {
         // Keep active sockets alive across transient iOS `.inactive` transitions
         // (such as Control Center, Notification Center, or Face ID sheets).
         let foreground = phase != AppPhase::Background;
-
         info!(?phase, foreground, "mobile app phase updated");
-
         let clients = self.state.lock().all_clients();
-
         for client in clients {
             client.set_foreground(foreground);
         }
@@ -217,14 +213,11 @@ impl MobileCore {
 
     pub fn set_network_mode(&self, mode: NetworkMode) {
         let pref: NetworkPreference = mode.into();
-
         info!(?mode, "mobile network mode updated");
 
         let clients: Vec<RemoteHostClient> = {
             let mut st = self.state.lock();
-
             st.network_pref = pref;
-
             st.all_clients()
         };
 
@@ -235,9 +228,7 @@ impl MobileCore {
 
     pub fn network_changed(&self) {
         debug!("mobile network path update received");
-
         let clients = self.state.lock().all_clients();
-
         for client in clients {
             client.network_changed();
         }
@@ -248,11 +239,8 @@ impl MobileCore {
         let record =
             self.runtime
                 .block_on(pair_with_uri(&self.device_key, &self.identity, &uri))?;
-
         let host_id = record.host_id.clone();
-
         info!(host = %host_id.as_str(), "paired desktop host");
-
         self.store.upsert(record.clone())?;
         self.ensure_host_client(host_id);
         self.observer.hosts_changed();
@@ -279,7 +267,6 @@ impl MobileCore {
                 Duration::from_secs(3),
                 client.request(RemoteCommand::PushUnregister),
             ));
-
             client.shutdown();
         }
 
@@ -293,10 +280,8 @@ impl MobileCore {
     pub fn rename_host(&self, host_id: String, name: String) -> Result<(), MobileError> {
         let id = DeviceId::from(host_id);
         let client = self.require_client(&id)?;
-
         self.runtime
             .block_on(client.request(RemoteCommand::HostRename { name: name.clone() }))?;
-
         self.store.rename(&id, name)?;
         self.observer.hosts_changed();
 
@@ -305,7 +290,6 @@ impl MobileCore {
 
     pub fn retry_host(&self, host_id: String) {
         let id = DeviceId::from(host_id);
-
         if let Some(client) = self.state.lock().client(&id) {
             client.retry_now();
         }
@@ -363,10 +347,8 @@ impl MobileCore {
                     .as_ref()
                     .map(RemoteHostClient::state)
                     .unwrap_or(HostConnectionState::Disconnected);
-
                 let is_syncing = matches!(status, HostConnectionState::Online { .. })
                     && (syncing || !has_synced);
-
                 PairedHostRecordView::from_record(rec, status, is_syncing)
             })
             .collect()
@@ -375,7 +357,6 @@ impl MobileCore {
     pub fn workspaces(&self, host_id: String) -> Vec<WorkspaceRecord> {
         let id = DeviceId::from(host_id);
         let st = self.state.lock();
-
         st.cache(&id)
             .map(|c| c.workspaces.iter().map(WorkspaceRecord::from).collect())
             .unwrap_or_default()
@@ -384,7 +365,6 @@ impl MobileCore {
     pub fn providers(&self, host_id: String) -> Vec<ProviderRecord> {
         let id = DeviceId::from(host_id);
         let st = self.state.lock();
-
         st.cache(&id)
             .map(|c| c.providers.iter().map(ProviderRecord::from).collect())
             .unwrap_or_default()
@@ -424,13 +404,11 @@ impl MobileCore {
             serde_json::from_value(value).map_err(|err| MobileError::Internal {
                 message: err.to_string(),
             })?;
-
         let records: Vec<ProviderQuotaRecord> =
             quotas.iter().map(ProviderQuotaRecord::from).collect();
 
         {
             let mut st = self.state.lock();
-
             st.cache_entry(hid).provider_quotas = quotas;
         }
 
@@ -521,7 +499,6 @@ impl MobileCore {
             serde_json::from_value(val).map_err(|err| MobileError::Internal {
                 message: err.to_string(),
             })?;
-
         upsert_cached_chat_into(&self.state, &self.observer, &hid, summary.clone());
 
         Ok(ChatSummaryRecord::from_summary(&host_id, &summary))
@@ -661,7 +638,6 @@ impl MobileCore {
 
         {
             let mut st = self.state.lock();
-
             if let Some(entry) = st.cache_mut(&hid) {
                 entry.chats.retain(|c| c.chat_id != cid);
                 entry.feed.retain(|f| f.chat.chat_id != cid);
@@ -745,7 +721,6 @@ impl MobileCore {
         bytes: Vec<u8>,
     ) -> Result<String, MobileError> {
         let client = self.require_client(&DeviceId::from(host_id))?;
-
         let blob_ref = self
             .runtime
             .block_on(client.upload_blob(media_type, bytes))?;
@@ -761,7 +736,6 @@ impl MobileCore {
         blob_id: String,
     ) -> Result<BlobDownloadResult, MobileError> {
         let client = self.require_client(&DeviceId::from(host_id))?;
-
         let (bytes, meta) = self
             .runtime
             .block_on(client.download_blob(BlobId::from(blob_id)))?;
@@ -778,11 +752,9 @@ impl MobileCore {
         render_id: String,
     ) -> Result<String, MobileError> {
         let client = self.require_client(&DeviceId::from(host_id))?;
-
         let (bytes, _) = self
             .runtime
             .block_on(client.download_html_render(HtmlRenderId::from(render_id)))?;
-
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
@@ -842,7 +814,6 @@ impl MobileCore {
             st.network_pref,
             self.events_tx.clone(),
         );
-
         st.hosts.entry(host_id).or_default().client = Some(client);
     }
 
@@ -861,7 +832,6 @@ impl MobileCore {
         command: RemoteCommand,
     ) -> Result<serde_json::Value, MobileError> {
         let client = self.require_client(host_id)?;
-
         Ok(self.runtime.block_on(client.request(command))?)
     }
 
@@ -875,7 +845,6 @@ impl MobileCore {
 
     fn host_unit(&self, host_id: String, command: RemoteCommand) -> Result<(), MobileError> {
         self.host_request(host_id, command)?;
-
         Ok(())
     }
 
@@ -886,7 +855,6 @@ impl MobileCore {
     ) -> Result<(), MobileError> {
         let hid = DeviceId::from(host_id);
         let client = self.require_client(&hid)?;
-
         self.runtime.block_on(client.request(command))?;
 
         spawn_refresh_feed_on(
@@ -906,7 +874,6 @@ impl MobileCore {
 
         {
             let mut st = state.lock();
-
             st.cache_entry(host_id.clone()).syncing = true;
         }
 
@@ -914,7 +881,6 @@ impl MobileCore {
 
         self.runtime.spawn(async move {
             let started = Instant::now();
-
             let (info_res, feed_res) = tokio::join!(
                 client.request(RemoteCommand::HostInfo),
                 client.request(RemoteCommand::FeedSnapshot),
@@ -939,7 +905,6 @@ impl MobileCore {
                             error = %err,
                             "failed to decode HostInfo response"
                         );
-
                         clear_host_syncing(&state, &observer, &host_id);
                     }
                 },
@@ -967,7 +932,6 @@ impl MobileCore {
 
                         {
                             let mut st = state.lock();
-
                             st.cache_entry(host_id).feed = feed;
                         }
 
@@ -1019,20 +983,15 @@ fn process_client_event(
 
             let fallback_sync = if matches!(conn_state, HostConnectionState::Online { .. }) {
                 let mut st = state.lock();
-
                 let slot = st.hosts.entry(host_id.clone()).or_default();
-
                 slot.cache.syncing = true;
                 slot.cache.sync_generation = slot.cache.sync_generation.wrapping_add(1);
-
                 slot.client.clone().map(|c| (c, slot.cache.sync_generation))
             } else {
                 let mut st = state.lock();
-
                 if let Some(entry) = st.cache_mut(&host_id) {
                     entry.syncing = false;
                 }
-
                 None
             };
 
@@ -1067,35 +1026,27 @@ fn process_client_event(
             RemoteEvent::WorkspacesChanged { workspaces } => {
                 {
                     let mut st = state.lock();
-
                     st.cache_entry(host_id.clone()).workspaces = workspaces;
                 }
-
                 observer.host_data_changed(host_id.as_str().to_string());
             }
             RemoteEvent::ProvidersChanged { providers } => {
                 {
                     let mut st = state.lock();
-
                     st.cache_entry(host_id.clone()).providers = providers;
                 }
-
                 observer.host_data_changed(host_id.as_str().to_string());
             }
             RemoteEvent::ProviderQuotas { quotas } => {
                 {
                     let mut st = state.lock();
-
                     st.cache_entry(host_id.clone()).provider_quotas = quotas;
                 }
-
                 observer.host_data_changed(host_id.as_str().to_string());
             }
             RemoteEvent::ChatSummaryChanged { summary } => {
                 let is_main = summary.chat_type == ChatType::Main;
-
                 upsert_cached_chat_into(state, observer, &host_id, *summary);
-
                 if is_main && let Some(client) = state.lock().client(&host_id) {
                     spawn_refresh_feed_on(tokio, state, observer, host_id, client);
                 }
@@ -1103,7 +1054,6 @@ fn process_client_event(
             RemoteEvent::ChatDeleted { chat_id } => {
                 {
                     let mut st = state.lock();
-
                     if let Some(entry) = st.cache_mut(&host_id) {
                         entry.chats.retain(|c| c.chat_id != chat_id);
                         entry.feed.retain(|f| f.chat.chat_id != chat_id);
@@ -1134,9 +1084,7 @@ fn apply_host_info_into(
 ) {
     {
         let mut st = state.lock();
-
         let entry = st.cache_entry(host_id.clone());
-
         entry.workspaces = info.workspaces;
         entry.providers = info.providers;
         entry.provider_quotas = info.provider_quotas;
@@ -1166,9 +1114,7 @@ fn clear_host_syncing(
 
         if let Some(entry) = st.cache_mut(host_id) {
             let was = entry.syncing;
-
             entry.syncing = false;
-
             was
         } else {
             false
@@ -1196,7 +1142,6 @@ fn spawn_initial_sync_fallback(
 
         let still_waiting = {
             let st = state.lock();
-
             st.cache(&host_id)
                 .is_some_and(|c| c.syncing && c.sync_generation == expected_generation)
         };
@@ -1209,9 +1154,7 @@ fn spawn_initial_sync_fallback(
             host = %host_id.as_str(),
             "HostReady not received after connect; requesting HostInfo and FeedSnapshot"
         );
-
         let started = Instant::now();
-
         let (info_res, feed_res) = tokio::join!(
             client.request(RemoteCommand::HostInfo),
             client.request(RemoteCommand::FeedSnapshot),
@@ -1232,7 +1175,6 @@ fn spawn_initial_sync_fallback(
                 }
                 Err(err) => {
                     warn!(host = %host_id.as_str(), error = %err, "fallback HostInfo decode failed");
-
                     clear_host_syncing(&state, &observer, &host_id);
                 }
             },
@@ -1258,7 +1200,6 @@ fn spawn_initial_sync_fallback(
 
             {
                 let mut st = state.lock();
-
                 st.cache_entry(host_id).feed = feed;
             }
 
@@ -1275,14 +1216,11 @@ fn upsert_cached_chat_into(
 ) {
     let changed = {
         let mut st = state.lock();
-
         let entry = st.cache_entry(host_id.clone());
 
         if !is_remote_visible_chat(&summary) {
             let before = entry.chats.len();
-
             entry.chats.retain(|c| c.chat_id != summary.chat_id);
-
             entry.chats.len() != before
         } else if let Some(existing) = entry
             .chats
@@ -1290,11 +1228,9 @@ fn upsert_cached_chat_into(
             .find(|c| c.chat_id == summary.chat_id)
         {
             *existing = summary;
-
             true
         } else {
             entry.chats.push(summary);
-
             true
         }
     };
@@ -1334,7 +1270,6 @@ fn spawn_refresh_feed_on(
 
                     {
                         let mut st = state.lock();
-
                         st.cache_entry(host_id).feed = feed;
                     }
 
@@ -1384,11 +1319,9 @@ mod tests {
             Box::new(NoopObserver),
         )
         .unwrap();
-
         assert_eq!(core.device_id().len(), 16);
         assert_eq!(core.formatted_device_id().len(), 19);
         assert!(core.hosts().is_empty());
-
         core.shutdown();
     }
 }

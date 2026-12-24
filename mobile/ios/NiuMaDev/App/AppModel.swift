@@ -79,13 +79,10 @@ final class AppModel {
     var transcriptFontSize: Double {
         didSet {
             let clamped = Self.clampTranscriptFontSize(transcriptFontSize)
-
             if clamped != transcriptFontSize {
                 transcriptFontSize = clamped
-
                 return
             }
-
             UserDefaults.standard.set(clamped, forKey: Keys.transcriptFontSize)
         }
     }
@@ -107,7 +104,6 @@ final class AppModel {
     var pushTurnFinished: Bool {
         didSet {
             UserDefaults.standard.set(pushTurnFinished, forKey: Keys.pushTurnFinished)
-
             syncPushRegistrations()
         }
     }
@@ -115,7 +111,6 @@ final class AppModel {
     var pushTurnFailed: Bool {
         didSet {
             UserDefaults.standard.set(pushTurnFailed, forKey: Keys.pushTurnFailed)
-
             syncPushRegistrations()
         }
     }
@@ -123,7 +118,6 @@ final class AppModel {
     var pushApprovalNeeded: Bool {
         didSet {
             UserDefaults.standard.set(pushApprovalNeeded, forKey: Keys.pushApprovalNeeded)
-
             syncPushRegistrations()
         }
     }
@@ -131,7 +125,6 @@ final class AppModel {
     var pushQuestionAsked: Bool {
         didSet {
             UserDefaults.standard.set(pushQuestionAsked, forKey: Keys.pushQuestionAsked)
-
             syncPushRegistrations()
         }
     }
@@ -139,7 +132,6 @@ final class AppModel {
     var pushArtifactReviewNeeded: Bool {
         didSet {
             UserDefaults.standard.set(pushArtifactReviewNeeded, forKey: Keys.pushArtifactReviewNeeded)
-
             syncPushRegistrations()
         }
     }
@@ -208,7 +200,6 @@ final class AppModel {
     var appVersion: String {
         let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "3.0.0"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
-
         return "\(short) (\(build))"
     }
 
@@ -244,19 +235,15 @@ final class AppModel {
         switch phase {
         case .active:
             endBackgroundTaskIfNeeded()
-
             appearance.apply()
             core?.setAppPhase(phase: .active)
-
             refreshNotificationAuthorization()
             syncPushRegistrations()
         case .inactive:
             core?.setAppPhase(phase: .inactive)
         case .background:
             lockManager.lockIfEnabled()
-
             beginBriefBackgroundTask()
-
             core?.setAppPhase(phase: .background)
         @unknown default:
             break
@@ -265,9 +252,7 @@ final class AppModel {
 
     func handleIncomingURL(_ url: URL) {
         let raw = url.absoluteString
-
         guard Self.isSupportedPairingURI(raw) else { return }
-
         pendingPairingUri = raw
         showingPairing = true
     }
@@ -279,7 +264,6 @@ final class AppModel {
         if lowered.hasPrefix("nmd://pair") || lowered.hasPrefix("#pair=") {
             return true
         }
-
         if (lowered.hasPrefix("https://") || lowered.hasPrefix("http://")),
            let components = URLComponents(string: trimmed),
            let fragment = components.fragment,
@@ -294,9 +278,7 @@ final class AppModel {
         guard value.isFinite, value > 0 else {
             return defaultTranscriptFontSize
         }
-
         let snapped = (value * 2.0).rounded() / 2.0
-
         return min(maxTranscriptFontSize, max(minTranscriptFontSize, snapped))
     }
 
@@ -306,9 +288,7 @@ final class AppModel {
 
     func openChat(hostId: String, chatId: String) {
         let route = ChatRoute(hostId: hostId, chatId: chatId)
-
         selectedRoute = route
-
         clearDeliveredNotifications(for: route)
 
         if let core, host(for: hostId)?.status.isOnline == true {
@@ -321,10 +301,8 @@ final class AppModel {
     func handleNotificationTap(_ payload: PushNotificationPayload) {
         if lockManager.isLocked {
             deferredNotificationPayload = payload
-
             return
         }
-
         applyNotificationPayload(payload)
     }
 
@@ -332,9 +310,7 @@ final class AppModel {
         guard !lockManager.isLocked, let payload = deferredNotificationPayload else {
             return
         }
-
         deferredNotificationPayload = nil
-
         applyNotificationPayload(payload)
     }
 
@@ -354,7 +330,6 @@ final class AppModel {
                 if content.threadIdentifier == targetThread {
                     return notification.request.identifier
                 }
-
                 if let payload = PushNotificationPayload.resolve(from: content.userInfo),
                    payload.route == route {
                     return notification.request.identifier
@@ -386,15 +361,12 @@ final class AppModel {
             route: payload.route,
             kind: payload.kind
         )
-
         openChat(hostId: payload.hostId, chatId: payload.chatId)
     }
 
     func reloadAllSnapshots() {
         guard let core else { return }
-
         let latestHosts = core.hosts()
-
         hosts = latestHosts
 
         for host in latestHosts {
@@ -404,13 +376,11 @@ final class AppModel {
         }
 
         feedEntries = core.feedEntries()
-
         syncPushRegistrations()
     }
 
     func reloadHostData(hostId: String) {
         guard let core else { return }
-
         workspacesByHost[hostId] = core.workspaces(hostId: hostId)
         providersByHost[hostId] = core.providers(hostId: hostId)
         chatsByHost[hostId] = core.chats(hostId: hostId)
@@ -419,7 +389,6 @@ final class AppModel {
 
     func reloadFeed() {
         guard let core else { return }
-
         feedEntries = core.feedEntries()
     }
 
@@ -439,7 +408,6 @@ final class AppModel {
         let record = try await Task.detached(priority: .userInitiated) {
             try core.pair(uri: uri)
         }.value
-
         reloadAllSnapshots()
 
         return record
@@ -447,11 +415,9 @@ final class AppModel {
 
     func forgetHost(_ hostId: String) async throws {
         guard let core else { return }
-
         try await Task.detached(priority: .userInitiated) {
             try core.forgetHost(hostId: hostId)
         }.value
-
         PushKeys.remove(for: hostId)
         syncedPushHosts.removeValue(forKey: hostId)
         inFlightPushHosts.removeValue(forKey: hostId)
@@ -461,11 +427,9 @@ final class AppModel {
         if selectedRoute?.hostId == hostId {
             selectedRoute = nil
         }
-
         if pendingChatDirective?.route.hostId == hostId {
             pendingChatDirective = nil
         }
-
         if deferredNotificationPayload?.hostId == hostId {
             deferredNotificationPayload = nil
         }
@@ -475,11 +439,9 @@ final class AppModel {
 
     func renameHost(_ hostId: String, name: String) async throws {
         guard let core else { return }
-
         try await Task.detached(priority: .userInitiated) {
             try core.renameHost(hostId: hostId, name: name)
         }.value
-
         reloadAllSnapshots()
     }
 
@@ -509,7 +471,6 @@ final class AppModel {
 
     func renameChat(hostId: String, chatId: String, title: String) async throws {
         guard let core else { return }
-
         try await Task.detached(priority: .userInitiated) {
             try core.renameChat(hostId: hostId, chatId: chatId, title: title)
         }.value
@@ -517,7 +478,6 @@ final class AppModel {
 
     func hibernateChat(hostId: String, chatId: String) async throws {
         guard let core else { return }
-
         try await Task.detached(priority: .userInitiated) {
             try core.hibernateChat(hostId: hostId, chatId: chatId)
         }.value
@@ -525,17 +485,14 @@ final class AppModel {
 
     func closeChat(hostId: String, chatId: String) async throws {
         guard let core else { return }
-
         try await Task.detached(priority: .userInitiated) {
             try core.closeChat(hostId: hostId, chatId: chatId)
         }.value
-
         let closedRoute = ChatRoute(hostId: hostId, chatId: chatId)
 
         if selectedRoute == closedRoute {
             selectedRoute = nil
         }
-
         if pendingChatDirective?.route == closedRoute {
             pendingChatDirective = nil
         }
@@ -543,17 +500,14 @@ final class AppModel {
 
     func archiveChat(hostId: String, chatId: String) async throws {
         guard let core else { return }
-
         try await Task.detached(priority: .userInitiated) {
             try core.archiveChat(hostId: hostId, chatId: chatId)
         }.value
-
         let archivedRoute = ChatRoute(hostId: hostId, chatId: chatId)
 
         if selectedRoute == archivedRoute {
             selectedRoute = nil
         }
-
         if pendingChatDirective?.route == archivedRoute {
             pendingChatDirective = nil
         }
@@ -561,7 +515,6 @@ final class AppModel {
 
     func unarchiveChat(hostId: String, chatId: String) async throws {
         guard let core else { return }
-
         try await Task.detached(priority: .userInitiated) {
             try core.unarchiveChat(hostId: hostId, chatId: chatId)
         }.value
@@ -569,17 +522,14 @@ final class AppModel {
 
     func deleteChat(hostId: String, chatId: String) async throws {
         guard let core else { return }
-
         try await Task.detached(priority: .userInitiated) {
             try core.deleteChat(hostId: hostId, chatId: chatId)
         }.value
-
         let deletedRoute = ChatRoute(hostId: hostId, chatId: chatId)
 
         if selectedRoute == deletedRoute {
             selectedRoute = nil
         }
-
         if pendingChatDirective?.route == deletedRoute {
             pendingChatDirective = nil
         }
@@ -627,7 +577,6 @@ final class AppModel {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
             Task { @MainActor in
                 self.refreshNotificationAuthorization()
-
                 if granted {
                     UIApplication.shared.registerForRemoteNotifications()
                 }
@@ -639,7 +588,6 @@ final class AppModel {
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             Task { @MainActor in
                 self.pushAuthorizationStatus = settings.authorizationStatus
-
                 if settings.authorizationStatus == .authorized
                     || settings.authorizationStatus == .provisional {
                     UIApplication.shared.registerForRemoteNotifications()
@@ -651,7 +599,6 @@ final class AppModel {
     func didReceiveAPNsToken(_ tokenData: Data) {
         let newTokenHex = tokenData.map { String(format: "%02x", $0) }.joined()
         let tokenChanged = apnsTokenHex != newTokenHex
-
         apnsTokenHex = newTokenHex
 
         if tokenChanged {
@@ -671,15 +618,10 @@ final class AppModel {
 
     func enabledPushKinds() -> [PushType] {
         var kinds: [PushType] = []
-
         if pushTurnFinished { kinds.append(.turnFinished) }
-
         if pushTurnFailed { kinds.append(.turnFailed) }
-
         if pushApprovalNeeded { kinds.append(.approvalNeeded) }
-
         if pushQuestionAsked { kinds.append(.questionAsked) }
-
         if pushArtifactReviewNeeded { kinds.append(.artifactReviewNeeded) }
 
         return kinds
@@ -687,7 +629,6 @@ final class AppModel {
 
     func syncPushRegistrations() {
         guard let core, let token = apnsTokenHex, !token.isEmpty else { return }
-
         let kinds = enabledPushKinds()
         let environment = Self.resolvePushEnvironment()
         let onlineHostIds = Set(hosts.filter { $0.status.isOnline }.map(\.hostId))
@@ -711,9 +652,7 @@ final class AppModel {
             let hostId = host.hostId
             let candidates = candidateRelayUrls(for: host)
             let configuredEndpoint = configuredPushEndpoint()
-
             guard configuredEndpoint != nil || !candidates.isEmpty else { continue }
-
             let candidateKey = configuredEndpoint ?? candidates.joined(separator: ",")
             let envKey = environment == .sandbox ? "sandbox" : "production"
             let fingerprint = "\(candidateKey)|\(envKey)|\(token)|\(kinds.count)|\(pushTurnFinished)\(pushTurnFailed)\(pushApprovalNeeded)\(pushQuestionAsked)\(pushArtifactReviewNeeded)"
@@ -732,7 +671,6 @@ final class AppModel {
 
                     do {
                         try core.unregisterPush(hostId: hostId)
-
                         succeeded = true
                     } catch {
                         succeeded = false
@@ -747,7 +685,6 @@ final class AppModel {
             }
 
             guard let keyBase64 = PushKeys.key(for: hostId) else { continue }
-
             inFlightPushHosts[hostId] = fingerprint
 
             Task.detached { [weak self] in
@@ -758,7 +695,6 @@ final class AppModel {
                     await MainActor.run {
                         self?.finishPushSync(hostId: hostId, fingerprint: fingerprint, succeeded: false)
                     }
-
                     return
                 }
 
@@ -774,7 +710,6 @@ final class AppModel {
 
                 do {
                     try core.registerPush(hostId: hostId, registration: registration)
-
                     succeeded = true
                 } catch {
                     succeeded = false
@@ -789,17 +724,14 @@ final class AppModel {
 
     private func finishPushSync(hostId: String, fingerprint: String, succeeded: Bool) {
         guard inFlightPushHosts[hostId] == fingerprint else { return }
-
         inFlightPushHosts.removeValue(forKey: hostId)
 
         if succeeded {
             syncedPushHosts[hostId] = fingerprint
-
             pushRetryAttempts.removeValue(forKey: hostId)
             pushRetryTasks.removeValue(forKey: hostId)?.cancel()
         } else {
             syncedPushHosts.removeValue(forKey: hostId)
-
             schedulePushSyncRetry(for: hostId)
         }
     }
@@ -807,20 +739,14 @@ final class AppModel {
     private func schedulePushSyncRetry(for hostId: String) {
         let maxAutoRetries = 4
         let attempt = pushRetryAttempts[hostId, default: 0]
-
         guard attempt < maxAutoRetries else { return }
-
         pushRetryAttempts[hostId] = attempt + 1
-
         pushRetryTasks[hostId]?.cancel()
-
         let delaySeconds = UInt64(3 << attempt) // 3s, 6s, 12s, 24s
 
         pushRetryTasks[hostId] = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(delaySeconds))
-
             guard !Task.isCancelled, let self else { return }
-
             self.pushRetryTasks.removeValue(forKey: hostId)
             self.syncPushRegistrations()
         }
@@ -853,9 +779,7 @@ final class AppModel {
         guard let configured = Bundle.main.object(forInfoDictionaryKey: "NMDPushEndpoint") as? String else {
             return nil
         }
-
         let trimmed = configured.trimmingCharacters(in: .whitespacesAndNewlines)
-
         return (!trimmed.isEmpty && trimmed.hasPrefix("https://")) ? trimmed : nil
     }
 
@@ -868,7 +792,6 @@ final class AppModel {
 
         for fallback in host.relayFallbackUrls {
             let trimmed = fallback.trimmingCharacters(in: .whitespacesAndNewlines)
-
             if !trimmed.isEmpty, !urls.contains(trimmed) {
                 urls.append(trimmed)
             }
@@ -883,7 +806,6 @@ final class AppModel {
         }
 
         var pushComponents = URLComponents()
-
         pushComponents.scheme = components.scheme == "ws" ? "http" : "https"
         pushComponents.host = components.host
         pushComponents.port = components.port
@@ -899,11 +821,9 @@ final class AppModel {
         if let configuredEndpoint {
             return configuredEndpoint
         }
-
         guard let first = relayUrls.first else {
             return nil
         }
-
         if relayUrls.count == 1 {
             return buildPushUrl(from: first, path: "/v3/push")?.absoluteString
         }
@@ -917,11 +837,8 @@ final class AppModel {
         }
 
         let config = URLSessionConfiguration.ephemeral
-
         config.timeoutIntervalForRequest = 3
-
         let session = URLSession(configuration: config)
-
         defer { session.finishTasksAndInvalidate() }
 
         for candidate in relayUrls {
@@ -929,7 +846,6 @@ final class AppModel {
                   let pushUrl = buildPushUrl(from: candidate, path: "/v3/push") else {
                 continue
             }
-
             if let (data, resp) = try? await session.data(from: healthUrl),
                let http = resp as? HTTPURLResponse,
                (200..<300).contains(http.statusCode),
@@ -938,7 +854,6 @@ final class AppModel {
                 if parsed.capabilities?.apns == false {
                     continue
                 }
-
                 return pushUrl.absoluteString
             }
         }
@@ -949,15 +864,10 @@ final class AppModel {
     private func startCore() {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-
         let stateDir = appSupport.appendingPathComponent("NiuMaDev", isDirectory: true)
-
         try? FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
-
         let bridge = CoreObserverBridge(model: self)
-
         self.observerBridge = bridge
-
         let platform = UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
         let deviceName = UIDevice.current.name
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "3.0.0"
@@ -970,11 +880,8 @@ final class AppModel {
                 appVersion: version,
                 observer: bridge
             )
-
             core.setNetworkMode(mode: networkMode)
-
             self.core = core
-
             reloadAllSnapshots()
         } catch let error as MobileError {
             bootError = error.friendlyMessage
@@ -989,7 +896,6 @@ final class AppModel {
                 .map { "\($0.name):\($0.type)" }
                 .sorted()
                 .joined(separator: ",")
-
             let fingerprint = "\(path.status)|\(interfaces)|\(path.isExpensive)|\(path.isConstrained)"
 
             Task { @MainActor in
@@ -999,9 +905,7 @@ final class AppModel {
                 // so active dials and Relay sessions are not disturbed without a real path change.
                 if let previous = self.lastNetworkFingerprint {
                     guard previous != fingerprint else { return }
-
                     self.lastNetworkFingerprint = fingerprint
-
                     self.core?.networkChanged()
                 } else {
                     self.lastNetworkFingerprint = fingerprint
@@ -1023,16 +927,13 @@ final class AppModel {
 
         Task {
             try? await Task.sleep(for: .seconds(5))
-
             endBackgroundTaskIfNeeded()
         }
     }
 
     private func endBackgroundTaskIfNeeded() {
         guard backgroundTaskId != .invalid else { return }
-
         UIApplication.shared.endBackgroundTask(backgroundTaskId)
-
         backgroundTaskId = .invalid
     }
 

@@ -58,7 +58,6 @@ pub struct WtCertRotationOutcome {
 /// Computes the canonical Base64URL (no-pad) 32-byte SHA-256 hash of a DER-encoded X.509 cert.
 pub fn cert_sha256_b64url(cert_der: &[u8]) -> String {
     let digest = Sha256::digest(cert_der);
-
     URL_SAFE_NO_PAD.encode(digest)
 }
 
@@ -75,7 +74,6 @@ pub fn advertised_cert_hashes(
 
     if let Some(upcoming) = next {
         let h = cert_sha256_b64url(&upcoming.cert_der);
-
         if !hashes.contains(&h) {
             hashes.push(h);
         }
@@ -104,7 +102,6 @@ pub fn generate_wt_cert(now_ms: u64) -> Result<GeneratedWtCert, RemoteTransportE
         .ok_or_else(|| {
             RemoteTransportError::Config("generated WebTransport cert chain is empty".into())
         })?;
-
     let cert_der = cert.der().to_vec();
     let key_der = identity.private_key().secret_der().to_vec();
     let expires_at_ms = now_ms.saturating_add(WT_CERT_VALIDITY_MS);
@@ -146,9 +143,7 @@ pub fn unseal_wt_identity(
     let cert = Certificate::from_der(stored.cert_der.clone()).map_err(|err| {
         RemoteTransportError::Storage(format!("corrupt WebTransport cert: {err}"))
     })?;
-
     let private_key = PrivateKey::from_der_pkcs8(key_der);
-
     Ok(Identity::new(
         CertificateChain::new(vec![cert]),
         private_key,
@@ -168,7 +163,6 @@ where
     let is_valid = |cert: &StoredWebTransportCert, min_remaining_ms: u64| {
         cert.expires_at_ms > now_ms.saturating_add(min_remaining_ms)
     };
-
     let valid_next = next.filter(|c| is_valid(c, WT_CERT_SWITCH_REMAINING_MS));
 
     let (curr, mut next_slot, mut changed, current_replaced) = match current {
@@ -179,7 +173,6 @@ where
                 (promoted, None, true, true)
             } else {
                 let fresh = generate_sealed(now_ms)?;
-
                 (fresh, None, true, true)
             }
         }
@@ -250,12 +243,9 @@ impl LanWebTransportServer {
                 format!("WebTransport UDP bind {bind_addr} failed: {err}"),
             ))
         })?;
-
         let bound_addr = endpoint.local_addr()?;
         let endpoint = Arc::new(endpoint);
-
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-
         let handshake_slots = Arc::new(Semaphore::new(MAX_UNAUTHENTICATED_HANDSHAKES));
 
         let accept_endpoint = Arc::clone(&endpoint);
@@ -274,7 +264,6 @@ impl LanWebTransportServer {
                     incoming = accept_endpoint.accept() => {
                         let Ok(permit) = Arc::clone(&handshake_slots).try_acquire_owned() else {
                             debug!("dropped LAN WebTransport session: unauthenticated cap reached");
-
                             continue;
                         };
 
@@ -286,7 +275,6 @@ impl LanWebTransportServer {
 
                                 if request.path() != WT_PATH_V3 {
                                     request.not_found().await;
-
                                     return None;
                                 }
 
@@ -371,9 +359,7 @@ impl LanWebTransportServer {
 
         if let Some(endpoint) = self.endpoint.take() {
             endpoint.close(VarInt::from_u32(1000), b"shutdown");
-
             let _ = timeout(Duration::from_millis(500), endpoint.wait_idle()).await;
-
             drop(endpoint);
         }
 
@@ -384,7 +370,6 @@ impl LanWebTransportServer {
 impl Drop for LanWebTransportServer {
     fn drop(&mut self) {
         self.stop();
-
         if let Some(task) = self.task.take() {
             task.abort();
         }
@@ -421,18 +406,14 @@ mod tests {
     fn cert_rotation_follows_day0_day7_pregen_and_day12_cutover() {
         let day = 24 * 60 * 60 * 1000u64;
         let t0 = 1_700_000_000_000u64;
-
         let mut seq = 0u8;
-
         let mut mint = |now: u64| {
             seq += 1;
-
             Ok(fake_cert(seq, now + WT_CERT_VALIDITY_MS))
         };
 
         // Day 0: fresh current cert, no next cert yet.
         let r0 = reconcile_wt_cert_rotation(None, None, t0, &mut mint).unwrap();
-
         assert!(r0.changed);
         assert!(r0.current_replaced);
         assert_eq!(r0.current.cert_der[0], 1);
@@ -442,7 +423,6 @@ mod tests {
         let r5 =
             reconcile_wt_cert_rotation(Some(r0.current.clone()), None, t0 + 5 * day, &mut mint)
                 .unwrap();
-
         assert!(!r5.changed);
         assert!(!r5.current_replaced);
         assert!(r5.next.is_none());
@@ -451,14 +431,11 @@ mod tests {
         let r8 =
             reconcile_wt_cert_rotation(Some(r0.current.clone()), None, t0 + 8 * day, &mut mint)
                 .unwrap();
-
         assert!(r8.changed);
         assert!(!r8.current_replaced);
         assert_eq!(r8.current.cert_der[0], 1);
         assert_eq!(r8.next.as_ref().unwrap().cert_der[0], 2);
-
         let hashes = advertised_cert_hashes(Some(&r8.current), r8.next.as_ref());
-
         assert_eq!(hashes.len(), 2);
 
         // Day 12.5 (< 24h left on current): promotes cert #2 seamlessly to current.
@@ -469,7 +446,6 @@ mod tests {
             &mut mint,
         )
         .unwrap();
-
         assert!(r12.changed);
         assert!(r12.current_replaced);
         assert_eq!(r12.current.cert_der[0], 2);
@@ -485,7 +461,6 @@ mod tests {
         let identity = unseal_wt_identity(&cipher, &sealed).unwrap();
 
         let restored_hash = cert_sha256_b64url(identity.certificate_chain().as_slice()[0].der());
-
         assert_eq!(restored_hash, expected_hash);
     }
 }

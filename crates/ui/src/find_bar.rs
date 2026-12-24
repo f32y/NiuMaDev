@@ -54,25 +54,21 @@ impl FindBar {
 
     pub fn counter_text(mut self, text: impl Into<SharedString>) -> Self {
         self.counter_text = text.into();
-
         self
     }
 
     pub fn case_sensitive(mut self, case_sensitive: bool) -> Self {
         self.case_sensitive = case_sensitive;
-
         self
     }
 
     pub fn match_case_tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
         self.match_case_tooltip = tooltip.into();
-
         self
     }
 
     pub fn debug_selector(mut self, selector: impl Fn() -> String + 'static) -> Self {
         self.debug_selector = Some(Box::new(selector));
-
         self
     }
 
@@ -81,7 +77,6 @@ impl FindBar {
         handler: impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_capture_key_down = Some(Box::new(handler));
-
         self
     }
 
@@ -90,7 +85,6 @@ impl FindBar {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_toggle_case = Some(Box::new(handler));
-
         self
     }
 
@@ -99,7 +93,6 @@ impl FindBar {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_prev = Some(Box::new(handler));
-
         self
     }
 
@@ -108,7 +101,6 @@ impl FindBar {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_next = Some(Box::new(handler));
-
         self
     }
 
@@ -117,7 +109,6 @@ impl FindBar {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_close = Some(Box::new(handler));
-
         self
     }
 }
@@ -155,7 +146,6 @@ impl RenderOnce for FindBar {
         if let Some(handler) = self.on_toggle_case {
             case_btn = case_btn.on_click(move |event, window, cx| {
                 cx.stop_propagation();
-
                 handler(event, window, cx);
             });
         }
@@ -208,7 +198,6 @@ impl RenderOnce for FindBar {
         if let Some(selector) = self.debug_selector {
             root = root.debug_selector(selector);
         }
-
         if let Some(handler) = self.on_capture_key_down {
             root = root.capture_key_down(move |event, window, cx| handler(event, window, cx));
         }

@@ -22,7 +22,6 @@ impl PlatformWebViewBackend for UnsupportedWebViewBackend {
 
     fn prepare_off_thread(_temp_dir: Option<&Path>) -> Result<(), WebViewCreateError> {
         let message = "Inline HTML preview is currently supported on macOS and Windows only.";
-
         Err(WebViewCreateError::Unavailable(SharedString::new_static(
             message,
         )))

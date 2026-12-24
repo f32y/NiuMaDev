@@ -39,14 +39,11 @@ pub struct PushDispatcher {
 impl PushDispatcher {
     pub fn start(runtime: Arc<ChatRuntime>, host_id: DeviceId) -> Self {
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-
         let http = Client::builder()
             .timeout(PUSH_TIMEOUT)
             .build()
             .unwrap_or_else(|_| Client::new());
-
         let permits = Arc::new(Semaphore::new(MAX_INFLIGHT_PUSHES));
-
         let mut events_rx = runtime.subscribe_host_events();
 
         tokio::spawn(async move {
@@ -117,7 +114,6 @@ fn current_local_schedule_time() -> (u8, u16) {
     let now = Local::now();
     let day_index = now.weekday().num_days_from_monday() as u8;
     let minute_of_day = (now.hour() * 60 + now.minute()) as u16;
-
     (day_index, minute_of_day)
 }
 
@@ -126,9 +122,7 @@ pub fn is_quiet_hours_active_now(quiet_hours: MobilePushQuietHours) -> bool {
     if !quiet_hours.enabled {
         return false;
     }
-
     let (day_index, minute_of_day) = current_local_schedule_time();
-
     quiet_hours.is_active_at(day_index, minute_of_day)
 }
 
@@ -167,7 +161,6 @@ async fn dispatch_attention_at(
             if !host_enabled || !mobile_pref {
                 return Ok(None);
             }
-
             if quiet_hours.is_active_at(day_index_from_monday, minute_of_day) {
                 debug!(
                     chat_id = %chat_id_for_log.as_str(),
@@ -196,7 +189,6 @@ async fn dispatch_attention_at(
                     .flatten()
                 {
                     let trimmed = candidate.trim();
-
                     if !trimmed.is_empty() && !urls.iter().any(|u| u == trimmed) {
                         urls.push(trimmed.to_string());
                     }
@@ -210,7 +202,6 @@ async fn dispatch_attention_at(
             });
 
             let devices = db.list_remote_paired_devices().unwrap_or_default();
-
             Ok(Some((show_output_preview, relay_auth, devices)))
         })
         .await
@@ -235,7 +226,6 @@ async fn dispatch_attention_at(
         if !device.push_types.contains(&push_kind) {
             continue;
         }
-
         let (Some(endpoint), Some(token), Some(env), Some(enc_key)) = (
             device.push_endpoint,
             device.push_token,
@@ -249,14 +239,11 @@ async fn dispatch_attention_at(
 
         let Some(raw_key) = cipher.decrypt_bytes_with_aad(&enc_key, aad.as_bytes()) else {
             warn!(device = %device.device_id.as_str(), "failed to decrypt device push key");
-
             continue;
         };
-
         let Ok(key_arr): Result<[u8; 32], _> = raw_key.try_into() else {
             continue;
         };
-
         let Ok(sealed) = seal_push_payload(&key_arr, &payload) else {
             continue;
         };
@@ -272,24 +259,20 @@ async fn dispatch_attention_at(
         let Ok(json) = serde_json::to_vec(&body) else {
             continue;
         };
-
         let Ok(permit) = Arc::clone(permits).try_acquire_owned() else {
             debug!("dropping push notification: concurrency cap reached");
-
             break;
         };
 
         let http_clone = http.clone();
         let runtime_clone = Arc::clone(runtime);
         let device_id = device.device_id;
-
         let bearer = relay_auth.as_ref().and_then(|(relay_urls, key)| {
             should_attach_relay_bearer(&endpoint, relay_urls).then(|| key.clone())
         });
 
         tokio::spawn(async move {
             let _permit = permit;
-
             let mut req = http_clone
                 .post(&endpoint)
                 .header("content-type", "application/json")
@@ -372,7 +355,6 @@ fn normalize_http_origin(raw: &str) -> Option<(String, String, Option<u16>)> {
     };
 
     let host = parsed.host_str()?.to_ascii_lowercase();
-
     Some((scheme.to_string(), host, parsed.port_or_known_default()))
 }
 
@@ -495,14 +477,11 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
         let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
-
         let runtime = ChatRuntime::start(ChatRuntimeConfig::new(db, blobs, html_renders))
             .await
             .unwrap();
-
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-
         let (hit_tx, mut hit_rx) = mpsc::unbounded_channel::<()>();
 
         let server = tokio::spawn(async move {
@@ -512,25 +491,20 @@ mod tests {
                 };
 
                 let mut buf = [0u8; 2048];
-
                 let _ = socket.read(&mut buf).await;
-
                 let _ = socket
                     .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                     .await;
-
                 let _ = hit_tx.send(());
             }
         });
 
         let device_id = DeviceId::from("dev-1");
         let aad = push_key_aad(&device_id);
-
         let enc_key = runtime
             .cipher()
             .encrypt_bytes_with_aad(&[7u8; 32], aad.as_bytes())
             .unwrap();
-
         let endpoint = format!("http://{addr}/push");
 
         runtime
@@ -666,7 +640,6 @@ mod tests {
 
         db.write(|db| {
             ensure_default_providers_in_db(db)?;
-
             Ok(())
         })
         .await
@@ -674,14 +647,11 @@ mod tests {
 
         let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
         let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
-
         let runtime = ChatRuntime::start(ChatRuntimeConfig::new(db.clone(), blobs, html_renders))
             .await
             .unwrap();
-
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-
         let (body_tx, mut body_rx) = mpsc::unbounded_channel::<String>();
 
         let server = tokio::spawn(async move {
@@ -709,12 +679,10 @@ mod tests {
         let device_id = DeviceId::from("dev-bot-push");
         let push_key = [19u8; 32];
         let aad = push_key_aad(&device_id);
-
         let enc_key = runtime
             .cipher()
             .encrypt_bytes_with_aad(&push_key, aad.as_bytes())
             .unwrap();
-
         let endpoint = format!("http://{addr}/push");
 
         runtime
@@ -865,11 +833,9 @@ mod tests {
             .await
             .expect("push request should arrive")
             .expect("body payload");
-
         let parsed: Value = serde_json::from_str(&raw_body).expect("valid relay push json");
         let sealed = parsed["sealed"].as_str().expect("sealed payload");
         let opened = open_push_payload(&push_key, &host_id, sealed).expect("decrypt push payload");
-
         assert_eq!(opened.push_type, RemotePushType::QuestionAsked);
         assert_eq!(opened.chat_id, chat_id);
         assert!(opened.title.contains("[Scout]"));

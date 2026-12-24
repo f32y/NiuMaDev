@@ -70,7 +70,6 @@ impl StdioMcpUpstream {
 
         for entry in env_entries {
             let name = entry.name.trim();
-
             if !name.is_empty() {
                 set_env_key(&mut env, name.to_string(), entry.value.clone());
             }
@@ -78,7 +77,6 @@ impl StdioMcpUpstream {
 
         let resolved = LoginShellEnv::resolve_executable(trimmed_cmd, &env)
             .unwrap_or_else(|| PathBuf::from(trimmed_cmd));
-
         let (program, final_args) =
             LoginShellEnv::prepare_command_with_windows_shim(resolved, args.to_vec(), &env);
 
@@ -90,9 +88,7 @@ impl StdioMcpUpstream {
             unset_env: Vec::new(),
             debug_log_path: None,
         })?;
-
         let process = Arc::new(process);
-
         let (transport, incoming_rx) =
             StdioLineTransport::start(stdout, stdin, StdioTransportConfig::default());
 
@@ -147,9 +143,7 @@ impl StdioMcpUpstream {
             RawJsonRpcReply::Result(res) => res,
             RawJsonRpcReply::Error(err) => {
                 let stderr = format_stderr_tail(&upstream.process.recent_stderr());
-
                 upstream.shutdown().await;
-
                 return Err(ChatError::internal(append_stderr(
                     format!("Upstream Stdio MCP initialize failed: {err}"),
                     stderr,
@@ -157,9 +151,7 @@ impl StdioMcpUpstream {
             }
             RawJsonRpcReply::TransportClosed(reason) => {
                 let stderr = format_stderr_tail(&upstream.process.recent_stderr());
-
                 upstream.shutdown().await;
-
                 return Err(ChatError::not_ready(append_stderr(
                     format!("Upstream Stdio MCP exited during initialize: {reason}"),
                     stderr,
@@ -174,9 +166,7 @@ impl StdioMcpUpstream {
 
         if let Err(err) = upstream.write_json(&initialized_note).await {
             let stderr = format_stderr_tail(&upstream.process.recent_stderr());
-
             upstream.shutdown().await;
-
             return Err(ChatError::internal(append_stderr(
                 format!("Failed sending notifications/initialized: {err}"),
                 stderr,
@@ -186,7 +176,6 @@ impl StdioMcpUpstream {
         // Reconstruct with immutable cached `initialize_result` by unwrapping the unique Arc.
         let mut inner = Arc::try_unwrap(upstream)
             .map_err(|_| ChatError::internal("Unexpected shared reference during MCP init"))?;
-
         inner.initialize_result = init_result;
 
         Ok(Arc::new(inner))
@@ -214,12 +203,10 @@ impl StdioMcpUpstream {
                 "notifications/initialized" => return None,
                 "notifications/cancelled" => {
                     self.forward_cancellation(params.as_ref()).await;
-
                     return None;
                 }
                 _ => {
                     let _ = self.write_json(raw).await;
-
                     return None;
                 }
             }
@@ -230,19 +217,15 @@ impl StdioMcpUpstream {
             "initialize" => {
                 if !self.is_alive() {
                     let reason = self.closed_reason();
-
                     return Some(json_rpc_error(req_id, -32000, &reason));
                 }
-
                 return Some(json_rpc_result(req_id, self.initialize_result.clone()));
             }
             "ping" => {
                 if !self.is_alive() {
                     let reason = self.closed_reason();
-
                     return Some(json_rpc_error(req_id, -32000, &reason));
                 }
-
                 return Some(json_rpc_result(req_id, json!({})));
             }
             _ => {}
@@ -275,7 +258,6 @@ impl StdioMcpUpstream {
         let Some(params_obj) = params.and_then(Value::as_object) else {
             return;
         };
-
         let Some(client_req_id) = params_obj.get("requestId") else {
             return;
         };
@@ -289,7 +271,6 @@ impl StdioMcpUpstream {
         };
 
         let mut forwarded_params = params_obj.clone();
-
         forwarded_params.insert("requestId".to_string(), Value::Number(upstream_id.into()));
 
         let note = json!({
@@ -297,7 +278,6 @@ impl StdioMcpUpstream {
             "method": "notifications/cancelled",
             "params": Value::Object(forwarded_params),
         });
-
         let _ = self.write_json(&note).await;
     }
 
@@ -309,9 +289,7 @@ impl StdioMcpUpstream {
         request_timeout: Duration,
     ) -> RawJsonRpcReply {
         let upstream_id = self.next_id.fetch_add(1, Ordering::Relaxed);
-
         let mut payload = Map::new();
-
         payload.insert("jsonrpc".to_string(), Value::String("2.0".to_string()));
         payload.insert("id".to_string(), Value::Number(upstream_id.into()));
         payload.insert("method".to_string(), Value::String(method.to_string()));
@@ -342,7 +320,6 @@ impl StdioMcpUpstream {
                     .close_reason
                     .clone()
                     .unwrap_or_else(|| "Shared Stdio MCP server is closed".to_string());
-
                 return RawJsonRpcReply::TransportClosed(reason);
             }
 
@@ -363,25 +340,19 @@ impl StdioMcpUpstream {
 
         if let Err(err) = self.transport.write_line(&encoded).await {
             guard.completed = true;
-
             guard.cleanup_maps();
-
             return RawJsonRpcReply::TransportClosed(err.to_string());
         }
 
         match timeout(request_timeout, resp_rx).await {
             Ok(Ok(reply)) => {
                 guard.completed = true;
-
                 guard.cleanup_maps();
-
                 reply
             }
             Ok(Err(_)) => {
                 guard.completed = true;
-
                 guard.cleanup_maps();
-
                 RawJsonRpcReply::TransportClosed(self.closed_reason())
             }
             Err(_) => {
@@ -396,7 +367,6 @@ impl StdioMcpUpstream {
 
     async fn write_json(&self, value: &Value) -> Result<(), ChatError> {
         let encoded = serde_json::to_string(value)?;
-
         self.transport.write_line(&encoded).await
     }
 
@@ -410,11 +380,9 @@ impl StdioMcpUpstream {
 
     pub(crate) async fn shutdown(&self) {
         fail_all_pending(&self.state, "Shared Stdio MCP server shut down");
-
         if let Some(handle) = self.pump_task.lock().take() {
             handle.abort();
         }
-
         self.transport.close().await;
         self.process.terminate(DEFAULT_TERMINATE_GRACE).await;
     }
@@ -423,7 +391,6 @@ impl StdioMcpUpstream {
 impl Drop for StdioMcpUpstream {
     fn drop(&mut self) {
         fail_all_pending(&self.state, "Shared Stdio MCP server dropped");
-
         if let Some(handle) = self.pump_task.get_mut().take() {
             handle.abort();
         }
@@ -441,7 +408,6 @@ struct InflightRequestGuard {
 impl InflightRequestGuard {
     fn cleanup_maps(&self) {
         let mut guard = self.state.lock();
-
         guard.pending.remove(&self.upstream_id);
 
         if let Some(ref key) = self.client_id_key
@@ -494,10 +460,8 @@ fn spawn_upstream_pump(
                     if trimmed.is_empty() {
                         continue;
                     }
-
                     let Ok(parsed) = serde_json::from_str::<Value>(trimmed) else {
                         debug!("ignoring non-JSON line on shared Stdio MCP stdout");
-
                         continue;
                     };
 
@@ -512,10 +476,8 @@ fn spawn_upstream_pump(
                 StdioIncoming::Closed { error } => {
                     let base_reason =
                         error.unwrap_or_else(|| "Shared Stdio MCP server exited".to_string());
-
                     let reason =
                         append_stderr(base_reason, format_stderr_tail(&process.recent_stderr()));
-
                     fail_all_pending(&state, &reason);
 
                     if let Some(cb) = on_closed.take() {
@@ -550,7 +512,6 @@ fn dispatch_upstream_message(
             method = method_name,
             "received notification from shared Stdio MCP server"
         );
-
         return;
     }
 
@@ -593,7 +554,6 @@ fn dispatch_upstream_message(
 
 fn fail_all_pending(state: &Arc<Mutex<UpstreamState>>, reason: &str) {
     let mut guard = state.lock();
-
     guard.closed = true;
 
     if guard.close_reason.is_none() {
@@ -647,7 +607,6 @@ pub(crate) fn format_stderr_tail(lines: &[String]) -> Option<String> {
     }
 
     let start = non_empty.len().saturating_sub(4);
-
     Some(non_empty[start..].join(" | "))
 }
 

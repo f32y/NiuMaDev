@@ -13,7 +13,6 @@ pub(crate) fn resolve_candidate_path(candidate: &Path) -> Option<PathBuf> {
 
     for ext in WINDOWS_EXECUTABLE_EXTENSIONS {
         let with_ext = append_extension(candidate, ext);
-
         if is_regular_file(&with_ext) {
             return Some(with_ext);
         }
@@ -39,9 +38,7 @@ fn has_windows_executable_extension(path: &Path) -> bool {
 
 fn append_extension(path: &Path, ext: &str) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
-
     os.push(ext);
-
     PathBuf::from(os)
 }
 
@@ -53,12 +50,10 @@ fn is_windows_pe_file(path: &Path) -> bool {
     if !is_regular_file(path) {
         return false;
     }
-
     let Ok(mut file) = fs::File::open(path) else {
         return false;
     };
 
     let mut magic = [0u8; 2];
-
     file.read_exact(&mut magic).is_ok() && &magic == b"MZ"
 }

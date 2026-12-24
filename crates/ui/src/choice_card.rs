@@ -40,19 +40,16 @@ impl ChoiceCard {
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
-
         self
     }
 
     pub fn footer(mut self, footer: impl IntoElement) -> Self {
         self.footer = Some(footer.into_any_element());
-
         self
     }
 
     pub fn debug_selector(mut self, selector: impl Fn() -> String + 'static) -> Self {
         self.debug_selector = Some(Box::new(selector));
-
         self
     }
 
@@ -61,7 +58,6 @@ impl ChoiceCard {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_click = Some(Box::new(handler));
-
         self
     }
 }
@@ -69,7 +65,6 @@ impl ChoiceCard {
 impl Selectable for ChoiceCard {
     fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
-
         self
     }
 }
@@ -77,7 +72,6 @@ impl Selectable for ChoiceCard {
 impl Disableable for ChoiceCard {
     fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
-
         self
     }
 }
@@ -167,7 +161,6 @@ impl RenderOnce for ChoiceCard {
         if let Some(selector) = self.debug_selector {
             card = card.debug_selector(selector);
         }
-
         if let Some(footer) = self.footer {
             card = card.child(footer);
         }
@@ -176,7 +169,6 @@ impl RenderOnce for ChoiceCard {
             card = card.opacity(0.5);
         } else {
             let selected = self.selected;
-
             card = card
                 .cursor_pointer()
                 .hover(move |s| if selected { s } else { s.bg(hover_bg) });

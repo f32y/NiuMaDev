@@ -15,12 +15,9 @@ final class BlobImageCache: @unchecked Sendable {
 
     private init() {
         memory.countLimit = 40
-
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-
         diskDir = caches.appendingPathComponent("NiuMaDevBlobs", isDirectory: true)
-
         try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
     }
 
@@ -35,12 +32,9 @@ final class BlobImageCache: @unchecked Sendable {
 
         if let diskImage = await readDisk(fileURL) {
             memory.setObject(diskImage, forKey: key)
-
             return diskImage
         }
-
         guard let core else { return nil }
-
         let downloaded: Data? = await Task.detached(priority: .utility) {
             try? core.downloadBlob(hostId: hostId, blobId: blobId).bytes
         }.value
@@ -50,7 +44,6 @@ final class BlobImageCache: @unchecked Sendable {
         }
 
         memory.setObject(image, forKey: key)
-
         writeDisk(data: data, to: fileURL)
 
         return image
@@ -61,7 +54,6 @@ final class BlobImageCache: @unchecked Sendable {
     static func prepareImageForUpload(rawData: Data) async -> (data: Data, mediaType: String)? {
         await Task.detached(priority: .userInitiated) {
             guard let source = UIImage(data: rawData) else { return nil }
-
             let maxDim: CGFloat = 2048
             let size = source.size
             let longest = max(size.width, size.height)
@@ -71,9 +63,7 @@ final class BlobImageCache: @unchecked Sendable {
                 let scale = maxDim / longest
                 let target = CGSize(width: floor(size.width * scale), height: floor(size.height * scale))
                 let format = UIGraphicsImageRendererFormat()
-
                 format.scale = 1
-
                 resized = UIGraphicsImageRenderer(size: target, format: format).image { _ in
                     source.draw(in: CGRect(origin: .zero, size: target))
                 }
@@ -99,7 +89,6 @@ final class BlobImageCache: @unchecked Sendable {
 
     private func diskURL(for blobId: String) -> URL {
         let safe = blobId.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
-
         return diskDir.appendingPathComponent(safe.isEmpty ? "blob" : safe)
     }
 
@@ -108,7 +97,6 @@ final class BlobImageCache: @unchecked Sendable {
             ioQueue.async {
                 guard let data = try? Data(contentsOf: url), let img = UIImage(data: data) else {
                     cont.resume(returning: nil)
-
                     return
                 }
 
@@ -116,7 +104,6 @@ final class BlobImageCache: @unchecked Sendable {
                     [.modificationDate: Date()],
                     ofItemAtPath: url.path
                 )
-
                 cont.resume(returning: img)
             }
         }
@@ -138,21 +125,16 @@ final class BlobImageCache: @unchecked Sendable {
                 let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
                 let size = UInt64(values?.fileSize ?? 0)
                 let date = values?.contentModificationDate ?? .distantPast
-
                 total += size
-
                 entries.append((file, size, date))
             }
 
             guard total > maxDiskBytes else { return }
-
             entries.sort { $0.date < $1.date }
 
             for entry in entries {
                 try? FileManager.default.removeItem(at: entry.url)
-
                 total = total > entry.size ? total - entry.size : 0
-
                 if total <= maxDiskBytes {
                     break
                 }

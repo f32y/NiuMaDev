@@ -125,11 +125,9 @@ enum MobileGroupedRow: Decodable, Identifiable {
         case "turn_divider":
             let id = try container.decode(String.self, forKey: .id)
             let turn = try container.decode(UInt32.self, forKey: .turn)
-
             self = .turnDivider(id: id, turn: turn)
         default:
             let id = (try? container.decode(String.self, forKey: .id)) ?? UUID().uuidString
-
             self = .turnDivider(id: id, turn: 0)
         }
     }
@@ -524,7 +522,6 @@ struct ChatConfigOptionPayload: Decodable, Identifiable, Hashable {
         if optionCategory?.lowercased() == "model" {
             return true
         }
-
         return category?.lowercased() == "model" || id.lowercased() == "model"
     }
 
@@ -532,13 +529,11 @@ struct ChatConfigOptionPayload: Decodable, Identifiable, Hashable {
         if optionCategory?.lowercased() == "thought_level" {
             return true
         }
-
         if category?.lowercased() == "thought_level" {
             return true
         }
 
         let loweredId = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-
         return loweredId == "thought_level"
             || loweredId == "reasoning_effort"
             || loweredId == "effort"
@@ -650,7 +645,6 @@ struct ContextUsagePayload: Decodable, Hashable {
 
     var fraction: Double {
         guard windowTokens > 0 else { return 0 }
-
         return min(1.0, Double(usedTokens) / Double(windowTokens))
     }
 

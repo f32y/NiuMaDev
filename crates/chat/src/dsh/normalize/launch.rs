@@ -51,7 +51,6 @@ pub fn parse_dsh_launch_url_line(line: &str) -> Option<String> {
 
     if rest.starts_with("http://") || rest.starts_with("https://") {
         let url = rest.split_whitespace().next()?;
-
         return Some(url.to_string());
     }
 
@@ -94,7 +93,6 @@ fn is_dsh_runner_basename(executable: &str) -> bool {
 
 pub fn is_dsh_js_entrypoint(path: &str) -> bool {
     let lower = path.trim().to_ascii_lowercase();
-
     lower.ends_with(".js") || lower.ends_with(".mjs") || lower.ends_with(".cjs")
 }
 
@@ -104,7 +102,6 @@ pub fn ensure_npx_yes_arg(args: &[String]) -> Vec<String> {
         if arg == "--" {
             break;
         }
-
         if matches!(arg.as_str(), "-y" | "--yes" | "--no" | "--no-install")
             || arg.starts_with("--yes=")
         {
@@ -113,7 +110,6 @@ pub fn ensure_npx_yes_arg(args: &[String]) -> Vec<String> {
     }
 
     let mut out = Vec::with_capacity(args.len() + 1);
-
     out.push("-y".to_string());
     out.extend(args.iter().cloned());
 
@@ -132,7 +128,6 @@ pub fn parse_dsh_command_line(raw_command: &str) -> ParsedDshCommandLine {
             is_npx: false,
         };
     }
-
     if Path::new(trimmed).exists() {
         return ParsedDshCommandLine {
             executable: trimmed.to_string(),
@@ -188,9 +183,7 @@ fn parse_version_from_package_spec(spec: &str) -> Option<String> {
 
     let candidate = trimmed[at_idx + 1..].trim_start_matches(['v', 'V']);
     let core = candidate.split(['-', '+']).next()?;
-
     let mut parts = core.split('.');
-
     let major = parts.next()?;
     let minor = parts.next()?;
     let patch = parts.next()?;
@@ -219,10 +212,8 @@ pub fn extract_pinned_dsh_package_version(args: &[String]) -> Option<String> {
 
         if token.is_empty() {
             idx += 1;
-
             continue;
         }
-
         if token == "--" {
             return args
                 .get(idx + 1)
@@ -245,15 +236,12 @@ pub fn extract_pinned_dsh_package_version(args: &[String]) -> Option<String> {
             if let Some(version) = parse_version_from_package_spec(pkg_spec) {
                 return Some(version);
             }
-
             idx += 1;
-
             continue;
         }
 
         if token.starts_with('-') {
             idx += 1;
-
             continue;
         }
 
@@ -279,23 +267,18 @@ pub fn build_dsh_web_cli_args(
 
         if token.is_empty() {
             idx += 1;
-
             continue;
         }
-
         if token == "--" {
             app_args.extend(extra_args[idx..].iter().cloned());
-
             break;
         }
-
         if token == "--profile" {
             if let Some(next) = extra_args.get(idx + 1) {
                 profile = Some(next.clone());
                 idx += 2;
             } else {
                 launcher_args.push(token.to_string());
-
                 idx += 1;
             }
 
@@ -305,7 +288,6 @@ pub fn build_dsh_web_cli_args(
         if let Some(val) = token.strip_prefix("--profile=") {
             profile = Some(val.to_string());
             idx += 1;
-
             continue;
         }
 
@@ -314,7 +296,6 @@ pub fn build_dsh_web_cli_args(
 
             if let Some(next) = extra_args.get(idx + 1) {
                 launcher_args.push(next.clone());
-
                 idx += 2;
             } else {
                 idx += 1;
@@ -325,9 +306,7 @@ pub fn build_dsh_web_cli_args(
 
         if token.starts_with("--patch=") || token.starts_with("--from-default-profile=") {
             launcher_args.push(token.to_string());
-
             idx += 1;
-
             continue;
         }
 
@@ -336,14 +315,11 @@ pub fn build_dsh_web_cli_args(
             "--dump-config" | "--dump-config-schema" | "--dump-default-config"
         ) {
             launcher_args.push(token.to_string());
-
             idx += 1;
-
             continue;
         }
 
         app_args.push(extra_args[idx].clone());
-
         idx += 1;
     }
 
@@ -441,7 +417,6 @@ pub fn compute_dsh_custom_endpoint_fingerprint(patch: Option<&DshCustomEndpointP
     };
 
     let mut hasher = Sha256::new();
-
     hasher.update(patch.provider_key.as_bytes());
     hasher.update(b"\0");
     hasher.update(patch.display_name.as_bytes());
@@ -495,7 +470,6 @@ pub fn build_dsh_custom_endpoint_patch(
 
     // Verify the URL parses as http/https, then preserve user path without trailing slash.
     validate_custom_endpoint_url(&raw_base)?;
-
     let base_url = raw_base.trim().trim_end_matches('/').to_string();
 
     let protocol = resolve_provider_api_protocol(&provider.options);
@@ -508,7 +482,6 @@ pub fn build_dsh_custom_endpoint_patch(
     };
 
     let settings = provider.models.as_ref();
-
     let mut seen_ids = HashSet::new();
     let mut models = Vec::new();
     let mut discovered_default: Option<String> = None;
@@ -519,7 +492,6 @@ pub fn build_dsh_custom_endpoint_patch(
         if slug.is_empty() || !seen_ids.insert(slug.to_string()) {
             continue;
         }
-
         if entry.is_default == Some(true) && discovered_default.is_none() {
             discovered_default = Some(slug.to_string());
         }
@@ -702,12 +674,10 @@ pub fn build_dsh_patch_spec_with_custom_endpoint(
                 command, args, env, ..
             } => {
                 let server_name = normalize_dsh_server_name(&server.name, &mut used_names, idx);
-
                 insert_lines.push(format!(
                     "    - id: {}",
                     yaml_quote(&format!("niumadev-mcp-{idx}"))
                 ));
-
                 insert_lines.push("      name: '@deepseek-ai/dsh-mcp-client'".to_string());
                 insert_lines.push("      config:".to_string());
                 insert_lines.push(format!("        serverName: {}", yaml_quote(&server_name)));
@@ -717,7 +687,6 @@ pub fn build_dsh_patch_spec_with_custom_endpoint(
 
                 if !args.is_empty() {
                     let quoted: Vec<String> = args.iter().map(|arg| yaml_quote(arg)).collect();
-
                     insert_lines.push(format!("        args: [{}]", quoted.join(", ")));
                 }
 
@@ -731,9 +700,7 @@ pub fn build_dsh_patch_spec_with_custom_endpoint(
 
                     for (env_idx, entry) in valid_env.iter().enumerate() {
                         let secret_var = format!("NIUMADEV_DSH_MCP_{idx}_ENV_{env_idx}");
-
                         extra_env.insert(secret_var.clone(), entry.value.clone());
-
                         insert_lines.push(format!(
                             "          {}: !!js process.env.{secret_var}",
                             yaml_quote(&entry.name)
@@ -743,12 +710,10 @@ pub fn build_dsh_patch_spec_with_custom_endpoint(
             }
             McpTransportConfig::Http { url, headers, .. } => {
                 let server_name = normalize_dsh_server_name(&server.name, &mut used_names, idx);
-
                 insert_lines.push(format!(
                     "    - id: {}",
                     yaml_quote(&format!("niumadev-mcp-{idx}"))
                 ));
-
                 insert_lines.push("      name: '@deepseek-ai/dsh-mcp-client'".to_string());
                 insert_lines.push("      config:".to_string());
                 insert_lines.push(format!("        serverName: {}", yaml_quote(&server_name)));
@@ -766,9 +731,7 @@ pub fn build_dsh_patch_spec_with_custom_endpoint(
 
                     for (hdr_idx, hdr) in valid_headers.iter().enumerate() {
                         let secret_var = format!("NIUMADEV_DSH_MCP_{idx}_HDR_{hdr_idx}");
-
                         extra_env.insert(secret_var.clone(), hdr.value.clone());
-
                         insert_lines.push(format!(
                             "          {}: !!js process.env.{secret_var}",
                             yaml_quote(&hdr.name)
@@ -788,7 +751,6 @@ pub fn build_dsh_patch_spec_with_custom_endpoint(
         lines.push("  config:".to_string());
         lines.push("    providers:".to_string());
         lines.push(format!("      {}:", yaml_quote(&custom.provider_key)));
-
         lines.push(format!(
             "        displayName: {}",
             yaml_quote(&custom.display_name)
@@ -835,12 +797,10 @@ pub fn build_dsh_patch_spec_with_custom_endpoint(
             lines.push(String::new());
             lines.push("- id: agent-default-model".to_string());
             lines.push("  config:".to_string());
-
             lines.push(format!(
                 "    provider: {}",
                 yaml_quote(&custom.provider_key)
             ));
-
             lines.push(format!("    model: {}", yaml_quote(default_model)));
         }
     }
@@ -852,7 +812,6 @@ pub fn build_dsh_patch_spec_with_custom_endpoint(
     }
 
     let mut yaml = lines.join("\n");
-
     yaml.push('\n');
 
     DshPatchSpec {
@@ -875,9 +834,7 @@ pub fn write_dsh_patch_file(yaml: &str, base_dir: Option<&Path>) -> io::Result<P
         process::id(),
         &Uuid::new_v4().to_string()[..8]
     );
-
     let path = dir.join(file_name);
-
     fs::write(&path, yaml)?;
 
     #[cfg(unix)]
@@ -906,7 +863,6 @@ fn normalize_dsh_server_name(raw: &str, used: &mut HashSet<String>, index: usize
             }
         })
         .collect();
-
     let trimmed = cleaned.trim_matches('_');
 
     let mut base = if trimmed.is_empty() {
@@ -918,7 +874,6 @@ fn normalize_dsh_server_name(raw: &str, used: &mut HashSet<String>, index: usize
     if base.len() > MAX_SERVER_NAME_LEN {
         base.truncate(MAX_SERVER_NAME_LEN);
     }
-
     if used.insert(base.clone()) {
         return base;
     }
@@ -935,7 +890,6 @@ fn normalize_dsh_server_name(raw: &str, used: &mut HashSet<String>, index: usize
     }
 
     let fallback = format!("mcp_{index}");
-
     used.insert(fallback.clone());
 
     fallback
@@ -959,13 +913,11 @@ mod command_line_tests {
     #[test]
     fn dsh_default_command_parses_as_pinned_npx_with_yes_flag() {
         let parsed = parse_dsh_command_line(DSH_DEFAULT_COMMAND);
-
         assert_eq!(parsed.executable, "npx");
         assert_eq!(parsed.prefix_args, vec![DSH_DEFAULT_PACKAGE.to_string()]);
         assert!(parsed.is_npx);
 
         let args = ensure_npx_yes_arg(&parsed.prefix_args);
-
         assert_eq!(
             args,
             vec!["-y".to_string(), DSH_DEFAULT_PACKAGE.to_string()]
@@ -979,7 +931,6 @@ mod command_line_tests {
     #[test]
     fn dsh_command_line_preserves_unquoted_paths_with_spaces() {
         let parsed = parse_dsh_command_line("/Users/test/My Tools/dsh");
-
         assert_eq!(parsed.executable, "/Users/test/My Tools/dsh");
         assert!(parsed.prefix_args.is_empty());
         assert!(!parsed.is_npx);
@@ -995,9 +946,7 @@ mod command_line_tests {
                 "custom".to_string(),
             ],
         );
-
         let patch_idx = args.iter().position(|a| a == "--patch").expect("patch");
-
         let from_idx = args
             .iter()
             .position(|a| a == "--from-default-profile")
@@ -1034,7 +983,6 @@ mod command_line_tests {
                 }
             ]
         });
-
         let normalized = normalize_dsh_commands_and_skills(Some(&commands), Some(&skills));
 
         assert_eq!(normalized.len(), 2);
@@ -1109,7 +1057,6 @@ mod command_line_tests {
         };
 
         let mut env_overrides = BTreeMap::new();
-
         env_overrides.insert("DEEPSEEK_API_KEY".to_string(), "sk-gw".to_string());
 
         let discovered = vec![
@@ -1152,7 +1099,6 @@ mod command_line_tests {
                 options: None,
             },
         ];
-
         let custom = build_dsh_custom_endpoint_patch(&provider, &env_overrides, &discovered)
             .expect("custom patch");
 
@@ -1162,7 +1108,6 @@ mod command_line_tests {
         assert_eq!(custom.default_model.as_deref(), Some("acme-think"));
 
         let spec = build_dsh_patch_spec_with_custom_endpoint(&[], Some(&custom));
-
         assert!(spec.yaml.contains("- id: llm-pi-ai"));
         assert!(spec.yaml.contains("\"niumadev-custom\":"));
         assert!(spec.yaml.contains("api: \"openai-completions\""));
@@ -1179,7 +1124,6 @@ mod command_line_tests {
 
         // Gemini protocol filters efforts to supported Gemini levels (`minimal/low/medium/high/off`).
         let mut gemini_provider = provider.clone();
-
         gemini_provider.options.set_custom_api(Some(
             ProviderApiConfig::with_plaintext_key("https://gemini.example/v1beta", "")
                 .with_protocol(Some(ProviderApiProtocol::Gemini)),
@@ -1221,7 +1165,6 @@ mod command_line_tests {
         assert_eq!(gemini_patch.models[0].reasoning_efforts, vec!["low"]);
 
         let fp2 = compute_dsh_custom_endpoint_fingerprint(Some(&gemini_patch));
-
         assert_ne!(fp1, fp2);
     }
 }

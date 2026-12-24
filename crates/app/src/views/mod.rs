@@ -156,7 +156,6 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> Self {
         let updater_config = UpdaterRuntimeConfig::for_app(bridge.data_dir());
-
         Self::new_with_bridge_and_updater_config(started_at, bridge, updater_config, window, cx)
     }
 
@@ -225,14 +224,11 @@ impl MainView {
         });
 
         let overlays = cx.new(ShellOverlayState::new);
-
         let updater =
             cx.new(|cx| UpdaterController::new_with_config(store.clone(), updater_config, cx));
-
         let layout_slice = store.read(cx).shell_layout_slice();
 
         let topbar = cx.new(|cx| TopbarView::new(store.clone(), overlays.clone(), window, cx));
-
         let topbar_left_cluster =
             cx.new(|cx| TopbarLeftCluster::new(store.clone(), overlays.clone(), window, cx));
 
@@ -247,18 +243,14 @@ impl MainView {
         });
 
         let sidebar = cx.new(|cx| SidebarView::new(store.clone(), overlays.clone(), window, cx));
-
         let workspace_view = cx.new(|cx| {
             WorkspaceView::new(store.clone(), overlays.clone(), topbar.clone(), window, cx)
         });
-
         let feed_view = cx.new(|cx| FeedView::new(store.clone(), cx));
         let preview_view = cx.new(|cx| ContentView::new(store.clone(), cx));
         let quick_search = cx.new(|cx| QuickSearchDialog::new(store.clone(), overlays.clone(), cx));
-
         let resume_session =
             cx.new(|cx| ResumeSessionDialog::new(store.clone(), overlays.clone(), cx));
-
         let project_history =
             cx.new(|cx| ProjectHistoryDialog::new(store.clone(), overlays.clone(), cx));
 
@@ -275,7 +267,6 @@ impl MainView {
 
         let onboarding_dialog =
             cx.new(|cx| OnboardingDialog::new(store.clone(), overlays.clone(), cx));
-
         let lightbox_loader = bridge.image_byte_loader(cx);
         let image_lightbox = cx.new(|cx| ImageLightboxView::new(Some(lightbox_loader), cx));
 
@@ -298,7 +289,6 @@ impl MainView {
                 }
 
                 this.layout_slice = next;
-
                 cx.notify();
             }
         });
@@ -307,7 +297,6 @@ impl MainView {
 
         let appearance_sub = window.observe_window_appearance(move |window, cx| {
             let next_appearance = window.appearance();
-
             store_for_appearance.update(cx, |store, cx| {
                 store.set_system_appearance(next_appearance, cx);
             });
@@ -320,11 +309,9 @@ impl MainView {
 
         let visibility_sub = window.observe_window_visibility(move |visibility, _window, cx| {
             let visible = visibility.is_visible();
-
             store_for_visibility.update(cx, |store, cx| {
                 store.set_window_visible(visible, cx);
             });
-
             workspace_for_visibility.update(cx, |pane, cx| {
                 pane.set_window_visible(visible, cx);
             });
@@ -332,7 +319,6 @@ impl MainView {
             sidebar_for_visibility.update(cx, |pane, cx| {
                 pane.set_window_visible(visible, cx);
             });
-
             feed_for_visibility.update(cx, |pane, cx| {
                 pane.set_window_visible(visible, cx);
             });
@@ -343,11 +329,9 @@ impl MainView {
 
         let display_sub = window.observe_window_display(move |window, cx| {
             let interval = window.refresh_interval(cx);
-
             store_for_display.update(cx, |store, cx| {
                 store.set_display_refresh_interval(interval, cx);
             });
-
             workspace_for_display.update(cx, |pane, cx| {
                 pane.set_display_refresh_interval(interval, cx);
             });
@@ -355,11 +339,9 @@ impl MainView {
 
         let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
             let active = window.is_window_active();
-
             this.store.update(cx, |store, cx| {
                 store.set_window_active(active, cx);
             });
-
             this.workspace_view.update(cx, |pane, cx| {
                 pane.set_window_active(active, cx);
             });
@@ -376,7 +358,6 @@ impl MainView {
                 cx.background_executor()
                     .timer(Duration::from_millis(300))
                     .await;
-
                 let _ = store.update(cx, |store, _| {
                     store.set_window_bounds(bounds);
                 });
@@ -402,19 +383,15 @@ impl MainView {
 
             if allow_close_hook.get() {
                 let bridge = store_for_close.read(cx).runtime();
-
                 bridge.shutdown_all_terminals();
-
                 if cx.platform_info().os != OperatingSystem::Mac {
                     bridge.cleanup_temporary_workspaces_detached();
                 }
-
                 return true;
             }
 
             let (busy_count, confirm_pref) = {
                 let state = store_for_close.read(cx);
-
                 (
                     state.busy_tab_count(),
                     state.preferences().confirm_before_close_window,
@@ -423,13 +400,10 @@ impl MainView {
 
             if busy_count == 0 && !confirm_pref {
                 let bridge = store_for_close.read(cx).runtime();
-
                 bridge.shutdown_all_terminals();
-
                 if cx.platform_info().os != OperatingSystem::Mac {
                     bridge.cleanup_temporary_workspaces_detached();
                 }
-
                 return true;
             }
 
@@ -448,11 +422,8 @@ impl MainView {
 
         let quit_sub = cx.on_app_quit(|this, cx| {
             this.flush_pending_drafts(cx);
-
             let bridge = this.store.read(cx).runtime().clone();
-
             bridge.shutdown_all_terminals();
-
             let shutdown_task = Tokio::spawn(cx, async move {
                 bridge.shutdown().await;
             });
@@ -463,7 +434,6 @@ impl MainView {
         });
 
         let focus_handle = cx.focus_handle();
-
         window.focus(&focus_handle, cx);
 
         #[cfg(not(test))]
@@ -475,7 +445,6 @@ impl MainView {
                 let Ok(detected) = detect_task.await else {
                     return;
                 };
-
                 store_profiles.update(cx, |store, cx| {
                     store.set_detected_terminal_profiles(detected, cx);
                 });
@@ -486,7 +455,6 @@ impl MainView {
         #[cfg(not(test))]
         {
             let mut activation_rx = subscribe_notification_activations();
-
             let store_notify = store.clone();
 
             cx.spawn_in(window, async move |_weak, cx| {
@@ -509,7 +477,6 @@ impl MainView {
         #[cfg(not(test))]
         {
             let mut cli_rx = subscribe_cli_actions();
-
             let store_cli = store.clone();
             let overlays_cli = overlays.clone();
 
@@ -519,11 +486,9 @@ impl MainView {
                         CliAction::Activate => None,
                         CliAction::Open { path } => {
                             let check_path = path.clone();
-
                             let is_dir = cx
                                 .background_spawn(async move { check_path.is_dir() })
                                 .await;
-
                             Some((path, is_dir))
                         }
                     };
@@ -570,7 +535,6 @@ impl MainView {
             overlays.update(cx, |overlays, cx| {
                 overlays.open_onboarding(OnboardingMode::FirstLaunch, cx);
             });
-
             onboarding_dialog.update(cx, |dialog, cx| {
                 dialog.open_and_focus(OnboardingMode::FirstLaunch, window, cx);
             });
@@ -694,7 +658,6 @@ impl MainView {
 
         let (busy_count, confirm_pref) = {
             let state = self.store.read(cx);
-
             (
                 state.busy_tab_count(),
                 state.preferences().confirm_before_close_window,
@@ -705,7 +668,6 @@ impl MainView {
             self.overlays.update(cx, |overlays, cx| {
                 overlays.confirm_close_window(busy_count, quit_app, cx);
             });
-
             return;
         }
 
@@ -813,7 +775,6 @@ impl MainView {
         if self.layout_slice.active_surface != ActiveSurface::Workspace {
             return;
         }
-
         let Some((chat_id, display_title)) = self.store.read(cx).active_chat().map(|chat| {
             (
                 chat.chat_id.clone(),
@@ -830,7 +791,6 @@ impl MainView {
         if self.store.read(cx).workspaces().is_empty() {
             self.overlays
                 .update(cx, |overlays, cx| overlays.open_add_workspace(cx));
-
             return;
         }
 
@@ -838,7 +798,6 @@ impl MainView {
             store.create_terminal_tab(None, None, None, cx)
         }) {
             let title = tr!(cx, "terminal.spawn_failed_toast");
-
             self.overlays
                 .toast_err(title, Some(SharedString::from(err.to_string())), cx);
         }
@@ -866,7 +825,6 @@ impl MainView {
             .update(cx, |store, cx| store.toggle_chat_drawer(&chat_id, cx))
         {
             let title = tr!(cx, "terminal.spawn_failed_toast");
-
             self.overlays
                 .toast_err(title, Some(SharedString::from(err.to_string())), cx);
         }
@@ -896,9 +854,7 @@ impl MainView {
     ) {
         self.flush_pending_drafts(cx);
         self.flush_window_bounds(window, cx);
-
         let bridge = self.store.read(cx).runtime();
-
         bridge.shutdown_all_terminals();
 
         if quit_app || cx.platform_info().os != OperatingSystem::Mac {
@@ -909,7 +865,6 @@ impl MainView {
 
         if quit_app {
             cx.quit();
-
             return;
         }
 
@@ -1032,7 +987,6 @@ impl MainView {
 
         if workspace.can_focus_composer_on_interaction(cx) {
             let handle = workspace.composer_focus_handle(cx);
-
             window.focus(&handle, cx);
         } else {
             window.focus(&self.focus_handle, cx);
@@ -1044,7 +998,6 @@ impl MainView {
             self.overlays.update(cx, |overlays, cx| {
                 overlays.open_add_workspace(cx);
             });
-
             return;
         }
 
@@ -1055,7 +1008,6 @@ impl MainView {
         match result {
             Ok(_) => {
                 let handle = self.workspace_view.read(cx).composer_focus_handle(cx);
-
                 window.focus(&handle, cx);
             }
             Err(err) => {
@@ -1197,7 +1149,6 @@ impl Render for MainView {
                 if this.layout_slice.active_surface != ActiveSurface::Workspace {
                     return;
                 }
-
                 if this.overlays.read(cx).has_blocking_modal()
                     || this.workspace_view.read(cx).has_pending_trust_modal()
                     || this.sidebar.read(cx).is_renaming()
@@ -1239,7 +1190,6 @@ impl Render for MainView {
                 if this.overlays.read(cx).has_blocking_modal() {
                     return;
                 }
-
                 this.workspace_view.update(cx, |workspace, cx| {
                     workspace.open_active_chat_find(window, cx);
                 });
@@ -1248,7 +1198,6 @@ impl Render for MainView {
                 if this.overlays.read(cx).has_blocking_modal() {
                     return;
                 }
-
                 this.workspace_view.update(cx, |workspace, cx| {
                     workspace.focus_or_quote_composer(window, cx);
                 });
@@ -1257,7 +1206,6 @@ impl Render for MainView {
                 if this.overlays.read(cx).has_blocking_modal() {
                     return;
                 }
-
                 this.workspace_view.update(cx, |workspace, cx| {
                     workspace.focus_or_quote_side_chat(window, cx);
                 });
@@ -1266,7 +1214,6 @@ impl Render for MainView {
                 if this.overlays.read(cx).has_blocking_modal() {
                     return;
                 }
-
                 this.workspace_view.update(cx, |workspace, cx| {
                     workspace.toggle_active_model_picker(window, cx);
                 });
@@ -1275,14 +1222,12 @@ impl Render for MainView {
                 if this.overlays.read(cx).has_blocking_modal() {
                     return;
                 }
-
                 this.request_archive_active_chat(cx);
             }))
             .on_action(cx.listener(|this, _: &StopGeneration, _window, cx| {
                 if this.overlays.read(cx).has_blocking_modal() {
                     return;
                 }
-
                 this.workspace_view.update(cx, |workspace, cx| {
                     let _ = workspace.cancel_active_turn_if_running(cx);
                 });
@@ -1298,7 +1243,6 @@ impl Render for MainView {
             }))
             .on_action(cx.listener(|this, _: &ImportSessions, _window, cx| {
                 let active_ws = this.store.read(cx).active_workspace_id().cloned();
-
                 this.overlays
                     .update(cx, |o, cx| o.open_external_sessions_settings(active_ws, cx));
             }))
@@ -1309,7 +1253,6 @@ impl Render for MainView {
                 if this.overlays.read(cx).has_blocking_modal() {
                     return;
                 }
-
                 this.workspace_view.update(cx, |workspace, cx| {
                     workspace.toggle_right_sidebar(window, cx);
                 });
@@ -1409,7 +1352,6 @@ pub(crate) fn request_archive_chat(
 ) {
     let (can_archive, is_busy) = {
         let store_ref = store.read(cx);
-
         (
             store_ref.can_archive_chat_id(&chat_id),
             store_ref.is_chat_id_busy(&chat_id),
@@ -1419,19 +1361,16 @@ pub(crate) fn request_archive_chat(
     if !can_archive {
         return;
     }
-
     if is_busy {
         overlays.update(cx, |overlays, cx| {
             overlays.confirm_archive_chat(chat_id, display_title, cx);
         });
-
         return;
     }
 
     match store.update(cx, |store, cx| store.archive_chat(&chat_id, cx)) {
         Ok(()) => {
             let title = tr!(cx, "chat.archived_toast");
-
             overlays.toast_ok(title, None, cx);
         }
         Err(err) => {

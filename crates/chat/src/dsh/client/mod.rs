@@ -96,7 +96,6 @@ impl DshClientState {
         if self.tool_calls_by_id.len() >= MAX_TOOL_CALL_CACHE {
             self.tool_calls_by_id.clear();
         }
-
         self.tool_calls_by_id.insert(parsed.call_id.clone(), parsed);
     }
 
@@ -105,13 +104,10 @@ impl DshClientState {
             "modelSelection" => {
                 if let Some(sel) = parse_dsh_model_selection(value) {
                     let slug = encode_dsh_model_slug(&sel.provider, &sel.model);
-
                     let changed = self.config.current_model_slug.as_deref() != Some(slug.as_str())
                         || self.config.current_effort != sel.reasoning_effort;
-
                     self.config.current_model_slug = Some(slug);
                     self.config.current_effort = sel.reasoning_effort;
-
                     return changed;
                 }
 
@@ -120,10 +116,8 @@ impl DshClientState {
             "permissions" => {
                 if let Some(perms) = parse_dsh_permission_select(value) {
                     let changed = self.config.permissions.as_ref() != Some(&perms);
-
                     self.config.fallback_mode_id = perms.current_value.clone();
                     self.config.permissions = Some(perms);
-
                     return changed;
                 }
 
@@ -132,9 +126,7 @@ impl DshClientState {
             "plan" => {
                 if let Some(plan) = parse_dsh_plan_projection(value) {
                     let changed = self.config.plan != plan;
-
                     self.config.plan = plan;
-
                     return changed;
                 }
 
@@ -221,7 +213,6 @@ impl DshClient {
         if guard.closed {
             return Err(ChatError::not_ready("DeepSeek Harness client is closed"));
         }
-
         if !guard.initialized {
             return Err(ChatError::not_ready(
                 "DeepSeek Harness client is not initialized",
@@ -234,7 +225,6 @@ impl DshClient {
     fn bind_session_route(&self, session_id: &str) {
         let prev = {
             let mut guard = self.state.lock();
-
             let changed = guard.active_session_id.as_deref() != Some(session_id);
 
             if changed {
@@ -267,9 +257,7 @@ impl DshClient {
         if let Err(error) = self.attach_follow_stream(&session_id).await {
             self.server
                 .unregister_session(&session_id, self.subscriber_id);
-
             self.state.lock().active_session_id = None;
-
             return Err(error);
         }
 
@@ -296,7 +284,6 @@ impl DshClient {
         if let Some(old) = self.follow_stream.lock().take() {
             old.cancel();
         }
-
         if let Some(old_task) = self.follow_task.lock().take() {
             old_task.abort();
         }
@@ -362,7 +349,6 @@ impl DshClient {
 
                         if !snapshot_done {
                             buffered_frames.push(frame);
-
                             continue;
                         }
 
@@ -424,13 +410,11 @@ impl DshClient {
             )
             .await
             .ok();
-
         let commands =
             normalize_dsh_commands_and_skills(commands_val.as_ref(), skills_val.as_ref());
 
         {
             let mut guard = self.state.lock();
-
             guard.registered_commands.clear();
 
             for cmd in &commands {
@@ -468,7 +452,6 @@ impl DshClient {
                 "DeepSeek Harness did not recognize command '{line}'"
             )));
         }
-
         if response
             .get("result")
             .and_then(|r| r.get("kind"))
@@ -508,7 +491,6 @@ impl DshClient {
                 "Mode identifier cannot be empty",
             ));
         }
-
         if normalized == DSH_CUSTOM_MODE_ID {
             return Err(ChatError::invalid_request(
                 "Custom permission mode cannot be selected directly",
@@ -537,9 +519,7 @@ impl DshClient {
 
         if normalized == DSH_PLAN_MODE_ID {
             let _ = self.execute_slash_command(session_id, "/plan").await?;
-
             let mut guard = self.state.lock();
-
             guard.config.plan = DshPlanProjection {
                 active: true,
                 pending: false,
@@ -559,7 +539,6 @@ impl DshClient {
         }
 
         let mut guard = self.state.lock();
-
         guard.config.plan = DshPlanProjection {
             active: false,
             pending: false,
@@ -622,12 +601,10 @@ impl DshClient {
         };
 
         let mut req = Map::new();
-
         req.insert(
             "sessionId".to_string(),
             Value::String(session_id.to_string()),
         );
-
         req.insert("provider".to_string(), Value::String(provider.clone()));
         req.insert("model".to_string(), Value::String(model.clone()));
 
@@ -652,7 +629,6 @@ impl DshClient {
         if let Some(selected) = response.get("selected").and_then(parse_dsh_model_selection) {
             guard.config.current_model_slug =
                 Some(encode_dsh_model_slug(&selected.provider, &selected.model));
-
             guard.config.current_effort = selected.reasoning_effort;
         } else {
             guard.config.current_model_slug = Some(encode_dsh_model_slug(&provider, &model));
@@ -684,7 +660,6 @@ impl AgentClient for DshClient {
                             &model_cat.default.provider,
                             &model_cat.default.model,
                         ));
-
                         guard.config.current_effort = model_cat.default.reasoning_effort.clone();
                     }
 
@@ -727,9 +702,7 @@ impl AgentClient for DshClient {
                 .call("session/create", json!({ "request": { "cwd": cwd } }))
                 .await
                 .map_err(|err| err.to_chat_error())?;
-
             let session_id = extract_dsh_session_id(&created, "session/create")?;
-
             self.finish_attach_session(session_id, false).await
         })
     }
@@ -753,7 +726,6 @@ impl AgentClient for DshClient {
     ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
         Box::pin(async move {
             self.require_initialized()?;
-
             self.finish_attach_session(external_chat_id.as_str().to_string(), true)
                 .await
         })
@@ -781,9 +753,7 @@ impl AgentClient for DshClient {
                 )
                 .await
                 .map_err(|err| err.to_chat_error())?;
-
             let session_id = extract_dsh_session_id(&forked, "session/fork")?;
-
             self.finish_attach_session(session_id, false).await
         })
     }
@@ -841,7 +811,6 @@ impl AgentClient for DshClient {
                         .get("projections")
                         .and_then(|p| p.get("values"))
                         .and_then(extract_dsh_session_title);
-
                     let updated_at_ms = obj.get("updatedAt").and_then(Value::as_u64);
 
                     Some(ListedExternalChat {
@@ -864,7 +833,6 @@ impl AgentClient for DshClient {
     ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
         Box::pin(async move {
             self.require_initialized()?;
-
             let content = map_prompt_to_dsh_content(&submission);
 
             if content.is_empty() {
@@ -917,7 +885,6 @@ impl AgentClient for DshClient {
                 if guard.closed {
                     return Err(ChatError::not_ready("DeepSeek Harness client is closed"));
                 }
-
                 if guard.active_turn.is_some() {
                     return Err(ChatError::busy(
                         "A turn is already in progress on this DeepSeek Harness session",
@@ -958,7 +925,6 @@ impl AgentClient for DshClient {
 
                         if let Some(turn) = guard.active_turn.as_mut() {
                             turn.request_sent = true;
-
                             turn.cancel_requested
                         } else {
                             false
@@ -982,12 +948,10 @@ impl AgentClient for DshClient {
 
                     let was_cancelled = {
                         let mut guard = self.state.lock();
-
                         let cancelled = guard
                             .active_turn
                             .as_ref()
                             .is_some_and(|turn| turn.cancel_requested);
-
                         guard.active_turn = None;
 
                         cancelled
@@ -1018,12 +982,10 @@ impl AgentClient for DshClient {
         Box::pin(async move {
             let should_call_remote = {
                 let mut guard = self.state.lock();
-
                 guard.pending_waterfalls.cancel_all();
 
                 if let Some(turn) = guard.active_turn.as_mut() {
                     turn.cancel_requested = true;
-
                     turn.request_sent
                 } else {
                     true
@@ -1053,19 +1015,14 @@ impl AgentClient for DshClient {
     ) -> BoxFuture<'_, Result<(), ChatError>> {
         Box::pin(async move {
             self.require_initialized()?;
-
             let _mutation_guard = self.config_mutation_lock.lock().await;
-
             let options = self
                 .apply_mode_change(external_chat_id.as_str(), &mode_id)
                 .await?;
-
             let current_mode = resolve_effective_dsh_mode_id(&self.state.lock().config);
-
             let _ = self.events_tx.send(ClientEvent::ModeChanged {
                 mode_id: current_mode,
             });
-
             let _ = self
                 .events_tx
                 .send(ClientEvent::ConfigOptionsUpdated(options));
@@ -1082,7 +1039,6 @@ impl AgentClient for DshClient {
     ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, ChatError>> {
         Box::pin(async move {
             self.require_initialized()?;
-
             let _mutation_guard = self.config_mutation_lock.lock().await;
             let session_id = external_chat_id.as_str();
 
@@ -1090,14 +1046,12 @@ impl AgentClient for DshClient {
                 "mode" => self.apply_mode_change(session_id, &value).await?,
                 "model" => {
                     let next_effort = self.state.lock().config.current_effort.clone();
-
                     self.select_model_remote(session_id, &value, next_effort.as_deref())
                         .await?
                 }
                 "thought_level" | "reasoning_effort" | "effort" => {
                     let current_model = {
                         let guard = self.state.lock();
-
                         guard.config.current_model_slug.clone().or_else(|| {
                             guard.config.catalog.as_ref().map(|c| {
                                 encode_dsh_model_slug(&c.default.provider, &c.default.model)
@@ -1127,7 +1081,6 @@ impl AgentClient for DshClient {
 
             if config_id == "mode" {
                 let current_mode = resolve_effective_dsh_mode_id(&self.state.lock().config);
-
                 let _ = self.events_tx.send(ClientEvent::ModeChanged {
                     mode_id: current_mode,
                 });
@@ -1178,15 +1131,12 @@ impl AgentClient for DshClient {
     ) -> BoxFuture<'_, Result<Option<LoadedSubagentHistory>, ChatError>> {
         Box::pin(async move {
             self.require_initialized()?;
-
             let sid = subagent_id.as_str().to_string();
-
             let mut all_records: Vec<Value> = Vec::new();
             let mut after_seq: Option<i64> = None;
 
             for _ in 0..MAX_DSH_HISTORY_PAGES {
                 let mut req = Map::new();
-
                 req.insert("sessionId".to_string(), Value::String(sid.clone()));
                 req.insert("limit".to_string(), json!(200));
 
@@ -1348,7 +1298,6 @@ impl AgentClient for DshClient {
                 if let Some(stream) = entry.stream {
                     stream.cancel();
                 }
-
                 if let Some(task) = entry.task {
                     task.abort();
                 }
@@ -1359,11 +1308,9 @@ impl AgentClient for DshClient {
             if let Some(stream) = self.follow_stream.lock().take() {
                 stream.cancel();
             }
-
             if let Some(handle) = self.follow_task.lock().take() {
                 handle.abort();
             }
-
             if let Some(handle) = self.server_pump_handle.lock().take() {
                 handle.abort();
             }

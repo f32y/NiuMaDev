@@ -42,7 +42,6 @@ pub fn ensure_items_diffs_precomputed(items: &mut [TranscriptItem]) {
                             diff.change_type,
                             diff.truncated.unwrap_or(false),
                         );
-
                         *diff = upgraded;
                     }
                 }
@@ -61,10 +60,8 @@ pub fn build_precomputed_tool_diff(
     upstream_truncated: bool,
 ) -> ToolDiff {
     let path = normalize_local_path(&path);
-
     let change_kind =
         explicit_change_kind.unwrap_or_else(|| infer_diff_change_kind(raw_old, raw_new));
-
     let old_too_large = raw_old.is_some_and(|val| val.len() > MAX_RAW_DIFF_INPUT_BYTES);
     let new_too_large = raw_new.len() > MAX_RAW_DIFF_INPUT_BYTES;
     let is_binary = raw_old.is_some_and(looks_binary) || looks_binary(raw_new);
@@ -89,10 +86,8 @@ pub fn build_precomputed_tool_diff(
 
     let old_lines = raw_old.map(split_diff_lines).unwrap_or_default();
     let new_lines = split_diff_lines(raw_new);
-
     let (total_added, total_deleted, hunks, hunks_truncated) =
         compute_hunks(&old_lines, &new_lines);
-
     let truncated = upstream_truncated || hunks_truncated;
     let added = clamp_u32(total_added);
     let deleted = clamp_u32(total_deleted);
@@ -139,7 +134,6 @@ pub fn build_precomputed_unified_diff(
             }),
         };
     }
-
     if raw_diff.len() > MAX_RAW_DIFF_INPUT_BYTES || looks_binary(raw_diff) {
         let content_hash = hash_fallback_summary(&path, change_kind, None, raw_diff);
 
@@ -163,7 +157,6 @@ pub fn build_precomputed_unified_diff(
     {
         let added = clamp_u32(total_added);
         let deleted = clamp_u32(total_deleted);
-
         let content_hash =
             hash_precomputed(&path, change_kind, hunks_truncated, added, deleted, &hunks);
 
@@ -242,7 +235,6 @@ fn compute_hunks(
                 || stored_bytes >= MAX_PRECOMPUTED_DIFF_BYTES
             {
                 truncated = true;
-
                 break;
             }
 
@@ -266,7 +258,6 @@ fn compute_hunks(
                         &mut truncated,
                     ) {
                         budget_hit = true;
-
                         break 'group_body;
                     }
 
@@ -284,7 +275,6 @@ fn compute_hunks(
                         &mut truncated,
                     ) {
                         budget_hit = true;
-
                         break 'group_body;
                     }
                 }
@@ -299,7 +289,6 @@ fn compute_hunks(
                         &mut truncated,
                     ) {
                         budget_hit = true;
-
                         break 'group_body;
                     }
                 }
@@ -318,7 +307,6 @@ fn compute_hunks(
                     &mut truncated,
                 ) {
                     budget_hit = true;
-
                     break 'group_body;
                 }
 
@@ -423,7 +411,6 @@ fn parse_unified_diff_hunks(raw_diff: &str) -> Option<(usize, usize, Vec<ToolDif
         if !saw_hunk_header {
             continue;
         }
-
         if raw_line.starts_with("\\ ") {
             continue;
         }
@@ -431,12 +418,10 @@ fn parse_unified_diff_hunks(raw_diff: &str) -> Option<(usize, usize, Vec<ToolDif
         let (prefix, body) = match raw_line.as_bytes().first().copied() {
             Some(b'+') => {
                 total_added += 1;
-
                 ('+', &raw_line[1..])
             }
             Some(b'-') => {
                 total_deleted += 1;
-
                 ('-', &raw_line[1..])
             }
             Some(b' ') => (' ', &raw_line[1..]),
@@ -476,7 +461,6 @@ fn parse_hunk_header(line: &str) -> Option<(u32, u32, u32, u32)> {
 
     let (old_start, old_count) = parse_hunk_range(old_part)?;
     let (new_start, new_count) = parse_hunk_range(new_part)?;
-
     Some((old_start, old_count, new_start, new_count))
 }
 
@@ -485,12 +469,10 @@ fn parse_hunk_range(spec: &str) -> Option<(u32, u32)> {
         Some((start_str, count_str)) => {
             let start = start_str.parse::<u32>().ok()?;
             let count = count_str.parse::<u32>().ok()?;
-
             Some((start, count))
         }
         None => {
             let start = spec.parse::<u32>().ok()?;
-
             Some((start, 1))
         }
     }
@@ -506,13 +488,11 @@ fn push_prefixed_line(
 ) -> bool {
     if *stored_lines >= MAX_PRECOMPUTED_DIFF_LINES || *stored_bytes >= MAX_PRECOMPUTED_DIFF_BYTES {
         *truncated = true;
-
         return false;
     }
 
     let formatted = if text.len() > MAX_PRECOMPUTED_LINE_BYTES {
         *truncated = true;
-
         let mut end = MAX_PRECOMPUTED_LINE_BYTES;
 
         while end > 0 && !text.is_char_boundary(end) {
@@ -520,7 +500,6 @@ fn push_prefixed_line(
         }
 
         let mut line = String::with_capacity(end + 4);
-
         line.push(prefix);
         line.push_str(&text[..end]);
         line.push_str("...");
@@ -528,16 +507,13 @@ fn push_prefixed_line(
         line
     } else {
         let mut line = String::with_capacity(text.len() + 1);
-
         line.push(prefix);
         line.push_str(text);
-
         line
     };
 
     *stored_lines += 1;
     *stored_bytes = stored_bytes.saturating_add(formatted.len());
-
     out.push(formatted);
 
     true
@@ -552,14 +528,11 @@ fn hash_precomputed(
     hunks: &[ToolDiffHunk],
 ) -> u64 {
     let mut state = FNV_OFFSET_BASIS;
-
     fnv_mix(&mut state, path.as_bytes());
-
     fnv_mix(
         &mut state,
         &[0xff, change_kind_tag(change_kind), u8::from(truncated)],
     );
-
     fnv_mix(&mut state, &added.to_le_bytes());
     fnv_mix(&mut state, &deleted.to_le_bytes());
     fnv_mix(&mut state, &(hunks.len() as u64).to_le_bytes());
@@ -589,25 +562,20 @@ fn hash_fallback_summary(
     raw_new: &str,
 ) -> u64 {
     let mut state = FNV_OFFSET_BASIS;
-
     fnv_mix(&mut state, path.as_bytes());
     fnv_mix(&mut state, &[0xfd, change_kind_tag(change_kind)]);
 
     if let Some(old) = raw_old {
         fnv_mix(&mut state, &[1]);
         fnv_mix(&mut state, &(old.len() as u64).to_le_bytes());
-
         let prefix_len = old.len().min(FALLBACK_HASH_PREFIX_BYTES);
-
         fnv_mix(&mut state, &old.as_bytes()[..prefix_len]);
     } else {
         fnv_mix(&mut state, &[0]);
     }
 
     fnv_mix(&mut state, &(raw_new.len() as u64).to_le_bytes());
-
     let new_prefix_len = raw_new.len().min(FALLBACK_HASH_PREFIX_BYTES);
-
     fnv_mix(&mut state, &raw_new.as_bytes()[..new_prefix_len]);
 
     state
@@ -636,21 +604,16 @@ mod tests {
         }
 
         let old_text = old_lines.join("\n");
-
         assert!(
             old_text.len() > 250_000,
             "fixture must exceed old 96K prefix limit"
         );
-
         let mut new_lines = old_lines.clone();
-
         new_lines[3_950] = "pub const LINE_3951: &str = \"updated_tail_value\";".to_string();
-
         new_lines.insert(
             3_951,
             "pub const LINE_EXTRA: &str = \"inserted\";".to_string(),
         );
-
         let new_text = new_lines.join("\n");
 
         let diff = build_precomputed_tool_diff(
@@ -660,14 +623,12 @@ mod tests {
             None,
             false,
         );
-
         assert_eq!(diff.old_text, None);
         assert!(diff.new_text.is_empty());
         assert_eq!(diff.change_type, Some(ToolDiffChangeType::Edited));
         assert_eq!(diff.truncated, None);
 
         let pre = diff.precomputed.expect("precomputed diff must be present");
-
         assert_eq!(pre.added, 2);
         assert_eq!(pre.deleted, 1);
         assert_eq!(pre.hunks.len(), 1);
@@ -710,14 +671,12 @@ mod tests {
             None,
             false,
         );
-
         assert_eq!(diff.old_text, None);
         assert!(diff.new_text.is_empty());
         assert_eq!(diff.change_type, Some(ToolDiffChangeType::Added));
         assert_eq!(diff.truncated, Some(true));
 
         let pre = diff.precomputed.expect("precomputed diff must exist");
-
         assert_eq!(pre.added, 6_000);
         assert_eq!(pre.deleted, 0);
         assert_eq!(pre.hunks.len(), 1);
@@ -734,11 +693,8 @@ mod tests {
             None,
             false,
         );
-
         assert_eq!(diff.truncated, Some(true));
-
         let pre = diff.precomputed.expect("precomputed diff must exist");
-
         assert!(pre.hunks.is_empty());
         assert_eq!(pre.added, 0);
         assert_eq!(pre.deleted, 0);
@@ -766,13 +722,10 @@ mod tests {
             patch,
             ToolDiffChangeType::Edited,
         );
-
         assert_eq!(diff.old_text, None);
         assert!(diff.new_text.is_empty());
         assert_eq!(diff.truncated, None);
-
         let pre = diff.precomputed.expect("precomputed diff must exist");
-
         assert_eq!(pre.added, 3);
         assert_eq!(pre.deleted, 2);
         assert_eq!(pre.hunks.len(), 2);
@@ -800,9 +753,7 @@ mod tests {
             "pub fn extra() {}\n",
             ToolDiffChangeType::Added,
         );
-
         let pre_added = added.precomputed.expect("precomputed added diff");
-
         assert_eq!(pre_added.added, 1);
         assert_eq!(pre_added.deleted, 0);
         assert_eq!(pre_added.hunks[0].lines, vec!["+pub fn extra() {}"]);
@@ -812,9 +763,7 @@ mod tests {
             "pub fn old() {}\n",
             ToolDiffChangeType::Deleted,
         );
-
         let pre_deleted = deleted.precomputed.expect("precomputed deleted diff");
-
         assert_eq!(pre_deleted.added, 0);
         assert_eq!(pre_deleted.deleted, 1);
         assert_eq!(pre_deleted.hunks[0].lines, vec!["-pub fn old() {}"]);
@@ -829,9 +778,7 @@ mod tests {
             None,
             false,
         );
-
         let pre = diff.precomputed.expect("precomputed diff");
-
         assert_eq!(pre.added, 0);
         assert_eq!(pre.deleted, 0);
         assert!(pre.hunks.is_empty());

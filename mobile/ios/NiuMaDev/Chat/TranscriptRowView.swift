@@ -81,11 +81,9 @@ struct TranscriptRowView: View {
         case .turnDivider(_, let turn):
             HStack(spacing: 10) {
                 Rectangle().fill(Theme.rule).frame(height: 0.5)
-
                 Text(tr("Turn %d", Int(turn)))
                     .font(.caption2)
                     .foregroundStyle(Theme.tertiary)
-
                 Rectangle().fill(Theme.rule).frame(height: 0.5)
             }
             .padding(.vertical, 10)
@@ -194,7 +192,6 @@ private struct AssistantMessageRow: View {
                     ProgressView()
                         .controlSize(.mini)
                         .tint(Theme.accent)
-
                     Text(tr("Generating..."))
                         .font(.caption2)
                         .foregroundStyle(Theme.tertiary)
@@ -290,7 +287,6 @@ private struct WorkGroupCard: View {
                !preview.isEmpty {
                 return preview
             }
-
             return tr("Working...")
         }
 
@@ -392,7 +388,6 @@ private struct WorkGroupCard: View {
             if thoughts == 1 {
                 return tr("Thought process")
             }
-
             if thoughts > 1 {
                 return tr("%d reasoning notes", thoughts)
             }
@@ -486,7 +481,6 @@ private struct ToolCallCard: View {
         guard let raw = tool.inputText?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return nil
         }
-
         return raw
     }
 
@@ -494,7 +488,6 @@ private struct ToolCallCard: View {
         guard let raw = tool.outputText, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return nil
         }
-
         return raw
     }
 
@@ -518,7 +511,6 @@ private struct ToolCallCard: View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 guard hasInputOrOutput else { return }
-
                 withAnimation(.snappy(duration: 0.2)) {
                     expanded.toggle()
                 }
@@ -584,9 +576,7 @@ private struct ToolCallCard: View {
                         Text(tr("View Diff (%d %@)", diffs.count, diffs.count == 1 ? tr("file") : tr("files")))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(Theme.ink)
-
                         Spacer()
-
                         Image(systemName: "chevron.right")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(Theme.tertiary)
@@ -612,14 +602,12 @@ private struct ToolCallCard: View {
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(Theme.ink)
                                 .lineLimit(1)
-
                             Text(tr("Open sandboxed HTML preview"))
                                 .font(.caption2)
                                 .foregroundStyle(Theme.secondary)
                         }
 
                         Spacer()
-
                         Image(systemName: "chevron.right")
                             .font(.caption2)
                             .foregroundStyle(Theme.tertiary)
@@ -729,14 +717,12 @@ private struct TurnDiffRollupCard: View {
                 Text(tr("%d files changed", rollup.files.count))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Theme.ink)
-
                 Spacer()
 
                 HStack(spacing: 6) {
                     Text("+\(rollup.totalAdded)")
                         .font(Theme.mono(11, weight: .semibold))
                         .foregroundStyle(Theme.diffAddedText)
-
                     Text("-\(rollup.totalDeleted)")
                         .font(Theme.mono(11, weight: .semibold))
                         .foregroundStyle(Theme.diffDeletedText)
@@ -771,15 +757,12 @@ private struct TurnDiffRollupCard: View {
                                 .truncationMode(.middle)
 
                             Spacer()
-
                             Text("+\(file.added)")
                                 .font(Theme.mono(10.5))
                                 .foregroundStyle(Theme.diffAddedText)
-
                             Text("-\(file.deleted)")
                                 .font(Theme.mono(10.5))
                                 .foregroundStyle(Theme.diffDeletedText)
-
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(Theme.tertiary)
@@ -812,9 +795,7 @@ private struct QuestionAnswerReceiptRow: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Theme.ink)
                     .lineLimit(1)
-
                 Spacer()
-
                 Text(outcomeLabel)
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(Theme.secondary)
@@ -878,12 +859,10 @@ private struct TranscriptDividerRow: View {
             Rectangle()
                 .fill(Theme.rule)
                 .frame(height: 0.5)
-
             Text(label)
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(Theme.tertiary)
                 .fixedSize()
-
             Rectangle()
                 .fill(Theme.rule)
                 .frame(height: 0.5)
@@ -1161,9 +1140,7 @@ private struct ArtifactCard: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Theme.ink)
                             .lineLimit(2)
-
                         Spacer()
-
                         statusChip
                     }
 
@@ -1185,7 +1162,6 @@ private struct ArtifactCard: View {
                             onReview(.approve)
                         }
                         .buttonStyle(GlassActionPillStyle(tint: Theme.accent, prominent: true))
-
                         Button(tr("Dismiss")) {
                             onReview(.dismiss)
                         }
@@ -1285,13 +1261,10 @@ private extension ToolCallPayload {
         let meaningfulTitle = Self.meaningfulTitle(title: title)
         let inputSummary = Self.extractInputSummary(inputText)
         let firstLoc = locations.first
-
         let locName: String? = firstLoc.map {
             let base = Self.shortDisplayPath($0.path)
-
             return locations.count > 1 ? "\(base) (+\(locations.count - 1))" : base
         }
-
         let lineHint = locations.count == 1 ? firstLoc?.line.map { "#L\($0)" } : nil
 
         if let diffs, let firstDiff = diffs.first {
@@ -1305,7 +1278,6 @@ private extension ToolCallPayload {
 
             let baseName = Self.shortDisplayPath(firstDiff.path)
             let target = diffs.count > 1 ? "\(baseName) (+\(diffs.count - 1))" : baseName
-
             return ToolDisplayPresentation(verb: verb, target: target, lineHint: nil)
         }
 
@@ -1317,13 +1289,10 @@ private extension ToolCallPayload {
                     stripPrefixes: ["Read ", "Reading ", "View ", "Viewing ", "Open ", "Analyze ", "Analyzed "]
                 )
             }
-
             let target = locName ?? cleanedTitle ?? inputSummary ?? tr("tool.fallback.file")
-
             return ToolDisplayPresentation(verb: tr("Analyzed"), target: target, lineHint: lineHint)
         case .execute:
             let target = meaningfulTitle ?? inputSummary ?? tr("command")
-
             return ToolDisplayPresentation(verb: tr("Ran"), target: target, lineHint: nil)
         case .edit:
             let cleanedTitle = meaningfulTitle.map {
@@ -1332,50 +1301,38 @@ private extension ToolCallPayload {
                     stripPrefixes: ["Edit ", "Edited ", "Editing ", "Write ", "Writing ", "Update ", "Modify "]
                 )
             }
-
             let target = locName ?? cleanedTitle ?? inputSummary ?? tr("tool.fallback.file")
-
             return ToolDisplayPresentation(verb: tr("Edited"), target: target, lineHint: lineHint)
         case .delete:
             let cleanedTitle = meaningfulTitle.map {
                 Self.cleanPathTarget($0, stripPrefixes: ["Delete ", "Deleted ", "Remove ", "Removed "])
             }
-
             let target = locName ?? cleanedTitle ?? inputSummary ?? tr("tool.fallback.file")
-
             return ToolDisplayPresentation(verb: tr("Deleted"), target: target, lineHint: nil)
         case .move:
             let cleanedTitle = meaningfulTitle.map {
                 Self.cleanPathTarget($0, stripPrefixes: ["Move ", "Moved ", "Rename ", "Renamed "])
             }
-
             let target = locName ?? cleanedTitle ?? inputSummary ?? tr("tool.fallback.file")
-
             return ToolDisplayPresentation(verb: tr("Moved"), target: target, lineHint: nil)
         case .search:
             let target = meaningfulTitle ?? inputSummary ?? locName ?? tr("workspace")
-
             return ToolDisplayPresentation(verb: tr("Searched"), target: target, lineHint: nil)
         case .fetch:
             let target = meaningfulTitle ?? inputSummary ?? tr("resource")
-
             return ToolDisplayPresentation(verb: tr("Fetched"), target: target, lineHint: nil)
         case .other:
             let fallbackName = name
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .replacingOccurrences(of: "_", with: " ")
-
             let target = meaningfulTitle ?? inputSummary ?? locName ?? (fallbackName.isEmpty ? tr("tool") : fallbackName)
-
             return ToolDisplayPresentation(verb: tr("Called"), target: target, lineHint: lineHint)
         }
     }
 
     private static func meaningfulTitle(title: String) -> String? {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-
         guard !trimmed.isEmpty else { return nil }
-
         let lower = trimmed.lowercased()
 
         let genericNames: Set<String> = [
@@ -1408,10 +1365,8 @@ private extension ToolCallPayload {
             if cleaned.lowercased().hasPrefix(prefix.lowercased()) {
                 let remainder = String(cleaned.dropFirst(prefix.count))
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-
                 if !remainder.isEmpty {
                     cleaned = remainder
-
                     break
                 }
             }
@@ -1454,7 +1409,6 @@ private extension ToolCallPayload {
 
                     if !compact.isEmpty {
                         let display = pathKeys.contains(key) ? shortDisplayPath(compact) : compact
-
                         return truncate(display, maxChars: 100)
                     }
                 }
@@ -1478,12 +1432,10 @@ private extension ToolCallPayload {
 
     private static func shortDisplayPath(_ path: String) -> String {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-
         let components = trimmed
             .replacingOccurrences(of: "\\", with: "/")
             .split(separator: "/")
             .map(String.init)
-
         return components.last ?? trimmed
     }
 
@@ -1491,7 +1443,6 @@ private extension ToolCallPayload {
         if text.count <= maxChars {
             return text
         }
-
         return String(text.prefix(max(1, maxChars - 1))) + "…"
     }
 }

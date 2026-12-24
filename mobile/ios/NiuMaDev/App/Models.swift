@@ -107,18 +107,15 @@ extension MobileError {
 enum RelativeTime {
     static func format(ms: UInt64) -> String {
         guard ms > 0 else { return "" }
-
         let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
         let diff = max(0, Date().timeIntervalSince(date))
 
         if diff < 60 {
             return tr("just now")
         }
-
         if diff < 3600 {
             return tr("%dm ago", Int(diff / 60))
         }
-
         if diff < 86400 {
             return tr("%dh ago", Int(diff / 3600))
         }
@@ -139,7 +136,6 @@ enum RelativeTime {
 
         let mins = Int(secs / 60)
         let rem = Int(secs) % 60
-
         return "\(mins)m \(rem)s"
     }
 }

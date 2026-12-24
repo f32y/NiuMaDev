@@ -44,7 +44,6 @@ pub fn normalize_session_update_params(params: &Value) -> Vec<ClientEvent> {
     let Some(update) = params.get("update").and_then(Value::as_object) else {
         return Vec::new();
     };
-
     let Some(kind) = update.get("sessionUpdate").and_then(Value::as_str) else {
         return Vec::new();
     };
@@ -101,7 +100,6 @@ pub fn normalize_session_update_params(params: &Value) -> Vec<ClientEvent> {
             .unwrap_or_default(),
         "config_option_update" => {
             let options = normalize_config_options_json(update.get("configOptions"));
-
             vec![ClientEvent::ConfigOptionsUpdated(options)]
         }
         "session_info_update" => normalize_session_info_update(update).into_iter().collect(),
@@ -198,7 +196,6 @@ fn extract_compaction_message(update: &Map<String, Value>) -> Option<String> {
         .or_else(|| {
             let content = extract_content_block_text(update.get("content"));
             let trimmed = content.trim();
-
             (!trimmed.is_empty()).then(|| trimmed.to_string())
         })
 }
@@ -246,7 +243,6 @@ fn normalize_plan_update(raw: Option<&Value>) -> Option<Vec<PlanStep>> {
         Some("items") => Some(normalize_plan_entries(obj.get("entries"))),
         Some("markdown") => {
             let content = obj.get("content").and_then(Value::as_str)?;
-
             Some(parse_markdown_plan_steps(content))
         }
         _ => obj
@@ -423,7 +419,6 @@ pub fn normalize_config_options_json(raw: Option<&Value>) -> Vec<ChatConfigOptio
         let Some(obj) = entry.as_object() else {
             continue;
         };
-
         let Some(id) = obj
             .get("id")
             .and_then(Value::as_str)
@@ -443,7 +438,6 @@ pub fn normalize_config_options_json(raw: Option<&Value>) -> Vec<ChatConfigOptio
             .get("category")
             .and_then(Value::as_str)
             .map(str::to_string);
-
         let description = obj
             .get("description")
             .and_then(Value::as_str)
@@ -497,15 +491,12 @@ fn collect_select_options(entry: &Value, out: &mut Vec<ConfigSelectOption>) {
     let Some(obj) = entry.as_object() else {
         return;
     };
-
     if let Some(grouped) = obj.get("options").and_then(Value::as_array) {
         for nested in grouped {
             collect_select_options(nested, out);
         }
-
         return;
     }
-
     let Some(value) = obj
         .get("value")
         .and_then(Value::as_str)
@@ -542,7 +533,6 @@ pub fn extract_acp_prompt_usage_metrics(usage: &Value) -> Option<TurnUsageMetric
 
     let raw_input = json_u64(obj.get("inputTokens").or_else(|| obj.get("input_tokens")));
     let raw_output = json_u64(obj.get("outputTokens").or_else(|| obj.get("output_tokens")));
-
     let thought_tokens = json_u64(
         obj.get("thoughtTokens")
             .or_else(|| obj.get("thought_tokens")),
@@ -552,14 +542,11 @@ pub fn extract_acp_prompt_usage_metrics(usage: &Value) -> Option<TurnUsageMetric
         obj.get("cachedReadTokens")
             .or_else(|| obj.get("cached_read_tokens")),
     );
-
     let cached_write = json_u64(
         obj.get("cachedWriteTokens")
             .or_else(|| obj.get("cached_write_tokens")),
     );
-
     let total_tokens = json_u64(obj.get("totalTokens").or_else(|| obj.get("total_tokens")));
-
     let mut output_tokens = raw_output.or_else(|| thought_tokens.filter(|&val| val > 0));
 
     if let (Some(raw_out), Some(thought), Some(total), Some(raw_in)) =
@@ -583,7 +570,6 @@ pub fn extract_acp_prompt_usage_metrics(usage: &Value) -> Option<TurnUsageMetric
         let cache_sum = cached_read
             .unwrap_or(0)
             .saturating_add(cached_write.unwrap_or(0));
-
         let additive_input = raw_in.saturating_add(cache_sum);
 
         let additive_fits_total = match (total_tokens, output_tokens) {
@@ -624,7 +610,6 @@ fn normalize_usage_update(update: &Map<String, Value>) -> Option<ContextUsage> {
         .get("used")
         .or_else(|| update.get("usedTokens"))
         .and_then(Value::as_u64)?;
-
     let window = update
         .get("size")
         .or_else(|| update.get("windowTokens"))
@@ -665,7 +650,6 @@ fn extract_content_block_text(block: Option<&Value>) -> String {
             let Some(resource) = obj.get("resource").and_then(Value::as_object) else {
                 return String::new();
             };
-
             if let Some(text) = resource.get("text").and_then(Value::as_str)
                 && !text.is_empty()
             {

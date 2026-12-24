@@ -83,7 +83,6 @@ impl WorkspacesSettingsPanel {
             cx,
             Self::reconcile_selection,
         );
-
         subscriptions.push(rename_sub);
 
         Self {
@@ -104,9 +103,7 @@ impl WorkspacesSettingsPanel {
         self.store.update(cx, |store, cx| {
             store.refresh_repo_script_trusts(cx);
         });
-
         let store = self.store.clone();
-
         self.reconcile_selection(&store, cx);
     }
 
@@ -114,7 +111,6 @@ impl WorkspacesSettingsPanel {
         if self.open_select.is_some() || self.renaming {
             self.open_select = None;
             self.renaming = false;
-
             cx.notify();
         }
     }
@@ -126,15 +122,12 @@ impl WorkspacesSettingsPanel {
     pub fn dismiss_active_submodal(&mut self, cx: &mut Context<Self>) -> bool {
         if self.open_select.take().is_some() {
             cx.notify();
-
             return true;
         }
 
         if self.renaming {
             self.renaming = false;
-
             cx.notify();
-
             return true;
         }
 
@@ -191,9 +184,7 @@ impl WorkspacesSettingsPanel {
         self.selection = next;
         self.open_select = None;
         self.renaming = false;
-
         self.detail_scroll.set_offset(point(px(0.0), px(0.0)));
-
         cx.notify();
     }
 
@@ -205,9 +196,7 @@ impl WorkspacesSettingsPanel {
         self.selection = WorkspaceRailSelection::GlobalDefaults;
         self.open_select = None;
         self.renaming = false;
-
         self.detail_scroll.set_offset(point(px(0.0), px(0.0)));
-
         cx.notify();
     }
 
@@ -226,24 +215,18 @@ impl WorkspacesSettingsPanel {
     ) {
         self.open_select = None;
         self.renaming = true;
-
         let current_name = workspace.name.clone();
-
         self.rename_input.update(cx, |input, cx| {
             input.set_text(current_name, window, cx);
         });
-
         let focus_handle = self.rename_input.read(cx).focus_handle(cx);
-
         window.focus(&focus_handle, cx);
-
         cx.notify();
     }
 
     fn cancel_rename(&mut self, cx: &mut Context<Self>) {
         if self.renaming {
             self.renaming = false;
-
             cx.notify();
         }
     }
@@ -252,12 +235,9 @@ impl WorkspacesSettingsPanel {
         if !self.renaming {
             return;
         }
-
         let Some(ws_id) = self.selected_workspace_id().cloned() else {
             self.renaming = false;
-
             cx.notify();
-
             return;
         };
 
@@ -265,16 +245,13 @@ impl WorkspacesSettingsPanel {
 
         if next_name.is_empty() {
             let title = tr!(cx, "settings.workspace_name_required");
-
             self.overlays.toast_warn(title, None, cx);
-
             return;
         }
 
         if self.mutate_workspace(&ws_id, cx, |workspace| workspace.name = next_name) != Some(false)
         {
             self.renaming = false;
-
             cx.notify();
         }
     }
@@ -292,7 +269,6 @@ impl WorkspacesSettingsPanel {
             .iter()
             .find(|ws| &ws.id == workspace_id)
             .cloned()?;
-
         mutate(&mut workspace);
 
         match self
@@ -302,10 +278,8 @@ impl WorkspacesSettingsPanel {
             Ok(_) => Some(true),
             Err(err) => {
                 let title = tr!(cx, "settings.workspace_update_failed");
-
                 self.overlays
                     .toast_err(title, Some(SharedString::from(err.to_string())), cx);
-
                 Some(false)
             }
         }
@@ -320,7 +294,6 @@ impl WorkspacesSettingsPanel {
             cx,
             move |this, path, cx| {
                 let dir_str = path.display().to_string();
-
                 let _ = this.update(cx, |this, cx| {
                     this.mutate_workspace(&workspace_id, cx, |target| {
                         target.additional_dirs.push(dir_str);
@@ -391,7 +364,6 @@ impl WorkspacesSettingsPanel {
                 let mut row = RailItem::new(("workspace-rail-row", index), ws.name.clone())
                     .debug_selector({
                         let id = ws.id.clone();
-
                         move || format!("workspace-rail-row:{}", id.as_str())
                     })
                     .selected(selected)
@@ -554,7 +526,6 @@ impl WorkspacesSettingsPanel {
         let ws_for_activate = ws_id.clone();
         let store_activate = self.store.clone();
         let overlays_activate = self.overlays.clone();
-
         let mut header_actions = div().flex().items_center().gap(px(4.0)).flex_shrink_0();
 
         if ws.temporary {
@@ -570,7 +541,6 @@ impl WorkspacesSettingsPanel {
 
                         if let Ok(true) = result {
                             let title = tr!(cx, "workspace.activated");
-
                             overlays_activate.toast_ok(title, None, cx);
                         }
                     }),
@@ -616,7 +586,6 @@ impl WorkspacesSettingsPanel {
 
         // 1. Agent defaults group (Provider, Model, Thought level).
         let mut provider_values: Vec<Option<ProviderId>> = vec![None];
-
         let mut provider_options: Vec<SelectOption> = vec![SelectOption::new(tr!(
             cx,
             "settings.workspace_inherit_provider"
@@ -642,10 +611,8 @@ impl WorkspacesSettingsPanel {
                         px(176.0),
                         cx.listener(|this, &open: &bool, _window, cx| {
                             let next = open.then_some(OpenWorkspaceSelect::Provider);
-
                             if this.open_select != next {
                                 this.open_select = next;
-
                                 cx.notify();
                             }
                         }),
@@ -772,12 +739,10 @@ impl WorkspacesSettingsPanel {
                             match res {
                                 Ok(_) => {
                                     let title = tr!(cx, "settings.trust_revoked");
-
                                     this.overlays.toast_info(title, None, cx);
                                 }
                                 Err(err) => {
                                     let title = tr!(cx, "settings.workspace_update_failed");
-
                                     this.overlays.toast_err(
                                         title,
                                         Some(SharedString::from(err.to_string())),
@@ -816,7 +781,6 @@ impl WorkspacesSettingsPanel {
                         trust_policy,
                         move |policy, _window, cx| {
                             let ws_id = ws_for_trust.clone();
-
                             let _ = entity_for_trust.update(cx, |this, cx| {
                                 this.mutate_workspace(&ws_id, cx, |target| {
                                     target.trust_policy = Some(policy);
@@ -935,11 +899,9 @@ impl Render for WorkspacesSettingsPanel {
         let (workspace_count, selected_workspace) = {
             let store = self.store.read(cx);
             let workspaces = store.workspaces();
-
             let selected = self
                 .selected_workspace_id()
                 .and_then(|id| workspaces.iter().find(|ws| &ws.id == id).cloned());
-
             (workspaces.len(), selected)
         };
 
@@ -992,14 +954,11 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         init_test_app(cx);
-
         let dir = TempDir::new().unwrap();
         let ws_dir = dir.path().join("ws-main");
         let extra_dir = dir.path().join("ws-extra");
-
         fs::create_dir_all(&ws_dir).unwrap();
         fs::create_dir_all(&extra_dir).unwrap();
-
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, visual_cx) = mount_main_view(runtime, cx);
 
@@ -1021,11 +980,9 @@ mod tests {
         });
 
         overlays.update(visual_cx, |o, cx| o.open_settings(cx));
-
         settings_dialog.update(visual_cx, |dlg, cx| {
             dlg.set_section_for_test(SettingsSection::Workspaces, cx);
         });
-
         visual_cx.run_until_parked();
 
         // Start inline rename with uncommitted text; reselecting the same workspace keeps it
@@ -1033,29 +990,23 @@ mod tests {
         visual_cx.update(|window, cx| {
             panel.update(cx, |p, cx| {
                 p.begin_rename(&ws, window, cx);
-
                 p.rename_input
                     .update(cx, |input, cx| input.set_value("Draft Name", cx));
             });
         });
 
         visual_cx.run_until_parked();
-
         let notify_count = Rc::new(Cell::new(0));
         let observed = notify_count.clone();
-
         let _sub = visual_cx
             .update(|_, cx| cx.observe(&panel, move |_, _| observed.set(observed.get() + 1)));
-
         panel.update(visual_cx, |p, cx| p.select_workspace(ws.id.clone(), cx));
-
         assert_eq!(notify_count.get(), 0);
 
         panel.read_with(visual_cx, |p, cx| {
             assert!(p.renaming);
             assert_eq!(p.rename_input.read(cx).text(), "Draft Name");
         });
-
         assert_eq!(
             store.read_with(visual_cx, |s, _| s.workspaces()[0].name.clone()),
             "Alpha"
@@ -1065,7 +1016,6 @@ mod tests {
         panel.update(visual_cx, |p, cx| {
             p.rename_input
                 .update(cx, |input, cx| input.set_value("   ", cx));
-
             p.commit_rename(cx);
         });
 
@@ -1087,7 +1037,6 @@ mod tests {
         let failed = panel.update(visual_cx, |p, cx| {
             p.mutate_workspace(&ws.id, cx, |target| target.name.clear())
         });
-
         assert_eq!(failed, Some(false));
         assert_eq!(
             overlays.read_with(visual_cx, |o, cx| o
@@ -1103,13 +1052,10 @@ mod tests {
         panel.update(visual_cx, |p, _| {
             p.open_select = Some(OpenWorkspaceSelect::Provider);
         });
-
         settings_dialog.update(visual_cx, |dlg, cx| {
             dlg.set_section_for_test(SettingsSection::General, cx);
         });
-
         visual_cx.run_until_parked();
-
         panel.read_with(visual_cx, |p, _| {
             assert!(!p.renaming);
             assert!(p.open_select.is_none());
@@ -1118,9 +1064,7 @@ mod tests {
         settings_dialog.update(visual_cx, |dlg, cx| {
             dlg.set_section_for_test(SettingsSection::Workspaces, cx);
         });
-
         visual_cx.run_until_parked();
-
         panel.read_with(visual_cx, |p, _| {
             assert_eq!(p.selected_workspace_id(), Some(&ws.id));
             assert!(!p.renaming);
@@ -1128,14 +1072,10 @@ mod tests {
 
         // Canceling extra-dir picker leaves workspace untouched; picking persists the directory.
         let updated_at_before = store.read_with(visual_cx, |s, _| s.workspaces()[0].updated_at_ms);
-
         panel.update(visual_cx, |p, cx| p.pick_additional_dir(ws.id.clone(), cx));
-
         assert!(visual_cx.did_prompt_for_paths());
-
         visual_cx.simulate_path_prompt_response(|_| None);
         visual_cx.run_until_parked();
-
         assert_eq!(
             store.read_with(visual_cx, |s, _| s.workspaces()[0].updated_at_ms),
             updated_at_before
@@ -1145,17 +1085,12 @@ mod tests {
         }));
 
         panel.update(visual_cx, |p, cx| p.pick_additional_dir(ws.id.clone(), cx));
-
         assert!(visual_cx.did_prompt_for_paths());
-
         visual_cx.simulate_path_prompt_response({
             let extra = extra_dir.clone();
-
             move |_| Some(vec![extra])
         });
-
         visual_cx.run_until_parked();
-
         assert_eq!(
             store.read_with(visual_cx, |s, _| s.workspaces()[0].additional_dirs.clone()),
             vec![extra_dir.display().to_string()]

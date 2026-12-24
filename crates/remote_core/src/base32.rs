@@ -18,16 +18,13 @@ pub fn encode_crockford_lower(bytes: &[u8]) -> String {
 
         while bits >= 5 {
             bits -= 5;
-
             let idx = ((buffer >> bits) & 0x1f) as usize;
-
             out.push(char::from(ALPHABET[idx]));
         }
     }
 
     if bits > 0 {
         let idx = ((buffer << (5 - bits)) & 0x1f) as usize;
-
         out.push(char::from(ALPHABET[idx]));
     }
 
@@ -47,13 +44,11 @@ pub fn decode_crockford(input: &str) -> Result<Vec<u8>, RemoteCoreError> {
 
         let value =
             decode_symbol(byte).ok_or(RemoteCoreError::Malformed("crockford base32 char"))?;
-
         buffer = (buffer << 5) | u32::from(value);
         bits += 5;
 
         if bits >= 8 {
             bits -= 8;
-
             out.push(((buffer >> bits) & 0xff) as u8);
         }
     }
@@ -73,7 +68,6 @@ pub fn format_grouped_device_id(id: &str) -> String {
         if idx > 0 {
             out.push('-');
         }
-
         if let Ok(segment) = str::from_utf8(chunk) {
             out.push_str(segment);
         }
@@ -128,16 +122,13 @@ mod tests {
     fn crockford_roundtrip_and_formatting() {
         let bytes = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x10, 0x20];
         let encoded = encode_crockford_lower(&bytes);
-
         assert_eq!(encoded.len(), 16);
         assert_eq!(decode_crockford(&encoded).unwrap(), bytes);
         assert_eq!(
             decode_crockford(&encoded.to_ascii_uppercase()).unwrap(),
             bytes
         );
-
         let grouped = format_grouped_device_id(&encoded);
-
         assert_eq!(grouped.len(), 19);
         assert_eq!(decode_crockford(&grouped).unwrap(), bytes);
     }
@@ -146,7 +137,6 @@ mod tests {
     fn crockford_normalizes_ambiguous_letters() {
         let a = decode_crockford("0113-4567").unwrap();
         let b = decode_crockford("OIl3-4567").unwrap();
-
         assert_eq!(a, b);
     }
 }

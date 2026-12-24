@@ -98,7 +98,6 @@ impl ViewPublisher {
     pub fn mark_all_persisted(&mut self) {
         self.needs_full_replace = false;
         self.dirty_truncate_from = None;
-
         self.dirty_indices.clear();
     }
 
@@ -106,7 +105,6 @@ impl ViewPublisher {
     pub fn mark_full_replace_needed(&mut self) {
         self.needs_full_replace = true;
         self.dirty_truncate_from = None;
-
         self.dirty_indices.clear();
     }
 
@@ -116,9 +114,7 @@ impl ViewPublisher {
         if self.needs_full_replace {
             self.needs_full_replace = false;
             self.dirty_truncate_from = None;
-
             self.dirty_indices.clear();
-
             return TranscriptPersistencePlan::FullReplace(self.items.clone());
         }
 
@@ -212,11 +208,9 @@ impl ViewPublisher {
 
     pub fn replace_all_items(&mut self, items: Vec<TranscriptItem>) {
         let old_len = self.items.len();
-
         self.items = items.clone();
         self.needs_full_replace = true;
         self.dirty_truncate_from = None;
-
         self.dirty_indices.clear();
 
         self.enqueue_op(ViewOp::SpliceItems {
@@ -230,7 +224,6 @@ impl ViewPublisher {
         if from_revision == self.revision {
             return Some(Vec::new());
         }
-
         if from_revision > self.revision {
             return None;
         }
@@ -253,7 +246,6 @@ impl ViewPublisher {
 
     pub fn outline(&self) -> ConversationOutline {
         let pairs: Vec<(usize, &TranscriptItem)> = self.items.iter().enumerate().collect();
-
         ConversationOutline {
             chat_id: self.chat_id.clone(),
             total_items: self.items.len(),
@@ -274,7 +266,6 @@ impl ViewPublisher {
             let TranscriptItem::UserMessage(msg) = item else {
                 continue;
             };
-
             if push_prompt_history_dedup(&mut prompts, &msg.text) && prompts.len() >= limit {
                 break;
             }
@@ -287,7 +278,6 @@ impl ViewPublisher {
 
     pub fn push_item(&mut self, item: TranscriptItem) -> usize {
         let index = self.items.len();
-
         self.items.push(item.clone());
 
         if !self.needs_full_replace {
@@ -327,7 +317,6 @@ impl ViewPublisher {
         }
 
         let delete_count = self.items.len() - from_index;
-
         self.items.truncate(from_index);
 
         if !self.needs_full_replace {
@@ -335,7 +324,6 @@ impl ViewPublisher {
                 self.dirty_truncate_from
                     .map_or(from_index, |prev| prev.min(from_index)),
             );
-
             self.dirty_indices.retain(|&idx| idx < from_index);
         }
 
@@ -381,16 +369,12 @@ impl ViewPublisher {
         let changed = match &mut self.items[index] {
             TranscriptItem::AssistantMessage(message) if &message.id == item_id => {
                 let prev = message.streaming;
-
                 message.streaming = streaming;
-
                 prev != streaming
             }
             TranscriptItem::Thought(thought) if &thought.id == item_id => {
                 let prev = thought.streaming;
-
                 thought.streaming = streaming;
-
                 prev != streaming
             }
             _ => false,
@@ -408,7 +392,6 @@ impl ViewPublisher {
         if !apply_slot_patch(&mut self.slots, &slot) {
             return;
         }
-
         self.enqueue_op(ViewOp::ReplaceSlot { slot });
     }
 
@@ -420,7 +403,6 @@ impl ViewPublisher {
         let ops = mem::take(&mut self.pending_ops);
         let from_revision = self.revision;
         let to_revision = from_revision + 1;
-
         self.revision = to_revision;
 
         let patch = ChatPatch {
@@ -429,11 +411,8 @@ impl ViewPublisher {
             to_revision,
             ops,
         };
-
         let estimated_bytes = estimate_patch_bytes(&patch);
-
         self.record_patch(patch.clone(), estimated_bytes);
-
         let _ = self.sender.send(patch.clone());
 
         Some(patch)
@@ -449,7 +428,6 @@ impl ViewPublisher {
                     && *last_id == item_id
                 {
                     last_delta.push_str(&delta);
-
                     return;
                 }
 
@@ -472,7 +450,6 @@ impl ViewPublisher {
                     && prev_items.len() == 1
                 {
                     *prev_items = items;
-
                     return;
                 }
 
@@ -492,7 +469,6 @@ impl ViewPublisher {
                         && mem::discriminant(existing_slot) == target_tag
                     {
                         *existing_slot = slot;
-
                         return;
                     }
                 }
@@ -508,7 +484,6 @@ impl ViewPublisher {
 
     fn record_patch(&mut self, patch: ChatPatch, estimated_bytes: usize) {
         self.patch_log_bytes = self.patch_log_bytes.saturating_add(estimated_bytes);
-
         self.patch_log.push_back(LoggedPatch {
             patch,
             estimated_bytes,
@@ -520,7 +495,6 @@ impl ViewPublisher {
             let Some(evicted) = self.patch_log.pop_front() else {
                 break;
             };
-
             self.patch_log_bytes = self.patch_log_bytes.saturating_sub(evicted.estimated_bytes);
         }
     }
@@ -587,9 +561,7 @@ fn update_field<T: PartialEq>(target: &mut T, next: T) -> bool {
     if *target == next {
         return false;
     }
-
     *target = next;
-
     true
 }
 
@@ -738,9 +710,7 @@ mod tests {
             ViewSlots::default(),
             ViewPublisherConfig::default(),
         );
-
         hydrated.mark_all_persisted();
-
         assert_eq!(
             hydrated.take_persistence_plan(),
             TranscriptPersistencePlan::NoChange
@@ -748,7 +718,6 @@ mod tests {
 
         // set_streaming alone does not dirty persistence (SQLite stores without_streaming()).
         hydrated.set_streaming(1, &TranscriptItemId::from("a1"), false);
-
         assert_eq!(
             hydrated.take_persistence_plan(),
             TranscriptPersistencePlan::NoChange
@@ -756,7 +725,6 @@ mod tests {
 
         // Push + append_text + replace_item produce sorted, deduplicated incremental upserts.
         let idx = hydrated.push_item(assistant_item("a2", 2, "hel"));
-
         hydrated.append_text(idx, &TranscriptItemId::from("a2"), "lo");
         hydrated.replace_item(0, user_item("u1", 1, "one-edited"));
 
@@ -803,7 +771,6 @@ mod tests {
 
         // mark_full_replace_needed / replace_all_items forces FullReplace.
         hydrated.mark_full_replace_needed();
-
         assert!(matches!(
             hydrated.take_persistence_plan(),
             TranscriptPersistencePlan::FullReplace(items) if items.len() == 2

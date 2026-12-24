@@ -78,7 +78,6 @@ fn collect_visible_shortcut_indices(
         if !query_lower.is_empty() {
             let matches_label = row.label_lower.contains(query_lower);
             let matches_id = row.action_id_lower.contains(query_lower);
-
             let matches_key = row
                 .formatted_lower
                 .as_deref()
@@ -149,12 +148,10 @@ impl ShortcutsSettingsPanel {
             }
 
             last_data_revision = data_rev;
-
             let next = &store_ref.preferences().keybindings;
 
             if *next != last_keybindings {
                 last_keybindings = next.clone();
-
                 cx.notify();
             }
         });
@@ -228,7 +225,6 @@ impl ShortcutsSettingsPanel {
         cx: &mut Context<Self>,
     ) {
         self.recording_action = Some(action_id);
-
         set_global_shortcuts_paused(true, cx);
 
         if self.blur_sub.is_none() {
@@ -240,16 +236,13 @@ impl ShortcutsSettingsPanel {
         }
 
         window.focus(&self.recorder_focus, cx);
-
         cx.notify();
     }
 
     fn stop_recording(&mut self, cx: &mut Context<Self>) -> bool {
         if self.recording_action.take().is_some() {
             set_global_shortcuts_paused(false, cx);
-
             cx.notify();
-
             return true;
         }
 
@@ -262,7 +255,6 @@ impl ShortcutsSettingsPanel {
         };
 
         let key = keystroke.key.as_str();
-
         let no_mods = !keystroke.modifiers.platform
             && !keystroke.modifiers.control
             && !keystroke.modifiers.alt
@@ -270,17 +262,14 @@ impl ShortcutsSettingsPanel {
 
         if key == "escape" && no_mods {
             self.stop_recording(cx);
-
             return true;
         }
 
         if matches!(key, "backspace" | "delete") && no_mods {
             self.stop_recording(cx);
-
             self.store.update(cx, |store, cx| {
                 store.set_keybinding(action_id, None, cx);
             });
-
             return true;
         }
 
@@ -288,7 +277,6 @@ impl ShortcutsSettingsPanel {
 
         if let Some(spec) = keystroke_to_shortcut_spec(keystroke, os) {
             self.stop_recording(cx);
-
             self.store.update(cx, |store, cx| {
                 store.set_keybinding(action_id, Some(spec), cx);
             });
@@ -333,12 +321,10 @@ impl ShortcutsSettingsPanel {
         let conflicts = find_shortcut_conflicts(overrides, os);
         let modified_count = overrides.len();
         let conflict_count = conflicts.len();
-
         let labels_by_id: HashMap<&'static str, SharedString> = SHORTCUT_SPECS
             .iter()
             .map(|spec| (spec.id, translate_in_app(cx, spec.label_key)))
             .collect();
-
         let mut rows = Vec::with_capacity(SHORTCUT_SPECS.len());
 
         for (spec_index, spec) in SHORTCUT_SPECS.iter().enumerate() {
@@ -350,14 +336,11 @@ impl ShortcutsSettingsPanel {
                 .get(spec.id)
                 .cloned()
                 .unwrap_or_else(|| translate_in_app(cx, spec.label_key));
-
             let resolved_spec = resolve_shortcut_for_os(spec.id, overrides, os);
             let has_binding = resolved_spec.is_some();
-
             let formatted_string = resolved_spec
                 .as_deref()
                 .and_then(|s| format_shortcut_for_os(s, os));
-
             let formatted_lower = formatted_string.as_deref().map(str::to_ascii_lowercase);
 
             let formatted = formatted_string.map(SharedString::from);
@@ -368,7 +351,6 @@ impl ShortcutsSettingsPanel {
                     .iter()
                     .filter_map(|peer_id| labels_by_id.get(peer_id).map(SharedString::as_ref))
                     .collect();
-
                 tr!(cx, "shortcuts.conflict_with", other = peer_names.join(", "))
             });
 
@@ -388,9 +370,7 @@ impl ShortcutsSettingsPanel {
         }
 
         let query_lower = raw_query.trim().to_ascii_lowercase();
-
         let mut visible_indices = Vec::with_capacity(rows.len());
-
         collect_visible_shortcut_indices(&rows, self.filter, &query_lower, &mut visible_indices);
 
         self.prepared_cache = Some(PreparedShortcutsCache {
@@ -422,9 +402,7 @@ impl Render for ShortcutsSettingsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let os = cx.platform_info().os;
-
         self.ensure_prepared_cache(os, cx);
-
         let send_shortcut = self.store.read(cx).preferences().send_shortcut;
 
         let send_index = match send_shortcut {
@@ -435,7 +413,6 @@ impl Render for ShortcutsSettingsPanel {
         let send_mod_label = send_shortcut_label(SendShortcut::ModEnter, cx);
         let store_send = self.store.clone();
         let store_reset_all = self.store.clone();
-
         let (modified_count, conflict_count) = self
             .prepared_cache
             .as_ref()
@@ -534,7 +511,6 @@ impl Render for ShortcutsSettingsPanel {
 
                                 if this.filter != next {
                                     this.filter = next;
-
                                     cx.notify();
                                 }
                             },
@@ -548,7 +524,6 @@ impl Render for ShortcutsSettingsPanel {
                             .disabled(modified_count == 0)
                             .on_click(cx.listener(move |this, _event, _window, cx| {
                                 this.stop_recording(cx);
-
                                 store_reset_all.update(cx, |store, cx| {
                                     store.reset_all_keybindings(cx);
                                 });
@@ -597,7 +572,6 @@ impl Render for ShortcutsSettingsPanel {
             for category in ShortcutCategory::ALL {
                 let mut group =
                     SettingGroup::new().title(translate_in_app(cx, category.label_key()));
-
                 let mut category_rows = 0usize;
 
                 for &row_idx in &cache.visible_indices {
@@ -609,7 +583,6 @@ impl Render for ShortcutsSettingsPanel {
 
                     category_rows += 1;
                     any_visible = true;
-
                     let spec_index = row.spec_index;
                     let action_id = row.action_id;
                     let is_recording = self.recording_action == Some(action_id);
@@ -699,7 +672,6 @@ impl Render for ShortcutsSettingsPanel {
                                 .ghost()
                                 .on_click(cx.listener(move |this, _event, _window, cx| {
                                     this.stop_recording(cx);
-
                                     store_unbind.update(cx, |store, cx| {
                                         store.set_keybinding(action_id, None, cx);
                                     });
@@ -716,7 +688,6 @@ impl Render for ShortcutsSettingsPanel {
                                 .ghost()
                                 .on_click(cx.listener(move |this, _event, _window, cx| {
                                     this.stop_recording(cx);
-
                                     store_reset.update(cx, |store, cx| {
                                         store.reset_keybinding(action_id, cx);
                                     });
@@ -795,7 +766,6 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         init_test_app(cx);
-
         let dir = TempDir::new().unwrap();
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, cx) = mount_main_view(runtime, cx);
@@ -809,13 +779,9 @@ mod tests {
 
         let (rows_ptr, total_visible) = panel.update(cx, |p, cx| {
             let os = cx.platform_info().os;
-
             p.ensure_prepared_cache(os, cx);
-
             let cache = p.prepared_cache.as_ref().unwrap();
-
             assert_eq!(cache.conflict_count, 0);
-
             (cache.rows.as_ptr(), cache.visible_indices.len())
         });
 
@@ -823,13 +789,10 @@ mod tests {
         panel.update(cx, |p, cx| {
             let os = cx.platform_info().os;
             let search = p.search_input.clone();
-
             search.update(cx, |input, cx| input.set_value("settings", cx));
 
             p.ensure_prepared_cache(os, cx);
-
             let cache = p.prepared_cache.as_ref().unwrap();
-
             assert_eq!(cache.rows.as_ptr(), rows_ptr);
             assert!(cache.visible_indices.len() < total_visible);
             assert!(!cache.visible_indices.is_empty());
@@ -840,7 +803,6 @@ mod tests {
 
         let first_id = SHORTCUT_SPECS[0].id;
         let second_id = SHORTCUT_SPECS[1].id;
-
         store.update(cx, |s, cx| {
             s.set_keybinding(first_id, Some("ctrl-alt-k".to_string()), cx);
             s.set_keybinding(second_id, Some("ctrl-alt-k".to_string()), cx);
@@ -849,15 +811,11 @@ mod tests {
         panel.update(cx, |p, cx| {
             let os = cx.platform_info().os;
             let search = p.search_input.clone();
-
             search.update(cx, |input, cx| input.set_value("", cx));
-
             p.filter = ShortcutFilter::Conflicts;
-
             p.ensure_prepared_cache(os, cx);
 
             let cache = p.prepared_cache.as_ref().unwrap();
-
             assert_eq!(cache.conflict_count, 2);
             assert_eq!(cache.visible_indices.len(), 2);
             assert!(
@@ -874,7 +832,6 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         init_test_app(cx);
-
         let dir = TempDir::new().unwrap();
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, cx) = mount_main_view(runtime, cx);
@@ -901,7 +858,6 @@ mod tests {
             counter: &Rc<Cell<usize>>,
         ) -> impl FnMut(Entity<T>, &mut App) + 'static {
             let counter = Rc::clone(counter);
-
             move |_, _| {
                 counter.set(counter.get() + 1);
             }

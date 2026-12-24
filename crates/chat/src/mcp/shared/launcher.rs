@@ -47,7 +47,6 @@ pub(super) async fn start_shared_instance(
         } => {
             let gateway =
                 gateway.ok_or_else(|| "Local HTTP MCP gateway unavailable".to_string())?;
-
             let server_id = server.id.clone();
             let exit_tx = internal_tx.clone();
             let exit_sid = server_id.clone();
@@ -64,7 +63,6 @@ pub(super) async fn start_shared_instance(
 
             let token = generate_bearer_token().map_err(|err| err.to_string())?;
             let route_id = sanitize_route_id(server.id.as_str());
-
             let endpoint_url =
                 gateway.register_route(route_id.clone(), token.clone(), Arc::clone(&upstream));
 
@@ -156,7 +154,6 @@ async fn start_hosted_http_or_sse(
         let port = allocate_loopback_port()
             .await
             .map_err(|err| format!("Failed allocating local port: {err}"))?;
-
         let port_str = port.to_string();
 
         (
@@ -205,7 +202,6 @@ async fn start_hosted_http_or_sse(
 
     for entry in &launch.env {
         let name = entry.name.trim();
-
         if !name.is_empty() {
             set_env_key(&mut env, name.to_string(), entry.value.clone());
         }
@@ -213,7 +209,6 @@ async fn start_hosted_http_or_sse(
 
     let resolved_exe = LoginShellEnv::resolve_executable(trimmed_cmd, &env)
         .unwrap_or_else(|| PathBuf::from(trimmed_cmd));
-
     let (program, final_args) =
         LoginShellEnv::prepare_command_with_windows_shim(resolved_exe, resolved_args, &env);
 
@@ -226,7 +221,6 @@ async fn start_hosted_http_or_sse(
         debug_log_path: None,
     })
     .map_err(|err| err.to_string())?;
-
     let process = Arc::new(process);
 
     // Drain stdout continuously so verbose HTTP MCP servers never hit SIGPIPE or full pipe buffers.
@@ -251,7 +245,6 @@ async fn start_hosted_http_or_sse(
 
             if let Some(status) = watch_proc.try_exit_status() {
                 let stderr = format_stderr_tail(&watch_proc.recent_stderr());
-
                 let reason = append_stderr(
                     format!("Managed HTTP MCP process exited ({status})"),
                     stderr,
@@ -274,7 +267,6 @@ async fn start_hosted_http_or_sse(
     loop {
         if let Some(status) = process.try_exit_status() {
             let stderr = format_stderr_tail(&process.recent_stderr());
-
             stdout_task.abort();
             process.terminate(DEFAULT_TERMINATE_GRACE).await;
 
@@ -290,7 +282,6 @@ async fn start_hosted_http_or_sse(
 
         if Instant::now() >= deadline {
             let stderr = format_stderr_tail(&process.recent_stderr());
-
             stdout_task.abort();
             process.terminate(DEFAULT_TERMINATE_GRACE).await;
 
@@ -363,9 +354,7 @@ async fn is_tcp_reachable(addr: &str, max_wait: Duration) -> bool {
 async fn allocate_loopback_port() -> io::Result<u16> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
-
     drop(listener);
-
     Ok(port)
 }
 
@@ -403,7 +392,6 @@ pub(super) fn compute_shared_mcp_fingerprint(
     cwd: Option<&PathBuf>,
 ) -> String {
     let mut hasher = Sha256::new();
-
     hasher.update(server.id.as_str().as_bytes());
     hasher.update(b"\0");
     hasher.update(server.name.as_bytes());

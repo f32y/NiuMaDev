@@ -46,10 +46,8 @@ impl AppRuntime {
         self.inner
             .chat_runtime
             .invalidate_shared_mcp_server(&server.id);
-
         let server = server.clone();
         let cipher = Arc::clone(&self.inner.cipher);
-
         self.inner
             .db
             .write_detached(move |db| db.upsert_mcp_server(&server, &cipher));
@@ -59,12 +57,9 @@ impl AppRuntime {
         self.inner
             .chat_runtime
             .invalidate_shared_mcp_server(server_id);
-
         let server_id = server_id.clone();
-
         self.inner.db.write_detached(move |db| {
             let _ = db.delete_mcp_server(&server_id)?;
-
             Ok(())
         });
     }
@@ -90,11 +85,9 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<SharedMcpStatus>> + 'static + use<> {
         let runtime = Arc::clone(&self.inner.chat_runtime);
-
         let task = Tokio::spawn(cx, async move {
             Ok(runtime.start_shared_mcp_server(server, cwd).await?)
         });
-
         async move { task.await.context("start shared MCP task failed")? }
     }
 
@@ -104,7 +97,6 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = ()> + 'static + use<> {
         let runtime = Arc::clone(&self.inner.chat_runtime);
-
         let task = Tokio::spawn(cx, async move {
             runtime.stop_shared_mcp_server(&server_id).await;
         });
@@ -121,11 +113,9 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<SharedMcpStatus>> + 'static + use<> {
         let runtime = Arc::clone(&self.inner.chat_runtime);
-
         let task = Tokio::spawn(cx, async move {
             Ok(runtime.restart_shared_mcp_server(server, cwd).await?)
         });
-
         async move { task.await.context("restart shared MCP task failed")? }
     }
 
@@ -146,11 +136,9 @@ impl AppRuntime {
     ) -> impl Future<Output = Result<bool>> + 'static + use<> {
         let runtime = Arc::clone(&self.inner.chat_runtime);
         let server_name = server_name.to_string();
-
         let task = Tokio::spawn(cx, async move {
             Ok(runtime.revoke_mcp_server_approval(&server_name).await?)
         });
-
         async move { task.await.context("revoke MCP approval task failed")? }
     }
 
@@ -159,11 +147,9 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<bool>> + 'static + use<> {
         let runtime = Arc::clone(&self.inner.chat_runtime);
-
         let task = Tokio::spawn(cx, async move {
             Ok(runtime.clear_all_mcp_server_approvals().await?)
         });
-
         async move { task.await.context("clear MCP approvals task failed")? }
     }
 
@@ -177,13 +163,10 @@ impl AppRuntime {
             cx,
             move || {
                 let home_dir = resolve_home_dir();
-
                 let ws_root = workspace
                     .as_ref()
                     .map(|ws| Path::new(ws.root_path.as_str()));
-
                 let ws_id = workspace.as_ref().map(|ws| &ws.id);
-
                 discover_external_mcp_configs(home_dir.as_deref(), ws_root, ws_id, now_ms())
             },
             on_result,
@@ -262,7 +245,6 @@ impl AppRuntime {
             let saved = task
                 .await
                 .map_err(|err| anyhow!("Save provider task failed: {err}"))??;
-
             Ok(saved)
         }
     }
@@ -273,7 +255,6 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<Vec<ProviderConfig>>> + 'static + use<> {
         let runtime = Arc::clone(&self.inner.chat_runtime);
-
         let task = Tokio::spawn(
             cx,
             async move { runtime.save_providers_batch(&submitted).await },
@@ -283,7 +264,6 @@ impl AppRuntime {
             let saved = task
                 .await
                 .map_err(|err| anyhow!("Batch save providers task failed: {err}"))??;
-
             Ok(saved)
         }
     }
@@ -294,11 +274,9 @@ impl AppRuntime {
 
         self.inner.db.write_detached(move |db| {
             let _ = db.delete_provider(&provider_id_write)?;
-
             if let Ok(all) = db.read().list_providers_redacted() {
                 chat_runtime.sync_quota_providers(all);
             }
-
             Ok(())
         });
 
@@ -306,7 +284,6 @@ impl AppRuntime {
             .chat_runtime
             .host_events()
             .emit(HostEvent::ProvidersChanged);
-
         self.invalidate_provider_pools_async(Some(provider_id.clone()), cx);
     }
 
@@ -355,12 +332,10 @@ impl AppRuntime {
         self.inner
             .chat_runtime
             .sync_provider_mcp_auto_allow(&template);
-
         self.inner
             .chat_runtime
             .host_events()
             .emit(HostEvent::ProvidersChanged);
-
         self.invalidate_provider_pools_async(Some(provider_id.clone()), cx);
 
         Ok(template)
@@ -378,7 +353,6 @@ impl AppRuntime {
             let saved = task
                 .await
                 .map_err(|err| anyhow!("Save global env task failed: {err}"))??;
-
             Ok(saved)
         }
     }
@@ -413,7 +387,6 @@ impl AppRuntime {
                     error: Some(err),
                     discovered_models: None,
                 });
-
                 on_result(snapshot, cx);
             },
         );
@@ -440,7 +413,6 @@ impl AppRuntime {
                 on_result(overridden, cx);
             })
             .detach();
-
             return;
         }
 
@@ -452,14 +424,12 @@ impl AppRuntime {
                 .read(move |db| {
                     let providers = db.list_providers().unwrap_or_default();
                     let global_env = db.resolve_global_env(&cipher).unwrap_or_default();
-
                     let mut secrets_by_provider = BTreeMap::new();
 
                     for provider in &providers {
                         let secrets = db
                             .resolve_provider_secrets(provider, &cipher)
                             .unwrap_or_default();
-
                         secrets_by_provider.insert(provider.id.clone(), secrets);
                     }
 
@@ -473,7 +443,6 @@ impl AppRuntime {
 
         cx.spawn(async move |cx| {
             let candidates = tokio_task.await.unwrap_or_default();
-
             on_result(candidates, cx);
         })
         .detach();
@@ -503,7 +472,6 @@ impl AppRuntime {
         on_result: impl FnOnce(Option<ProviderStatusSnapshot>, &mut AsyncApp) + 'static,
     ) {
         let runtime = Arc::clone(&self.inner.chat_runtime);
-
         spawn_tokio_opt(
             cx,
             async move { runtime.probe_provider(&provider_id).await.ok() },
@@ -523,7 +491,6 @@ impl AppRuntime {
                 on_result(Err("Runtime is still starting".to_string()), cx);
             })
             .detach();
-
             return;
         };
 
@@ -552,7 +519,6 @@ impl AppRuntime {
                 on_result(Err("Runtime is still starting".to_string()), cx);
             })
             .detach();
-
             return;
         };
 
@@ -589,12 +555,10 @@ impl AppRuntime {
     ) {
         let Some(runtime) = self.chat_runtime() else {
             let cached = self.get_provider_quotas();
-
             cx.spawn(async move |cx| {
                 on_result(Ok(cached), cx);
             })
             .detach();
-
             return;
         };
 
@@ -630,12 +594,10 @@ impl AppRuntime {
     ) {
         let Some(runtime) = self.chat_runtime() else {
             let snapshot = self.get_token_usage();
-
             cx.spawn(async move |cx| {
                 on_result(Ok(snapshot), cx);
             })
             .detach();
-
             return;
         };
 
@@ -706,7 +668,6 @@ async fn probe_mcp_http(url: &str, launch: Option<&McpManagedLaunch>) -> McpVeri
             },
         };
     }
-
     let Some(addr) = extract_http_host_port(&valid) else {
         return McpVerifyOutcome {
             ok: false,

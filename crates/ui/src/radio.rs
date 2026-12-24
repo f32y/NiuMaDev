@@ -39,7 +39,6 @@ impl Radio {
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
-
         self
     }
 
@@ -48,7 +47,6 @@ impl Radio {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_click = Some(Box::new(handler));
-
         self
     }
 }
@@ -56,7 +54,6 @@ impl Radio {
 impl Disableable for Radio {
     fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
-
         self
     }
 }
@@ -64,7 +61,6 @@ impl Disableable for Radio {
 impl Selectable for Radio {
     fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
-
         self
     }
 }
@@ -98,7 +94,6 @@ impl RenderOnce for Radio {
                     let border = blend_hsla(off_border, on_border, progress);
                     let dot_scale = phase.0.clamp(0.0, 1.15);
                     let dot_opacity = (progress * 1.8).clamp(0.0, 1.0);
-
                     let mut circle = circle.bg(bg).border_color(border);
 
                     if dot_scale > 0.02 {
@@ -153,7 +148,6 @@ impl RenderOnce for Radio {
             row = row.opacity(0.45);
         } else {
             row = row.cursor_pointer();
-
             if let Some(handler) = self.on_click {
                 row = row.on_click(move |event, window, cx| handler(event, window, cx));
             }

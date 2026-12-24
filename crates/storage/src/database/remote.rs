@@ -135,11 +135,8 @@ impl DbRead<'_> {
              FROM remote_paired_devices
              ORDER BY last_seen_at_ms DESC, paired_at_ms DESC"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         let rows = statement.query_map([], map_remote_paired_device_row)?;
-
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
     }
@@ -153,9 +150,7 @@ impl DbRead<'_> {
              FROM remote_paired_devices
              WHERE device_id = ?1"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         statement
             .query_row([device_id.as_str()], map_remote_paired_device_row)
             .optional()
@@ -171,9 +166,7 @@ impl DbRead<'_> {
              FROM remote_paired_devices
              WHERE public_key_b64 = ?1"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         statement
             .query_row([public_key_b64], map_remote_paired_device_row)
             .optional()
@@ -366,9 +359,7 @@ impl DbWrite<'_> {
         let mut statement = self
             .raw()
             .prepare_cached("DELETE FROM remote_paired_devices WHERE device_id = ?1")?;
-
         let changes = statement.execute([device_id.as_str()])?;
-
         Ok(changes > 0)
     }
 }

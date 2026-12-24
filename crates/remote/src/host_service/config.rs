@@ -43,7 +43,6 @@ impl RemoteHostService {
                     .unwrap_or_else(|| default_stored_config(host_pub_b64));
 
                 let paired = db.list_remote_paired_devices().unwrap_or_default();
-
                 Ok((cfg, paired))
             })
             .await
@@ -161,7 +160,6 @@ impl RemoteHostService {
 
         if let Some(name) = patch.device_name {
             let trimmed = name.trim();
-
             if !trimmed.is_empty() && trimmed != cfg.device_name {
                 cfg.device_name = trimmed.to_string();
                 renamed_to = Some(cfg.device_name.clone());
@@ -199,7 +197,6 @@ impl RemoteHostService {
             FieldPatch::Clear => cfg.web_app_url = None,
             FieldPatch::Set(raw) => {
                 let normalized = raw.trim().trim_end_matches('/').to_string();
-
                 cfg.web_app_url = (!normalized.is_empty()).then_some(normalized);
             }
         }
@@ -211,7 +208,6 @@ impl RemoteHostService {
             }
             FieldPatch::Set(raw) => {
                 let normalized = raw.trim().to_string();
-
                 cfg.relay_url = (!normalized.is_empty()).then_some(normalized);
             }
         }
@@ -223,7 +219,6 @@ impl RemoteHostService {
             }
             FieldPatch::Set(raw) => {
                 let normalized = raw.trim().to_string();
-
                 cfg.relay_fallback_url = (!normalized.is_empty()).then_some(normalized);
             }
         }
@@ -232,11 +227,9 @@ impl RemoteHostService {
         if cfg.relay_url.is_none() && cfg.relay_fallback_url.is_some() {
             cfg.relay_url = cfg.relay_fallback_url.take();
         }
-
         if cfg.relay_url.is_some() && cfg.relay_fallback_url == cfg.relay_url {
             cfg.relay_fallback_url = None;
         }
-
         if cfg.relay_url.is_none() {
             cfg.relay_access_key_enc = None;
         }
@@ -263,10 +256,8 @@ impl RemoteHostService {
 
         if cfg.relay_url.is_some() && cfg.relay_host_token_enc.is_none() {
             let mut token_bytes = [0u8; 32];
-
             getrandom::fill(&mut token_bytes)
                 .map_err(|_| RemoteTransportError::Storage("random failed".into()))?;
-
             let token_hex = hex::encode(token_bytes);
 
             cfg.relay_host_token_enc = Some(
@@ -279,7 +270,6 @@ impl RemoteHostService {
         }
 
         cfg.updated_at_ms = now_ms();
-
         let cfg_for_write = cfg.clone();
 
         self.inner
@@ -317,7 +307,6 @@ impl RemoteHostService {
 
         let (bound_addr, lan_wt_active) = {
             let transport = self.inner.transport.lock();
-
             (
                 transport.bound_lan_addr,
                 transport.bound_lan_wt_addr.is_some(),
@@ -412,11 +401,9 @@ impl RemoteHostService {
         if !cfg.enabled || !cfg.lan_enabled {
             return Vec::new();
         }
-
         let Some(bound_addr) = bound else {
             return Vec::new();
         };
-
         if let Some(ip) = self.inner.bind_ip_override {
             return vec![SocketAddr::new(ip, bound_addr.port()).to_string()];
         }
@@ -475,7 +462,6 @@ impl RemoteHostService {
 
     pub(super) fn decrypt_relay_host_token(&self, cfg: &StoredRemoteHostConfig) -> Option<String> {
         let enc = cfg.relay_host_token_enc.as_ref()?;
-
         self.inner
             .runtime
             .cipher()
@@ -526,13 +512,11 @@ pub(super) async fn load_or_create_host_identity(
             && let Ok(pub_arr) = decode_public_key_b64(&existing.device_public_key_b64)
         {
             let priv_arr = Zeroizing::new(priv_arr);
-
             return Ok(DeviceKey::from_parts(*priv_arr, pub_arr));
         }
     }
 
     let key = DeviceKey::generate()?;
-
     let enc_priv = cipher
         .encrypt_bytes_with_aad(key.private_bytes(), HOST_PRIVKEY_AAD)
         .map_err(|err| RemoteTransportError::Storage(err.to_string()))?;

@@ -124,7 +124,6 @@ pub const fn normalize_weekday_mask(mask: u8) -> u8 {
 /// Formats a minute-of-day value (`0..1440`) as 24-hour `HH:MM`.
 pub fn format_time_of_day(minute_of_day: u16) -> String {
     let clamped = clamp_minute_of_day(minute_of_day);
-
     format!("{:02}:{:02}", clamped / 60, clamped % 60)
 }
 
@@ -227,13 +226,11 @@ impl MobilePushQuietHours {
 
     pub const fn has_weekday(self, day_index_from_monday: u8) -> bool {
         let bit = 1u8 << (day_index_from_monday % 7);
-
         (normalize_weekday_mask(self.weekdays) & bit) != 0
     }
 
     pub const fn toggled_weekdays(self, day_index_from_monday: u8) -> u8 {
         let bit = 1u8 << (day_index_from_monday % 7);
-
         normalize_weekday_mask(self.weekdays) ^ bit
     }
 
@@ -260,7 +257,6 @@ impl MobilePushQuietHours {
             cfg.has_weekday(today)
         } else if now < cfg.end_minute {
             let yesterday = (today + 6) % 7;
-
             cfg.has_weekday(yesterday)
         } else {
             false
@@ -271,15 +267,12 @@ impl MobilePushQuietHours {
         if let Some(enabled) = patch.enabled {
             self.enabled = enabled;
         }
-
         if let Some(start_minute) = patch.start_minute {
             self.start_minute = clamp_minute_of_day(start_minute);
         }
-
         if let Some(end_minute) = patch.end_minute {
             self.end_minute = clamp_minute_of_day(end_minute);
         }
-
         if let Some(weekdays) = patch.weekdays {
             self.weekdays = normalize_weekday_mask(weekdays);
         }
@@ -330,7 +323,6 @@ mod tests {
     #[test]
     fn quiet_hours_disabled_equal_bounds_or_empty_weekdays_never_activates() {
         let disabled = MobilePushQuietHours::default();
-
         assert!(!disabled.is_active_at(0, 23 * 60 + 30));
 
         let equal = MobilePushQuietHours {
@@ -339,7 +331,6 @@ mod tests {
             end_minute: 23 * 60,
             weekdays: QUIET_HOURS_WEEKDAYS_ALL,
         };
-
         assert!(!equal.is_active_at(0, 23 * 60));
         assert!(!equal.is_active_at(0, 0));
 
@@ -349,7 +340,6 @@ mod tests {
             end_minute: 8 * 60,
             weekdays: 0,
         };
-
         assert!(!no_days.is_active_at(0, 23 * 60 + 15));
     }
 

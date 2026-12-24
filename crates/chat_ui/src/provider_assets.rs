@@ -142,19 +142,16 @@ impl ProviderIcon {
 
     pub fn size(mut self, size: Pixels) -> Self {
         self.size = size;
-
         self
     }
 
     pub fn color(mut self, color: Hsla) -> Self {
         self.color = Some(color);
-
         self
     }
 
     pub fn accent_css(mut self, css_color: Option<&str>) -> Self {
         self.accent_dot = css_color.and_then(parse_css_color);
-
         self
     }
 }
@@ -206,7 +203,6 @@ mod tests {
     #[test]
     fn provider_and_brand_assets_load_cleanly() {
         let assets = ProviderAssets;
-
         assert_eq!(ProviderLogo::ALL.len(), 14);
 
         for logo in ProviderLogo::ALL {
@@ -214,7 +210,6 @@ mod tests {
                 .load(logo.path())
                 .expect("asset load succeeds")
                 .expect("provider logo exists");
-
             let markup = str::from_utf8(&loaded).expect("utf8 svg");
 
             assert!(
@@ -225,7 +220,6 @@ mod tests {
         }
 
         let listed = assets.list("icons/").expect("list succeeds");
-
         assert_eq!(listed.len(), ProviderLogo::ALL.len());
     }
 

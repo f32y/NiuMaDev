@@ -46,7 +46,6 @@ impl<K> PendingInteractionMap<K> {
     {
         if let Some(cancel_tx) = self.cancels.remove(key) {
             let _ = cancel_tx.send(());
-
             true
         } else {
             false
@@ -84,19 +83,15 @@ pub(crate) fn bridge_cancellable_interaction<S, K, D, FMap, FEvent, FReply>(
 
     {
         let mut guard = state.lock();
-
         map_mut(&mut guard).insert(key.clone(), cancel_tx);
     }
 
     if events_tx.send(make_event(resp_tx)).is_err() {
         let mut guard = state.lock();
-
         map_mut(&mut guard).remove(&key);
-
         drop(guard);
 
         reply(cancelled_decision);
-
         return;
     }
 
@@ -106,19 +101,15 @@ pub(crate) fn bridge_cancellable_interaction<S, K, D, FMap, FEvent, FReply>(
         tokio::select! {
             _ = cancel_rx => {
                 let mut guard = state_clone.lock();
-
                 map_mut(&mut guard).remove(&key);
             }
 
             res = resp_rx => {
                 {
                     let mut guard = state_clone.lock();
-
                     map_mut(&mut guard).remove(&key);
                 }
-
                 let decision = res.unwrap_or(cancelled_decision);
-
                 reply(decision);
             }
         }
@@ -149,19 +140,15 @@ pub(crate) fn bridge_cancellable_interaction_async<S, K, D, FMap, FEvent, FReply
 
     {
         let mut guard = state.lock();
-
         map_mut(&mut guard).insert(key.clone(), cancel_tx);
     }
 
     if events_tx.send(make_event(resp_tx)).is_err() {
         {
             let mut guard = state.lock();
-
             map_mut(&mut guard).remove(&key);
         }
-
         tokio::spawn(reply(cancelled_decision));
-
         return;
     }
 
@@ -171,19 +158,15 @@ pub(crate) fn bridge_cancellable_interaction_async<S, K, D, FMap, FEvent, FReply
         tokio::select! {
             _ = cancel_rx => {
                 let mut guard = state_clone.lock();
-
                 map_mut(&mut guard).remove(&key);
             }
 
             res = resp_rx => {
                 {
                     let mut guard = state_clone.lock();
-
                     map_mut(&mut guard).remove(&key);
                 }
-
                 let decision = res.unwrap_or(cancelled_decision);
-
                 reply(decision).await;
             }
         }
@@ -221,9 +204,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_delivers_user_decision_and_clears_pending_entry() {
         let state = Arc::new(Mutex::new(DummyState::default()));
-
         let (tx, mut rx) = mpsc::unbounded_channel();
-
         let replied = Arc::new(Notify::new());
         let accepted = Arc::new(AtomicBool::new(false));
 
@@ -251,9 +232,7 @@ mod tests {
         };
 
         let _ = responder.send(UrlDecision::Accepted);
-
         replied.notified().await;
-
         assert!(accepted.load(Ordering::Acquire));
         assert!(!state.lock().pending.cancel(&"req-1".to_string()));
     }
@@ -262,9 +241,7 @@ mod tests {
     async fn bridge_falls_back_synchronously_when_receiver_is_closed() {
         let state = Arc::new(Mutex::new(DummyState::default()));
         let (tx, rx) = mpsc::unbounded_channel();
-
         drop(rx);
-
         let called = Arc::new(AtomicBool::new(false));
         let called_cb = Arc::clone(&called);
 

@@ -177,14 +177,12 @@ impl ProviderDraft {
 
         self.api_key_redacted = redacted;
         self.api_key_revealed = false;
-
         let input = self.api_key_input.clone();
 
         input.update(cx, |view, cx| {
             if clear_value {
                 view.set_value("", cx);
             }
-
             view.set_masked(true, cx);
             view.set_placeholder(placeholder, cx);
         });
@@ -222,7 +220,6 @@ impl ProvidersSettingsPanel {
 
         let mut last_revs = {
             let s = store.read(cx);
-
             (
                 s.settings_revision(),
                 s.provider_model_notices_revision(),
@@ -241,7 +238,6 @@ impl ProvidersSettingsPanel {
 
             let revs = {
                 let s = store.read(cx);
-
                 (
                     s.settings_revision(),
                     s.provider_model_notices_revision(),
@@ -254,7 +250,6 @@ impl ProvidersSettingsPanel {
             }
 
             let settings_changed = revs.0 != last_revs.0;
-
             last_revs = revs;
 
             if settings_changed {
@@ -266,18 +261,14 @@ impl ProvidersSettingsPanel {
 
         let [theme_sub, locale_sub] =
             observe_section_theme_and_locale(&overlays, SettingsSection::Providers, cx);
-
         let quit_sub = cx.on_app_quit(|this, cx| {
             this.flush_pending_saves_in_app(None, cx, false, false);
-
             async {}
         });
-
         let panel_weak_on_close = cx.entity().downgrade();
 
         let window_closed_sub = cx.on_window_closed(move |cx, _window_id| {
             let panel_weak = panel_weak_on_close.clone();
-
             let _ = panel_weak_on_close.update(cx, |this, cx| {
                 this.flush_pending_saves_in_app(Some(panel_weak), cx, false, false);
             });
@@ -334,12 +325,9 @@ impl ProvidersSettingsPanel {
     /// Triggered when `Settings -> Agent -> Providers` becomes visible.
     pub fn on_activated(&mut self, cx: &mut Context<Self>) {
         let store = self.store.clone();
-
         self.sync_after_store_change(&store, cx);
-
         if !self.has_probed_once && !self.probing_all {
             self.has_probed_once = true;
-
             self.refresh_all_statuses(cx);
         }
     }
@@ -351,13 +339,10 @@ impl ProvidersSettingsPanel {
     pub fn dismiss_active_submodal(&mut self, cx: &mut Context<Self>) -> bool {
         if self.active_select.take().is_some() {
             cx.notify();
-
             return true;
         }
-
         if self.submodal.take().is_some() {
             cx.notify();
-
             return true;
         }
 
@@ -380,7 +365,6 @@ impl ProvidersSettingsPanel {
                         .provider_draft
                         .as_ref()
                         .and_then(|draft| draft.verify_result.clone());
-
                     let existing_verifying = self
                         .provider_draft
                         .as_ref()
@@ -390,12 +374,10 @@ impl ProvidersSettingsPanel {
                         .provider_draft
                         .as_ref()
                         .is_some_and(|draft| draft.refreshing_models);
-
                     let existing_preset_index = self
                         .provider_draft
                         .as_ref()
                         .map_or(0, |draft| draft.env.selected_preset_index);
-
                     let needs_rebuild = self
                         .provider_draft
                         .as_ref()
@@ -403,7 +385,6 @@ impl ProvidersSettingsPanel {
 
                     if needs_rebuild {
                         let mut next_draft = self.build_provider_draft(stored.clone(), cx);
-
                         next_draft.verify_result = existing_verify;
                         next_draft.verifying = existing_verifying;
                         next_draft.refreshing_models = existing_refreshing;
@@ -424,7 +405,6 @@ impl ProvidersSettingsPanel {
         if !self.global_env_draft.env.dirty && self.global_env_draft.last_saved != global_env {
             self.global_env_draft.env.rows =
                 self.build_env_rows(&global_env, EnvEditorTarget::Global, cx);
-
             self.global_env_draft.last_saved = global_env;
         }
 
@@ -527,7 +507,6 @@ impl ProvidersSettingsPanel {
                     && let Some(draft) = &mut this.provider_draft
                 {
                     draft.text_dirty = true;
-
                     cx.notify();
                 }
             }));
@@ -545,9 +524,7 @@ impl ProvidersSettingsPanel {
                     && let Some(draft) = &mut this.provider_draft
                 {
                     draft.text_dirty = true;
-
                     draft.bump_preview_rev();
-
                     cx.notify();
                 }
             }));
@@ -597,10 +574,8 @@ impl ProvidersSettingsPanel {
         let api_key = draft.api_key_input.read(cx).text().trim().to_string();
 
         let protocol = options.custom_api_protocol();
-
         let custom_api =
             resolve_custom_api_config(api_endpoint, api_key, draft.api_key_redacted, protocol);
-
         let args = parse_shell_args(draft.args_input.read(cx).text());
 
         match options {
@@ -652,7 +627,6 @@ impl ProvidersSettingsPanel {
     fn ensure_command_preview_cache(&mut self, cx: &App) {
         let Some(draft) = &self.provider_draft else {
             self.command_preview_cache = None;
-
             return;
         };
 
@@ -667,9 +641,7 @@ impl ProvidersSettingsPanel {
         }
 
         let mut options = draft.base.options.clone();
-
         Self::apply_text_inputs_to_options(draft, &mut options, cx);
-
         let provider_env = self.materialize_env_rows(&draft.env.rows, cx);
 
         let preview = build_command_preview_from_parts(
@@ -688,13 +660,9 @@ impl ProvidersSettingsPanel {
 
     fn materialize_provider_draft(&self, cx: &App) -> Option<ProviderConfig> {
         let draft = self.provider_draft.as_ref()?;
-
         let mut config = draft.base.clone();
-
         Self::apply_text_inputs_to_config(draft, &mut config, cx);
-
         config.env = self.materialize_env_rows(&draft.env.rows, cx);
-
         Some(config)
     }
 
@@ -712,7 +680,6 @@ impl ProvidersSettingsPanel {
         self.active_select = None;
         self.selection = RailSelection::Provider(provider_id);
         self.provider_draft = Some(self.build_provider_draft(provider, cx));
-
         cx.notify();
     }
 
@@ -722,13 +689,11 @@ impl ProvidersSettingsPanel {
         }
 
         self.flush_pending_saves(cx);
-
         self.active_select = None;
         self.selection = RailSelection::GlobalEnv;
 
         if !self.global_env_draft.env.dirty {
             let env = self.store.read(cx).global_env().to_vec();
-
             self.global_env_draft.env.rows = self.build_env_rows(&env, EnvEditorTarget::Global, cx);
             self.global_env_draft.last_saved = env;
         }
@@ -742,9 +707,7 @@ impl ProvidersSettingsPanel {
         }
 
         self.probing_all = true;
-
         cx.notify();
-
         let bridge = self.store.read(cx).runtime().clone();
         let store = self.store.clone();
         let panel_weak = cx.entity().downgrade();
@@ -753,10 +716,8 @@ impl ProvidersSettingsPanel {
             store.update(async_cx, |store, cx| {
                 store.apply_provider_statuses(snapshots, cx);
             });
-
             let _ = panel_weak.update(async_cx, |panel, cx| {
                 panel.probing_all = false;
-
                 cx.notify();
             });
         });
@@ -775,7 +736,6 @@ impl ProvidersSettingsPanel {
         }
 
         cx.notify();
-
         let bridge = self.store.read(cx).runtime().clone();
         let store = self.store.clone();
         let panel_weak = cx.entity().downgrade();
@@ -793,7 +753,6 @@ impl ProvidersSettingsPanel {
                 {
                     draft.verifying = false;
                     draft.verify_result = Some(snapshot);
-
                     cx.notify();
                 }
             });
@@ -803,7 +762,6 @@ impl ProvidersSettingsPanel {
     fn set_active_select(&mut self, next: Option<ActiveSelectMenu>, cx: &mut Context<Self>) {
         if self.active_select != next {
             self.active_select = next;
-
             cx.notify();
         }
     }
@@ -823,7 +781,6 @@ impl ProvidersSettingsPanel {
 
         if draft.base.prompt_cache_ttl != next {
             draft.base.prompt_cache_ttl = next;
-
             self.save_discrete_provider_change(cx);
         }
     }
@@ -839,7 +796,6 @@ impl ProvidersSettingsPanel {
             }
 
             let mut updated = draft.base.clone();
-
             Self::apply_text_inputs_to_config(draft, &mut updated, cx);
 
             let next_api = match updated.options.custom_api().cloned() {
@@ -848,10 +804,8 @@ impl ProvidersSettingsPanel {
             };
 
             updated.options.set_custom_api(Some(next_api));
-
             draft.base = updated;
             draft.text_dirty = false;
-
             draft.bump_preview_rev();
 
             true
@@ -872,7 +826,6 @@ impl ProvidersSettingsPanel {
         {
             return;
         }
-
         let Some(draft_config) = self.materialize_provider_draft(cx) else {
             return;
         };
@@ -884,7 +837,6 @@ impl ProvidersSettingsPanel {
 
         if has_dirty {
             let weak = cx.weak_entity();
-
             self.flush_pending_saves_in_app(Some(weak), cx, true, true);
         }
 
@@ -895,13 +847,11 @@ impl ProvidersSettingsPanel {
         }
 
         cx.notify();
-
         let bridge = self.store.read(cx).runtime().clone();
         let store = self.store.clone();
         let overlays = self.overlays.clone();
         let panel_weak = cx.entity().downgrade();
         let target_id = provider_id.clone();
-
         store.update(cx, |store, cx| {
             store.set_provider_models_refreshing(provider_id.clone(), true, cx);
             store.set_provider_model_notice(provider_id.clone(), None, cx);
@@ -957,7 +907,6 @@ impl ProvidersSettingsPanel {
                 }
                 Err(error) => {
                     let notice = Some(ProviderModelNotice::FetchError(error.clone()));
-
                     store.update(async_cx, |store, cx| {
                         store.complete_provider_models_refresh(target_id.clone(), None, notice, cx);
                     });
@@ -979,7 +928,6 @@ impl ProvidersSettingsPanel {
                     && draft.refreshing_models
                 {
                     draft.refreshing_models = false;
-
                     cx.notify();
                 }
             });
@@ -1004,18 +952,15 @@ impl ProvidersSettingsPanel {
             .options
             .custom_api()
             .is_some_and(|api| api.plaintext_key().is_some());
-
         let task = self
             .store
             .update(cx, |store, cx| store.save_provider(config, cx));
-
         let store = self.store.clone();
         let overlays = self.overlays.clone();
 
         cx.spawn(async move |cx| match task.await {
             Ok(saved) => {
                 let provider_id = saved.id.clone();
-
                 let runtime_changed = submitted_new_api_key
                     || previous_base
                         .as_ref()
@@ -1029,7 +974,6 @@ impl ProvidersSettingsPanel {
                             if draft.base.models != saved.models {
                                 draft.models_rev = draft.models_rev.wrapping_add(1);
                             }
-
                             if draft.base.options != saved.options || draft.base.env != saved.env {
                                 draft.bump_preview_rev();
                             }
@@ -1078,7 +1022,6 @@ impl ProvidersSettingsPanel {
                     overlays.update(cx, |overlays, cx| {
                         let title = tr!(cx, "providers_page.toast_error");
                         let detail = Some(SharedString::from(error.to_string()));
-
                         overlays.push_toast(ToastTone::Error, title, detail, cx);
                     });
                 }
@@ -1091,18 +1034,14 @@ impl ProvidersSettingsPanel {
         let Some(config) = self.provider_draft.as_ref().map(|draft| draft.base.clone()) else {
             return;
         };
-
         let weak = cx.weak_entity();
-
         self.persist_provider_config_in_app(Some(weak), config, true, true, cx);
-
         cx.notify();
     }
 
     /// Flushes any pending text-input edits for the active Provider and Global Environment.
     pub(crate) fn flush_pending_saves(&mut self, cx: &mut Context<Self>) {
         let weak = cx.weak_entity();
-
         if self.flush_pending_saves_in_app(Some(weak), cx, true, true) {
             cx.notify();
         }
@@ -1128,7 +1067,6 @@ impl ProvidersSettingsPanel {
 
             if env_invalid && show_errors {
                 let msg = tr!(cx, "providers_page.env_invalid_name");
-
                 self.overlays.update(cx, |overlays, cx| {
                     overlays.push_toast(ToastTone::Error, msg, None, cx);
                 });
@@ -1147,7 +1085,6 @@ impl ProvidersSettingsPanel {
                             restore_empty_name =
                                 Some((draft.name_input.clone(), draft.base.name.clone()));
                         }
-
                         Self::apply_text_inputs_to_config(draft, &mut config, cx);
                     }
 
@@ -1167,7 +1104,6 @@ impl ProvidersSettingsPanel {
                         if text_dirty {
                             draft.text_dirty = false;
                         }
-
                         if save_env {
                             draft.env.dirty = false;
                         }
@@ -1190,18 +1126,14 @@ impl ProvidersSettingsPanel {
             if self.has_invalid_env_names(EnvEditorTarget::Global, cx) {
                 if show_errors {
                     let msg = tr!(cx, "providers_page.env_invalid_name");
-
                     self.overlays.update(cx, |overlays, cx| {
                         overlays.push_toast(ToastTone::Error, msg, None, cx);
                     });
                 }
             } else {
                 let entries = self.materialize_env_rows(&self.global_env_draft.env.rows, cx);
-
                 self.global_env_draft.env.dirty = false;
-
                 self.persist_global_env_in_app(panel, entries, show_errors, cx);
-
                 flushed = true;
             }
         }
@@ -1218,7 +1150,6 @@ impl ProvidersSettingsPanel {
         let task = self.store.update(cx, |store, cx| {
             store.set_provider_enabled(provider_id, enabled, cx)
         });
-
         let provider_id = provider_id.clone();
 
         cx.spawn(async move |this, cx| {
@@ -1233,7 +1164,6 @@ impl ProvidersSettingsPanel {
                     }
 
                     probe_provider_and_warm_models(&this.store, provider_id, enabled, cx);
-
                     cx.notify();
                 }
                 Err(error) => {
@@ -1366,7 +1296,6 @@ impl ProvidersSettingsPanel {
                         && wizard.dir_input == input && input.read(cx).text() != display
                     {
                         input.update(cx, |view, cx| view.set_value(&display, cx));
-
                         cx.notify();
                     }
                 });
@@ -1482,7 +1411,6 @@ impl ProvidersSettingsPanel {
         if let Some(input) = input {
             input.update(cx, |view, cx| {
                 view.clear(window, cx);
-
                 EntityInputHandler::replace_text_in_range(view, None, value, window, cx);
             });
         }
@@ -1499,7 +1427,6 @@ impl ProvidersSettingsPanel {
             .provider_draft
             .as_ref()
             .map(|d| d.api_endpoint_input.clone());
-
         Self::replace_input_for_test(input, value, window, cx);
     }
 
@@ -1514,7 +1441,6 @@ impl ProvidersSettingsPanel {
             .provider_draft
             .as_ref()
             .map(|d| d.api_key_input.clone());
-
         Self::replace_input_for_test(input, value, window, cx);
     }
 
@@ -1526,7 +1452,6 @@ impl ProvidersSettingsPanel {
         cx: &mut Context<Self>,
     ) {
         let input = self.provider_draft.as_ref().map(|d| d.binary_input.clone());
-
         Self::replace_input_for_test(input, value, window, cx);
     }
 
@@ -1538,7 +1463,6 @@ impl ProvidersSettingsPanel {
         cx: &mut Context<Self>,
     ) {
         let input = self.provider_draft.as_ref().map(|d| d.name_input.clone());
-
         Self::replace_input_for_test(input, value, window, cx);
     }
 
@@ -1557,7 +1481,6 @@ impl ProvidersSettingsPanel {
             .iter()
             .find(|row| row.name_input.read(cx).text().trim() == var_name)
             .map(|row| row.value_input.clone());
-
         Self::replace_input_for_test(target, value, window, cx);
     }
 
@@ -1573,14 +1496,12 @@ impl ProvidersSettingsPanel {
             .resolved_models(cx)
             .into_iter()
             .find(|item| item.slug == existing_slug);
-
         self.open_model_edit_modal(row.as_ref(), cx);
 
         if let Some(ProvidersSubmodal::EditModel(dialog)) = &self.submodal {
             dialog
                 .name_input
                 .update(cx, |input, cx| input.set_value(new_name, cx));
-
             dialog
                 .slug_input
                 .update(cx, |input, cx| input.set_value(new_slug, cx));
@@ -1627,7 +1548,6 @@ impl ProvidersSettingsPanel {
         cx: &mut Context<Self>,
     ) {
         self.detail_scroll.set_offset(point(px(0.0), offset_y));
-
         cx.notify();
     }
 }
@@ -1638,7 +1558,6 @@ impl Render for ProvidersSettingsPanel {
             self.ensure_models_section_cache(cx);
             self.ensure_command_preview_cache(cx);
         }
-
         if let Some(ProvidersSubmodal::AddProvider(wizard)) = &mut self.submodal {
             wizard.sync_search_filter(cx);
         }
@@ -1695,7 +1614,6 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         init_test_app(cx);
-
         let dir = TempDir::new().unwrap();
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, cx) = mount_main_view(runtime, cx);
@@ -1709,18 +1627,14 @@ mod tests {
 
         let count = Rc::new(Cell::new(0));
         let observed = count.clone();
-
         let _sub =
             cx.update(|_, app| app.observe(&panel, move |_, _| observed.set(observed.get() + 1)));
 
         panel.update(cx, |p, cx| {
             let draft = p.provider_draft.as_mut().unwrap();
-
             draft.base.models = None;
             draft.base.prompt_cache_ttl = Some(PromptCacheTtl::FiveMinutes);
-
             p.select_model_default(&None, |s| &mut s.default_model, cx);
-
             assert!(p.provider_draft.as_ref().unwrap().base.models.is_none());
 
             let models = p
@@ -1730,7 +1644,6 @@ mod tests {
                 .base
                 .models
                 .get_or_insert_default();
-
             models.default_model = Some("model".into());
             models.default_thought_level = Some("high".into());
 
@@ -1744,9 +1657,7 @@ mod tests {
 
         panel.update(cx, |p, cx| {
             p.active_select = Some(ActiveSelectMenu::Permission);
-
             p.select_model_default(&None, |s| &mut s.default_mode, cx);
-
             assert!(p.active_select.is_none());
         });
 
@@ -1763,7 +1674,6 @@ mod tests {
                 .models
                 .as_ref()
                 .unwrap();
-
             assert_eq!(models.default_mode.as_deref(), Some("auto"));
         });
 
@@ -1782,7 +1692,6 @@ mod tests {
         let preserved =
             resolve_custom_api_config("https://proxy.example".into(), String::new(), true, None)
                 .expect("redacted config preserved");
-
         assert!(preserved.is_redacted());
         assert!(preserved.plaintext_key().is_none());
         assert_eq!(preserved.endpoint, "https://proxy.example");
@@ -1795,7 +1704,6 @@ mod tests {
             Some(ProviderApiProtocol::Anthropic),
         )
         .expect("plaintext config");
-
         assert_eq!(overwritten.plaintext_key(), Some("sk-new"));
         assert!(!overwritten.is_redacted());
         assert_eq!(overwritten.protocol, Some(ProviderApiProtocol::Anthropic));
@@ -1804,7 +1712,6 @@ mod tests {
         let cleared_keep_ep =
             resolve_custom_api_config("https://proxy.example".into(), String::new(), false, None)
                 .expect("endpoint kept");
-
         assert!(!cleared_keep_ep.is_redacted());
         assert!(cleared_keep_ep.plaintext_key().is_none());
 
@@ -1819,7 +1726,6 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         init_test_app(cx);
-
         let dir = TempDir::new().unwrap();
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, visual_cx) = mount_main_view(runtime, cx);
@@ -1842,9 +1748,7 @@ mod tests {
             let input = visual_cx.update(|window, cx| {
                 panel.update(cx, |p, cx| {
                     p.select_provider(claude.clone(), cx);
-
                     let input = p.provider_draft.as_ref().unwrap().dir_input.clone();
-
                     p.browse_directory_for_input(input.clone(), "Config".into(), true, window, cx);
                     p.select_provider(codex.clone(), cx);
 
@@ -1861,7 +1765,6 @@ mod tests {
 
             panel.read_with(visual_cx, |p, cx| {
                 let draft = p.provider_draft.as_ref().unwrap();
-
                 assert_ne!(draft.dir_input, input);
                 assert!(input.read(cx).text().is_empty());
                 assert_eq!(draft.base.options.config_dir(), Some(""));
@@ -1883,7 +1786,6 @@ mod tests {
         use crate::views::test_support::pump_until;
 
         init_test_app(cx);
-
         let dir = TempDir::new().unwrap();
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, visual_cx) = mount_main_view(runtime, cx);
@@ -1898,17 +1800,14 @@ mod tests {
                 dlg.read(app).providers_panel_for_test().clone(),
             )
         });
-
         overlays.update(visual_cx, |o, cx| o.open_settings(cx));
 
         settings_dialog.update(visual_cx, |dlg, cx| {
             dlg.set_section_for_test(SettingsSection::Providers, cx);
         });
-
         visual_cx.run_until_parked();
 
         let claude_id = ProviderId::from("claude");
-
         panel.update(visual_cx, |p, cx| p.select_provider(claude_id.clone(), cx));
         visual_cx.run_until_parked();
 
@@ -1920,20 +1819,15 @@ mod tests {
         });
 
         visual_cx.run_until_parked();
-
         let notify_count = Rc::new(Cell::new(0));
         let observed = notify_count.clone();
-
         let _sub = visual_cx
             .update(|_, cx| cx.observe(&panel, move |_, _| observed.set(observed.get() + 1)));
-
         panel.update(visual_cx, |p, cx| p.select_provider(claude_id.clone(), cx));
-
         assert_eq!(notify_count.get(), 0);
 
         panel.read_with(visual_cx, |p, cx| {
             let draft = p.provider_draft.as_ref().unwrap();
-
             assert!(draft.text_dirty);
             assert_eq!(draft.binary_input.read(cx).text(), "/custom/claude");
         });
@@ -1942,7 +1836,6 @@ mod tests {
         let dir_input = panel.read_with(visual_cx, |p, _| {
             p.provider_draft.as_ref().unwrap().dir_input.clone()
         });
-
         let rev_before = store.read_with(visual_cx, |s, _| s.settings_revision());
 
         visual_cx.update(|window, cx| {
@@ -1952,16 +1845,13 @@ mod tests {
         });
 
         assert!(visual_cx.did_prompt_for_paths());
-
         visual_cx.simulate_path_prompt_response(|_| None);
         visual_cx.run_until_parked();
-
         assert!(dir_input.read_with(visual_cx, |i, _| i.text().is_empty()));
         assert_eq!(
             store.read_with(visual_cx, |s, _| s.settings_revision()),
             rev_before
         );
-
         let chosen_cfg = dir.path().join("claude-home");
 
         visual_cx.update(|window, cx| {
@@ -1971,10 +1861,8 @@ mod tests {
         });
 
         assert!(visual_cx.did_prompt_for_paths());
-
         visual_cx.simulate_path_prompt_response({
             let chosen = chosen_cfg.clone();
-
             move |_| Some(vec![chosen])
         });
 
@@ -2017,10 +1905,8 @@ mod tests {
         panel.update(visual_cx, |p, cx| {
             if let Some(draft) = &mut p.provider_draft {
                 draft.sync_api_key_redaction(false, true, cx);
-
                 draft.text_dirty = true;
             }
-
             p.flush_pending_saves(cx);
         });
 
@@ -2058,7 +1944,6 @@ mod tests {
         let row_id = panel.read_with(visual_cx, |p, _| {
             p.provider_env_row_ids_for_test()[0].clone()
         });
-
         panel.update(visual_cx, |p, cx| {
             p.set_env_row_unset_for_test(&row_id, true, cx);
         });
@@ -2085,14 +1970,11 @@ mod tests {
             p.select_provider(ProviderId::from("codex"), cx);
             p.select_provider(claude_id.clone(), cx);
         });
-
         visual_cx.run_until_parked();
 
         let rebuilt_row_id = panel.read_with(visual_cx, |p, _| {
             let row = &p.provider_draft.as_ref().unwrap().env.rows[0];
-
             assert!(row.unset);
-
             row.id.clone()
         });
 
@@ -2117,19 +1999,14 @@ mod tests {
         // 5. Save failure: invalid env var name blocks save, keeps dirty, and pushes error toast.
         panel.update(visual_cx, |p, cx| {
             p.add_env_row(EnvEditorTarget::Provider, None, cx);
-
             let row = p.provider_draft.as_mut().unwrap().env.rows.last().unwrap();
-
             row.name_input
                 .update(cx, |input, cx| input.set_value("123-INVALID", cx));
-
             p.provider_draft.as_mut().unwrap().env.dirty = true;
-
             p.flush_pending_saves(cx);
         });
 
         visual_cx.run_until_parked();
-
         panel.read_with(visual_cx, |p, _| {
             assert!(p.provider_draft.as_ref().unwrap().env.dirty);
         });
@@ -2154,7 +2031,6 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         init_test_app(cx);
-
         let dir = TempDir::new().unwrap();
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, cx) = mount_main_view(runtime, cx);
@@ -2184,9 +2060,7 @@ mod tests {
             });
 
             p.ensure_models_section_cache(cx);
-
             let cache = p.models_cache.as_ref().unwrap();
-
             assert_eq!(cache.fav_indices.len(), 1);
             assert_eq!(cache.other_indices.len(), 1);
 
@@ -2201,13 +2075,10 @@ mod tests {
                 .unwrap()
                 .model_search_input
                 .clone();
-
             search.update(cx, |input, cx| input.set_value("BETA", cx));
 
             p.ensure_models_section_cache(cx);
-
             let cache = p.models_cache.as_ref().unwrap();
-
             assert_eq!(cache.rows.as_ptr(), rows_ptr_before);
             assert_eq!(cache.rows.len(), initial_count);
             assert!(cache.fav_indices.is_empty());
@@ -2223,17 +2094,13 @@ mod tests {
                 .unwrap()
                 .model_search_input
                 .clone();
-
             search.update(cx, |input, cx| input.set_value("", cx));
-
             p.mutate_model_settings(cx, |settings| {
                 settings.favorite_models.push("beta-mini".into());
             });
-
             p.ensure_models_section_cache(cx);
 
             let cache = p.models_cache.as_ref().unwrap();
-
             assert_eq!(cache.fav_indices.len(), 2);
             assert!(cache.other_indices.is_empty());
         });
@@ -2247,15 +2114,11 @@ mod tests {
             };
 
             let all_acp = wizard.filtered_acp.len();
-
             assert!(all_acp > 1);
-
             let search = wizard.search_input.clone();
-
             search.update(cx, |input, cx| input.set_value("KIRO", cx));
 
             wizard.sync_search_filter(cx);
-
             assert!(wizard.filtered_native.is_empty());
             assert_eq!(wizard.filtered_acp.len(), 1);
         });
@@ -2266,7 +2129,6 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         init_test_app(cx);
-
         let dir = TempDir::new().unwrap();
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, cx) = mount_main_view(runtime, cx);
@@ -2282,7 +2144,6 @@ mod tests {
         // and updates when launch-affecting fields (e.g. args) change.
         let initial_preview = panel.update(cx, |p, cx| {
             p.ensure_command_preview_cache(cx);
-
             p.command_preview_cache
                 .as_ref()
                 .unwrap()
@@ -2292,7 +2153,6 @@ mod tests {
 
         let (name_input, args_input) = panel.read_with(cx, |p, _| {
             let draft = p.provider_draft.as_ref().unwrap();
-
             (draft.name_input.clone(), draft.args_input.clone())
         });
 
@@ -2306,11 +2166,8 @@ mod tests {
 
         panel.update(cx, |p, cx| {
             let rev_before = p.command_preview_cache.as_ref().unwrap().draft_preview_rev;
-
             p.ensure_command_preview_cache(cx);
-
             let cache = p.command_preview_cache.as_ref().unwrap();
-
             assert_eq!(cache.draft_preview_rev, rev_before);
             assert_eq!(cache.preview_text, initial_preview);
         });
@@ -2325,20 +2182,16 @@ mod tests {
 
         panel.update(cx, |p, cx| {
             p.ensure_command_preview_cache(cx);
-
             let cache = p.command_preview_cache.as_ref().unwrap();
-
             assert!(cache.preview_text.contains("--verbose"));
         });
 
         // 2. Paste-env modal parses dotenv off the UI thread and consumes cached entries on import.
         let textarea = panel.update(cx, |p, cx| {
             p.open_paste_env_modal(EnvEditorTarget::Provider, cx);
-
             let ProvidersSubmodal::PasteEnv(dialog) = p.submodal.as_ref().unwrap() else {
                 panic!("expected paste env modal");
             };
-
             dialog.textarea.clone()
         });
 
@@ -2364,9 +2217,7 @@ mod tests {
             assert_eq!(dialog.parsed_seq, dialog.parse_seq);
             assert_eq!(dialog.parsed.len(), 2);
             assert_eq!(dialog.secret_count, 1);
-
             p.import_pasted_env(cx);
-
             assert!(p.submodal.is_none());
 
             let names: Vec<String> = p
@@ -2378,7 +2229,6 @@ mod tests {
                 .iter()
                 .map(|row| row.name_input.read(cx).text().to_string())
                 .collect();
-
             assert!(names.contains(&"FOO".to_string()));
             assert!(names.contains(&"OPENAI_API_KEY".to_string()));
         });
@@ -2390,7 +2240,6 @@ mod tests {
         use std::rc::Rc;
 
         init_test_app(cx);
-
         let dir = TempDir::new().unwrap();
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, cx) = mount_main_view(runtime, cx);
@@ -2414,7 +2263,6 @@ mod tests {
         panel.update(cx, |p, cx| {
             p.flush_pending_saves(cx);
         });
-
         assert_eq!(notify_count.get(), 0);
     }
 }

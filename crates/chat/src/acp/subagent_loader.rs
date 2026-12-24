@@ -94,7 +94,6 @@ pub fn read_antigravity_cached_session_title(
                 .and_then(|map| map.get(session_id))
         {
             let summary = entry.get("summary").unwrap_or(entry);
-
             if let Some(title) = extract_antigravity_non_placeholder_title(summary) {
                 return Some(title);
             }
@@ -120,7 +119,6 @@ fn extract_antigravity_non_placeholder_title(value: &Value) -> Option<String> {
         .get("Title")
         .or_else(|| value.get("title"))
         .and_then(Value::as_str)?;
-
     let clean = normalize_chat_title(raw);
 
     if clean.is_empty() || clean == "New Chat" || clean == "Antigravity Session" {
@@ -132,7 +130,6 @@ fn extract_antigravity_non_placeholder_title(value: &Value) -> Option<String> {
 
 pub fn is_valid_antigravity_id(id: &str) -> bool {
     let len = id.len();
-
     len > 0
         && len <= 128
         && id
@@ -183,7 +180,6 @@ impl AntigravitySubagentObserver {
                 should_scan_brain: false,
             };
         }
-
         let Some(tool_call_id) = update
             .get("toolCallId")
             .and_then(Value::as_str)
@@ -258,7 +254,6 @@ impl AntigravitySubagentObserver {
             if let Some(role) = extract_str_any(input, &["Role", "role", "name", "label"]) {
                 tracked.role = Some(role);
             }
-
             if let Some(agent_type) = extract_str_any(input, &["TypeName", "typeName", "agentType"])
             {
                 tracked.agent_type = Some(agent_type);
@@ -286,7 +281,6 @@ impl AntigravitySubagentObserver {
         }
 
         let mut events = Vec::new();
-
         let lower_tool = tool_name.trim().to_ascii_lowercase();
         let bare_tool = lower_tool.rsplit(':').next().unwrap_or(&lower_tool);
 
@@ -326,7 +320,6 @@ impl AntigravitySubagentObserver {
             && is_valid_antigravity_id(&conv_id)
         {
             let now = now_ms();
-
             let label = tracked_snapshot
                 .role
                 .clone()
@@ -372,7 +365,6 @@ pub fn discover_antigravity_brain_subagent_ids(
     let mut ids = HashSet::new();
     let mut visited: HashSet<String> = HashSet::new();
     let mut queue: VecDeque<(String, usize)> = VecDeque::new();
-
     visited.insert(parent_session_id.to_string());
     queue.push_back((parent_session_id.to_string(), 0));
 
@@ -402,11 +394,9 @@ pub fn discover_antigravity_brain_subagent_ids(
                 if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
                     continue;
                 }
-
                 let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                     continue;
                 };
-
                 if !is_valid_antigravity_id(stem) || !visited.insert(stem.to_string()) {
                     continue;
                 }
@@ -433,7 +423,6 @@ pub fn discover_antigravity_brain_subagents(
     let mut deltas = Vec::new();
     let mut visited: HashSet<String> = HashSet::new();
     let mut queue: VecDeque<(String, Option<SubagentId>, usize)> = VecDeque::new();
-
     visited.insert(parent_session_id.to_string());
     queue.push_back((parent_session_id.to_string(), None, 0));
 
@@ -463,23 +452,18 @@ pub fn discover_antigravity_brain_subagents(
                 if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
                     continue;
                 }
-
                 let Ok(meta) = entry.metadata() else {
                     continue;
                 };
-
                 if !meta.is_file() || meta.len() > MAX_DESCRIPTOR_BYTES {
                     continue;
                 }
-
                 let Ok(raw) = fs::read_to_string(&path) else {
                     continue;
                 };
-
                 let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
                     continue;
                 };
-
                 let Some(mut delta) =
                     parse_antigravity_descriptor(&parsed, &path, parent_subagent_id.clone())
                 else {
@@ -493,7 +477,6 @@ pub fn discover_antigravity_brain_subagents(
                 }
 
                 enrich_delta_from_subagent_log(roots, &child_id, &mut delta);
-
                 queue.push_back((child_id, Some(delta.subagent_id.clone()), depth + 1));
                 deltas.push(delta);
             }
@@ -519,7 +502,6 @@ pub fn load_antigravity_subagent_history(
 
     let descriptor = find_antigravity_descriptor(roots, parent_session_id, sid);
     let log_path = find_antigravity_brain_log(roots, sid);
-
     let mut events = Vec::new();
     let mut pending_fifo_tools: VecDeque<(String, String)> = VecDeque::new();
     let mut tool_names_by_id: HashMap<String, String> = HashMap::new();
@@ -570,13 +552,11 @@ pub fn load_antigravity_subagent_history(
                 .or_else(|| record.get("author"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-
             let is_tool_result = matches!(record_type, "GENERIC" | "TOOL_RESULT")
                 || matches!(source, "GENERIC" | "TOOL" | "tool");
 
             let is_user_or_system = matches!(record_type, "USER_INPUT" | "SYSTEM_MESSAGE")
                 || matches!(source, "USER_EXPLICIT" | "USER" | "user" | "SYSTEM");
-
             let is_model_turn = record_type == "PLANNER_RESPONSE"
                 || (!is_tool_result
                     && !is_user_or_system
@@ -596,9 +576,7 @@ pub fn load_antigravity_subagent_history(
                         .get(&id)
                         .cloned()
                         .unwrap_or_else(|| "tool".to_string());
-
                     pending_fifo_tools.retain(|(pending_id, _)| pending_id != &id);
-
                     Some((id, name))
                 } else {
                     pending_fifo_tools.pop_front()
@@ -659,7 +637,6 @@ pub fn load_antigravity_subagent_history(
                             .get("args")
                             .or_else(|| call.get("arguments"))
                             .map(normalize_ag_tool_args);
-
                         let args_ref = normalized_args.as_ref();
 
                         if name == "send_message"
@@ -677,13 +654,11 @@ pub fn load_antigravity_subagent_history(
                             .map(str::to_string)
                             .unwrap_or_else(|| {
                                 synthetic_tool_seq += 1;
-
                                 format!("ag-sub-tool-{synthetic_tool_seq}")
                             });
 
                         let (tool_kind, title) = infer_tool_kind_and_title(name, args_ref);
                         let locations = extract_tool_locations(args_ref);
-
                         tool_names_by_id.insert(call_id.clone(), name.to_string());
                         pending_fifo_tools.push_back((call_id.clone(), name.to_string()));
 
@@ -701,7 +676,6 @@ pub fn load_antigravity_subagent_history(
 
                 if let Some(text) = extract_ag_model_text(&record) {
                     last_assistant_text = Some(text.clone());
-
                     events.push(TranscriptEvent::AssistantTextDelta(text));
                 }
             }
@@ -715,14 +689,12 @@ pub fn load_antigravity_subagent_history(
     }
 
     let mut summary_patch = descriptor.unwrap_or_else(|| SubagentDelta::new(subagent_id.clone()));
-
     summary_patch.subagent_id = subagent_id.clone();
     summary_patch.has_transcript = Some(true);
 
     if summary_patch.model.is_none() {
         summary_patch.model = observed_model;
     }
-
     if let Some(tokens) = total_tokens {
         summary_patch.tokens = Some(summary_patch.tokens.map_or(tokens, |prev| prev.max(tokens)));
     }
@@ -754,7 +726,6 @@ pub(crate) fn find_antigravity_brain_log(roots: &[PathBuf], id: &str) -> Option<
 
         for filename in ["transcript.jsonl", "transcript_full.jsonl"] {
             let candidate = logs_dir.join(filename);
-
             if candidate.is_file() {
                 return Some(candidate);
             }
@@ -813,14 +784,11 @@ fn parse_antigravity_descriptor(
 
     let label = extract_str_any(obj, &["role", "Role", "label", "name", "title"])
         .or_else(|| spec.and_then(|s| extract_str_any(s, &["role", "Role", "label", "name"])));
-
     let agent_type = extract_str_any(obj, &["typeName", "TypeName", "agentType", "agent_type"])
         .or_else(|| spec.and_then(|s| extract_str_any(s, &["typeName", "TypeName", "agentType"])));
-
     let model = extract_str_any(obj, &["model", "Model"])
         .or_else(|| spec.and_then(|s| extract_str_any(s, &["model", "Model"])))
         .filter(|val| !val.eq_ignore_ascii_case("inherit"));
-
     let prompt = extract_str_any(obj, &["prompt", "Prompt", "brief"])
         .or_else(|| spec.and_then(|s| extract_str_any(s, &["prompt", "Prompt", "brief"])));
 
@@ -843,7 +811,6 @@ fn parse_antigravity_descriptor(
                 }
             })
         });
-
     let is_terminal = status.is_some_and(SubagentStatus::is_terminal);
 
     let started_at_ms = obj
@@ -863,7 +830,6 @@ fn parse_antigravity_descriptor(
 
     let error = extract_str_any(obj, &["error", "errorMessage"])
         .map(|val| truncate_chars(&val, MAX_PREVIEW_CHARS));
-
     let last_message = extract_str_any(obj, &["lastMessage", "summary", "finalMessage"])
         .map(|val| truncate_chars(&val, MAX_PREVIEW_CHARS));
 
@@ -891,11 +857,9 @@ fn enrich_delta_from_subagent_log(roots: &[PathBuf], subagent_id: &str, delta: &
     let Some(log_path) = find_antigravity_brain_log(roots, subagent_id) else {
         return;
     };
-
     let Ok(mut file) = File::open(&log_path) else {
         return;
     };
-
     let Ok(meta) = file.metadata() else {
         return;
     };
@@ -954,7 +918,6 @@ fn enrich_delta_from_subagent_log(roots: &[PathBuf], subagent_id: &str, delta: &
         if raw_line.is_empty() {
             continue;
         }
-
         let Some(rec) = parse_jsonl_bytes(raw_line) else {
             continue;
         };
@@ -985,7 +948,6 @@ fn enrich_delta_from_subagent_log(roots: &[PathBuf], subagent_id: &str, delta: &
         let record_type = rec.get("type").and_then(Value::as_str).unwrap_or("");
         let source = rec.get("source").and_then(Value::as_str).unwrap_or("");
         let rec_status = rec.get("status").and_then(Value::as_str).unwrap_or("");
-
         let is_tool_result =
             matches!(record_type, "GENERIC" | "TOOL_RESULT") || source == "GENERIC";
 
@@ -994,7 +956,6 @@ fn enrich_delta_from_subagent_log(roots: &[PathBuf], subagent_id: &str, delta: &
                 .get("tool_calls")
                 .or_else(|| rec.get("toolCalls"))
                 .and_then(Value::as_array);
-
             let has_tools = tool_calls.is_some_and(|calls| !calls.is_empty());
 
             if let Some(calls) = tool_calls {
@@ -1018,7 +979,6 @@ fn enrich_delta_from_subagent_log(roots: &[PathBuf], subagent_id: &str, delta: &
             }
 
             last_record_running = matches!(rec_status, "RUNNING" | "IN_PROGRESS" | "PENDING");
-
             last_planner_done_without_tools =
                 !has_tools && matches!(rec_status, "DONE" | "COMPLETED" | "");
         } else if is_tool_result {
@@ -1030,7 +990,6 @@ fn enrich_delta_from_subagent_log(roots: &[PathBuf], subagent_id: &str, delta: &
     if delta.model.is_none() {
         delta.model = last_model;
     }
-
     if let Some(tokens) = max_tokens {
         delta.tokens = Some(delta.tokens.map_or(tokens, |prev| prev.max(tokens)));
     }
@@ -1057,7 +1016,6 @@ fn enrich_delta_from_subagent_log(roots: &[PathBuf], subagent_id: &str, delta: &
 
 fn is_antigravity_subagent_tool(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
-
     matches!(
         lower.as_str(),
         "invoke_subagent" | "swarm" | "manage_subagents" | "send_message"
@@ -1074,7 +1032,6 @@ fn extract_conversation_id_from_tool_payload(
     {
         return Some(id);
     }
-
     if let Some(text) = raw_output.and_then(Value::as_str)
         && let Some(id) = scan_conversation_id_in_text(text)
     {
@@ -1113,7 +1070,6 @@ fn scan_conversation_id_in_text(text: &str) -> Option<String> {
         if let Some(idx) = text.find(marker) {
             let rest = &text[idx + marker.len()..];
             let trimmed = rest.trim_start_matches([':', ' ', '"', '\'']);
-
             let token: String = trimmed
                 .chars()
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
@@ -1138,7 +1094,6 @@ fn extract_ag_user_text(record: &Value) -> Option<String> {
 
     if let Some(inner) = extract_xml_tag(raw, "USER_REQUEST") {
         let clean = inner.trim();
-
         if !clean.is_empty() {
             return Some(clean.to_string());
         }
@@ -1149,7 +1104,6 @@ fn extract_ag_user_text(record: &Value) -> Option<String> {
 
         if let Some(idx) = clean.find("content=") {
             let body = clean[idx + "content=".len()..].trim();
-
             if !body.is_empty() {
                 return Some(body.to_string());
             }
@@ -1246,7 +1200,6 @@ fn extract_ag_tokens(record: &Value) -> Option<u64> {
             .or_else(|| usage.get("completion_tokens"))
             .and_then(Value::as_u64)
             .unwrap_or(0);
-
         let sum = input.saturating_add(output);
 
         if sum > 0 {
@@ -1306,7 +1259,6 @@ mod tests {
             .join("parent-conv-1")
             .join(".system_generated")
             .join("subagents");
-
         fs::create_dir_all(&parent_sub_dir).expect("create parent subagents dir");
 
         fs::write(
@@ -1332,7 +1284,6 @@ mod tests {
             .join("child-conv-1")
             .join(".system_generated")
             .join("subagents");
-
         fs::create_dir_all(&child_sub_dir).expect("create grandchild subagents dir");
 
         fs::write(
@@ -1351,7 +1302,6 @@ mod tests {
             .join("child-conv-1")
             .join(".system_generated")
             .join("logs");
-
         fs::create_dir_all(&child_logs).expect("create logs dir");
 
         let jsonl = [
@@ -1381,12 +1331,10 @@ mod tests {
             .to_string(),
         ]
         .join("\n");
-
         fs::write(child_logs.join("transcript.jsonl"), jsonl).unwrap();
 
         let discovered =
             discover_antigravity_brain_subagents(slice::from_ref(&root), "parent-conv-1");
-
         assert_eq!(discovered.len(), 2);
         assert_eq!(discovered[0].subagent_id.as_str(), "child-conv-1");
         assert_eq!(discovered[0].parent_subagent_id, None);
@@ -1455,7 +1403,6 @@ mod tests {
             .join("parent-real-1")
             .join(".system_generated")
             .join("subagents");
-
         fs::create_dir_all(&parent_sub_dir).expect("create subagents dir");
 
         fs::write(
@@ -1479,7 +1426,6 @@ mod tests {
             .join("child-real-1")
             .join(".system_generated")
             .join("logs");
-
         fs::create_dir_all(&child_logs).expect("create child logs dir");
 
         let jsonl = [
@@ -1533,11 +1479,9 @@ mod tests {
             .to_string(),
         ]
         .join("\n");
-
         fs::write(child_logs.join("transcript.jsonl"), jsonl).unwrap();
 
         let ids = discover_antigravity_brain_subagent_ids(slice::from_ref(&root), "parent-real-1");
-
         assert!(ids.contains("child-real-1"));
 
         let discovered =
@@ -1604,9 +1548,7 @@ mod tests {
             "rawInput": { "action": "status" },
             "rawOutput": "{\"conversationId\": \"worker-1\", \"state\": \"waiting\"}"
         });
-
         let observed_swarm = observer.observe_session_update(swarm_status.as_object().unwrap());
-
         assert!(observed_swarm.events.is_empty());
         assert!(observed_swarm.should_scan_brain);
 
@@ -1630,11 +1572,8 @@ mod tests {
         });
 
         let start_out = observer.observe_session_update(kill_start.as_object().unwrap());
-
         assert!(start_out.events.is_empty());
-
         let done_out = observer.observe_session_update(kill_done.as_object().unwrap());
-
         assert_eq!(done_out.events.len(), 1);
         assert!(matches!(
             &done_out.events[0],
@@ -1648,7 +1587,6 @@ mod tests {
     fn read_antigravity_cached_session_title_reads_metadata_and_skips_placeholders() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path().join("antigravity-cli");
-
         fs::create_dir_all(root.join("cache")).expect("create cache dir");
         fs::create_dir_all(root.join("conversations")).expect("create conversations dir");
 

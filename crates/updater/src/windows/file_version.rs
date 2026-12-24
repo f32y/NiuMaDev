@@ -52,7 +52,6 @@ fn read_version_block(path: &[u16]) -> Option<Vec<u8>> {
 
     // SAFETY: `block` has length `size` matching the previous `GetFileVersionInfoSizeW` call.
     let ok = unsafe { GetFileVersionInfoW(path.as_ptr(), 0, size, block.as_mut_ptr().cast()) };
-
     (ok != 0).then_some(block)
 }
 
@@ -69,15 +68,12 @@ fn read_string(block: &[u8], sub_block: &str) -> Option<String> {
 
     // SAFETY: `value` points into `block` and `chars` is the UTF-16 code-unit count for string values.
     let raw = unsafe { slice::from_raw_parts(value.cast::<u16>(), chars as usize) };
-
     let text = raw.strip_suffix(&[0]).unwrap_or(raw);
-
     (!text.is_empty()).then(|| String::from_utf16_lossy(text))
 }
 
 fn query_value(block: &[u8], sub_block: &str) -> Option<(*const c_void, u32)> {
     let wide_sub_block = encode_wide(OsStr::new(sub_block));
-
     let mut value = ptr::null_mut();
     let mut length = 0u32;
 
@@ -114,9 +110,7 @@ mod tests {
 
         let dir = TempDir::new().unwrap();
         let plain = dir.path().join("plain.txt");
-
         fs::write(&plain, b"not a pe file").unwrap();
-
         assert_eq!(version_string(&plain, "InternalVersion"), None);
         assert_eq!(
             version_string(&dir.path().join("missing.dll"), "InternalVersion"),

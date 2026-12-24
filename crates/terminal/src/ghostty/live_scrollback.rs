@@ -60,13 +60,11 @@ impl LiveScrollbackSnapshot {
 
     pub fn row(&self, screen_row: usize) -> Option<&SnapshotRow> {
         let idx = screen_row.checked_sub(self.start_row)?;
-
         self.rows.get(idx).map(Arc::as_ref)
     }
 
     pub fn row_arc(&self, screen_row: usize) -> Option<&Arc<SnapshotRow>> {
         let idx = screen_row.checked_sub(self.start_row)?;
-
         self.rows.get(idx)
     }
 }
@@ -100,26 +98,21 @@ impl Drop for TrackedRowAnchor {
 impl TrackedRowAnchor {
     fn track(terminal: VtTerminal, screen_y: u32) -> Option<Self> {
         let mut raw: VtTrackedGridRef = ptr::null_mut();
-
         let rc =
             unsafe { ghostty_terminal_grid_ref_track(terminal, screen_point(screen_y), &mut raw) };
-
         (rc == VtResultCode::SUCCESS && !raw.is_null()).then_some(Self { raw })
     }
 
     fn set(&mut self, terminal: VtTerminal, screen_y: u32) -> bool {
         let rc =
             unsafe { ghostty_tracked_grid_ref_set(self.raw, terminal, screen_point(screen_y)) };
-
         rc == VtResultCode::SUCCESS
     }
 
     fn screen_row(&self) -> Option<u32> {
         let mut coord = VtPointCoordinate::default();
-
         let rc =
             unsafe { ghostty_tracked_grid_ref_point(self.raw, VtPointTag::SCREEN, &mut coord) };
-
         (rc == VtResultCode::SUCCESS).then_some(coord.y)
     }
 }
@@ -167,9 +160,7 @@ impl LiveScrollbackCache {
         }
 
         self.cached_start = 0;
-
         self.cached_rows.clear();
-
         self.start_anchor = None;
         self.end_anchor = None;
 
@@ -200,7 +191,6 @@ impl LiveScrollbackCache {
 
             return Arc::clone(&self.last_published);
         };
-
         if scrollback_rows == 0 {
             if !self.cached_rows.is_empty()
                 || self.last_published.total_scrollback_rows != 0
@@ -216,12 +206,10 @@ impl LiveScrollbackCache {
             Some(req) if req.start < scrollback_rows && req.start < req.end => {
                 let start = req.start.min(scrollback_rows);
                 let end = req.end.min(scrollback_rows).min(start + MAX_WINDOW_ROWS);
-
                 (start, end)
             }
             _ => {
                 let start = scrollback_rows.saturating_sub(DEFAULT_TAIL_OVERSCAN);
-
                 (start, scrollback_rows)
             }
         };
@@ -233,12 +221,10 @@ impl LiveScrollbackCache {
                 .start_anchor
                 .as_ref()
                 .and_then(TrackedRowAnchor::screen_row);
-
             let valid_end = self
                 .end_anchor
                 .as_ref()
                 .and_then(TrackedRowAnchor::screen_row);
-
             let expected_span = self.cached_rows.len() - 1;
 
             match (valid_start, valid_end) {
@@ -247,7 +233,6 @@ impl LiveScrollbackCache {
                         && (e as usize) < scrollback_rows =>
                 {
                     let next_start = s as usize;
-
                     if next_start != self.cached_start {
                         self.cached_start = next_start;
                         self.epoch = self.epoch.wrapping_add(1);
@@ -282,16 +267,13 @@ impl LiveScrollbackCache {
                 start_row: target_start,
                 rows: Arc::clone(&self.last_published.rows),
             });
-
             self.last_published = Arc::clone(&snapshot);
 
             return snapshot;
         }
 
         let target_len = target_end - target_start;
-
         let mut next_rows: Vec<Arc<SnapshotRow>> = Vec::with_capacity(target_len);
-
         let overlap_start = target_start.max(self.cached_start);
         let overlap_end = target_end.min(cached_end);
         let has_overlap = !self.cached_rows.is_empty() && overlap_start < overlap_end;
@@ -303,7 +285,6 @@ impl LiveScrollbackCache {
 
             let slice_start = overlap_start - self.cached_start;
             let slice_end = overlap_end - self.cached_start;
-
             next_rows.extend(self.cached_rows[slice_start..slice_end].iter().cloned());
 
             for screen_y in overlap_end..target_end {
@@ -319,9 +300,7 @@ impl LiveScrollbackCache {
         self.cached_rows = next_rows;
         self.cols = cols;
         self.palette = *palette;
-
         self.pin_anchors(terminal, target_start, target_end - 1);
-
         let rows_arc: Arc<[Arc<SnapshotRow>]> = Arc::from(self.cached_rows.as_slice());
 
         let snapshot = Arc::new(LiveScrollbackSnapshot {
@@ -331,7 +310,6 @@ impl LiveScrollbackCache {
             start_row: target_start,
             rows: rows_arc,
         });
-
         self.last_published = Arc::clone(&snapshot);
 
         snapshot
@@ -341,7 +319,6 @@ impl LiveScrollbackCache {
         let (Ok(start_u32), Ok(end_u32)) = (u32::try_from(start_y), u32::try_from(end_y)) else {
             self.start_anchor = None;
             self.end_anchor = None;
-
             return;
         };
 

@@ -12,22 +12,17 @@ pub(crate) fn probe_installed_font_families(candidates: &[&str]) -> Option<Vec<b
     // thread-safe and do not require COM apartment initialization.
     unsafe {
         let factory: IDWriteFactory3 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?;
-
         let mut collection: Option<IDWriteFontCollection1> = None;
-
         factory
             .GetSystemFontCollection(false, &mut collection, false)
             .ok()?;
-
         let collection = collection?;
         let font_set = collection.GetFontSet().ok();
-
         let mut results = Vec::with_capacity(candidates.len());
 
         for &candidate in candidates {
             if candidate.starts_with('.') {
                 results.push(true);
-
                 continue;
             }
 
@@ -47,19 +42,16 @@ pub(crate) fn probe_installed_font_families(candidates: &[&str]) -> Option<Vec<b
 
             if matched_font_set {
                 results.push(true);
-
                 continue;
             }
 
             // Fallback to `FindFamilyName` for icon or display families without a regular weight face.
             let mut index = 0u32;
             let mut exists = BOOL::from(false);
-
             let found = collection
                 .FindFamilyName(&family_h, &mut index, &mut exists)
                 .is_ok()
                 && exists.as_bool();
-
             results.push(found);
         }
 

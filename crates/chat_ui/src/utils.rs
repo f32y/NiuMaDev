@@ -14,10 +14,8 @@ pub(crate) fn sync_elapsed_ticker<T: 'static>(
 ) {
     if !should_tick(this) {
         *slot(this) = None;
-
         return;
     }
-
     if slot(this).is_some() {
         return;
     }
@@ -30,12 +28,9 @@ pub(crate) fn sync_elapsed_ticker<T: 'static>(
                 .update(cx, |this, cx| {
                     if !should_tick(this) {
                         *slot(this) = None;
-
                         return false;
                     }
-
                     cx.notify();
-
                     true
                 })
                 .unwrap_or(false);

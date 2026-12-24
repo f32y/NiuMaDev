@@ -9,7 +9,6 @@ use crate::memory::ProcessMemoryEntry;
 fn read_statm_resident_bytes(statm_path: &str) -> Option<u64> {
     let statm = fs::read_to_string(statm_path).ok()?;
     let resident_pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
-
     let page_size = unsafe { sysconf(_SC_PAGESIZE) };
 
     if page_size <= 0 {

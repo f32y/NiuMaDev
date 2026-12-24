@@ -57,7 +57,6 @@ impl RelayHostClient {
         status_tx: watch::Sender<RelayRuntimeStatus>,
     ) -> Result<Self, RemoteTransportError> {
         let ws_origin = to_ws_origin(&relay_url)?;
-
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
         tokio::spawn(async move {
@@ -72,7 +71,6 @@ impl RelayHostClient {
                     status: RemoteRelayStatus::Connecting,
                     last_error: None,
                 });
-
                 let control_url = format!("{ws_origin}/v3/host/{}", host_id.as_str());
 
                 let request = match build_relay_request(&control_url, &access_key, &host_token) {
@@ -82,7 +80,6 @@ impl RelayHostClient {
                             status: RemoteRelayStatus::Error,
                             last_error: Some(err.to_string()),
                         });
-
                         break;
                     }
                 };
@@ -92,12 +89,10 @@ impl RelayHostClient {
                 match connect_result {
                     Ok(Ok((mut ws, _))) => {
                         attempt = 0;
-
                         let _ = status_tx.send(RelayRuntimeStatus {
                             status: RemoteRelayStatus::Connected,
                             last_error: None,
                         });
-
                         let mut waiting_pong = false;
 
                         loop {
@@ -111,7 +106,6 @@ impl RelayHostClient {
                                 changed = shutdown_rx.changed() => {
                                     if changed.is_err() || *shutdown_rx.borrow() {
                                         let _ = ws.close(None).await;
-
                                         return;
                                     }
                                 }
@@ -119,10 +113,8 @@ impl RelayHostClient {
                                 _ = sleep(wait) => {
                                     if waiting_pong {
                                         warn!("relay control pong timed out; reconnecting");
-
                                         break;
                                     }
-
                                     if ws.send(Message::Text(r#"{"t":"ping"}"#.into())).await.is_err() {
                                         break;
                                     }
@@ -163,7 +155,6 @@ impl RelayHostClient {
                                         Some(Ok(Message::Close(_))) | None => break,
                                         Some(Err(err)) => {
                                             warn!(error = %err, "relay control stream error");
-
                                             break;
                                         }
                                         _ => {}
@@ -192,7 +183,6 @@ impl RelayHostClient {
                 }
 
                 let backoff = BACKOFF_SECS[attempt.min(BACKOFF_SECS.len() - 1)];
-
                 attempt = attempt.saturating_add(1);
 
                 tokio::select! {
@@ -265,15 +255,11 @@ fn build_relay_request(
     let mut request = ws_url
         .into_client_request()
         .map_err(|err| RemoteTransportError::Config(format!("invalid relay URL: {err}")))?;
-
     let auth_value = HeaderValue::from_str(&format!("Bearer {access_key}"))
         .map_err(|err| RemoteTransportError::Config(format!("invalid relay access key: {err}")))?;
-
     let host_token_value = HeaderValue::from_str(host_token)
         .map_err(|err| RemoteTransportError::Config(format!("invalid host token: {err}")))?;
-
     request.headers_mut().insert("authorization", auth_value);
-
     request
         .headers_mut()
         .insert("x-host-token", host_token_value);

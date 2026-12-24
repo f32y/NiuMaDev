@@ -93,7 +93,6 @@ impl CompletionPopupState {
     pub fn select_prev(&mut self) {
         if self.items.is_empty() {
             self.selected_index = 0;
-
             return;
         }
 
@@ -107,10 +106,8 @@ impl CompletionPopupState {
     pub fn select_next(&mut self) {
         if self.items.is_empty() {
             self.selected_index = 0;
-
             return;
         }
-
         self.selected_index = (self.selected_index + 1) % self.items.len();
     }
 
@@ -145,7 +142,6 @@ pub fn detect_completion_trigger(text: &str, cursor_byte: usize) -> Option<Compl
 
     let line_start = before.rfind('\n').map_or(0, |idx| idx + 1);
     let mention = find_inline_sigil_trigger(before, line_start, '@');
-
     let skill = find_inline_sigil_trigger(before, line_start, '$').filter(|(_, query)| {
         // Ignore currency values like `$100` so numeric prose never opens the skill popup.
         !query.chars().next().is_some_and(|ch| ch.is_ascii_digit())
@@ -187,7 +183,6 @@ fn find_inline_sigil_trigger(
 
     if rel > 0 {
         let prev_char = line_prefix[..rel].chars().next_back()?;
-
         if !is_inline_sigil_boundary(prev_char) {
             return None;
         }
@@ -287,7 +282,6 @@ pub fn filter_skill_commands(
     limit: usize,
 ) -> Vec<SlashCommand> {
     let indexed = index_skill_commands(skills);
-
     filter_indexed_skill_commands(&indexed, query, limit)
         .into_iter()
         .map(|idx| indexed[idx].command.clone())
@@ -394,7 +388,6 @@ pub fn filter_merged_slash_commands(
     limit: usize,
 ) -> Vec<MergedSlashCommand> {
     let indexed = index_merged_slash_commands(commands.to_vec());
-
     filter_indexed_slash_commands(&indexed, query, limit)
         .into_iter()
         .map(|idx| indexed[idx].entry.clone())
@@ -413,7 +406,6 @@ pub fn render_completion_popup(
     let theme = cx.theme();
     let is_mention = state.trigger.is_mention();
     let is_skill = state.trigger.is_skill();
-
     let command_prefix = if is_skill { '$' } else { '/' };
 
     let heading = if is_mention {
@@ -506,7 +498,6 @@ pub fn render_completion_popup(
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
                     cx.stop_propagation();
-
                     select_cb(idx, window, cx);
                 })
                 .on_hover(move |hovered, window, cx| {
@@ -747,44 +738,30 @@ mod tests {
     fn format_mention_replacement_preserves_inline_token_and_avoids_double_space() {
         let end_text = "inspect @alp";
         let (range, replacement) = format_mention_replacement(end_text, 8..12, "src/alpha.rs");
-
         let mut updated = end_text.to_string();
-
         updated.replace_range(range, &replacement);
-
         assert_eq!(updated, "inspect @src/alpha.rs ");
         assert!(detect_completion_trigger(&updated, updated.len()).is_none());
 
         let middle_text = "Compare @alp and @bet";
         let (range, replacement) = format_mention_replacement(middle_text, 8..12, "src/alpha.rs");
         let cursor_after = range.start + replacement.len();
-
         let mut updated_middle = middle_text.to_string();
-
         updated_middle.replace_range(range, &replacement);
-
         assert_eq!(updated_middle, "Compare @src/alpha.rs and @bet");
         assert!(detect_completion_trigger(&updated_middle, cursor_after).is_none());
 
         let spaced_path_text = "Read @des";
-
         let (range, replacement) =
             format_mention_replacement(spaced_path_text, 5..9, "docs/design notes.md");
-
         let mut updated_spaced = spaced_path_text.to_string();
-
         updated_spaced.replace_range(range, &replacement);
-
         assert_eq!(updated_spaced, "Read @\"docs/design notes.md\" ");
         assert!(detect_completion_trigger(&updated_spaced, updated_spaced.len()).is_none());
-
         let newline_text = "Check @alp\nnext";
         let (range, replacement) = format_mention_replacement(newline_text, 6..10, "src/alpha.rs");
-
         let mut updated_newline = newline_text.to_string();
-
         updated_newline.replace_range(range, &replacement);
-
         assert_eq!(updated_newline, "Check @src/alpha.rs\nnext");
     }
 
@@ -823,22 +800,16 @@ mod tests {
     fn format_skill_replacement_inserts_dollar_token_and_avoids_double_space() {
         let inline = "Run $rev";
         let (range, replacement) = format_skill_replacement(inline, 4..8, "review-pr");
-
         let mut updated = inline.to_string();
-
         updated.replace_range(range, &replacement);
-
         assert_eq!(updated, "Run $review-pr ");
         assert!(detect_completion_trigger(&updated, updated.len()).is_none());
 
         let merged_slash = "/rev on auth";
         let (range, replacement) = format_skill_replacement(merged_slash, 0..4, "/review-pr");
         let cursor_after = range.start + replacement.len();
-
         let mut updated_slash = merged_slash.to_string();
-
         updated_slash.replace_range(range, &replacement);
-
         assert_eq!(updated_slash, "$review-pr on auth");
         assert!(detect_completion_trigger(&updated_slash, cursor_after).is_none());
     }

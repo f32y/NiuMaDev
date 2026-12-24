@@ -73,7 +73,6 @@ fn map_bot_row(row: &Row<'_>) -> SqliteResult<BotRecord> {
         Ok(value) => value,
         Err(error) => {
             warn!(bot_id = %id, %error, "ignoring corrupted bots.config_json");
-
             json!({})
         }
     };
@@ -123,7 +122,6 @@ fn map_bot_item_row(row: &Row<'_>) -> SqliteResult<BotItemRecord> {
             Ok(parsed) => Some(parsed),
             Err(error) => {
                 warn!(item_id = %id, %error, "ignoring corrupted bot_items.question_json");
-
                 None
             }
         });
@@ -164,7 +162,6 @@ fn map_bot_item_event_row(row: &Row<'_>) -> SqliteResult<BotItemEventRecord> {
         Ok(value) => value,
         Err(error) => {
             warn!(event_id = id, %error, "ignoring corrupted bot_item_events.payload_json");
-
             json!({})
         }
     };
@@ -200,7 +197,6 @@ fn map_bot_automation_row(row: &Row<'_>) -> SqliteResult<BotAutomationRecord> {
         Ok(value) => value,
         Err(error) => {
             warn!(automation_id = %id, %error, "failed to parse bot_automations.schedule_json");
-
             BotAutomationSchedule::Cron {
                 expression: String::new(),
             }
@@ -211,7 +207,6 @@ fn map_bot_automation_row(row: &Row<'_>) -> SqliteResult<BotAutomationRecord> {
         Ok(value) => value,
         Err(error) => {
             warn!(automation_id = %id, %error, "failed to parse bot_automations.target_mode_json");
-
             BotAutomationTargetMode::NewChat
         }
     };
@@ -221,7 +216,6 @@ fn map_bot_automation_row(row: &Row<'_>) -> SqliteResult<BotAutomationRecord> {
             Ok(value) => Some(value),
             Err(error) => {
                 warn!(automation_id = %id, %error, "ignoring corrupted bot_automations.precheck_json");
-
                 None
             }
         }
@@ -266,7 +260,6 @@ fn map_bot_automation_run_row(row: &Row<'_>) -> SqliteResult<BotAutomationRunRec
             Ok(value) => Some(value),
             Err(error) => {
                 warn!(run_id = %id, %error, "ignoring corrupted bot_automation_runs.precheck_json");
-
                 None
             }
         }
@@ -324,11 +317,8 @@ impl DbRead<'_> {
              FROM bots
              ORDER BY sort_order ASC, created_at_ms ASC"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         let rows = statement.query_map([], map_bot_row)?;
-
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
     }
@@ -339,9 +329,7 @@ impl DbRead<'_> {
              FROM bots
              WHERE id = ?1"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         statement
             .query_row([bot_id.as_str()], map_bot_row)
             .optional()
@@ -354,9 +342,7 @@ impl DbRead<'_> {
              FROM bots
              WHERE slug = ?1"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         statement
             .query_row([slug], map_bot_row)
             .optional()
@@ -372,9 +358,7 @@ impl DbRead<'_> {
              FROM bots
              WHERE workspace_id = ?1"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         statement
             .query_row([workspace_id.as_str()], map_bot_row)
             .optional()
@@ -402,7 +386,6 @@ impl DbRead<'_> {
                      ORDER BY updated_at_ms DESC, number DESC
                      LIMIT ?3"
                 );
-
                 let mut statement = self.raw().prepare_cached(&sql)?;
 
                 let rows = statement.query_map(
@@ -425,9 +408,7 @@ impl DbRead<'_> {
                      ORDER BY updated_at_ms DESC, number DESC
                      LIMIT ?2"
                 );
-
                 let mut statement = self.raw().prepare_cached(&sql)?;
-
                 let rows = statement.query_map(
                     params![bot_id.as_str(), limit_i64.unwrap_or(i64::MAX)],
                     map_bot_item_row,
@@ -444,9 +425,7 @@ impl DbRead<'_> {
                      ORDER BY updated_at_ms DESC, number DESC
                      LIMIT ?2"
                 );
-
                 let mut statement = self.raw().prepare_cached(&sql)?;
-
                 let rows = statement.query_map(
                     params![status.as_str(), limit_i64.unwrap_or(i64::MAX)],
                     map_bot_item_row,
@@ -462,12 +441,9 @@ impl DbRead<'_> {
                      ORDER BY updated_at_ms DESC, number DESC
                      LIMIT ?1"
                 );
-
                 let mut statement = self.raw().prepare_cached(&sql)?;
-
                 let rows = statement
                     .query_map(params![limit_i64.unwrap_or(i64::MAX)], map_bot_item_row)?;
-
                 rows.collect::<Result<Vec<_>, _>>()
                     .map_err(StorageError::from)
             }
@@ -480,9 +456,7 @@ impl DbRead<'_> {
              FROM bot_items
              WHERE id = ?1"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         statement
             .query_row([item_id.as_str()], map_bot_item_row)
             .optional()
@@ -499,7 +473,6 @@ impl DbRead<'_> {
              FROM bot_items
              WHERE bot_id = ?1 AND number = ?2"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
 
         statement
@@ -527,12 +500,9 @@ impl DbRead<'_> {
         let limit_i64 = limit
             .map(|value| value.min(i64::MAX as usize) as i64)
             .unwrap_or(i64::MAX);
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         let rows =
             statement.query_map(params![item_id.as_str(), limit_i64], map_bot_item_event_row)?;
-
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
     }
@@ -549,7 +519,6 @@ impl DbRead<'_> {
         let rows = statement.query_map([], |row| {
             let bot_id: String = row.get(0)?;
             let count: i64 = row.get(1)?;
-
             Ok((
                 BotId::from(bot_id),
                 u32::try_from(count).unwrap_or(u32::MAX),
@@ -560,7 +529,6 @@ impl DbRead<'_> {
 
         for row in rows {
             let (bot_id, count) = row?;
-
             counts.insert(bot_id, count);
         }
 
@@ -582,11 +550,8 @@ impl DbRead<'_> {
                  WHERE bot_id = ?1
                  ORDER BY created_at_ms DESC"
             );
-
             let mut statement = self.raw().prepare_cached(&sql)?;
-
             let rows = statement.query_map([bot_id.as_str()], map_bot_automation_row)?;
-
             return rows
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(StorageError::from);
@@ -597,11 +562,8 @@ impl DbRead<'_> {
              FROM bot_automations
              ORDER BY created_at_ms DESC"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         let rows = statement.query_map([], map_bot_automation_row)?;
-
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
     }
@@ -616,11 +578,8 @@ impl DbRead<'_> {
              WHERE enabled = 1 AND next_run_at_ms IS NOT NULL AND next_run_at_ms <= ?1
              ORDER BY next_run_at_ms ASC, created_at_ms ASC"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         let rows = statement.query_map([u64_to_i64(now_ms)], map_bot_automation_row)?;
-
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
     }
@@ -634,9 +593,7 @@ impl DbRead<'_> {
              FROM bot_automations
              WHERE id = ?1"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         statement
             .query_row([automation_id.as_str()], map_bot_automation_row)
             .optional()
@@ -655,9 +612,7 @@ impl DbRead<'_> {
              ORDER BY created_at_ms DESC
              LIMIT ?2"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         let rows = statement.query_map(
             params![automation_id.as_str(), limit.min(i64::MAX as usize) as i64],
             map_bot_automation_run_row,
@@ -682,9 +637,7 @@ impl DbRead<'_> {
                  ORDER BY created_at_ms DESC
                  LIMIT ?2"
             );
-
             let mut statement = self.raw().prepare_cached(&sql)?;
-
             let rows = statement.query_map(
                 params![bot_id.as_str(), limit_i64],
                 map_bot_automation_run_row,
@@ -701,11 +654,8 @@ impl DbRead<'_> {
              ORDER BY created_at_ms DESC
              LIMIT ?1"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         let rows = statement.query_map([limit_i64], map_bot_automation_run_row)?;
-
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
     }
@@ -719,11 +669,8 @@ impl DbRead<'_> {
              WHERE status IN ('pending', 'prechecking', 'running')
              ORDER BY created_at_ms ASC"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         let rows = statement.query_map([], map_bot_automation_run_row)?;
-
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
     }
@@ -737,9 +684,7 @@ impl DbRead<'_> {
              FROM bot_automation_runs
              WHERE id = ?1"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         statement
             .query_row([run_id.as_str()], map_bot_automation_run_row)
             .optional()
@@ -762,9 +707,7 @@ impl DbRead<'_> {
              ORDER BY id DESC
              LIMIT ?2"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         let rows = statement.query_map(
             params![bot_id.as_str(), limit.min(i64::MAX as usize) as i64],
             map_bot_memory_history_row,
@@ -783,9 +726,7 @@ impl DbRead<'_> {
              FROM bot_memory_history
              WHERE id = ?1"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         statement
             .query_row([entry_id], map_bot_memory_history_row)
             .optional()
@@ -809,7 +750,6 @@ impl DbWrite<'_> {
                 "bot home workspace must have workspace_type = bot_home".to_string(),
             ));
         }
-
         if home_workspace.id != bot.workspace_id {
             return Err(StorageError::InvalidInput(
                 "bot.workspace_id must match home_workspace.id".to_string(),
@@ -819,7 +759,6 @@ impl DbWrite<'_> {
         self.transaction(|tx| {
             tx.upsert_workspace(home_workspace, None)?;
             tx.insert_bot(bot)?;
-
             Ok(())
         })
     }
@@ -869,7 +808,6 @@ impl DbWrite<'_> {
                 .read()
                 .get_bot(bot_id)?
                 .ok_or_else(|| StorageError::NotFound(format!("bot `{bot_id}` not found")))?;
-
             let name_changed = patch
                 .name
                 .as_ref()
@@ -878,17 +816,14 @@ impl DbWrite<'_> {
             if let Some(name) = patch.name {
                 bot.name = name;
             }
-
             if let Some(provider_id) = patch.provider_id {
                 bot.provider_id = provider_id;
             }
 
             patch.model_override.apply_to(&mut bot.model_override);
-
             patch
                 .thought_level_override
                 .apply_to(&mut bot.thought_level_override);
-
             patch.permission_mode.apply_to(&mut bot.permission_mode);
             patch.avatar_emoji.apply_to(&mut bot.avatar_emoji);
             patch.avatar_color.apply_to(&mut bot.avatar_color);
@@ -897,21 +832,17 @@ impl DbWrite<'_> {
             if let Some(first_run) = patch.first_run {
                 bot.first_run = first_run;
             }
-
             if let Some(paused) = patch.paused {
                 bot.paused = paused;
             }
-
             if let Some(sort_order) = patch.sort_order {
                 bot.sort_order = sort_order;
             }
-
             if let Some(config) = patch.config {
                 bot.config = config;
             }
 
             bot.updated_at_ms = updated_at_ms;
-
             let config_json = serde_json::to_string(&bot.config)?;
 
             let mut statement = tx.raw().prepare_cached(
@@ -971,7 +902,6 @@ impl DbWrite<'_> {
         let Some(bot) = self.read().get_bot(bot_id)? else {
             return Ok(Vec::new());
         };
-
         self.delete_workspace(&bot.workspace_id)
     }
 
@@ -996,7 +926,6 @@ impl DbWrite<'_> {
                 let mut statement = tx.raw().prepare_cached(
                     "SELECT COALESCE(MAX(number), 0) + 1 FROM bot_items WHERE bot_id = ?1",
                 )?;
-
                 statement.query_row([input.bot_id.as_str()], |row| row.get(0))?
             };
 
@@ -1095,7 +1024,6 @@ impl DbWrite<'_> {
 
             let actor = input.actor_type.unwrap_or(BotActorType::Bot);
             let prev_status = item.status;
-
             let mut mutated = false;
 
             if let Some(title) = input.title {
@@ -1106,7 +1034,6 @@ impl DbWrite<'_> {
                         "bot item title cannot be empty".to_string(),
                     ));
                 }
-
                 if trimmed != item.title {
                     item.title = trimmed;
                     mutated = true;
@@ -1131,14 +1058,12 @@ impl DbWrite<'_> {
 
             if let Some(status) = input.status {
                 item.status = status;
-
                 if status != prev_status {
                     mutated = true;
                 }
             }
 
             let mut next_wait_note = item.wait_note.clone();
-
             input.wait_note.apply_to(&mut next_wait_note);
 
             if next_wait_note != item.wait_note {
@@ -1152,7 +1077,6 @@ impl DbWrite<'_> {
             };
 
             let mut next_question = item.question.clone();
-
             input.question.apply_to(&mut next_question);
 
             if next_question != item.question {
@@ -1166,7 +1090,6 @@ impl DbWrite<'_> {
                 if !item.links.contains(&link) {
                     item.links.push(link.clone());
                     added_links.push(link);
-
                     mutated = true;
                 }
             }
@@ -1179,7 +1102,6 @@ impl DbWrite<'_> {
             if comment_text.is_some() {
                 mutated = true;
             }
-
             if !mutated {
                 return Ok(item);
             }
@@ -1326,12 +1248,10 @@ impl DbWrite<'_> {
                 answered_text: None,
                 answered_at_ms: None,
             });
-
             question.answered_text = Some(trimmed.clone());
             question.answered_at_ms = Some(now_ms);
 
             let prev_status = item.status;
-
             item.question = Some(question);
             item.status = BotItemStatus::Working;
             item.version = item.version.saturating_add(1);
@@ -1389,7 +1309,6 @@ impl DbWrite<'_> {
         created_at_ms: u64,
     ) -> Result<i64, StorageError> {
         let payload_json = serde_json::to_string(payload)?;
-
         let mut statement = self.raw().prepare_cached(
             "INSERT INTO bot_item_events (item_id, event_type, actor_type, payload_json, created_at_ms)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1482,11 +1401,9 @@ impl DbWrite<'_> {
             if let Some(name) = patch.name {
                 record.name = name;
             }
-
             if let Some(prompt) = patch.prompt {
                 record.prompt = prompt;
             }
-
             if let Some(schedule) = patch.schedule {
                 record.schedule = schedule;
             }
@@ -1502,20 +1419,16 @@ impl DbWrite<'_> {
             if let Some(enabled) = patch.enabled {
                 record.enabled = enabled;
             }
-
             if let Some(once) = patch.once {
                 record.once = once;
             }
-
             if let Some(missed_run_grace_ms) = patch.missed_run_grace_ms {
                 record.missed_run_grace_ms = missed_run_grace_ms;
             }
 
             patch.next_run_at_ms.apply_to(&mut record.next_run_at_ms);
             patch.last_run_at_ms.apply_to(&mut record.last_run_at_ms);
-
             record.updated_at_ms = updated_at_ms;
-
             tx.upsert_bot_automation(&record)?;
 
             Ok(record)
@@ -1529,9 +1442,7 @@ impl DbWrite<'_> {
         let mut statement = self
             .raw()
             .prepare_cached("DELETE FROM bot_automations WHERE id = ?1")?;
-
         let deleted = statement.execute([automation_id.as_str()])?;
-
         Ok(deleted > 0)
     }
 

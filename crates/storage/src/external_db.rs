@@ -48,7 +48,6 @@ pub fn read_antigravity_summaries_db(
     ) else {
         return Vec::new();
     };
-
     let Ok(rows) = stmt.query_map([], |row| {
         Ok(AntigravitySummaryRow {
             conversation_id: row.get(0)?,

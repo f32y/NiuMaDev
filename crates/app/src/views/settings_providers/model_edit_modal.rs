@@ -126,7 +126,6 @@ impl ProvidersSettingsPanel {
 
         let custom_value_input =
             cx.new(|cx| TextInputView::new(cx).rounded_rect().placeholder(value_ph));
-
         let custom_label_input =
             cx.new(|cx| TextInputView::new(cx).rounded_rect().placeholder(label_ph));
 
@@ -135,7 +134,6 @@ impl ProvidersSettingsPanel {
             TextInputEvent::Submit(_) => this.save_model_edit_modal(cx),
             TextInputEvent::Escape => {
                 this.submodal = None;
-
                 cx.notify();
             }
         });
@@ -145,7 +143,6 @@ impl ProvidersSettingsPanel {
             TextInputEvent::Submit(_) => this.save_model_edit_modal(cx),
             TextInputEvent::Escape => {
                 this.submodal = None;
-
                 cx.notify();
             }
         });
@@ -156,13 +153,11 @@ impl ProvidersSettingsPanel {
                     if let Some(ProvidersSubmodal::EditModel(dialog)) = &mut this.submodal {
                         dialog.custom_add_error = None;
                     }
-
                     cx.notify();
                 }
                 TextInputEvent::Submit(_) => this.add_model_edit_custom_level(cx),
                 TextInputEvent::Escape => {
                     this.submodal = None;
-
                     cx.notify();
                 }
             });
@@ -173,7 +168,6 @@ impl ProvidersSettingsPanel {
                 TextInputEvent::Submit(_) => this.add_model_edit_custom_level(cx),
                 TextInputEvent::Escape => {
                     this.submodal = None;
-
                     cx.notify();
                 }
             });
@@ -217,9 +211,7 @@ impl ProvidersSettingsPanel {
             .any(|existing| existing.value.eq_ignore_ascii_case(&raw_value))
         {
             dialog.custom_add_error = Some(tr!(cx, "providers_page.thought_custom_duplicate"));
-
             cx.notify();
-
             return;
         }
 
@@ -230,15 +222,12 @@ impl ProvidersSettingsPanel {
         });
 
         dialog.custom_add_error = None;
-
         dialog.custom_value_input.update(cx, |input, cx| {
             input.set_value("", cx);
         });
-
         dialog.custom_label_input.update(cx, |input, cx| {
             input.set_value("", cx);
         });
-
         cx.notify();
     }
 
@@ -303,7 +292,6 @@ impl ProvidersSettingsPanel {
         else {
             return;
         };
-
         if slug.is_empty() {
             return;
         }
@@ -354,7 +342,6 @@ impl ProvidersSettingsPanel {
         }
 
         self.submodal = None;
-
         self.save_discrete_provider_change(cx);
     }
 
@@ -366,10 +353,8 @@ impl ProvidersSettingsPanel {
         let theme = cx.theme();
         let is_editing = dialog.editing_slug.is_some();
         let slug_valid = !dialog.slug_input.read(cx).text().trim().is_empty();
-
         let custom_levels_valid = dialog.thought_mode != ModelThoughtPolicyMode::Custom
             || !dialog.custom_levels.is_empty();
-
         let can_save = slug_valid && custom_levels_valid;
         let entity_close = cx.entity().clone();
 
@@ -490,7 +475,6 @@ impl ProvidersSettingsPanel {
                         .custom_levels
                         .iter()
                         .any(|item| item.value.eq_ignore_ascii_case(std_level.value));
-
                     let val_str = std_level.value.to_string();
 
                     std_chips = std_chips.child(
@@ -552,7 +536,6 @@ impl ProvidersSettingsPanel {
                                     }
 
                                     dialog.custom_add_error = None;
-
                                     cx.notify();
                                 }
                             }))
@@ -577,7 +560,6 @@ impl ProvidersSettingsPanel {
                                 {
                                     dialog.custom_levels = dialog.discovered_efforts.clone();
                                     dialog.custom_add_error = None;
-
                                     cx.notify();
                                 }
                             },
@@ -619,7 +601,6 @@ impl ProvidersSettingsPanel {
                             },
                         )),
                     );
-
                 thought_section = thought_section.child(quick_row).child(add_row);
 
                 if let Some(error_msg) = &dialog.custom_add_error {
@@ -719,7 +700,6 @@ impl ProvidersSettingsPanel {
                                                     && idx < dialog.custom_levels.len()
                                                 {
                                                     dialog.custom_levels.swap(idx, idx - 1);
-
                                                     cx.notify();
                                                 }
                                             }),
@@ -739,7 +719,6 @@ impl ProvidersSettingsPanel {
                                                     && idx + 1 < dialog.custom_levels.len()
                                                 {
                                                     dialog.custom_levels.swap(idx, idx + 1);
-
                                                     cx.notify();
                                                 }
                                             }),
@@ -806,7 +785,6 @@ impl ProvidersSettingsPanel {
 
         if dialog.thought_mode != ModelThoughtPolicyMode::Disabled {
             let mut default_values: Vec<Option<String>> = vec![None];
-
             let mut default_options: Vec<SelectOption> = vec![SelectOption::new(tr!(
                 cx,
                 "providers_page.model_default_effort_inherit"
@@ -884,7 +862,6 @@ impl ProvidersSettingsPanel {
                                 && dialog.default_level_select_open != open
                             {
                                 dialog.default_level_select_open = open;
-
                                 cx.notify();
                             }
                         }))
@@ -918,7 +895,6 @@ impl ProvidersSettingsPanel {
                             .ghost()
                             .on_click(cx.listener(|this, _event, _window, cx| {
                                 this.submodal = None;
-
                                 cx.notify();
                             })),
                     )
@@ -935,7 +911,6 @@ impl ProvidersSettingsPanel {
             .on_close(move |_window, cx| {
                 entity_close.update(cx, |this, cx| {
                     this.submodal = None;
-
                     cx.notify();
                 });
             })

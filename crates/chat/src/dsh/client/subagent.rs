@@ -34,7 +34,6 @@ use crate::time::now_ms;
 
 pub(super) fn is_dsh_subagent_tool_name(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
-
     matches!(
         lower.as_str(),
         "subagent" | "subagent_fork" | "spawn_subagent"
@@ -82,7 +81,6 @@ pub(super) fn schedule_subagent_discovery(
     if guard.closed || guard.active_session_id.is_none() {
         return;
     }
-
     if let Some(existing) = guard.discovery_task.take() {
         existing.abort();
     }
@@ -96,18 +94,15 @@ pub(super) fn schedule_subagent_discovery(
 
         let root_session_id = {
             let guard = st.lock();
-
             if guard.closed {
                 return;
             }
-
             guard.active_session_id.clone()
         };
 
         let Some(root_sid) = root_session_id else {
             return;
         };
-
         let Ok(response) = srv.call("session/list", json!({ "request": {} })).await else {
             return;
         };
@@ -117,7 +112,6 @@ pub(super) fn schedule_subagent_discovery(
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-
         let discovered = discover_dsh_subagent_tree(&root_sid, &items);
 
         for entry in discovered {
@@ -138,7 +132,6 @@ pub(super) fn schedule_subagent_discovery(
                     .count();
 
                 let child = guard.child_sessions.entry(child_id.clone()).or_default();
-
                 child.parent_session_id = Some(entry.parent_session_id.clone());
 
                 is_active
@@ -147,7 +140,6 @@ pub(super) fn schedule_subagent_discovery(
             };
 
             srv.register_child_session(child_id.clone(), subscriber_id);
-
             let _ = tx.send(ClientEvent::SubagentUpserted(entry.delta));
 
             if should_follow {
@@ -161,7 +153,6 @@ pub(super) fn schedule_subagent_discovery(
             }
         }
     });
-
     guard.discovery_task = Some(handle);
 }
 
@@ -180,11 +171,9 @@ pub(super) fn discover_dsh_subagent_tree(
         let Some(obj) = item.as_object() else {
             continue;
         };
-
         if obj.get("origin").and_then(Value::as_str) != Some("subagent") {
             continue;
         }
-
         let Some(parent_id) = obj
             .get("parentSessionId")
             .or_else(|| obj.get("parentId"))
@@ -205,7 +194,6 @@ pub(super) fn discover_dsh_subagent_tree(
     let mut out = Vec::new();
     let mut visited: HashSet<String> = HashSet::new();
     let mut queue: VecDeque<(String, usize)> = VecDeque::new();
-
     visited.insert(root_session_id.to_string());
     queue.push_back((root_session_id.to_string(), 0));
 
@@ -213,7 +201,6 @@ pub(super) fn discover_dsh_subagent_tree(
         if depth >= MAX_DSH_SUBAGENT_DEPTH || out.len() >= MAX_DSH_SUBAGENTS {
             break;
         }
-
         let Some(children) = children_by_parent.get(&current_parent) else {
             continue;
         };
@@ -222,7 +209,6 @@ pub(super) fn discover_dsh_subagent_tree(
             if out.len() >= MAX_DSH_SUBAGENTS {
                 break;
             }
-
             let Some(sid) = obj
                 .get("sessionId")
                 .and_then(Value::as_str)
@@ -231,7 +217,6 @@ pub(super) fn discover_dsh_subagent_tree(
             else {
                 continue;
             };
-
             if !visited.insert(sid.to_string()) {
                 continue;
             }
@@ -262,7 +247,6 @@ pub(super) fn discover_dsh_subagent_tree(
                 .and_then(Value::as_str)
                 .and_then(map_dsh_session_status)
                 .or(Some(SubagentStatus::Completed));
-
             let is_terminal = status.is_some_and(SubagentStatus::is_terminal);
             let started_at_ms = obj.get("createdAt").and_then(Value::as_u64);
 
@@ -359,7 +343,6 @@ pub(super) fn spawn_child_follow_stream(
                     .child_sessions
                     .get_mut(&self.session_id)
                     .and_then(|child| child.follow.take());
-
                 drop(removed);
             }
         }
@@ -397,7 +380,6 @@ pub(super) fn spawn_child_follow_stream(
                 .and_then(|child| child.follow.as_mut())
             {
                 entry.stream = Some(stream_handle);
-
                 None
             } else {
                 Some(stream_handle)
@@ -406,13 +388,11 @@ pub(super) fn spawn_child_follow_stream(
 
         if let Some(handle) = rejected_handle {
             handle.cancel();
-
             return;
         }
 
         let mut stream_tracker = DshAssistantStreamTracker::default();
         let mut child_tool_names: HashMap<String, String> = HashMap::new();
-
         let subagent_id = SubagentId::from(sid_clone.as_str());
 
         while let Some(ev) = stream_rx.recv().await {
@@ -449,9 +429,7 @@ pub(super) fn spawn_child_follow_stream(
                                 active_attempt.get("stream").and_then(Value::as_array)
                         {
                             let updates = extract_assistant_stream_record_updates(active_stream);
-
                             stream_tracker.adopt_snapshot_attempt(active_attempt, &updates);
-
                             let target = TranscriptTarget::Subagent {
                                 subagent_id: &subagent_id,
                                 parent_subagent_id: parent_subagent_id.as_ref(),
@@ -532,7 +510,6 @@ pub(super) fn spawn_child_follow_stream(
             .and_then(|child| child.follow.as_mut())
         {
             entry.task = Some(task);
-
             return;
         } else {
             false
@@ -573,7 +550,6 @@ pub(super) fn handle_child_session_event(
         }
         "turn/end" => {
             let reason = data.and_then(|d| d.get("reason"));
-
             let kind = reason
                 .and_then(|r| r.get("kind"))
                 .and_then(Value::as_str)
@@ -626,9 +602,7 @@ pub(super) fn handle_child_session_event(
         }
         "assistant/message" => {
             let already_streamed = stream_tracker.take_streamed_coverage_for_message(event);
-
             let mut text_parts = Vec::new();
-
             let target = TranscriptTarget::Subagent {
                 subagent_id,
                 parent_subagent_id: parent_subagent_id.as_ref(),
@@ -648,7 +622,6 @@ pub(super) fn handle_child_session_event(
                         .total_input_tokens
                         .unwrap_or(0)
                         .saturating_add(sample.output_tokens.unwrap_or(0));
-
                     (total > 0).then_some(total)
                 });
 
@@ -668,7 +641,6 @@ pub(super) fn handle_child_session_event(
         "tool/call" => {
             if let Some(parsed) = parse_dsh_tool_call_data(data) {
                 let is_subagent_tool = is_dsh_subagent_tool_name(&parsed.name);
-
                 tool_names.insert(parsed.call_id.clone(), parsed.name.clone());
                 state.lock().cache_tool_call(parsed.clone());
 
@@ -736,7 +708,6 @@ pub(super) fn handle_child_projection_update(
         }
         "title" | "sessionTitle" | "summary" => {
             let mut map = Map::new();
-
             map.insert(key.to_string(), value.clone());
 
             if let Some(title) = extract_dsh_session_title(&Value::Object(map)) {
@@ -809,7 +780,6 @@ pub(super) fn normalize_dsh_subagent_history(
 
     let label =
         projections.and_then(|vals| extract_dsh_session_title(&Value::Object(vals.clone())));
-
     let model_sel = projections
         .and_then(|vals| vals.get("modelSelection"))
         .and_then(parse_dsh_model_selection);
@@ -847,7 +817,6 @@ pub(super) fn extract_dsh_user_message(
     match content {
         Value::String(text) => {
             let trimmed = text.trim();
-
             (!trimmed.is_empty()).then(|| (trimmed.to_string(), Vec::new()))
         }
         Value::Array(blocks) => {
@@ -917,7 +886,6 @@ mod subagent_tests {
                 "status": "running"
             }),
         ];
-
         let discovered = discover_dsh_subagent_tree("root-1", &items);
 
         assert_eq!(discovered.len(), 2);
@@ -962,7 +930,6 @@ mod subagent_tests {
         ];
 
         let mut projections = Map::new();
-
         projections.insert("title".to_string(), json!("Code Searcher"));
 
         let history = normalize_dsh_subagent_history(
@@ -1121,7 +1088,6 @@ mod subagent_tests {
                 }
             }
         });
-
         let coverage = tracker.take_streamed_coverage_for_message(durable.as_object().unwrap());
 
         assert!(coverage.thought);
@@ -1177,7 +1143,6 @@ mod subagent_tests {
                 delta: "Resumed answer".to_string(),
             },
         ];
-
         tracker.adopt_snapshot_attempt(active_attempt.as_object().unwrap(), &snapshot_updates);
 
         let durable = json!({
@@ -1195,9 +1160,7 @@ mod subagent_tests {
                 }
             }
         });
-
         let coverage = tracker.take_streamed_coverage_for_message(durable.as_object().unwrap());
-
         assert!(coverage.thought && coverage.text);
 
         // A subsequent unstreamed durable message in another step must still emit.
@@ -1213,10 +1176,8 @@ mod subagent_tests {
                 }
             }
         });
-
         let fallback_cov =
             tracker.take_streamed_coverage_for_message(unstreamed.as_object().unwrap());
-
         assert_eq!(fallback_cov, StreamedMessageCoverage::default());
     }
 
@@ -1232,7 +1193,6 @@ mod subagent_tests {
             "turn": 3,
             "step": 1
         });
-
         tracker.accept_stream_frame(start.as_object().unwrap());
 
         let durable = json!({
@@ -1247,9 +1207,7 @@ mod subagent_tests {
                 }
             }
         });
-
         let coverage = tracker.take_streamed_coverage_for_message(durable.as_object().unwrap());
-
         assert_eq!(coverage, StreamedMessageCoverage::default());
     }
 }

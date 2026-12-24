@@ -18,9 +18,7 @@ pub fn fnv_mix(state: &mut u64, bytes: &[u8]) {
 /// Computes a 64-bit FNV-1a hash of `bytes`.
 pub fn fnv_hash(bytes: &[u8]) -> u64 {
     let mut state = FNV_OFFSET_BASIS;
-
     fnv_mix(&mut state, bytes);
-
     state
 }
 
@@ -94,7 +92,6 @@ pub fn format_integer_grouped(value: u64) -> String {
         if idx > 0 && (len - idx).is_multiple_of(3) {
             out.push(',');
         }
-
         out.push(ch);
     }
 
@@ -121,7 +118,6 @@ pub fn format_elapsed_duration_ms(duration_ms: u64) -> String {
     } else {
         let hours = secs / 3600;
         let mins = (secs % 3600) / 60;
-
         format!("{hours}h {mins}m")
     }
 }
@@ -148,12 +144,10 @@ pub fn collapse_whitespace(text: &str) -> String {
         if ch.is_whitespace() {
             if !last_was_space {
                 output.push(' ');
-
                 last_was_space = true;
             }
         } else {
             output.push(ch);
-
             last_was_space = false;
         }
     }
@@ -181,9 +175,7 @@ pub fn collapse_whitespace_truncated(text: &str, max_chars: usize) -> String {
                 if char_count >= max_chars {
                     break;
                 }
-
                 output.push(' ');
-
                 char_count += 1;
                 last_was_space = true;
             }
@@ -191,9 +183,7 @@ pub fn collapse_whitespace_truncated(text: &str, max_chars: usize) -> String {
             if char_count >= max_chars {
                 break;
             }
-
             output.push(ch);
-
             char_count += 1;
             last_was_space = false;
         }
@@ -228,14 +218,12 @@ pub fn truncate_chars_bounded(text: &str, max_chars: usize) -> String {
     if char_prefix_if_exceeds(text, max_chars).is_none() {
         return text.to_string();
     }
-
     if max_chars == 0 {
         return String::new();
     }
 
     let keep = max_chars.saturating_sub(1);
     let prefix = char_prefix_if_exceeds(text, keep).unwrap_or(text);
-
     format!("{}…", prefix.trim_end())
 }
 

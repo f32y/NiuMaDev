@@ -52,11 +52,9 @@ impl ChatRuntime {
             if source_active.is_live() && source_active.phase().is_working() {
                 return false;
             }
-
             if source_active.external_chat_id().as_str() != pending.source_external_chat_id {
                 return false;
             }
-
             if source_active.last_item_id().as_deref() != pending.source_last_item_id.as_deref() {
                 return false;
             }
@@ -71,7 +69,6 @@ impl ChatRuntime {
                 let Some(source_record) = db.get_chat(&source_chat_id)? else {
                     return Ok(false);
                 };
-
                 if source_record.external_chat_id.as_str() != expected_ext_id {
                     return Ok(false);
                 }
@@ -95,7 +92,6 @@ impl ChatRuntime {
             && source_active.is_live()
         {
             source_working = source_active.phase().is_working();
-
             source_active.checkpoint_to_storage().await;
         }
 
@@ -107,9 +103,7 @@ impl ChatRuntime {
                 let Some(record) = db.get_chat(&source_id_read)? else {
                     return Ok(None);
                 };
-
                 let tail = db.get_transcript_tail(&source_id_read, 1)?;
-
                 Ok(Some((record, tail.total_items)))
             })
             .await?
@@ -121,10 +115,8 @@ impl ChatRuntime {
             })?;
 
         let new_chat_id = ChatId::from(Uuid::new_v4().to_string());
-
         let forked_bot_session =
             forked_bot_session_meta(source_record.backend_meta.bot_session.as_ref());
-
         let bot_context = forked_bot_session.as_ref().map(BotMcpContext::from);
 
         let (client, events_rx, init_outcome, additional_dirs, merged_mcp) = self
@@ -194,7 +186,6 @@ impl ChatRuntime {
             Ok(pair) => pair,
             Err(error) => {
                 self.abort_client_setup(&client, &new_chat_id, None).await;
-
                 return Err(error);
             }
         };
@@ -269,7 +260,6 @@ impl ChatRuntime {
                 }
 
                 db.fork_chat_record(&fork_record, &source_id_write, max_seq_i64)?;
-
                 let page = db
                     .read()
                     .get_transcript_tail(&new_id_write, MAX_HYDRATED_TRANSCRIPT_ITEMS)?;
@@ -282,7 +272,6 @@ impl ChatRuntime {
             Ok(pair) => pair,
             Err(error) => {
                 self.abort_client_setup(&client, &new_chat_id, None).await;
-
                 return Err(ChatError::Storage(error));
             }
         };
@@ -297,7 +286,6 @@ impl ChatRuntime {
 
             if handoff.is_some() {
                 fork_record.pending_handoff_text = handoff.clone();
-
                 let new_id_patch = new_chat_id.clone();
                 let now = now_ms();
 
@@ -309,7 +297,6 @@ impl ChatRuntime {
                             updated_at_ms: Some(now),
                             ..ChatRecordPatch::default()
                         };
-
                         db.update_chat(&new_id_patch, &patch)
                     })
                     .await;
@@ -392,7 +379,6 @@ pub fn rename_chat_in_db(
     let normalized = custom_title
         .map(normalize_chat_title)
         .filter(|value| !value.is_empty());
-
     db.rename_chat(chat_id, normalized.as_deref(), now_ms())
 }
 
@@ -416,9 +402,7 @@ pub(super) fn fork_local_chat_in_db_with_options(
         .read()
         .get_chat(source_chat_id)?
         .ok_or_else(|| ChatError::not_found("Source chat not found"))?;
-
     let target_chat_kind = options.target_chat_type.unwrap_or(source.chat_type);
-
     let total_items = db
         .read()
         .get_transcript_tail(source_chat_id, 1)?
@@ -442,11 +426,9 @@ pub(super) fn fork_local_chat_in_db_with_options(
     }
 
     let is_truncated = options.up_to_turn.is_some() && slice.items.len() < total_items;
-
     let forked_from_turn = options
         .up_to_turn
         .or_else(|| slice.items.last().map(TranscriptItem::turn));
-
     let forked_from_item_id = slice.items.last().map(|item| item.id().clone());
 
     let source_effective = source.effective_title().to_string();

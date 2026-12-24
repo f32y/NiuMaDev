@@ -55,7 +55,6 @@ async fn health_cors_push_501_and_ticket_flow() {
         .send()
         .await
         .unwrap();
-
     assert_eq!(resp.status(), 200);
     assert_eq!(
         resp.headers()
@@ -65,7 +64,6 @@ async fn health_cors_push_501_and_ticket_flow() {
     );
 
     let body: Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
-
     assert_eq!(body["ok"], true);
     assert_eq!(body["version"], 3);
     assert_eq!(body["capabilities"]["webpush"], false);
@@ -78,7 +76,6 @@ async fn health_cors_push_501_and_ticket_flow() {
         .send()
         .await
         .unwrap();
-
     assert_eq!(preflight.status(), 204);
     assert_eq!(
         preflight
@@ -95,16 +92,12 @@ async fn health_cors_push_501_and_ticket_flow() {
         .send()
         .await
         .unwrap();
-
     assert_eq!(vapid.status(), 501);
-
     let apns = http.post(format!("{base}/v3/push")).send().await.unwrap();
-
     assert_eq!(apns.status(), 501);
 
     // 4. Ticket requires valid Bearer
     let unauth = http.post(format!("{base}/v3/ticket")).send().await.unwrap();
-
     assert_eq!(unauth.status(), 401);
 
     let ticket_resp = http
@@ -114,14 +107,10 @@ async fn health_cors_push_501_and_ticket_flow() {
         .send()
         .await
         .unwrap();
-
     assert_eq!(ticket_resp.status(), 200);
-
     let ticket_json: Value = serde_json::from_slice(&ticket_resp.bytes().await.unwrap()).unwrap();
-
     assert!(ticket_json["ticket"].as_str().unwrap().contains('.'));
     assert!(ticket_json["expiresAtMs"].as_u64().unwrap() > 0);
-
     server.shutdown().await;
 }
 
@@ -129,16 +118,13 @@ async fn health_cors_push_501_and_ticket_flow() {
 async fn host_offline_returns_ws_close_4404() {
     let server = start_test_server(None, Duration::from_secs(5)).await;
     let ws_base = format!("ws://{}", server.local_addr());
-
     let mut req = format!("{ws_base}/v3/client/{TEST_HOST_ID}")
         .into_client_request()
         .unwrap();
-
     req.headers_mut().insert(
         "authorization",
         HeaderValue::from_str(&format!("Bearer {TEST_ACCESS_KEY}")).unwrap(),
     );
-
     let (mut ws, _) = connect_async(req).await.unwrap();
 
     let msg = timeout(Duration::from_secs(2), ws.next())
@@ -169,18 +155,14 @@ async fn full_relay_control_ticket_accept_and_bidirectional_bridge() {
     let mut ctrl_req = format!("{ws_base}/v3/host/{TEST_HOST_ID}")
         .into_client_request()
         .unwrap();
-
     ctrl_req.headers_mut().insert(
         "authorization",
         HeaderValue::from_str(&format!("Bearer {TEST_ACCESS_KEY}")).unwrap(),
     );
-
     ctrl_req
         .headers_mut()
         .insert("x-host-token", HeaderValue::from_static(TEST_HOST_TOKEN));
-
     let (mut ctrl_ws, _) = connect_async(ctrl_req).await.unwrap();
-
     assert!(bindings_file.exists(), "host binding should be persisted");
 
     // 2. Host control JSON ping -> pong
@@ -194,14 +176,12 @@ async fn full_relay_control_ticket_accept_and_bidirectional_bridge() {
         .unwrap()
         .unwrap()
         .unwrap();
-
     assert_eq!(pong, Message::Text(r#"{"t":"pong"}"#.into()));
 
     // 3. Another host with wrong token must get 403
     let mut hijack_req = format!("{ws_base}/v3/host/{TEST_HOST_ID}")
         .into_client_request()
         .unwrap();
-
     hijack_req.headers_mut().insert(
         "authorization",
         HeaderValue::from_str(&format!("Bearer {TEST_ACCESS_KEY}")).unwrap(),
@@ -215,7 +195,6 @@ async fn full_relay_control_ticket_accept_and_bidirectional_bridge() {
     );
 
     let hijack_err = connect_async(hijack_req).await.unwrap_err();
-
     assert!(
         hijack_err.to_string().contains("403"),
         "expected 403 on wrong host token, got {hijack_err}"
@@ -236,17 +215,14 @@ async fn full_relay_control_ticket_accept_and_bidirectional_bridge() {
             .unwrap(),
     )
     .unwrap();
-
     let ticket = ticket_json["ticket"].as_str().unwrap();
 
     let mut client_req = format!("{ws_base}/v3/client/{TEST_HOST_ID}")
         .into_client_request()
         .unwrap();
-
     client_req
         .headers_mut()
         .insert("origin", HeaderValue::from_static("https://nmd.f32.io"));
-
     client_req.headers_mut().insert(
         "sec-websocket-protocol",
         HeaderValue::from_str(&format!("nmd.v3, nmd-ticket.{ticket}")).unwrap(),
@@ -275,23 +251,19 @@ async fn full_relay_control_ticket_accept_and_bidirectional_bridge() {
     };
 
     assert_eq!(conn_json["t"], "conn");
-
     let conn_id = conn_json["id"].as_str().unwrap().to_string();
 
     // 6. Host connects /accept/{connId}
     let mut accept_req = format!("{ws_base}/v3/host/{TEST_HOST_ID}/accept/{conn_id}")
         .into_client_request()
         .unwrap();
-
     accept_req.headers_mut().insert(
         "authorization",
         HeaderValue::from_str(&format!("Bearer {TEST_ACCESS_KEY}")).unwrap(),
     );
-
     accept_req
         .headers_mut()
         .insert("x-host-token", HeaderValue::from_static(TEST_HOST_TOKEN));
-
     let (mut host_data_ws, _) = connect_async(accept_req).await.unwrap();
 
     // 7. Client receives {"t":"open","id":...}
@@ -320,9 +292,7 @@ async fn full_relay_control_ticket_accept_and_bidirectional_bridge() {
         .unwrap()
         .unwrap()
         .unwrap();
-
     assert_eq!(got_host, Message::Binary(vec![1, 2, 3, 4].into()));
-
     host_data_ws
         .send(Message::Binary(vec![9, 8, 7].into()))
         .await
@@ -333,7 +303,6 @@ async fn full_relay_control_ticket_accept_and_bidirectional_bridge() {
         .unwrap()
         .unwrap()
         .unwrap();
-
     assert_eq!(got_client, Message::Binary(vec![9, 8, 7].into()));
 
     // 9. Close code forwarding (4403 device revoked)
@@ -368,30 +337,24 @@ async fn oversize_frame_closes_with_1009_and_accept_timeout_closes_with_4404() {
     let mut ctrl_req = format!("{ws_base}/v3/host/{TEST_HOST_ID}")
         .into_client_request()
         .unwrap();
-
     ctrl_req.headers_mut().insert(
         "authorization",
         HeaderValue::from_str(&format!("Bearer {TEST_ACCESS_KEY}")).unwrap(),
     );
-
     ctrl_req
         .headers_mut()
         .insert("x-host-token", HeaderValue::from_static(TEST_HOST_TOKEN));
-
     let (mut ctrl_ws, _) = connect_async(ctrl_req).await.unwrap();
 
     // 1. Client times out if host never calls /accept
     let mut client1_req = format!("{ws_base}/v3/client/{TEST_HOST_ID}")
         .into_client_request()
         .unwrap();
-
     client1_req.headers_mut().insert(
         "authorization",
         HeaderValue::from_str(&format!("Bearer {TEST_ACCESS_KEY}")).unwrap(),
     );
-
     let (mut client1_ws, _) = connect_async(client1_req).await.unwrap();
-
     let _ = timeout(Duration::from_secs(2), ctrl_ws.next())
         .await
         .unwrap();
@@ -411,12 +374,10 @@ async fn oversize_frame_closes_with_1009_and_accept_timeout_closes_with_4404() {
     let mut client2_req = format!("{ws_base}/v3/client/{TEST_HOST_ID}")
         .into_client_request()
         .unwrap();
-
     client2_req.headers_mut().insert(
         "authorization",
         HeaderValue::from_str(&format!("Bearer {TEST_ACCESS_KEY}")).unwrap(),
     );
-
     let (mut client2_ws, _) = connect_async(client2_req).await.unwrap();
 
     let conn_msg = timeout(Duration::from_secs(2), ctrl_ws.next())
@@ -436,18 +397,15 @@ async fn oversize_frame_closes_with_1009_and_accept_timeout_closes_with_4404() {
     let mut accept_req = format!("{ws_base}/v3/host/{TEST_HOST_ID}/accept/{conn_id}")
         .into_client_request()
         .unwrap();
-
     accept_req.headers_mut().insert(
         "authorization",
         HeaderValue::from_str(&format!("Bearer {TEST_ACCESS_KEY}")).unwrap(),
     );
-
     accept_req
         .headers_mut()
         .insert("x-host-token", HeaderValue::from_static(TEST_HOST_TOKEN));
 
     let (_host_ws, _) = connect_async(accept_req).await.unwrap();
-
     let _open = timeout(Duration::from_secs(2), client2_ws.next())
         .await
         .unwrap();

@@ -25,7 +25,6 @@ impl ComposerView {
             self.input.update(cx, |input, cx| {
                 input.restore_snapshot(stashed_input, window, cx);
             });
-
             self.sync_input_flags(cx);
         }
 
@@ -73,7 +72,6 @@ impl ComposerView {
     fn finish_history_input_update(&mut self, cx: &mut Context<Self>) {
         let prev_has_text = self.last_input_has_text;
         let prev_is_client_command = self.last_input_is_client_command;
-
         self.sync_input_flags(cx);
         self.report_height_if_changed(cx);
         self.sync_history_navigation_capture(cx);
@@ -94,7 +92,6 @@ impl ComposerView {
         if chat_id.is_none() || chat_id == self.session.chat_id.as_ref() {
             self.prompt_history.record_submitted(raw_text);
             self.sync_history_navigation_capture(cx);
-
             return;
         }
 
@@ -122,7 +119,6 @@ impl ComposerView {
                 }
             } else {
                 let _ = self.prompt_history.take_entries();
-
                 self.history_by_chat.remove(prev_id);
             }
         } else {
@@ -134,13 +130,10 @@ impl ComposerView {
 
     pub(crate) fn reload_active_chat_history(&mut self, cx: &mut Context<Self>) {
         let chat_id = self.session.chat_id.clone();
-
         if let Some(ref id) = chat_id {
             self.history_by_chat.remove(id);
         }
-
         let _ = self.prompt_history.take_entries();
-
         self.load_history_for_chat(chat_id, false, cx);
     }
 
@@ -155,7 +148,6 @@ impl ComposerView {
         let Some(chat_id) = chat_id else {
             self.prompt_history.reset_with_entries(Vec::new());
             self.sync_history_navigation_capture(cx);
-
             return;
         };
 
@@ -166,10 +158,8 @@ impl ComposerView {
         }
 
         self.sync_history_navigation_capture(cx);
-
         let expected_gen = self.history_load_gen;
         let target_chat_id = chat_id.clone();
-
         let load_fut =
             self.bridge
                 .load_recent_user_prompts(&chat_id, MAX_PROMPT_HISTORY_ENTRIES, cx);

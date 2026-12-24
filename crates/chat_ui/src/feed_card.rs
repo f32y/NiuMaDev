@@ -107,43 +107,36 @@ impl FeedTaskCard {
 
     pub fn on_open(mut self, handler: Option<FeedCardAction>) -> Self {
         self.on_open = handler;
-
         self
     }
 
     pub fn on_view_plan(mut self, handler: Option<FeedCardAction>) -> Self {
         self.on_view_plan = handler;
-
         self
     }
 
     pub fn on_approve_proceed(mut self, handler: Option<FeedCardAction>) -> Self {
         self.on_approve_proceed = handler;
-
         self
     }
 
     pub fn on_deny_blocker(mut self, handler: Option<FeedCardAction>) -> Self {
         self.on_deny_blocker = handler;
-
         self
     }
 
     pub fn on_pause(mut self, handler: Option<FeedCardAction>) -> Self {
         self.on_pause = handler;
-
         self
     }
 
     pub fn on_mark_done(mut self, handler: Option<FeedCardAction>) -> Self {
         self.on_mark_done = handler;
-
         self
     }
 
     pub fn on_undo_done(mut self, handler: Option<FeedCardAction>) -> Self {
         self.on_undo_done = handler;
-
         self
     }
 }
@@ -162,7 +155,6 @@ impl RenderOnce for FeedTaskCard {
         };
 
         let hover_border = theme.border_strong;
-
         let mut meta_parts: Vec<String> = Vec::new();
 
         if !self.data.workspace_name.is_empty() {
@@ -195,7 +187,6 @@ impl RenderOnce for FeedTaskCard {
             meta_parts
                 .push(tr!(cx, "feed.meta_files", count = self.data.changed_files).to_string());
         }
-
         if !self.data.relative_time.is_empty() {
             meta_parts.push(self.data.relative_time.to_string());
         }
@@ -465,7 +456,6 @@ impl RenderOnce for FeedTaskCard {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_ev: &ClickEvent, window, cx| {
                         cx.stop_propagation();
-
                         handler(window, cx);
                     });
             }
@@ -543,7 +533,6 @@ impl RenderOnce for FeedTaskCard {
                             .size(UiSize::Xs)
                             .on_click(move |_ev, window, cx| {
                                 cx.stop_propagation();
-
                                 on_approve(window, cx);
                             }),
                     );
@@ -561,7 +550,6 @@ impl RenderOnce for FeedTaskCard {
                             .size(UiSize::Xs)
                             .on_click(move |_ev, window, cx| {
                                 cx.stop_propagation();
-
                                 on_deny(window, cx);
                             }),
                     );
@@ -602,7 +590,6 @@ impl RenderOnce for FeedTaskCard {
                             .icon(IconName::RotateCcw)
                             .on_click(move |_ev, window, cx| {
                                 cx.stop_propagation();
-
                                 on_undo(window, cx);
                             }),
                         ),
@@ -631,7 +618,6 @@ impl RenderOnce for FeedTaskCard {
                     .icon(IconName::Play)
                     .on_click(move |_ev, window, cx| {
                         cx.stop_propagation();
-
                         on_approve(window, cx);
                     }),
                 );
@@ -647,7 +633,6 @@ impl RenderOnce for FeedTaskCard {
                         .icon(IconName::Square)
                         .on_click(move |_ev, window, cx| {
                             cx.stop_propagation();
-
                             on_pause(window, cx);
                         }),
                 );
@@ -672,7 +657,6 @@ impl RenderOnce for FeedTaskCard {
                     .icon(IconName::Check)
                     .on_click(move |_ev, window, cx| {
                         cx.stop_propagation();
-
                         on_done(window, cx);
                     }),
                 );
@@ -686,7 +670,6 @@ impl RenderOnce for FeedTaskCard {
                         .icon(IconName::ArrowRight)
                         .on_click(move |_ev, window, cx| {
                             cx.stop_propagation();
-
                             on_open(window, cx);
                         }),
                 );

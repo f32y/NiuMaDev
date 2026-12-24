@@ -48,7 +48,6 @@ pub fn build_fenced_memory_block(memory_md: &str, topics: &[String]) -> Option<S
             .map(|name| format!("memory/{name}"))
             .collect::<Vec<_>>()
             .join(", ");
-
         sections.push(format!("Available memory topic files: {topic_list}"));
     }
 
@@ -96,7 +95,6 @@ pub fn build_bot_preamble(
     if !files.soul.trim().is_empty() {
         parts.push(format!("<bot-soul>\n{}\n</bot-soul>", files.soul.trim()));
     }
-
     if let Some(memory_block) = build_fenced_memory_block(&files.memory, &files.memory_topics) {
         parts.push(memory_block);
     }
@@ -117,7 +115,6 @@ pub fn build_bot_preamble(
 
     for note in extra_notes {
         let trimmed = note.trim();
-
         if !trimmed.is_empty() {
             parts.push(trimmed.to_string());
         }
@@ -174,7 +171,6 @@ pub fn build_bot_context_update(input: BotContextUpdateInput<'_>) -> Option<Stri
 
     for note in input.extra_notes {
         let trimmed = note.trim();
-
         if !trimmed.is_empty() {
             sections.push(trimmed.to_string());
         }

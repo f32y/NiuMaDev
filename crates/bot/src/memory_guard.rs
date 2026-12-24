@@ -117,7 +117,6 @@ impl BotMemoryGuard {
     pub fn seed(&mut self, bot_id: BotId, current_text: &str) {
         let normalized = normalize_line_endings(current_text);
         let tracked = extract_tracked_lines(&normalized);
-
         let next_version = self
             .baselines
             .get(&bot_id)
@@ -164,7 +163,6 @@ impl BotMemoryGuard {
         };
 
         let disk_tracked = extract_tracked_lines(&normalized_disk);
-
         let disk_keys: HashSet<&str> = disk_tracked
             .iter()
             .map(|entry| entry.key.as_str())
@@ -253,11 +251,9 @@ impl BotMemoryGuard {
         let normalized_query = normalize_memory_line_key(query).ok_or_else(|| {
             BotError::InvalidInput("Memory entry query cannot be empty".to_string())
         })?;
-
         let before_text = normalize_line_endings(disk_text);
 
         let lines: Vec<&str> = before_text.lines().collect();
-
         let has_exact_match = lines.iter().any(|line| {
             normalize_memory_line_key(line).as_deref() == Some(normalized_query.as_str())
         });
@@ -321,7 +317,6 @@ impl BotMemoryGuard {
 
         if before == after {
             self.seed(bot_id.clone(), &after);
-
             return None;
         }
 
@@ -333,6 +328,5 @@ impl BotMemoryGuard {
 
 fn preview_line(line: &str) -> String {
     let trimmed = strip_leading_list_marker(line.trim());
-
     truncate_chars_ascii_ellipsis(trimmed, 60)
 }

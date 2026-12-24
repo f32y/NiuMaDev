@@ -41,7 +41,6 @@ pub(crate) async fn recv_broadcast_batch<T: Clone>(
                     Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                     Err(TryRecvError::Lagged(_)) => {
                         lagged = true;
-
                         break;
                     }
                 }
@@ -82,7 +81,6 @@ pub(crate) fn schedule_relative_time_refresh<T: 'static>(
         cx.background_executor()
             .timer(Duration::from_millis(delay_ms))
             .await;
-
         let _ = this.update(cx, on_fire);
     })
 }

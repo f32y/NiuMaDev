@@ -83,7 +83,6 @@ pub fn is_valid_provider_env_name(name: &str) -> bool {
     let Some(first) = bytes.next() else {
         return false;
     };
-
     if name.len() > 128 || !(first.is_ascii_alphabetic() || first == b'_') {
         return false;
     }
@@ -167,11 +166,9 @@ pub fn format_thought_level_label(value: &str) -> String {
 
         if let Some(first) = chars.next() {
             let mut word = String::new();
-
             for upper in first.to_uppercase() {
                 word.push(upper);
             }
-
             word.push_str(chars.as_str());
             words.push(word);
         }
@@ -186,7 +183,6 @@ pub fn format_thought_level_label(value: &str) -> String {
 
 pub fn thought_level_description(value: &str) -> Option<&'static str> {
     let trimmed = value.trim();
-
     STANDARD_THOUGHT_LEVELS
         .iter()
         .find(|entry| entry.value.eq_ignore_ascii_case(trimmed))
@@ -195,7 +191,6 @@ pub fn thought_level_description(value: &str) -> Option<&'static str> {
 
 pub fn thought_level_sort_rank(value: &str) -> usize {
     let trimmed = value.trim();
-
     STANDARD_THOUGHT_LEVELS
         .iter()
         .position(|entry| entry.value.eq_ignore_ascii_case(trimmed))
@@ -297,11 +292,9 @@ pub struct ProviderModelSettings {
 impl ProviderModelSettings {
     pub fn thought_level_spec(&self, slug: &str) -> Option<&ModelThoughtLevelSpec> {
         let trimmed = slug.trim();
-
         if trimmed.is_empty() {
             return None;
         }
-
         self.model_thought_specs.get(trimmed)
     }
 }
@@ -445,7 +438,6 @@ impl ProviderApiConfig {
 
     pub fn with_protocol(mut self, protocol: Option<ProviderApiProtocol>) -> Self {
         self.protocol = protocol;
-
         self
     }
 
@@ -453,7 +445,6 @@ impl ProviderApiConfig {
         match &self.api_key {
             SecretFieldValue::Plaintext(value) => {
                 let trimmed = value.trim();
-
                 (!trimmed.is_empty()).then_some(trimmed)
             }
             SecretFieldValue::Unset | SecretFieldValue::StoredRedacted => None,
@@ -732,10 +723,8 @@ mod tests {
         );
 
         let encoded = serde_json::to_string(&settings).expect("serialize settings");
-
         let decoded: ProviderModelSettings =
             serde_json::from_str(&encoded).expect("deserialize settings");
-
         assert_eq!(decoded, settings);
         assert!(ModelThoughtLevelSpec::default().is_default());
         assert!(
@@ -750,10 +739,8 @@ mod tests {
     fn antigravity_options_defaults_auto_allow_mcp_in_auto_mode_to_false() {
         let legacy_json =
             r#"{"binaryPath":"agy","allowBypassPermissions":true,"extraArgs":[],"debugLog":false}"#;
-
         let decoded: AntigravityProviderOptions =
             serde_json::from_str(legacy_json).expect("deserialize legacy antigravity options");
-
         assert!(!decoded.auto_allow_mcp_in_auto_mode);
     }
 }

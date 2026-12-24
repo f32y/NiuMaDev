@@ -129,7 +129,6 @@ impl ProfileDraft {
         );
 
         let id = self.next_env_row_id;
-
         self.next_env_row_id += 1;
 
         self.env_rows.push(EnvDraftRow {
@@ -192,14 +191,12 @@ impl TerminalSettingsPanel {
     ) -> Self {
         let initial_profile = {
             let store_ref = store.read(cx);
-
             store_ref
                 .effective_default_terminal_profile()
                 .or_else(|| store_ref.merged_terminal_profiles().into_iter().next())
         };
 
         let selected_profile_id = initial_profile.as_ref().map(|p| p.id.clone());
-
         let draft = initial_profile
             .as_ref()
             .map(|p| ProfileDraft::from_profile(p, cx));
@@ -228,9 +225,7 @@ impl TerminalSettingsPanel {
 
     pub fn on_activated(&mut self, cx: &mut Context<Self>) {
         let store = self.store.clone();
-
         self.reconcile_selection(&store, cx);
-
         cx.notify();
     }
 
@@ -241,9 +236,7 @@ impl TerminalSettingsPanel {
     pub fn dismiss_active_submodal(&mut self, cx: &mut Context<Self>) -> bool {
         if self.scheme_select_open {
             self.scheme_select_open = false;
-
             cx.notify();
-
             return true;
         }
 
@@ -253,7 +246,6 @@ impl TerminalSettingsPanel {
     pub fn close_transient_popovers(&mut self, cx: &mut Context<Self>) {
         if self.scheme_select_open {
             self.scheme_select_open = false;
-
             cx.notify();
         }
     }
@@ -287,7 +279,6 @@ impl TerminalSettingsPanel {
             .read(cx)
             .effective_default_terminal_profile()
             .or_else(|| merged.into_iter().next());
-
         self.selected_profile_id = fallback.as_ref().map(|p| p.id.clone());
         self.draft = fallback.as_ref().map(|p| ProfileDraft::from_profile(p, cx));
     }
@@ -300,7 +291,6 @@ impl TerminalSettingsPanel {
                 .is_some_and(|draft| draft.profile_id == profile_id)
         {
             self.close_transient_popovers(cx);
-
             return;
         }
 
@@ -315,7 +305,6 @@ impl TerminalSettingsPanel {
             self.scheme_select_open = false;
             self.selected_profile_id = Some(profile.id.clone());
             self.draft = Some(ProfileDraft::from_profile(&profile, cx));
-
             cx.notify();
         } else {
             self.close_transient_popovers(cx);
@@ -333,9 +322,7 @@ impl TerminalSettingsPanel {
         }
 
         self.scanning = true;
-
         cx.notify();
-
         let store = self.store.clone();
         let overlays = self.overlays.clone();
         let detect_task = Tokio::spawn(cx, detect_terminal_profiles());
@@ -344,28 +331,21 @@ impl TerminalSettingsPanel {
             let Ok(detected) = detect_task.await else {
                 let _ = this.update(cx, |this, cx| {
                     this.scanning = false;
-
                     cx.notify();
                 });
-
                 return;
             };
 
             let count = detected.len();
-
             store.update(cx, |store, cx| {
                 store.set_detected_terminal_profiles(detected, cx);
             });
 
             let _ = this.update(cx, |this, cx| {
                 this.scanning = false;
-
                 this.reconcile_selection(&store, cx);
-
                 let toast = tr!(cx, "terminal_settings.scan_done_toast", count = count);
-
                 overlays.toast_ok(toast, None, cx);
-
                 cx.notify();
             });
         })
@@ -374,15 +354,11 @@ impl TerminalSettingsPanel {
 
     fn append_and_select_profile(&mut self, profile: TerminalProfile, cx: &mut Context<Self>) {
         let mut profiles = self.store.read(cx).preferences().terminal.profiles.clone();
-
         profiles.push(profile.clone());
-
         patch_terminal_prefs(&self.store, cx, |p| p.profiles = Some(profiles));
-
         self.selected_profile_id = Some(profile.id.clone());
         self.draft = Some(ProfileDraft::from_profile(&profile, cx));
         self.scheme_select_open = false;
-
         cx.notify();
     }
 
@@ -412,7 +388,6 @@ impl TerminalSettingsPanel {
             source: TerminalProfileSource::Custom,
             color_scheme_id: None,
         };
-
         self.append_and_select_profile(new_profile, cx);
     }
 
@@ -420,7 +395,6 @@ impl TerminalSettingsPanel {
         let Some(selected_id) = &self.selected_profile_id else {
             return;
         };
-
         let Some(mut cloned) = self
             .store
             .read(cx)
@@ -434,7 +408,6 @@ impl TerminalSettingsPanel {
         cloned.id = TerminalProfileId::from(format!("custom-{}", Uuid::new_v4()));
         cloned.source = TerminalProfileSource::Custom;
         cloned.name = truncate_profile_name(&format!("{} (Copy)", cloned.name));
-
         self.append_and_select_profile(cloned, cx);
     }
 
@@ -442,7 +415,6 @@ impl TerminalSettingsPanel {
         let Some(profile_id) = self.selected_profile_id.clone() else {
             return;
         };
-
         patch_terminal_prefs(&self.store, cx, |p| {
             p.default_profile_id = FieldPatch::Set(profile_id);
         });
@@ -466,11 +438,8 @@ impl TerminalSettingsPanel {
         };
 
         let mut profiles = self.store.read(cx).preferences().terminal.profiles.clone();
-
         profiles.retain(|p| p.id != profile_id);
-
         patch_terminal_prefs(&self.store, cx, |p| p.profiles = Some(profiles));
-
         self.draft = Some(ProfileDraft::from_profile(&detected, cx));
 
         let toast = tr!(
@@ -478,9 +447,7 @@ impl TerminalSettingsPanel {
             "terminal_settings.reset_toast",
             name = detected.name.as_str()
         );
-
         self.overlays.toast_info(toast, None, cx);
-
         cx.notify();
     }
 
@@ -508,7 +475,6 @@ impl TerminalSettingsPanel {
         };
 
         let before = profiles.len();
-
         profiles.retain(|p| p.id != profile_id);
 
         if profiles.len() == before {
@@ -516,16 +482,12 @@ impl TerminalSettingsPanel {
         }
 
         let next_default = FieldPatch::clear_if(current_default.as_ref() == Some(&profile_id));
-
         patch_terminal_prefs(&self.store, cx, |p| {
             p.profiles = Some(profiles);
             p.default_profile_id = next_default;
         });
-
         let store = self.store.clone();
-
         self.selected_profile_id = None;
-
         self.reconcile_selection(&store, cx);
 
         let toast = tr!(
@@ -533,9 +495,7 @@ impl TerminalSettingsPanel {
             "terminal_settings.deleted_toast",
             name = deleted_name.as_str()
         );
-
         self.overlays.toast_info(toast, None, cx);
-
         cx.notify();
     }
 
@@ -563,9 +523,7 @@ impl TerminalSettingsPanel {
         };
 
         draft.validation_error = None;
-
         let saved_name = updated.name.clone();
-
         let mut profiles = self.store.read(cx).preferences().terminal.profiles.clone();
 
         if let Some(slot) = profiles.iter_mut().find(|p| p.id == updated.id) {
@@ -581,9 +539,7 @@ impl TerminalSettingsPanel {
             "terminal_settings.saved_toast",
             name = saved_name.as_str()
         );
-
         self.overlays.toast_ok(toast, None, cx);
-
         cx.notify();
     }
 
@@ -697,22 +653,17 @@ impl TerminalSettingsPanel {
         }
 
         let store_ref = self.store.read(cx);
-
         let schemes =
             collect_unique_terminal_color_schemes(&store_ref.preferences().terminal.color_schemes);
-
         let mut values: Vec<Option<String>> = Vec::with_capacity(schemes.len() + 2);
-
         values.push(None);
         values.push(Some(TERMINAL_COLOR_SCHEME_FOLLOW_APP.to_string()));
 
         let mut options = Vec::with_capacity(schemes.len() + 2);
-
         options.push(SelectOption::new(tr!(
             cx,
             "terminal_settings.profile_scheme_inherit"
         )));
-
         options.push(SelectOption::new(tr!(
             cx,
             "terminal_appearance.follow_app_theme"
@@ -721,7 +672,6 @@ impl TerminalSettingsPanel {
         for scheme in schemes {
             let bg = parse_css_color(&scheme.background).unwrap_or(bg_canvas);
             let fg = parse_css_color(&scheme.foreground).unwrap_or(fg_primary);
-
             values.push(Some(scheme.id.clone()));
             options.push(SelectOption::new(scheme.name.clone()).leading_split_color(bg, fg));
         }
@@ -809,7 +759,6 @@ impl TerminalSettingsPanel {
                 let selected = self.selected_profile_id.as_ref() == Some(&profile.id);
                 let is_default = effective_default_id.as_ref() == Some(&profile.id);
                 let pid = profile.id.clone();
-
                 let mut badges = div().flex().items_center().gap(px(4.0));
 
                 if is_default {
@@ -827,7 +776,6 @@ impl TerminalSettingsPanel {
                 let row = RailItem::new(("terminal-profile-rail-item", idx), profile.name.clone())
                     .debug_selector({
                         let id = profile.id.clone();
-
                         move || format!("terminal-profile-item:{}", id.as_str())
                     })
                     .selected(selected)
@@ -846,7 +794,6 @@ impl TerminalSettingsPanel {
                     .on_click(cx.listener(move |this, _ev, _window, cx| {
                         this.select_profile(pid.clone(), cx);
                     }));
-
                 rail_items = rail_items.child(row);
             }
         }
@@ -953,7 +900,6 @@ impl TerminalSettingsPanel {
                             && d.icon != icon_opt
                         {
                             d.icon = icon_opt;
-
                             cx.notify();
                         }
                     }),
@@ -976,18 +922,14 @@ impl TerminalSettingsPanel {
                 cx.listener(|this, &open: &bool, _window, cx| {
                     if this.scheme_select_open != open {
                         this.scheme_select_open = open;
-
                         cx.notify();
                     }
                 }),
                 cx.listener(|this, next_val: &Option<String>, _window, cx| {
                     if let Some(d) = this.draft.as_mut() {
                         let changed = d.color_scheme_id != *next_val || this.scheme_select_open;
-
                         d.color_scheme_id.clone_from(next_val);
-
                         this.scheme_select_open = false;
-
                         if changed {
                             cx.notify();
                         }
@@ -1014,7 +956,6 @@ impl TerminalSettingsPanel {
                                 .on_click(cx.listener(move |this, _ev, _window, cx| {
                                     if let Some(d) = this.draft.as_mut() {
                                         d.env_rows.retain(|r| r.id != row_id);
-
                                         cx.notify();
                                     }
                                 })),
@@ -1031,7 +972,6 @@ impl TerminalSettingsPanel {
                         .on_click(cx.listener(|this, _ev, _window, cx| {
                             if let Some(d) = this.draft.as_mut() {
                                 d.push_env_row(String::new(), String::new(), cx);
-
                                 cx.notify();
                             }
                         })),
@@ -1100,7 +1040,6 @@ impl TerminalSettingsPanel {
                                 && d.hidden != hidden
                             {
                                 d.hidden = hidden;
-
                                 cx.notify();
                             }
                         }),
@@ -1216,12 +1155,10 @@ fn validate_terminal_profile_fields<'a>(
     }
 
     let raw_cwd = cwd.trim();
-
     let mut env = BTreeMap::new();
 
     for (key, value) in env_pairs {
         let key = key.trim();
-
         if !key.is_empty() {
             env.insert(key.to_string(), value.to_string());
         }
@@ -1312,7 +1249,6 @@ mod tests {
     #[gpui::test]
     async fn terminal_profile_reselection_keeps_unsaved_draft(cx: &mut TestAppContext) {
         init_test_app(cx);
-
         let dir = TempDir::new().unwrap();
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, cx) = mount_main_view(runtime, cx);
@@ -1326,30 +1262,21 @@ mod tests {
                     .clone(),
             )
         });
-
         overlays.update(cx, |o, cx| o.open_terminal_settings(cx));
 
         panel.update(cx, |p, cx| {
             p.create_new_profile(cx);
-
             let draft = p.draft.as_mut().unwrap();
             let id = draft.profile_id.clone();
             let name = draft.name_input.clone();
-
             name.update(cx, |input, cx| input.set_value("Unsaved", cx));
-
             draft.icon = TerminalProfileIcon::Fish;
-
             draft.push_env_row("KEY".into(), "VALUE".into(), cx);
-
             p.scheme_select_open = true;
-
             p.select_profile(id.clone(), cx);
-
             assert!(!p.scheme_select_open);
 
             let draft = p.draft.as_ref().unwrap();
-
             assert_eq!(draft.name_input.entity_id(), name.entity_id());
             assert_eq!(draft.name_input.read(cx).text(), "Unsaved");
             assert_eq!(draft.icon, TerminalProfileIcon::Fish);
@@ -1359,9 +1286,7 @@ mod tests {
             );
 
             p.draft = None;
-
             p.select_profile(id.clone(), cx);
-
             assert_eq!(p.draft.as_ref().unwrap().profile_id, id);
         });
 
@@ -1433,7 +1358,6 @@ mod tests {
     #[gpui::test]
     async fn terminal_profile_hide_return_path_cancel_and_save_failure(cx: &mut TestAppContext) {
         init_test_app(cx);
-
         let dir = TempDir::new().unwrap();
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, visual_cx) = mount_main_view(runtime, cx);
@@ -1448,27 +1372,21 @@ mod tests {
                 dlg.read(app).terminal_panel_for_test().clone(),
             )
         });
-
         overlays.update(visual_cx, |o, cx| o.open_terminal_settings(cx));
         visual_cx.run_until_parked();
 
         let (profile_id, cmd_input, cwd_input) = panel.update(visual_cx, |p, cx| {
             p.create_new_profile(cx);
-
             let draft = p.draft.as_mut().unwrap();
-
             draft
                 .name_input
                 .update(cx, |input, cx| input.set_value("Unsaved Profile", cx));
-
             draft
                 .command_input
                 .update(cx, |input, cx| input.set_value("/bin/sh", cx));
-
             draft
                 .cwd_input
                 .update(cx, |input, cx| input.set_value("/initial/cwd", cx));
-
             p.scheme_select_open = true;
 
             (
@@ -1482,7 +1400,6 @@ mod tests {
         settings_dialog.update(visual_cx, |dlg, cx| {
             dlg.set_section_for_test(SettingsSection::General, cx);
         });
-
         visual_cx.run_until_parked();
 
         panel.read_with(visual_cx, |p, cx| {
@@ -1496,7 +1413,6 @@ mod tests {
         settings_dialog.update(visual_cx, |dlg, cx| {
             dlg.set_section_for_test(SettingsSection::Terminal, cx);
         });
-
         visual_cx.run_until_parked();
 
         panel.read_with(visual_cx, |p, cx| {
@@ -1509,14 +1425,11 @@ mod tests {
 
         // Canceling the path picker leaves command & cwd untouched without modifying store.
         let rev_before_browse = store.read_with(visual_cx, |s, _| s.settings_revision());
-
         panel.update(visual_cx, |p, cx| p.browse_command_path(cx));
-
         assert!(visual_cx.did_prompt_for_paths());
 
         visual_cx.simulate_path_prompt_response(|_| None);
         visual_cx.run_until_parked();
-
         assert_eq!(
             cmd_input.read_with(visual_cx, |i, _| i.text().to_string()),
             "/bin/sh"
@@ -1527,17 +1440,13 @@ mod tests {
         );
 
         let chosen_cwd = dir.path().join("work");
-
         panel.update(visual_cx, |p, cx| p.browse_starting_directory(cx));
 
         assert!(visual_cx.did_prompt_for_paths());
-
         visual_cx.simulate_path_prompt_response({
             let chosen = chosen_cwd.clone();
-
             move |_| Some(vec![chosen])
         });
-
         visual_cx.run_until_parked();
 
         assert_eq!(
@@ -1557,7 +1466,6 @@ mod tests {
 
         panel.read_with(visual_cx, |p, cx| {
             let draft = p.draft.as_ref().unwrap();
-
             assert!(draft.validation_error.is_some());
             assert_eq!(draft.name_input.read(cx).text(), "Unsaved Profile");
         });
@@ -1572,7 +1480,6 @@ mod tests {
 
         panel.update(visual_cx, |p, cx| p.save_draft(cx));
         visual_cx.run_until_parked();
-
         panel.read_with(visual_cx, |p, _| {
             assert!(p.draft.as_ref().unwrap().validation_error.is_none());
         });

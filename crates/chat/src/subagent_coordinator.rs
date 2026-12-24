@@ -112,14 +112,12 @@ pub fn persist_dirty_subagents(
     dirty: &[DirtySubagentPersist],
 ) -> Vec<(SubagentId, bool, bool)> {
     let now = now_ms();
-
     let mut failed = Vec::new();
 
     for snapshot in dirty {
         let meta_failed = db
             .upsert_chat_subagent(chat_id, &snapshot.summary, Some(now))
             .is_err();
-
         let items_failed = snapshot.items.as_ref().is_some_and(|items| {
             db.replace_subagent_transcript(chat_id, &snapshot.subagent_id, items)
                 .is_err()
@@ -320,7 +318,6 @@ impl SubagentCoordinator {
 
         let summary = if let Some(entry) = self.entries.get_mut(&id) {
             merge_delta_into_summary(&mut entry.summary, &delta, main_turn, now);
-
             entry.dirty_meta = true;
 
             if entry.summary.status.is_terminal()
@@ -441,18 +438,15 @@ impl SubagentCoordinator {
     ) {
         if !self.entries.contains_key(subagent_id) {
             let mut delta = SubagentDelta::new(subagent_id.clone());
-
             delta.parent_subagent_id = parent_subagent_id;
             delta.turn = Some(main_turn);
             delta.status = Some(SubagentStatus::Running);
             delta.started_at_ms = Some(now);
             delta.has_transcript = Some(true);
-
             self.upsert(delta, main_turn, now, main_reducer, None);
         }
 
         self.ensure_hot_stream(subagent_id, rehydrated_items);
-
         let mut summary_changed = false;
         let mut updated_summary: Option<SubagentSummary> = None;
         let mut emitted_patch = None;
@@ -460,13 +454,11 @@ impl SubagentCoordinator {
         if let Some(entry) = self.entries.get_mut(subagent_id) {
             if let Some(stream) = entry.stream.as_mut() {
                 let outcome = stream.reducer.apply_event(event, stored_images, now);
-
                 entry.dirty_items = true;
 
                 if outcome.tool_started {
                     entry.summary.tool_count =
                         Some(entry.summary.tool_count.unwrap_or(0).saturating_add(1));
-
                     entry.dirty_meta = true;
                     summary_changed = true;
                 }
@@ -514,7 +506,6 @@ impl SubagentCoordinator {
         if let Some(summary) = updated_summary {
             self.project_host_card(&summary, now, main_reducer);
             self.sync_main_slot(main_reducer);
-
             let _ = self
                 .events_tx
                 .send(SubagentStreamEvent::SummaryUpdated(Box::new(summary)));
@@ -541,7 +532,6 @@ impl SubagentCoordinator {
         if from == to {
             return self.resolve_label(to);
         }
-
         let Some(mut old_entry) = self.entries.remove(from) else {
             return self.resolve_label(to);
         };
@@ -554,7 +544,6 @@ impl SubagentCoordinator {
                 if child.summary.parent_subagent_id.as_ref() == Some(from) {
                     child.summary.parent_subagent_id = Some(to.clone());
                     child.dirty_meta = true;
-
                     Some(child_id.clone())
                 } else {
                     None
@@ -577,23 +566,18 @@ impl SubagentCoordinator {
             if target.summary.agent_type.is_none() {
                 target.summary.agent_type = old_entry.summary.agent_type;
             }
-
             if target.summary.model.is_none() {
                 target.summary.model = old_entry.summary.model;
             }
-
             if target.summary.effort.is_none() {
                 target.summary.effort = old_entry.summary.effort;
             }
-
             if target.summary.last_message.is_none() {
                 target.summary.last_message = old_entry.summary.last_message;
             }
-
             if target.summary.parent_subagent_id.is_none() {
                 target.summary.parent_subagent_id = old_entry.summary.parent_subagent_id;
             }
-
             if target.summary.label == "Subagent" && old_entry.summary.label != "Subagent" {
                 target.summary.label = old_entry.summary.label;
             }
@@ -601,7 +585,6 @@ impl SubagentCoordinator {
             if let Some(old_stream) = old_entry.stream {
                 if let Some(target_stream) = target.stream.as_mut() {
                     target_stream.absorb_subscribers_from(&old_stream);
-
                     let mut combined = old_stream.reducer.items().to_vec();
 
                     for item in target_stream.reducer.items() {
@@ -611,7 +594,6 @@ impl SubagentCoordinator {
                     }
 
                     target_stream.reducer.replace_all_items(combined);
-
                     target.dirty_items = true;
                 } else {
                     target.stream = Some(old_stream);
@@ -625,9 +607,7 @@ impl SubagentCoordinator {
             target.summary.clone()
         } else {
             let summary = old_entry.summary.clone();
-
             self.entries.insert(to.clone(), old_entry);
-
             summary
         };
 
@@ -641,7 +621,6 @@ impl SubagentCoordinator {
             parent_stream
                 .reducer
                 .rebind_subagent_card(from, to, &merged_summary, now);
-
             parent_entry.dirty_items = true;
 
             if let Some(patch) = parent_stream.reducer.flush() {
@@ -662,7 +641,6 @@ impl SubagentCoordinator {
         }
 
         self.sync_main_slot(main_reducer);
-
         let _ = self.events_tx.send(SubagentStreamEvent::Rebound {
             from_subagent_id: from.clone(),
             to_subagent_id: to.clone(),
@@ -691,20 +669,15 @@ impl SubagentCoordinator {
         }
 
         self.ensure_hot_stream(subagent_id, rehydrated_items);
-
         let entry = self.entries.get_mut(subagent_id)?;
         let stream = entry.stream.as_mut()?;
-
         stream.prune_drained_merged_subscribers();
         stream.subscribers.fetch_add(1, Ordering::AcqRel);
 
         let subscribers = Arc::clone(&stream.subscribers);
-
         sync_stream_slots(stream, &entry.summary);
-
         let view = stream.reducer.snapshot(page_size);
         let is_empty = stream.reducer.items().is_empty();
-
         let needs_history_load = entry.summary.has_transcript
             && ((!entry.history_loaded && is_empty)
                 || (entry.refresh_on_reopen && !entry.summary.status.is_terminal())
@@ -741,16 +714,13 @@ impl SubagentCoordinator {
     ) -> Option<SubagentViewSnapshot> {
         if let Some(mut patch) = history.summary_patch {
             patch.subagent_id = subagent_id.clone();
-
             self.upsert(patch, main_turn, now, main_reducer, None);
         }
-
         if !self.entries.contains_key(subagent_id) {
             return None;
         }
 
         self.ensure_hot_stream(subagent_id, rehydrated_items);
-
         let mut summary_changed = false;
         let mut snapshot = None;
         let mut emitted_patch = None;
@@ -774,7 +744,6 @@ impl SubagentCoordinator {
 
                 for (event, imgs) in history.events.into_iter().zip(persisted_event_images) {
                     let outcome = rebuilt.apply_event(event, imgs, now);
-
                     if outcome.tool_started {
                         tools_seen = tools_seen.saturating_add(1);
                     }
@@ -799,15 +768,12 @@ impl SubagentCoordinator {
                 {
                     entry.summary.last_message =
                         Some(truncate_preview_text(&text, MAX_SUBAGENT_PREVIEW_CHARS));
-
                     entry.dirty_meta = true;
                     summary_changed = true;
                 }
 
                 stream.reducer.replace_all_items(new_items);
-
                 sync_stream_slots(stream, &entry.summary);
-
                 emitted_patch = stream.reducer.flush();
                 entry.dirty_items = true;
                 entry.initial_prompt_seeded = true;
@@ -834,7 +800,6 @@ impl SubagentCoordinator {
         if let Some(summary) = updated_summary {
             self.project_host_card(&summary, now, main_reducer);
             self.sync_main_slot(main_reducer);
-
             let _ = self
                 .events_tx
                 .send(SubagentStreamEvent::SummaryUpdated(Box::new(summary)));
@@ -857,7 +822,6 @@ impl SubagentCoordinator {
         let Some(entry) = self.entries.get(subagent_id) else {
             return SubagentPageLookup::Missing;
         };
-
         if let Some(stream) = &entry.stream {
             return SubagentPageLookup::Hot(Box::new(
                 stream.reducer.page_before(before_index, Some(page_size)),
@@ -883,7 +847,6 @@ impl SubagentCoordinator {
             if !entry.summary.status.is_active() {
                 continue;
             }
-
             if only_non_background && entry.summary.is_background {
                 continue;
             }
@@ -933,7 +896,6 @@ impl SubagentCoordinator {
         if !settled_summaries.is_empty() {
             for summary in &settled_summaries {
                 self.project_host_card(summary, now, main_reducer);
-
                 let _ = self
                     .events_tx
                     .send(SubagentStreamEvent::SummaryUpdated(Box::new(
@@ -949,7 +911,6 @@ impl SubagentCoordinator {
     pub fn truncate_from_turn(&mut self, target_turn: u32, main_reducer: &mut TranscriptReducer) {
         self.entries
             .retain(|_, entry| entry.summary.turn < target_turn);
-
         self.sync_main_slot(main_reducer);
     }
 
@@ -971,7 +932,6 @@ impl SubagentCoordinator {
         });
 
         let mut snapshots = mem::take(&mut self.pending_evicted_persists);
-
         snapshots.reserve(order.len());
 
         for id in order {
@@ -1012,7 +972,6 @@ impl SubagentCoordinator {
                 if *meta_failed {
                     entry.dirty_meta = true;
                 }
-
                 if *items_failed {
                     entry.dirty_items = true;
                 }
@@ -1072,7 +1031,6 @@ impl SubagentCoordinator {
                 stream
                     .reducer
                     .push_item(TranscriptItem::UserMessage(Box::new(item)));
-
                 entry.dirty_items = true;
 
                 if let Some(patch) = stream.reducer.flush() {
@@ -1091,17 +1049,14 @@ impl SubagentCoordinator {
         rehydrated_items: Option<Vec<TranscriptItem>>,
     ) {
         self.access_seq = self.access_seq.saturating_add(1);
-
         let seq = self.access_seq;
 
         if let Some(entry) = self.entries.get_mut(subagent_id)
             && let Some(stream) = entry.stream.as_mut()
         {
             stream.last_access_seq = seq;
-
             return;
         }
-
         let Some(summary) = self.get_summary(subagent_id) else {
             return;
         };
@@ -1155,7 +1110,6 @@ impl SubagentCoordinator {
                 }
             })
             .collect();
-
         candidates.sort_by_key(|(seq, _)| *seq);
 
         let victims: Vec<SubagentId> = candidates
@@ -1250,7 +1204,6 @@ impl SubagentCoordinator {
             && let Some(parent_stream) = parent_entry.stream.as_mut()
         {
             parent_stream.reducer.upsert_subagent_card(summary, now);
-
             parent_entry.dirty_items = true;
 
             if let Some(patch) = parent_stream.reducer.flush() {
@@ -1268,7 +1221,6 @@ impl SubagentCoordinator {
 
     fn sync_main_slot(&self, main_reducer: &mut TranscriptReducer) {
         let list = self.ordered_summaries();
-
         main_reducer
             .publisher_mut()
             .replace_slot(ViewSlotPatch::Subagents(list));
@@ -1283,7 +1235,6 @@ pub fn load_dormant_subagent_snapshot(
     db: DbRead<'_>,
 ) -> Option<SubagentViewSnapshot> {
     let records = db.list_chat_subagents(chat_id).ok()?;
-
     let mut summary = records
         .into_iter()
         .find(|rec| &rec.summary.subagent_id == subagent_id)?
@@ -1298,7 +1249,6 @@ pub fn load_dormant_subagent_snapshot(
     let page = db
         .get_subagent_tail(chat_id, subagent_id, page_size.max(1))
         .ok()?;
-
     let start_index = page.cursor_start_index();
     let end_index = start_index.saturating_add(page.items.len());
 
@@ -1331,11 +1281,9 @@ pub fn load_dormant_subagent_page(
     db: DbRead<'_>,
 ) -> Option<ChatSnapshot> {
     let before_seq = i64::try_from(before_index).unwrap_or(i64::MAX);
-
     let page = db
         .get_subagent_page_before(chat_id, subagent_id, before_seq, page_size.max(1))
         .ok()?;
-
     let start_index = page.cursor_start_index();
     let end_index = start_index.saturating_add(page.items.len());
 
@@ -1356,7 +1304,6 @@ fn can_transition_status(prev: SubagentStatus, next: SubagentStatus, reopen: boo
     if prev == next {
         return true;
     }
-
     if prev.is_terminal() && !next.is_terminal() {
         return reopen;
     }
@@ -1373,7 +1320,6 @@ fn merge_delta_into_summary(
     if summary.parent_subagent_id.is_none() && delta.parent_subagent_id.is_some() {
         summary.parent_subagent_id = delta.parent_subagent_id.clone();
     }
-
     if summary.turn == 0 {
         summary.turn = delta.turn.unwrap_or(main_turn).max(1);
     }
@@ -1412,7 +1358,6 @@ fn merge_delta_into_summary(
             if summary.settled_at_ms.is_none() || delta.settled_at_ms.is_some() {
                 summary.settled_at_ms = delta.settled_at_ms.or(Some(now));
             }
-
             summary.current_operation = None;
             summary.can_stop = false;
         } else if delta.reopen {
@@ -1492,17 +1437,13 @@ fn subagent_view_slots(summary: &SubagentSummary) -> ViewSlots {
 
 fn sync_stream_slots(stream: &mut SubagentHotStream, summary: &SubagentSummary) {
     let publisher = stream.reducer.publisher_mut();
-
     publisher.replace_slot(ViewSlotPatch::Phase(subagent_status_to_phase(
         summary.status,
     )));
-
     publisher.replace_slot(ViewSlotPatch::Title(summary.label.clone()));
-
     publisher.replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(
         summary.status.is_active().then_some(summary.started_at_ms),
     ));
-
     publisher.replace_slot(ViewSlotPatch::LastError(summary.error.clone()));
 }
 
@@ -1610,9 +1551,7 @@ mod tests {
 
             // 1. Provisional upsert + initial prompt + child transcript streaming.
             let prov_id = SubagentId::from("provisional:tu-1");
-
             let mut delta = SubagentDelta::new(prov_id.clone());
-
             delta.label = Some("Audit Auth".to_string());
             delta.agent_type = Some("Explore".to_string());
             delta.status = Some(SubagentStatus::Running);
@@ -1620,9 +1559,7 @@ mod tests {
             delta.initial_prompt = Some("Check tokens".to_string());
             delta.can_stop = Some(false);
             delta.has_transcript = Some(true);
-
             coord.upsert(delta, 1, 10_000, &mut main, None);
-
             assert_eq!(main.items().len(), 1);
             assert_eq!(coord.ordered_summaries()[0].started_at_ms, 10_000);
 
@@ -1630,9 +1567,7 @@ mod tests {
             let (snapshot, mut handle, _) = coord
                 .open_stream(&prov_id, Some(50), false, None)
                 .expect("open provisional");
-
             let mut rx = handle.take_receiver().expect("rx");
-
             assert_eq!(snapshot.view.items.len(), 1);
 
             coord.apply_transcript_event(
@@ -1648,9 +1583,7 @@ mod tests {
 
             // 2. Rebind provisional -> canonical ID (persists + DB rebind + broadcasts Rebound).
             let canonical_id = SubagentId::from("agent-real-1");
-
             coord.persist_dirty(db);
-
             let _ = db.rebind_subagent_id(&chat_id, &prov_id, &canonical_id);
 
             assert!(
@@ -1669,7 +1602,6 @@ mod tests {
                 {
                     assert_eq!(from_subagent_id, prov_id);
                     assert_eq!(to_subagent_id, canonical_id);
-
                     saw_rebound = true;
                 }
             }
@@ -1678,14 +1610,11 @@ mod tests {
 
             // 3. Nested grandchild card projects into parent's hot stream, NOT main transcript.
             let grandchild_id = SubagentId::from("grandchild-1");
-
             let mut gc = SubagentDelta::new(grandchild_id.clone());
-
             gc.parent_subagent_id = Some(canonical_id.clone());
             gc.label = Some("Leaf Reader".to_string());
             gc.status = Some(SubagentStatus::Running);
             gc.started_at_ms = Some(11_000);
-
             coord.upsert(gc, 1, 11_000, &mut main, None);
 
             assert_eq!(
@@ -1697,22 +1626,16 @@ mod tests {
 
             // 4. Settle parent; late Running delta without reopen must not regress status.
             let mut done = SubagentDelta::new(canonical_id.clone());
-
             done.status = Some(SubagentStatus::Completed);
             done.settled_at_ms = Some(15_000);
             done.last_message = Some("All clear.".to_string());
-
             coord.upsert(done, 1, 15_000, &mut main, None);
 
             let mut stale_running = SubagentDelta::new(canonical_id.clone());
-
             stale_running.status = Some(SubagentStatus::Running);
             stale_running.started_at_ms = Some(99_999);
-
             coord.upsert(stale_running, 1, 16_000, &mut main, None);
-
             let parent_summary = coord.get_summary(&canonical_id).expect("parent summary");
-
             assert_eq!(parent_summary.status, SubagentStatus::Completed);
             assert_eq!(parent_summary.started_at_ms, 10_000);
             assert_eq!(parent_summary.settled_at_ms, Some(15_000));
@@ -1720,12 +1643,9 @@ mod tests {
 
             // 5. Drop handle and persist; dormant SQLite loader reads the subagent cleanly.
             drop(handle);
-
             coord.persist_dirty(db);
-
             let dormant = load_dormant_subagent_snapshot(&chat_id, &canonical_id, 50, db.read())
                 .expect("dormant snapshot");
-
             assert_eq!(dormant.summary.label, "Audit Auth");
             assert_eq!(dormant.summary.status, SubagentStatus::Completed);
             assert!(
@@ -1747,35 +1667,27 @@ mod tests {
         );
 
         let mut coord = SubagentCoordinator::new(chat_id);
-
         let prov_id = SubagentId::from("prov-rebind");
         let target_id = SubagentId::from("canon-rebind");
-
         let mut prov_delta = SubagentDelta::new(prov_id.clone());
-
         prov_delta.label = Some("Provisional".to_string());
         prov_delta.status = Some(SubagentStatus::Running);
         prov_delta.started_at_ms = Some(1_000);
-
         coord.upsert(prov_delta, 1, 1_000, &mut main, None);
 
         let mut target_delta = SubagentDelta::new(target_id.clone());
-
         target_delta.label = Some("Canonical".to_string());
         target_delta.status = Some(SubagentStatus::Running);
         target_delta.started_at_ms = Some(1_100);
-
         coord.upsert(target_delta, 1, 1_100, &mut main, None);
 
         // Open handles on BOTH streams before rebinding prov -> target.
         let (_snap_a, handle_prov, _) = coord
             .open_stream(&prov_id, Some(20), false, None)
             .expect("open provisional stream");
-
         let (_snap_b, handle_target, _) = coord
             .open_stream(&target_id, Some(20), false, None)
             .expect("open target stream");
-
         coord.rebind(&prov_id, &target_id, 1_200, &mut main);
 
         assert_eq!(
@@ -1830,13 +1742,10 @@ mod tests {
             // hot stream gets evicted without touching SQLite inside the coordinator.
             for idx in 0..=MAX_HOT_SUBAGENT_STREAMS {
                 let id = SubagentId::from(format!("sub-{idx}"));
-
                 let mut delta = SubagentDelta::new(id.clone());
-
                 delta.label = Some(format!("Worker {idx}"));
                 delta.status = Some(SubagentStatus::Running);
                 delta.started_at_ms = Some(1_000 + idx as u64);
-
                 coord.upsert(delta, 1, 1_000 + idx as u64, &mut main, None);
 
                 coord.apply_transcript_event(
@@ -1851,15 +1760,12 @@ mod tests {
                 );
 
                 let mut done = SubagentDelta::new(id);
-
                 done.status = Some(SubagentStatus::Completed);
                 done.settled_at_ms = Some(3_000 + idx as u64);
-
                 coord.upsert(done, 1, 3_000 + idx as u64, &mut main, None);
             }
 
             let evicted = coord.take_pending_evicted_persists();
-
             assert_eq!(evicted.len(), 1);
             assert_eq!(evicted[0].subagent_id, SubagentId::from("sub-0"));
             assert!(
@@ -1872,18 +1778,13 @@ mod tests {
 
             // Flush deferred snapshots outside the coordinator, then rehydrate cold stream cleanly.
             let failed = persist_dirty_subagents(db, &chat_id, &evicted);
-
             assert!(failed.is_empty());
-
             let reloaded =
                 load_subagent_tail_items(db.read(), &chat_id, &SubagentId::from("sub-0"));
-
             assert!(!reloaded.is_empty());
-
             let (snap, _handle, _) = coord
                 .open_stream(&SubagentId::from("sub-0"), Some(20), false, Some(reloaded))
                 .expect("reopen evicted stream");
-
             assert!(!snap.view.items.is_empty());
         });
     }

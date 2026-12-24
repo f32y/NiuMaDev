@@ -175,7 +175,6 @@ fn parse_effort_collection(
     }
 
     let normalized = dedupe_and_sort_effort_choices(raw_choices, default_hint);
-
     (!normalized.is_empty()).then_some(normalized)
 }
 
@@ -206,10 +205,8 @@ fn parse_effort_array_item(item: &Value, default_hint: Option<&str>) -> Option<M
             "level",
         ],
     )?;
-
     let label = extract_str_any(obj, &["label", "name", "displayName", "display_name"])
         .unwrap_or_else(|| format_thought_level_label(raw_value));
-
     let description = extract_str_any(obj, &["description"]);
 
     let is_default = obj
@@ -292,7 +289,6 @@ fn parse_effort_map_entry(
 
             let label = extract_str_any(nested, &["label", "name", "displayName", "display_name"])
                 .unwrap_or_else(|| format_thought_level_label(trimmed_key));
-
             let description = extract_str_any(nested, &["description"]);
 
             let is_default = nested
@@ -376,7 +372,6 @@ pub(crate) fn is_non_chat_openai_model(slug: &str, obj: &Map<String, Value>) -> 
         if matches!(lower_type.as_str(), "chat" | "responses") {
             return false;
         }
-
         if matches!(
             lower_type.as_str(),
             "embedding"
@@ -459,7 +454,6 @@ pub(crate) fn normalize_http_base_url(raw: &str) -> Result<Url, String> {
             parsed.scheme()
         ));
     }
-
     if parsed.host_str().is_none() {
         return Err("Custom API endpoint URL is missing a host".to_string());
     }
@@ -477,13 +471,10 @@ fn is_version_segment(segment: &str) -> bool {
 
     if let Some(rest) = lower.strip_prefix('v') {
         let digits_len = rest.bytes().take_while(u8::is_ascii_digit).count();
-
         if digits_len == 0 {
             return false;
         }
-
         let suffix = &rest[digits_len..];
-
         return suffix.is_empty() || matches!(suffix, "beta" | "alpha");
     }
 
@@ -495,7 +486,6 @@ fn append_path_segments(base: &Url, extra: &[&str]) -> Url {
 
     if let Ok(mut segments) = next.path_segments_mut() {
         segments.pop_if_empty();
-
         for seg in extra {
             segments.push(seg);
         }
@@ -548,7 +538,6 @@ pub(crate) fn build_cloud_code_models_url(base: &Url) -> Url {
     if base.path().contains(":fetchAvailableModels") {
         return base.clone();
     }
-
     append_path_segments(base, &["v1internal:fetchAvailableModels"])
 }
 

@@ -61,15 +61,12 @@ pub fn sniff_image_media_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
         return Some("image/png");
     }
-
     if bytes.len() >= 3 && bytes[..3] == [0xff, 0xd8, 0xff] {
         return Some("image/jpeg");
     }
-
     if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         return Some("image/webp");
     }
-
     if bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a") {
         return Some("image/gif");
     }
@@ -85,13 +82,11 @@ pub fn validate_blob_payload(bytes: &[u8], media_type: &str) -> Result<String, S
             "unsupported image media type \"{media_type}\""
         )));
     }
-
     if bytes.is_empty() {
         return Err(StorageError::InvalidInput(
             "image attachment cannot be empty".to_string(),
         ));
     }
-
     if bytes.len() > MAX_IMAGE_BLOB_BYTES {
         return Err(StorageError::InvalidInput(format!(
             "image exceeds the {} MB size limit",
@@ -118,9 +113,7 @@ pub struct BlobStore {
 impl BlobStore {
     pub fn open(blobs_dir: impl AsRef<Path>) -> Result<Self, StorageError> {
         let blobs_dir = blobs_dir.as_ref().to_path_buf();
-
         fs::create_dir_all(&blobs_dir)?;
-
         Ok(Self { blobs_dir })
     }
 
@@ -160,7 +153,6 @@ impl BlobStore {
             byte_length: bytes.len() as u64,
             created_at_ms,
         };
-
         write_atomic(&meta_path, serde_json::to_string(&meta)?.as_bytes())?;
 
         Ok(BlobRef {
@@ -181,7 +173,6 @@ impl BlobStore {
         }
 
         let data_path = self.blobs_dir.join(blob_id.as_str());
-
         fs::metadata(&data_path)
             .is_ok_and(|meta| meta.is_file())
             .then_some(data_path)
@@ -230,7 +221,6 @@ impl BlobStore {
         }
 
         let data_path = self.blobs_dir.join(blob_id.as_str());
-
         let meta_path = self
             .blobs_dir
             .join(format!("{}.meta.json", blob_id.as_str()));
@@ -263,7 +253,6 @@ impl BlobStore {
             let Some(name) = file_name.to_str() else {
                 continue;
             };
-
             if !is_valid_sha256_hex(name) {
                 continue;
             }
@@ -301,7 +290,6 @@ impl BlobStore {
         };
 
         let cutoff = current_ms.saturating_sub(min_age_ms);
-
         let mut pruned_count = 0usize;
         let mut freed_bytes = 0u64;
 
@@ -311,7 +299,6 @@ impl BlobStore {
             let Some(name) = file_name.to_str() else {
                 continue;
             };
-
             if !is_valid_sha256_hex(name) || referenced_ids.contains(name) {
                 continue;
             }
@@ -321,13 +308,11 @@ impl BlobStore {
             let Ok(file_meta) = entry.metadata() else {
                 continue;
             };
-
             if !file_meta.is_file() {
                 continue;
             }
 
             let meta_path = self.blobs_dir.join(format!("{name}.meta.json"));
-
             let created_at_ms = read_meta(&meta_path)
                 .map(|meta| meta.created_at_ms)
                 .or_else(|| file_mtime_ms(&data_path))
@@ -339,7 +324,6 @@ impl BlobStore {
 
             if fs::remove_file(&data_path).is_ok() {
                 let _ = fs::remove_file(&meta_path);
-
                 pruned_count += 1;
                 freed_bytes = freed_bytes.saturating_add(file_meta.len());
             }
@@ -354,6 +338,5 @@ impl BlobStore {
 
 fn read_meta(path: &Path) -> Option<BlobMetaFile> {
     let raw = fs::read_to_string(path).ok()?;
-
     serde_json::from_str::<BlobMetaFile>(&raw).ok()
 }

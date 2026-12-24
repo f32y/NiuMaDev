@@ -93,7 +93,6 @@ impl ModalDialog {
     #[inline(never)]
     fn title_inner(mut self, title: SharedString) -> Self {
         self.title = Some(title);
-
         self
     }
 
@@ -104,7 +103,6 @@ impl ModalDialog {
     #[inline(never)]
     fn subtitle_inner(mut self, subtitle: SharedString) -> Self {
         self.subtitle = Some(subtitle);
-
         self
     }
 
@@ -115,68 +113,57 @@ impl ModalDialog {
     #[inline(never)]
     fn header_icon_inner(mut self, icon: AnyElement) -> Self {
         self.header_icon = Some(icon);
-
         self
     }
 
     pub fn width(mut self, width: Pixels) -> Self {
         self.width = width;
-
         self
     }
 
     pub fn height(mut self, height: Pixels) -> Self {
         self.height = Some(height);
-
         self
     }
 
     pub fn max_height(mut self, max_height: Pixels) -> Self {
         self.max_height = Some(max_height);
-
         self
     }
 
     pub fn backdrop_padding(mut self, padding: Pixels) -> Self {
         self.backdrop_padding = padding;
-
         self
     }
 
     /// Renders the body edge-to-edge without default inner padding (for split/master-detail modals).
     pub fn bleed_body(mut self) -> Self {
         self.bleed_body = true;
-
         self
     }
 
     pub fn show_close_button(mut self, show: bool) -> Self {
         self.show_close_button = show;
-
         self
     }
 
     pub fn dismiss_on_backdrop(mut self, dismiss: bool) -> Self {
         self.dismiss_on_backdrop = dismiss;
-
         self
     }
 
     pub fn open(mut self, open: bool) -> Self {
         self.open = open;
-
         self
     }
 
     pub fn priority(mut self, priority: usize) -> Self {
         self.priority = priority;
-
         self
     }
 
     pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
         self.focus_handle = Some(handle);
-
         self
     }
 
@@ -187,7 +174,6 @@ impl ModalDialog {
     #[inline(never)]
     fn body_inner(mut self, body: AnyElement) -> Self {
         self.body = Some(body);
-
         self
     }
 
@@ -198,7 +184,6 @@ impl ModalDialog {
     #[inline(never)]
     fn footer_inner(mut self, footer: AnyElement) -> Self {
         self.footer = Some(footer);
-
         self
     }
 
@@ -209,7 +194,6 @@ impl ModalDialog {
     #[inline(never)]
     fn on_close_rc(mut self, handler: CloseHandler) -> Self {
         self.on_close = Some(handler);
-
         self
     }
 
@@ -221,7 +205,6 @@ impl ModalDialog {
     #[inline(never)]
     fn on_escape_rc(mut self, handler: EscapeHandler) -> Self {
         self.on_escape = Some(handler);
-
         self
     }
 
@@ -232,7 +215,6 @@ impl ModalDialog {
     #[inline(never)]
     fn on_enter_rc(mut self, handler: CloseHandler) -> Self {
         self.on_enter = Some(handler);
-
         self
     }
 }
@@ -269,7 +251,6 @@ impl RenderOnce for ModalDialog {
         if let Some(h) = self.height {
             card = card.h(h).max_h_full();
         }
-
         if let Some(max_h) = self.max_height {
             card = card.max_h(max_h);
         }
@@ -336,11 +317,9 @@ impl RenderOnce for ModalDialog {
 
         if let Some(body) = self.body {
             let mut body_wrap = div().flex().flex_col().flex_1().min_h_0().w_full();
-
             if !self.bleed_body {
                 body_wrap = body_wrap.px(px(24.0)).pb(px(20.0));
             }
-
             card = card.child(body_wrap.child(body));
         }
 
@@ -363,7 +342,6 @@ impl RenderOnce for ModalDialog {
 
         let card_motion_id = (self.id.clone(), 100usize);
         let backdrop_motion_id = (self.id.clone(), 101usize);
-
         let animated_card =
             overlay_surface_transition(card_motion_id, self.open, OverlayMotion::dialog(), card);
 
@@ -392,13 +370,11 @@ impl RenderOnce for ModalDialog {
                             if on_escape(window, cx) {
                                 return;
                             }
-
                             if let Some(close) = &on_close_key {
                                 close(window, cx);
                             }
                         } else if let Some(close) = &on_close_key {
                             cx.stop_propagation();
-
                             close(window, cx);
                         }
                     } else if event.keystroke.key == "enter"
@@ -409,7 +385,6 @@ impl RenderOnce for ModalDialog {
                         && let Some(enter) = &on_enter_key
                     {
                         cx.stop_propagation();
-
                         enter(window, cx);
                     }
                 });
@@ -419,7 +394,6 @@ impl RenderOnce for ModalDialog {
             {
                 backdrop = backdrop.on_mouse_down(MouseButton::Left, move |_event, window, cx| {
                     cx.stop_propagation();
-
                     close(window, cx);
                 });
             }
@@ -497,7 +471,6 @@ impl ConfirmDialog {
         if !value.trim().is_empty() {
             self.detail = Some(value);
         }
-
         self
     }
 
@@ -508,7 +481,6 @@ impl ConfirmDialog {
     #[inline(never)]
     fn confirm_label_inner(mut self, label: SharedString) -> Self {
         self.confirm_label = label;
-
         self
     }
 
@@ -519,13 +491,11 @@ impl ConfirmDialog {
     #[inline(never)]
     fn cancel_label_inner(mut self, label: SharedString) -> Self {
         self.cancel_label = label;
-
         self
     }
 
     pub fn tone(mut self, tone: ConfirmTone) -> Self {
         self.tone = tone;
-
         self
     }
 
@@ -535,13 +505,11 @@ impl ConfirmDialog {
         } else {
             ConfirmTone::Neutral
         };
-
         self
     }
 
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
-
         self
     }
 
@@ -566,19 +534,16 @@ impl ConfirmDialog {
             checked,
             on_toggle,
         });
-
         self
     }
 
     pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
         self.focus_handle = Some(handle);
-
         self
     }
 
     pub fn open(mut self, open: bool) -> Self {
         self.open = open;
-
         self
     }
 
@@ -589,7 +554,6 @@ impl ConfirmDialog {
     #[inline(never)]
     fn on_confirm_rc(mut self, handler: CloseHandler) -> Self {
         self.on_confirm = Some(handler);
-
         self
     }
 
@@ -600,7 +564,6 @@ impl ConfirmDialog {
     #[inline(never)]
     fn on_cancel_rc(mut self, handler: CloseHandler) -> Self {
         self.on_cancel = Some(handler);
-
         self
     }
 }
@@ -623,7 +586,6 @@ impl RenderOnce for ConfirmDialog {
         let confirm_debug_id = self.id.clone();
         let checkbox_debug_id = self.id.clone();
         let checkbox_el_id = (self.id.clone(), 12usize);
-
         let mut cancel_btn = Button::new((self.id.clone(), 10usize), self.cancel_label).secondary();
 
         if let Some(cancel) = on_cancel_btn {
@@ -775,11 +737,9 @@ impl RenderOnce for ConfirmDialog {
         if let Some(handle) = self.focus_handle {
             modal = modal.focus_handle(handle);
         }
-
         if let Some(cancel) = on_cancel_modal {
             modal = modal.on_close(move |window, cx| cancel(window, cx));
         }
-
         if let Some(enter) = on_enter_handler {
             modal = modal.on_enter(move |window, cx| enter(window, cx));
         }

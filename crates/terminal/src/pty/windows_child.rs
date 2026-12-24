@@ -58,7 +58,6 @@ impl<T> RegisteredWait<T> {
         T: Sync,
     {
         let context = Box::new(context);
-
         let mut wait: HANDLE = ptr::null_mut();
 
         let registered = unsafe {
@@ -86,7 +85,6 @@ impl<T> RegisteredWait<T> {
     /// Block until any running wait callback exits before freeing `context`.
     pub(crate) fn unregister(&mut self) {
         let wait = mem::replace(&mut self.wait, ptr::null_mut());
-
         if !wait.is_null() {
             unsafe { UnregisterWaitEx(wait, INVALID_HANDLE_VALUE) };
         }
@@ -103,9 +101,7 @@ unsafe extern "system" fn child_exit_callback(ctx: *mut c_void, timed_out: u8) {
     if timed_out != 0 {
         return;
     }
-
     let soft = unsafe { &*(ctx as *const SoftReady) };
-
     soft.set_ready();
 }
 
@@ -140,7 +136,6 @@ impl ChildExitWatcher {
         }
 
         let mut code: u32 = 0;
-
         let ok = unsafe { GetExitCodeProcess(self.child_handle.as_raw_handle(), &mut code) };
 
         if ok == 0 || code == STILL_ACTIVE as u32 {

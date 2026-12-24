@@ -144,7 +144,6 @@ impl SubagentSheet {
 
         let chat_view = cx.new(|cx| {
             let mut view = ChatView::new(chat_id.clone(), workspace_name, chat_width, cx);
-
             view.set_compact_subagent_mode(true, cx);
             view.set_side_chat_action_enabled(true);
             view.set_workspace_root(workspace_root);
@@ -152,7 +151,6 @@ impl SubagentSheet {
             if let Some(loader) = image_loader {
                 view.set_image_loader(loader);
             }
-
             if let Some(loader) = html_loader {
                 view.set_html_loader(loader);
             }
@@ -163,23 +161,19 @@ impl SubagentSheet {
 
             view
         });
-
         chat_host.bind_chat(&chat_view, cx);
 
         let chat_sub = cx.subscribe(&chat_view, |this, _view, event, cx| {
             this.handle_chat_view_event(event, cx);
         });
-
         let metadata_bar =
             cx.new(|cx| SubagentMetadataBar::new(initial_summary.clone(), window_visible, cx));
 
         let prompt_cards = cx.new(|cx| {
             let mut panel = PromptCardsPanel::new(PromptCardsPanelStyle::SubagentSheet, cx);
-
             if let Some(loader) = init.image_loader {
                 panel.set_image_loader(loader);
             }
-
             panel
         });
 
@@ -244,7 +238,6 @@ impl SubagentSheet {
             focus_handle,
             _subscriptions: vec![chat_sub, prompt_cards_sub, theme_sub, locale_sub],
         };
-
         sheet.sync_prompt_cards(cx);
         sheet.open_target(init.subagent_id, false, cx);
 
@@ -264,7 +257,6 @@ impl SubagentSheet {
         if self.chat_view.read(cx).row_count() == 0 {
             return;
         }
-
         self.chat_view.update(cx, |view, cx| {
             view.open_find(window, cx);
         });
@@ -302,7 +294,6 @@ impl SubagentSheet {
         self.chat_view.update(cx, |view, cx| {
             view.extract_selected_text_for_action(cx, move |text, view, cx| {
                 view.clear_selection(cx);
-
                 on_ready(text, cx);
             })
         })
@@ -320,11 +311,9 @@ impl SubagentSheet {
         }
 
         self.window_visible = visible;
-
         self.chat_view.update(cx, |view, cx| {
             view.set_window_visible(visible, cx);
         });
-
         self.sync_metadata_bar(cx);
     }
 
@@ -350,9 +339,7 @@ impl SubagentSheet {
     pub(crate) fn switch_subagent(&mut self, subagent_id: SubagentId, cx: &mut Context<Self>) {
         if self.active_subagent_id == subagent_id && !self.loading {
             self.switcher_open = false;
-
             cx.notify();
-
             return;
         }
 
@@ -373,7 +360,6 @@ impl SubagentSheet {
             .find(|item| item.subagent_id == self.active_subagent_id)
         {
             self.summary = updated.clone();
-
             if !self.summary.status.is_active() {
                 self.stopping = false;
             }
@@ -383,10 +369,8 @@ impl SubagentSheet {
         self.pending_permissions = pending_permissions;
         self.pending_questions = pending_questions;
         self.pending_url_elicitations = pending_url_elicitations;
-
         self.sync_prompt_cards(cx);
         self.sync_metadata_bar(cx);
-
         cx.notify();
     }
 
@@ -411,16 +395,13 @@ impl SubagentSheet {
     pub(crate) fn mark_stop_finished(&mut self, cx: &mut Context<Self>) {
         if self.stopping {
             self.stopping = false;
-
             cx.notify();
         }
     }
 
     fn open_target(&mut self, subagent_id: SubagentId, emit_changed: bool, cx: &mut Context<Self>) {
         self.open_generation = self.open_generation.wrapping_add(1);
-
         let generation = self.open_generation;
-
         self.active_subagent_id = subagent_id.clone();
         self.switcher_open = false;
         self.stopping = false;
@@ -477,7 +458,6 @@ impl SubagentSheet {
 
         let Some(mut opened) = opened else {
             cx.notify();
-
             return;
         };
 
@@ -489,19 +469,14 @@ impl SubagentSheet {
         }
 
         let prepared_view = opened.prepared_view;
-
         self.chat_view.update(cx, |view, cx| {
             view.apply_preparsed_snapshot(prepared_view, cx);
         });
-
         let receiver = opened.handle.take_receiver();
-
         self.stream_handle = Some(opened.handle);
         self.stream_task = receiver.map(|rx| self.spawn_stream_pump(generation, rx, cx));
-
         self.sync_prompt_cards(cx);
         self.sync_metadata_bar(cx);
-
         cx.notify();
     }
 
@@ -525,9 +500,7 @@ impl SubagentSheet {
 
                                 if lagged {
                                     let target = this.active_subagent_id.clone();
-
                                     this.open_target(target, false, cx);
-
                                     return false;
                                 }
 
@@ -543,7 +516,6 @@ impl SubagentSheet {
                         let _ = this.update(cx, |this, cx| {
                             if this.open_generation == generation {
                                 let target = this.active_subagent_id.clone();
-
                                 this.open_target(target, false, cx);
                             }
                         });
@@ -575,7 +547,6 @@ impl SubagentSheet {
                         }
 
                         summary_changed = true;
-
                         cx.emit(SubagentSheetEvent::SubagentRebound {
                             from_subagent_id,
                             to_subagent_id,
@@ -585,11 +556,9 @@ impl SubagentSheet {
                 SubagentStreamEvent::SummaryUpdated(summary) => {
                     if summary.subagent_id == self.active_subagent_id {
                         self.summary = *summary;
-
                         if !self.summary.status.is_active() {
                             self.stopping = false;
                         }
-
                         summary_changed = true;
                     }
                 }
@@ -608,9 +577,7 @@ impl SubagentSheet {
 
             if apply_summary.revision_gap {
                 let target = self.active_subagent_id.clone();
-
                 self.open_target(target, false, cx);
-
                 return;
             }
         }
@@ -618,7 +585,6 @@ impl SubagentSheet {
         if summary_changed {
             self.sync_prompt_cards(cx);
             self.sync_metadata_bar(cx);
-
             cx.notify();
         }
     }
@@ -750,7 +716,6 @@ impl SubagentSheet {
     fn sync_metadata_bar(&self, cx: &mut Context<Self>) {
         let summary = self.summary.clone();
         let visible = self.window_visible;
-
         self.metadata_bar.update(cx, |bar, cx| {
             bar.set_state(summary, visible, cx);
         });
@@ -794,13 +759,11 @@ impl SubagentSheet {
 
             if self.close_find_if_open(cx) {
                 window.focus(&self.focus_handle, cx);
-
                 return;
             }
 
             if self.switcher_open {
                 self.switcher_open = false;
-
                 cx.notify();
             } else {
                 cx.emit(SubagentSheetEvent::Close);
@@ -886,7 +849,6 @@ impl SubagentSheet {
                 on_toggle_switcher: Rc::new(move |_window, cx| {
                     let _ = weak_toggle.update(cx, |this, cx| {
                         this.switcher_open = !this.switcher_open;
-
                         cx.notify();
                     });
                 }),
@@ -894,7 +856,6 @@ impl SubagentSheet {
                     let _ = weak_stop.update(cx, |this, cx| {
                         if !this.stopping {
                             this.stopping = true;
-
                             cx.emit(SubagentSheetEvent::StopSubagent(stop_id));
                             cx.notify();
                         }
@@ -982,7 +943,6 @@ impl SubagentSheet {
                 on_expand_section: Rc::new(move |group_kind, _window, cx| {
                     let _ = weak_expand.update(cx, |this, cx| {
                         this.expanded_tree_sections.insert(group_kind);
-
                         cx.notify();
                     });
                 }),
@@ -1034,17 +994,13 @@ impl Render for SubagentSheet {
 
         let header = self.render_header(cx);
         let metadata_bar = self.metadata_bar.clone();
-
         let needs_you = self
             .cross_agent_needs_you(cx)
             .map(|alert| self.render_needs_you_banner(alert, cx));
-
         let has_scoped_prompts = !self.prompt_cards.read(cx).is_empty();
-
         let switcher_dropdown = self
             .switcher_open
             .then(|| self.render_switcher_dropdown(cx));
-
         let weak_close = cx.weak_entity();
 
         let mut drawer = BottomSheet::new("subagent-sheet")
@@ -1059,7 +1015,6 @@ impl Render for SubagentSheet {
             .on_panel_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                 if this.switcher_open {
                     this.switcher_open = false;
-
                     cx.notify();
                 }
             }))
@@ -1080,7 +1035,6 @@ impl Render for SubagentSheet {
         if has_scoped_prompts {
             drawer = drawer.child(self.prompt_cards.clone());
         }
-
         if let Some(dropdown) = switcher_dropdown {
             drawer = drawer.child(dropdown);
         }
@@ -1202,7 +1156,6 @@ mod tests {
                 )
             }
         });
-
         visual.run_until_parked();
 
         assert!(

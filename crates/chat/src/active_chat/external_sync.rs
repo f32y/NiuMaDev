@@ -46,7 +46,6 @@ impl ActiveChat {
         self.external_sync
             .monitoring_enabled
             .store(enabled, Ordering::Relaxed);
-
         if !enabled {
             self.cancel_external_watermark_followup();
         }
@@ -72,9 +71,7 @@ impl ActiveChat {
             .await
             .ok()
             .flatten()?;
-
         let path_buf = PathBuf::from(file_path);
-
         spawn_blocking(move || read_file_watermark(&path_buf))
             .await
             .unwrap_or(None)
@@ -155,7 +152,6 @@ impl ActiveChat {
         {
             return;
         }
-
         let Some(handle) = self.resolve_tokio_handle() else {
             return;
         };
@@ -163,11 +159,9 @@ impl ActiveChat {
         let db = self.db.clone();
         let chat_id = self.chat_id.clone();
         let sync_state = Arc::clone(&self.external_sync);
-
         let task = handle.spawn(async move {
             run_external_watermark_followup_loop(db, chat_id, sync_state).await;
         });
-
         self.tasks.lock().external_watermark = Some(task);
     }
 
@@ -204,18 +198,15 @@ impl ActiveChat {
         {
             return;
         }
-
         let Some(handle) = self.resolve_tokio_handle() else {
             return;
         };
 
         let followup_db = self.db.clone();
         let sync_state = Arc::clone(&self.external_sync);
-
         let task = handle.spawn(async move {
             run_external_watermark_followup_loop(followup_db, chat_id, sync_state).await;
         });
-
         self.tasks.lock().external_watermark = Some(task);
     }
 }
@@ -265,7 +256,6 @@ async fn run_external_watermark_followup_loop(
         sync_state
             .last_local_activity_ms
             .store(now_ms(), Ordering::Relaxed);
-
         sleep(Duration::from_millis(
             EXTERNAL_WATERMARK_SECONDARY_FOLLOWUP_MS,
         ))

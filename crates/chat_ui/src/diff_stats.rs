@@ -84,7 +84,6 @@ impl DiffCacheKey {
     fn from_tool_diff(diff: &ToolDiff) -> Self {
         if let Some(pre) = &diff.precomputed {
             let mut sip = DefaultHasher::new();
-
             diff.path.hash(&mut sip);
             diff.change_type.hash(&mut sip);
             diff.truncated.hash(&mut sip);
@@ -106,15 +105,12 @@ impl DiffCacheKey {
         }
 
         let mut sip = DefaultHasher::new();
-
         diff.path.hash(&mut sip);
         diff.old_text.hash(&mut sip);
         diff.new_text.hash(&mut sip);
         diff.change_type.hash(&mut sip);
         diff.truncated.hash(&mut sip);
-
         let mut fnv = FNV_OFFSET_BASIS;
-
         fnv_mix(&mut fnv, diff.path.as_bytes());
         fnv_mix(&mut fnv, &[0xff]);
 
@@ -153,7 +149,6 @@ impl SharedDiffCache {
     fn get(&mut self, key: &DiffCacheKey) -> Option<FileDiffSummary> {
         if let Some(summary) = self.entries.get(key) {
             let hit = summary.clone();
-
             self.hits = self.hits.saturating_add(1);
 
             if self.order.back() != Some(key)
@@ -200,7 +195,6 @@ impl SharedDiffCache {
     fn clear(&mut self) {
         self.entries.clear();
         self.order.clear();
-
         self.hits = 0;
         self.misses = 0;
     }
@@ -233,7 +227,6 @@ pub(crate) fn split_display_file_path(
     workspace_root: Option<&str>,
 ) -> (SharedString, Option<SharedString>) {
     let (base, dir) = protocol_split_display_file_path(raw, workspace_root);
-
     (SharedString::from(base), dir.map(SharedString::from))
 }
 
@@ -247,7 +240,6 @@ pub fn compute_tool_diff_summary(diff: &ToolDiff) -> FileDiffSummary {
     }
 
     let summary = compute_tool_diff_uncached(diff, key.fnv_hash);
-
     SHARED_DIFF_CACHE.with(|cache| cache.borrow_mut().insert(key, summary.clone()));
 
     summary
@@ -266,9 +258,7 @@ fn compute_tool_diff_uncached(diff: &ToolDiff, content_hash: u64) -> FileDiffSum
             text: SharedString::from(line.text),
         })
         .collect();
-
     let total_text_bytes: usize = preview_lines.iter().map(|line| line.text.len()).sum();
-
     let effective_hash = diff
         .precomputed
         .as_ref()
@@ -322,7 +312,6 @@ mod tests {
                 }],
             }),
         };
-
         let first = compute_tool_diff_summary(&diff);
         let second = compute_tool_diff_summary(&diff);
 
@@ -348,7 +337,6 @@ mod tests {
         assert_eq!(first.lines[5].new_line, Some(3_951));
 
         let patch = first.to_unified_patch();
-
         assert!(patch.contains("--- a/src/huge.rs\n+++ b/src/huge.rs\n"));
         assert!(patch.contains("@@ -3948,3 +3948,4 @@\n"));
         assert!(patch.contains("-old_line\n+new_line_1\n+new_line_2\n"));

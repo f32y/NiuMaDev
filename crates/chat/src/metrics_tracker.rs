@@ -25,13 +25,11 @@ pub enum MetricsUpdate {
 /// Parses previously persisted settled metrics from `ChatBackendMeta`.
 pub fn parse_cached_turn_metrics(backend_meta: &ChatBackendMeta) -> Option<ChatTurnMetrics> {
     let mut parsed = backend_meta.last_turn_metrics.clone()?;
-
     parsed.streaming = false;
 
     if parsed.cache_hit_rate.is_some_and(|rate| !rate.is_finite()) {
         parsed.cache_hit_rate = None;
     }
-
     if parsed.tokens_per_sec.is_some_and(|tps| !tps.is_finite()) {
         parsed.tokens_per_sec = None;
     }
@@ -55,12 +53,10 @@ pub fn write_cached_turn_metrics(
 ) {
     let Some(metrics) = metrics else {
         backend_meta.last_turn_metrics = None;
-
         return;
     };
 
     let mut settled = metrics.clone();
-
     settled.streaming = false;
     settled.tokens_per_sec_estimated = false;
 
@@ -90,7 +86,6 @@ impl InputCacheTotals {
         let cached_read = sample
             .cached_read_tokens
             .map_or(0, |read| read.min(total_input));
-
         let cache_write = sample.cache_write_tokens.unwrap_or(0);
 
         Some(Self {
@@ -114,22 +109,18 @@ impl InputCacheTotals {
         self.total_input_tokens = self
             .total_input_tokens
             .saturating_add(other.total_input_tokens);
-
         self.cached_read_tokens = self
             .cached_read_tokens
             .saturating_add(other.cached_read_tokens);
-
         self.cache_write_tokens = self
             .cache_write_tokens
             .saturating_add(other.cache_write_tokens);
-
         self.has_cache_read |= other.has_cache_read;
         self.has_cache_write |= other.has_cache_write;
     }
 
     fn merged(mut self, other: Self) -> Self {
         self.add_assign(other);
-
         self
     }
 
@@ -173,7 +164,6 @@ impl DecodeTotals {
 
     fn merged(mut self, other: Self) -> Self {
         self.add_assign(other);
-
         self
     }
 
@@ -181,9 +171,7 @@ impl DecodeTotals {
         if self.decode_tokens == 0 || self.decode_ms == 0 {
             return None;
         }
-
         let rate = self.decode_tokens as f64 / (self.decode_ms as f64 / 1_000.0);
-
         (rate.is_finite() && rate > 0.0).then_some(rate)
     }
 }
@@ -231,12 +219,10 @@ impl ActiveTurnState {
 
     fn step_decode_totals(&self) -> DecodeTotals {
         let mut total = self.unkeyed_step_decode;
-
         for step in self.step_decodes_by_call_id.values() {
             total.decode_tokens = total.decode_tokens.saturating_add(step.output_tokens);
             total.decode_ms = total.decode_ms.saturating_add(step.decode_ms);
         }
-
         total
     }
 
@@ -244,7 +230,6 @@ impl ActiveTurnState {
         if let Some(exact) = self.exact_turn_decode {
             return exact;
         }
-
         self.step_decode_totals()
     }
 }
@@ -369,9 +354,7 @@ impl SessionMetricsTracker {
             turn_start_cumulative_output_tokens: self.last_known_cumulative_output_tokens,
             last_turn_cumulative_output_tokens: self.last_known_cumulative_output_tokens,
         };
-
         let snapshot = self.build_active_snapshot(&active, true, started_at_ms);
-
         self.active_turn = Some(active);
 
         MetricsUpdate::EmitNow(Some(snapshot))
@@ -393,7 +376,6 @@ impl SessionMetricsTracker {
         let Some(active) = self.active_turn.as_mut() else {
             return MetricsUpdate::None;
         };
-
         if text.is_empty() {
             return MetricsUpdate::None;
         }
@@ -413,7 +395,6 @@ impl SessionMetricsTracker {
         if emit_immediately {
             let active_ref = self.active_turn.as_ref().expect("active turn");
             let snapshot = self.build_active_snapshot(active_ref, true, timestamp_ms);
-
             return MetricsUpdate::EmitNow(Some(snapshot));
         }
 
@@ -452,7 +433,6 @@ impl SessionMetricsTracker {
         if emit_immediately {
             let active_ref = self.active_turn.as_ref().expect("active turn");
             let snapshot = self.build_active_snapshot(active_ref, true, timestamp_ms);
-
             MetricsUpdate::EmitNow(Some(snapshot))
         } else {
             MetricsUpdate::None
@@ -463,7 +443,6 @@ impl SessionMetricsTracker {
         if !waiting {
             return;
         }
-
         self.pause_generation(timestamp_ms);
     }
 
@@ -489,15 +468,12 @@ impl SessionMetricsTracker {
         if sample.scope == TurnUsageMetricsScope::Session {
             return self.apply_session_projection_sample(sample, timestamp_ms);
         }
-
         let Some(active) = self.active_turn.as_mut() else {
             if let Some(cumulative) = sample.cumulative_output_tokens {
                 self.last_known_cumulative_output_tokens = Some(cumulative);
             }
-
             return MetricsUpdate::None;
         };
-
         if let Some(api_ttft_ms) = sample.api_ttft_ms {
             active.api_ttft_ms = Some(api_ttft_ms);
         }
@@ -514,7 +490,6 @@ impl SessionMetricsTracker {
                 active.turn_start_cumulative_output_tokens = Some(cumulative);
                 active.last_turn_cumulative_output_tokens = Some(cumulative);
                 self.last_known_cumulative_output_tokens = Some(cumulative);
-
                 return MetricsUpdate::None;
             }
 
@@ -528,7 +503,6 @@ impl SessionMetricsTracker {
             }
 
             apply_step_input_sample(active, sample);
-
             let next_cumulative = apply_step_decode_sample(active, sample, timestamp_ms);
 
             if let Some(cumulative) = next_cumulative {
@@ -541,7 +515,6 @@ impl SessionMetricsTracker {
 
         let active_ref = self.active_turn.as_ref().expect("active turn");
         let snapshot = self.build_active_snapshot(active_ref, true, timestamp_ms);
-
         MetricsUpdate::EmitNow(Some(snapshot))
     }
 
@@ -552,7 +525,6 @@ impl SessionMetricsTracker {
 
         let turn_inputs = active.effective_inputs();
         let turn_decode = active.effective_decode();
-
         let had_signal = active.first_output_at_ms.is_some()
             || !turn_inputs.is_empty()
             || !turn_decode.is_empty();
@@ -572,7 +544,6 @@ impl SessionMetricsTracker {
             active.api_ttft_ms,
             timestamp_ms,
         );
-
         self.settled_metrics = Some(final_snapshot.clone());
 
         MetricsUpdate::EmitNow(Some(final_snapshot))
@@ -592,7 +563,6 @@ impl SessionMetricsTracker {
             }
         } else if sample.total_input_tokens == Some(0) {
             let empty = InputCacheTotals::default();
-
             if self.projected_session_inputs != Some(empty) {
                 self.projected_session_inputs = Some(empty);
                 changed = true;
@@ -614,10 +584,8 @@ impl SessionMetricsTracker {
         if !changed {
             return MetricsUpdate::None;
         }
-
         if let Some(active) = self.active_turn.as_ref() {
             let snapshot = self.build_active_snapshot(active, true, timestamp_ms);
-
             return MetricsUpdate::EmitNow(Some(snapshot));
         }
 
@@ -625,7 +593,6 @@ impl SessionMetricsTracker {
             .settled_metrics
             .as_ref()
             .map_or((0, None, None), |m| (m.turn, m.ttft_ms, m.api_ttft_ms));
-
         let next = self.build_settled_snapshot(turn, ttft_ms, api_ttft_ms, timestamp_ms);
 
         if next.cache_hit_rate.is_none()
@@ -692,7 +659,6 @@ impl SessionMetricsTracker {
     ) -> ChatTurnMetrics {
         let inputs = self.effective_session_inputs(None);
         let decode = self.effective_session_decode(None);
-
         build_metrics_snapshot(turn, ttft_ms, api_ttft_ms, inputs, decode, false, now_ms)
     }
 }
@@ -704,7 +670,6 @@ fn compute_cache_hit_rate(
     let total = total_input_tokens.filter(|&count| count > 0)?;
     let cached = cached_read_tokens?;
     let ratio = cached as f64 / total as f64;
-
     ratio.is_finite().then(|| ratio.clamp(0.0, 1.0))
 }
 
@@ -737,14 +702,12 @@ fn resolve_step_output_tokens(
             if active.turn > 1 && sample.output_tokens.is_none() {
                 active.turn_start_cumulative_output_tokens = Some(cumulative);
                 active.last_turn_cumulative_output_tokens = Some(cumulative);
-
                 return (None, Some(cumulative));
             }
 
             let baseline = sample
                 .output_tokens
                 .map_or(0, |output| cumulative.saturating_sub(output));
-
             active.turn_start_cumulative_output_tokens = Some(baseline);
             active.last_turn_cumulative_output_tokens = Some(baseline);
         }
@@ -753,12 +716,9 @@ fn resolve_step_output_tokens(
             .last_turn_cumulative_output_tokens
             .or(active.turn_start_cumulative_output_tokens)
             .unwrap_or(0);
-
         active.last_turn_cumulative_output_tokens = Some(cumulative);
-
         let delta = cumulative.saturating_sub(prev);
         let step_output = (delta > 0).then_some(delta).or(sample.output_tokens);
-
         return (step_output, Some(cumulative));
     }
 
@@ -778,13 +738,11 @@ fn apply_step_decode_sample(
                 existing.decode_ms = sample
                     .decode_ms
                     .unwrap_or_else(|| timestamp_ms.saturating_sub(existing.first_token_at_ms));
-
                 existing.output_tokens = out;
             }
 
             return next_cumulative;
         }
-
         if let Some(explicit_ms) = sample.decode_ms {
             if let Some(out) = step_output_tokens {
                 active.open_step_first_token_ms = None;
@@ -803,15 +761,12 @@ fn apply_step_decode_sample(
 
             return next_cumulative;
         }
-
         if let Some(first_ms) = active.open_step_first_token_ms {
             if let Some(out) = step_output_tokens {
                 active.open_step_first_token_ms = None;
-
                 let decode_ms = active
                     .unsettled_step_decode_ms
                     .saturating_add(timestamp_ms.saturating_sub(first_ms));
-
                 active.unsettled_step_decode_ms = 0;
                 active.active_step_call_id = None;
 
@@ -827,11 +782,9 @@ fn apply_step_decode_sample(
 
             return next_cumulative;
         }
-
         if active.unsettled_step_decode_ms > 0 {
             if let Some(out) = step_output_tokens {
                 let decode_ms = active.unsettled_step_decode_ms;
-
                 active.unsettled_step_decode_ms = 0;
                 active.active_step_call_id = None;
 
@@ -862,21 +815,16 @@ fn apply_step_decode_sample(
     let step_ms = if let Some(explicit_ms) = sample.decode_ms {
         active.open_step_first_token_ms = None;
         active.unsettled_step_decode_ms = 0;
-
         Some(explicit_ms)
     } else if let Some(first_ms) = active.open_step_first_token_ms.take() {
         let ms = active
             .unsettled_step_decode_ms
             .saturating_add(timestamp_ms.saturating_sub(first_ms));
-
         active.unsettled_step_decode_ms = 0;
-
         Some(ms)
     } else if active.unsettled_step_decode_ms > 0 {
         let ms = active.unsettled_step_decode_ms;
-
         active.unsettled_step_decode_ms = 0;
-
         Some(ms)
     } else {
         None
@@ -885,7 +833,6 @@ fn apply_step_decode_sample(
     if let (Some(out), Some(ms)) = (step_output_tokens, step_ms) {
         active.unkeyed_step_decode.decode_tokens =
             active.unkeyed_step_decode.decode_tokens.saturating_add(out);
-
         active.unkeyed_step_decode.decode_ms =
             active.unkeyed_step_decode.decode_ms.saturating_add(ms);
     }
@@ -937,7 +884,6 @@ fn build_metrics_snapshot(
 ) -> ChatTurnMetrics {
     let (cache_hit_rate, cached_read_tokens, cache_write_tokens, total_input_tokens) =
         inputs.to_snapshot_fields();
-
     let tokens_per_sec = decode.tokens_per_sec();
 
     ChatTurnMetrics {
@@ -975,7 +921,6 @@ mod tests {
     #[test]
     fn tracker_omits_streaming_estimates_excludes_tool_wait_and_uses_step_decode_time() {
         let mut tracker = SessionMetricsTracker::new(None);
-
         let started = tracker.begin_turn(1, 1_000);
 
         let MetricsUpdate::EmitNow(Some(start_snap)) = started else {
@@ -1178,13 +1123,9 @@ mod tests {
 
         // Persisting and rehydrating continues accumulating seamlessly.
         let mut meta = ChatBackendMeta::default();
-
         write_cached_turn_metrics(&mut meta, tracker.last_settled_metrics());
-
         let restored = parse_cached_turn_metrics(&meta).expect("persisted metrics");
-
         let mut resumed = SessionMetricsTracker::new(Some(restored));
-
         let _ = resumed.begin_turn(3, 20_000);
         let _ = resumed.record_model_text_chunk("Turn 3", 20_200);
 
@@ -1271,7 +1212,6 @@ mod tests {
     #[test]
     fn error_turn_without_signal_restores_previous_settled_metrics_and_roundtrips_meta() {
         let mut tracker = SessionMetricsTracker::new(None);
-
         let _ = tracker.begin_turn(1, 100);
         let _ = tracker.record_model_text_chunk("Hello world", 300);
 
@@ -1295,18 +1235,13 @@ mod tests {
         let _ = tracker.begin_turn(2, 2_000);
 
         let restored = tracker.settle_turn(TurnOutcome::Error, 2_200);
-
         assert_eq!(
             restored,
             MetricsUpdate::EmitNow(Some(first_settled.clone()))
         );
-
         let mut meta = ChatBackendMeta::default();
-
         write_cached_turn_metrics(&mut meta, tracker.last_settled_metrics());
-
         let parsed = parse_cached_turn_metrics(&meta).expect("persisted metrics");
-
         assert_eq!(parsed, first_settled);
         assert!(!parsed.streaming);
     }
@@ -1314,7 +1249,6 @@ mod tests {
     #[test]
     fn claude_keyed_steps_do_not_double_count_message_start_and_tool_input_streaming() {
         let mut tracker = SessionMetricsTracker::new(None);
-
         let _ = tracker.begin_turn(1, 0);
 
         // message_start arrives BEFORE any token delta: records inputs, does not close decode.
@@ -1413,7 +1347,6 @@ mod tests {
     #[test]
     fn cumulative_output_tokens_accumulate_across_session_with_exact_deltas() {
         let mut tracker = SessionMetricsTracker::new(None);
-
         let _ = tracker.begin_turn(1, 1_000);
         let _ = tracker.record_model_text_chunk("Turn one", 1_200);
 
@@ -1551,7 +1484,6 @@ mod tests {
             "totalTokens": 1_080
         }))
         .expect("acp additive sample");
-
         assert_eq!(acp_additive.total_input_tokens, Some(1_000));
         assert_eq!(acp_additive.cached_read_tokens, Some(800));
         assert_eq!(acp_additive.output_tokens, Some(80));
@@ -1566,7 +1498,6 @@ mod tests {
             "totalTokens": 25_774
         }))
         .expect("acp antigravity sample");
-
         assert_eq!(acp_antigravity.total_input_tokens, Some(25_465));
         assert_eq!(acp_antigravity.cached_read_tokens, Some(11_496));
         assert_eq!(acp_antigravity.output_tokens, Some(309));
@@ -1580,7 +1511,6 @@ mod tests {
             "totalTokens": 1_050
         }))
         .expect("acp inclusive sample");
-
         assert_eq!(acp_inclusive.total_input_tokens, Some(1_000));
         assert_eq!(acp_inclusive.cached_read_tokens, Some(800));
         assert_eq!(acp_inclusive.output_tokens, Some(50));
@@ -1590,7 +1520,6 @@ mod tests {
     #[test]
     fn decode_duration_always_excludes_pre_ttft_latency_matching_dsh() {
         let mut tracker = SessionMetricsTracker::new(None);
-
         let _ = tracker.begin_turn(4, 1_000);
         // First token arrives after 9.02s TTFT; decode spans 10_020..10_740 = 720ms.
         let _ = tracker.record_thought_text_chunk("Short thought summary.", 10_020);
@@ -1625,7 +1554,6 @@ mod tests {
     #[test]
     fn streamed_thinking_excludes_initial_prefill_ttft() {
         let mut tracker = SessionMetricsTracker::new(None);
-
         let _ = tracker.begin_turn(1, 0);
 
         let thought_chunk = "abcd".repeat(20);
@@ -1704,7 +1632,6 @@ mod tests {
         // Resumed turn receiving only cumulative total (no step output_tokens) anchors baseline
         // without fabricating an estimated rate.
         let mut unkeyed_tracker = SessionMetricsTracker::new(None);
-
         let _ = unkeyed_tracker.begin_turn(8, 1_000);
         let _ = unkeyed_tracker.record_model_text_chunk("Short resumed reply.", 1_500);
 

@@ -28,15 +28,12 @@ impl ActiveChat {
 
         let (effective, rename_target) = {
             let mut core = self.core.lock();
-
             core.custom_title = normalized_custom;
-
             let effective = core.effective_title().to_string();
 
             if core.publisher.slots().title != effective {
                 core.publisher
                     .replace_slot(ViewSlotPatch::Title(effective.clone()));
-
                 core.publisher.flush();
             }
 
@@ -72,11 +69,9 @@ impl ActiveChat {
         };
 
         let active = Arc::clone(self);
-
         let task = handle.spawn(async move {
             active.checkpoint_to_storage_inner(true, true).await;
         });
-
         self.tasks.lock().background_checkpoint = Some(task);
     }
 
@@ -163,11 +158,8 @@ impl ActiveChat {
                         .flatten()
                         .map(|record| record.backend_meta)
                         .unwrap_or_default();
-
                     let mut next_meta = existing_meta.clone();
-
                     next_meta.turn_checkpoints = turn_checkpoints;
-
                     write_cached_turn_metrics(&mut next_meta, last_turn_metrics.as_ref());
 
                     let has_external_file = if allow_external_sync
@@ -192,7 +184,6 @@ impl ActiveChat {
                     };
 
                     let backend_meta = (next_meta != existing_meta).then_some(next_meta);
-
                     let has_activity_changes =
                         !matches!(transcript_plan, TranscriptPersistencePlan::NoChange)
                             || !dirty_subagents.is_empty();
@@ -210,7 +201,6 @@ impl ActiveChat {
                         },
                         ..ChatRecordPatch::default()
                     };
-
                     let _ = db.update_chat(&chat_id_write, &patch);
 
                     Ok((transcript_failed, failed_subagents, has_external_file))
@@ -228,7 +218,6 @@ impl ActiveChat {
                 if transcript_failed {
                     core.publisher.mark_full_replace_needed();
                 }
-
                 if !failed_subagents.is_empty() {
                     core.subagents
                         .restore_dirty_after_persist_failure(&failed_subagents);
@@ -273,7 +262,6 @@ pub(super) fn apply_metrics_update(
         MetricsUpdate::EmitNow(metrics) => {
             core.publisher
                 .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
-
             *flush_immediately = true;
         }
     }

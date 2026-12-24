@@ -102,7 +102,6 @@ impl QuestionDraftState {
     {
         let mut fields = HashMap::with_capacity(prompt.questions.len());
         let mut subscriptions = Vec::new();
-
         let focus_handle = cx.focus_handle();
 
         for field in &prompt.questions {
@@ -117,7 +116,6 @@ impl QuestionDraftState {
 
                     let other_input =
                         build_other_input(field, &on_input_event, &mut subscriptions, cx);
-
                     QuestionFieldDraft::SingleSelect {
                         selected,
                         other_input,
@@ -129,7 +127,6 @@ impl QuestionDraftState {
                     if let Some(default) = &field.default_value {
                         for entry in default.split(',') {
                             let trimmed = entry.trim();
-
                             if !trimmed.is_empty() {
                                 selected.insert(trimmed.to_string());
                             }
@@ -151,7 +148,6 @@ impl QuestionDraftState {
                         .as_deref()
                         .map(str::trim)
                         .and_then(parse_boolean_string);
-
                     QuestionFieldDraft::Boolean(initial)
                 }
                 QuestionFieldType::Text => {
@@ -254,7 +250,6 @@ impl QuestionDraftState {
         self.prompt_parse_version = self.prompt_parse_version.wrapping_add(1);
         self.prompt_parse_scheduled = true;
         self.prompt_parse_task = None;
-
         self.prompt_parse_version
     }
 
@@ -270,10 +265,8 @@ impl QuestionDraftState {
         if self.prompt_parse_version != version {
             return false;
         }
-
         self.prompt_parse_task = None;
         self.prompt_blocks = blocks;
-
         true
     }
 
@@ -281,7 +274,6 @@ impl QuestionDraftState {
         self.prompt_parse_version = self.prompt_parse_version.wrapping_add(1);
         self.prompt_parse_scheduled = false;
         self.prompt_parse_task = None;
-
         self.prompt_blocks.clear();
     }
 
@@ -301,18 +293,14 @@ impl QuestionDraftState {
         if self.optional_countdown_secs == secs {
             return false;
         }
-
         self.optional_countdown_secs = secs;
-
         true
     }
 
     pub fn snooze_optional_countdown(&mut self) -> bool {
         let changed = !self.optional_snoozed || self.optional_countdown_secs.is_some();
-
         self.optional_snoozed = true;
         self.optional_countdown_secs = None;
-
         changed
     }
 
@@ -330,7 +318,6 @@ impl QuestionDraftState {
 
     pub fn set_step_index(&mut self, index: usize, total: usize) {
         self.clear_auto_advance();
-
         self.step_index = if total == 0 { 0 } else { index.min(total - 1) };
     }
 
@@ -340,7 +327,6 @@ impl QuestionDraftState {
 
     pub fn set_collapsed(&mut self, collapsed: bool) {
         self.clear_auto_advance();
-
         self.collapsed = collapsed;
     }
 
@@ -352,7 +338,6 @@ impl QuestionDraftState {
         if submitting {
             self.clear_auto_advance();
         }
-
         self.submitting = submitting;
     }
 
@@ -435,9 +420,7 @@ impl QuestionDraftState {
                 QuestionFieldDraft::SingleSelect { selected, .. },
             ) => {
                 let is_other = option_id == OTHER_OPTION_SENTINEL;
-
                 *selected = Some(option_id);
-
                 !is_other
             }
             (
@@ -458,7 +441,6 @@ impl QuestionDraftState {
             }
             (QuestionFieldType::Boolean, QuestionFieldDraft::Boolean(current)) => {
                 *current = Some(parse_boolean_option_id(&option_id, option_index));
-
                 true
             }
             _ => false,
@@ -467,7 +449,6 @@ impl QuestionDraftState {
 
     pub fn on_other_text_changed(&mut self, field_id: &str, text: &str) {
         self.clear_auto_advance();
-
         let has_text = !text.trim().is_empty();
 
         match self.fields.get_mut(field_id) {
@@ -504,13 +485,11 @@ impl QuestionDraftState {
                         .as_ref()
                         .map(|input| input.read(cx).text().to_string())
                         .unwrap_or_default();
-
                     let trimmed = text.trim();
 
                     if trimmed.is_empty() {
                         return QuestionFieldValidation::unanswered(field.required);
                     }
-
                     if let Some(min_len) = field.min_length
                         && trimmed.chars().count() < min_len as usize
                     {
@@ -537,13 +516,11 @@ impl QuestionDraftState {
                     && other_input
                         .as_ref()
                         .is_some_and(|input| !input.read(cx).text().trim().is_empty());
-
                 let count = selected.len() + usize::from(has_other);
 
                 if count == 0 {
                     return QuestionFieldValidation::unanswered(field.required);
                 }
-
                 if let Some(min_items) = field.min_items
                     && count < min_items as usize
                 {
@@ -553,7 +530,6 @@ impl QuestionDraftState {
                         count = min_items
                     ));
                 }
-
                 if let Some(max_items) = field.max_items
                     && count > max_items as usize
                 {
@@ -579,7 +555,6 @@ impl QuestionDraftState {
                 if raw.trim().is_empty() {
                     return QuestionFieldValidation::unanswered(field.required);
                 }
-
                 if let Some(min_len) = field.min_length
                     && raw.chars().count() < min_len as usize
                 {
@@ -602,21 +577,18 @@ impl QuestionDraftState {
                 if trimmed.is_empty() {
                     return QuestionFieldValidation::unanswered(field.required);
                 }
-
                 let Ok(parsed_f64) = trimmed.parse::<f64>() else {
                     return QuestionFieldValidation::answered_err(tr!(
                         cx,
                         "prompt.valid_number_error"
                     ));
                 };
-
                 if !parsed_f64.is_finite() {
                     return QuestionFieldValidation::answered_err(tr!(
                         cx,
                         "prompt.valid_number_error"
                     ));
                 }
-
                 if field.input_type == QuestionFieldType::Integer && trimmed.parse::<i64>().is_err()
                 {
                     return QuestionFieldValidation::answered_err(tr!(
@@ -652,11 +624,9 @@ impl QuestionDraftState {
             if v.answered {
                 answered_count += 1;
             }
-
             if !v.valid {
                 all_valid = false;
             }
-
             if idx == active_index {
                 active_validation = v;
             }
@@ -695,7 +665,6 @@ impl QuestionDraftState {
                             if !text.is_empty() {
                                 let target_id =
                                     field.other_field_id.as_ref().unwrap_or(&field.id).clone();
-
                                 answers.insert(target_id, Value::String(text));
                             }
                         }
@@ -726,7 +695,6 @@ impl QuestionDraftState {
                         if !text.is_empty() {
                             if let Some(other_id) = &field.other_field_id {
                                 answers.insert(other_id.clone(), Value::String(text));
-
                                 separate_other_written = true;
                             } else {
                                 values.push(Value::String(text));
@@ -743,14 +711,12 @@ impl QuestionDraftState {
                 }
                 (QuestionFieldType::Text, QuestionFieldDraft::TextArea(input)) => {
                     let text = input.read(cx).text().trim().to_string();
-
                     if !text.is_empty() || field.required {
                         answers.insert(field.id.clone(), Value::String(text));
                     }
                 }
                 (QuestionFieldType::Integer, QuestionFieldDraft::NumberInput(input)) => {
                     let raw = input.read(cx).text().trim().to_string();
-
                     if let Ok(parsed) = raw.parse::<i64>() {
                         answers.insert(field.id.clone(), Value::Number(Number::from(parsed)));
                     }
@@ -935,7 +901,6 @@ mod tests {
 
     fn question_with_markdown(markdown: &str) -> QuestionPrompt {
         let mut field = choice_field("f", QuestionFieldType::SingleSelect);
-
         field.prompt = markdown.into();
 
         QuestionPrompt {
@@ -963,7 +928,6 @@ mod tests {
             nmd_ui::init(cx, WindowAppearance::Light);
             UiLocale::init(cx, ResolvedLocale::En);
         });
-
         let optional = QuestionPrompt {
             delivery_mode: QuestionPromptDeliveryMode::Optional,
             ..question_with_markdown("Optional")
@@ -979,59 +943,44 @@ mod tests {
 
         let (_panel, visual) = cx.add_window_view(move |_window, cx| {
             let mut panel = PromptCardsPanel::new(PromptCardsPanelStyle::Composer, cx);
-
             panel.sync(Vec::new(), vec![optional, asynchronous], Vec::new(), cx);
-
             panel
         });
-
         visual.run_until_parked();
 
         for _ in 0..25 {
             visual
                 .background_executor
                 .advance_clock(Duration::from_secs(1));
-
             visual.run_until_parked();
         }
 
         assert!(visual.debug_bounds("question-optional-countdown").is_some());
-
         let switcher = visual.debug_bounds("question-batch-switcher").unwrap();
-
         let next = point(
             switcher.origin.x + switcher.size.width - px(10.0),
             switcher.center().y,
         );
-
         visual.simulate_click(next, Modifiers::none());
         visual.run_until_parked();
-
         assert!(visual.debug_bounds("question-async-badge").is_some());
 
         let switcher = visual.debug_bounds("question-batch-switcher").unwrap();
         let previous = point(switcher.origin.x + px(10.0), switcher.center().y);
-
         visual.simulate_click(previous, Modifiers::none());
         visual.run_until_parked();
-
         assert!(visual.debug_bounds("question-optional-badge").is_some());
         assert!(visual.debug_bounds("question-optional-countdown").is_none());
 
         visual
             .background_executor
             .advance_clock(Duration::from_secs(9));
-
         visual.run_until_parked();
-
         assert!(visual.debug_bounds("question-optional-countdown").is_none());
-
         visual
             .background_executor
             .advance_clock(Duration::from_secs(1));
-
         visual.run_until_parked();
-
         assert!(visual.debug_bounds("question-optional-countdown").is_some());
     }
 
@@ -1063,11 +1012,9 @@ mod tests {
         let source = ImageSourceRef::RemoteUrl {
             url: "https://example.invalid/diagram.svg".into(),
         };
-
         let cached_local = ImageSourceRef::LocalFile {
             path: "/private/cached.png".into(),
         };
-
         let prompt = question_with_markdown(
             "![Diagram](https://example.invalid/diagram.svg)\n\n![Local](/private/local.png)\n\n![Cached](/private/cached.png)",
         );
@@ -1077,11 +1024,9 @@ mod tests {
 
             move |_window, cx| {
                 let mut panel = PromptCardsPanel::new(PromptCardsPanelStyle::Composer, cx);
-
                 panel.set_image_loader(loader);
 
                 panel.sync(Vec::new(), vec![prompt], Vec::new(), cx);
-
                 panel
             }
         });
@@ -1090,9 +1035,7 @@ mod tests {
         // render perpetual loading placeholders for uncached local files nor display cached ones.
         panel.update(visual, |_panel, cx| {
             let mut requests = Vec::new();
-
             let _ = peek_or_queue_image(&cached_local, ImageLoadTier::Inline, 0, &mut requests);
-
             dispatch_image_requests(requests, Some(svg_loader), cx.weak_entity(), cx);
         });
 
@@ -1115,7 +1058,6 @@ mod tests {
         let load = visual
             .debug_bounds("question-md-q-f-ext-img-load-0")
             .unwrap();
-
         visual.simulate_click(load.center(), Modifiers::none());
         visual.run_until_parked();
 
@@ -1151,12 +1093,9 @@ mod tests {
 
         let (_panel, visual) = cx.add_window_view(move |_window, cx| {
             let mut panel = PromptCardsPanel::new(PromptCardsPanelStyle::Composer, cx);
-
             panel.sync(Vec::new(), vec![prompt], Vec::new(), cx);
-
             panel
         });
-
         visual.run_until_parked();
 
         assert!(
@@ -1168,7 +1107,6 @@ mod tests {
         let code = visual
             .debug_bounds("question-md-q-f-mermaid-code-tab-0")
             .unwrap();
-
         visual.simulate_click(code.center(), Modifiers::none());
         visual.run_until_parked();
 
@@ -1186,7 +1124,6 @@ mod tests {
         let diagram = visual
             .debug_bounds("question-md-q-f-mermaid-diagram-tab-0")
             .unwrap();
-
         visual.simulate_click(diagram.center(), Modifiers::none());
         visual.run_until_parked();
 
@@ -1232,7 +1169,6 @@ mod tests {
                         {
                             this.draft.on_other_text_changed(field_id, text.as_ref());
                         }
-
                         this.events.push(event);
                     },
                     cx,
@@ -1270,7 +1206,6 @@ mod tests {
             single_other.update(cx, |view, cx| {
                 EntityInputHandler::replace_text_in_range(view, None, "ab", window, cx);
             });
-
             multi_other.update(cx, |view, cx| {
                 EntityInputHandler::replace_text_in_range(view, None, "custom", window, cx);
             });
@@ -1304,15 +1239,12 @@ mod tests {
         host.update(visual_cx, |h, _| {
             h.draft.pick_choice(&prompt.questions[1], "a".into(), 0);
         });
-
         visual_cx.run_until_parked();
 
         host.read_with(visual_cx, |h, cx| {
             assert!(h.draft.validate_field(&prompt.questions[0], cx).valid);
             assert!(h.draft.validate_field(&prompt.questions[1], cx).valid);
-
             let answers = h.draft.build_answers(&prompt, cx);
-
             assert_eq!(answers.get("single"), Some(&Value::String("abc".into())));
             assert_eq!(
                 answers.get("multi"),
@@ -1328,7 +1260,6 @@ mod tests {
             single_other.update(cx, |_, cx| cx.emit(TextInputEvent::Submit("abc".into())));
             multi_other.update(cx, |_, cx| cx.emit(TextInputEvent::Escape));
         });
-
         visual_cx.run_until_parked();
 
         host.read_with(visual_cx, |h, _| {
@@ -1354,12 +1285,10 @@ mod tests {
             question_request_id: "q-1".into(),
             ..question_with_markdown("**First** question")
         };
-
         let q2 = QuestionPrompt {
             question_request_id: "q-2".into(),
             ..question_with_markdown("**Second** question")
         };
-
         let q3 = QuestionPrompt {
             question_request_id: "q-3".into(),
             ..question_with_markdown("**Third** question")
@@ -1372,9 +1301,7 @@ mod tests {
 
             move |_window, cx| {
                 let mut panel = PromptCardsPanel::new(PromptCardsPanelStyle::Composer, cx);
-
                 panel.sync(Vec::new(), vec![q1, q2, q3], Vec::new(), cx);
-
                 assert_eq!(panel.question_draft_count(), 1);
                 assert!(panel.has_question_draft("q-1"));
                 assert!(!panel.has_question_draft("q-2"));
@@ -1385,7 +1312,6 @@ mod tests {
                 panel
             }
         });
-
         visual.run_until_parked();
 
         panel.read_with(visual, |panel, _| {
@@ -1398,7 +1324,6 @@ mod tests {
         // Activating a hidden batch creates its draft lazily and parses off-thread.
         panel.update(visual, |panel, cx| {
             panel.activate_question("q-2", cx);
-
             assert_eq!(panel.question_draft_count(), 2);
             assert!(panel.has_question_draft("q-1"));
             assert!(panel.has_question_draft("q-2"));
@@ -1406,7 +1331,6 @@ mod tests {
         });
 
         visual.run_until_parked();
-
         panel.read_with(visual, |panel, _| {
             assert!(panel.has_parsed_prompt_blocks("q-2", "f"));
             assert!(!panel.has_question_draft("q-3"));
@@ -1415,7 +1339,6 @@ mod tests {
         // Removing q-1 and q-2 activates previously seen q-3 without triggering auto-focus.
         panel.update(visual, |panel, cx| {
             panel.sync(Vec::new(), vec![q3.clone()], Vec::new(), cx);
-
             assert_eq!(panel.question_draft_count(), 1);
             assert!(panel.has_question_draft("q-3"));
             assert!(!panel.has_question_draft("q-1"));
@@ -1424,7 +1347,6 @@ mod tests {
         });
 
         visual.run_until_parked();
-
         panel.read_with(visual, |panel, _| {
             assert!(panel.has_parsed_prompt_blocks("q-3", "f"));
         });

@@ -60,9 +60,7 @@ pub fn set_env_key(
     value: impl Into<String>,
 ) {
     let key = key.into();
-
     remove_env_key(map, &key);
-
     map.insert(key, value.into());
 }
 
@@ -99,7 +97,6 @@ pub fn apply_env_overrides_and_unsets(
     for name in unset_env {
         remove_env_key(base, name);
     }
-
     for (name, value) in overrides {
         set_env_key(base, name.clone(), value.clone());
     }
@@ -208,7 +205,6 @@ impl LoginShellEnv {
     /// Clears the cached login-shell environment snapshot.
     pub fn invalidate() {
         let mut state = LOGIN_ENV_CACHE.lock();
-
         state.generation = state.generation.wrapping_add(1);
         state.entry = None;
     }
@@ -245,7 +241,6 @@ impl LoginShellEnv {
 
         for dir in env::split_paths(path_value) {
             let full = dir.join(trimmed);
-
             if let Some(resolved) = resolve_candidate_path(&full) {
                 return Some(resolved);
             }
@@ -317,10 +312,8 @@ impl LoginShellEnv {
                 Self::unwrap_windows_npm_shim_with_env(&resolved, env_map)
             {
                 let mut wrapped = Vec::with_capacity(args.len() + 1);
-
                 wrapped.push(script_path.to_string_lossy().into_owned());
                 wrapped.extend(args);
-
                 return (node_bin, wrapped);
             }
         }
@@ -360,13 +353,9 @@ fn capture_unix_login_shell_env() -> Option<BTreeMap<String, String>> {
         .ok()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| fallback_shell.to_string());
-
     let mut command = Command::new(&shell);
-
     command.args(["-lc", "env -0"]);
-
     let stdout = run_command_with_timeout(&mut command, UNIX_SHELL_PROBE_TIMEOUT, &shell)?;
-
     Some(parse_nul_delimited_env(&stdout))
 }
 
@@ -396,9 +385,7 @@ fn augment_unix_fallback_path(env_map: &mut BTreeMap<String, String>, platform: 
         .map(str::trim)
         .filter(|val| !val.is_empty())
         .map(PathBuf::from);
-
     let candidates = unix_fallback_path_dirs(home.as_deref(), platform);
-
     augment_path_with_existing_dirs(env_map, &candidates);
 }
 
@@ -453,14 +440,12 @@ fn augment_path_with_existing_dirs(env_map: &mut BTreeMap<String, String>, candi
                 .collect()
         })
         .unwrap_or_default();
-
     let initial_len = entries.len();
 
     for candidate in candidates {
         if !candidate.is_dir() {
             continue;
         }
-
         if entries.iter().any(|existing| existing == candidate) {
             continue;
         }
@@ -471,7 +456,6 @@ fn augment_path_with_existing_dirs(env_map: &mut BTreeMap<String, String>, candi
     if entries.len() == initial_len {
         return;
     }
-
     if let Ok(joined) = env::join_paths(&entries) {
         env_map.insert("PATH".to_string(), joined.to_string_lossy().into_owned());
     }
@@ -488,16 +472,13 @@ fn run_command_with_timeout(
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-
     let mut stdout_pipe = child.stdout.take()?;
 
     // Drain stdout on a helper thread so a large shell environment cannot fill the OS pipe buffer
     // and deadlock `try_wait`.
     let reader_handle = thread::spawn(move || {
         let mut buf = Vec::new();
-
         let _ = stdout_pipe.read_to_end(&mut buf);
-
         buf
     });
 
@@ -509,7 +490,6 @@ fn run_command_with_timeout(
                 if !status.success() {
                     return None;
                 }
-
                 return reader_handle.join().ok();
             }
             Ok(None) => {
@@ -533,7 +513,6 @@ fn run_command_with_timeout(
             Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-
                 return None;
             }
         }
@@ -547,7 +526,6 @@ fn parse_nul_delimited_env(bytes: &[u8]) -> BTreeMap<String, String> {
         if entry.is_empty() {
             continue;
         }
-
         let Ok(text) = str::from_utf8(entry) else {
             continue;
         };
@@ -605,7 +583,6 @@ mod tests {
         let raw = b"FOO=bar\0EMPTY=\0=missing_key\0COMPLEX=a=b=c\0\xFF\xFE=bad\0\0";
 
         let parsed = parse_nul_delimited_env(raw);
-
         assert_eq!(parsed.get("FOO").map(String::as_str), Some("bar"));
         assert_eq!(parsed.get("EMPTY").map(String::as_str), Some(""));
         assert_eq!(parsed.get("COMPLEX").map(String::as_str), Some("a=b=c"));
@@ -617,13 +594,9 @@ mod tests {
         let before = LOGIN_ENV_CACHE.lock().generation;
 
         let _ = LoginShellEnv::resolve_for_platform("windows");
-
         assert!(LOGIN_ENV_CACHE.lock().entry.is_some());
-
         LoginShellEnv::invalidate();
-
         let state = LOGIN_ENV_CACHE.lock();
-
         assert!(state.entry.is_none());
         assert_ne!(state.generation, before);
     }
@@ -632,21 +605,16 @@ mod tests {
     fn run_command_with_timeout_returns_none_when_subprocess_exceeds_deadline() {
         let mut command = if cfg!(windows) {
             let mut cmd = Command::new("powershell");
-
             cmd.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 5"]);
-
             cmd
         } else {
             let mut cmd = Command::new("sh");
-
             cmd.args(["-c", "sleep 5"]);
-
             cmd
         };
 
         let started = Instant::now();
         let result = run_command_with_timeout(&mut command, Duration::from_millis(120), "sleep");
-
         assert!(result.is_none());
         assert!(started.elapsed() < Duration::from_secs(3));
     }
@@ -674,16 +642,12 @@ mod tests {
             .expect("join initial PATH")
             .to_string_lossy()
             .into_owned();
-
         let mut env_map = BTreeMap::new();
-
         env_map.insert(
             "HOME".to_string(),
             temp.path().to_string_lossy().into_owned(),
         );
-
         env_map.insert("PATH".to_string(), initial_path);
-
         augment_unix_fallback_path(&mut env_map, "macos");
 
         let resolved: Vec<PathBuf> = env::split_paths(env_map.get("PATH").expect("PATH")).collect();
@@ -707,22 +671,18 @@ mod tests {
     fn resolve_executable_expands_leading_tilde_against_home() {
         let temp = TempDir::new().expect("temp dir");
         let local_bin = temp.path().join(".local").join("bin");
-
         fs::create_dir_all(&local_bin).expect("create local bin");
 
         #[cfg(windows)]
         let bin_path = {
             let path = local_bin.join("agy.cmd");
-
             fs::write(&path, "@ECHO off\r\n").expect("write cmd");
-
             path
         };
 
         #[cfg(not(windows))]
         let bin_path = {
             let path = local_bin.join("agy");
-
             fs::write(&path, "#!/bin/sh\necho 1.0.0\n").expect("write script");
 
             #[cfg(unix)]
@@ -730,7 +690,6 @@ mod tests {
                 use std::os::unix::fs::PermissionsExt;
 
                 let mut perms = fs::metadata(&path).expect("metadata").permissions();
-
                 perms.set_mode(0o755);
 
                 fs::set_permissions(&path, perms).expect("chmod");
@@ -740,12 +699,10 @@ mod tests {
         };
 
         let mut env_map = BTreeMap::new();
-
         env_map.insert(
             "HOME".to_string(),
             temp.path().to_string_lossy().into_owned(),
         );
-
         assert_eq!(
             LoginShellEnv::resolve_executable("~/.local/bin/agy", &env_map),
             Some(bin_path)
@@ -755,11 +712,8 @@ mod tests {
     #[cfg(windows)]
     fn env_with_path(dirs: &[&Path]) -> BTreeMap<String, String> {
         let joined = env::join_paths(dirs).expect("join PATH");
-
         let mut map = BTreeMap::new();
-
         map.insert("Path".to_string(), joined.to_string_lossy().into_owned());
-
         map
     }
 
@@ -768,7 +722,6 @@ mod tests {
     fn windows_resolve_skips_extensionless_posix_npm_shim_for_cmd() {
         let temp = TempDir::new().expect("temp dir");
         let bin_dir = temp.path().join("nodejs");
-
         fs::create_dir_all(&bin_dir).expect("create bin dir");
 
         fs::write(
@@ -778,19 +731,15 @@ mod tests {
         .expect("write posix shim");
 
         let cmd_path = bin_dir.join("codex.cmd");
-
         fs::write(&cmd_path, "@ECHO off\r\n").expect("write cmd shim");
         fs::write(bin_dir.join("codex.ps1"), "# ps1 shim\n").expect("write ps1 shim");
-
         let env_map = env_with_path(&[&bin_dir]);
-
         assert_eq!(
             LoginShellEnv::resolve_executable("codex", &env_map),
             Some(cmd_path.clone())
         );
 
         let explicit = bin_dir.join("codex").to_string_lossy().into_owned();
-
         assert_eq!(
             LoginShellEnv::resolve_executable(&explicit, &env_map),
             Some(cmd_path)
@@ -803,19 +752,14 @@ mod tests {
         let temp = TempDir::new().expect("temp dir");
         let posix_only_dir = temp.path().join("git-usr-bin");
         let tools_dir = temp.path().join("tools");
-
         fs::create_dir_all(&posix_only_dir).expect("create posix dir");
         fs::create_dir_all(&tools_dir).expect("create tools dir");
 
         fs::write(posix_only_dir.join("codex"), "#!/bin/sh\necho hi\n").expect("write posix");
-
         let exe_path = tools_dir.join("codex.exe");
-
         fs::write(&exe_path, b"MZfake").expect("write exe");
         fs::write(tools_dir.join("codex.cmd"), "@ECHO off\r\n").expect("write cmd");
-
         let env_map = env_with_path(&[&posix_only_dir, &tools_dir]);
-
         assert_eq!(
             LoginShellEnv::resolve_executable("codex", &env_map),
             Some(exe_path)
@@ -837,19 +781,12 @@ mod tests {
 
         fs::create_dir_all(&node_dir).expect("create node dir");
         fs::create_dir_all(&pkg_dir).expect("create pkg dir");
-
         let node_exe = node_dir.join("node.exe");
-
         fs::write(&node_exe, b"MZnode").expect("write node");
-
         let py_exe = node_dir.join("python3.12.exe");
-
         fs::write(&py_exe, b"MZpy").expect("write py");
-
         let script = pkg_dir.join("codex.js");
-
         fs::write(&script, "console.log('ok');").expect("write script");
-
         let cmd_path = npm_dir.join("codex.cmd");
 
         fs::write(
@@ -859,16 +796,13 @@ mod tests {
         .expect("write cmd");
 
         let env_map = env_with_path(&[&npm_dir, &node_dir]);
-
         assert_eq!(
             LoginShellEnv::resolve_executable("python3.12", &env_map),
             Some(py_exe)
         );
-
         let (resolved_node, resolved_script) =
             LoginShellEnv::unwrap_windows_npm_shim_with_env(&cmd_path, &env_map)
                 .expect("unwrap shim");
-
         assert_eq!(resolved_node, node_exe);
         assert_eq!(resolved_script, script);
     }

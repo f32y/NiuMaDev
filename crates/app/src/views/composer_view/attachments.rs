@@ -38,7 +38,6 @@ impl ComposerView {
         self.references.push(file_ref);
         self.report_height_if_changed(cx);
         self.persist_active_draft_now(cx);
-
         cx.notify();
     }
 
@@ -48,7 +47,6 @@ impl ComposerView {
             self.sync_cache_expiry_timer(cx);
             self.report_height_if_changed(cx);
             self.persist_active_draft_now(cx);
-
             cx.notify();
         }
     }
@@ -59,7 +57,6 @@ impl ComposerView {
             self.sync_cache_expiry_timer(cx);
             self.report_height_if_changed(cx);
             self.persist_active_draft_now(cx);
-
             cx.notify();
         }
     }
@@ -74,7 +71,6 @@ impl ComposerView {
             .iter()
             .map(|attachment| {
                 let alt = (!attachment.label.trim().is_empty()).then(|| attachment.label.clone());
-
                 ImageGalleryItem::from_source(ImageSourceRef::from_blob_ref(&attachment.blob), alt)
             })
             .collect();
@@ -115,7 +111,6 @@ impl ComposerView {
             let Ok(Ok(Some(paths))) = rx.await else {
                 return;
             };
-
             let _ = this.update(cx, |this, cx| {
                 this.attach_paths(paths, cx);
             });
@@ -140,9 +135,7 @@ impl ComposerView {
         if self.attachments.len() + self.pending_image_slots >= MAX_ATTACHMENTS_PER_MESSAGE {
             return false;
         }
-
         self.pending_image_slots += 1;
-
         true
     }
 
@@ -200,7 +193,6 @@ impl ComposerView {
 
         self.report_height_if_changed(cx);
         self.persist_active_draft_now(cx);
-
         cx.notify();
     }
 
@@ -217,13 +209,10 @@ impl ComposerView {
     pub(super) fn attach_clipboard_image(&mut self, clipboard_img: Image, cx: &mut Context<Self>) {
         if !self.images_supported() {
             self.emit_images_unsupported(cx);
-
             return;
         }
-
         if !self.try_reserve_image_slot() {
             self.emit_attachment_limit(cx);
-
             return;
         }
 
@@ -301,7 +290,6 @@ impl ComposerView {
                 }
 
                 let probe_path = path.clone();
-
                 let probe = cx
                     .background_spawn(async move { inspect_external_path(&probe_path) })
                     .await;
@@ -313,24 +301,18 @@ impl ComposerView {
                                 if !this.matches_draft_target(target_chat_id.as_ref(), target_gen) {
                                     return SlotReservation::Stale;
                                 }
-
                                 if !this.images_supported() {
                                     if !reported_images_unsupported {
                                         reported_images_unsupported = true;
-
                                         this.emit_images_unsupported(cx);
                                     }
-
                                     return SlotReservation::Skip;
                                 }
-
                                 if !this.try_reserve_image_slot() {
                                     if !reported_limit_reached {
                                         reported_limit_reached = true;
-
                                         this.emit_attachment_limit(cx);
                                     }
-
                                     return SlotReservation::Skip;
                                 }
 
@@ -351,7 +333,6 @@ impl ComposerView {
                                 let blob = store_bridge
                                     .store_image_blob(&prepared.bytes, prepared.media_type)
                                     .map_err(|err| err.to_string())?;
-
                                 Ok::<_, String>((blob, prepared.bytes, prepared.label))
                             })
                             .await;
@@ -378,14 +359,11 @@ impl ComposerView {
                             if !this.matches_draft_target(target_chat_id.as_ref(), target_gen) {
                                 return;
                             }
-
                             if !this.images_supported() {
                                 if !reported_images_unsupported {
                                     reported_images_unsupported = true;
-
                                     this.emit_images_unsupported(cx);
                                 }
-
                                 return;
                             }
 
@@ -397,14 +375,11 @@ impl ComposerView {
                             if !this.matches_draft_target(target_chat_id.as_ref(), target_gen) {
                                 return;
                             }
-
                             if !this.images_supported() {
                                 if !reported_images_unsupported {
                                     reported_images_unsupported = true;
-
                                     this.emit_images_unsupported(cx);
                                 }
-
                                 return;
                             }
 
@@ -438,7 +413,6 @@ impl ComposerView {
                             });
                         } else {
                             let fallback_ref = fallback_file_reference(&path, is_dir);
-
                             let _ = this.update(cx, |this, cx| {
                                 if this.matches_draft_target(target_chat_id.as_ref(), target_gen) {
                                     this.push_file_reference(fallback_ref, cx);

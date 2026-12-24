@@ -38,13 +38,11 @@ use crate::time::now_ms;
 impl ChatRuntime {
     pub async fn list_providers(&self) -> Result<Vec<ProviderConfig>, ChatError> {
         let providers = self.db.read(|db| db.list_providers_redacted()).await?;
-
         Ok(providers)
     }
 
     pub async fn upsert_provider(&self, provider: &ProviderConfig) -> Result<(), ChatError> {
         let _ = self.upsert_provider_with_secrets(provider).await?;
-
         Ok(())
     }
 
@@ -69,7 +67,6 @@ impl ChatRuntime {
                     .find(|entry| entry.id == submitted_clone.id);
 
                 let saved = db.save_provider_with_secrets(&submitted_clone, &cipher, now)?;
-
                 let runtime_changed = previous
                     .as_ref()
                     .is_none_or(|prev| !is_provider_runtime_equal(prev, &saved.sanitized))
@@ -89,7 +86,6 @@ impl ChatRuntime {
 
         if let Ok(all) = self.list_providers().await {
             self.quota_service.sync_providers(all);
-
             if runtime_changed && redacted.enabled && is_subscription_quota_provider(&redacted) {
                 self.quota_service.invalidate_provider(sanitized.id.clone());
             }
@@ -107,11 +103,9 @@ impl ChatRuntime {
         submitted: &ProviderConfig,
     ) -> Result<ProviderConfig, ChatError> {
         let (saved, runtime_changed) = self.upsert_provider_with_secrets(submitted).await?;
-
         if runtime_changed {
             self.invalidate_provider_pools(Some(&saved.id)).await;
         }
-
         Ok(saved)
     }
 
@@ -133,31 +127,27 @@ impl ChatRuntime {
             .db
             .write(move |db| {
                 let existing = db.read().list_providers()?;
-
                 let mut existing_by_id: BTreeMap<ProviderId, ProviderConfig> = existing
                     .into_iter()
                     .map(|entry| (entry.id.clone(), entry))
                     .collect();
-
                 let mut results = Vec::with_capacity(submitted_owned.len());
 
                 for item in &submitted_owned {
                     let previous = existing_by_id.remove(&item.id);
                     let saved = db.save_provider_with_secrets(item, &cipher, now)?;
-
                     let runtime_changed = previous
                         .as_ref()
                         .is_none_or(|prev| !is_provider_runtime_equal(prev, &saved.sanitized))
                         || saved.secrets_changed;
-
                     results.push((previous, saved.sanitized, saved.redacted, runtime_changed));
                 }
 
                 Ok(results)
             })
             .await?;
-
         let mut redacted_all = Vec::with_capacity(outcomes.len());
+
         let mut invalidated_pool_ids = Vec::new();
         let mut invalidated_quota_ids = Vec::new();
 
@@ -172,7 +162,6 @@ impl ChatRuntime {
 
             if runtime_changed {
                 invalidated_pool_ids.push(sanitized.id.clone());
-
                 if redacted.enabled && is_subscription_quota_provider(&redacted) {
                     invalidated_quota_ids.push(sanitized.id);
                 }
@@ -223,11 +212,9 @@ impl ChatRuntime {
         if deleted {
             self.invalidate_provider_pools(Some(provider_id)).await;
             self.quota_service.invalidate_provider(provider_id.clone());
-
             if let Ok(all) = self.list_providers().await {
                 self.quota_service.sync_providers(all);
             }
-
             self.host_events.emit(HostEvent::ProvidersChanged);
         }
 
@@ -270,9 +257,9 @@ impl ChatRuntime {
                 Ok(template)
             })
             .await?;
-
         self.sync_provider_mcp_auto_allow(&template);
         self.invalidate_provider_pools(Some(provider_id)).await;
+
         self.quota_service.invalidate_provider(provider_id.clone());
 
         if let Ok(all) = self.list_providers().await {
@@ -286,7 +273,6 @@ impl ChatRuntime {
 
     pub async fn get_global_env(&self) -> Result<Vec<ProviderEnvVar>, ChatError> {
         let env = self.db.read(|db| db.get_global_env_redacted()).await?;
-
         Ok(env)
     }
 
@@ -297,12 +283,10 @@ impl ChatRuntime {
         let now = now_ms();
         let submitted_vec = submitted.to_vec();
         let cipher = Arc::clone(&self.cipher);
-
         let redacted = self
             .db
             .write(move |db| db.save_global_env_with_secrets(&submitted_vec, &cipher, now))
             .await?;
-
         self.invalidate_provider_pools(None).await;
 
         Ok(redacted)
@@ -332,7 +316,6 @@ impl ChatRuntime {
             for p in &all {
                 self.quota_service.invalidate_provider(p.id.clone());
             }
-
             self.quota_service.sync_providers(all);
         }
     }
@@ -390,10 +373,8 @@ impl ChatRuntime {
             .ok_or_else(|| {
                 ChatError::not_found(format!("Provider '{}' not found", provider_id.as_str()))
             })?;
-
         let mut snapshot =
             run_verify_provider_draft(&provider, &provider_secrets, &global_env, false).await;
-
         snapshot.discovered_models = cached_models;
 
         Ok(snapshot)
@@ -408,21 +389,17 @@ impl ChatRuntime {
                 let providers = db.list_providers()?;
                 let global_env = db.resolve_global_env(&cipher)?;
                 let model_caches = db.list_provider_model_caches()?;
-
                 let mut secrets_by_provider = BTreeMap::new();
 
                 for provider in &providers {
                     let secrets = db.resolve_provider_secrets(provider, &cipher)?;
-
                     secrets_by_provider.insert(provider.id.clone(), secrets);
                 }
 
                 Ok((providers, global_env, model_caches, secrets_by_provider))
             })
             .await?;
-
         let global_env = Arc::new(global_env);
-
         let mut handles = Vec::with_capacity(providers.len());
 
         for provider in providers {
@@ -430,7 +407,6 @@ impl ChatRuntime {
                 .get(&provider.id)
                 .cloned()
                 .unwrap_or_default();
-
             let global_env_clone = Arc::clone(&global_env);
             let cached = model_caches.remove(&provider.id);
 
@@ -442,7 +418,6 @@ impl ChatRuntime {
                     false,
                 )
                 .await;
-
                 snap.discovered_models = cached;
 
                 snap
@@ -480,7 +455,6 @@ impl ChatRuntime {
 
                 let provider_secrets = db.resolve_provider_secrets(&provider, &cipher)?;
                 let global_env = db.resolve_global_env(&cipher)?;
-
                 let effective_env =
                     resolve_effective_provider_env(&provider, &provider_secrets, &global_env);
 
@@ -511,10 +485,8 @@ impl ChatRuntime {
             .read(move |db| {
                 let provider_secrets = db.resolve_provider_secrets(&draft_clone, &cipher)?;
                 let global_env = db.resolve_global_env(&cipher)?;
-
                 let effective_env =
                     resolve_effective_provider_env(&draft_clone, &provider_secrets, &global_env);
-
                 Ok((effective_env, provider_secrets.custom_api_key))
             })
             .await?;
@@ -636,7 +608,6 @@ impl ChatRuntime {
         let pid = provider_id.clone();
         let models_write = models.to_vec();
         let now = now_ms();
-
         self.db
             .write(move |db| db.set_provider_model_cache(&pid, &models_write, now))
             .await?;
@@ -738,7 +709,6 @@ pub fn ensure_default_providers_in_db(
         for provider in &defaults {
             tx.upsert_provider(provider, now)?;
         }
-
         Ok(())
     })?;
 

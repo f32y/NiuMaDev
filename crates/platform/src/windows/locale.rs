@@ -17,6 +17,5 @@ pub(crate) fn detect_platform_locale_tag() -> Option<String> {
     }
 
     let len = (written as usize).saturating_sub(1).min(buffer.len());
-
     Some(String::from_utf16_lossy(&buffer[..len]))
 }

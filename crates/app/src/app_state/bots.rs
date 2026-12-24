@@ -92,7 +92,6 @@ impl AppState {
         }
 
         let summary = self.bot_summary(bot_id)?;
-
         self.runtime.bot_home_dir_for_slug(&summary.bot.slug)
     }
 
@@ -116,7 +115,6 @@ impl AppState {
                     || workspace_id.is_some_and(|ws_id| &chat.workspace_id == ws_id)
             })
             .collect();
-
         matched.sort_by_key(|chat| Reverse(chat.updated_at_ms));
 
         matched
@@ -124,7 +122,6 @@ impl AppState {
 
     pub(super) fn notify_bots_only(&mut self, cx: &mut Context<Self>) {
         self.bots_revision = self.bots_revision.wrapping_add(1);
-
         if self.window_visible {
             cx.notify();
         }
@@ -132,7 +129,6 @@ impl AppState {
 
     pub(super) fn notify_bot_items_only(&mut self, cx: &mut Context<Self>) {
         self.bot_items_revision = self.bot_items_revision.wrapping_add(1);
-
         if self.window_visible {
             cx.notify();
         }
@@ -140,7 +136,6 @@ impl AppState {
 
     pub(super) fn notify_bot_automations_only(&mut self, cx: &mut Context<Self>) {
         self.bot_automations_revision = self.bot_automations_revision.wrapping_add(1);
-
         if self.window_visible {
             cx.notify();
         }
@@ -163,7 +158,6 @@ impl AppState {
         });
 
         self.bot_catalog = next;
-
         self.notify_bots_only(cx);
 
         if needs_ws_sync {
@@ -175,9 +169,7 @@ impl AppState {
         if *self.bot_items == *next {
             return;
         }
-
         self.bot_items = next;
-
         self.notify_bot_items_only(cx);
     }
 
@@ -197,7 +189,6 @@ impl AppState {
         });
 
         self.bot_automations = next;
-
         self.notify_bot_automations_only(cx);
 
         if has_unknown_run_chat {
@@ -214,12 +205,10 @@ impl AppState {
             self.bot_catalog = initial_catalog;
             self.bots_revision = self.bots_revision.wrapping_add(1);
         }
-
         if *self.bot_items != *initial_items {
             self.bot_items = initial_items;
             self.bot_items_revision = self.bot_items_revision.wrapping_add(1);
         }
-
         if *self.bot_automations != *initial_automations {
             self.bot_automations = initial_automations;
             self.bot_automations_revision = self.bot_automations_revision.wrapping_add(1);
@@ -305,7 +294,6 @@ impl AppState {
             if *existing == workspace {
                 return;
             }
-
             *existing = workspace;
         } else {
             self.bot_home_workspaces.push(workspace);
@@ -325,7 +313,6 @@ impl AppState {
             let _ = this.update(cx, |store, cx| {
                 if store.bot_home_workspaces != workspaces {
                     store.bot_home_workspaces = workspaces;
-
                     store.notify_bots_only(cx);
                 }
             });
@@ -344,13 +331,11 @@ impl AppState {
             let _ = this.update(cx, |store, cx| {
                 let existing: HashSet<ChatId> =
                     store.chats.iter().map(|c| c.chat_id.clone()).collect();
-
                 let mut added = false;
 
                 for record in records {
                     if !existing.contains(&record.chat_id) {
                         store.chats.push(ChatSummary::from(record));
-
                         added = true;
                     }
                 }
@@ -404,7 +389,6 @@ impl AppState {
             self.active_terminal_id = None;
             self.active_surface = ActiveSurface::Workspace;
             self.last_evicted_chat_id = self.background_views.touch(chat_id.clone());
-
             self.nav_history.push(self.current_nav_target());
             self.persist_active_selection(false);
 
@@ -441,7 +425,6 @@ impl AppState {
 
         self.bot_home_workspaces
             .retain(|ws| ws.bot_id.as_ref() != Some(bot_id));
-
         let deleted_set: HashSet<&ChatId> = deleted_chat_ids.iter().collect();
 
         let removed_chats: Vec<ChatId> = self
@@ -454,15 +437,12 @@ impl AppState {
             })
             .map(|chat| chat.chat_id.clone())
             .collect();
-
         let removed_chat_set: HashSet<&ChatId> = removed_chats.iter().collect();
-
         self.chats
             .retain(|chat| !removed_chat_set.contains(&chat.chat_id));
 
         for chat_id in &removed_chats {
             release_chat_html_previews(chat_id, cx);
-
             self.drafts.remove(chat_id);
             self.cleanup_right_panel_for_chat(chat_id);
             self.background_views.remove(chat_id);
@@ -470,7 +450,6 @@ impl AppState {
         }
 
         let bot_tab_id = AuxTabId::BotPanel(bot_id.clone());
-
         let mut right_panel_changed = false;
 
         for panel in self.right_panels.values_mut() {

@@ -63,7 +63,6 @@ pub fn normalize_tool_locations(raw: Option<&Value>) -> Vec<ToolLocation> {
         let Some(obj) = entry.as_object() else {
             continue;
         };
-
         let Some(path) = obj
             .get("path")
             .and_then(Value::as_str)
@@ -100,7 +99,6 @@ pub(super) fn normalize_tool_call_started_with_meta(
 
     let subagent_id = delta.subagent_id.clone();
     let parent_subagent_id = delta.parent_subagent_id.clone();
-
     let mut out = vec![ClientEvent::SubagentUpserted(delta)];
 
     for event in base_events {
@@ -157,7 +155,6 @@ pub(super) fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<Cl
         .map(collapse_whitespace)
         .filter(|val| !val.is_empty())
         .unwrap_or_else(|| "Tool call".to_string());
-
     let name = extract_tool_name(update).unwrap_or_else(|| raw_title.clone());
 
     if name.eq_ignore_ascii_case("update_steps")
@@ -174,7 +171,6 @@ pub(super) fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<Cl
         Some(raw_title.as_str()),
         Some(tool_kind),
     );
-
     let title = resolved_title.unwrap_or(raw_title);
     let status = normalize_tool_status(update.get("status").and_then(Value::as_str));
     let locations = normalize_tool_locations(update.get("locations"));
@@ -190,7 +186,6 @@ pub(super) fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<Cl
     }];
 
     let extracted = extract_tool_output(update.get("content"), update.get("rawOutput"));
-
     let detected_artifact =
         extract_artifact_from_tool_call(&name, update.get("rawInput"), &locations);
 
@@ -228,18 +223,14 @@ pub(super) fn normalize_tool_call_update(
         .get("toolCallId")
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty())?;
-
     let extracted = extract_tool_output(update.get("content"), update.get("rawOutput"));
 
     let name = extract_tool_name(update);
-
     let tool_kind = update
         .get("kind")
         .and_then(Value::as_str)
         .map(|raw| normalize_tool_kind(Some(raw)));
-
     let raw_title = update.get("title").and_then(Value::as_str);
-
     let (title, input_text) =
         resolve_acp_tool_title_and_input(update, name.as_deref(), raw_title, tool_kind);
 
@@ -263,7 +254,6 @@ pub(super) fn normalize_tool_call_update(
 
 pub(super) fn is_generic_acp_command_title(title: &str) -> bool {
     let lower = title.trim().to_ascii_lowercase();
-
     lower.is_empty()
         || lower == "tool call"
         || lower == "run_command"
@@ -280,7 +270,6 @@ pub(super) fn resolve_acp_tool_title_and_input(
     if name.is_some_and(|n| n.eq_ignore_ascii_case("update_focus")) {
         let title = extract_focus_label_from_value(update.get("rawInput"))
             .or_else(|| raw_title.and_then(normalize_focus_label_text));
-
         return (title, None);
     }
 
@@ -330,7 +319,6 @@ pub(super) fn resolve_acp_tool_title_and_input(
             }
             _ => {
                 let compact = collapse_whitespace(&cmd);
-
                 Some(truncate_chars_bounded(&compact, 100))
             }
         };
@@ -403,7 +391,6 @@ pub(super) fn extract_tool_output(
                         images.push(image);
                     } else {
                         let text = extract_content_block_text(obj.get("content"));
-
                         if !text.is_empty() {
                             parts.push(text);
                         }
@@ -421,7 +408,6 @@ pub(super) fn extract_tool_output(
                         images.push(image);
                     } else {
                         let text = extract_content_block_text(Some(entry));
-
                         if !text.is_empty() {
                             parts.push(text);
                         }
@@ -499,7 +485,6 @@ pub(super) fn normalize_diff_entry(obj: &Map<String, Value>) -> Option<ToolDiff>
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|path| !path.is_empty())?;
-
     let path = normalize_local_path(raw_path);
     let raw_old = obj.get("oldText").and_then(Value::as_str);
     let raw_new = obj.get("newText").and_then(Value::as_str).unwrap_or("");

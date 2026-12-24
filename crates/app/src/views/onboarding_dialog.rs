@@ -155,13 +155,11 @@ impl OnboardingDialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
-
         let mut last_settings_revision = store.read(cx).settings_revision();
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
             let (settings_rev, runtime_ready, has_runtime_error) = {
                 let state = store.read(cx);
-
                 (
                     state.settings_revision(),
                     state.runtime_ready(),
@@ -178,7 +176,6 @@ impl OnboardingDialog {
             if !this.pending_model_refreshes.is_empty() {
                 if runtime_ready {
                     let queued = mem::take(&mut this.pending_model_refreshes);
-
                     for provider_id in queued {
                         this.dispatch_model_refresh(provider_id, cx);
                     }
@@ -194,10 +191,8 @@ impl OnboardingDialog {
 
         let overlay_sub = cx.observe(&overlays, |this, overlays, cx| {
             let is_open = overlays.read(cx).is_onboarding_open();
-
             if this.was_open != is_open {
                 this.was_open = is_open;
-
                 cx.notify();
             }
         });
@@ -232,12 +227,9 @@ impl OnboardingDialog {
     ) {
         self.mode = mode;
         self.step = OnboardingStep::Appearance;
-
         self.rows.clear();
-
         self.selected_default_key = None;
         self.not_detected_expanded = false;
-
         self.triggered_model_refreshes.clear();
         self.pending_model_refreshes.clear();
         self.scroll_handle.scroll_to_item(0);
@@ -297,13 +289,9 @@ impl OnboardingDialog {
 
     fn start_harness_scan(&mut self, preserve_toggles: bool, cx: &mut Context<Self>) {
         self.scan_generation = self.scan_generation.wrapping_add(1);
-
         let generation = self.scan_generation;
-
         self.scanning = true;
-
         cx.notify();
-
         let bridge = self.store.read(cx).runtime().clone();
         let dialog_weak = cx.entity().downgrade();
 
@@ -312,7 +300,6 @@ impl OnboardingDialog {
                 if this.scan_generation != generation {
                     return;
                 }
-
                 this.apply_scan_results(candidates, preserve_toggles, cx);
             });
         });
@@ -367,9 +354,7 @@ impl OnboardingDialog {
 
         self.rows = next_rows;
         self.scanning = false;
-
         self.ensure_valid_default_selection(cx);
-
         cx.notify();
     }
 
@@ -390,7 +375,6 @@ impl OnboardingDialog {
                 row.enabled && row.existing_provider_id.as_ref() == Some(&store_default)
             }) {
                 self.selected_default_key = Some(matched.key.clone());
-
                 return;
             }
         }
@@ -415,9 +399,7 @@ impl OnboardingDialog {
     fn go_to_step(&mut self, step: OnboardingStep, cx: &mut Context<Self>) {
         if self.step != step {
             self.step = step;
-
             self.scroll_handle.scroll_to_item(0);
-
             cx.notify();
         }
     }
@@ -426,9 +408,7 @@ impl OnboardingDialog {
         if let Some(row) = self.rows.iter_mut().find(|row| row.key == key) {
             row.enabled = enabled;
         }
-
         self.ensure_valid_default_selection(cx);
-
         cx.notify();
     }
 
@@ -437,9 +417,7 @@ impl OnboardingDialog {
             if !row.enabled {
                 row.enabled = true;
             }
-
             self.selected_default_key = Some(row.key.clone());
-
             cx.notify();
         }
     }
@@ -484,7 +462,6 @@ impl OnboardingDialog {
 
                     if let Some(existing_id) = already_present {
                         row.existing_provider_id = Some(existing_id);
-
                         continue;
                     }
 
@@ -492,7 +469,6 @@ impl OnboardingDialog {
                         build_acp_preset_provider_config(preset_id, next_sort_order)
                     {
                         next_sort_order = next_sort_order.saturating_add(1);
-
                         new_preset_row_ids.push((row.key.clone(), config.id.clone()));
                         batch_configs.push(config);
                     }
@@ -505,7 +481,6 @@ impl OnboardingDialog {
                 let Some(provider_id) = row.existing_provider_id.as_ref() else {
                     continue;
                 };
-
                 if !row.enabled && !any_enabled {
                     continue;
                 }
@@ -514,9 +489,7 @@ impl OnboardingDialog {
                     && existing.enabled != row.enabled
                 {
                     let mut updated = existing.clone();
-
                     updated.enabled = row.enabled;
-
                     batch_configs.push(updated);
                 }
             }
@@ -572,7 +545,6 @@ impl OnboardingDialog {
                 for provider_id in targets {
                     let already_cached_or_running = {
                         let state = this.store.read(cx);
-
                         !state.provider_models(&provider_id).is_empty()
                             || state.is_provider_models_refreshing(&provider_id)
                     };
@@ -599,7 +571,6 @@ impl OnboardingDialog {
     ) {
         let (runtime_ready, has_runtime_error) = {
             let state = self.store.read(cx);
-
             (state.runtime_ready(), state.runtime_error().is_some())
         };
 
@@ -645,7 +616,6 @@ impl OnboardingDialog {
         self.store.update(cx, |store, cx| {
             store.set_onboarding_completed(true, cx);
         });
-
         self.overlays.update(cx, |overlays, cx| {
             overlays.dismiss_onboarding(cx);
         });
@@ -669,7 +639,6 @@ impl OnboardingDialog {
             let Ok(Ok(Some(paths))) = receiver.await else {
                 return;
             };
-
             let Some(chosen) = paths.into_iter().next() else {
                 return;
             };
@@ -1105,7 +1074,6 @@ impl OnboardingDialog {
                         ),
                 )
                 .child(self.render_harness_list(&on_demand_rows, cx));
-
             content = content.child(npx_section);
         }
 
@@ -1128,7 +1096,6 @@ impl OnboardingDialog {
                 .hover(move |s| s.bg(hover_bg))
                 .on_click(cx.listener(|this, _event, _window, cx| {
                     this.not_detected_expanded = !this.not_detected_expanded;
-
                     cx.notify();
                 }))
                 .child(
@@ -1157,7 +1124,6 @@ impl OnboardingDialog {
                                 )),
                         ),
                 );
-
             let mut collapsed_wrap = div().flex().flex_col().gap(px(6.0)).child(toggle_header);
 
             if expanded {
@@ -1206,7 +1172,6 @@ impl OnboardingDialog {
         let theme = cx.theme();
         let is_default = self.selected_default_key.as_deref() == Some(row.key.as_str());
         let is_not_found = row.detect_state == OnboardingDetectState::NotFound;
-
         let logo = resolve_provider_logo(Some(row.ty), Some(&row.icon))
             .or_else(|| resolve_provider_logo(Some(row.ty), Some(&row.name)));
 
@@ -1226,7 +1191,6 @@ impl OnboardingDialog {
             title_line =
                 title_line.child(Badge::new(tr!(cx, "onboarding.acp_badge")).tone(UiTone::Neutral));
         }
-
         if row.is_new_discovery {
             title_line =
                 title_line.child(Badge::new(tr!(cx, "onboarding.new_badge")).tone(UiTone::Accent));
@@ -1239,7 +1203,6 @@ impl OnboardingDialog {
                     .as_ref()
                     .map(|ver| SharedString::from(format!("v{ver}")))
                     .unwrap_or_else(|| tr!(cx, "onboarding.ready_badge"));
-
                 title_line = title_line.child(Badge::new(badge_label).tone(UiTone::Ok));
             }
             OnboardingDetectState::AvailableViaPackageRunner { .. } => {
@@ -1620,10 +1583,8 @@ impl Render for OnboardingDialog {
 
         let viewport = window.viewport_size();
         let modal_width = ONBOARDING_MODAL_WIDTH.min((f32::from(viewport.width) - 48.0).max(520.0));
-
         let modal_max_height =
             ONBOARDING_MODAL_MAX_HEIGHT.min((f32::from(viewport.height) - 48.0).max(420.0));
-
         let scroll_height =
             (modal_max_height - ONBOARDING_MODAL_CHROME_OVERHEAD).clamp(240.0, 584.0);
 
@@ -1662,7 +1623,6 @@ impl Render for OnboardingDialog {
 
         if is_rerun {
             let overlays_close = self.overlays.clone();
-
             modal = modal.on_close(move |_window, cx| {
                 overlays_close.update(cx, |overlays, cx| {
                     overlays.dismiss_onboarding(cx);

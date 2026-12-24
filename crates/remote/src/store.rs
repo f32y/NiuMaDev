@@ -95,9 +95,7 @@ impl ClientSecretStore {
     /// Opens a store backed by an OS-protected sealing key (Apple Keychain on iOS/macOS).
     pub fn open(state_dir: PathBuf) -> Result<Self, RemoteTransportError> {
         fs::create_dir_all(&state_dir)?;
-
         let seal_key = load_or_create_sealing_key(&state_dir)?;
-
         Ok(Self {
             state_dir,
             seal_key,
@@ -110,7 +108,6 @@ impl ClientSecretStore {
         seal_key: [u8; 32],
     ) -> Result<Self, RemoteTransportError> {
         fs::create_dir_all(&state_dir)?;
-
         Ok(Self {
             state_dir,
             seal_key,
@@ -123,14 +120,12 @@ impl ClientSecretStore {
         if path.exists() {
             let raw = fs::read(&path)?;
             let plain = Zeroizing::new(self.unseal(&raw, IDENTITY_AAD)?);
-
             return Ok(DeviceKey::from_combined_bytes(&plain)?);
         }
 
         let key = DeviceKey::generate()?;
         let combined = Zeroizing::new(key.to_combined_bytes());
         let sealed = self.seal(&*combined, IDENTITY_AAD)?;
-
         write_atomic(&path, &sealed)?;
 
         Ok(key)
@@ -145,7 +140,6 @@ impl ClientSecretStore {
 
         let raw = fs::read(&path)?;
         let plain = self.unseal(&raw, HOSTS_AAD)?;
-
         serde_json::from_slice(&plain)
             .map_err(|err| RemoteTransportError::Storage(format!("corrupt hosts store: {err}")))
     }
@@ -155,21 +149,16 @@ impl ClientSecretStore {
         hosts: &[PairedHostRecord],
     ) -> Result<(), RemoteTransportError> {
         let path = self.state_dir.join(HOSTS_FILE);
-
         let json = serde_json::to_vec(hosts)
             .map_err(|err| RemoteTransportError::Storage(err.to_string()))?;
-
         let sealed = self.seal(&json, HOSTS_AAD)?;
-
         write_atomic(&path, &sealed)
     }
 
     fn seal(&self, plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, RemoteTransportError> {
         let mut nonce_bytes = [0u8; NONCE_LEN];
-
         getrandom::fill(&mut nonce_bytes)
             .map_err(|_| RemoteTransportError::Storage("random failed".into()))?;
-
         let key = Key::from(self.seal_key);
         let cipher = ChaCha20Poly1305::new(&key);
         let nonce = Nonce::from(nonce_bytes);
@@ -183,9 +172,7 @@ impl ClientSecretStore {
                 },
             )
             .map_err(|_| RemoteTransportError::Storage("seal encrypt failed".into()))?;
-
         let mut out = Vec::with_capacity(NONCE_LEN + ciphertext.len());
-
         out.extend_from_slice(&nonce_bytes);
         out.extend_from_slice(&ciphertext);
 
@@ -201,7 +188,6 @@ impl ClientSecretStore {
 
         let key = Key::from(self.seal_key);
         let cipher = ChaCha20Poly1305::new(&key);
-
         let nonce = Nonce::try_from(&blob[..NONCE_LEN])
             .map_err(|_| RemoteTransportError::Storage("sealed blob too short".into()))?;
 
@@ -231,7 +217,6 @@ pub struct PairedHostStore {
 impl PairedHostStore {
     pub fn open(secrets: ClientSecretStore) -> Result<Self, RemoteTransportError> {
         let hosts = secrets.load_paired_hosts()?;
-
         Ok(Self {
             secrets,
             hosts: Mutex::new(hosts),
@@ -260,16 +245,12 @@ impl PairedHostStore {
         mutate: impl FnOnce(&mut Vec<PairedHostRecord>) -> (bool, T),
     ) -> Result<T, RemoteTransportError> {
         let _persist_guard = self.persist_lock.lock();
-
         let mut candidate = self.hosts.lock().clone();
-
         let (changed, output) = mutate(&mut candidate);
 
         if changed {
             self.secrets.save_paired_hosts(&candidate)?;
-
             let previous = mem::replace(&mut *self.hosts.lock(), candidate);
-
             drop(previous);
         }
 
@@ -291,11 +272,8 @@ impl PairedHostStore {
     pub fn remove(&self, host_id: &DeviceId) -> Result<bool, RemoteTransportError> {
         self.mutate_and_persist(|hosts| {
             let before = hosts.len();
-
             hosts.retain(|h| &h.host_id != host_id);
-
             let removed = hosts.len() != before;
-
             (removed, removed)
         })
     }
@@ -305,9 +283,7 @@ impl PairedHostStore {
             let Some(existing) = hosts.iter_mut().find(|h| &h.host_id == host_id) else {
                 return (false, false);
             };
-
             existing.host_name = name;
-
             (true, true)
         })
     }
@@ -320,7 +296,6 @@ impl PairedHostStore {
         name: String,
     ) -> Result<bool, RemoteTransportError> {
         let store = Arc::clone(self);
-
         run_blocking(move || store.rename(&host_id, name))
             .await
             .map_err(|err| RemoteTransportError::Storage(format!("store worker failed: {err}")))?
@@ -337,11 +312,8 @@ impl PairedHostStore {
             let Some(existing) = hosts.iter_mut().find(|h| &h.host_id == host_id) else {
                 return (false, now_ms.max(1));
             };
-
             let next = now_ms.max(existing.last_sent_hello_ms.saturating_add(1));
-
             existing.last_sent_hello_ms = next;
-
             (true, next)
         })
     }
@@ -354,7 +326,6 @@ impl PairedHostStore {
         now_ms: u64,
     ) -> Result<u64, RemoteTransportError> {
         let store = Arc::clone(self);
-
         run_blocking(move || store.allocate_hello_ms(&host_id, now_ms))
             .await
             .map_err(|err| RemoteTransportError::Storage(format!("store worker failed: {err}")))?
@@ -370,9 +341,7 @@ impl PairedHostStore {
             let Some(existing) = hosts.iter_mut().find(|h| &h.host_id == host_id) else {
                 return (false, None);
             };
-
             existing.apply_host_hello(hello, connected_at_ms);
-
             (true, Some(existing.clone()))
         })
     }
@@ -386,7 +355,6 @@ impl PairedHostStore {
         connected_at_ms: u64,
     ) -> Result<Option<PairedHostRecord>, RemoteTransportError> {
         let store = Arc::clone(self);
-
         run_blocking(move || store.apply_host_hello(&host_id, &hello, connected_at_ms))
             .await
             .map_err(|err| RemoteTransportError::Storage(format!("store worker failed: {err}")))?
@@ -416,7 +384,6 @@ fn load_or_create_sealing_key(state_dir: &Path) -> Result<[u8; 32], RemoteTransp
     }
 
     let mut key = [0u8; 32];
-
     getrandom::fill(&mut key).map_err(|_| RemoteTransportError::Storage("random failed".into()))?;
 
     if nmd_platform::secret_protect::store_ios_keychain_key(SERVICE, ACCOUNT, &key) {
@@ -437,16 +404,13 @@ fn load_or_create_file_sealing_key(state_dir: &Path) -> Result<[u8; 32], RemoteT
 
     if key_path.exists() {
         let raw = Zeroizing::new(fs::read(&key_path)?);
-
         if let Ok(arr) = <[u8; 32]>::try_from(raw.as_slice()) {
             return Ok(arr);
         }
     }
 
     let mut key = [0u8; 32];
-
     getrandom::fill(&mut key).map_err(|_| RemoteTransportError::Storage("random failed".into()))?;
-
     write_atomic(&key_path, &key)?;
 
     Ok(key)

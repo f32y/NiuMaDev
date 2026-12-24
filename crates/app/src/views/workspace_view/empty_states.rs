@@ -26,7 +26,6 @@ impl WorkspaceView {
         let workspaces = store_ref.workspaces().to_vec();
         let active_ws = self.last_slice.active_workspace.clone();
         let merged_profiles = store_ref.merged_terminal_profiles();
-
         let default_profile_id = store_ref
             .effective_default_terminal_profile()
             .map(|profile| profile.id);
@@ -39,7 +38,6 @@ impl WorkspaceView {
         let store_term_menu = self.store.clone();
         let overlays_term_menu = self.overlays.clone();
         let active_ws_id = active_ws.as_ref().map(|ws| ws.id.clone());
-
         let mut actions = div().flex().items_center().gap(px(10.0)).pt(px(4.0));
 
         if let Some(ws_id) = active_ws_id {
@@ -55,7 +53,6 @@ impl WorkspaceView {
             let split_height = UiSize::Md.height();
             let split_text_size = UiSize::Md.text_size();
             let split_icon_size = UiSize::Md.icon_size();
-
             let visible_profiles: Vec<_> = merged_profiles
                 .into_iter()
                 .filter(|profile| !profile.hidden)
@@ -89,7 +86,6 @@ impl WorkspaceView {
 
                     if let Err(err) = result {
                         let msg = tr!(cx, "terminal.new");
-
                         overlays_start_term.toast_err(msg, Some(err.to_string().into()), cx);
                     }
                 });
@@ -156,7 +152,6 @@ impl WorkspaceView {
 
                                     if let Err(err) = result {
                                         let msg = tr!(cx, "terminal.new");
-
                                         overlays_item.toast_err(
                                             msg,
                                             Some(err.to_string().into()),
@@ -191,7 +186,6 @@ impl WorkspaceView {
 
                                     if let Err(err) = result {
                                         let msg = tr!(cx, "terminal.new");
-
                                         overlays_item.toast_err(
                                             msg,
                                             Some(err.to_string().into()),
@@ -215,7 +209,6 @@ impl WorkspaceView {
                     }
 
                     items.push(ContextMenuItem::Separator);
-
                     let overlays_manage = overlays_term_menu.clone();
 
                     items.push(
@@ -342,7 +335,6 @@ impl WorkspaceView {
 
                                 if let Ok(true) = result {
                                     let msg = tr!(cx, "workspace.activated");
-
                                     overlays_activate.toast_ok(msg, None, cx);
                                 }
                             }),
@@ -442,7 +434,6 @@ impl WorkspaceView {
         if let Some(label) = primary_badge {
             card = card.badge(label);
         }
-
         if let Some(ws) = workspace {
             card = card.badge(ws.name.clone());
         }
@@ -489,7 +480,6 @@ impl WorkspaceView {
             move |_event, _window, cx| {
                 let chat_id = chat_id_close.clone();
                 let title = title_for_close.clone();
-
                 this_close.update(cx, |this, cx| {
                     this.request_close_hibernated_chat(chat_id, title, cx);
                 });
@@ -526,7 +516,6 @@ impl WorkspaceView {
 
         let (bridge, chat_ids) = {
             let store = self.store.read(cx);
-
             (store.runtime().clone(), store.open_awake_chat_ids())
         };
 
@@ -540,7 +529,6 @@ impl WorkspaceView {
             if statuses.is_empty() {
                 return;
             }
-
             let _ = store_weak.update(async_cx, |store, cx| {
                 store.apply_external_sync_statuses(statuses, cx);
             });
@@ -570,7 +558,6 @@ impl WorkspaceView {
         };
 
         cx.notify();
-
         let weak_self = cx.weak_entity();
         let target_chat_id = chat_id.clone();
 
@@ -587,27 +574,22 @@ impl WorkspaceView {
                         this.store.update(cx, |store, cx| {
                             store.apply_external_sync_statuses(vec![status], cx);
                         });
-
                         let summary = ChatSummary::from(record);
-
                         this.cached_views.remove(&target_chat_id);
                         this.attach_chat_entry(&summary, cx);
 
                         if this.active_chat_id.as_ref() == Some(&target_chat_id) {
                             this.sync_composer_for_active_chat(cx);
-
                             this.composer.update(cx, |composer, cx| {
                                 composer.reload_active_chat_history(cx);
                             });
                         }
 
                         let msg = tr!(cx, "external_sessions.toast_reloaded");
-
                         this.overlays.toast_ok(msg, None, cx);
                     }
                     Err(err) => {
                         let msg = tr!(cx, "external_sessions.toast_reload_failed");
-
                         this.overlays
                             .toast_err(msg, Some(SharedString::from(err)), cx);
                     }

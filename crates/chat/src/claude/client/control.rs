@@ -48,12 +48,10 @@ pub(super) async fn send_claude_control_request(
         "request_id": request_id,
         "request": request_body,
     });
-
     let encoded = serde_json::to_string(&payload)?;
 
     if let Err(error) = transport.write_line(&encoded).await {
         core.lock().pending_control_requests.remove(&request_id);
-
         return Err(error);
     }
 
@@ -64,7 +62,6 @@ pub(super) async fn send_claude_control_request(
         )),
         Err(_) => {
             core.lock().pending_control_requests.remove(&request_id);
-
             Err(ChatError::internal(
                 "Timed out waiting for Claude control response",
             ))
@@ -76,11 +73,9 @@ pub(super) fn handle_control_response(core: &Arc<Mutex<ClaudeClientCore>>, messa
     let Some(resp) = message.get("response").and_then(Value::as_object) else {
         return;
     };
-
     let Some(request_id) = resp.get("request_id").and_then(Value::as_str) else {
         return;
     };
-
     let Some(waiter) = core.lock().pending_control_requests.remove(request_id) else {
         return;
     };
@@ -92,7 +87,6 @@ pub(super) fn handle_control_response(core: &Arc<Mutex<ClaudeClientCore>>, messa
             .get("error")
             .and_then(Value::as_str)
             .unwrap_or("Claude control request failed");
-
         let error_code = resp.get("error_code").and_then(Value::as_str);
         let resp_model = resp.get("model").and_then(Value::as_str);
 
@@ -109,7 +103,6 @@ pub(super) fn handle_control_response(core: &Arc<Mutex<ClaudeClientCore>>, messa
         let body = resp.get("response").cloned().unwrap_or(Value::Null);
 
         let init_commands = parse_commands_list(body.get("commands"));
-
         let init_skills =
             parse_commands_list_with_kind(body.get("skills"), SlashCommandType::Skill);
 
@@ -117,9 +110,7 @@ pub(super) fn handle_control_response(core: &Arc<Mutex<ClaudeClientCore>>, messa
         // line so a back-to-back `system/init` frame cannot race ahead with name-only entries.
         if !init_commands.is_empty() || !init_skills.is_empty() {
             let mut guard = core.lock();
-
             let with_cmds = merge_claude_commands(&guard.known_commands, &init_commands);
-
             guard.known_commands = merge_claude_commands(&with_cmds, &init_skills);
         }
 
@@ -131,7 +122,6 @@ pub(super) fn handle_control_cancel_request(core: &Arc<Mutex<ClaudeClientCore>>,
     let Some(request_id) = message.get("request_id").and_then(Value::as_str) else {
         return;
     };
-
     core.lock()
         .incoming_control_cancels
         .cancel(&request_id.to_string());
@@ -150,13 +140,11 @@ pub(super) fn handle_incoming_control_request(
     else {
         return;
     };
-
     let Some(request_obj) = message.get("request").and_then(Value::as_object) else {
         send_control_reply_async(
             core,
             build_control_response_error(&request_id, "Malformed control_request payload"),
         );
-
         return;
     };
 
@@ -194,7 +182,6 @@ pub(super) fn handle_can_use_tool_request(
         .get("tool_name")
         .and_then(Value::as_str)
         .unwrap_or("tool");
-
     let input = request_obj
         .get("input")
         .cloned()
@@ -219,14 +206,12 @@ pub(super) fn handle_can_use_tool_request(
                 "message": "Invalid AskUserQuestion payload.",
                 "toolUseID": tool_use_id,
             });
-
             send_control_reply_async(core, build_control_response_success(&request_id, deny));
 
             return;
         };
 
         prompt.subagent_id = attributed_subagent;
-
         let core_ref = Arc::clone(core);
         let reply_id = request_id.clone();
 
@@ -256,9 +241,7 @@ pub(super) fn handle_can_use_tool_request(
     }
 
     let mut prompt = build_claude_permission_prompt(tool_name, &input, request_obj, &tool_use_id);
-
     prompt.subagent_id = attributed_subagent;
-
     let suggestions = request_obj.get("permission_suggestions").cloned();
     let core_ref = Arc::clone(core);
     let reply_id = request_id.clone();
@@ -300,7 +283,6 @@ pub(super) fn handle_elicitation_control_request(
     match parse_claude_elicitation_request(request_obj) {
         ClaudeElicitation::Form(mut prompt) => {
             prompt.subagent_id = attributed_subagent;
-
             let core_ref = Arc::clone(core);
             let reply_id = request_id.clone();
 
@@ -313,7 +295,6 @@ pub(super) fn handle_elicitation_control_request(
                 QuestionDecision::Cancelled,
                 move |decision| {
                     let payload = build_claude_question_elicitation_response(decision);
-
                     send_control_reply_async(
                         &core_ref,
                         build_control_response_success(&reply_id, payload),
@@ -323,7 +304,6 @@ pub(super) fn handle_elicitation_control_request(
         }
         ClaudeElicitation::Url(mut prompt) => {
             prompt.subagent_id = attributed_subagent;
-
             let core_ref = Arc::clone(core);
             let reply_id = request_id.clone();
 
@@ -336,7 +316,6 @@ pub(super) fn handle_elicitation_control_request(
                 UrlDecision::Cancelled,
                 move |decision| {
                     let payload = build_claude_url_elicitation_response(decision);
-
                     send_control_reply_async(
                         &core_ref,
                         build_control_response_success(&reply_id, payload),
@@ -359,7 +338,6 @@ pub(super) fn send_control_reply_async(core: &Arc<Mutex<ClaudeClientCore>>, payl
     let Some(transport) = transport else {
         return;
     };
-
     let Ok(encoded) = serde_json::to_string(&payload) else {
         return;
     };
@@ -370,9 +348,7 @@ pub(super) fn send_control_reply_async(core: &Arc<Mutex<ClaudeClientCore>>, payl
 pub(super) fn fail_pending_state(core: &Arc<Mutex<ClaudeClientCore>>, reason: &str) {
     let (waiters, active_turn) = {
         let mut guard = core.lock();
-
         guard.incoming_control_cancels.cancel_all();
-
         (
             mem::take(&mut guard.pending_control_requests),
             guard.active_turn.take(),
@@ -387,7 +363,6 @@ pub(super) fn fail_pending_state(core: &Arc<Mutex<ClaudeClientCore>>, reason: &s
         if let Some(token) = turn.write_cancel.take() {
             let _ = token.cancel();
         }
-
         if let Some(responder) = turn.responder.take() {
             let _ = responder.send(Err(ChatError::not_ready(reason)));
         }

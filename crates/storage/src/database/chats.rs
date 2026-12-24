@@ -69,7 +69,6 @@ fn map_chat_row(row: &Row<'_>) -> SqliteResult<ChatRecord> {
         Ok(meta) => meta,
         Err(error) => {
             warn!(chat_id = %chat_id, %error, "ignoring corrupted chats.backend_meta_json");
-
             ChatBackendMeta::default()
         }
     };
@@ -130,12 +129,10 @@ impl DbRead<'_> {
         if !filter.include_archived {
             clauses.push("lifecycle = 'open'".to_string());
         }
-
         if let Some(chat_type) = filter.chat_type {
             clauses.push("chat_kind = ?".to_string());
             values.push(SqlValue::Text(chat_type.as_str().to_string()));
         }
-
         if let Some(parent_chat_id) = &filter.parent_chat_id {
             clauses.push("parent_chat_id = ?".to_string());
             values.push(SqlValue::Text(parent_chat_id.as_str().to_string()));
@@ -163,9 +160,7 @@ impl DbRead<'_> {
         );
 
         let mut statement = self.raw().prepare(&sql)?;
-
         let rows = statement.query_map(params_from_iter(values), map_chat_row)?;
-
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
     }
@@ -177,7 +172,6 @@ impl DbRead<'_> {
         let mut statement = self
             .raw()
             .prepare_cached("SELECT chat_id FROM chats WHERE workspace_id = ?1")?;
-
         let rows = statement.query_map([workspace_id.as_str()], |row| {
             Ok(ChatId::from(row.get::<_, String>(0)?))
         })?;
@@ -192,9 +186,7 @@ impl DbRead<'_> {
              FROM chats
              WHERE chat_id = ?1"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         statement
             .query_row([chat_id.as_str()], map_chat_row)
             .optional()
@@ -220,7 +212,6 @@ impl DbRead<'_> {
                updated_at_ms DESC
              LIMIT 1"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
 
         statement
@@ -242,7 +233,6 @@ impl DbRead<'_> {
         let rows = statement.query_map([], |row| {
             let kind_raw: String = row.get(0)?;
             let external_id: String = row.get(1)?;
-
             Ok((
                 ProviderType::parse(&kind_raw).unwrap_or(ProviderType::Acp),
                 ExternalChatId::from(external_id),
@@ -368,13 +358,10 @@ impl DbWrite<'_> {
     ) -> Result<usize, StorageError> {
         self.transaction(|tx| {
             tx.upsert_chat(record)?;
-
             let copied =
                 tx.copy_transcript_prefix(source_chat_id, &record.chat_id, max_seq_inclusive)?;
-
             tx.copy_subagents_for_fork(source_chat_id, &record.chat_id)?;
             tx.copy_background_tasks_for_fork(source_chat_id, &record.chat_id)?;
-
             Ok(copied)
         })
     }
@@ -425,15 +412,12 @@ impl DbWrite<'_> {
         if let Some(v) = patch.lifecycle {
             push_set!("lifecycle", SqlValue::Text(v.as_str().to_string()));
         }
-
         if let Some(v) = patch.hibernated {
             push_set!("hibernated", SqlValue::Integer(i64::from(v)));
         }
-
         if let Some(v) = patch.pinned {
             push_set!("pinned", SqlValue::Integer(i64::from(v)));
         }
-
         if let Some(v) = patch.chat_type {
             push_set!("chat_kind", SqlValue::Text(v.as_str().to_string()));
         }
@@ -462,7 +446,6 @@ impl DbWrite<'_> {
                     "usage_used_tokens",
                     SqlValue::Integer(u64_to_i64(usage.used_tokens))
                 );
-
                 push_set!(
                     "usage_window_tokens",
                     SqlValue::Integer(u64_to_i64(usage.window_tokens))
@@ -507,9 +490,7 @@ impl DbWrite<'_> {
              RETURNING {CHAT_SELECT_COLUMNS}",
             sets.join(", ")
         );
-
         let mut statement = self.raw().prepare(&sql)?;
-
         statement
             .query_row(params_from_iter(values), map_chat_row)
             .optional()
@@ -528,7 +509,6 @@ impl DbWrite<'_> {
              WHERE chat_id = ?1
              RETURNING {CHAT_SELECT_COLUMNS}"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
 
         statement
@@ -552,7 +532,6 @@ impl DbWrite<'_> {
              WHERE chat_id = ?1
              RETURNING {CHAT_SELECT_COLUMNS}"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
 
         statement
@@ -637,7 +616,6 @@ impl DbWrite<'_> {
         options: &ChatDeleteOptions,
     ) -> Result<bool, StorageError> {
         let existing = self.read().get_chat(chat_id)?;
-
         let provider_kind = existing
             .as_ref()
             .map(|row| row.provider_type)
@@ -671,13 +649,10 @@ impl DbWrite<'_> {
             // Delete search docs before deleting the chat row because SQLite
             // ON DELETE CASCADE does not invoke AFTER DELETE triggers on child tables.
             delete_search_docs_for_chat(tx.raw(), chat_id)?;
-
             let mut delete_stmt = tx
                 .raw()
                 .prepare_cached("DELETE FROM chats WHERE chat_id = ?1")?;
-
             let changes = delete_stmt.execute([chat_id.as_str()])?;
-
             Ok(changes > 0 || provider_kind.is_some())
         })
     }
@@ -690,17 +665,13 @@ impl DbWrite<'_> {
         let mut statement = self.raw().prepare_cached(
             "DELETE FROM deleted_chats WHERE provider_kind = ?1 AND external_chat_id = ?2",
         )?;
-
         statement.execute(params![provider_kind.as_str(), external_chat_id.as_str()])?;
-
         Ok(())
     }
 
     pub fn clear_deleted_tombstones(&mut self) -> Result<usize, StorageError> {
         let mut statement = self.raw().prepare_cached("DELETE FROM deleted_chats")?;
-
         let changes = statement.execute([])?;
-
         Ok(changes)
     }
 }

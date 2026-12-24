@@ -78,10 +78,8 @@ impl TerminalTheme {
         let (palette, selection_bg) = match scheme {
             Some(scheme) => {
                 let palette = TerminalPalette::from_color_scheme(scheme);
-
                 let sel_rgb = Rgb::from_hex(&scheme.selection_background)
                     .unwrap_or_else(|| hsla_to_rgb(ui_theme.accent_soft));
-
                 (palette, rgb_to_hsla(sel_rgb, 0.45))
             }
             None => {
@@ -96,7 +94,6 @@ impl TerminalTheme {
                     .find(|item| item.id == baseline_id)
                     .map(TerminalPalette::from_color_scheme)
                     .unwrap_or_default();
-
                 palette.background = hsla_to_rgb(ui_theme.bg_canvas);
                 palette.foreground = hsla_to_rgb(ui_theme.fg_primary);
                 palette.cursor = hsla_to_rgb(ui_theme.accent);
@@ -314,7 +311,6 @@ pub fn build_terminal_theme(
     };
 
     let scheme = resolve_terminal_color_scheme(prefs, profiles, profile_id, appearance);
-
     TerminalTheme::from_ui_theme(ui_theme, scheme.as_ref())
 }
 
@@ -339,13 +335,11 @@ pub(crate) fn rgb_to_u32(color: Rgb) -> u32 {
 
 pub(crate) fn rgb_to_hsla(color: Rgb, alpha: f32) -> Hsla {
     let base: Hsla = rgb(rgb_to_u32(color)).into();
-
     base.alpha(alpha)
 }
 
 pub(crate) fn hsla_to_rgb(color: Hsla) -> Rgb {
     let rgba: Rgba = color.into();
-
     Rgb::new(
         (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u8,
         (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u8,

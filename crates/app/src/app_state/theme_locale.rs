@@ -122,7 +122,6 @@ pub(super) fn resolve_theme_from_file(
     });
 
     let diff_theme = DiffThemeColors::resolve(diff_spec, mapped_diff_palette, mode);
-
     (theme, diff_theme)
 }
 

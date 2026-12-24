@@ -89,15 +89,12 @@ impl ShellOverlayHostView {
             onboarding_dialog,
             image_lightbox,
         } = init;
-
         let add_workspace =
             cx.new(|cx| AddWorkspaceDialog::new(store.clone(), overlays.clone(), window, cx));
-
         let bot_form = cx.new(|cx| BotFormDialog::new(store.clone(), overlays.clone(), window, cx));
 
         let last_busy_chat_count = store.read(cx).busy_chat_count();
         let last_updater_card_shown = updater.read(cx).should_show_floating_card();
-
         let mut last_feed_revision = store.read(cx).feed_revision();
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
@@ -109,12 +106,10 @@ impl ShellOverlayHostView {
             }
 
             last_feed_revision = feed_rev;
-
             let busy_count = store_ref.busy_chat_count();
 
             if this.last_busy_chat_count != busy_count {
                 this.last_busy_chat_count = busy_count;
-
                 if this.updater.read(cx).should_show_floating_card() {
                     cx.notify();
                 }
@@ -123,10 +118,8 @@ impl ShellOverlayHostView {
 
         let updater_sub = cx.observe(&updater, |this, updater, cx| {
             let shown = updater.read(cx).should_show_floating_card();
-
             if shown || this.last_updater_card_shown {
                 this.last_updater_card_shown = shown;
-
                 cx.notify();
             }
         });
@@ -134,7 +127,6 @@ impl ShellOverlayHostView {
         let overlay_sub = cx.observe_in(&overlays, window, |this, overlays, window, cx| {
             let (open_dialog, lightbox_mounted, confirm_open) = {
                 let state = overlays.read(cx);
-
                 let open_dialog = state
                     .active_dialog
                     .current()
@@ -154,12 +146,10 @@ impl ShellOverlayHostView {
                     this.image_lightbox
                         .update(cx, |lightbox, cx| lightbox.set_open(false, cx));
                 }
-
                 if this.last_open_dialog == Some(ActiveDialogType::AddWorkspace) {
                     this.add_workspace
                         .update(cx, |dialog, cx| dialog.set_open(false, cx));
                 }
-
                 if this.last_open_dialog == Some(ActiveDialogType::BotForm) {
                     this.bot_form
                         .update(cx, |dialog, cx| dialog.set_open(false, cx));
@@ -202,9 +192,7 @@ impl ShellOverlayHostView {
                         ActiveDialog::ImageLightbox(payload) => {
                             this.image_lightbox
                                 .update(cx, |lb, cx| lb.open_payload(payload, cx));
-
                             let handle = this.image_lightbox.focus_handle(cx);
-
                             window.focus(&handle, cx);
                         }
                     }
@@ -214,7 +202,6 @@ impl ShellOverlayHostView {
             if confirm_open && !this.confirm_was_open {
                 window.focus(&this.confirm_focus_handle, cx);
             }
-
             if !lightbox_mounted && this.image_lightbox_was_mounted {
                 this.image_lightbox
                     .update(cx, |lightbox, cx| lightbox.release_resources(cx));
@@ -230,7 +217,6 @@ impl ShellOverlayHostView {
             this.last_open_dialog = open_kind;
             this.image_lightbox_was_mounted = lightbox_mounted;
             this.confirm_was_open = confirm_open;
-
             cx.notify();
         });
 
@@ -245,7 +231,6 @@ impl ShellOverlayHostView {
             }
             ImageLightboxEvent::SourceCopied => {
                 let title = tr!(cx, "lightbox.source_copied");
-
                 this.overlays.toast_ok(title, None, cx);
             }
             ImageLightboxEvent::CopyFailed(err) => {
@@ -322,17 +307,14 @@ impl Render for ShellOverlayHostView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let overlays_ref = self.overlays.read(cx);
         let toasts = overlays_ref.toasts.clone();
-
         let active_dialog = overlays_ref
             .active_dialog
             .current()
             .map(|(dialog, open)| (dialog.ty(), open));
-
         let confirm_delete = overlays_ref
             .confirm_delete
             .current()
             .map(|(target, open)| (target.clone(), open));
-
         let mut host = OverlayHost::new();
 
         match active_dialog {

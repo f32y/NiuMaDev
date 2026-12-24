@@ -69,7 +69,6 @@ where
     pub fn clear(&mut self) {
         self.current.clear();
         self.previous.clear();
-
         self.current_bytes = 0;
         self.previous_bytes = 0;
     }
@@ -80,11 +79,9 @@ where
 
             self.current.retain(|key, value| {
                 let keep = predicate(key, value);
-
                 if keep {
                     current_bytes = current_bytes.saturating_add(measure(value));
                 }
-
                 keep
             });
 
@@ -92,11 +89,9 @@ where
 
             self.previous.retain(|key, value| {
                 let keep = predicate(key, value);
-
                 if keep {
                     previous_bytes = previous_bytes.saturating_add(measure(value));
                 }
-
                 keep
             });
 
@@ -111,9 +106,7 @@ where
     fn rotate_if_full(&mut self) {
         if self.current.len() >= self.gen_limit {
             self.previous.clear();
-
             self.previous_bytes = 0;
-
             mem::swap(&mut self.current, &mut self.previous);
             mem::swap(&mut self.current_bytes, &mut self.previous_bytes);
         }
@@ -122,14 +115,12 @@ where
     /// Inserts `value` into the active generation, rotating if full, and returns a reference.
     pub fn insert(&mut self, key: K, value: V) -> &V {
         self.rotate_if_full();
-
         let next_bytes = self.measure.map_or(0, |measure| measure(&value));
 
         match self.current.entry(key) {
             Entry::Occupied(mut entry) => {
                 if let Some(measure) = self.measure {
                     let old_bytes = measure(entry.get());
-
                     self.current_bytes = self
                         .current_bytes
                         .saturating_sub(old_bytes)
@@ -142,7 +133,6 @@ where
             }
             Entry::Vacant(entry) => {
                 self.current_bytes = self.current_bytes.saturating_add(next_bytes);
-
                 entry.insert(value)
             }
         }
@@ -160,7 +150,6 @@ where
 
                     if let Some(measure) = measure {
                         let bytes = measure(&promoted);
-
                         self.previous_bytes = self.previous_bytes.saturating_sub(bytes);
                         self.current_bytes = self.current_bytes.saturating_add(bytes);
                     }
@@ -169,16 +158,13 @@ where
                 }
             };
         }
-
         if self.current.contains_key(&key) {
             return self.current.get(&key);
         }
-
         if let Some(promoted) = self.previous.remove(&key) {
             if let Some(measure) = self.measure {
                 self.previous_bytes = self.previous_bytes.saturating_sub(measure(&promoted));
             }
-
             return Some(self.insert(key, promoted));
         }
 
@@ -198,7 +184,6 @@ where
                             self.previous_bytes =
                                 self.previous_bytes.saturating_sub(measure(&promoted));
                         }
-
                         promoted
                     } else {
                         build()
@@ -212,21 +197,17 @@ where
                 }
             };
         }
-
         if self.current.contains_key(&key) {
             return self.current.get(&key).expect("verified cache hit");
         }
-
         if let Some(promoted) = self.previous.remove(&key) {
             if let Some(measure) = self.measure {
                 self.previous_bytes = self.previous_bytes.saturating_sub(measure(&promoted));
             }
-
             return self.insert(key, promoted);
         }
 
         let value = build();
-
         self.insert(key, value)
     }
 
@@ -249,16 +230,13 @@ where
                                 self.previous_bytes =
                                     self.previous_bytes.saturating_sub(measure(&removed));
                             }
-
                             matches(&removed).then_some(removed)
                         });
-
                         let replacement = promoted.unwrap_or_else(build);
 
                         if let Some(measure) = measure {
                             let old_bytes = measure(entry.get());
                             let next_bytes = measure(&replacement);
-
                             self.current_bytes = self
                                 .current_bytes
                                 .saturating_sub(old_bytes)
@@ -276,10 +254,8 @@ where
                             self.previous_bytes =
                                 self.previous_bytes.saturating_sub(measure(&removed));
                         }
-
                         matches(&removed).then_some(removed)
                     });
-
                     let value = promoted.unwrap_or_else(build);
 
                     if let Some(measure) = measure {
@@ -290,7 +266,6 @@ where
                 }
             };
         }
-
         if self.current.get(&key).is_some_and(&matches) {
             return self.current.get(&key).expect("verified cache hit");
         }
@@ -299,14 +274,12 @@ where
             if let Some(measure) = self.measure {
                 self.previous_bytes = self.previous_bytes.saturating_sub(measure(&removed));
             }
-
             if matches(&removed) {
                 return self.insert(key, removed);
             }
         }
 
         let value = build();
-
         self.insert(key, value)
     }
 }
@@ -399,14 +372,12 @@ where
             if let Some(image) = previous.into_render_image() {
                 self.pending_gpu_drops.push(image);
             }
-
             if let Some(pos) = self.order.iter().position(|existing| existing == &key) {
                 self.order.remove(pos);
             }
         }
 
         self.order.push_back(key);
-
         self.total_gpu_bytes = self.total_gpu_bytes.saturating_add(entry_bytes);
 
         while (self.entries.len() > self.max_entries || self.total_gpu_bytes > self.max_bytes)
@@ -418,7 +389,6 @@ where
                 self.total_gpu_bytes = self
                     .total_gpu_bytes
                     .saturating_sub(removed.estimated_gpu_bytes());
-
                 if let Some(image) = removed.into_render_image() {
                     self.pending_gpu_drops.push(image);
                 }
@@ -434,7 +404,6 @@ where
         }
 
         self.order.clear();
-
         self.total_gpu_bytes = 0;
     }
 
@@ -450,7 +419,6 @@ mod tests {
     #[test]
     fn two_gen_cache_promotes_warm_hits_across_rotations() {
         let mut cache = TwoGenCache::new(2);
-
         assert_eq!(*cache.get_or_insert_with(1, || "a"), "a");
         assert_eq!(*cache.get_or_insert_with(2, || "b"), "b");
         // Inserts 3 -> rotates {1, 2} into previous.
@@ -467,30 +435,21 @@ mod tests {
     fn two_gen_cache_tracks_estimated_bytes_across_mutations() {
         let assert_exact = |cache: &TwoGenCache<u32, String>| {
             let expected: usize = cache.values().map(String::len).sum();
-
             assert_eq!(cache.estimated_bytes(), expected);
         };
-
         let mut cache = TwoGenCache::with_byte_estimator(2, String::len);
-
         assert_exact(&cache);
-
         cache.insert(1, "alpha".to_string());
-
         assert_exact(&cache);
 
         // Overwriting an existing key adjusts current_bytes cleanly.
         cache.insert(1, "alpha-extended".to_string());
-
         assert_exact(&cache);
-
         cache.get_or_insert_with(2, || "bb".to_string());
-
         assert_exact(&cache);
 
         // Inserting key 3 rotates {1, 2} into previous.
         cache.insert(3, "ccc".to_string());
-
         assert_exact(&cache);
 
         // Warm promotion moves bytes from previous to current.
@@ -498,24 +457,16 @@ mod tests {
             cache.get_promoted(1).map(String::as_str),
             Some("alpha-extended")
         );
-
         assert_exact(&cache);
 
         // Mismatch replacement updates bytes even when previous had an entry for the same key.
         cache.get_or_insert_matching(2, |v| v == "mismatch", || "replaced".to_string());
-
         assert_exact(&cache);
-
         cache.get_or_insert_matching(2, |v| v == "other", || "tiny".to_string());
-
         assert_exact(&cache);
-
         cache.retain(|&k, _| k != 3);
-
         assert_exact(&cache);
-
         cache.clear();
-
         assert_eq!(cache.estimated_bytes(), 0);
     }
 
@@ -535,7 +486,6 @@ mod tests {
     #[test]
     fn bounded_gpu_cache_get_lru_protects_hot_entries_from_eviction() {
         let mut cache = BoundedGpuCache::new(2, 1024);
-
         cache.insert(1u64, TestGpuEntry(10));
         cache.insert(2u64, TestGpuEntry(10));
 
@@ -544,7 +494,6 @@ mod tests {
 
         // Inserting key 3 should evict key 2, keeping hot key 1.
         cache.insert(3u64, TestGpuEntry(10));
-
         assert_eq!(cache.peek(&2), None);
         assert_eq!(cache.peek(&1), Some(TestGpuEntry(10)));
         assert_eq!(cache.peek(&3), Some(TestGpuEntry(10)));

@@ -43,7 +43,6 @@ impl EndpointAuth {
             Self::None => None,
             Self::ApiKey(val) | Self::Bearer(val) | Self::AnthropicKeyWithBearerFallback(val) => {
                 let trimmed = val.trim();
-
                 (!trimmed.is_empty()).then_some(trimmed)
             }
         }
@@ -95,7 +94,6 @@ pub fn resolve_endpoint_target(
     }
 
     let mut merged_env = base_shell_env.clone();
-
     apply_resolved_env(&mut merged_env, effective_env);
 
     // Cloud-routed Claude deployments (Bedrock / Vertex / Foundry) use provider-specific
@@ -126,7 +124,6 @@ pub async fn fetch_models_from_endpoint(
 ) -> Result<Vec<DiscoveredProviderModel>, EndpointModelFetchError> {
     let base_url =
         normalize_http_base_url(&target.base_url).map_err(EndpointModelFetchError::failed)?;
-
     let client = build_http_client(&base_url, &target.proxy_env)?;
 
     match target.protocol {
@@ -156,16 +153,13 @@ fn resolve_endpoint_auth(
             if let Some(key) = trimmed_custom_key {
                 return EndpointAuth::AnthropicKeyWithBearerFallback(key.to_string());
             }
-
             if let Some(key) = get_non_empty_env(&effective_env.overrides, "ANTHROPIC_API_KEY") {
                 return EndpointAuth::AnthropicKeyWithBearerFallback(key);
             }
-
             if let Some(token) = get_non_empty_env(&effective_env.overrides, "ANTHROPIC_AUTH_TOKEN")
             {
                 return EndpointAuth::Bearer(token);
             }
-
             if let Some(env_name) = driver_key_env
                 && let Some(key) = get_non_empty_env(&effective_env.overrides, env_name)
             {
@@ -244,7 +238,6 @@ fn claude_cloud_backend_enabled(env: &BTreeMap<String, String>) -> bool {
     .any(|name| {
         get_env_value(env, name).is_some_and(|val| {
             let norm = val.trim().to_ascii_lowercase();
-
             matches!(norm.as_str(), "1" | "true" | "yes")
         })
     })
@@ -296,7 +289,6 @@ fn build_http_client(
         .connect_timeout(ENDPOINT_CONNECT_TIMEOUT)
         .timeout(ENDPOINT_REQUEST_TIMEOUT)
         .user_agent("NiuMaDev/model-discovery");
-
     let has_explicit_proxy = proxy_env.contains_key("ALL_PROXY")
         || proxy_env.contains_key("HTTP_PROXY")
         || proxy_env.contains_key("HTTPS_PROXY");
@@ -313,7 +305,6 @@ fn build_http_client(
         if let Some(no_proxy) = no_proxy_str.and_then(NoProxy::from_string) {
             proxy = proxy.no_proxy(Some(no_proxy));
         }
-
         builder = builder.proxy(proxy);
     } else {
         if let Some(http_proxy) = proxy_env.get("HTTP_PROXY")
@@ -322,7 +313,6 @@ fn build_http_client(
             if let Some(no_proxy) = no_proxy_str.and_then(NoProxy::from_string) {
                 proxy = proxy.no_proxy(Some(no_proxy));
             }
-
             builder = builder.proxy(proxy);
         }
 
@@ -332,7 +322,6 @@ fn build_http_client(
             if let Some(no_proxy) = no_proxy_str.and_then(NoProxy::from_string) {
                 proxy = proxy.no_proxy(Some(no_proxy));
             }
-
             builder = builder.proxy(proxy);
         }
     }
@@ -353,7 +342,6 @@ pub(crate) async fn read_capped_json_body(
     mut response: reqwest::Response,
 ) -> Result<Value, EndpointModelFetchError> {
     let status = response.status();
-
     let mut buf = Vec::new();
 
     while let Some(chunk) = response

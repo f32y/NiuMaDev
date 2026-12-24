@@ -681,15 +681,12 @@ mod tests {
 
         for schedule in cases {
             let encoded = serde_json::to_value(&schedule).expect("serialize schedule");
-
             assert!(
                 encoded.get("type").is_some(),
                 "expected `type` tag: {encoded}"
             );
-
             let decoded: BotAutomationSchedule =
                 serde_json::from_value(encoded).expect("deserialize schedule");
-
             assert_eq!(decoded, schedule);
         }
     }

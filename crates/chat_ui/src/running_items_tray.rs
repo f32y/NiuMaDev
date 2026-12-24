@@ -168,7 +168,6 @@ pub fn render_running_items_tray(
                 .icon(IconName::Square)
                 .on_click(move |_ev, window, cx| {
                     cx.stop_propagation();
-
                     on_stop(stop_id.clone(), window, cx);
                 }),
         );
@@ -186,7 +185,6 @@ pub fn render_running_items_tray(
                 .icon(IconName::PanelBottom)
                 .on_click(move |_ev, window, cx| {
                     cx.stop_propagation();
-
                     on_open(view_id.clone(), window, cx);
                 }),
         );
@@ -204,7 +202,6 @@ pub fn render_running_items_tray(
             .icon(IconName::Terminal)
             .on_click(move |_ev, window, cx| {
                 cx.stop_propagation();
-
                 on_open(view_task.clone(), window, cx);
             }),
         );
@@ -532,7 +529,6 @@ fn render_expanded_item_row(spec: RunningItemSpec, cx: &App) -> AnyElement {
     let surface = theme.bg_panel;
     let hover_bg = theme.bg_control;
     let row_group = spec.row_id;
-
     let mut right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
 
     if let Some(el) = spec.elapsed {
@@ -564,7 +560,6 @@ fn render_expanded_item_row(spec: RunningItemSpec, cx: &App) -> AnyElement {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_ev: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-
                     on_stop(window, cx);
                 })
                 .child(Icon::new(IconName::Square).size(px(11.0)).color(danger)),
@@ -658,7 +653,6 @@ fn render_running_items_expanded_list(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-
     let mut list = ScrollArea::keyed("running-items-tray-list").max_h(px(200.0));
 
     for sub in active_subagents {
@@ -672,7 +666,6 @@ fn render_running_items_expanded_list(
             true,
             cx,
         );
-
         list = list.child(render_expanded_item_row(spec, cx));
     }
 
@@ -686,7 +679,6 @@ fn render_running_items_expanded_list(
             true,
             cx,
         );
-
         list = list.child(render_expanded_item_row(spec, cx));
     }
 
@@ -752,7 +744,6 @@ fn render_running_items_popover_content(
                 false,
                 cx,
             );
-
             card = card.child(render_popover_item_row(spec, cx));
         }
     }
@@ -778,7 +769,6 @@ fn render_running_items_popover_content(
                 false,
                 cx,
             );
-
             card = card.child(render_popover_item_row(spec, cx));
         }
     }
@@ -861,14 +851,11 @@ impl RunningItemsTrayView {
         }
 
         self.chat_id = None;
-
         self.active_subagents.clear();
         self.active_tasks.clear();
         self.attention_subagents.clear();
-
         self.main_idle = true;
         self.fingerprint = None;
-
         cx.notify();
     }
 
@@ -888,22 +875,18 @@ impl RunningItemsTrayView {
 
         if next_fp == self.fingerprint && !chat_changed && (!width_changed || next_fp.is_none()) {
             self.chat_width = chat_width;
-
             return;
         }
 
         let was_empty = self.fingerprint.is_none();
-
         self.chat_width = chat_width;
         self.fingerprint = next_fp;
 
         if next_fp.is_none() {
             self.chat_id = Some(chat_id.clone());
-
             self.active_subagents.clear();
             self.active_tasks.clear();
             self.attention_subagents.clear();
-
             self.main_idle = !slots.phase.is_working();
 
             if !was_empty {
@@ -953,7 +936,6 @@ impl RunningItemsTrayView {
             .collect();
 
         self.main_idle = !slots.phase.is_working();
-
         cx.notify();
     }
 
@@ -976,7 +958,6 @@ impl Render for RunningItemsTrayView {
         let Some(chat_id) = self.chat_id.clone() else {
             return Empty.into_any_element();
         };
-
         if self.active_subagents.is_empty() && self.active_tasks.is_empty() {
             return Empty.into_any_element();
         }
@@ -1032,14 +1013,12 @@ impl Render for RunningItemsTrayView {
                 }),
                 on_open_background_task: Rc::new(move |task_id, _window, cx| {
                     let chat_id = chat_open_bg.clone();
-
                     entity_open_bg.update(cx, |_this, cx| {
                         cx.emit(RunningItemsTrayEvent::OpenBackgroundTask { chat_id, task_id });
                     });
                 }),
                 on_stop_background_task: Rc::new(move |task_id, _window, cx| {
                     let chat_id = chat_stop_bg.clone();
-
                     entity_stop_bg.update(cx, |_this, cx| {
                         cx.emit(RunningItemsTrayEvent::StopBackgroundTask { chat_id, task_id });
                     });
@@ -1064,9 +1043,7 @@ pub fn running_tray_fingerprint(slots: &ViewSlots, subagents_docked: bool) -> Op
     }
 
     let mut hasher = DefaultHasher::new();
-
     let main_idle = !slots.phase.is_working();
-
     main_idle.hash(&mut hasher);
     subagents_docked.hash(&mut hasher);
 
@@ -1149,7 +1126,6 @@ mod tests {
             subagents: Some(vec![subagent]),
             ..ViewSlots::default()
         };
-
         let baseline = running_tray_fingerprint(&slots, true);
 
         let async_q = QuestionPrompt {
@@ -1163,9 +1139,7 @@ mod tests {
             subagent_id: Some(subagent_id),
             subagent_label: Some("Worker".into()),
         };
-
         slots.pending_questions = Some(vec![async_q.clone()]);
-
         assert_eq!(running_tray_fingerprint(&slots, true), baseline);
 
         let blocking_q = QuestionPrompt {
@@ -1175,9 +1149,7 @@ mod tests {
             source_message_id: None,
             ..async_q
         };
-
         slots.pending_questions = Some(vec![blocking_q]);
-
         assert_ne!(running_tray_fingerprint(&slots, true), baseline);
     }
 }

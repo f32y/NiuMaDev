@@ -93,7 +93,6 @@ impl CachedHighlightValue {
             Self::Code(runs) => runs.len().saturating_mul(size_of::<HighlightRun>()) + 64,
             Self::Diff(lines) => {
                 let inner_runs: usize = lines.iter().map(Vec::len).sum();
-
                 lines.len().saturating_mul(size_of::<Vec<HighlightRun>>())
                     + inner_runs.saturating_mul(size_of::<HighlightRun>())
                     + 64
@@ -151,7 +150,6 @@ impl HighlightEngine {
 
     fn find_syntax(&self, raw_token: &str) -> Option<&SyntaxReference> {
         let normalized = normalize_language_token(raw_token)?;
-
         self.syntax_set
             .find_syntax_by_extension(normalized)
             .or_else(|| self.syntax_set.find_syntax_by_token(normalized))
@@ -166,13 +164,11 @@ impl HighlightEngine {
         if code.is_empty() || code.len() > MAX_HIGHLIGHT_BLOCK_BYTES {
             return Vec::new();
         }
-
         let Some(syntax) = self.find_syntax(language) else {
             return Vec::new();
         };
 
         let theme = self.theme_set.get(theme_name);
-
         let mut highlighter = HighlightLines::new(syntax, theme);
         let mut runs = Vec::new();
         let mut line_offset = 0usize;
@@ -190,7 +186,6 @@ impl HighlightEngine {
                     line_buf.reserve(line_len + 1);
                     line_buf.push_str(raw_line);
                     line_buf.push('\n');
-
                     line_buf.as_str()
                 };
 
@@ -200,7 +195,6 @@ impl HighlightEngine {
                     for (style, slice) in ranges {
                         let start = cursor.min(trimmed_len);
                         let end = (cursor + slice.len()).min(trimmed_len);
-
                         cursor = cursor.saturating_add(slice.len());
 
                         if start < end
@@ -237,13 +231,11 @@ impl HighlightEngine {
         if total_bytes > MAX_HIGHLIGHT_BLOCK_BYTES {
             return vec![Vec::new(); count];
         }
-
         let Some(syntax) = self.find_syntax(language) else {
             return vec![Vec::new(); count];
         };
 
         let theme = self.theme_set.get(theme_name);
-
         let mut old_hl = HighlightLines::new(syntax, theme);
         let mut new_hl = HighlightLines::new(syntax, theme);
         let mut out = Vec::with_capacity(count);
@@ -254,7 +246,6 @@ impl HighlightEngine {
                 DiffLineType::HunkSeparator { .. } => {
                     old_hl = HighlightLines::new(syntax, theme);
                     new_hl = HighlightLines::new(syntax, theme);
-
                     out.push(Vec::new());
                 }
                 DiffLineType::Context => {
@@ -318,13 +309,11 @@ fn highlight_single_diff_line(
 
     let mut runs = Vec::new();
     let mut cursor = 0usize;
-
     let max_len = text.len();
 
     for (style, slice) in ranges {
         let start = cursor.min(max_len);
         let end = (cursor + slice.len()).min(max_len);
-
         cursor = cursor.saturating_add(slice.len());
 
         if start < end
@@ -352,7 +341,6 @@ fn advance_diff_line_state(
     scratch.clear();
     scratch.push_str(text);
     scratch.push('\n');
-
     let _ = highlighter.highlight_line(scratch.as_str(), syntax_set);
 }
 
@@ -396,22 +384,18 @@ impl HighlightCache {
         if self.map.contains_key(&key) {
             return false;
         }
-
         self.in_flight.insert(key)
     }
 
     fn insert(&mut self, key: HighlightCacheKey, value: CachedHighlightValue) {
         self.in_flight.remove(&key);
-
         let entry_bytes = value.estimated_bytes();
 
         if entry_bytes > MAX_HIGHLIGHT_CACHE_BYTES {
             return;
         }
-
         if let Some((_, prev_bytes)) = self.map.remove(&key) {
             self.total_bytes = self.total_bytes.saturating_sub(prev_bytes);
-
             self.order.retain(|existing| existing != &key);
         }
 
@@ -421,7 +405,6 @@ impl HighlightCache {
             let Some(oldest) = self.order.pop_front() else {
                 break;
             };
-
             if let Some((_, freed)) = self.map.remove(&oldest) {
                 self.total_bytes = self.total_bytes.saturating_sub(freed);
             }
@@ -429,7 +412,6 @@ impl HighlightCache {
 
         self.map.insert(key, (value, entry_bytes));
         self.order.push_back(key);
-
         self.total_bytes = self.total_bytes.saturating_add(entry_bytes);
     }
 
@@ -441,7 +423,6 @@ impl HighlightCache {
         if self.generation != generation {
             return;
         }
-
         for (key, value) in entries {
             self.insert(key, value.into());
         }
@@ -450,11 +431,8 @@ impl HighlightCache {
     fn clear(&mut self) {
         self.map.clear();
         self.order.clear();
-
         self.total_bytes = 0;
-
         self.in_flight.clear();
-
         self.generation = self.generation.wrapping_add(1);
     }
 }
@@ -514,7 +492,6 @@ pub fn is_highlight_engine_loaded() -> bool {
 pub fn highlight_cache_stats() -> HighlightCacheStats {
     HIGHLIGHT_CACHE.with(|cache| {
         let cache = cache.borrow();
-
         HighlightCacheStats {
             entries: cache.map.len(),
             total_bytes: cache.total_bytes,
@@ -647,9 +624,7 @@ pub(crate) fn peek_or_queue_code_highlight_with_digest(
     }
 
     let lang = language?;
-
     normalize_language_token(lang.as_ref())?;
-
     let theme_name = resolve_syntax_theme(theme);
     let key = make_code_key_with_digest(lang.as_ref(), code.as_ref(), digest, theme_name);
 
@@ -683,15 +658,12 @@ pub fn peek_or_queue_diff_highlight(
     if count == 0 {
         return DiffHighlightLookup::Pending;
     }
-
     if count == file.lines.len() && file.total_text_bytes > MAX_HIGHLIGHT_BLOCK_BYTES {
         return DiffHighlightLookup::UseChunked;
     }
-
     let Some(lang) = language_from_path(file.path.as_ref()) else {
         return DiffHighlightLookup::Pending;
     };
-
     if normalize_language_token(lang.as_ref()).is_none() {
         return DiffHighlightLookup::Pending;
     }
@@ -751,9 +723,7 @@ pub fn peek_or_queue_diff_chunk_highlight(
     }
 
     let lang = language_from_path(file.path.as_ref())?;
-
     normalize_language_token(lang.as_ref())?;
-
     let key = make_diff_chunk_key(lang.as_ref(), file.content_hash, start, end, theme_name);
 
     match HIGHLIGHT_CACHE.with(|cache| cache.borrow_mut().peek_status(&key)) {
@@ -828,13 +798,10 @@ pub fn dispatch_highlight_requests<V: 'static>(
 
     cx.spawn(async move |cx| {
         let finished = bg_task.await;
-
         HIGHLIGHT_CACHE.with(|cache| {
             cache.borrow_mut().insert_batch(generation, finished);
         });
-
         guard.disarm();
-
         let _ = target.update(cx, |_view, cx| {
             cx.notify();
         });
@@ -855,13 +822,10 @@ pub fn dispatch_highlight_requests_for_view(
 
     cx.spawn(async move |cx| {
         let finished = bg_task.await;
-
         HIGHLIGHT_CACHE.with(|cache| {
             cache.borrow_mut().insert_batch(generation, finished);
         });
-
         guard.disarm();
-
         cx.update(|cx| {
             cx.notify(view_id);
         });
@@ -883,15 +847,12 @@ fn spawn_highlight_batch(
 
     let (generation, queued, queued_keys) = HIGHLIGHT_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-
         let generation = cache.generation;
-
         let mut queued = Vec::new();
         let mut keys = Vec::new();
 
         for req in requests {
             let key = req.key();
-
             if cache.mark_in_flight(key) {
                 keys.push(key);
                 queued.push(req);
@@ -909,7 +870,6 @@ fn spawn_highlight_batch(
 
     let bg_task = cx.background_spawn(async move {
         let engine = HIGHLIGHT_ENGINE.get_or_init(HighlightEngine::load);
-
         let mut finished = Vec::with_capacity(queued.len());
 
         for req in queued {
@@ -921,7 +881,6 @@ fn spawn_highlight_batch(
                     theme,
                 } => {
                     let runs = engine.highlight_code(code.as_ref(), language.as_ref(), theme);
-
                     finished.push((key, ComputedHighlightValue::Code(runs)));
                 }
                 HighlightRequest::Diff {
@@ -932,10 +891,8 @@ fn spawn_highlight_batch(
                     theme,
                 } => {
                     let count = lines.len().min(line_limit);
-
                     let highlighted =
                         engine.highlight_diff_slice(&lines[..count], language.as_ref(), theme);
-
                     finished.push((key, ComputedHighlightValue::Diff(highlighted)));
                 }
                 HighlightRequest::DiffChunk {
@@ -948,10 +905,8 @@ fn spawn_highlight_batch(
                 } => {
                     let start = start_line.min(lines.len());
                     let end = end_line.min(lines.len());
-
                     let highlighted =
                         engine.highlight_diff_slice(&lines[start..end], language.as_ref(), theme);
-
                     finished.push((key, ComputedHighlightValue::Diff(highlighted)));
                 }
             }
@@ -971,16 +926,12 @@ fn make_code_key_with_digest(
 ) -> HighlightCacheKey {
     let norm = normalize_language_token(language).unwrap_or(language);
     let digest = digest.unwrap_or_else(|| ContentDigest::of_str(code));
-
     let mut sip = DefaultHasher::new();
-
     CacheType::Code.hash(&mut sip);
     norm.hash(&mut sip);
     digest.sip_hash.hash(&mut sip);
     theme.hash(&mut sip);
-
     let mut fnv = FNV_OFFSET_BASIS;
-
     fnv_mix(&mut fnv, norm.as_bytes());
     fnv_mix(&mut fnv, &[0xff]);
     fnv_mix(&mut fnv, &digest.fnv_hash.to_le_bytes());
@@ -1001,9 +952,7 @@ fn make_diff_key(
     theme: EmbeddedThemeName,
 ) -> HighlightCacheKey {
     let norm = normalize_language_token(language).unwrap_or(language);
-
     let mut sip = DefaultHasher::new();
-
     CacheType::Diff.hash(&mut sip);
     norm.hash(&mut sip);
     content_hash.hash(&mut sip);
@@ -1027,9 +976,7 @@ fn make_diff_chunk_key(
     theme: EmbeddedThemeName,
 ) -> HighlightCacheKey {
     let norm = normalize_language_token(language).unwrap_or(language);
-
     let mut sip = DefaultHasher::new();
-
     CacheType::DiffChunk.hash(&mut sip);
     norm.hash(&mut sip);
     content_hash.hash(&mut sip);
@@ -1102,7 +1049,6 @@ fn syntect_style_to_gpui(style: SyntectStyle) -> Option<HighlightStyle> {
         .font_style
         .contains(SyntectFontStyle::BOLD)
         .then_some(FontWeight::SEMIBOLD);
-
     let font_style = style
         .font_style
         .contains(SyntectFontStyle::ITALIC)
@@ -1132,32 +1078,24 @@ mod tests {
     #[test]
     fn resolve_syntax_theme_honors_code_theme_override() {
         let light_default = Theme::default_light();
-
         assert_eq!(
             resolve_syntax_theme(&light_default),
             EmbeddedThemeName::Github
         );
-
         let dark_default = Theme::default_dark();
-
         assert_eq!(
             resolve_syntax_theme(&dark_default),
             EmbeddedThemeName::OneHalfDark
         );
 
         let dracula = Theme::default_light().with_code_theme(Some("dracula"));
-
         assert_eq!(resolve_syntax_theme(&dracula), EmbeddedThemeName::Dracula);
-
         let mocha = Theme::default_dark().with_code_theme(Some("catppuccin-mocha"));
-
         assert_eq!(
             resolve_syntax_theme(&mocha),
             EmbeddedThemeName::CatppuccinMocha
         );
-
         let follow = Theme::default_light().with_code_theme(Some("follow-theme"));
-
         assert_eq!(resolve_syntax_theme(&follow), EmbeddedThemeName::Github);
     }
 
@@ -1167,11 +1105,9 @@ mod tests {
         let k2 = make_diff_key("rs", 200, 10, EmbeddedThemeName::Github);
         let k3 = make_diff_key("rs", 100, 20, EmbeddedThemeName::Github);
         let k4 = make_diff_key("ts", 100, 10, EmbeddedThemeName::Github);
-
         assert_ne!(k1, k2);
         assert_ne!(k1, k3);
         assert_ne!(k1, k4);
-
         let huge_lines: Vec<String> = (0..1_500)
             .map(|idx| format!("let line_{idx:04} = \"{}\";", "x".repeat(120)))
             .collect();
@@ -1184,13 +1120,9 @@ mod tests {
             truncated: None,
             precomputed: None,
         };
-
         let summary = compute_tool_diff_summary(&huge_diff);
-
         assert!(summary.total_text_bytes > MAX_HIGHLIGHT_BLOCK_BYTES);
-
         let theme = Theme::default_dark();
-
         let mut pending = Vec::new();
 
         // Full expanded view exceeds the highlight byte cap and delegates to chunked highlighting.
@@ -1248,31 +1180,22 @@ mod tests {
         };
 
         let mut cache = HighlightCache::default();
-
         let key = make_code_key_with_digest("rs", "fn main() {}", None, EmbeddedThemeName::Github);
-
         assert!(cache.mark_in_flight(key));
-
         let stale_gen = cache.generation;
-
         cache.clear();
-
         assert_ne!(cache.generation, stale_gen);
-
         cache.insert_batch(
             stale_gen,
             vec![(key, ComputedHighlightValue::Code(Vec::new()))],
         );
 
         assert!(matches!(cache.peek_status(&key), HighlightPeek::Miss));
-
         let fresh_gen = cache.generation;
-
         cache.insert_batch(
             fresh_gen,
             vec![(key, ComputedHighlightValue::Code(Vec::new()))],
         );
-
         assert!(matches!(cache.peek_status(&key), HighlightPeek::Hit(_)));
     }
 }

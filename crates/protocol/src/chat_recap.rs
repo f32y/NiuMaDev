@@ -133,7 +133,6 @@ impl RecapCoreSummary {
 
     pub fn tool_success_rate(&self) -> Option<f64> {
         let settled = self.settled_tool_count();
-
         (settled > 0).then(|| self.tool_completed_count as f64 / settled as f64)
     }
 
@@ -145,7 +144,6 @@ impl RecapCoreSummary {
 
     pub fn turn_completion_rate(&self) -> Option<f64> {
         let total = self.total_turn_outcomes();
-
         (total > 0).then(|| self.turn_completed_count as f64 / total as f64)
     }
 
@@ -322,7 +320,6 @@ impl RecapBackfillStatus {
         if self.done || self.total_items == 0 {
             return 100;
         }
-
         (((self.indexed_items.min(self.total_items) as f64 / self.total_items as f64) * 100.0)
             .round() as u32)
             .min(99)
@@ -416,7 +413,6 @@ mod tests {
     #[test]
     fn computes_core_summary_ratios_safely() {
         let empty = RecapCoreSummary::default();
-
         assert!(!empty.has_activity());
         assert_eq!(empty.tools_per_prompt(), None);
         assert_eq!(empty.output_input_ratio(), None);
@@ -463,7 +459,6 @@ mod tests {
             indexed_items: 999,
             total_items: 1000,
         };
-
         assert_eq!(pending.progress_percent(), 99);
 
         let done = RecapBackfillStatus {
@@ -471,7 +466,6 @@ mod tests {
             indexed_items: 500,
             total_items: 1000,
         };
-
         assert_eq!(done.progress_percent(), 100);
     }
 }

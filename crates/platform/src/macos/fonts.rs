@@ -80,7 +80,6 @@ pub(crate) fn probe_installed_font_families(candidates: &[&str]) -> Option<Vec<b
         for &candidate in candidates {
             if candidate.starts_with('.') {
                 results.push(true);
-
                 continue;
             }
 
@@ -94,7 +93,6 @@ pub(crate) fn probe_installed_font_families(candidates: &[&str]) -> Option<Vec<b
 
             if cf_name.is_null() {
                 results.push(false);
-
                 continue;
             }
 
@@ -117,13 +115,10 @@ pub(crate) fn probe_installed_font_families(candidates: &[&str]) -> Option<Vec<b
 
                 if !desc.is_null() {
                     let matched = CTFontDescriptorCreateMatchingFontDescriptor(desc, mandatory_set);
-
                     if !matched.is_null() {
                         found = true;
-
                         CFRelease(matched);
                     }
-
                     CFRelease(desc);
                 }
 
@@ -131,7 +126,6 @@ pub(crate) fn probe_installed_font_families(candidates: &[&str]) -> Option<Vec<b
             }
 
             CFRelease(cf_name);
-
             results.push(found);
         }
 

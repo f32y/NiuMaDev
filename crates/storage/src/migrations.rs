@@ -657,7 +657,6 @@ CREATE INDEX IF NOT EXISTS idx_terminals_workspace
 
 pub fn get_schema_version(conn: &Connection) -> Result<u32, StorageError> {
     let raw: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-
     Ok(raw.max(0) as u32)
 }
 
@@ -676,7 +675,6 @@ fn has_table(conn: &Connection, name: &str) -> Result<bool, StorageError> {
         [name],
         |row| row.get(0),
     )?;
-
     Ok(found > 0)
 }
 
@@ -686,7 +684,6 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, Stor
 
     while let Some(row) = rows.next()? {
         let name: String = row.get(1)?;
-
         if name == column {
             return Ok(true);
         }
@@ -825,7 +822,6 @@ pub(crate) fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
         };
 
         run_migration_step(conn, step)?;
-
         current = step.target_version;
     }
 
@@ -842,14 +838,11 @@ fn run_migration_step(conn: &Connection, step: &MigrationStep) -> Result<(), Sto
         let result = run_transaction(conn, |conn| {
             (step.apply)(conn)?;
             verify_foreign_keys(conn)?;
-
             conn.pragma_update(None, "user_version", i64::from(step.target_version))?;
-
             Ok(())
         });
 
         let restore_fk = conn.pragma_update(None, "foreign_keys", "ON");
-
         result?;
         restore_fk?;
 
@@ -858,9 +851,7 @@ fn run_migration_step(conn: &Connection, step: &MigrationStep) -> Result<(), Sto
 
     run_transaction(conn, |conn| {
         (step.apply)(conn)?;
-
         conn.pragma_update(None, "user_version", i64::from(step.target_version))?;
-
         Ok(())
     })
 }
@@ -873,7 +864,6 @@ fn verify_foreign_keys(conn: &Connection) -> Result<(), StorageError> {
         let table: String = row.get(0)?;
         let rowid: Option<i64> = row.get(1)?;
         let parent: String = row.get(2)?;
-
         return Err(StorageError::SchemaMismatch(format!(
             "foreign key violation after migration in table `{table}` (rowid={rowid:?}, parent=`{parent}`)"
         )));
@@ -891,12 +881,10 @@ fn run_transaction(
     match step(conn) {
         Ok(()) => {
             conn.execute_batch("COMMIT;")?;
-
             Ok(())
         }
         Err(error) => {
             let _ = conn.execute_batch("ROLLBACK;");
-
             Err(error)
         }
     }
@@ -907,7 +895,6 @@ fn apply_baseline_schema(conn: &Connection) -> Result<(), StorageError> {
     conn.execute_batch(V12_TO_V13_BOT_TABLES_SQL)?;
     conn.execute_batch(V13_TO_V14_RECAP_STATS_SQL)?;
     conn.pragma_update(None, "user_version", i64::from(CURRENT_SCHEMA_VERSION))?;
-
     Ok(())
 }
 
@@ -958,7 +945,6 @@ fn apply_v1_to_v2_migration(conn: &Connection) -> Result<(), StorageError> {
 
 fn apply_v2_to_v3_migration(conn: &Connection) -> Result<(), StorageError> {
     conn.execute_batch(V2_TO_V3_MIGRATION_SQL)?;
-
     Ok(())
 }
 
@@ -970,7 +956,6 @@ fn apply_v3_to_v4_migration(conn: &Connection) -> Result<(), StorageError> {
     // Clear the old untitled English sentinel so untitled chats follow localized UI fallback
     // and remain eligible for automatic harness title generation.
     conn.execute("UPDATE chats SET title = '' WHERE title = 'New Chat'", [])?;
-
     Ok(())
 }
 
@@ -1053,12 +1038,10 @@ fn apply_v6_to_v7_migration(conn: &Connection) -> Result<(), StorageError> {
 
 fn apply_v7_to_v8_migration(conn: &Connection) -> Result<(), StorageError> {
     conn.execute_batch(V7_TO_V8_MIGRATION_SQL)?;
-
     let existing_items: i64 =
         conn.query_row("SELECT COUNT(*) FROM transcript_items", [], |row| {
             row.get(0)
         })?;
-
     let backfill_done = if existing_items > 0 { "false" } else { "true" };
 
     conn.execute(
@@ -1124,7 +1107,6 @@ fn apply_v10_to_v11_migration(conn: &Connection) -> Result<(), StorageError> {
     if !has_column(conn, "remote_host_config", "relay_fallback_url")? {
         conn.execute_batch("ALTER TABLE remote_host_config ADD COLUMN relay_fallback_url TEXT;")?;
     }
-
     Ok(())
 }
 
@@ -1132,7 +1114,6 @@ fn apply_v11_to_v12_migration(conn: &Connection) -> Result<(), StorageError> {
     if !has_column(conn, "workspaces", "removed_at_ms")? {
         conn.execute_batch("ALTER TABLE workspaces ADD COLUMN removed_at_ms INTEGER;")?;
     }
-
     Ok(())
 }
 
@@ -1154,12 +1135,10 @@ fn apply_v12_to_v13_migration(conn: &Connection) -> Result<(), StorageError> {
 
 fn apply_v13_to_v14_migration(conn: &Connection) -> Result<(), StorageError> {
     conn.execute_batch(V13_TO_V14_RECAP_STATS_SQL)?;
-
     let existing_items: i64 =
         conn.query_row("SELECT COUNT(*) FROM transcript_items", [], |row| {
             row.get(0)
         })?;
-
     let backfill_done = if existing_items > 0 { "false" } else { "true" };
 
     conn.execute(

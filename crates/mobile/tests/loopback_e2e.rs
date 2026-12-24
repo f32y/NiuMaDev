@@ -61,7 +61,6 @@ fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
         if pred() {
             return true;
         }
-
         thread::sleep(Duration::from_millis(25));
     }
 
@@ -97,7 +96,6 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
         ))
         .await
         .unwrap();
-
         let providers = runtime.ensure_default_providers().await.unwrap();
         let provider = providers.first().cloned().unwrap();
 
@@ -168,9 +166,7 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
             )
             .await
             .unwrap();
-
         runtime.close_chat(&closed_chat.chat_id).await;
-
         let side_chat = runtime
             .create_side_chat(&main_chat.chat_id, Some("Side Inquiry".to_string()))
             .await
@@ -278,7 +274,6 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
         ];
 
         let main_chat_id_write = main_chat.chat_id.clone();
-
         db.write(move |db| db.append_transcript_items(&main_chat_id_write, 0, &items))
             .await
             .unwrap();
@@ -303,11 +298,9 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
             })
             .await
             .unwrap();
-
         assert!(status.enabled);
 
         let pairing = host.start_pairing().await.unwrap();
-
         let web_url = pairing
             .web_pairing_url
             .expect("web pairing URL should be generated");
@@ -337,7 +330,6 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
         }),
     )
     .unwrap();
-
     let paired = core.pair(web_pairing_url).unwrap();
     let host_id = paired.host_id.clone();
 
@@ -358,12 +350,10 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
     let workspaces = core.workspaces(host_id.clone());
     let temp_ws = workspaces.iter().find(|w| w.id == "ws-temp").unwrap();
     let main_ws = workspaces.iter().find(|w| w.id == "ws-main").unwrap();
-
     assert!(temp_ws.temporary);
     assert!(!main_ws.temporary);
 
     let chats = core.chats(host_id.clone());
-
     assert!(
         chats.iter().all(|c| c.chat_id != closed_chat_id.as_str()),
         "closed chats must not appear in remote chat list"
@@ -377,7 +367,6 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
         .iter()
         .find(|c| c.chat_id == archived_chat_id.as_str())
         .unwrap();
-
     assert!(archived_summary.is_archived);
     assert_eq!(archived_summary.lifecycle, "archived");
 
@@ -429,7 +418,6 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
     // Test unarchive -> archive -> delete round-trips!
     core.unarchive_chat(host_id.clone(), archived_chat_id.as_str().to_string())
         .unwrap();
-
     core.refresh_all();
 
     assert!(
@@ -507,9 +495,7 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
         .iter()
         .find(|row| row["kind"] == "question_answer")
         .expect("expected question_answer row");
-
     let qa_entries = qa_row["item"]["entries"].as_array().unwrap();
-
     assert_eq!(qa_entries.len(), 1);
     assert_eq!(
         qa_entries[0]["answer"],
@@ -520,7 +506,6 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
     let has_compact_notice = rows
         .iter()
         .any(|row| row["kind"] == "notice" && row["item"]["noticeType"] == "context_compacted");
-
     assert!(has_compact_notice, "expected context_compacted notice");
 
     // Verify TurnStatus settled plan and interrupted (cancelled) row.
@@ -530,15 +515,11 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
                 .as_array()
                 .is_some_and(|steps| steps.len() == 2)
     });
-
     assert!(has_settled_plan, "expected settled plan in TurnStatus");
-
     let has_interrupted = rows
         .iter()
         .any(|row| row["kind"] == "turn_status" && row["item"]["status"] == "cancelled");
-
     assert!(has_interrupted, "expected cancelled TurnStatus row");
-
     session.detach();
 
     // Simulate backgrounded/cold-start open (e.g., tapping a push notification before reconnect):
@@ -569,15 +550,12 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
 
     // Give the background initial_attach task time to settle while still disconnected.
     thread::sleep(Duration::from_millis(100));
-
     let pending_payload: Value = serde_json::from_str(&cold_session.render_state_json()).unwrap();
-
     assert_eq!(pending_payload["isLoading"], Value::Bool(true));
     assert!(
         pending_payload["errorMessage"].is_null(),
         "opening a chat while connecting/disconnected should not flash an error: {pending_payload:?}"
     );
-
     core.set_app_phase(AppPhase::Active);
 
     assert!(
@@ -593,10 +571,8 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
 
     cold_session.detach();
     core.shutdown();
-
     host_rt.block_on(async move {
         host.shutdown();
-
         drop(runtime);
     });
 }

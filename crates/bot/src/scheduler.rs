@@ -242,7 +242,6 @@ impl AutomationRunDispatcher for ChatRuntimeAutomationDispatcher {
             };
 
             let chat_id = active.chat_id();
-
             active.submit_prompt(prompt_text, Vec::new(), Vec::new())?;
 
             Ok(chat_id)
@@ -329,11 +328,9 @@ impl AutomationSchedulerService {
     pub async fn start(config: AutomationSchedulerConfig) -> BotResult<Self> {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (worker_tx, worker_rx) = mpsc::unbounded_channel();
-
         let clock = config
             .clock
             .unwrap_or_else(|| Arc::new(SystemSchedulerClock));
-
         let precheck_runner = config
             .precheck_runner
             .unwrap_or_else(|| Arc::new(ProcessPrecheckRunner));
@@ -359,9 +356,7 @@ impl AutomationSchedulerService {
             in_flight_by_chat: HashMap::new(),
             tick_interval: config.tick_interval.max(Duration::from_millis(50)),
         };
-
         actor.recover_on_start().await?;
-
         let handle = tokio::spawn(actor.run(cmd_rx, worker_rx, host_events_rx));
 
         Ok(Self {
@@ -375,7 +370,6 @@ impl AutomationSchedulerService {
     /// Triggers an immediate due-automation scan (useful after creating/updating schedules or in tests).
     pub async fn tick_now(&self) -> BotResult<()> {
         let (reply_tx, reply_rx) = oneshot::channel();
-
         self.cmd_tx
             .send(SchedulerCommand::TickNow { reply: reply_tx })
             .map_err(|_| BotError::Internal("Automation scheduler has shut down".to_string()))?;
@@ -478,7 +472,6 @@ impl SchedulerActor {
         mut host_events_rx: broadcast::Receiver<HostEvent>,
     ) {
         let mut ticker = interval(self.tick_interval);
-
         ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
         // Consume the immediate first tick so startup recovery is not duplicated right away.
@@ -502,7 +495,6 @@ impl SchedulerActor {
                         }
                         SchedulerCommand::Shutdown { reply } => {
                             let _ = reply.send(());
-
                             break;
                         }
                     }
@@ -536,7 +528,6 @@ impl SchedulerActor {
 
     async fn evaluate_due(&mut self, is_startup_recovery: bool) -> BotResult<()> {
         let now = self.clock.now_ms();
-
         let due_list = self
             .db
             .read(move |db| db.list_due_bot_automations(now))
@@ -544,7 +535,6 @@ impl SchedulerActor {
 
         if due_list.is_empty() {
             let _ = self.bot_service.refresh_snapshots().await;
-
             return Ok(());
         }
 
@@ -591,7 +581,6 @@ impl SchedulerActor {
                     error_text: Some("Bot is paused".to_string()),
                     created_at_ms: now,
                 };
-
                 self.persist_new_run(run).await?;
 
                 continue;
@@ -613,7 +602,6 @@ impl SchedulerActor {
                     error_text: Some("Missed scheduled run beyond grace window".to_string()),
                     created_at_ms: now,
                 };
-
                 self.persist_new_run(run).await?;
 
                 continue;
@@ -724,7 +712,6 @@ impl SchedulerActor {
         };
 
         let auto_id = automation.id.clone();
-
         self.db
             .write(move |db| db.update_bot_automation(&auto_id, patch, now))
             .await?;
@@ -762,7 +749,6 @@ impl SchedulerActor {
             error_text: None,
             created_at_ms: now,
         };
-
         self.persist_new_run(run.clone()).await?;
         self.active_lanes.insert(automation.id.clone());
 
@@ -784,7 +770,6 @@ impl SchedulerActor {
                         automation_id: automation.id,
                         precheck: res,
                     });
-
                     return;
                 }
 
@@ -907,7 +892,6 @@ impl SchedulerActor {
         };
 
         self.active_lanes.remove(&automation_id);
-
         let now = self.clock.now_ms();
 
         let status = match outcome {
@@ -917,10 +901,8 @@ impl SchedulerActor {
         };
 
         let trimmed = assistant_text.trim();
-
         let summary_text = (!trimmed.is_empty())
             .then(|| truncate_chars_ascii_ellipsis(trimmed, MAX_RUN_SUMMARY_CHARS));
-
         let error_text = (status == BotAutomationRunStatus::Failed)
             .then(|| "Automation turn failed".to_string());
 
@@ -949,7 +931,6 @@ impl SchedulerActor {
                 db.create_bot_automation_run(&run, DEFAULT_BOT_AUTOMATION_RUNS_RETENTION)
             })
             .await?;
-
         Ok(())
     }
 }
@@ -966,7 +947,6 @@ pub fn format_automation_prompt(
 
     if let Some(res) = precheck {
         let out = res.stdout.trim();
-
         if !out.is_empty() {
             parts.push(format!("[Precheck Output]\n{out}"));
         }

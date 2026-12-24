@@ -75,7 +75,6 @@ pub(super) fn upsert_search_doc_for_item(
     let Some(doc) = extract_searchable_doc(item) else {
         conn.prepare_cached("DELETE FROM transcript_search_docs WHERE chat_id = ?1 AND seq = ?2")?
             .execute(params![chat_id.as_str(), seq as i64])?;
-
         return Ok(());
     };
 
@@ -115,7 +114,6 @@ pub(super) fn delete_search_docs_for_chat(
 ) -> Result<(), StorageError> {
     conn.prepare_cached("DELETE FROM transcript_search_docs WHERE chat_id = ?1")?
         .execute([chat_id.as_str()])?;
-
     Ok(())
 }
 
@@ -126,7 +124,6 @@ pub(super) fn delete_search_docs_from_seq(
 ) -> Result<(), StorageError> {
     conn.prepare_cached("DELETE FROM transcript_search_docs WHERE chat_id = ?1 AND seq >= ?2")?
         .execute(params![chat_id.as_str(), from_seq])?;
-
     Ok(())
 }
 
@@ -139,7 +136,6 @@ pub(super) fn delete_search_docs_for_workspace(
          WHERE chat_id IN (SELECT chat_id FROM chats WHERE workspace_id = ?1)",
     )?
     .execute([workspace_id.as_str()])?;
-
     Ok(())
 }
 
@@ -163,7 +159,6 @@ pub(super) fn delete_search_docs_for_temporary_workspaces(
 pub(super) fn delete_all_search_docs(conn: &Connection) -> Result<(), StorageError> {
     conn.prepare_cached("DELETE FROM transcript_search_docs")?
         .execute([])?;
-
     Ok(())
 }
 
@@ -216,7 +211,6 @@ fn read_backfill_state(conn: &Connection) -> Result<SearchBackfillState, Storage
             before_rowid: None,
         });
     }
-
     if trimmed == "false" {
         return Ok(SearchBackfillState {
             done: false,
@@ -306,7 +300,6 @@ fn search_workspaces(
          WHERE removed_at_ms IS NULL AND workspace_type = 'standard'
          ORDER BY sort_order ASC, created_at_ms ASC",
     )?;
-
     let mut rows = stmt.query([])?;
     let mut hits = Vec::new();
 
@@ -317,7 +310,6 @@ fn search_workspaces(
 
         if !terms.is_empty() {
             let combined = format!("{name} {root_path}");
-
             if !text_matches_all_terms(&combined, terms) {
                 continue;
             }
@@ -370,7 +362,6 @@ fn search_conversations(
                 updated_at_ms: chat.updated_at_ms,
             })
             .collect();
-
         populate_fallback_previews(conn, &mut recent)?;
 
         return Ok(recent);
@@ -384,19 +375,16 @@ fn search_conversations(
 
     // 1. Metadata / title matches across all eligible chats.
     let mut title_ranks: HashMap<usize, u8> = HashMap::new();
-
     let joined_query_lower = terms.join(" ");
 
     for (idx, chat) in chats.iter().enumerate() {
         let title_lower = chat.effective_title.to_lowercase();
-
         let title_all = !chat.effective_title.is_empty()
             && terms.iter().all(|term| title_lower.contains(term.as_str()));
 
         if title_all {
             let is_exact_or_prefix =
                 title_lower == joined_query_lower || title_lower.starts_with(&joined_query_lower);
-
             title_ranks.insert(idx, if is_exact_or_prefix { 3 } else { 2 });
         } else {
             let combined = format!(
@@ -420,10 +408,8 @@ fn search_conversations(
     // 3. Merge and score deduplicated conversation hits.
     let mut matched_indices: HashSet<usize> =
         HashSet::with_capacity(title_ranks.len() + content_hits.len());
-
     matched_indices.extend(title_ranks.keys().copied());
     matched_indices.extend(content_hits.keys().copied());
-
     let mut scored: Vec<(u8, u64, usize)> = Vec::with_capacity(matched_indices.len());
 
     for idx in matched_indices {
@@ -452,7 +438,6 @@ fn search_conversations(
     });
 
     scored.truncate(limit);
-
     let mut results = Vec::with_capacity(scored.len());
 
     for (_, _, idx) in scored {
@@ -515,9 +500,7 @@ fn load_candidate_chats(
         "c.chat_kind = 'main'".to_string(),
         "w.removed_at_ms IS NULL".to_string(),
     ];
-
     let mut values: Vec<SqlValue> = Vec::new();
-
     append_chat_filter_clauses(query, &mut clauses, &mut values);
 
     let sql = format!(
@@ -529,7 +512,6 @@ fn load_candidate_chats(
          ORDER BY c.updated_at_ms DESC",
         clauses.join(" AND ")
     );
-
     let mut stmt = conn.prepare(&sql)?;
 
     let rows = stmt.query_map(params_from_iter(values), |row| {
@@ -577,7 +559,6 @@ fn append_chat_filter_clauses(
         clauses.push("c.workspace_id = ?".to_string());
         values.push(SqlValue::Text(workspace_id.as_str().to_string()));
     }
-
     if let Some(provider_id) = &query.provider_id {
         clauses.push("c.provider_id = ?".to_string());
         values.push(SqlValue::Text(provider_id.as_str().to_string()));
@@ -588,7 +569,6 @@ fn append_chat_filter_clauses(
     if query.include_closed {
         allowed_lifecycles.push("'closed'");
     }
-
     if query.include_archived {
         allowed_lifecycles.push("'archived'");
     }
@@ -622,7 +602,6 @@ fn query_content_hits(
 
     let sql = if !trigram_terms.is_empty() {
         let fts_expr = build_fts5_trigram_query(&trigram_terms);
-
         clauses.insert(0, "transcript_search_fts MATCH ?".to_string());
         values.insert(0, SqlValue::Text(fts_expr));
 
@@ -744,7 +723,6 @@ fn populate_fallback_previews(
 
         if let Some(raw) = preview_raw {
             let text = build_preview_snippet(&raw, DEFAULT_SNIPPET_MAX_CHARS);
-
             if !text.is_empty() {
                 hit.snippet = Some(HighlightedText::plain(text));
             }
@@ -759,7 +737,6 @@ fn build_fts5_trigram_query(trigram_terms: &[&str]) -> String {
         .iter()
         .map(|term| {
             let escaped = term.replace('"', "\"\"");
-
             format!("\"{escaped}\"")
         })
         .collect::<Vec<_>>()
@@ -799,7 +776,6 @@ pub fn execute_earlier_chat_find(
              WHERE chat_id = ?1 AND tier = 0 AND seq < ?2 AND instr(search_text, ?3) > 0
              ORDER BY seq DESC",
         )?;
-
         let mut rows = stmt.query(params![chat_id.as_str(), before_seq, query])?;
 
         while let Some(row) = rows.next()? {
@@ -809,7 +785,6 @@ pub fn execute_earlier_chat_find(
 
             if hits > 0 {
                 match_count += hits;
-
                 if latest_matching_seq.is_none() {
                     latest_matching_seq = Some(seq);
                 }
@@ -824,7 +799,6 @@ pub fn execute_earlier_chat_find(
              WHERE chat_id = ?1 AND tier = 0 AND seq < ?2 AND instr(lower(search_text), ?3) > 0
              ORDER BY seq DESC",
         )?;
-
         let mut rows = stmt.query(params![chat_id.as_str(), before_seq, lower_query])?;
 
         while let Some(row) = rows.next()? {
@@ -835,7 +809,6 @@ pub fn execute_earlier_chat_find(
 
             if hits > 0 {
                 match_count += hits;
-
                 if latest_matching_seq.is_none() {
                     latest_matching_seq = Some(seq);
                 }
@@ -850,7 +823,6 @@ pub fn execute_earlier_chat_find(
              WHERE chat_id = ?1 AND tier = 0 AND seq < ?2
              ORDER BY seq DESC",
         )?;
-
         let mut rows = stmt.query(params![chat_id.as_str(), before_seq])?;
 
         while let Some(row) = rows.next()? {
@@ -861,7 +833,6 @@ pub fn execute_earlier_chat_find(
 
             if hits > 0 {
                 match_count += hits;
-
                 if latest_matching_seq.is_none() {
                     latest_matching_seq = Some(seq);
                 }
@@ -889,10 +860,8 @@ fn count_exact_occurrences(haystack: &str, needle: &str) -> usize {
         };
 
         count += 1;
-
         let start = pos + rel;
         let step = haystack[start..].chars().next().map_or(1, char::len_utf8);
-
         pos = (start + needle.len()).max(start + step);
     }
 
@@ -1011,7 +980,6 @@ impl DbWrite<'_> {
                         doc.text,
                         item.created_at_ms,
                     ])?;
-
                     indexed_docs += changes;
                 }
 
@@ -1029,7 +997,6 @@ impl DbWrite<'_> {
                     .raw()
                     .prepare_cached("SELECT COUNT(*) FROM transcript_items WHERE rowid < ?1")?
                     .query_row([min_rowid], |row| row.get(0))?;
-
                 count.max(0) as usize
             };
 
@@ -1057,7 +1024,6 @@ impl DbWrite<'_> {
             "INSERT INTO transcript_search_fts(transcript_search_fts) VALUES('integrity-check')",
             [],
         )?;
-
         Ok(())
     }
 }

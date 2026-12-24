@@ -210,7 +210,6 @@ impl HtmlRenderTheme {
         for (key, value) in &self.variables {
             if is_valid_css_var_name(key) {
                 let clean = sanitize_css_var_value(value);
-
                 if !clean.is_empty() {
                     vars.insert(key.clone(), Value::String(clean));
                 }
@@ -218,12 +217,10 @@ impl HtmlRenderTheme {
         }
 
         let mut root = Map::with_capacity(2);
-
         root.insert(
             "appearance".to_string(),
             Value::String(self.appearance.as_str().to_string()),
         );
-
         root.insert("variables".to_string(), Value::Object(vars));
 
         Value::Object(root)
@@ -270,7 +267,6 @@ pub fn clamp_html_render_height_f64(height: f64) -> u32 {
     if !height.is_finite() {
         return HTML_RENDER_DEFAULT_HEIGHT;
     }
-
     clamp_html_render_height(height.round().max(0.0) as u32)
 }
 
@@ -299,11 +295,9 @@ pub fn parse_html_render_request_url(
     if !host.eq_ignore_ascii_case(HTML_RENDER_HOST) {
         return Err(HtmlRenderRequestError::UnknownHost);
     }
-
     let Some(render_id) = path.strip_prefix('/') else {
         return Err(HtmlRenderRequestError::InvalidRenderId);
     };
-
     if !is_valid_sha256_hex(render_id) {
         return Err(HtmlRenderRequestError::InvalidRenderId);
     }
@@ -321,11 +315,9 @@ pub fn is_allowed_html_frame_navigation(
     let Ok(parsed_id) = parse_html_render_request_url(destination_url) else {
         return false;
     };
-
     if &parsed_id != expected_render_id {
         return false;
     }
-
     if initial_load_pending {
         return true;
     }
@@ -349,21 +341,17 @@ pub fn html_render_theme_fragment(theme: &HtmlRenderTheme, contain_scroll: bool)
 /// document or losing interactive widget state.
 pub fn html_render_theme_update_script(theme: &HtmlRenderTheme) -> String {
     let json = escape_json_for_inline_js(&theme.to_json_string());
-
     format!("window.__nmdApplyTheme&&window.__nmdApplyTheme({json});")
 }
 
 /// Builds a JSON-RPC 2.0 `nmd/html-theme` payload suitable for `postMessage` transports.
 pub fn html_render_theme_message(theme: &HtmlRenderTheme) -> Value {
     let mut obj = Map::with_capacity(3);
-
     obj.insert("jsonrpc".to_string(), Value::String("2.0".to_string()));
-
     obj.insert(
         "method".to_string(),
         Value::String(THEME_UPDATE_METHOD.to_string()),
     );
-
     obj.insert("params".to_string(), theme.to_json_value());
 
     Value::Object(obj)
@@ -422,7 +410,6 @@ pub fn extract_html_render_ref_from_tool_output(output_text: &str) -> Option<Htm
     let try_parse = |candidate: &str| -> Option<HtmlRenderRef> {
         let parsed: Value = serde_json::from_str(candidate).ok()?;
         let render = parsed.get("htmlRender")?;
-
         parse_html_render_ref(render)
     };
 
@@ -456,7 +443,6 @@ pub fn parse_html_bridge_message(data: &Value) -> Option<HtmlBridgeMessage> {
     match method {
         SIZE_CHANGED_METHOD | LEGACY_SIZE_CHANGED_METHOD => {
             let height = params.get("height").and_then(Value::as_f64)?;
-
             (height.is_finite() && height > 0.0)
                 .then_some(HtmlBridgeMessage::SizeChanged { height })
         }
@@ -471,7 +457,6 @@ pub fn parse_html_bridge_message(data: &Value) -> Option<HtmlBridgeMessage> {
             {
                 return None;
             }
-
             if !(starts_with_ignore_ascii_case(raw_url, "http://")
                 || starts_with_ignore_ascii_case(raw_url, "https://"))
             {
@@ -493,10 +478,8 @@ pub fn parse_html_bridge_message(data: &Value) -> Option<HtmlBridgeMessage> {
                 params.get("src").and_then(Value::as_str),
                 params.get("name").and_then(Value::as_str),
             )?;
-
             let mut gallery = Vec::new();
             let mut active_index: Option<usize> = None;
-
             let requested_index = params
                 .get("index")
                 .and_then(Value::as_i64)
@@ -507,14 +490,12 @@ pub fn parse_html_bridge_message(data: &Value) -> Option<HtmlBridgeMessage> {
                     let Some(entry_obj) = entry.as_object() else {
                         continue;
                     };
-
                     let Some(normalized) = normalize_safe_raster_image(
                         entry_obj.get("src").and_then(Value::as_str),
                         entry_obj.get("name").and_then(Value::as_str),
                     ) else {
                         continue;
                     };
-
                     if requested_index == Some(i) {
                         active_index = Some(gallery.len());
                     }
@@ -587,7 +568,6 @@ fn is_safe_raster_data_url(src: &str) -> bool {
 /// auto-sized inline frames cannot enter infinite growth loops.
 pub fn find_viewport_height_unit(html: &str) -> Option<String> {
     let bytes = html.as_bytes();
-
     let mut i = 0;
 
     while i < bytes.len() {
@@ -606,11 +586,9 @@ pub fn find_viewport_height_unit(html: &str) -> Option<String> {
 
             continue;
         }
-
         let Some((tag_name_start, tag_name_end, tag_close)) = scan_opening_tag(bytes, tag_start)
         else {
             i = tag_start + 1;
-
             continue;
         };
 
@@ -629,25 +607,19 @@ pub fn find_viewport_height_unit(html: &str) -> Option<String> {
 
         if tag_name.eq_ignore_ascii_case("style") {
             let content_end = find_closing_tag(bytes, after_tag, "style").unwrap_or(bytes.len());
-
             if let Some(found) = find_viewport_unit_in_css(&html[after_tag..content_end]) {
                 return Some(found);
             }
-
             i = skip_past_tag_close(bytes, content_end);
-
             continue;
         }
 
         if tag_name.eq_ignore_ascii_case("script") {
             let content_end = find_closing_tag(bytes, after_tag, "script").unwrap_or(bytes.len());
-
             if let Some(found) = find_viewport_unit_in_script(&html[after_tag..content_end]) {
                 return Some(found);
             }
-
             i = skip_past_tag_close(bytes, content_end);
-
             continue;
         }
 
@@ -659,7 +631,6 @@ pub fn find_viewport_height_unit(html: &str) -> Option<String> {
 
 fn find_viewport_unit_in_tag_style_attr(attrs: &str) -> Option<String> {
     let bytes = attrs.as_bytes();
-
     let mut i = 0;
 
     while i < bytes.len() {
@@ -700,7 +671,6 @@ fn find_viewport_unit_in_tag_style_attr(attrs: &str) -> Option<String> {
             let val_slice = if matches!(bytes[i], b'"' | b'\'') {
                 let quote = bytes[i];
                 let start = i + 1;
-
                 i = start;
 
                 while i < bytes.len() && bytes[i] != quote {
@@ -716,11 +686,9 @@ fn find_viewport_unit_in_tag_style_attr(attrs: &str) -> Option<String> {
                 val
             } else {
                 let start = i;
-
                 while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
                     i += 1;
                 }
-
                 &attrs[start..i]
             };
 
@@ -737,7 +705,6 @@ fn find_viewport_unit_in_tag_style_attr(attrs: &str) -> Option<String> {
 
 fn find_viewport_unit_in_script(script: &str) -> Option<String> {
     let bytes = script.as_bytes();
-
     let mut i = 0;
 
     while i < bytes.len() {
@@ -794,7 +761,6 @@ fn find_viewport_unit_in_script(script: &str) -> Option<String> {
                     let (val, next_i) = if matches!(bytes[j], b'"' | b'\'') {
                         let quote = bytes[j];
                         let start = j + 1;
-
                         let mut end = start;
 
                         while end < bytes.len() && bytes[end] != quote {
@@ -804,7 +770,6 @@ fn find_viewport_unit_in_script(script: &str) -> Option<String> {
                         (&script[start..end], (end + 1).min(bytes.len()))
                     } else {
                         let start = j;
-
                         let mut end = start;
 
                         while end < bytes.len()
@@ -836,7 +801,6 @@ fn find_viewport_unit_in_script(script: &str) -> Option<String> {
 
 fn find_viewport_unit_in_css(css: &str) -> Option<String> {
     let bytes = css.as_bytes();
-
     let mut i = 0;
 
     while i < bytes.len() {
@@ -845,7 +809,6 @@ fn find_viewport_unit_in_css(css: &str) -> Option<String> {
         // Skip CSS escapes.
         if b == b'\\' {
             i = (i + 2).min(bytes.len());
-
             continue;
         }
 
@@ -863,22 +826,17 @@ fn find_viewport_unit_in_css(css: &str) -> Option<String> {
         // Skip quoted CSS strings.
         if matches!(b, b'"' | b'\'') {
             let quote = b;
-
             i += 1;
 
             while i < bytes.len() {
                 if bytes[i] == b'\\' {
                     i = (i + 2).min(bytes.len());
-
                     continue;
                 }
-
                 if bytes[i] == quote {
                     i += 1;
-
                     break;
                 }
-
                 if matches!(bytes[i], b'\r' | b'\n' | 0x0c) {
                     break;
                 }
@@ -904,16 +862,13 @@ fn find_viewport_unit_in_css(css: &str) -> Option<String> {
                 while j < bytes.len() && bytes[j] != b')' {
                     j += 1;
                 }
-
                 i = (j + 1).min(bytes.len());
-
                 continue;
             }
         }
 
         if let Some((token_end, matched)) = match_viewport_height_token(css, i) {
             let _ = token_end;
-
             return Some(matched.to_string());
         }
 
@@ -937,7 +892,6 @@ fn match_viewport_height_token(text: &str, start: usize) -> Option<(usize, &str)
     // Negative lookbehind equivalent: (?<![\w.+/\\-])
     if start > 0 {
         let prev = bytes[start - 1];
-
         if prev.is_ascii_alphanumeric() || matches!(prev, b'_' | b'.' | b'+' | b'/' | b'\\' | b'-')
         {
             return None;
@@ -957,12 +911,10 @@ fn match_viewport_height_token(text: &str, start: usize) -> Option<(usize, &str)
     }
 
     let has_int = i > digits_before;
-
     let mut has_frac = false;
 
     if bytes.get(i) == Some(&b'.') {
         let frac_start = i + 1;
-
         let mut frac_end = frac_start;
 
         while frac_end < bytes.len() && bytes[frac_end].is_ascii_digit() {
@@ -1052,21 +1004,16 @@ pub fn inject_html_render_bootstrap(html: &str) -> String {
 
     if let Some((_, _, head_close)) = find_opening_tag_named(&scan, "head") {
         let at = (head_close + 1).min(html.len());
-
         let mut out = String::with_capacity(html.len() + markup.len());
-
         out.push_str(&html[..at]);
         out.push_str(&markup);
         out.push_str(&html[at..]);
-
         return out;
     }
 
     if let Some((_, _, html_close)) = find_opening_tag_named(&scan, "html") {
         let at = (html_close + 1).min(html.len());
-
         let mut out = String::with_capacity(html.len() + markup.len() + 13);
-
         out.push_str(&html[..at]);
         out.push_str("<head>");
         out.push_str(&markup);
@@ -1078,7 +1025,6 @@ pub fn inject_html_render_bootstrap(html: &str) -> String {
 
     if let Some(doctype_end) = find_leading_doctype_end(html) {
         let mut out = String::with_capacity(html.len() + markup.len() + 13);
-
         out.push_str(&html[..doctype_end]);
         out.push_str("<head>");
         out.push_str(&markup);
@@ -1089,7 +1035,6 @@ pub fn inject_html_render_bootstrap(html: &str) -> String {
     }
 
     let mut out = String::with_capacity(html.len() + markup.len() + 28);
-
     out.push_str("<!doctype html><head>");
     out.push_str(&markup);
     out.push_str("</head>");
@@ -1100,7 +1045,6 @@ pub fn inject_html_render_bootstrap(html: &str) -> String {
 
 fn has_bootstrap_style_tag(html: &str) -> bool {
     let bytes = html.as_bytes();
-
     let mut i = 0;
 
     while i < bytes.len() {
@@ -1135,7 +1079,6 @@ fn has_bootstrap_style_tag(html: &str) -> bool {
 
                 let content_end =
                     find_closing_tag(bytes, after_tag, "style").unwrap_or(bytes.len());
-
                 i = skip_past_tag_close(bytes, content_end);
 
                 continue;
@@ -1147,15 +1090,12 @@ fn has_bootstrap_style_tag(html: &str) -> bool {
 
             if is_raw_text_tag(name) {
                 let content_end = find_closing_tag(bytes, after_tag, name).unwrap_or(bytes.len());
-
                 i = skip_past_tag_close(bytes, content_end);
-
                 continue;
             }
 
             if name.eq_ignore_ascii_case("template") {
                 i = find_matching_template_end(bytes, after_tag);
-
                 continue;
             }
 
@@ -1240,13 +1180,11 @@ fn build_bootstrap_markup(scan: &str) -> String {
         open_image = serde_json::to_string(OPEN_IMAGE_METHOD).unwrap(),
         scroll_into_view = CONTAINED_SCROLL_INTO_VIEW,
     );
-
     let mut out = String::with_capacity(default_css.len() + script.len() + 160);
 
     if needs_charset {
         out.push_str(r#"<meta charset="utf-8">"#);
     }
-
     if needs_viewport {
         out.push_str(r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#);
     }
@@ -1266,7 +1204,6 @@ fn format_root_rule(appearance: HtmlRenderAppearance, vars: &[(&str, &str)]) -> 
     for &(key, value) in vars {
         if is_valid_css_var_name(key) {
             let clean = sanitize_css_var_value(value);
-
             if !clean.is_empty() {
                 let _ = write!(out, "{key}:{clean};");
             }
@@ -1303,7 +1240,6 @@ fn sanitize_css_var_value(value: &str) -> String {
 /// ASCII spaces so byte offsets into the original HTML remain exact.
 fn blank_non_markup(html: &str) -> String {
     let bytes = html.as_bytes();
-
     let mut out = bytes.to_vec();
     let mut i = 0;
 
@@ -1318,11 +1254,8 @@ fn blank_non_markup(html: &str) -> String {
             let end = find_bytes(&bytes[start + 4..], b"-->")
                 .map(|r| start + 4 + r + 3)
                 .unwrap_or(bytes.len());
-
             out[start..end].fill(b' ');
-
             i = end;
-
             continue;
         }
 
@@ -1337,7 +1270,6 @@ fn blank_non_markup(html: &str) -> String {
 
             if name.eq_ignore_ascii_case("plaintext") {
                 out[start..].fill(b' ');
-
                 break;
             }
 
@@ -1345,21 +1277,15 @@ fn blank_non_markup(html: &str) -> String {
                 let end = find_closing_tag(bytes, after_tag, name)
                     .map(|close_start| skip_past_tag_close(bytes, close_start))
                     .unwrap_or(bytes.len());
-
                 out[start..end].fill(b' ');
-
                 i = end;
-
                 continue;
             }
 
             if name.eq_ignore_ascii_case("template") {
                 let end = find_matching_template_end(bytes, after_tag);
-
                 out[start..end].fill(b' ');
-
                 i = end;
-
                 continue;
             }
 
@@ -1400,7 +1326,6 @@ fn find_matching_template_end(bytes: &[u8], mut i: usize) -> usize {
             {
                 depth -= 1;
                 i = (tag_close + 1).min(bytes.len());
-
                 continue;
             }
         } else if let Some((name_start, name_end, tag_close)) = scan_opening_tag(bytes, pos)
@@ -1408,7 +1333,6 @@ fn find_matching_template_end(bytes: &[u8], mut i: usize) -> usize {
         {
             depth += 1;
             i = (tag_close + 1).min(bytes.len());
-
             continue;
         }
 
@@ -1420,7 +1344,6 @@ fn find_matching_template_end(bytes: &[u8], mut i: usize) -> usize {
 
 fn find_opening_tag_named(scan: &str, target: &str) -> Option<(usize, usize, usize)> {
     let bytes = scan.as_bytes();
-
     let mut i = 0;
 
     while i < bytes.len() {
@@ -1431,7 +1354,6 @@ fn find_opening_tag_named(scan: &str, target: &str) -> Option<(usize, usize, usi
             if scan[name_start..name_end].eq_ignore_ascii_case(target) {
                 return Some((name_start, name_end, tag_close));
             }
-
             i = (tag_close + 1).min(bytes.len());
         } else {
             i = pos + 1;
@@ -1443,7 +1365,6 @@ fn find_opening_tag_named(scan: &str, target: &str) -> Option<(usize, usize, usi
 
 fn find_leading_doctype_end(html: &str) -> Option<usize> {
     let bytes = html.as_bytes();
-
     let mut i = 0;
 
     while i < bytes.len() && bytes[i].is_ascii_whitespace() {
@@ -1455,13 +1376,11 @@ fn find_leading_doctype_end(html: &str) -> Option<usize> {
     }
 
     let gt = bytes[i..].iter().position(|&b| b == b'>')?;
-
     Some(i + gt + 1)
 }
 
 fn has_meta_charset(scan_prefix: &str) -> bool {
     let bytes = scan_prefix.as_bytes();
-
     let mut i = 0;
 
     while i < bytes.len() {
@@ -1491,7 +1410,6 @@ fn has_meta_charset(scan_prefix: &str) -> bool {
 
 fn has_viewport_meta(scan: &str) -> bool {
     let bytes = scan.as_bytes();
-
     let mut i = 0;
 
     while i < bytes.len() {
@@ -1519,7 +1437,6 @@ fn has_viewport_meta(scan: &str) -> bool {
 
 fn has_attr_value(attrs: &str, target_name: &str, target_value: &str) -> bool {
     let bytes = attrs.as_bytes();
-
     let mut i = 0;
 
     while i < bytes.len() {
@@ -1559,7 +1476,6 @@ fn has_attr_value(attrs: &str, target_name: &str, target_value: &str) -> bool {
                 if matches!(bytes[i], b'"' | b'\'') {
                     let quote = bytes[i];
                     let start = i + 1;
-
                     i = start;
 
                     while i < bytes.len() && bytes[i] != quote {
@@ -1573,11 +1489,9 @@ fn has_attr_value(attrs: &str, target_name: &str, target_value: &str) -> bool {
                     }
                 } else {
                     let start = i;
-
                     while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
                         i += 1;
                     }
-
                     value = &attrs[start..i];
                 }
             }
@@ -1628,7 +1542,6 @@ fn scan_opening_tag(bytes: &[u8], tag_start: usize) -> Option<(usize, usize, usi
             b'>' => return Some((name_start, name_end, i)),
             b'"' | b'\'' => {
                 let quote = bytes[i];
-
                 i += 1;
 
                 while i < bytes.len() && bytes[i] != quote {
@@ -1791,19 +1704,16 @@ impl HtmlRenderHeightGovernor {
         if grows && self.growth_frozen {
             return HtmlRenderHeightDecision::Ignore;
         }
-
         if now_ms.saturating_sub(self.window_start_ms) >= GOVERNOR_WINDOW_MS {
             self.window_start_ms = now_ms;
             self.changes_in_window = 0;
         }
-
         if self.changes_in_window >= GOVERNOR_MAX_CHANGES_PER_WINDOW {
             let retry_in_ms = self
                 .window_start_ms
                 .saturating_add(GOVERNOR_WINDOW_MS)
                 .saturating_sub(now_ms)
                 .max(16);
-
             return HtmlRenderHeightDecision::Defer { retry_in_ms };
         }
 
@@ -1811,10 +1721,8 @@ impl HtmlRenderHeightGovernor {
             && height > prev
         {
             let step = height - prev;
-
             let same_small_step = step <= GOVERNOR_RUNAWAY_STEP_PX
                 && step.abs_diff(self.last_step) <= GOVERNOR_RUNAWAY_TOLERANCE_PX;
-
             let within_gap = self
                 .last_growth_ms
                 .is_some_and(|last| now_ms.saturating_sub(last) < GOVERNOR_RUNAWAY_GAP_MS);
@@ -1830,7 +1738,6 @@ impl HtmlRenderHeightGovernor {
 
             if self.streak >= GOVERNOR_RUNAWAY_STREAK {
                 self.growth_frozen = true;
-
                 return HtmlRenderHeightDecision::Ignore;
             }
         } else {
@@ -1856,14 +1763,11 @@ mod tests {
     fn parses_valid_and_rejects_malformed_render_urls() {
         let ok = parse_html_render_request_url(&format!("nmd-html://render/{SAMPLE_ID}"))
             .expect("valid url");
-
         assert_eq!(ok.as_str(), SAMPLE_ID);
-
         let with_frag = parse_html_render_request_url(&format!(
             "nmd-html://render/{SAMPLE_ID}#nmd-theme=%7B%7D"
         ))
         .expect("url with fragment");
-
         assert_eq!(with_frag.as_str(), SAMPLE_ID);
 
         assert_eq!(
@@ -1968,9 +1872,7 @@ mod tests {
             "<head><title>Chart</title></head>",
             "<body><div id='app'>Hi</div></body></html>"
         );
-
         let injected = inject_html_render_bootstrap(html);
-
         assert!(injected.contains(r#"<style id="nmd-theme">"#));
         assert!(injected.contains("window.__nmdApplyTheme=applyTheme"));
         assert!(injected.contains("window.webkit.messageHandlers.nmdHtml"));
@@ -1980,9 +1882,7 @@ mod tests {
         let real_head_pos = injected
             .find("<head><meta")
             .expect("injected after real head");
-
         let template_pos = injected.find("</template>").expect("template end");
-
         assert!(real_head_pos > template_pos);
 
         // Idempotent when called a second time.
@@ -2058,7 +1958,6 @@ mod tests {
     #[test]
     fn height_governor_rate_limits_and_freezes_runaway_growth_while_allowing_shrink() {
         let mut gov = HtmlRenderHeightGovernor::new();
-
         assert_eq!(
             gov.decide(200.0, 1000),
             HtmlRenderHeightDecision::Apply(200)

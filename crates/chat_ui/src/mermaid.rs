@@ -60,7 +60,6 @@ const MERMAID_FONT_STACK: &str =
 pub fn is_mermaid_language(language: Option<&SharedString>) -> bool {
     language.is_some_and(|lang| {
         let trimmed = lang.trim();
-
         trimmed.eq_ignore_ascii_case("mermaid") || trimmed.eq_ignore_ascii_case("mmd")
     })
 }
@@ -98,7 +97,6 @@ fn mix_hsla(hash: &mut u64, color: Hsla) {
 /// Computes an allocation-free fingerprint of all `Theme` fields affecting Mermaid rendering.
 fn compute_mermaid_theme_fingerprint(theme: &Theme) -> u64 {
     let mut hash = FNV_OFFSET_BASIS;
-
     fnv_mix(&mut hash, &[u8::from(theme.is_dark())]);
 
     for color in [
@@ -201,14 +199,11 @@ impl MermaidThemeSnapshot {
 
     fn to_mermaid_config(&self) -> MermaidConfig {
         let mut vars = Map::new();
-
         vars.insert("darkMode".to_string(), Value::Bool(self.dark_mode));
-
         vars.insert(
             "fontFamily".to_string(),
             Value::String(self.font_family.clone()),
         );
-
         vars.insert("fontSize".to_string(), Value::String("13px".to_string()));
 
         for (key, val) in [
@@ -253,15 +248,12 @@ impl MermaidThemeSnapshot {
         }
 
         let mut root = Map::new();
-
         root.insert("theme".to_string(), Value::String("base".to_string()));
         root.insert("darkMode".to_string(), Value::Bool(self.dark_mode));
-
         root.insert(
             "fontFamily".to_string(),
             Value::String(self.font_family.clone()),
         );
-
         root.insert("themeVariables".to_string(), Value::Object(vars));
 
         MermaidConfig::from_value(Value::Object(root))
@@ -270,13 +262,10 @@ impl MermaidThemeSnapshot {
 
 fn mermaid_font_stack_for_ui_font(ui_font: &str) -> String {
     let trimmed = ui_font.trim();
-
     if trimmed.is_empty() || trimmed.starts_with('.') {
         return MERMAID_FONT_STACK.to_string();
     }
-
     let escaped = trimmed.replace('"', "");
-
     format!(r#""{escaped}", {MERMAID_FONT_STACK}"#)
 }
 
@@ -421,7 +410,6 @@ impl MermaidCacheState {
         for (_, control) in self.in_flight.drain() {
             control.cancel();
         }
-
         self.pending_queue.clear();
         self.cache.clear();
     }
@@ -442,7 +430,6 @@ impl Drop for MermaidWorkerGuard {
     fn drop(&mut self) {
         MERMAID_CACHE.with(|cache| {
             let mut cache = cache.borrow_mut();
-
             cache.active_workers = cache.active_workers.saturating_sub(1);
         });
     }
@@ -507,7 +494,6 @@ pub fn mermaid_cache_stats() -> MermaidCacheStats {
 /// Releases any retired Mermaid GPU atlas textures through GPUI.
 pub(crate) fn flush_pending_mermaid_gpu_drops(cx: &mut App) {
     let retired = MERMAID_CACHE.with(|cache| cache.borrow_mut().cache.take_pending_gpu_drops());
-
     for render_image in retired {
         cx.drop_image(render_image, None);
     }
@@ -517,9 +503,7 @@ pub(crate) fn flush_pending_mermaid_gpu_drops(cx: &mut App) {
 pub fn clear_mermaid_cache(cx: &mut App) {
     let retired = MERMAID_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-
         cache.clear();
-
         cache.cache.take_pending_gpu_drops()
     });
 
@@ -532,9 +516,7 @@ pub fn clear_mermaid_cache(cx: &mut App) {
 pub fn clear_mermaid_cache_without_app() {
     MERMAID_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-
         cache.clear();
-
         let _ = cache.cache.take_pending_gpu_drops();
     });
 }
@@ -597,14 +579,12 @@ pub fn dispatch_mermaid_requests<T: 'static>(
             if cache.cache.contains_key(&req.key) || cache.in_flight.contains_key(&req.key) {
                 continue;
             }
-
             if cache.in_flight.len() >= MAX_QUEUED_MERMAID_JOBS {
                 break;
             }
 
             let control = OperationControl::new();
             let weak_for_job = entity.clone();
-
             cache.in_flight.insert(req.key, control.clone());
 
             cache.pending_queue.push_back(QueuedMermaidJob {
@@ -621,7 +601,6 @@ pub fn dispatch_mermaid_requests<T: 'static>(
 
         let target_workers = cache.pending_queue.len().min(MAX_CONCURRENT_MERMAID_JOBS);
         let to_spawn = target_workers.saturating_sub(cache.active_workers);
-
         cache.active_workers += to_spawn;
 
         to_spawn
@@ -653,9 +632,7 @@ pub fn dispatch_mermaid_requests<T: 'static>(
                     svg_renderer,
                     notify,
                 } = job;
-
                 let key = req.key;
-
                 let mut in_flight_guard = MermaidInFlightGuard::new(key);
 
                 let entry = bg_exec
@@ -674,9 +651,7 @@ pub fn dispatch_mermaid_requests<T: 'static>(
 
                 let retired = MERMAID_CACHE.with(|cache| {
                     let mut cache = cache.borrow_mut();
-
                     let still_tracked = cache.in_flight.remove(&key).is_some();
-
                     in_flight_guard.disarm();
 
                     if still_tracked {
@@ -692,7 +667,6 @@ pub fn dispatch_mermaid_requests<T: 'static>(
                     for render_image in retired {
                         cx.drop_image(render_image, None);
                     }
-
                     notify(cx);
                 });
             }
@@ -713,7 +687,6 @@ pub fn render_mermaid_blocking(
     if trimmed.is_empty() {
         return Err("Empty Mermaid diagram".to_string());
     }
-
     if source.len() > MAX_MERMAID_SOURCE_BYTES {
         return Err(format!(
             "Diagram exceeds {} KiB size limit",
@@ -744,18 +717,14 @@ pub fn render_mermaid_blocking(
     };
 
     let svg_str = svg_output.svg();
-
     let parsed = svg_renderer
         .parse_svg(svg_str.as_bytes())
         .map_err(|err| format!("SVG parse failed: {err}"))?;
-
     let render_image = svg_renderer
         .render_parsed(&parsed, 1.0)
         .map_err(|err| format!("SVG rasterization failed: {err}"))?;
-
     let dev_size = render_image.size(0);
     let dev_w = u32::try_from(i32::from(dev_size.width)).unwrap_or(1).max(1);
-
     let dev_h = u32::try_from(i32::from(dev_size.height))
         .unwrap_or(1)
         .max(1);
@@ -763,7 +732,6 @@ pub fn render_mermaid_blocking(
     // `SvgRenderer::render_parsed(..., 1.0)` rasterizes at `SMOOTH_SVG_SCALE_FACTOR` (2.0).
     let natural_width = ((dev_w as f32) / 2.0).round().max(1.0) as u32;
     let natural_height = ((dev_h as f32) / 2.0).round().max(1.0) as u32;
-
     let gpu_bytes = (dev_w as usize)
         .saturating_mul(dev_h as usize)
         .saturating_mul(4);
@@ -786,7 +754,6 @@ pub fn rasterize_mermaid_at_scale(
     svg_renderer: &SvgRenderer,
 ) -> Result<Arc<RenderImage>, String> {
     let clamped = scale_factor.clamp(1.0, 4.0);
-
     svg_renderer
         .render_parsed(parsed_svg, clamped)
         .map_err(|err| format!("SVG zoom rasterization failed: {err}"))
@@ -801,23 +768,18 @@ pub fn encode_render_image_png_bytes(
     let size = render_image.size(0);
     let width = u32::try_from(i32::from(size.width)).unwrap_or(1).max(1);
     let height = u32::try_from(i32::from(size.height)).unwrap_or(1).max(1);
-
     let bgra = render_image
         .as_bytes(0)
         .ok_or_else(|| "Missing rendered frame".to_string())?;
-
     let mut rgba_bytes = bgra.to_vec();
-
     let [bg_r, bg_g, bg_b, _] = background_rgba;
 
     for pixel in rgba_bytes.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
-
         let a = u16::from(pixel[3]);
 
         if a < 255 {
             let inv = 255 - a;
-
             pixel[0] = ((u16::from(pixel[0]) * a + u16::from(bg_r) * inv + 127) / 255) as u8;
             pixel[1] = ((u16::from(pixel[1]) * a + u16::from(bg_g) * inv + 127) / 255) as u8;
             pixel[2] = ((u16::from(pixel[2]) * a + u16::from(bg_b) * inv + 127) / 255) as u8;
@@ -827,9 +789,7 @@ pub fn encode_render_image_png_bytes(
 
     let img_buf = RgbaImage::from_raw(width, height, rgba_bytes)
         .ok_or_else(|| "Invalid RGBA buffer dimensions".to_string())?;
-
     let mut png_bytes = Cursor::new(Vec::new());
-
     DynamicImage::ImageRgba8(img_buf)
         .write_to(&mut png_bytes, ImageFormat::Png)
         .map_err(|err| format!("Failed to encode PNG: {err}"))?;
@@ -844,7 +804,6 @@ pub fn encode_render_image_png_for_clipboard(
     background_rgba: [u8; 4],
 ) -> Result<GpuiImage, String> {
     let png_bytes = encode_render_image_png_bytes(render_image, background_rgba)?;
-
     Ok(GpuiImage::from_bytes(GpuiImageFormat::Png, png_bytes))
 }
 
@@ -859,7 +818,6 @@ pub fn rasterize_mermaid_png_for_clipboard(
     let render_image = svg_renderer
         .render_parsed(parsed_svg, 1.0)
         .map_err(|err| format!("SVG rasterization failed: {err}"))?;
-
     encode_render_image_png_for_clipboard(&render_image, background_rgba)
 }
 
@@ -880,9 +838,7 @@ fn build_svg_environment(svg_renderer: &SvgRenderer) -> SvgEnvironment {
         svg_renderer: svg_renderer.clone(),
         cache: Mutex::new(FxHashMap::default()),
     });
-
     let policy = TextMeasurementPolicy::host_display(identity, measurer, TextMeasurementPhase::ALL);
-
     base.with_text_measurement_policy(policy)
 }
 
@@ -905,11 +861,10 @@ impl GpuiSvgTextMeasurer {
 
         let weight = style.font_weight.as_deref().unwrap_or("400");
         let font_style = style.font_style.as_deref().unwrap_or("normal");
+
         let size = (style.font_size as f32).clamp(4.0, 256.0);
         let size_hundredths = (size * 100.0).round() as u32;
-
         let mut cache_key = FNV_OFFSET_BASIS;
-
         fnv_mix(&mut cache_key, &size_hundredths.to_le_bytes());
         fnv_mix(&mut cache_key, text.as_bytes());
         fnv_mix(&mut cache_key, &[0]);
@@ -961,7 +916,6 @@ impl HostTextMeasurer for GpuiSvgTextMeasurer {
                 if request.text.contains('\n') {
                     return Ok(None);
                 }
-
                 Ok(self
                     .measure_single_line(request.text, request.style)
                     .map(HostTextMeasurement::Length))
@@ -976,7 +930,6 @@ impl HostTextMeasurer for GpuiSvgTextMeasurer {
                     let Some(w) = self.measure_single_line(line, request.style) else {
                         return Ok(None);
                     };
-
                     if w > max_w {
                         max_w = w;
                     }
@@ -1015,23 +968,18 @@ mod tests {
         let theme = MermaidThemeSnapshot::from_theme(&Theme::default_light());
 
         let valid = "flowchart LR\n  A[用户输入] --> B[后台渲染]\n  B --> C[画布显示]";
-
         let rendered =
             render_mermaid_blocking(valid, &theme, &svg_renderer, OperationControl::new())
                 .expect("valid CJK mermaid flowchart should render");
-
         assert!(rendered.natural_width >= 40);
         assert!(rendered.natural_height >= 20);
         assert!(rendered.gpu_bytes > 0);
-
         let zoomed = rasterize_mermaid_at_scale(&rendered.parsed_svg, 2.0, &svg_renderer)
             .expect("2x re-rasterization should succeed");
-
         assert!(i32::from(zoomed.size(0).width) > i32::from(rendered.render_image.size(0).width));
 
         let invalid = "not_a_valid_diagram_kind_xyz\n  ??? -> !!!";
         let err = render_mermaid_blocking(invalid, &theme, &svg_renderer, OperationControl::new());
-
         assert!(
             err.is_err(),
             "invalid diagram must return error for source fallback"
@@ -1043,18 +991,14 @@ mod tests {
         let svg_renderer = SvgRenderer::new(Arc::new(()));
         let theme = MermaidThemeSnapshot::from_theme(&Theme::default_dark());
         let huge = format!("flowchart TD\n{}", "A --> B\n".repeat(10_000));
-
         assert!(huge.len() > MAX_MERMAID_SOURCE_BYTES);
-
         let result = render_mermaid_blocking(&huge, &theme, &svg_renderer, OperationControl::new());
-
         assert!(result.is_err());
     }
 
     #[test]
     fn lru_eviction_queues_retired_mermaid_gpu_textures() {
         clear_mermaid_cache_without_app();
-
         let svg_renderer = SvgRenderer::new(Arc::new(()));
         let theme = MermaidThemeSnapshot::from_theme(&Theme::default_light());
 
@@ -1073,7 +1017,6 @@ mod tests {
 
             for idx in 0..total_inserted {
                 let key = compute_mermaid_cache_key(&format!("graph TD\nN{idx}-->M{idx}"), 1);
-
                 cache
                     .cache
                     .insert(key, MermaidCacheEntry::Ready(rendered.clone()));
@@ -1081,12 +1024,10 @@ mod tests {
         });
 
         let stats = mermaid_cache_stats();
-
         assert!(stats.entries <= MAX_MERMAID_CACHE_ENTRIES);
         assert!(stats.total_gpu_bytes <= MAX_MERMAID_CACHE_BYTES);
         assert!(stats.pending_gpu_drops >= 4);
         assert_eq!(stats.entries + stats.pending_gpu_drops, total_inserted);
-
         clear_mermaid_cache_without_app();
     }
 
@@ -1137,12 +1078,10 @@ mod tests {
             let rendered =
                 render_mermaid_blocking(sample, snap, &svg_renderer, OperationControl::new())
                     .expect("render flowchart");
-
             let pixels = rendered
                 .render_image
                 .as_bytes(0)
                 .expect("rendered bgra bytes");
-
             let mut bright_opaque = 0usize;
             let mut dark_opaque = 0usize;
 
@@ -1171,7 +1110,6 @@ mod tests {
                 &svg_renderer,
             )
             .expect("clipboard png export");
-
             assert!(!png.bytes().is_empty());
         }
     }
@@ -1181,7 +1119,6 @@ mod tests {
         let r = u8::from_str_radix(&stripped[0..2], 16).unwrap_or(0) as f32 / 255.0;
         let g = u8::from_str_radix(&stripped[2..4], 16).unwrap_or(0) as f32 / 255.0;
         let b = u8::from_str_radix(&stripped[4..6], 16).unwrap_or(0) as f32 / 255.0;
-
         0.2126 * r + 0.7152 * g + 0.0722 * b
     }
 }

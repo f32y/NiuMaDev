@@ -139,10 +139,8 @@ impl ProvidersSettingsPanel {
                     && is_sensitive_env_name(next_name.as_ref())
                 {
                     row.sensitive = true;
-
                     let masked = !row.revealed;
                     let val_entity = row.value_input.clone();
-
                     val_entity.update(cx, |input, cx| input.set_masked(masked, cx));
                 }
 
@@ -153,7 +151,6 @@ impl ProvidersSettingsPanel {
         let sub_value = cx.subscribe(&value_input, move |this, _input, event, cx| {
             if matches!(event, TextInputEvent::Changed(_)) {
                 this.mark_env_dirty(target);
-
                 cx.notify();
             }
         });
@@ -261,7 +258,6 @@ impl ProvidersSettingsPanel {
             if saved_entry.redacted == Some(true) {
                 row.redacted = true;
                 row.revealed = false;
-
                 let val_input = row.value_input.clone();
 
                 val_input.update(cx, |input, cx| {
@@ -283,7 +279,6 @@ impl ProvidersSettingsPanel {
         let task = self
             .store
             .update(cx, |store, cx| store.set_global_env(entries, cx));
-
         let overlays = self.overlays.clone();
 
         cx.spawn(async move |cx| match task.await {
@@ -297,7 +292,6 @@ impl ProvidersSettingsPanel {
                         );
 
                         this.global_env_draft.last_saved = saved;
-
                         cx.notify();
                     });
                 }
@@ -307,7 +301,6 @@ impl ProvidersSettingsPanel {
                     overlays.update(cx, |overlays, cx| {
                         let title = tr!(cx, "providers_page.toast_error");
                         let detail = Some(SharedString::from(error.to_string()));
-
                         overlays.push_toast(ToastTone::Error, title, detail, cx);
                     });
                 }
@@ -325,9 +318,7 @@ impl ProvidersSettingsPanel {
     ) {
         if self.has_invalid_env_names(target, cx) {
             self.mark_env_dirty(target);
-
             cx.notify();
-
             return;
         }
 
@@ -339,14 +330,11 @@ impl ProvidersSettingsPanel {
                 else {
                     return;
                 };
-
                 if let Some(draft) = &self.provider_draft {
                     config.env = self.materialize_env_rows(&draft.env.rows, cx);
                 }
-
                 if let Some(draft) = &mut self.provider_draft {
                     draft.env.dirty = false;
-
                     draft.bump_preview_rev();
                 }
 
@@ -354,9 +342,7 @@ impl ProvidersSettingsPanel {
             }
             EnvEditorTarget::Global => {
                 let entries = self.materialize_env_rows(&self.global_env_draft.env.rows, cx);
-
                 self.global_env_draft.env.dirty = false;
-
                 self.persist_global_env_in_app(Some(weak), entries, true, cx);
             }
         }
@@ -371,7 +357,6 @@ impl ProvidersSettingsPanel {
 
         rows.iter().any(|row| {
             let trimmed = row.name_input.read(cx).text().trim();
-
             !trimmed.is_empty() && !is_valid_provider_env_name(trimmed)
         })
     }
@@ -404,12 +389,10 @@ impl ProvidersSettingsPanel {
             unset: None,
             redacted: None,
         };
-
         let row = self.create_env_row_draft(&entry, target, cx);
 
         if let Some(list) = self.env_list_mut(target) {
             list.rows.push(row);
-
             if preset_name.is_some() {
                 list.dirty = true;
             }
@@ -428,7 +411,6 @@ impl ProvidersSettingsPanel {
             && list.selected_preset_index != index
         {
             list.selected_preset_index = index;
-
             cx.notify();
         }
     }
@@ -447,7 +429,6 @@ impl ProvidersSettingsPanel {
                 let Some(draft) = &self.provider_draft else {
                     return;
                 };
-
                 quick_add_env_presets(Some(draft.base.ty()))
             }
             EnvEditorTarget::Global => quick_add_env_presets(None),
@@ -473,7 +454,6 @@ impl ProvidersSettingsPanel {
             .map(|offset| (selected_index + offset) % presets.len())
             .find(|&idx| !existing_names.contains(presets[idx]))
             .unwrap_or(selected_index);
-
         self.set_selected_env_preset_index(target, next_index, cx);
     }
 
@@ -486,7 +466,6 @@ impl ProvidersSettingsPanel {
         if self.active_select == Some(ActiveSelectMenu::EnvRowType(target, row_id.to_string())) {
             self.active_select = None;
         }
-
         if let Some(list) = self.env_list_mut(target) {
             list.rows.retain(|row| row.id != row_id);
         }
@@ -503,7 +482,6 @@ impl ProvidersSettingsPanel {
     ) {
         if let Some(row) = self.find_env_row_mut(target, row_id) {
             row.enabled = checked;
-
             self.save_discrete_env_change(target, cx);
         }
     }
@@ -607,12 +585,9 @@ impl ProvidersSettingsPanel {
             }
 
             row.revealed = !row.revealed;
-
             let is_masked = !row.revealed;
             let val_input = row.value_input.clone();
-
             val_input.update(cx, |input, cx| input.set_masked(is_masked, cx));
-
             cx.notify();
         }
     }
@@ -653,7 +628,6 @@ impl ProvidersSettingsPanel {
         };
 
         dialog.parse_seq = dialog.parse_seq.wrapping_add(1);
-
         let seq = dialog.parse_seq;
 
         if raw.trim().is_empty() {
@@ -661,9 +635,7 @@ impl ProvidersSettingsPanel {
                 || dialog.secret_count != 0
                 || dialog.parsed_seq != seq
                 || dialog.parse_task.is_some();
-
             dialog.parsed.clear();
-
             dialog.secret_count = 0;
             dialog.parsed_seq = seq;
             dialog.parse_task = None;
@@ -679,12 +651,10 @@ impl ProvidersSettingsPanel {
             let (parsed, secret_count) = cx
                 .background_spawn(async move {
                     let parsed = parse_dotenv(&raw);
-
                     let secret_count = parsed
                         .iter()
                         .filter(|(name, _)| is_sensitive_env_name(name))
                         .count();
-
                     (parsed, secret_count)
                 })
                 .await;
@@ -693,7 +663,6 @@ impl ProvidersSettingsPanel {
                 let Some(ProvidersSubmodal::PasteEnv(dialog)) = &mut this.submodal else {
                     return;
                 };
-
                 if dialog.parse_seq != seq {
                     return;
                 }
@@ -702,11 +671,9 @@ impl ProvidersSettingsPanel {
                 dialog.secret_count = secret_count;
                 dialog.parsed_seq = seq;
                 dialog.parse_task = None;
-
                 cx.notify();
             });
         });
-
         dialog.parse_task = Some(task);
     }
 
@@ -721,7 +688,6 @@ impl ProvidersSettingsPanel {
             self.apply_parsed_dotenv_entries(target, dialog.parsed, cx);
         } else {
             let raw = dialog.textarea.read(cx).text().to_string();
-
             self.apply_dotenv_text(target, &raw, cx);
         }
     }
@@ -743,7 +709,6 @@ impl ProvidersSettingsPanel {
     ) {
         if parsed.is_empty() {
             cx.notify();
-
             return;
         }
 
@@ -759,7 +724,6 @@ impl ProvidersSettingsPanel {
                         row.unset = false;
                         row.sensitive = row.sensitive || sensitive;
                         row.redacted = false;
-
                         (row.value_input.clone(), row.sensitive && !row.revealed)
                     })
             });
@@ -780,7 +744,6 @@ impl ProvidersSettingsPanel {
                     unset: None,
                     redacted: None,
                 };
-
                 let row = self.create_env_row_draft(&entry, target, cx);
 
                 if let Some(list) = self.env_list_mut(target) {
@@ -884,7 +847,6 @@ impl ProvidersSettingsPanel {
 
         for row in rows {
             let trimmed = row.name_input.read(cx).text().trim().to_string();
-
             if !trimmed.is_empty() {
                 *name_counts.entry(trimmed).or_insert(0) += 1;
             }
@@ -961,7 +923,6 @@ impl ProvidersSettingsPanel {
 
             let preset_select_open =
                 self.active_select == Some(ActiveSelectMenu::EnvPreset(target));
-
             let preset_add_debug = format!("env-preset-add-{target:?}");
 
             Some(
@@ -1013,7 +974,6 @@ impl ProvidersSettingsPanel {
                                 .on_click(cx.listener(
                                     move |this, _event, _window, cx| {
                                         this.active_select = None;
-
                                         this.add_selected_env_preset(target, cx);
                                     },
                                 )),
@@ -1094,14 +1054,11 @@ impl ProvidersSettingsPanel {
                 let row_id = row.id.clone();
                 let name_text = row.name_input.read(cx).text().trim().to_string();
                 let invalid_name = !name_text.is_empty() && !is_valid_provider_env_name(&name_text);
-
                 let duplicate_name =
                     !name_text.is_empty() && name_counts.get(&name_text).copied().unwrap_or(0) > 1;
-
                 let overrides_global = target == EnvEditorTarget::Provider
                     && !name_text.is_empty()
                     && active_global_names.contains(&name_text);
-
                 let has_typed_value = !row.value_input.read(cx).text().is_empty();
 
                 let id_enable = row_id.clone();
@@ -1110,10 +1067,8 @@ impl ProvidersSettingsPanel {
                 let id_secret = row_id.clone();
                 let id_reveal = row_id.clone();
                 let id_remove = row_id.clone();
-
                 let type_select_open = self.active_select
                     == Some(ActiveSelectMenu::EnvRowType(target, row_id.clone()));
-
                 let type_options = vec![
                     SelectOption::with_description(set_label.clone(), set_desc.clone()),
                     SelectOption::with_description(unset_label.clone(), unset_desc.clone()),
@@ -1124,7 +1079,6 @@ impl ProvidersSettingsPanel {
 
                 if invalid_name {
                     has_meta = true;
-
                     meta_badges = meta_badges.child(
                         Badge::new(tr!(cx, "providers_page.env_invalid_name")).tone(UiTone::Danger),
                     );
@@ -1132,7 +1086,6 @@ impl ProvidersSettingsPanel {
 
                 if duplicate_name {
                     has_meta = true;
-
                     meta_badges = meta_badges.child(
                         Badge::new(tr!(cx, "providers_page.env_duplicate_name")).tone(UiTone::Warn),
                     );
@@ -1140,7 +1093,6 @@ impl ProvidersSettingsPanel {
 
                 if overrides_global {
                     has_meta = true;
-
                     meta_badges = meta_badges.child(
                         Badge::new(tr!(cx, "providers_page.env_overrides_global"))
                             .tone(UiTone::Accent),
@@ -1282,7 +1234,6 @@ impl ProvidersSettingsPanel {
                 if has_meta {
                     row_container = row_container.child(div().pl(px(22.0)).child(meta_badges));
                 }
-
                 if index > 0 {
                     row_container = row_container.border_t_1().border_color(theme.border_subtle);
                 }
@@ -1351,7 +1302,6 @@ impl ProvidersSettingsPanel {
                             .ghost()
                             .on_click(cx.listener(|this, _event, _window, cx| {
                                 this.submodal = None;
-
                                 cx.notify();
                             })),
                     )
@@ -1373,7 +1323,6 @@ impl ProvidersSettingsPanel {
             .on_close(move |_window, cx| {
                 entity_close.update(cx, |this, cx| {
                     this.submodal = None;
-
                     cx.notify();
                 });
             })

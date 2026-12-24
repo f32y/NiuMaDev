@@ -59,7 +59,6 @@ pub fn evaluate_phase_notification(
     if input.is_foreground_chat || input.prev_phase == input.next_phase {
         return None;
     }
-
     if input.next_phase == ChatPhase::AwaitingPermission && input.notify_on_approval {
         return Some(DesktopNotificationType::ApprovalNeeded);
     }
@@ -79,13 +78,10 @@ pub fn evaluate_phase_notification(
 /// Formats and bounds notification title/body text before OS delivery.
 pub fn format_notification_payload(notification: &DesktopNotification) -> Option<(String, String)> {
     let title = truncate_chars(notification.title.trim(), MAX_TITLE_CHARS);
-
     if title.is_empty() {
         return None;
     }
-
     let body = truncate_chars(notification.body.trim(), MAX_BODY_CHARS);
-
     Some((title, body))
 }
 
@@ -123,7 +119,6 @@ pub fn submit_os_notification(notification: DesktopNotification, cx: &App) {
     #[cfg(windows)]
     {
         let _ = cx;
-
         notifications::deliver_os_notification(os_notification);
     }
 
@@ -220,9 +215,7 @@ mod tests {
             title: "   ".to_string(),
             body: "ignored".to_string(),
         };
-
         assert_eq!(format_notification_payload(&blank), None);
-
         let long_title = "测".repeat(MAX_TITLE_CHARS + 20);
         let long_body = "x".repeat(MAX_BODY_CHARS + 20);
 
@@ -233,7 +226,6 @@ mod tests {
             body: long_body,
         })
         .expect("formatted payload");
-
         assert_eq!(fmt_title.chars().count(), MAX_TITLE_CHARS);
         assert!(fmt_title.ends_with('…'));
         assert_eq!(fmt_body.chars().count(), MAX_BODY_CHARS);

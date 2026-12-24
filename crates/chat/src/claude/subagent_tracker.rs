@@ -70,7 +70,6 @@ impl ChildStreamState {
 
     pub fn reset_turn_dedup(&mut self) {
         self.current_message_id = None;
-
         self.streamed_text_by_msg.clear();
         self.streamed_thinking_by_msg.clear();
     }
@@ -124,11 +123,9 @@ impl ClaudeSubagentTracker {
         else {
             return ParentRoute::Main;
         };
-
         if self.excluded_tool_use_ids.contains(raw) || self.excluded_task_ids.contains(raw) {
             return ParentRoute::Excluded;
         }
-
         if let Some(subagent_id) = self.tool_use_to_subagent.get(raw) {
             let parent_subagent_id = self
                 .subagents
@@ -185,7 +182,6 @@ impl ClaudeSubagentTracker {
                 if self.excluded_task_ids.contains(raw) {
                     return None;
                 }
-
                 return Some(SubagentId::from(raw));
             }
         }
@@ -225,12 +221,9 @@ impl ClaudeSubagentTracker {
 
         if !self.tool_use_to_subagent.contains_key(tool_use_id) {
             let provisional = provisional_id_for_tool_use(tool_use_id);
-
             self.tool_use_to_subagent
                 .insert(tool_use_id.to_string(), provisional.clone());
-
             let entry = self.subagents.entry(provisional).or_default();
-
             entry.known = true;
 
             if let Some(parent_id) = parent_subagent_id {
@@ -252,10 +245,8 @@ impl ClaudeSubagentTracker {
 
         let resolved_parent = parent_subagent_id
             .or_else(|| self.tool_use_parent.get(tool_use_id).and_then(Clone::clone));
-
         self.tool_use_parent
             .insert(tool_use_id.to_string(), resolved_parent.clone());
-
         let obj = input.and_then(Value::as_object);
 
         let resume_id = obj
@@ -263,7 +254,6 @@ impl ClaudeSubagentTracker {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|val| !val.is_empty());
-
         let is_resume = resume_id.is_some();
 
         let description = obj
@@ -331,19 +321,15 @@ impl ClaudeSubagentTracker {
 
         self.tool_use_to_subagent
             .insert(tool_use_id.to_string(), subagent_id.clone());
-
         let entry = self.subagents.entry(subagent_id.clone()).or_default();
-
         entry.known = true;
 
         if run_in_background {
             entry.background = true;
         }
-
         if let Some(ref parent_id) = resolved_parent {
             entry.parent = Some(parent_id.clone());
         }
-
         if let Some(ref m) = model {
             entry.observed_model = Some(m.clone());
         }
@@ -424,7 +410,6 @@ impl ClaudeSubagentTracker {
 
         if is_ambient || skip_transcript {
             self.mark_excluded(task_id, tool_use_id);
-
             return TaskSystemDecision::Ignore;
         }
 
@@ -437,10 +422,8 @@ impl ClaudeSubagentTracker {
 
         if is_non_subagent_task_type(task_type) {
             self.mark_excluded(task_id, tool_use_id);
-
             return TaskSystemDecision::BackgroundTask;
         }
-
         if self.excluded_task_ids.contains(task_id) {
             return TaskSystemDecision::BackgroundTask;
         }
@@ -459,9 +442,7 @@ impl ClaudeSubagentTracker {
             .get("spawn_depth")
             .or_else(|| message.get("spawnDepth"))
             .is_some_and(|val| !val.is_null());
-
         let canonical_id = SubagentId::from(task_id);
-
         let is_known_by_tool = tool_use_id.is_some_and(|tid| {
             self.tool_use_to_subagent.contains_key(tid) && !self.excluded_tool_use_ids.contains(tid)
         });
@@ -483,7 +464,6 @@ impl ClaudeSubagentTracker {
                 && old_id != canonical_id
             {
                 self.rebind_internal(&old_id, &canonical_id);
-
                 events.push(ClientEvent::SubagentRebound {
                     from_subagent_id: old_id,
                     to_subagent_id: canonical_id.clone(),
@@ -535,7 +515,6 @@ impl ClaudeSubagentTracker {
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
-
         let status = map_claude_task_status(&raw_status, subtype);
         let is_terminal = status.is_some_and(SubagentStatus::is_terminal);
 
@@ -714,12 +693,10 @@ impl ClaudeSubagentTracker {
 
             if target_id != current_id {
                 self.rebind_internal(&current_id, &target_id);
-
                 events.push(ClientEvent::SubagentRebound {
                     from_subagent_id: current_id,
                     to_subagent_id: target_id.clone(),
                 });
-
                 current_id = target_id;
             }
         }
@@ -737,13 +714,10 @@ impl ClaudeSubagentTracker {
 
         let (stored_parent, is_bg) = {
             let entry = self.subagents.entry(current_id.clone()).or_default();
-
             entry.known = true;
-
             if is_async {
                 entry.background = true;
             }
-
             (entry.parent.clone(), entry.background)
         };
 
@@ -833,7 +807,6 @@ impl ClaudeSubagentTracker {
         }
 
         entry.observed_model = Some(model.clone());
-
         let parent_subagent_id = entry.parent.clone();
 
         Some(ClientEvent::SubagentUpserted(SubagentDelta {
@@ -846,7 +819,6 @@ impl ClaudeSubagentTracker {
 
     fn mark_excluded(&mut self, task_id: &str, tool_use_id: Option<&str>) {
         self.excluded_task_ids.insert(task_id.to_string());
-
         if let Some(tid) = tool_use_id {
             self.excluded_tool_use_ids.insert(tid.to_string());
         }
@@ -883,7 +855,6 @@ impl ClaudeSubagentTracker {
 
         if let Some(old) = self.subagents.remove(from) {
             let entry = self.subagents.entry(to.clone()).or_default();
-
             entry.known |= old.known;
             entry.background |= old.background;
 
@@ -897,7 +868,6 @@ impl ClaudeSubagentTracker {
             if entry.observed_model.is_none() {
                 entry.observed_model = old.observed_model;
             }
-
             if entry.stream.current_message_id.is_none() {
                 entry.stream.current_message_id = old.stream.current_message_id;
             }
@@ -970,7 +940,6 @@ pub fn parse_claude_subagent_jsonl(
         let Some(record) = parse_jsonl_bytes(line) else {
             return true;
         };
-
         if record.get("isMeta").and_then(Value::as_bool) == Some(true) {
             return true;
         }
@@ -1099,7 +1068,6 @@ pub fn parse_claude_subagent_jsonl(
                 if let Some(tokens) = extract_usage_total_tokens(inner.get("usage")) {
                     latest_tokens = Some(latest_tokens.map_or(tokens, |prev| prev.max(tokens)));
                 }
-
                 let Some(blocks) = inner.get("content").and_then(Value::as_array) else {
                     return true;
                 };
@@ -1123,7 +1091,6 @@ pub fn parse_claude_subagent_jsonl(
                                 && !text.is_empty()
                             {
                                 last_assistant_text = Some(text.to_string());
-
                                 events.push(TranscriptEvent::AssistantTextDelta(text.to_string()));
                             }
                         }
@@ -1145,7 +1112,6 @@ pub fn parse_claude_subagent_jsonl(
                             }
 
                             let input = obj.get("input");
-
                             tool_names_by_id.insert(tool_id.to_string(), tool_name.to_string());
 
                             events.push(TranscriptEvent::ToolCallStarted {
@@ -1256,7 +1222,6 @@ fn find_claude_subagent_jsonl(
 
             for name in &candidate_names {
                 let candidate = subagents_dir.join(name);
-
                 if candidate.is_file() {
                     return Some(candidate);
                 }
@@ -1339,7 +1304,6 @@ fn extract_usage_total_tokens(usage: Option<&Value>) -> Option<u64> {
     }
 
     let input = obj.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
-
     let cache_creation = obj
         .get("cache_creation_input_tokens")
         .and_then(Value::as_u64)
@@ -1349,12 +1313,10 @@ fn extract_usage_total_tokens(usage: Option<&Value>) -> Option<u64> {
         .get("cache_read_input_tokens")
         .and_then(Value::as_u64)
         .unwrap_or(0);
-
     let output = obj
         .get("output_tokens")
         .and_then(Value::as_u64)
         .unwrap_or(0);
-
     let sum = input
         .saturating_add(cache_creation)
         .saturating_add(cache_read)
@@ -1391,7 +1353,6 @@ fn extract_text_from_value(value: Option<&Value>) -> Option<String> {
     match value {
         Some(Value::String(text)) => {
             let trimmed = text.trim();
-
             (!trimmed.is_empty()).then(|| trimmed.to_string())
         }
         Some(Value::Array(blocks)) => {

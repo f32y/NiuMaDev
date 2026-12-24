@@ -30,7 +30,6 @@ impl TooltipView {
 
     pub fn shortcut(mut self, shortcut: impl Into<SharedString>) -> Self {
         self.shortcut = Some(shortcut.into());
-
         self
     }
 }
@@ -68,7 +67,6 @@ pub fn tooltip_text(
     label: impl Into<SharedString>,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = label.into();
-
     move |_window, cx| cx.new(|_| TooltipView::new(text.clone())).into()
 }
 
@@ -79,7 +77,6 @@ pub fn tooltip_with_shortcut(
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = label.into();
     let key = shortcut.into();
-
     move |_window, cx| {
         cx.new(|_| TooltipView::new(text.clone()).shortcut(key.clone()))
             .into()

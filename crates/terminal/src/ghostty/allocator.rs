@@ -37,7 +37,6 @@ impl CountingAllocator {
     pub(crate) fn new() -> Self {
         let bytes = Arc::new(AtomicUsize::new(0));
         let raw_ctx = Arc::into_raw(Arc::clone(&bytes));
-
         let c_allocator = Box::new(VtAllocator {
             ctx: raw_ctx.cast_mut().cast::<c_void>(),
             vtable: &raw const COUNTING_VTABLE.0,
@@ -83,11 +82,9 @@ unsafe extern "C" fn counting_alloc(
     let Some(align) = decode_zig_alignment(alignment) else {
         return ptr::null_mut();
     };
-
     if len == 0 {
         return align as *mut c_void;
     }
-
     let Ok(layout) = Layout::from_size_align(len, align) else {
         return ptr::null_mut();
     };
@@ -98,7 +95,6 @@ unsafe extern "C" fn counting_alloc(
     if !ptr.is_null() {
         // SAFETY: `ctx` points to the live `AtomicUsize` owned by `CountingAllocator`.
         let counter = unsafe { &*(ctx.cast::<AtomicUsize>()) };
-
         counter.fetch_add(len, Ordering::Relaxed);
     }
 
@@ -137,11 +133,9 @@ unsafe extern "C" fn counting_free(
     if memory.is_null() || memory_len == 0 {
         return;
     }
-
     let Some(align) = decode_zig_alignment(alignment) else {
         return;
     };
-
     let Ok(layout) = Layout::from_size_align(memory_len, align) else {
         return;
     };
@@ -153,7 +147,6 @@ unsafe extern "C" fn counting_free(
 
     // SAFETY: `ctx` points to the live `AtomicUsize` owned by `CountingAllocator`.
     let counter = unsafe { &*(ctx.cast::<AtomicUsize>()) };
-
     counter.fetch_sub(memory_len, Ordering::Relaxed);
 }
 
@@ -166,12 +159,9 @@ mod tests {
     #[test]
     fn counting_allocator_tracks_terminal_heap_and_returns_to_zero_on_drop() {
         let mut term = GhosttyTerminal::new(TerminalInitConfig::default()).expect("terminal init");
-
         let counter = term.vt_bytes_counter();
         let initial = counter.load(Ordering::Relaxed);
-
         assert!(initial > 0, "expected positive initial VT allocation");
-
         let line = "hello scrollback line 0123456789abcdefghijklmnopqrstuvwxyz\r\n";
 
         for _ in 0..500 {
@@ -179,12 +169,10 @@ mod tests {
         }
 
         let after_write = counter.load(Ordering::Relaxed);
-
         assert!(
             after_write >= initial,
             "expected VT bytes not to shrink after feeding scrollback ({after_write} vs {initial})"
         );
-
         drop(term);
 
         assert_eq!(

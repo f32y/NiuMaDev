@@ -323,9 +323,7 @@ impl ProviderQuotaService {
         config: QuotaServiceConfig,
     ) -> Self {
         let (service, runner) = Self::channel();
-
         tokio::spawn(runner.run(backend, host_events, config));
-
         service
     }
 
@@ -442,7 +440,6 @@ impl QuotaActorRunner {
             next_probe_token: 1,
             live_emit_deadline: None,
         };
-
         actor.emit_now();
         actor.event_loop(self.cmd_rx).await;
     }
@@ -462,7 +459,6 @@ impl QuotaActor {
                     let Some(msg) = maybe_msg else {
                         break;
                     };
-
                     if !self.handle_message(msg).await {
                         break;
                     }
@@ -470,7 +466,6 @@ impl QuotaActor {
 
                 () = sleep_fut => {
                     self.live_emit_deadline = None;
-
                     self.emit_now();
                 }
             }
@@ -491,7 +486,6 @@ impl QuotaActor {
                 reply,
             } => {
                 self.handle_refresh(provider_id, force, reply).await;
-
                 true
             }
             QuotaActorMsg::ProbeCompleted {
@@ -501,22 +495,18 @@ impl QuotaActor {
                 checked_at_ms,
             } => {
                 self.handle_probe_completed(provider_id, token, result, checked_at_ms);
-
                 true
             }
             QuotaActorMsg::LiveRateLimit { provider_id, event } => {
                 self.handle_live_rate_limit(provider_id, event);
-
                 true
             }
             QuotaActorMsg::SyncProviders(providers) => {
                 self.handle_sync_providers(providers);
-
                 true
             }
             QuotaActorMsg::InvalidateProvider(provider_id) => {
                 self.handle_invalidate_provider(&provider_id);
-
                 true
             }
             QuotaActorMsg::Shutdown => false,
@@ -541,7 +531,6 @@ impl QuotaActor {
 
     fn build_ordered_quotas(&self) -> Vec<ProviderQuotaSnapshot> {
         let now_ms_val = now_ms();
-
         let mut out = Vec::new();
 
         for provider in &self.providers {
@@ -565,7 +554,6 @@ impl QuotaActor {
 
     fn emit_now(&mut self) {
         self.live_emit_deadline = None;
-
         let next = self.build_ordered_quotas();
 
         if *self.snapshots_tx.borrow() == next {
@@ -573,7 +561,6 @@ impl QuotaActor {
         }
 
         self.snapshots_tx.send_replace(next.clone());
-
         self.host_events.emit(HostEvent::ProviderQuotas(next));
     }
 
@@ -581,10 +568,8 @@ impl QuotaActor {
         if self.live_emit_deadline.is_some() {
             return;
         }
-
         if self.config.live_coalesce_ms == 0 {
             self.emit_now();
-
             return;
         }
 
@@ -624,7 +609,6 @@ impl QuotaActor {
                 if state_changed {
                     self.emit_now();
                 }
-
                 if let Some(tx) = reply {
                     let _ = tx.send(Ok(self.build_ordered_quotas()));
                 }
@@ -642,7 +626,6 @@ impl QuotaActor {
         };
 
         let now_ms_val = now_ms();
-
         let mut waiting_ids = HashSet::new();
 
         for provider in targets {
@@ -652,7 +635,6 @@ impl QuotaActor {
                 .is_some_and(|s| s.active_probe.is_some())
             {
                 waiting_ids.insert(provider.id);
-
                 continue;
             }
 
@@ -680,7 +662,6 @@ impl QuotaActor {
                 if cached.status == ProviderQuotaStatus::Ok && within_ttl {
                     continue;
                 }
-
                 if cached.status == ProviderQuotaStatus::Unavailable
                     && cached.unavailable_reason
                         != Some(ProviderQuotaUnavailableReason::ProbeFailed)
@@ -688,7 +669,6 @@ impl QuotaActor {
                 {
                     continue;
                 }
-
                 if cached
                     .retry_at_ms
                     .is_some_and(|retry_at| now_ms_val < retry_at)
@@ -722,11 +702,8 @@ impl QuotaActor {
             };
 
             state_changed = true;
-
             let token = self.next_probe_token;
-
             self.next_probe_token = self.next_probe_token.wrapping_add(1);
-
             let provider_id = provider.id.clone();
             let provider_id_for_task = provider_id.clone();
             let backend = Arc::clone(&self.backend);
@@ -735,7 +712,6 @@ impl QuotaActor {
 
             let handle = tokio::spawn(async move {
                 let checked_at = now_ms();
-
                 let result = backend
                     .probe_provider(provider, checked_at, probe_timeout)
                     .await;
@@ -749,10 +725,8 @@ impl QuotaActor {
             });
 
             let state = self.provider_states.entry(provider_id.clone()).or_default();
-
             state.snapshot = Some(fetching_snapshot);
             state.active_probe = Some(ActiveProbe { token, handle });
-
             waiting_ids.insert(provider_id);
         }
 
@@ -788,7 +762,6 @@ impl QuotaActor {
         if !is_current {
             return;
         }
-
         if let Some(state) = self.provider_states.get_mut(&provider_id) {
             state.active_probe = None;
         }
@@ -805,11 +778,9 @@ impl QuotaActor {
             match result {
                 Ok(outcome) => {
                     state.failure_streak = 0;
-
                     if let Some(scoped) = outcome.claude_scoped_names {
                         state.claude_scoped_names = Some(scoped);
                     }
-
                     state.snapshot = Some(outcome.snapshot);
                 }
                 Err(error) => {
@@ -825,7 +796,6 @@ impl QuotaActor {
                     let retain = cached.is_some_and(ProviderQuotaSnapshot::has_display_data);
                     let next_streak = state.failure_streak + 1;
                     let backoff_idx = (next_streak - 1).min(ERROR_BACKOFF_STEPS_MS.len() - 1);
-
                     let retry_at_ms =
                         checked_at_ms.saturating_add(ERROR_BACKOFF_STEPS_MS[backoff_idx]);
 
@@ -898,7 +868,6 @@ impl QuotaActor {
 
         if !ready_replies.is_empty() {
             let snapshot = self.build_ordered_quotas();
-
             for reply in ready_replies {
                 let _ = reply.send(Ok(snapshot.clone()));
             }
@@ -909,7 +878,6 @@ impl QuotaActor {
         let Some(provider) = self.providers.iter().find(|p| p.id == provider_id) else {
             return;
         };
-
         if !provider.enabled || !is_subscription_quota_provider(provider) {
             return;
         }
@@ -928,7 +896,6 @@ impl QuotaActor {
                     .get(&provider_id)
                     .and_then(|s| s.claude_scoped_names.clone())
                     .unwrap_or_default();
-
                 let updates = normalize_claude_rate_limit_event(&rate_limit_info, &scoped);
 
                 if updates.is_empty() {
@@ -939,7 +906,6 @@ impl QuotaActor {
                     .provider_states
                     .get(&provider_id)
                     .and_then(|s| s.snapshot.as_ref());
-
                 let prev_windows = previous.map(|p| p.windows.as_slice()).unwrap_or(&[]);
                 let (merged_windows, windows_changed) = merge_quota_windows(prev_windows, &updates);
                 let (acct_plan, acct_email) = extract_claude_account_meta(account.as_ref());
@@ -961,7 +927,6 @@ impl QuotaActor {
                 let reached_exhaustion = updates.iter().any(|w| w.used_percent >= 100.0);
                 let extra_usage = previous.and_then(|p| p.extra_usage.clone());
                 let state = self.provider_states.entry(provider_id.clone()).or_default();
-
                 state.failure_streak = 0;
 
                 state.snapshot = Some(ProviderQuotaSnapshot {
@@ -1004,9 +969,7 @@ impl QuotaActor {
                     .provider_states
                     .get(&provider_id)
                     .and_then(|s| s.snapshot.as_ref());
-
                 let prev_windows = previous.map(|p| p.windows.as_slice()).unwrap_or(&[]);
-
                 let (merged_windows, windows_changed) =
                     merge_quota_windows(prev_windows, &normalized.windows);
 
@@ -1016,23 +979,19 @@ impl QuotaActor {
                 };
 
                 let (acct_plan, acct_email) = extract_codex_account_meta(account.as_ref());
-
                 let next_plan = normalized
                     .plan_type
                     .or(acct_plan)
                     .or_else(|| previous.and_then(|p| p.plan_type.clone()));
-
                 let next_email = acct_email.or_else(|| previous.and_then(|p| p.email.clone()));
 
                 let extra_changed = previous.map(|p| &p.extra_usage) != Some(&next_extra);
-
                 let has_data = !merged_windows.is_empty()
                     || next_extra.as_ref().is_some_and(QuotaExtraUsage::is_enabled);
 
                 if !has_data {
                     return;
                 }
-
                 if !windows_changed
                     && !extra_changed
                     && previous.is_some_and(|p| {
@@ -1048,7 +1007,6 @@ impl QuotaActor {
                 let was_ok = previous.is_some_and(|p| p.status == ProviderQuotaStatus::Ok);
                 let reached_exhaustion = normalized.windows.iter().any(|w| w.used_percent >= 100.0);
                 let state = self.provider_states.entry(provider_id.clone()).or_default();
-
                 state.failure_streak = 0;
 
                 state.snapshot = Some(ProviderQuotaSnapshot {
@@ -1080,7 +1038,6 @@ impl QuotaActor {
         let Some(removed) = self.provider_states.remove(provider_id) else {
             return;
         };
-
         if let Some(active) = removed.active_probe {
             active.handle.abort();
         }
@@ -1109,11 +1066,8 @@ impl QuotaActor {
                 .map(|p| &p.id));
 
         self.providers = providers;
-
         let tracked_ids: Vec<ProviderId> = self.provider_states.keys().cloned().collect();
-
         let mut removed_ids = Vec::new();
-
         let now_ms_val = now_ms();
 
         for existing_id in tracked_ids {
@@ -1131,7 +1085,6 @@ impl QuotaActor {
                     }
 
                     removed_ids.push(existing_id);
-
                     list_changed = true;
                 }
                 Some(current) if !current.enabled => {
@@ -1139,7 +1092,6 @@ impl QuotaActor {
                         if let Some(active) = state.active_probe.take() {
                             active.handle.abort();
                         }
-
                         if !is_disabled_snapshot(state.snapshot.as_ref()) {
                             state.snapshot = Some(Self::make_idle_snapshot(current, now_ms_val));
                             list_changed = true;

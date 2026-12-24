@@ -37,7 +37,6 @@ pub fn resolve_background_task_log_path(
 
         if let Some(cwd) = task.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let joined = Path::new(cwd).join(&normalized);
-
             if joined.is_file() {
                 return Some(joined);
             }
@@ -139,7 +138,6 @@ pub fn load_background_task_output_blocking(
     external_chat_id: Option<&str>,
 ) -> BackgroundTaskOutputSnapshot {
     let streaming = task.status.is_active();
-
     let mut truncated = false;
     let mut chunks = Vec::new();
 
@@ -148,9 +146,7 @@ pub fn load_background_task_output_blocking(
     {
         let slice = if raw_bytes.len() > MAX_BG_TASK_LOG_BYTES {
             truncated = true;
-
             let start = raw_bytes.len() - MAX_BG_TASK_LOG_BYTES;
-
             let mut offset = start;
 
             while offset < raw_bytes.len() && raw_bytes[offset] != b'\n' {

@@ -55,7 +55,6 @@ impl ShimmerText {
 
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
-
         self
     }
 
@@ -63,26 +62,22 @@ impl ShimmerText {
     /// overflowing text with a trailing ellipsis (`…`).
     pub fn truncate(mut self) -> Self {
         self.truncate = true;
-
         self
     }
 
     pub fn font_size(mut self, font_size: Pixels) -> Self {
         self.font_size = font_size;
-
         self
     }
 
     pub fn font_weight(mut self, weight: FontWeight) -> Self {
         self.font_weight = weight;
-
         self
     }
 
     pub fn colors(mut self, base: Hsla, highlight: Hsla) -> Self {
         self.base_color = Some(base);
         self.highlight_color = Some(highlight);
-
         self
     }
 }
@@ -109,12 +104,10 @@ fn sanitize_single_line(text: SharedString) -> SharedString {
         if ch.is_whitespace() {
             if !last_was_space {
                 output.push(' ');
-
                 last_was_space = true;
             }
         } else {
             output.push(ch);
-
             last_was_space = false;
         }
     }
@@ -132,7 +125,6 @@ impl RenderOnce for ShimmerText {
         let font_weight = self.font_weight;
 
         let animate = self.active && !text.is_empty() && !cx.reduce_motion();
-
         let mut root = div().debug_selector(|| "shimmer-text".to_string());
 
         if self.truncate {
@@ -202,12 +194,9 @@ impl Element for ShimmerLineElement {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let text_style = window.text_style();
         let rem_size = window.rem_size();
-
         let mut font = text_style.font();
-
         font.weight = self.font_weight;
         font.features = TABULAR_FEATURES.clone();
-
         let text = self.text.clone();
         let font_size = self.font_size;
         let base_color = self.base_color;
@@ -247,7 +236,6 @@ impl Element for ShimmerLineElement {
                     && cache.font == font
                 {
                     let res = (Arc::clone(&cache.layout), cache.line_height);
-
                     return (res, cache);
                 }
 
@@ -285,7 +273,6 @@ impl Element for ShimmerLineElement {
         };
 
         let layout_id = window.request_layout(style, [], cx);
-
         (layout_id, (layout, line_height, font))
     }
 
@@ -322,7 +309,6 @@ impl Element for ShimmerLineElement {
                 .text_system()
                 .line_wrapper(font.clone(), self.font_size)
                 .truncate_line(self.text.clone(), avail, "…", &base_run, TruncateFrom::End);
-
             let truncated_len = truncated_text.len();
 
             if truncated_len == 0 {
@@ -354,7 +340,6 @@ impl Element for ShimmerLineElement {
                             && (cached.max_width - avail).abs() < px(0.5)
                         {
                             let res = (Arc::clone(&cached.layout), cached.text_len);
-
                             return (Some(res), cache);
                         }
 
@@ -479,7 +464,6 @@ mod tests {
     impl Render for ShimmerHost {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             self.renders.set(self.renders.get() + 1);
-
             div().child(ShimmerText::new("test-shimmer", "Working for 12s").active(self.active))
         }
     }
@@ -575,26 +559,20 @@ mod tests {
         cx.update(|cx| {
             Theme::init(cx, gpui::WindowAppearance::Dark);
         });
-
         let renders = Rc::new(Cell::new(0));
         let renders_for_view = Rc::clone(&renders);
-
         let (_view, visual_cx) = cx.add_window_view(move |_window, _cx| ShimmerHost {
             renders: renders_for_view,
             active: true,
         });
-
         visual_cx.run_until_parked();
-
         let renders_after_mount = renders.get();
 
         // Advancing time for several shimmer frames must not trigger Rust view re-renders.
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(500));
-
         visual_cx.run_until_parked();
-
         assert_eq!(renders.get(), renders_after_mount);
     }
 
@@ -607,17 +585,13 @@ mod tests {
         });
 
         let (_view, visual_cx) = cx.add_window_view(|_window, _cx| MultilineShimmerHost);
-
         visual_cx.run_until_parked();
-
         let line_one = visual_cx
             .debug_bounds("shimmer-line-one")
             .expect("line-one bounds");
-
         let multiline = visual_cx
             .debug_bounds("shimmer-multiline")
             .expect("multiline bounds");
-
         let singleline = visual_cx
             .debug_bounds("shimmer-singleline")
             .expect("singleline bounds");
@@ -651,17 +625,14 @@ mod tests {
         });
 
         let (_view, visual_cx) = cx.add_window_view(|_window, _cx| NarrowTruncateShimmerHost);
-
         visual_cx.run_until_parked();
 
         let row = visual_cx
             .debug_bounds("shimmer-narrow-row")
             .expect("narrow row bounds");
-
         let shimmer = visual_cx
             .debug_bounds("shimmer-text")
             .expect("truncated shimmer bounds");
-
         let sibling = visual_cx
             .debug_bounds("shimmer-narrow-sibling")
             .expect("sibling bounds");

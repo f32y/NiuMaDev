@@ -36,12 +36,10 @@ fn setup_pane<'a>(
     TerminalSession,
 ) {
     cx.background_executor.allow_parking();
-
     cx.update(|cx| {
         nmd_ui::init(cx, WindowAppearance::Dark);
         bind_terminal_keys(cx);
     });
-
     let (pty, controller) = MockPty::pair();
     let (wake_hook, wake_signal, wake_rx) = create_wake_hook();
 
@@ -57,10 +55,8 @@ fn setup_pane<'a>(
         wake: Some(wake_hook),
         ..SessionConfig::default()
     };
-
     let (session, events) =
         TerminalSession::from_pty(rt.handle(), pty, session_cfg).expect("mock terminal session");
-
     let session_clone = session.clone();
 
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
@@ -74,7 +70,6 @@ fn setup_pane<'a>(
             cx,
         )
     });
-
     visual_cx.run_until_parked();
 
     (pane, visual_cx, controller, session)
@@ -89,16 +84,13 @@ fn wait_until(
 
     while Instant::now() < deadline {
         visual_cx.run_until_parked();
-
         if condition(visual_cx) {
             return;
         }
-
         sleep(Duration::from_millis(10));
     }
 
     visual_cx.run_until_parked();
-
     assert!(condition(visual_cx), "timed out waiting for terminal state");
 }
 
@@ -111,11 +103,8 @@ fn ime_commit_bounds_and_selected_range_follow_cursor_and_bottom_slack(cx: &mut 
         command_blocks: false,
         ..TerminalConfig::default()
     };
-
     let (pane, visual_cx, controller, session) = setup_pane(cx, &rt, config, false);
-
     controller.push_output(b"prompt> ");
-
     wait_until(visual_cx, Duration::from_secs(3), |_vcx| {
         session.latest_frame().plain_text().contains("prompt>")
     });
@@ -125,10 +114,8 @@ fn ime_commit_bounds_and_selected_range_follow_cursor_and_bottom_slack(cx: &mut 
             let selected = pane
                 .selected_text_range(false, window, cx)
                 .expect("Windows IME requires Some(0..0) from selected_text_range");
-
             assert_eq!(selected.range, 0..0);
             assert!(!selected.reversed);
-
             let cursor_bounds = pane
                 .bounds_for_range(0..0, window.bounds(), window, cx)
                 .expect("cursor bounds should be available after paint");
@@ -153,9 +140,7 @@ fn ime_commit_bounds_and_selected_range_follow_cursor_and_bottom_slack(cx: &mut 
     visual_cx.update(|_window, cx| {
         pane.update(cx, |pane, cx| {
             let mut next = pane.config().clone();
-
             next.prompt_position = TerminalPromptPosition::Top;
-
             pane.set_config(next, cx);
         });
     });
@@ -185,7 +170,6 @@ fn ime_commit_bounds_and_selected_range_follow_cursor_and_bottom_slack(cx: &mut 
     });
 
     session.shutdown();
-
     drop(rt);
 }
 
@@ -198,16 +182,13 @@ fn selection_supports_soft_wrap_unwrap_and_rectangular_block_copy(cx: &mut TestA
         command_blocks: false,
         ..TerminalConfig::default()
     };
-
     let (pane, visual_cx, controller, session) = setup_pane(cx, &rt, config, false);
 
     // Wait for initial resize from GPUI layout before writing predictable rows.
     wait_until(visual_cx, Duration::from_secs(2), |vcx| {
         vcx.read(|cx| pane.read(cx).cursor_ime_bounds().is_some())
     });
-
     controller.push_output(b"abcdef\r\n123456\r\nABCDEF");
-
     wait_until(visual_cx, Duration::from_secs(3), |_vcx| {
         session.latest_frame().plain_text().contains("ABCDEF")
     });
@@ -216,13 +197,11 @@ fn selection_supports_soft_wrap_unwrap_and_rectangular_block_copy(cx: &mut TestA
     visual_cx.update(|_window, cx| {
         pane.update(cx, |pane, cx| {
             pane.select_all(cx);
-
             assert!(pane.copy_selection_or_screen(cx));
         });
     });
 
     let selected = visual_cx.read(|cx| pane.read(cx).extract_selected_text().unwrap_or_default());
-
     assert!(
         selected.contains("abcdef\n123456\nABCDEF"),
         "got: {selected:?}"
@@ -239,18 +218,13 @@ fn selection_supports_soft_wrap_unwrap_and_rectangular_block_copy(cx: &mut TestA
 
     let start_pt = point(px(col0_x + 1.5 * cell_w), px(row0_y));
     let end_pt = point(px(col0_x + 3.5 * cell_w), px(row0_y + 2.0 * cell_h));
-
     visual_cx.simulate_mouse_down(start_pt, MouseButton::Left, Modifiers::alt());
     visual_cx.simulate_mouse_move(end_pt, Some(MouseButton::Left), Modifiers::alt());
     visual_cx.simulate_mouse_up(end_pt, MouseButton::Left, Modifiers::alt());
     visual_cx.run_until_parked();
-
     let rect_text = visual_cx.read(|cx| pane.read(cx).extract_selected_text().unwrap_or_default());
-
     assert_eq!(rect_text, "bcd\n234\nBCD");
-
     session.shutdown();
-
     drop(rt);
 }
 
@@ -259,21 +233,17 @@ fn windows_key_guards_block_ime_dup_and_pass_system_chords_while_tab_reaches_pty
     cx: &mut TestAppContext,
 ) {
     let rt = build_runtime();
-
     let config = TerminalConfig {
         command_blocks: false,
         ..TerminalConfig::default()
     };
-
     let (pane, visual_cx, controller, session) = setup_pane(cx, &rt, config, false);
 
     // Focus the terminal pane.
     visual_cx.update(|window, cx| {
         let focus = pane.read(cx).focus_handle(cx);
-
         window.focus(&focus, cx);
     });
-
     visual_cx.run_until_parked();
 
     // 1. KeyDown with prefer_character_input = true must not write to PTY.
@@ -316,7 +286,6 @@ fn windows_key_guards_block_ime_dup_and_pass_system_chords_while_tab_reaches_pty
     }
 
     sleep(Duration::from_millis(60));
-
     assert!(
         controller.written_input().is_empty(),
         "guarded key events must not send bytes to the PTY"
@@ -325,21 +294,17 @@ fn windows_key_guards_block_ime_dup_and_pass_system_chords_while_tab_reaches_pty
     // 3. Tab sends 0x09 to the PTY and keeps focus inside the terminal pane.
     visual_cx.simulate_keystrokes("tab");
     visual_cx.run_until_parked();
-
     wait_until(visual_cx, Duration::from_secs(2), |_| {
         controller.written_input().contains(&b'\t')
     });
-
     let still_focused =
         visual_cx.update(|window, cx| pane.read(cx).focus_handle(cx).is_focused(window));
-
     assert!(
         still_focused,
         "Tab must not move focus away from TerminalPane"
     );
 
     session.shutdown();
-
     drop(rt);
 }
 
@@ -352,7 +317,6 @@ fn find_bar_searches_across_frozen_command_blocks_and_live_viewport(cx: &mut Tes
         command_blocks: true,
         ..TerminalConfig::default()
     };
-
     let (pane, visual_cx, controller, session) = setup_pane(cx, &rt, config, true);
 
     // First OSC 133 cycle establishes shell boundary trust; second cycle freezes a block,
@@ -378,11 +342,9 @@ fn find_bar_searches_across_frozen_command_blocks_and_live_viewport(cx: &mut Tes
 
     let (has_frozen, has_live, total) = visual_cx.read(|cx| {
         let matches = pane.read(cx).find_matches();
-
         let has_frozen = matches
             .iter()
             .any(|m| matches!(m.location, SearchMatchLocation::FrozenBlock { .. }));
-
         let has_live = matches
             .iter()
             .any(|m| matches!(m.location, SearchMatchLocation::LiveViewport { .. }));
@@ -396,21 +358,17 @@ fn find_bar_searches_across_frozen_command_blocks_and_live_viewport(cx: &mut Tes
     );
     assert!(has_frozen, "expected match inside frozen command block");
     assert!(has_live, "expected match inside live viewport");
-
     session.shutdown();
-
     drop(rt);
 }
 
 #[gpui::test]
 fn kitty_image_release_queue_drains_cleanly_via_window_drop_image(cx: &mut TestAppContext) {
     let rt = build_runtime();
-
     let config = TerminalConfig {
         command_blocks: false,
         ..TerminalConfig::default()
     };
-
     let (pane, visual_cx, controller, session) = setup_pane(cx, &rt, config, false);
 
     // Transmit a 1x1 RGBA Kitty image (id 42) and wait for it to paint & upload.
@@ -430,11 +388,9 @@ fn kitty_image_release_queue_drains_cleanly_via_window_drop_image(cx: &mut TestA
     // Delete all Kitty images; dropping the uploaded `ImageGeneration` pushes to `ReleaseQueue`,
     // which the detached window task drains through `window.drop_image` with zero leaks.
     controller.push_output(b"\x1b_Ga=d,d=A\x1b\\");
-
     wait_until(visual_cx, Duration::from_secs(3), |_vcx| {
         session.latest_frame().placements.is_empty()
     });
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -444,7 +400,6 @@ fn kitty_image_release_queue_drains_cleanly_via_window_drop_image(cx: &mut TestA
     );
 
     session.shutdown();
-
     drop(rt);
 }
 
@@ -459,7 +414,6 @@ fn block_mode_scrolling_up_during_continuous_output_shows_live_scrollback_not_pr
         command_blocks: true,
         ..TerminalConfig::default()
     };
-
     let (pane, visual_cx, controller, session) = setup_pane(cx, &rt, config, true);
 
     // Wait for initial layout resize so PTY row count is settled.
@@ -483,14 +437,12 @@ fn block_mode_scrolling_up_during_continuous_output_shows_live_scrollback_not_pr
 
     wait_until(visual_cx, Duration::from_secs(3), |_vcx| {
         let f = session.latest_frame();
-
         session.block_snapshot().entries().len() == 1
             && f.plain_text().contains("stream-line-199")
             && f.live_scrollback_rows() > 0
     });
 
     let initial_sb = session.latest_frame().live_scrollback_rows();
-
     assert!(
         initial_sb >= 100,
         "expected substantial live scrollback for 200 lines, got {initial_sb}"
@@ -499,7 +451,6 @@ fn block_mode_scrolling_up_during_continuous_output_shows_live_scrollback_not_pr
     // Scroll UP by ~2 screens inside the terminal pane while the command is still running.
     let pane_center = visual_cx.update(|window, _| {
         let b = window.bounds();
-
         point(
             b.origin.x + b.size.width * 0.5,
             b.origin.y + b.size.height * 0.5,
@@ -523,7 +474,6 @@ fn block_mode_scrolling_up_during_continuous_output_shows_live_scrollback_not_pr
     // instead of jumping straight into the previous frozen block.
     wait_until(visual_cx, Duration::from_secs(3), |_vcx| {
         let f = session.latest_frame();
-
         f.live_scrollback.start_row < initial_sb.saturating_sub(64)
     });
 
@@ -538,7 +488,6 @@ fn block_mode_scrolling_up_during_continuous_output_shows_live_scrollback_not_pr
     // Even simpler and deterministic: drag-select across the middle of the viewport.
     let drag_start = point(px(16.0), pane_center.y);
     let drag_end = point(px(260.0), pane_center.y + px(32.0));
-
     visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::default());
     visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::default());
     visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::default());
@@ -562,14 +511,11 @@ fn block_mode_scrolling_up_during_continuous_output_shows_live_scrollback_not_pr
     // Finish the running command and verify live scrollback resets cleanly to 0 while the full
     // 200-line output freezes into block 1.
     controller.push_output(b"\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
-
     wait_until(visual_cx, Duration::from_secs(3), |_vcx| {
         session.block_snapshot().entries().len() == 2
             && session.latest_frame().live_scrollback_rows() == 0
     });
-
     session.shutdown();
-
     drop(rt);
 }
 
@@ -582,9 +528,7 @@ fn block_action_pill_is_hidden_on_hover_and_toggles_on_click(cx: &mut TestAppCon
         command_blocks: true,
         ..TerminalConfig::default()
     };
-
     let (pane, visual_cx, controller, session) = setup_pane(cx, &rt, config, true);
-
     wait_until(visual_cx, Duration::from_secs(2), |vcx| {
         vcx.read(|cx| pane.read(cx).cursor_ime_bounds().is_some())
     });
@@ -601,7 +545,6 @@ fn block_action_pill_is_hidden_on_hover_and_toggles_on_click(cx: &mut TestAppCon
         session.block_snapshot().entries().len() == 2
             && session.latest_frame().plain_text().contains("live-prompt")
     });
-
     let blocks = session.block_snapshot();
     let first_id = blocks.entries()[0].handle.id();
     let second_id = blocks.entries()[1].handle.id();
@@ -617,14 +560,12 @@ fn block_action_pill_is_hidden_on_hover_and_toggles_on_click(cx: &mut TestAppCon
     // Hidden by default, and hovering over a frozen block keeps it hidden.
     visual_cx.simulate_mouse_move(block0_pt, None, Modifiers::default());
     visual_cx.run_until_parked();
-
     assert_eq!(visual_cx.read(|cx| pane.read(cx).active_block_id()), None);
 
     // Single click on block 0 shows its quick-action bar.
     visual_cx.simulate_mouse_down(block0_pt, MouseButton::Left, Modifiers::default());
     visual_cx.simulate_mouse_up(block0_pt, MouseButton::Left, Modifiers::default());
     visual_cx.run_until_parked();
-
     assert_eq!(
         visual_cx.read(|cx| pane.read(cx).active_block_id()),
         Some(first_id)
@@ -634,14 +575,12 @@ fn block_action_pill_is_hidden_on_hover_and_toggles_on_click(cx: &mut TestAppCon
     visual_cx.simulate_mouse_down(block0_pt, MouseButton::Left, Modifiers::default());
     visual_cx.simulate_mouse_up(block0_pt, MouseButton::Left, Modifiers::default());
     visual_cx.run_until_parked();
-
     assert_eq!(visual_cx.read(|cx| pane.read(cx).active_block_id()), None);
 
     // Clicking block 0 then clicking block 1 switches active bar to block 1.
     visual_cx.simulate_mouse_down(block0_pt, MouseButton::Left, Modifiers::default());
     visual_cx.simulate_mouse_up(block0_pt, MouseButton::Left, Modifiers::default());
     visual_cx.run_until_parked();
-
     assert_eq!(
         visual_cx.read(|cx| pane.read(cx).active_block_id()),
         Some(first_id)
@@ -650,7 +589,6 @@ fn block_action_pill_is_hidden_on_hover_and_toggles_on_click(cx: &mut TestAppCon
     visual_cx.simulate_mouse_down(block1_pt, MouseButton::Left, Modifiers::default());
     visual_cx.simulate_mouse_up(block1_pt, MouseButton::Left, Modifiers::default());
     visual_cx.run_until_parked();
-
     assert_eq!(
         visual_cx.read(|cx| pane.read(cx).active_block_id()),
         Some(second_id)
@@ -660,21 +598,16 @@ fn block_action_pill_is_hidden_on_hover_and_toggles_on_click(cx: &mut TestAppCon
     visual_cx.simulate_mouse_down(live_pt, MouseButton::Left, Modifiers::default());
     visual_cx.simulate_mouse_up(live_pt, MouseButton::Left, Modifiers::default());
     visual_cx.run_until_parked();
-
     assert_eq!(visual_cx.read(|cx| pane.read(cx).active_block_id()), None);
 
     // Drag-selecting text on block 0 does not open its quick-action bar.
     let drag_end = point(px(120.0), block0_pt.y);
-
     visual_cx.simulate_mouse_down(block0_pt, MouseButton::Left, Modifiers::default());
     visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::default());
     visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::default());
     visual_cx.run_until_parked();
-
     assert_eq!(visual_cx.read(|cx| pane.read(cx).active_block_id()), None);
-
     session.shutdown();
-
     drop(rt);
 }
 
@@ -687,9 +620,7 @@ fn frozen_block_rows_populate_async_and_paste_command_reaches_pty(cx: &mut TestA
         command_blocks: true,
         ..TerminalConfig::default()
     };
-
     let (pane, visual_cx, controller, session) = setup_pane(cx, &rt, config, true);
-
     wait_until(visual_cx, Duration::from_secs(2), |vcx| {
         vcx.read(|cx| pane.read(cx).cursor_ime_bounds().is_some())
     });
@@ -717,13 +648,10 @@ fn frozen_block_rows_populate_async_and_paste_command_reaches_pty(cx: &mut TestA
         pane.read(cx)
             .paste_command_without_executing("echo one\necho two\n");
     });
-
     wait_until(visual_cx, Duration::from_secs(3), |_vcx| {
         controller.written_input() == b"echo one; echo two"
     });
-
     session.shutdown();
-
     drop(rt);
 }
 
@@ -736,9 +664,7 @@ fn screen_copy_without_selection_offloads_tall_viewports_to_background(cx: &mut 
         command_blocks: false,
         ..TerminalConfig::default()
     };
-
     let (pane, visual_cx, controller, session) = setup_pane(cx, &rt, config, false);
-
     wait_until(visual_cx, Duration::from_secs(2), |vcx| {
         vcx.read(|cx| pane.read(cx).cursor_ime_bounds().is_some())
     });
@@ -752,18 +678,14 @@ fn screen_copy_without_selection_offloads_tall_viewports_to_background(cx: &mut 
     });
 
     controller.push_output(b"tall-screen-top\r\ntall-screen-bottom");
-
     wait_until(visual_cx, Duration::from_secs(3), |_vcx| {
         let frame = session.latest_frame();
-
         frame.rows_data.len() > 64 && frame.plain_text().contains("tall-screen-bottom")
     });
 
     visual_cx.update(|_window, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string("sentinel".to_string()));
-
         let copied = pane.update(cx, |pane, cx| pane.copy_selection_or_screen(cx));
-
         assert!(copied);
         // The tall screen copy runs on the background executor, so the clipboard stays untouched
         // until background tasks complete.
@@ -786,6 +708,5 @@ fn screen_copy_without_selection_offloads_tall_viewports_to_background(cx: &mut 
     });
 
     session.shutdown();
-
     drop(rt);
 }

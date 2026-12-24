@@ -50,13 +50,10 @@ impl AnimationClock {
     /// Deterministic cycle progress calculation for `elapsed` and `period` (in `[0.0, 1.0)`).
     pub fn cycle_phase_at(elapsed: Duration, period: Duration) -> f32 {
         let period_secs = period.as_secs_f64();
-
         if period_secs <= f64::EPSILON {
             return 0.0;
         }
-
         let phase = (elapsed.as_secs_f64() % period_secs) / period_secs;
-
         (phase as f32).clamp(0.0, 1.0)
     }
 
@@ -73,7 +70,6 @@ impl AnimationClock {
         let elapsed_nanos = GLOBAL_ANIMATION_EPOCH.elapsed().as_nanos();
         let remainder = elapsed_nanos % interval_nanos;
         let remaining = interval_nanos - remainder;
-
         Duration::from_nanos(remaining.min(u64::MAX as u128) as u64)
     }
 
@@ -93,7 +89,6 @@ impl AnimationClock {
 pub fn dot_spinner_geometry(size_px: f32) -> (f32, f32) {
     let dot = (size_px / 4.0).round().max(3.0);
     let gap = (size_px / 8.0).round().max(2.0);
-
     (dot, gap)
 }
 
@@ -107,13 +102,11 @@ pub fn compute_dot_spinner_opacities(global_phase: f32) -> [f32; 4] {
 
         if local <= DOT_PEAK_FRACTION {
             let t = AnimationClock::ease_in_out(local / DOT_PEAK_FRACTION);
-
             DOT_MIN_OPACITY + (DOT_MAX_OPACITY - DOT_MIN_OPACITY) * t
         } else {
             let t = AnimationClock::ease_in_out(
                 (local - DOT_PEAK_FRACTION) / (1.0 - DOT_PEAK_FRACTION),
             );
-
             DOT_MAX_OPACITY - (DOT_MAX_OPACITY - DOT_MIN_OPACITY) * t
         }
     })
@@ -142,19 +135,16 @@ impl DotPulseSpinner {
 
     pub fn size(mut self, size: Pixels) -> Self {
         self.size = size;
-
         self
     }
 
     pub fn color(mut self, color: Hsla) -> Self {
         self.color = Some(color);
-
         self
     }
 
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
-
         self
     }
 }
@@ -223,13 +213,10 @@ fn render_dot_grid(
         |_bounds, _window, _cx| {},
         move |bounds, _, window, _cx| {
             let grid_extent = dot_px * 2.0 + gap_px;
-
             let origin_x =
                 f32::from(bounds.left()) + (f32::from(bounds.size.width) - grid_extent) * 0.5;
-
             let origin_y =
                 f32::from(bounds.top()) + (f32::from(bounds.size.height) - grid_extent) * 0.5;
-
             let step = dot_px + gap_px;
             let radius = gpui::Corners::all(px(dot_px * 0.5));
             let dot_size = gpui::size(px(dot_px), px(dot_px));
@@ -277,19 +264,16 @@ impl PromptCaretIndicator {
 
     pub fn size(mut self, size: Pixels) -> Self {
         self.size = size;
-
         self
     }
 
     pub fn color(mut self, color: Hsla) -> Self {
         self.color = Some(color);
-
         self
     }
 
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
-
         self
     }
 }
@@ -299,12 +283,10 @@ impl RenderOnce for PromptCaretIndicator {
         let color = self.color.unwrap_or(cx.theme().fg_secondary);
         let icon_size = self.size;
         let animate = self.active && !cx.reduce_motion();
-
         let chevron = svg()
             .path(PRIMITIVE_TERMINAL_CHEVRON_SVG)
             .size(icon_size)
             .text_color(color);
-
         let mut caret = svg()
             .path(PRIMITIVE_TERMINAL_CARET_SVG)
             .size(icon_size)
@@ -354,19 +336,16 @@ impl UnreadPingDot {
 
     pub fn size(mut self, size: Pixels) -> Self {
         self.size = size;
-
         self
     }
 
     pub fn color(mut self, color: Hsla) -> Self {
         self.color = Some(color);
-
         self
     }
 
     pub fn animate(mut self, animate: bool) -> Self {
         self.animate = animate;
-
         self
     }
 }
@@ -452,7 +431,6 @@ mod tests {
                 .enumerate()
                 .max_by(|a, b| a.1.total_cmp(&b.1))
                 .expect("four dots");
-
             assert_eq!(max_idx, expected_idx, "peak mismatch at phase={phase}");
             assert!(
                 (max_val - 1.0).abs() < 1e-4,
@@ -486,7 +464,6 @@ mod tests {
     #[test]
     fn animation_clock_wraps_cleanly() {
         let period = Duration::from_millis(1_400);
-
         assert!(
             (AnimationClock::cycle_phase_at(Duration::from_millis(0), period) - 0.0).abs() < 1e-5
         );

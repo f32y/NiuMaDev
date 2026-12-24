@@ -178,37 +178,31 @@ impl Button {
 
     pub fn warning(mut self) -> Self {
         self.common.variant = ButtonVariant::Warning;
-
         self
     }
 
     pub fn danger(mut self) -> Self {
         self.common.variant = ButtonVariant::Danger;
-
         self
     }
 
     pub fn rounded_rect(mut self) -> Self {
         self.pill = false;
-
         self
     }
 
     pub fn icon(mut self, icon: IconName) -> Self {
         self.leading_icon = Some(icon);
-
         self
     }
 
     pub fn trailing_icon(mut self, icon: IconName) -> Self {
         self.trailing_icon = Some(icon);
-
         self
     }
 
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
-
         self
     }
 }
@@ -288,7 +282,6 @@ impl IconButton {
 
     pub fn rounded_full(mut self) -> Self {
         self.rounded_full = true;
-
         self
     }
 }
@@ -347,13 +340,10 @@ fn apply_button_chrome(
 
     let corner_radius = if rounded_full {
         element = element.rounded_full();
-
         height * 0.5
     } else {
         let radius = if height <= px(24.0) { px(6.0) } else { px(8.0) };
-
         element = element.rounded(radius);
-
         radius
     };
 
@@ -382,7 +372,6 @@ fn apply_button_chrome(
     } else {
         let hover_bg = style.hover_bg;
         let hover_fg = style.hover_fg;
-
         element = element
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg).text_color(hover_fg));
@@ -392,7 +381,6 @@ fn apply_button_chrome(
                 if stop_propagation {
                     cx.stop_propagation();
                 }
-
                 handler(event, window, cx);
             });
         }

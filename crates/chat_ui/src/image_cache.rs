@@ -148,13 +148,11 @@ impl ImageSourceRef {
     pub fn data_uri(uri: impl Into<SharedString>) -> Self {
         let uri = uri.into();
         let digest = ContentDigest::of_str(uri.as_ref());
-
         Self::DataUri { uri, digest }
     }
 
     pub(crate) fn data_uri_with_digest(uri: SharedString, digest: Option<ContentDigest>) -> Self {
         let digest = digest.unwrap_or_else(|| ContentDigest::of_str(uri.as_ref()));
-
         Self::DataUri { uri, digest }
     }
 
@@ -167,7 +165,6 @@ impl ImageSourceRef {
             } => {
                 let ext = extension_from_media_type(media_type);
                 let short_id: String = blob_id.as_str().chars().take(8).collect();
-
                 SharedString::from(format!("image-{short_id}.{ext}"))
             }
             Self::LocalFile { path } => Path::new(path.as_ref())
@@ -178,7 +175,6 @@ impl ImageSourceRef {
             Self::DataUri { .. } => SharedString::from("embedded-image"),
             Self::RemoteUrl { url } => {
                 let stripped = strip_query_and_fragment(url.as_ref());
-
                 stripped
                     .rsplit('/')
                     .find(|segment| !segment.is_empty())
@@ -250,7 +246,6 @@ impl ImageGalleryItem {
     pub fn with_authored_size(mut self, width_px: Option<u32>, height_px: Option<u32>) -> Self {
         self.authored_width_px = width_px.filter(|&w| w > 0);
         self.authored_height_px = height_px.filter(|&h| h > 0);
-
         self
     }
 }
@@ -284,7 +279,6 @@ pub fn local_file_stamp_from_metadata(meta: &fs::Metadata) -> Option<LocalFileSt
 /// Reads the `(len, modified_nanos)` fingerprint of a regular local file without opening its bytes.
 pub fn probe_local_file_stamp(path: &Path) -> Option<LocalFileStamp> {
     let meta = fs::metadata(path).ok()?;
-
     local_file_stamp_from_metadata(&meta)
 }
 
@@ -474,7 +468,6 @@ impl ImageCacheState {
                 let meta = self.local_meta.get(key).copied();
                 let verified = meta.map_or(0, |m| m.verified_epoch);
                 let stale = media_epoch > verified && !self.revalidating.contains(key);
-
                 (stale, meta.and_then(|m| m.file_stamp))
             } else {
                 (false, None)
@@ -503,7 +496,6 @@ impl ImageCacheState {
     fn prune_stale_local_meta(&mut self) {
         if self.local_meta.len() > MAX_IMAGE_CACHE_ENTRIES * 4 {
             let cache = &self.cache;
-
             self.local_meta.retain(|key, _| cache.contains_key(key));
         }
     }
@@ -581,7 +573,6 @@ fn compute_image_dimension_key(source: &ImageSourceRef) -> ImageDimensionKey {
     }
 
     let mut sip = DefaultHasher::new();
-
     source.hash(&mut sip);
 
     let (tag, raw): (u8, &[u8]) = match source {
@@ -592,7 +583,6 @@ fn compute_image_dimension_key(source: &ImageSourceRef) -> ImageDimensionKey {
     };
 
     let mut fnv: u64 = FNV_OFFSET_BASIS ^ u64::from(tag);
-
     fnv_mix(&mut fnv, raw);
 
     ImageDimensionKey {
@@ -662,7 +652,6 @@ pub fn image_cache_stats() -> ImageCacheStats {
 /// atlas textures through GPUI.
 pub(crate) fn flush_pending_image_gpu_drops(cx: &mut App) {
     let retired = IMAGE_CACHE.with(|cache| cache.borrow_mut().cache.take_pending_gpu_drops());
-
     for render_image in retired {
         cx.drop_image(render_image, None);
     }
@@ -672,9 +661,7 @@ pub(crate) fn flush_pending_image_gpu_drops(cx: &mut App) {
 pub fn clear_image_cache(cx: &mut App) {
     let retired = IMAGE_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-
         cache.clear();
-
         cache.cache.take_pending_gpu_drops()
     });
 
@@ -688,9 +675,7 @@ pub fn clear_image_cache(cx: &mut App) {
 pub fn clear_image_cache_without_app() {
     IMAGE_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-
         cache.clear();
-
         let _ = cache.cache.take_pending_gpu_drops();
     });
 }
@@ -797,7 +782,6 @@ pub fn dispatch_image_requests<T: 'static>(
                 if !cache.cache.contains_key(&req.key) || cache.revalidating.contains(&req.key) {
                     continue;
                 }
-
                 if cache.in_flight.len() + cache.revalidating.len() >= MAX_QUEUED_IMAGE_DECODES {
                     break;
                 }
@@ -808,7 +792,6 @@ pub fn dispatch_image_requests<T: 'static>(
                 if cache.cache.contains_key(&req.key) || cache.in_flight.contains(&req.key) {
                     continue;
                 }
-
                 if cache.in_flight.len() + cache.revalidating.len() >= MAX_QUEUED_IMAGE_DECODES {
                     break;
                 }
@@ -825,7 +808,6 @@ pub fn dispatch_image_requests<T: 'static>(
 
     let svg_renderer = cx.svg_renderer();
     let bg_executor = cx.background_executor().clone();
-
     let mut in_flight_guard = ImageInFlightBatchGuard::new(&to_run);
 
     cx.spawn(async move |cx| {
@@ -981,7 +963,6 @@ pub fn dispatch_image_requests<T: 'static>(
                                 if !same_failure {
                                     cache.cache.insert(key, entry);
                                     cache.prune_stale_local_meta();
-
                                     any_visual_change = true;
                                 }
                             } else if let Some(image) = entry.into_render_image() {
@@ -1031,10 +1012,8 @@ pub fn load_gpui_image_for_clipboard(
     loader: Option<&ImageByteLoader>,
 ) -> Result<GpuiImage, String> {
     let loaded = load_raw_image_bytes(source, loader)?;
-
     let format = detect_gpui_image_format(&loaded.bytes, loaded.media_type.as_deref())
         .ok_or_else(|| "Unsupported image format".to_string())?;
-
     Ok(GpuiImage::from_bytes(format, loaded.bytes))
 }
 
@@ -1060,7 +1039,6 @@ pub(crate) fn sanitize_filename_component(raw: &str, fallback: &str) -> String {
             }
         })
         .collect();
-
     clean = clean.trim_matches([' ', '.']).to_string();
 
     if clean.is_empty() {
@@ -1109,7 +1087,6 @@ pub fn default_image_save_dir(source: &ImageSourceRef, workspace_root: Option<&s
 
     if let Some(root) = workspace_root.map(str::trim).filter(|r| !r.is_empty()) {
         let dir = PathBuf::from(root);
-
         if dir.is_dir() {
             return dir;
         }
@@ -1132,7 +1109,6 @@ pub(crate) fn spawn_copy_image_to_clipboard<T: 'static>(
         let _ = this.update(cx, |view, cx| match result {
             Ok(gpui_img) => {
                 cx.write_to_clipboard(ClipboardItem::new_image(&gpui_img));
-
                 on_done(view, Ok(()), cx);
             }
             Err(err) => on_done(view, Err(err), cx),
@@ -1166,14 +1142,12 @@ pub(crate) fn spawn_save_image_with_prompt<T: 'static>(
             Ok(Some(path)) => path,
             Ok(None) => {
                 let _ = this.update(cx, |view, cx| on_done(view, Ok(None), cx));
-
                 return;
             }
             Err(err) => {
                 let _ = this.update(cx, |view, cx| {
                     on_done(view, Err(err.to_string()), cx);
                 });
-
                 return;
             }
         };
@@ -1183,7 +1157,6 @@ pub(crate) fn spawn_save_image_with_prompt<T: 'static>(
         let write_result = bg
             .spawn(async move {
                 let bytes = load_bytes()?;
-
                 fs::write(&write_path, &bytes)
                     .map_err(|err| format!("Could not write image file: {err}"))
             })
@@ -1272,7 +1245,6 @@ pub fn resolve_local_image_gallery_item(
 
 fn strip_query_and_fragment(raw: &str) -> &str {
     let cut = raw.find(['?', '#']).unwrap_or(raw.len());
-
     &raw[..cut]
 }
 
@@ -1333,7 +1305,6 @@ fn classify_markdown_image_src_with_home_prehashed(
     if trimmed.is_empty() {
         return None;
     }
-
     if starts_with_ignore_ascii_case(trimmed, "http://")
         || starts_with_ignore_ascii_case(trimmed, "https://")
     {
@@ -1345,7 +1316,6 @@ fn classify_markdown_image_src_with_home_prehashed(
     if starts_with_ignore_ascii_case(trimmed, "data:image/") {
         let uri = shared_trimmed(raw_src, shared, trimmed);
         let digest = precomputed_digest.filter(|_| trimmed.len() == raw_src.len());
-
         return Some(MarkdownImageTarget::Local(
             ImageSourceRef::data_uri_with_digest(uri, digest),
         ));
@@ -1371,7 +1341,6 @@ fn classify_markdown_image_src_with_home_prehashed(
     {
         return None;
     }
-
     if clean == "~" {
         return None;
     }
@@ -1407,7 +1376,6 @@ fn classify_markdown_image_src_with_home_prehashed(
     }
 
     let joined = join_local_path(root, clean);
-
     Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile {
         path: SharedString::from(joined),
     }))
@@ -1421,7 +1389,6 @@ fn has_non_drive_uri_scheme(input: &str) -> bool {
     let Some(colon) = input.find(':') else {
         return false;
     };
-
     if colon == 1 && is_windows_drive_path(input) {
         return false;
     }
@@ -1437,9 +1404,7 @@ fn has_non_drive_uri_scheme(input: &str) -> bool {
 
 fn join_local_path(root: &str, relative: &str) -> String {
     let use_backslash = root.contains('\\') && !root.contains('/');
-
     let sep = if use_backslash { '\\' } else { '/' };
-
     let mut rel = relative;
 
     while let Some(stripped) = rel.strip_prefix("./").or_else(|| rel.strip_prefix(".\\")) {
@@ -1541,7 +1506,6 @@ fn load_raw_image_bytes(
     if let ImageSourceRef::DataUri { uri, .. } = source {
         return decode_data_uri(uri);
     }
-
     if let Some(loader) = loader {
         return loader(source);
     }
@@ -1566,7 +1530,6 @@ pub fn decode_image_bytes_for_tier(
     }
 
     let byte_length = bytes.len() as u64;
-
     let is_svg = media_type_hint.is_some_and(|mime| mime.to_ascii_lowercase().contains("svg"))
         || looks_like_svg(bytes);
 
@@ -1574,13 +1537,10 @@ pub fn decode_image_bytes_for_tier(
         let render_image = svg_renderer
             .render_single_frame(bytes, 1.0)
             .map_err(|err| format!("Failed to render SVG: {err}"))?;
-
         let size = render_image.size(0);
         let width = u32::try_from(i32::from(size.width)).unwrap_or(1).max(1);
         let height = u32::try_from(i32::from(size.height)).unwrap_or(1).max(1);
-
         validate_image_dimensions(width, height)?;
-
         let gpu_bytes = (width as usize)
             .saturating_mul(height as usize)
             .saturating_mul(4);
@@ -1598,23 +1558,17 @@ pub fn decode_image_bytes_for_tier(
     let reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|err| format!("Failed to inspect image header: {err}"))?;
-
     let guessed_format = reader.format();
-
     let (header_w, header_h) = reader
         .into_dimensions()
         .map_err(|err| format!("Unsupported or invalid image: {err}"))?;
-
     validate_image_dimensions(header_w, header_h)?;
 
     let format = guessed_format.ok_or_else(|| "Unknown image format".to_string())?;
-
     let mut decoder = ImageReader::with_format(Cursor::new(bytes), format)
         .into_decoder()
         .map_err(|err| format!("Failed to create image decoder: {err}"))?;
-
     let orientation = decoder.orientation().ok();
-
     let mut dynamic = DynamicImage::from_decoder(decoder)
         .map_err(|err| format!("Failed to decode image: {err}"))?;
 
@@ -1624,9 +1578,7 @@ pub fn decode_image_bytes_for_tier(
 
     let natural_width = dynamic.width().max(1);
     let natural_height = dynamic.height().max(1);
-
     validate_image_dimensions(natural_width, natural_height)?;
-
     let (target_w, target_h) =
         compute_downsampled_dimensions(natural_width, natural_height, tier.max_edge_px());
 
@@ -1662,7 +1614,6 @@ pub fn validate_image_dimensions(width: u32, height: u32) -> Result<(), String> 
     if width == 0 || height == 0 {
         return Err("Image has zero dimensions".to_string());
     }
-
     if width > MAX_IMAGE_EDGE_PX || height > MAX_IMAGE_EDGE_PX {
         return Err(format!(
             "Image dimensions ({width}x{height}) exceed {MAX_IMAGE_EDGE_PX}px limit"
@@ -1690,7 +1641,6 @@ pub fn compute_downsampled_dimensions(width: u32, height: u32, max_edge: u32) ->
     let scale = f64::from(max_edge) / f64::from(longest);
     let next_w = ((f64::from(width) * scale).round() as u32).max(1);
     let next_h = ((f64::from(height) * scale).round() as u32).max(1);
-
     (next_w, next_h)
 }
 
@@ -1707,7 +1657,6 @@ pub fn compute_inline_display_size(
     let w = natural_width as f32;
     let h = natural_height as f32;
     let scale = (max_width / w).min(max_height / h).min(1.0);
-
     ((w * scale).max(48.0), (h * scale).max(48.0))
 }
 
@@ -1728,12 +1677,10 @@ pub fn compute_inline_display_size_with_authored(
         (Some(w), Some(h)) => (w, h),
         (Some(w), None) => {
             let h = valid_natural.map_or(w * (2.0 / 3.0), |(nw, nh)| w * (nh as f32 / nw as f32));
-
             (w, h)
         }
         (None, Some(h)) => {
             let w = valid_natural.map_or(h * (3.0 / 2.0), |(nw, nh)| h * (nw as f32 / nh as f32));
-
             (w, h)
         }
         (None, None) => {
@@ -1745,7 +1692,6 @@ pub fn compute_inline_display_size_with_authored(
     };
 
     let scale = (max_width / raw_w).min(max_height / raw_h).min(1.0);
-
     ((raw_w * scale).max(24.0), (raw_h * scale).max(24.0))
 }
 
@@ -1753,11 +1699,9 @@ fn decode_data_uri(uri: &str) -> Result<LoadedImageBytes, String> {
     let rest = uri
         .strip_prefix("data:")
         .ok_or_else(|| "Invalid data URI".to_string())?;
-
     let (header, payload) = rest
         .split_once(',')
         .ok_or_else(|| "Malformed data URI payload".to_string())?;
-
     let is_base64 = header
         .split(';')
         .any(|part| part.trim().eq_ignore_ascii_case("base64"));
@@ -1771,7 +1715,6 @@ fn decode_data_uri(uri: &str) -> Result<LoadedImageBytes, String> {
 
     let bytes = if is_base64 {
         let compact: String = payload.chars().filter(|ch| !ch.is_whitespace()).collect();
-
         BASE64_STANDARD
             .decode(compact.as_bytes())
             .or_else(|_| BASE64_URL_SAFE.decode(compact.as_bytes()))
@@ -1796,7 +1739,6 @@ pub fn detect_media_type_from_bytes_and_path(bytes: &[u8], path: Option<&Path>) 
     if looks_like_svg(bytes) {
         return Some("image/svg+xml".to_string());
     }
-
     if let Ok(reader) = ImageReader::new(Cursor::new(bytes)).with_guessed_format()
         && let Some(fmt) = reader.format()
     {
@@ -1825,7 +1767,6 @@ fn detect_gpui_image_format(bytes: &[u8], media_type: Option<&str>) -> Option<Gp
     {
         return Some(GpuiImageFormat::Svg);
     }
-
     if let Ok(reader) = ImageReader::new(Cursor::new(bytes)).with_guessed_format()
         && let Some(fmt) = reader.format()
     {
@@ -2096,7 +2037,6 @@ pub fn render_viewed_images_strip(
                     .size(px(10.0))
                     .color(theme.fg_muted),
                 );
-
             strip = strip.child(placeholder);
 
             continue;
@@ -2110,7 +2050,6 @@ pub fn render_viewed_images_strip(
         );
 
         let gallery_idx = next_ready_idx;
-
         next_ready_idx += 1;
 
         let card: AnyElement = match cached {
@@ -2277,7 +2216,6 @@ pub fn render_inline_image_gallery(
 ) -> AnyElement {
     let theme = cx.theme();
     let border_hover = theme.border_strong;
-
     let local_gallery: Option<Rc<[ImageGalleryItem]>> =
         opts.shared_gallery.is_none().then(|| Rc::from(items));
 
@@ -2443,7 +2381,6 @@ pub fn render_inline_image_gallery(
                 {
                     let open_btn_id =
                         SharedString::from(format!("{id_prefix}-failed-open-{index}"));
-
                     let open_debug_id = open_btn_id.clone();
                     let target_url = url.clone();
                     let hover_bg = theme.bg_control_hover;
@@ -2478,7 +2415,6 @@ pub fn render_inline_image_gallery(
                             })
                             .on_click(move |_event: &ClickEvent, window, cx| {
                                 cx.stop_propagation();
-
                                 on_open_url(target_url.clone(), window, cx);
                             }),
                     );
@@ -2553,7 +2489,6 @@ mod tests {
         }
 
         let mut out = Cursor::new(Vec::new());
-
         DynamicImage::ImageRgba8(buf)
             .write_to(&mut out, ImageFormat::Png)
             .expect("encode test png");
@@ -2589,12 +2524,10 @@ mod tests {
             &svg_renderer,
         )
         .expect("decode thumbnail");
-
         assert_eq!(decoded.natural_width, 1024);
         assert_eq!(decoded.natural_height, 512);
 
         let size = decoded.render_image.size(0);
-
         assert_eq!(i32::from(size.width), 512);
         assert_eq!(i32::from(size.height), 256);
         assert_eq!(decoded.gpu_bytes, 512 * 256 * 4);
@@ -2687,7 +2620,6 @@ mod tests {
             classify_markdown_image_src("javascript:alert(1)", Some("/repo")),
             None
         );
-
         let png = make_png_bytes(16, 16);
         let b64 = BASE64_STANDARD.encode(&png);
         let uri = format!("data:image/png;base64,{b64}");
@@ -2699,7 +2631,6 @@ mod tests {
         };
 
         let loaded = load_raw_image_bytes(&source, None).expect("decode data uri");
-
         assert_eq!(loaded.bytes, png);
         assert_eq!(loaded.media_type.as_deref(), Some("image/png"));
     }
@@ -2707,7 +2638,6 @@ mod tests {
     #[test]
     fn lru_cache_eviction_queues_retired_gpu_textures() {
         clear_image_cache_without_app();
-
         let svg_renderer = SvgRenderer::new(Arc::new(()));
         let png = make_png_bytes(64, 64);
 
@@ -2727,9 +2657,7 @@ mod tests {
                 let source = ImageSourceRef::LocalFile {
                     path: SharedString::from(format!("/tmp/img-{idx}.png")),
                 };
-
                 let key = compute_image_cache_key(&source, ImageLoadTier::Thumbnail);
-
                 cache
                     .cache
                     .insert(key, ImageCacheEntry::Ready(asset.clone()));
@@ -2737,10 +2665,8 @@ mod tests {
         });
 
         let stats = image_cache_stats();
-
         assert_eq!(stats.entries, MAX_IMAGE_CACHE_ENTRIES);
         assert_eq!(stats.pending_gpu_drops, 6);
-
         clear_image_cache_without_app();
     }
 
@@ -2800,20 +2726,15 @@ mod tests {
         let source = ImageSourceRef::LocalFile {
             path: SharedString::from("/repo/wide.png"),
         };
-
         assert_eq!(peek_image_dimensions(&source), None);
-
         record_image_dimensions(&source, 1200, 300);
-
         assert_eq!(peek_image_dimensions(&source), Some((1200, 300)));
-
         clear_image_cache_without_app();
     }
 
     #[test]
     fn epoch_revalidation_returns_existing_texture_without_flicker() {
         clear_image_cache_without_app();
-
         let svg_renderer = SvgRenderer::new(Arc::new(()));
         let png = make_png_bytes(64, 64);
 
@@ -2829,12 +2750,10 @@ mod tests {
         let source = ImageSourceRef::LocalFile {
             path: SharedString::from("/repo/chart.png"),
         };
-
         let key = compute_image_cache_key(&source, ImageLoadTier::Inline);
 
         IMAGE_CACHE.with(|cache| {
             let mut cache = cache.borrow_mut();
-
             cache
                 .cache
                 .insert(key, ImageCacheEntry::Ready(asset.clone()));
@@ -2887,7 +2806,6 @@ mod tests {
             },
             None,
         );
-
         assert_eq!(suggested_image_filename(&local_item), "hero.webp");
 
         let blob_jpeg = ImageGalleryItem::from_source(
@@ -2898,7 +2816,6 @@ mod tests {
             },
             None,
         );
-
         assert_eq!(suggested_image_filename(&blob_jpeg), "image-12345678.jpg");
 
         let blob_unknown = ImageGalleryItem::from_source(
@@ -2914,12 +2831,10 @@ mod tests {
             suggested_image_filename(&blob_unknown),
             "image-abcdef12.img"
         );
-
         let data_svg = ImageGalleryItem::from_source(
             ImageSourceRef::data_uri("data:image/svg+xml;base64,PHN2Zy8+"),
             None,
         );
-
         assert_eq!(suggested_image_filename(&data_svg), "embedded-image.svg");
 
         let remote_with_query = ImageGalleryItem::from_source(
@@ -2928,7 +2843,6 @@ mod tests {
             },
             None,
         );
-
         assert_eq!(suggested_image_filename(&remote_with_query), "banner.jpg");
 
         let remote_unsafe = ImageGalleryItem::from_source(
@@ -2937,7 +2851,6 @@ mod tests {
             },
             None,
         );
-
         assert_eq!(suggested_image_filename(&remote_unsafe), "a_b_c.png");
     }
 
@@ -2949,13 +2862,10 @@ mod tests {
         let nested = root.join("nested");
 
         let _ = fs::remove_dir_all(&root);
-
         fs::create_dir_all(&nested).expect("create temp test dirs");
-
         let local_source = ImageSourceRef::LocalFile {
             path: SharedString::from(nested.join("shot.png").to_string_lossy().to_string()),
         };
-
         assert_eq!(
             default_image_save_dir(&local_source, Some(root.to_string_lossy().as_ref())),
             nested
@@ -2964,12 +2874,10 @@ mod tests {
         let remote_source = ImageSourceRef::RemoteUrl {
             url: SharedString::from("https://example.com/shot.png"),
         };
-
         assert_eq!(
             default_image_save_dir(&remote_source, Some(root.to_string_lossy().as_ref())),
             root
         );
-
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -3003,10 +2911,8 @@ mod tests {
             make_item("pending-b", true),
             make_item("ready-2", false),
         ];
-
         let gallery = build_ready_viewed_images_gallery(&mixed).expect("ready images present");
         let labels: Vec<&str> = gallery.iter().map(|entry| entry.label.as_ref()).collect();
-
         assert_eq!(labels, vec!["ready-1", "ready-2"]);
     }
 }

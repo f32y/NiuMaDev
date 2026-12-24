@@ -106,7 +106,6 @@ impl BotTurnContext {
     /// Clears tracked delivery state for a closed or deleted chat.
     pub fn clear_chat(&self, chat_id: &ChatId) {
         let mut inner = self.inner.lock();
-
         inner.chats.remove(chat_id);
         inner.pending_chat_notes.remove(chat_id);
     }
@@ -118,7 +117,6 @@ impl BotTurnContext {
 
     fn find_bot_by_workspace(&self, workspace_id: &WorkspaceId) -> Option<BotRecord> {
         let catalog = self.catalog_rx.borrow();
-
         catalog
             .bots
             .iter()
@@ -154,7 +152,6 @@ impl PromptInjector for BotTurnContext {
 
             let files = spawn_blocking(move || {
                 let home_dir = resolve_bot_home_dir(&bots_root, &slug)?;
-
                 read_bot_home_files(&home_dir)
             })
             .await
@@ -168,14 +165,11 @@ impl PromptInjector for BotTurnContext {
             };
 
             let mode = self.resolve_session_mode(chat_id);
-
             let mut inner = self.inner.lock();
-
             let restored_lines = inner
                 .pending_restored_memory
                 .remove(&bot.id)
                 .unwrap_or_default();
-
             let extra_notes = inner.pending_chat_notes.remove(chat_id).unwrap_or_default();
 
             let state = inner.chats.entry(chat_id.clone()).or_default();
@@ -190,15 +184,12 @@ impl PromptInjector for BotTurnContext {
                 ))
             } else {
                 let prev = state.confirmed.as_ref();
-
                 let soul_changed = prev
                     .is_none_or(|p| p.soul_hash != fingerprints.soul_hash)
                     .then_some(files.soul.as_str());
-
                 let memory_changed = prev
                     .is_none_or(|p| p.memory_hash != fingerprints.memory_hash)
                     .then_some(files.memory.as_str());
-
                 let topics_changed = prev
                     .is_none_or(|p| p.topics_hash != fingerprints.topics_hash)
                     .then_some(files.memory_topics.as_slice());
@@ -241,13 +232,11 @@ impl PromptInjector for BotTurnContext {
             else {
                 return;
             };
-
             if outcome == TurnOutcome::Completed {
                 if let Some(state) = inner.chats.get_mut(chat_id) {
                     state.delivered_preamble = true;
                     state.confirmed = Some(in_flight.fingerprints);
                 }
-
                 return;
             }
 
@@ -257,21 +246,15 @@ impl PromptInjector for BotTurnContext {
                     .pending_restored_memory
                     .entry(in_flight.bot_id)
                     .or_default();
-
                 let mut restored = in_flight.delivered_restored_lines;
-
                 restored.append(entry);
-
                 *entry = restored;
             }
 
             if !in_flight.delivered_notes.is_empty() {
                 let entry = inner.pending_chat_notes.entry(chat_id.clone()).or_default();
-
                 let mut notes = in_flight.delivered_notes;
-
                 notes.append(entry);
-
                 *entry = notes;
             }
         })

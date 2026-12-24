@@ -22,7 +22,6 @@ fn validate_prompt_non_empty(
     if text.trim().is_empty() && attachments.is_empty() && references.is_empty() {
         return Err(ChatError::invalid_request("Prompt cannot be empty"));
     }
-
     Ok(())
 }
 
@@ -30,7 +29,6 @@ fn require_live_client(core: &ChatCore) -> Result<SharedAgentClient, ChatError> 
     if core.closed {
         return Err(ChatError::not_ready("Chat is closed"));
     }
-
     core.client
         .clone()
         .ok_or_else(|| ChatError::not_ready("Chat client is hibernated"))
@@ -42,9 +40,7 @@ fn begin_cancel_for_steer(
     sync_queue: bool,
 ) -> ExternalChatId {
     core.cancel_blocking_pending_interactions();
-
     core.pending_steer = Some(item);
-
     core.publisher
         .replace_slot(ViewSlotPatch::Phase(ChatPhase::Cancelling));
 
@@ -158,11 +154,9 @@ impl ActiveChat {
 
     pub fn remove_queued_prompt(self: &Arc<Self>, id: &str) -> bool {
         let (removed, next) = self.mutate_queue_and_drain(true, |q| q.remove(id));
-
         if let Some(item) = next {
             let _ = self.start_queued_item(item);
         }
-
         removed
     }
 
@@ -171,9 +165,7 @@ impl ActiveChat {
             if q.is_empty() {
                 return false;
             }
-
             q.pause(QueuePauseReason::Manual);
-
             true
         });
     }
@@ -183,9 +175,7 @@ impl ActiveChat {
             if q.is_empty() && q.paused_reason().is_none() {
                 return false;
             }
-
             q.clear();
-
             true
         });
     }
@@ -196,11 +186,9 @@ impl ActiveChat {
         editing: bool,
     ) -> Result<bool, ChatError> {
         let (updated, next) = self.mutate_queue_and_drain(!editing, |q| q.set_editing(id, editing));
-
         if let Some(item) = next {
             self.start_queued_item(item)?;
         }
-
         Ok(updated)
     }
 
@@ -240,9 +228,7 @@ impl ActiveChat {
         references: Vec<FileReference>,
     ) -> Result<bool, ChatError> {
         validate_prompt_non_empty(&text, &attachments, &references)?;
-
         let refs_opt = (!references.is_empty()).then_some(references);
-
         let (updated, next) =
             self.mutate_queue_and_drain(true, |q| q.update_item(id, text, attachments, refs_opt));
 
@@ -273,7 +259,6 @@ impl ActiveChat {
 
         let plan = {
             let mut core = self.core.lock();
-
             let client = require_live_client(&core)?;
 
             if core.queue.is_editing(id) {
@@ -287,29 +272,23 @@ impl ActiveChat {
                     let Some(item) = core.queue.take(id) else {
                         return Ok(());
                     };
-
                     core.sync_queue_slots();
                     core.publisher.flush();
-
                     SteerPlan::StartNow(item)
                 }
                 ChatPhase::Prompting | ChatPhase::AwaitingPermission => {
                     if core.pending_steer.is_some() {
                         return Err(ChatError::busy("Another prompt is already steering"));
                     }
-
                     let Some(item) = core.queue.take(id) else {
                         return Ok(());
                     };
 
                     if core.waiting_for_background_work && !core.turn_in_flight {
                         core.cancel_blocking_pending_interactions();
-
                         core.waiting_for_background_work = false;
-
                         core.reactive_activity_epoch =
                             core.reactive_activity_epoch.saturating_add(1);
-
                         core.sync_queue_slots();
                         core.publisher.flush();
 
@@ -320,11 +299,9 @@ impl ActiveChat {
                     {
                         core.sync_queue_slots();
                         core.publisher.flush();
-
                         SteerPlan::TryNativeSteer(item)
                     } else {
                         let external_chat_id = begin_cancel_for_steer(&mut core, item, true);
-
                         SteerPlan::CancelThenRun {
                             client,
                             external_chat_id,
@@ -359,11 +336,9 @@ impl ActiveChat {
                     Ok(SteerOutcome::Unsupported) => self.cancel_and_steer_item(item).await,
                     Err(err) => {
                         let mut core = self.core.lock();
-
                         core.queue.push_front(item);
                         core.sync_queue_slots();
                         core.publisher.flush();
-
                         Err(err)
                     }
                 }
@@ -389,7 +364,6 @@ impl ActiveChat {
                 Ok(client) => client,
                 Err(err) => {
                     core.release_queued_item_reservation(&item);
-
                     return Err(err);
                 }
             };
@@ -402,11 +376,8 @@ impl ActiveChat {
                 if core.waiting_for_background_work && !core.turn_in_flight {
                     core.waiting_for_background_work = false;
                     core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
-
                     core.cancel_blocking_pending_interactions();
-
                     drop(core);
-
                     self.cancel_reactive_settle();
                     self.cancel_background_work_poller();
 
@@ -414,11 +385,9 @@ impl ActiveChat {
                 }
 
                 let external_chat_id = begin_cancel_for_steer(&mut core, item, false);
-
                 Some((client, external_chat_id))
             } else {
                 drop(core);
-
                 return self.fallback_submit_queued_item(item);
             }
         };
@@ -473,7 +442,6 @@ impl ActiveChat {
         let try_native = {
             let core = self.core.lock();
             let _ = require_live_client(&core)?;
-
             core.turn_in_flight
                 && core.publisher.slots().phase == ChatPhase::Prompting
                 && !core.has_blocking_pending_interactions()
@@ -509,7 +477,6 @@ impl ActiveChat {
     pub fn resume_queue(self: &Arc<Self>) -> Result<(), ChatError> {
         let (_, next) = self.mutate_queue_and_drain(true, |q| {
             q.resume();
-
             true
         });
 

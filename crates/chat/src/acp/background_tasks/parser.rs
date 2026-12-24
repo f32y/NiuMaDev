@@ -20,7 +20,6 @@ pub(super) fn announcement_prefix(text: &str) -> &str {
     if lower.starts_with("command output:") {
         return "";
     }
-
     if let Some(idx) = lower.find("\ncommand output:") {
         return &text[..idx];
     }
@@ -45,7 +44,6 @@ pub(super) fn is_announcement_prose_line(trimmed: &str) -> bool {
     let Some(first) = trimmed.chars().next() else {
         return false;
     };
-
     if !first.is_ascii_alphabetic() {
         return false;
     }
@@ -71,14 +69,12 @@ pub(super) fn is_outside_quotes(prefix: &str) -> bool {
         if escaped {
             escaped = false;
             prev_alnum = false;
-
             continue;
         }
 
         if ch == '\\' && (in_double || in_single) {
             escaped = true;
             prev_alnum = false;
-
             continue;
         }
 
@@ -86,7 +82,6 @@ pub(super) fn is_outside_quotes(prefix: &str) -> bool {
             '"' if !in_single && !in_backtick => in_double = !in_double,
             '\'' if !in_double && !in_backtick => {
                 let next_alnum = chars.peek().is_some_and(char::is_ascii_alphanumeric);
-
                 if !(prev_alnum && next_alnum) {
                     in_single = !in_single;
                 }
@@ -111,16 +106,13 @@ pub(super) fn announcement_prose_lines(text: &str) -> impl Iterator<Item = &str>
 
 pub(super) fn line_has_unquoted_phrase(trimmed: &str, phrase: &str) -> bool {
     let lower = trimmed.to_ascii_lowercase();
-
     let mut offset = 0;
 
     while let Some(pos) = lower[offset..].find(phrase) {
         let abs = offset + pos;
-
         if trimmed.is_char_boundary(abs) && is_outside_quotes(&trimmed[..abs]) {
             return true;
         }
-
         offset = abs + phrase.len();
     }
 
@@ -148,7 +140,6 @@ pub(super) fn extract_task_id_from_text(text: &str) -> Option<String> {
     for trimmed in announcement_prose_lines(text) {
         let lower = trimmed.to_ascii_lowercase();
         let bytes = lower.as_bytes();
-
         let mut offset = 0;
 
         while let Some(pos) = lower[offset..].find("task") {
@@ -161,7 +152,6 @@ pub(super) fn extract_task_id_from_text(text: &str) -> Option<String> {
                 // CamelCase identifiers such as `taskId:e` in source code must not match.
                 let separated = after_task.strip_prefix('_').or_else(|| {
                     let rest = after_task.trim_start();
-
                     (rest.len() < after_task.len()).then_some(rest)
                 });
 
@@ -199,11 +189,9 @@ pub(super) fn extract_task_id_from_text(text: &str) -> Option<String> {
 pub(super) fn extract_log_name_from_obj(obj: &Map<String, Value>) -> Option<String> {
     let candidate =
         non_empty_str(obj.get("logFile")).or_else(|| non_empty_str(obj.get("outputFile")))?;
-
     if is_valid_log_filename(&candidate) {
         return Some(candidate);
     }
-
     extract_log_name_from_path(&candidate)
 }
 
@@ -358,7 +346,6 @@ pub(super) fn parse_running_task_ids_from_list(text: &str) -> Option<HashSet<Str
                 .or_else(|| obj.get("task_id"))
                 .or_else(|| obj.get("id")),
         )?;
-
         running_ids.insert(id);
     }
 
@@ -367,7 +354,6 @@ pub(super) fn parse_running_task_ids_from_list(text: &str) -> Option<HashSet<Str
 
 pub(super) fn contains_word(lower_text: &str, word: &str) -> bool {
     let bytes = lower_text.as_bytes();
-
     let mut offset = 0;
 
     while let Some(pos) = lower_text[offset..].find(word) {
@@ -503,7 +489,6 @@ pub(super) fn is_one_shot_schedule_input(input_obj: Option<&Map<String, Value>>)
 
 pub(super) fn format_schedule_summary(input_obj: Option<&Map<String, Value>>) -> Option<String> {
     let obj = input_obj?;
-
     let mut lines = Vec::new();
 
     if let Some(secs) = parse_u64_field(obj.get("DurationSeconds")) {
@@ -518,11 +503,9 @@ pub(super) fn format_schedule_summary(input_obj: Option<&Map<String, Value>>) ->
         lines.push(header);
     } else if let Some(cron) = non_empty_str(obj.get("CronExpression")) {
         let mut header = format!("Cron: {cron}");
-
         if let Some(max_iter) = parse_u64_field(obj.get("MaxIterations")) {
             header.push_str(&format!(" (max iterations: {max_iter})"));
         }
-
         lines.push(header);
     }
 
@@ -549,7 +532,6 @@ pub(super) fn extract_log_name_anywhere(text: &str) -> Option<String> {
 
 fn truncate_preview(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
-
     let preview: String = chars.by_ref().take(max_chars).collect();
 
     if chars.next().is_some() {
@@ -561,13 +543,11 @@ fn truncate_preview(text: &str, max_chars: usize) -> String {
 
 fn clean_settlement_output_preview(raw_tail: &str) -> Option<String> {
     let mut body = raw_tail.trim_start();
-
     let lower = body.to_ascii_lowercase();
 
     for prefix in ["with result:", "with output:", "with error:"] {
         if lower.starts_with(prefix) && body.is_char_boundary(prefix.len()) {
             body = &body[prefix.len()..];
-
             break;
         }
     }
@@ -579,19 +559,15 @@ fn clean_settlement_output_preview(raw_tail: &str) -> Option<String> {
         .filter(|line| {
             let trimmed = line.trim();
             let trimmed_lower = trimmed.to_ascii_lowercase();
-
             !(trimmed_lower.starts_with("log:") && extract_log_name_from_path(trimmed).is_some())
         })
         .collect();
-
     let cleaned = kept_lines.join("\n").trim().to_string();
-
     (!cleaned.is_empty()).then(|| truncate_preview(&cleaned, MAX_SETTLEMENT_PREVIEW_CHARS))
 }
 
 fn slice_until_message_boundary(text: &str) -> &str {
     let lower = text.to_ascii_lowercase();
-
     let mut end = text.len();
 
     for marker in ["</system_message>", "\n[message]"] {
@@ -609,7 +585,6 @@ fn slice_until_message_boundary(text: &str) -> &str {
 pub(super) fn parse_task_settlement_notifications(text: &str) -> Vec<ParsedTaskSettlement> {
     let lower = text.to_ascii_lowercase();
     let bytes = lower.as_bytes();
-
     let mut results = Vec::new();
 
     for (marker, require_quote) in [("task id ", false), ("task \"", true)] {
@@ -618,7 +593,6 @@ pub(super) fn parse_task_settlement_notifications(text: &str) -> Vec<ParsedTaskS
         while let Some(pos) = lower[offset..].find(marker) {
             let abs = offset + pos;
             let prev_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
-
             offset = abs + marker.len();
 
             if !prev_ok {
@@ -631,7 +605,6 @@ pub(super) fn parse_task_settlement_notifications(text: &str) -> Vec<ParsedTaskS
                 after_prefix
             } else {
                 let trimmed = after_prefix.trim_start();
-
                 trimmed.strip_prefix('"').unwrap_or(trimmed)
             };
 
@@ -651,7 +624,6 @@ pub(super) fn parse_task_settlement_notifications(text: &str) -> Vec<ParsedTaskS
                 let Some(rest) = after_id.strip_prefix('"') else {
                     continue;
                 };
-
                 rest
             } else {
                 after_id.strip_prefix('"').unwrap_or(after_id)
@@ -693,9 +665,7 @@ pub(super) fn parse_task_settlement_notifications(text: &str) -> Vec<ParsedTaskS
 /// emitted when scheduled timers or background tasks deliver a message to the parent session.
 pub(super) fn parse_sender_message_notifications(text: &str) -> Vec<(String, String)> {
     let mut results = Vec::new();
-
     let lines: Vec<&str> = text.lines().collect();
-
     let mut idx = 0;
 
     while idx < lines.len() {
@@ -703,13 +673,10 @@ pub(super) fn parse_sender_message_notifications(text: &str) -> Vec<(String, Str
 
         if !trimmed.starts_with("[Message]") {
             idx += 1;
-
             continue;
         }
-
         let Some(sender_pos) = trimmed.find(" sender=") else {
             idx += 1;
-
             continue;
         };
 
@@ -723,7 +690,6 @@ pub(super) fn parse_sender_message_notifications(text: &str) -> Vec<(String, Str
 
         if sender_id.is_empty() {
             idx += 1;
-
             continue;
         }
 
@@ -731,7 +697,6 @@ pub(super) fn parse_sender_message_notifications(text: &str) -> Vec<(String, Str
 
         if let Some(content_pos) = trimmed.find(" content=") {
             let first = trimmed[content_pos + " content=".len()..].trim();
-
             if !first.is_empty() {
                 content_parts.push(first);
             }
@@ -749,12 +714,10 @@ pub(super) fn parse_sender_message_notifications(text: &str) -> Vec<(String, Str
             }
 
             content_parts.push(lines[idx]);
-
             idx += 1;
         }
 
         let content = content_parts.join("\n").trim().to_string();
-
         results.push((sender_id, content));
     }
 

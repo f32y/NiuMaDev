@@ -45,7 +45,6 @@ impl KillOnCloseJob {
     fn attach_or_kill(child: &mut ChildProcess) -> io::Result<Self> {
         let pid = libc::pid_t::try_from(child.id())
             .map_err(|_| Error::other("child process id out of range"))?;
-
         Ok(Self(Arc::new(ProcessGroup(pid))))
     }
 
@@ -89,7 +88,6 @@ fn group_process_count(pgid: libc::pid_t) -> io::Result<usize> {
 
         let count = unsafe {
             *libc::__error() = 0;
-
             proc_listpgrppids(pgid, pids.as_mut_ptr().cast(), bytes)
         };
 
@@ -110,7 +108,6 @@ fn group_process_count(pgid: libc::pid_t) -> io::Result<usize> {
             .checked_mul(2)
             .filter(|len| *len <= c_int::MAX as usize / size_of::<c_int>())
             .ok_or_else(|| Error::other("process list exceeds native buffer limit"))?;
-
         pids.resize(next, 0);
     }
 }
@@ -125,7 +122,6 @@ fn group_process_count(pgid: libc::pid_t) -> io::Result<usize> {
             let Ok(status) = fs::read_to_string(entry.path().join("stat")) else {
                 return false;
             };
-
             let Some((_, after_comm)) = status.rsplit_once(')') else {
                 return false;
             };
@@ -163,18 +159,14 @@ impl UnixPty {
         }
 
         let mut status: libc::c_int = 0;
-
         let res = unsafe { libc::waitpid(self.pid, &mut status, libc::WNOHANG) };
 
         if res < 0 {
             let error = Error::last_os_error();
-
             if error.raw_os_error() == Some(libc::ECHILD) {
                 self.child_status = ChildWaitStatus::Exited(None);
-
                 return Ok(ChildWaitStatus::Exited(None));
             }
-
             return Err(error);
         }
 
@@ -183,7 +175,6 @@ impl UnixPty {
         }
 
         let exit_code = decode_wait_status(status);
-
         self.child_status = ChildWaitStatus::Exited(exit_code);
 
         Ok(ChildWaitStatus::Exited(exit_code))
@@ -218,7 +209,6 @@ impl AsyncPty for UnixPty {
     fn poll_read(&mut self, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<io::Result<usize>> {
         loop {
             let mut guard = ready!(self.master.poll_read_ready(cx))?;
-
             let fd = self.master.as_raw_fd();
 
             let result = guard.try_io(|_| {
@@ -252,7 +242,6 @@ impl AsyncPty for UnixPty {
 
         loop {
             let mut guard = ready!(self.master.poll_write_ready(cx))?;
-
             let fd = self.master.as_raw_fd();
 
             let result = guard.try_io(|_| {
@@ -328,7 +317,6 @@ impl ShellUser {
         }
 
         let mut buf = [0u8; 4096];
-
         let pw = get_passwd_entry(&mut buf)?;
 
         Ok(Self {
@@ -417,7 +405,6 @@ pub(crate) fn spawn_managed_pty(options: &PtySpawnOptions) -> io::Result<UnixPty
     }
 
     let owned_main = unsafe { OwnedFd::from_raw_fd(main_fd) };
-
     let owned_child = unsafe { OwnedFd::from_raw_fd(child_fd) };
 
     if let Some(bootstrap) = options.bootstrap.as_deref() {
@@ -437,14 +424,10 @@ pub(crate) fn spawn_managed_pty(options: &PtySpawnOptions) -> io::Result<UnixPty
     };
 
     require_executable_shell(shell_program)?;
-
     info!(shell = shell_program, args = ?options.args, "spawning unix pty");
-
     let mut builder = build_shell_command(shell_program, &options.args, &user);
-
     let child_raw = owned_child.as_raw_fd();
     let main_raw = owned_main.as_raw_fd();
-
     builder.stdin(owned_child.try_clone()?);
     builder.stderr(owned_child.try_clone()?);
     builder.stdout(owned_child);
@@ -452,7 +435,6 @@ pub(crate) fn spawn_managed_pty(options: &PtySpawnOptions) -> io::Result<UnixPty
     if !user.user.is_empty() {
         builder.env("USER", &user.user);
     }
-
     if !user.home.is_empty() {
         builder.env("HOME", &user.home);
     }
@@ -460,7 +442,6 @@ pub(crate) fn spawn_managed_pty(options: &PtySpawnOptions) -> io::Result<UnixPty
     builder.env("TERM_PROGRAM", TERM_PROGRAM_NAME);
     builder.env("TERM", terminal_type());
     builder.env("COLORTERM", "truecolor");
-
     let mut term_features = env::var("TERM_FEATURES").unwrap_or_default();
 
     if !term_features.contains('P') {
@@ -492,10 +473,8 @@ pub(crate) fn spawn_managed_pty(options: &PtySpawnOptions) -> io::Result<UnixPty
     })?;
 
     set_nonblocking(owned_main.as_raw_fd())?;
-
     let pid = libc::pid_t::try_from(child_process.id())
         .map_err(|_| Error::other("child process id out of range"))?;
-
     let job = KillOnCloseJob::attach_or_kill(&mut child_process)?;
 
     // SAFETY: `owned_main` is an exclusively owned, open PTY master fd whose raw descriptor
@@ -515,9 +494,7 @@ pub(crate) fn spawn_managed_pty(options: &PtySpawnOptions) -> io::Result<UnixPty
 #[cfg(target_os = "macos")]
 fn build_shell_command(shell_program: &str, args: &[String], user: &ShellUser) -> Command {
     let shell_name = shell_program.rsplit('/').next().unwrap_or(shell_program);
-
     let mut login_cmd = Command::new("/usr/bin/login");
-
     let hushlogin_path = Path::new(&user.home).join(".hushlogin");
 
     let flags = if hushlogin_path.exists() {
@@ -547,9 +524,7 @@ fn build_shell_command(shell_program: &str, args: &[String], user: &ShellUser) -
 #[cfg(not(target_os = "macos"))]
 fn build_shell_command(shell_program: &str, args: &[String], _user: &ShellUser) -> Command {
     let mut cmd = Command::new(shell_program);
-
     cmd.args(args);
-
     cmd
 }
 
@@ -560,7 +535,6 @@ fn single_quoted(value: &str) -> String {
 
 fn queue_bootstrap(main: RawFd, child: RawFd, bootstrap: &str) -> io::Result<()> {
     let bytes = bootstrap.as_bytes();
-
     let mut written = 0;
 
     while written < bytes.len() {
@@ -593,7 +567,6 @@ unsafe fn prepare_pty_child(child: RawFd, main: RawFd) -> io::Result<()> {
         if libc::setsid() == -1 {
             return Err(Error::last_os_error());
         }
-
         #[allow(clippy::cast_lossless)]
         if libc::ioctl(child, libc::TIOCSCTTY as _, 0) < 0 {
             return Err(Error::last_os_error());
@@ -623,7 +596,6 @@ fn set_nonblocking(fd: RawFd) -> io::Result<()> {
     if flags < 0 {
         return Err(Error::last_os_error());
     }
-
     if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
         return Err(Error::last_os_error());
     }
@@ -670,7 +642,6 @@ fn terminal_type() -> &'static str {
 fn terminfo_exists(terminfo: &str) -> bool {
     let first = terminfo.get(..1).unwrap_or_default();
     let first_hex = format!("{:x}", first.chars().next().unwrap_or_default() as usize);
-
     let check_path = |base: &Path| {
         base.join(first).join(terminfo).exists() || base.join(&first_hex).join(terminfo).exists()
     };
@@ -719,7 +690,6 @@ fn terminfo_exists(terminfo: &str) -> bool {
 
 fn create_termp() -> libc::termios {
     let mut term: libc::termios = unsafe { MaybeUninit::zeroed().assume_init() };
-
     term.c_iflag = libc::ICRNL | libc::IXON | libc::IXANY | libc::IMAXBEL | libc::BRKINT;
     term.c_oflag = libc::OPOST | libc::ONLCR;
     term.c_cflag = libc::CREAD | libc::CS8 | libc::HUPCL;

@@ -110,10 +110,8 @@ impl ChatView {
             PreparedRow::UserMessage(user) => {
                 let entity_hover = entity.clone();
                 let hover_key = user.key.clone();
-
                 let show_actions =
                     active_target.as_ref() == Some(&MessageActionTarget::User(user.key.clone()));
-
                 let rewind_caps = self.slots.rewind_capabilities.unwrap_or_default();
 
                 let on_rewind = (!self.compact_subagent_mode
@@ -126,7 +124,6 @@ impl ChatView {
 
                     Rc::new(move |turn, _window: &mut Window, cx: &mut App| {
                         let chat_id = chat_id.clone();
-
                         let preview = format_assistant_reply_preview(user_text.as_ref(), 160)
                             .map(SharedString::from);
 
@@ -140,7 +137,6 @@ impl ChatView {
                         });
                     }) as Rc<dyn Fn(u32, &mut Window, &mut App)>
                 });
-
                 let has_actions =
                     !user.text.is_empty() || user.created_at_ms > 0 || on_rewind.is_some();
 
@@ -201,7 +197,6 @@ impl ChatView {
                 let message_gallery = image_bundle
                     .as_ref()
                     .and_then(|bundle| bundle.gallery.clone());
-
                 let resolved_markdown_images =
                     image_bundle.as_ref().map(|bundle| &bundle.resolved_blocks);
 
@@ -320,7 +315,6 @@ impl ChatView {
                     let mut bar = div()
                         .debug_selector({
                             let msg_id = async_q.message_id.clone();
-
                             move || format!("assistant-async-questions-bar:{msg_id}")
                         })
                         .flex()
@@ -364,7 +358,6 @@ impl ChatView {
                             div()
                                 .debug_selector({
                                     let msg_id = async_q.message_id.clone();
-
                                     move || format!("reopen-async-question-btn:{msg_id}")
                                 })
                                 .child(
@@ -600,7 +593,6 @@ impl ChatView {
                     } else if let Some(started_at) = status.started_at_ms {
                         let duration =
                             format_elapsed_duration(frame_now_ms.saturating_sub(started_at));
-
                         tr!(cx, "chat.working_for", duration = duration)
                     } else {
                         tr!(cx, "chat.working")
@@ -653,7 +645,6 @@ impl ChatView {
         };
 
         let mut wrapper = div().w_full().px(px(24.0)).child(column_el);
-
         let record_plan_card = matches!(row.as_ref(), PreparedRow::PlanCard(_));
 
         let record_active_subagent = !self.compact_subagent_mode
@@ -679,7 +670,6 @@ impl ChatView {
                         if record_plan_card {
                             probe.plan_card_bounds = Some(bounds);
                         }
-
                         if record_active_subagent {
                             probe.active_subagent_bounds.push(bounds);
                         }
@@ -796,7 +786,6 @@ fn render_question_answer_row(
     let mut header = div()
         .debug_selector({
             let key = qa.key.clone();
-
             move || format!("question-answer-header:{key}")
         })
         .flex()
@@ -841,7 +830,6 @@ fn render_question_answer_row(
     let mut card = div()
         .debug_selector({
             let key = qa.key.clone();
-
             move || format!("question-answer-card:{key}")
         })
         .flex()
@@ -864,7 +852,6 @@ fn render_question_answer_row(
             let mut row = div()
                 .debug_selector({
                     let key = qa.key.clone();
-
                     move || format!("question-answer-entry:{key}:{idx}")
                 })
                 .flex()
@@ -894,7 +881,6 @@ fn render_question_answer_row(
                     div()
                         .debug_selector({
                             let key = qa.key.clone();
-
                             move || format!("question-answer-q:{key}:{idx}")
                         })
                         .w_full()
@@ -936,7 +922,6 @@ fn render_question_answer_row(
                 div()
                     .debug_selector({
                         let key = qa.key.clone();
-
                         move || format!("question-answer-a:{key}:{idx}")
                     })
                     .w_full()
@@ -1064,9 +1049,7 @@ pub(super) fn render_fork_banner(
                 })
                 .on_click(move |_event, _window, cx| {
                     cx.stop_propagation();
-
                     let target = parent_id.clone();
-
                     entity.update(cx, |_this, cx| {
                         cx.emit(ChatViewEvent::OpenParentChat(target));
                     });

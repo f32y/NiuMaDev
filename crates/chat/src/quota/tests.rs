@@ -111,7 +111,6 @@ fn claude_normalization_handles_windows_model_scoped_extra_usage_and_live_events
         }),
         &scoped,
     );
-
     assert_eq!(live_standard.len(), 1);
     assert_eq!(live_standard[0].used_percent, 42.5);
     assert_eq!(live_standard[0].resets_at_ms, Some(1_750_005_000_000));
@@ -124,7 +123,6 @@ fn claude_normalization_handles_windows_model_scoped_extra_usage_and_live_events
         }),
         &scoped,
     );
-
     assert_eq!(live_scoped.len(), 1);
     assert_eq!(live_scoped[0].id, "seven_day_fable");
     assert_eq!(live_scoped[0].used_percent, 30.0);
@@ -137,7 +135,6 @@ fn claude_normalization_handles_windows_model_scoped_extra_usage_and_live_events
         1_000,
         ProviderQuotaSource::Sdk,
     );
-
     assert_eq!(logged_out.status, ProviderQuotaStatus::Unavailable);
     assert_eq!(
         logged_out.unavailable_reason,
@@ -208,7 +205,6 @@ fn codex_normalization_filters_model_limits_and_classifies_accounts() {
         "limitId": "o3-mini",
         "primary": { "usedPercent": 99.0 }
     }));
-
     assert!(ignored.ignored);
 
     let api_key = normalize_codex_rate_limits(
@@ -249,12 +245,10 @@ fn antigravity_normalization_parses_prefixed_json_groups_and_disables_updater() 
     assert_eq!(snap.windows[1].resets_at_ms, None);
 
     let mut env = BTreeMap::new();
-
     env.insert(
         "agy_cli_disable_auto_update".to_string(),
         "false".to_string(),
     );
-
     apply_antigravity_usage_env(&mut env);
 
     assert_eq!(
@@ -273,7 +267,6 @@ struct StubQuotaBackend {
 impl QuotaProbeBackend for StubQuotaBackend {
     fn list_providers(&self) -> BoxFuture<'_, Result<Vec<ProviderConfig>, ChatError>> {
         let list = self.providers.lock().clone();
-
         Box::pin(async move { Ok(list) })
     }
 
@@ -299,7 +292,6 @@ impl QuotaProbeBackend for StubQuotaBackend {
         _timeout_duration: Duration,
     ) -> BoxFuture<'_, Result<QuotaProbeOutcome, ChatError>> {
         self.probe_calls.fetch_add(1, Ordering::SeqCst);
-
         let should_fail =
             provider.ty() == ProviderType::Claude && self.fail_claude.load(Ordering::SeqCst);
 
@@ -349,7 +341,6 @@ async fn quota_service_handles_ttl_force_error_retention_and_live_updates() {
         .into_iter()
         .filter(|p| p.ty() == ProviderType::Claude)
         .collect();
-
     let claude_id = providers[0].id.clone();
 
     let backend = Arc::new(StubQuotaBackend {
@@ -359,7 +350,6 @@ async fn quota_service_handles_ttl_force_error_retention_and_live_updates() {
     });
 
     let bus = HostEventBus::new();
-
     let mut host_rx = bus.subscribe();
 
     let service = ProviderQuotaService::spawn_with_backend(
@@ -377,7 +367,6 @@ async fn quota_service_handles_ttl_force_error_retention_and_live_updates() {
         .refresh_quota(Some(claude_id.clone()), false)
         .await
         .expect("refresh");
-
     assert_eq!(backend.probe_calls.load(Ordering::SeqCst), 1);
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].status, ProviderQuotaStatus::Ok);
@@ -388,18 +377,15 @@ async fn quota_service_handles_ttl_force_error_retention_and_live_updates() {
         .refresh_quota(Some(claude_id.clone()), false)
         .await
         .expect("cached");
-
     assert_eq!(backend.probe_calls.load(Ordering::SeqCst), 1);
     assert_eq!(cached[0].windows[0].used_percent, 20.0);
 
     // Forced refresh failing retains previous windows and marks status Error with retry_at_ms.
     backend.fail_claude.store(true, Ordering::SeqCst);
-
     let errored = service
         .refresh_quota(Some(claude_id.clone()), true)
         .await
         .expect("errored");
-
     assert_eq!(backend.probe_calls.load(Ordering::SeqCst), 2);
     assert_eq!(errored[0].status, ProviderQuotaStatus::Error);
     assert_eq!(errored[0].windows.len(), 1);
@@ -426,7 +412,6 @@ async fn quota_service_handles_ttl_force_error_retention_and_live_updates() {
             {
                 assert_eq!(quotas[0].status, ProviderQuotaStatus::Ok);
                 assert_eq!(quotas[0].windows[0].used_percent, 55.0);
-
                 break;
             }
         }
@@ -443,7 +428,6 @@ async fn quota_service_excludes_custom_endpoint_providers_and_reconciles_transit
         .into_iter()
         .find(|p| p.ty() == ProviderType::Claude)
         .expect("claude builtin");
-
     let mut codex = default_builtin_providers()
         .into_iter()
         .find(|p| p.ty() == ProviderType::Codex)
@@ -458,7 +442,6 @@ async fn quota_service_excludes_custom_endpoint_providers_and_reconciles_transit
 
     assert!(is_subscription_quota_provider(&claude));
     assert!(!is_subscription_quota_provider(&codex));
-
     let claude_id = claude.id.clone();
     let codex_id = codex.id.clone();
 
@@ -469,7 +452,6 @@ async fn quota_service_excludes_custom_endpoint_providers_and_reconciles_transit
     });
 
     let bus = HostEventBus::new();
-
     let mut host_rx = bus.subscribe();
 
     let service = ProviderQuotaService::spawn_with_backend(
@@ -487,7 +469,6 @@ async fn quota_service_excludes_custom_endpoint_providers_and_reconciles_transit
         .refresh_quota(None, true)
         .await
         .expect("refresh all");
-
     assert_eq!(backend.probe_calls.load(Ordering::SeqCst), 1);
     assert_eq!(all.len(), 1);
     assert_eq!(all[0].provider_id, claude_id);
@@ -498,7 +479,6 @@ async fn quota_service_excludes_custom_endpoint_providers_and_reconciles_transit
         .refresh_quota(Some(codex_id.clone()), true)
         .await
         .expect("targeted refresh");
-
     assert_eq!(backend.probe_calls.load(Ordering::SeqCst), 1);
     assert_eq!(targeted.len(), 1);
     assert_eq!(targeted[0].provider_id, claude_id);
@@ -524,9 +504,7 @@ async fn quota_service_excludes_custom_endpoint_providers_and_reconciles_transit
         )));
 
     let updated_both_custom = vec![claude.clone(), codex.clone()];
-
     *backend.providers.lock() = updated_both_custom.clone();
-
     service.sync_providers(updated_both_custom);
 
     timeout(Duration::from_secs(2), async {
@@ -545,13 +523,9 @@ async fn quota_service_excludes_custom_endpoint_providers_and_reconciles_transit
 
     // Clearing Codex's custom endpoint brings it back into subscription quota tracking.
     codex.options.set_custom_api(None);
-
     let codex_restored = vec![claude, codex];
-
     *backend.providers.lock() = codex_restored.clone();
-
     service.sync_providers(codex_restored);
-
     let after_restore = service
         .refresh_quota(None, true)
         .await
@@ -561,6 +535,5 @@ async fn quota_service_excludes_custom_endpoint_providers_and_reconciles_transit
     assert_eq!(after_restore.len(), 1);
     assert_eq!(after_restore[0].provider_id, codex_id);
     assert_eq!(after_restore[0].status, ProviderQuotaStatus::Ok);
-
     service.shutdown();
 }

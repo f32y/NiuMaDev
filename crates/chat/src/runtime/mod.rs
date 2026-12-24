@@ -294,10 +294,8 @@ impl ChatRuntime {
 
         let (quota_service, quota_actor_runner) = ProviderQuotaService::channel();
         let (token_usage_service, token_usage_actor_runner) = TokenUsageService::channel();
-
         let (shared_mcp_service, shared_mcp_actor_runner) =
             SharedMcpService::channel(initial_mcp_idle_shutdown);
-
         let mcp_bridge_binary = OnceLock::new();
 
         if let Some(binary) = config.mcp_bridge_binary {
@@ -347,11 +345,9 @@ impl ChatRuntime {
         let hydrate_mcp = self
             .needs_mcp_approvals_hydrate
             .swap(false, Ordering::AcqRel);
-
         let hydrate_sync = self
             .needs_external_sync_hydrate
             .swap(false, Ordering::AcqRel);
-
         let hydrate_mcp_idle = self.needs_mcp_idle_hydrate.swap(false, Ordering::AcqRel);
 
         if (hydrate_mcp || hydrate_sync || hydrate_mcp_idle)
@@ -362,7 +358,6 @@ impl ChatRuntime {
                         Ok(persisted) => persisted,
                         Err(error) => {
                             tracing::warn!(%error, "failed to load persisted mcp_approvals; starting empty");
-
                             PersistedMcpApprovals::default()
                         }
                     });
@@ -391,11 +386,9 @@ impl ChatRuntime {
             if let Some(persisted) = loaded_mcp {
                 self.mcp_approvals.lock().replace_with_persisted(persisted);
             }
-
             if let Some(enabled) = loaded_sync {
                 self.set_external_sync_monitoring_enabled(enabled);
             }
-
             if let Some(policy) = loaded_mcp_idle {
                 self.set_mcp_shared_idle_shutdown(policy);
             }
@@ -403,9 +396,7 @@ impl ChatRuntime {
 
         if let Ok(handle) = TokioHandle::try_current() {
             *self.tokio_handle.lock() = Some(handle.clone());
-
             let chats: Vec<Arc<ActiveChat>> = self.active_chats.lock().values().cloned().collect();
-
             for active in chats {
                 active.set_tokio_handle(Some(handle.clone()));
                 self.ensure_chat_event_observer(&active, Some(handle.clone()));
@@ -417,7 +408,6 @@ impl ChatRuntime {
                 .await
                 .ok()
                 .flatten();
-
             let _ = self.mcp_bridge_binary.set(discovered);
         }
 
@@ -427,15 +417,12 @@ impl ChatRuntime {
             let backend: Arc<dyn QuotaProbeBackend> = Arc::new(RuntimeQuotaBackend {
                 runtime: Arc::downgrade(self),
             });
-
             let host_events = self.host_events.clone();
-
             tokio::spawn(runner.run(backend, host_events, QuotaServiceConfig::default()));
         }
 
         if let Some(runner) = self.token_usage_actor_runner.lock().take() {
             let backend: Arc<dyn TokenUsageProbeBackend> = Arc::new(RuntimeTokenUsageBackend);
-
             tokio::spawn(runner.run(backend, TokenUsageServiceConfig::default()));
         }
 
@@ -446,9 +433,7 @@ impl ChatRuntime {
 
     pub async fn start(config: ChatRuntimeConfig) -> Result<Arc<Self>, ChatError> {
         let runtime = Self::new(config);
-
         runtime.start_services().await?;
-
         Ok(runtime)
     }
 
@@ -474,9 +459,7 @@ impl ChatRuntime {
     /// Sets or clears the optional invisible prompt injector for all current and future chats.
     pub fn set_prompt_injector(&self, injector: Option<Arc<dyn PromptInjector>>) {
         *self.prompt_injector.write() = injector.clone();
-
         let chats: Vec<Arc<ActiveChat>> = self.active_chats.lock().values().cloned().collect();
-
         for chat in chats {
             chat.set_prompt_injector(injector.clone());
         }
@@ -497,7 +480,6 @@ impl ChatRuntime {
         if let Some(server) = self.mcp_server.get() {
             server.revoke_chat(chat_id);
         }
-
         self.shared_mcp_service.release_chat(chat_id);
     }
 
@@ -648,7 +630,6 @@ impl ChatRuntime {
         let Some(handle) = runtime_handle.or_else(|| self.resolve_tokio_handle()) else {
             return;
         };
-
         if active.claim_host_observer_slot() {
             spawn_chat_event_observer(Arc::clone(active), self.host_events.clone(), Some(handle));
         }
@@ -656,12 +637,10 @@ impl ChatRuntime {
 
     fn register_active_chat(&self, chat_id: ChatId, active: Arc<ActiveChat>) {
         let handle = self.resolve_tokio_handle();
-
         active.set_tokio_handle(handle.clone());
         self.ensure_chat_event_observer(&active, handle);
 
         self.active_chats.lock().insert(chat_id.clone(), active);
-
         self.host_events
             .emit(HostEvent::ChatSummaryChanged { chat_id });
     }
@@ -703,7 +682,6 @@ impl ChatRuntime {
         cwd: Option<PathBuf>,
     ) -> Result<SharedMcpStatus, ChatError> {
         self.ensure_shared_mcp_actor_started();
-
         self.shared_mcp_service.start_server(server, cwd).await
     }
 
@@ -717,7 +695,6 @@ impl ChatRuntime {
         cwd: Option<PathBuf>,
     ) -> Result<SharedMcpStatus, ChatError> {
         self.ensure_shared_mcp_actor_started();
-
         self.shared_mcp_service.restart_server(server, cwd).await
     }
 
@@ -741,15 +718,12 @@ impl ChatRuntime {
     pub async fn revoke_mcp_server_approval(&self, server_name: &str) -> Result<bool, ChatError> {
         let (removed, persisted) = {
             let mut store = self.mcp_approvals.lock();
-
             let removed = store.revoke_always_allow(server_name);
-
             (removed, removed.then(|| store.to_persisted()))
         };
 
         if let Some(persisted) = persisted {
             let now = now_ms();
-
             self.db
                 .write(move |db| db.set_mcp_approvals(&persisted, now))
                 .await?;
@@ -767,15 +741,12 @@ impl ChatRuntime {
     pub async fn clear_all_mcp_server_approvals(&self) -> Result<bool, ChatError> {
         let (cleared, persisted) = {
             let mut store = self.mcp_approvals.lock();
-
             let cleared = store.clear_all();
-
             (cleared, cleared.then(|| store.to_persisted()))
         };
 
         if let Some(persisted) = persisted {
             let now = now_ms();
-
             self.db
                 .write(move |db| db.set_mcp_approvals(&persisted, now))
                 .await?;
@@ -844,7 +815,6 @@ impl ChatRuntime {
 
         {
             let mut memory = self.thought_level_memory.lock();
-
             for slug in &changed_slugs {
                 memory.clear_for_model(provider_id, slug);
             }
@@ -879,13 +849,10 @@ impl ChatRuntime {
         sort_order: Option<i64>,
     ) -> Result<(), ChatError> {
         let ws = workspace.clone();
-
         self.db
             .write(move |db| db.upsert_workspace(&ws, sort_order))
             .await?;
-
         self.file_index.invalidate(Some(&workspace.id));
-
         self.host_events.emit(HostEvent::WorkspacesChanged);
 
         Ok(())
@@ -896,11 +863,9 @@ impl ChatRuntime {
         workspace_id: &WorkspaceId,
     ) -> Result<Vec<ChatId>, ChatError> {
         self.file_index.invalidate(Some(workspace_id));
-
         let ws_id = workspace_id.clone();
 
         let deleted_chats = self.db.write(move |db| db.delete_workspace(&ws_id)).await?;
-
         self.host_events.emit(HostEvent::WorkspacesChanged);
 
         for chat_id in &deleted_chats {
@@ -919,7 +884,6 @@ impl ChatRuntime {
         let cipher = Arc::clone(&self.cipher);
 
         let all = self.db.read(move |db| db.list_mcp_servers(&cipher)).await?;
-
         Ok(resolve_effective_mcp_servers(&all, workspace_id))
     }
 
@@ -979,7 +943,6 @@ impl ChatRuntime {
         let chat_id = chat_id.clone();
         let draft = draft.clone();
         let now = now_ms();
-
         self.db
             .write(move |db| db.set_draft(&chat_id, &draft, now))
             .await?;
@@ -994,13 +957,11 @@ impl ChatRuntime {
 
     pub async fn get_chat(&self, chat_id: &ChatId) -> Result<Option<ChatRecord>, ChatError> {
         let chat_id = chat_id.clone();
-
         Ok(self.db.read(move |db| db.get_chat(&chat_id)).await?)
     }
 
     pub async fn list_chats(&self, filter: &ChatListFilter) -> Result<Vec<ChatRecord>, ChatError> {
         let filter = filter.clone();
-
         Ok(self.db.read(move |db| db.list_chats(&filter)).await?)
     }
 
@@ -1014,11 +975,9 @@ impl ChatRuntime {
     ) -> Result<ChatRecord, ChatError> {
         let record = new_local_chat_record(workspace_id, provider, cwd, title.as_deref());
         let record_for_write = record.clone();
-
         self.db
             .write(move |db| db.upsert_chat(&record_for_write))
             .await?;
-
         self.host_events.emit(HostEvent::ChatSummaryChanged {
             chat_id: record.chat_id.clone(),
         });
@@ -1097,7 +1056,6 @@ impl ChatRuntime {
             && active.is_live()
         {
             allow_native_fork = !active.phase().is_working();
-
             active.checkpoint_to_storage().await;
         }
 
@@ -1127,7 +1085,6 @@ impl ChatRuntime {
     ) -> Result<Option<ChatRecord>, ChatError> {
         let chat_id_write = chat_id.clone();
         let custom_owned = custom_title.map(str::to_string);
-
         let updated = self
             .db
             .write(move |db| rename_chat_in_db(db, &chat_id_write, custom_owned.as_deref()))
@@ -1164,7 +1121,6 @@ impl ChatRuntime {
                     updated_at_ms: Some(now),
                     ..ChatRecordPatch::default()
                 };
-
                 db.update_chat(&chat_id_write, &patch)
             })
             .await?;
@@ -1189,9 +1145,7 @@ impl ChatRuntime {
             .db
             .read(move |db| {
                 let mut page = db.get_transcript_tail(&chat_id, page_size)?;
-
                 ensure_items_diffs_precomputed(&mut page.items);
-
                 Ok(page)
             })
             .await?)
@@ -1209,9 +1163,7 @@ impl ChatRuntime {
             .db
             .read(move |db| {
                 let mut page = db.get_transcript_page_before(&chat_id, before_seq, page_size)?;
-
                 ensure_items_diffs_precomputed(&mut page.items);
-
                 Ok(page)
             })
             .await?)
@@ -1250,11 +1202,9 @@ impl ChatRuntime {
             .read(move |db| {
                 let mut snapshot =
                     load_dormant_subagent_snapshot(&chat_id_read, &sub_id_read, limit, db);
-
                 if let Some(ref mut view) = snapshot {
                     ensure_items_diffs_precomputed(&mut view.view.items);
                 }
-
                 Ok(snapshot)
             })
             .await
@@ -1318,7 +1268,6 @@ impl ChatRuntime {
         let Some(active) = self.get_active_chat(chat_id) else {
             return Ok(SubagentStopOutcome::NotRunning);
         };
-
         active.stop_subagent(subagent_id).await
     }
 
@@ -1330,7 +1279,6 @@ impl ChatRuntime {
         let Some(active) = self.get_active_chat(chat_id) else {
             return Ok(SubagentStopOutcome::NotRunning);
         };
-
         active.stop_background_task(task_id).await
     }
 
@@ -1340,7 +1288,6 @@ impl ChatRuntime {
         }
 
         let chat_id_read = chat_id.clone();
-
         self.db
             .read(move |db| db.get_conversation_outline(&chat_id_read))
             .await?
@@ -1363,7 +1310,6 @@ impl ChatRuntime {
         status: ArtifactStatus,
     ) -> Result<bool, ChatError> {
         let active = self.require_active_chat(chat_id)?;
-
         Ok(active.set_artifact_status(artifact_id, status))
     }
 
@@ -1375,13 +1321,11 @@ impl ChatRuntime {
         references: Vec<FileReference>,
     ) -> Result<(), ChatError> {
         let active = self.require_active_chat(chat_id)?;
-
         active.submit_prompt(text, attachments, references)
     }
 
     pub async fn cancel_turn(&self, chat_id: &ChatId) -> Result<(), ChatError> {
         let active = self.require_active_chat(chat_id)?;
-
         active.cancel_turn().await
     }
 
@@ -1405,7 +1349,6 @@ impl ChatRuntime {
 
         let active_cwd = active.cwd();
         let active_workspace_id = active.workspace_id();
-
         let (additional_dirs, workspace_bot_id) = self
             .resolve_workspace_session_context(&active_workspace_id, &active_cwd)
             .await?;
@@ -1449,9 +1392,7 @@ impl ChatRuntime {
             &decision,
             PermissionDecision::Selected { option_id } if option_id == MCP_ALLOW_ALWAYS_OPTION_ID
         );
-
         let active = self.require_active_chat(chat_id)?;
-
         active.respond_permission(permission_request_id, decision)?;
 
         if granted_always {
@@ -1535,7 +1476,6 @@ impl ChatRuntime {
         message_id: &str,
     ) -> Result<(), ChatError> {
         let active = self.require_active_chat(chat_id)?;
-
         active.reopen_async_question(message_id)
     }
 
@@ -1546,13 +1486,11 @@ impl ChatRuntime {
         decision: UrlDecision,
     ) -> Result<(), ChatError> {
         let active = self.require_active_chat(chat_id)?;
-
         active.respond_url(elicitation_request_id, decision)
     }
 
     pub async fn set_mode(&self, chat_id: &ChatId, mode_id: String) -> Result<(), ChatError> {
         let active = self.require_active_chat(chat_id)?;
-
         active.set_mode(mode_id).await
     }
 
@@ -1580,7 +1518,6 @@ impl ChatRuntime {
         value: String,
     ) -> Result<(), ChatError> {
         let active = self.require_active_chat(chat_id)?;
-
         active.set_config_option(config_id, value).await
     }
 
@@ -1592,7 +1529,6 @@ impl ChatRuntime {
         references: Vec<FileReference>,
     ) -> Result<(), ChatError> {
         let active = self.require_active_chat(chat_id)?;
-
         active.steer_prompt(text, attachments, references).await
     }
 
@@ -1602,13 +1538,11 @@ impl ChatRuntime {
         item_id: &str,
     ) -> Result<(), ChatError> {
         let active = self.require_active_chat(chat_id)?;
-
         active.steer_queued_prompt(item_id).await
     }
 
     pub fn remove_queued_prompt(&self, chat_id: &ChatId, item_id: &str) -> Result<bool, ChatError> {
         let active = self.require_active_chat(chat_id)?;
-
         Ok(active.remove_queued_prompt(item_id))
     }
 
@@ -1621,7 +1555,6 @@ impl ChatRuntime {
         references: Vec<FileReference>,
     ) -> Result<bool, ChatError> {
         let active = self.require_active_chat(chat_id)?;
-
         active.update_queued_prompt(item_id, text, attachments, references)
     }
 
@@ -1632,7 +1565,6 @@ impl ChatRuntime {
         delta: isize,
     ) -> Result<bool, ChatError> {
         let active = self.require_active_chat(chat_id)?;
-
         Ok(active.move_queued_prompt(item_id, delta))
     }
 
@@ -1643,7 +1575,6 @@ impl ChatRuntime {
         editing: bool,
     ) -> Result<bool, ChatError> {
         let active = self.require_active_chat(chat_id)?;
-
         active.set_queued_prompt_editing(item_id, editing)
     }
 
@@ -1651,36 +1582,29 @@ impl ChatRuntime {
         let Some(active) = self.get_active_chat(chat_id) else {
             return Ok(false);
         };
-
         active.clear_queued_prompt_editing()
     }
 
     pub fn pause_queue(&self, chat_id: &ChatId) -> Result<(), ChatError> {
         let active = self.require_active_chat(chat_id)?;
-
         active.pause_queue();
-
         Ok(())
     }
 
     pub fn resume_queue(&self, chat_id: &ChatId) -> Result<(), ChatError> {
         let active = self.require_active_chat(chat_id)?;
-
         active.resume_queue()
     }
 
     pub fn clear_queue(&self, chat_id: &ChatId) -> Result<(), ChatError> {
         let active = self.require_active_chat(chat_id)?;
-
         active.clear_queue();
-
         Ok(())
     }
 
     pub async fn shutdown(&self) {
         self.quota_service.shutdown();
         self.token_usage_service.shutdown();
-
         let chats: Vec<Arc<ActiveChat>> =
             self.active_chats.lock().drain().map(|(_, v)| v).collect();
 
@@ -1715,13 +1639,10 @@ impl TokenUsageProbeBackend for RuntimeTokenUsageBackend {
     fn resolve_context(&self) -> BoxFuture<'_, Result<ResolvedTokenUsageContext, ChatError>> {
         Box::pin(async move {
             let env = LoginShellEnv::resolve_async().await;
-
             let cwd = resolve_home_dir()
                 .or_else(|| env::current_dir().ok())
                 .unwrap_or_else(|| PathBuf::from("."));
-
             let timezone = resolve_local_timezone();
-
             Ok(ResolvedTokenUsageContext { env, cwd, timezone })
         })
     }
@@ -1737,7 +1658,6 @@ impl QuotaProbeBackend for RuntimeQuotaBackend {
             let Some(rt) = self.runtime.upgrade() else {
                 return Ok(Vec::new());
             };
-
             rt.list_providers().await
         })
     }
@@ -1752,9 +1672,7 @@ impl QuotaProbeBackend for RuntimeQuotaBackend {
             };
 
             let (env_overrides, unset_env) = rt.resolve_provider_env(&provider).await?;
-
             let mut env = LoginShellEnv::resolve_async().await;
-
             apply_driver_dir_env(&mut env, &provider.options);
 
             apply_resolved_env(
@@ -1766,7 +1684,6 @@ impl QuotaProbeBackend for RuntimeQuotaBackend {
             );
 
             let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-
             let debug_log_path =
                 resolve_provider_debug_log_path(rt.debug_log_dir.as_deref(), &provider, now_ms());
 
@@ -1792,7 +1709,6 @@ impl QuotaProbeBackend for RuntimeQuotaBackend {
 
             let client = {
                 let chats = rt.active_chats.lock();
-
                 chats
                     .values()
                     .find_map(|active| active.live_client_if_provider(&provider_id))
@@ -1862,10 +1778,8 @@ mod tests {
         }
 
         let log_dir = PathBuf::from("/tmp/nmd-logs");
-
         let log_path = resolve_provider_debug_log_path(Some(&log_dir), &antigravity, 12345)
             .expect("debug log path");
-
         assert_eq!(log_path, log_dir.join("antigravity-12345.log"));
 
         let launch = build_acp_launch_config(
@@ -1904,7 +1818,6 @@ mod tests {
             .windows(2)
             .filter_map(|w| (w[0] == "--add-dir").then_some(w[1].as_str()))
             .collect();
-
         assert_eq!(add_dir_values, vec!["/tmp/shared-lib", "/tmp/docs"]);
 
         let generic_acp = ProviderConfig {
@@ -1964,7 +1877,6 @@ mod tests {
         let db = Database::open_in_memory().expect("in-memory sqlite");
 
         let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
-
         let html_renders =
             Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
 
@@ -1982,9 +1894,7 @@ mod tests {
             created_at_ms: 1,
             updated_at_ms: 1,
         };
-
         let ws_seed = ws.clone();
-
         db.write(move |db| db.upsert_workspace(&ws_seed, None))
             .await
             .expect("insert ws");
@@ -2010,7 +1920,6 @@ mod tests {
             )
             .await
             .expect("create local chat");
-
         let chat_id = record.chat_id.clone();
 
         // 1. attach_chat inserts dormant once; second attach returns the same ActiveChat instance.
@@ -2018,25 +1927,18 @@ mod tests {
             .attach_chat(&chat_id, Some(20))
             .await
             .expect("first attach");
-
         let first_active = runtime.get_active_chat(&chat_id).expect("registered");
-
         let _ = runtime
             .attach_chat(&chat_id, Some(20))
             .await
             .expect("second attach");
-
         let second_active = runtime.get_active_chat(&chat_id).expect("still registered");
-
         assert!(Arc::ptr_eq(&first_active, &second_active));
 
         // 2. begin_hibernate_chat -> finish_hibernate_chat prunes lifecycle map cleanly.
         let epoch1 = runtime.begin_hibernate_chat(&chat_id);
-
         assert_eq!(runtime.chat_lifecycle_states.lock().len(), 1);
-
         runtime.finish_hibernate_chat(&chat_id, epoch1).await;
-
         assert!(
             runtime.chat_lifecycle_states.lock().is_empty(),
             "finish_hibernate_chat must prune unused lifecycle state"
@@ -2044,9 +1946,7 @@ mod tests {
 
         // 3. Monotonic epochs never collide even after pruning: stale epoch1 is ignored after new hibernate.
         let epoch2 = runtime.begin_hibernate_chat(&chat_id);
-
         assert!(epoch2 > epoch1);
-
         runtime.finish_hibernate_chat(&chat_id, epoch1).await;
 
         // Pending epoch2 must STILL be preserved so real finish_hibernate_chat(epoch2) runs.
@@ -2060,9 +1960,7 @@ mod tests {
         );
 
         runtime.finish_hibernate_chat(&chat_id, epoch2).await;
-
         assert!(runtime.chat_lifecycle_states.lock().is_empty());
-
         runtime.shutdown().await;
     }
 
@@ -2076,14 +1974,11 @@ mod tests {
         let dir = TempDir::new().expect("temp dir");
         let db = Database::open_in_memory().expect("in-memory sqlite");
         let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
-
         let html_renders =
             Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
-
         let runtime = ChatRuntime::start(ChatRuntimeConfig::new(db, blobs, html_renders))
             .await
             .expect("start runtime");
-
         let provider = default_builtin_providers()
             .into_iter()
             .next()
@@ -2142,10 +2037,8 @@ mod tests {
             .find(|st| st.server_id.as_str() == "broken-shared")
             .cloned()
             .expect("failed status recorded");
-
         assert_eq!(status.state, SharedMcpState::Failed);
         assert!(status.detail.as_deref().is_some_and(|d| !d.is_empty()));
-
         runtime.shutdown().await;
     }
 
@@ -2168,11 +2061,8 @@ mod tests {
                 if grant.bot_context.is_none() {
                     return Vec::new();
                 }
-
                 let mut schema = JsonObject::new();
-
                 schema.insert("type".to_string(), json!("object"));
-
                 vec![Tool::new("bot_ping", "Ping bot", Arc::new(schema))]
             }
 
@@ -2200,16 +2090,13 @@ mod tests {
         let dir = TempDir::new().expect("temp dir");
         let db = Database::open_in_memory().expect("in-memory sqlite");
         let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
-
         let html_renders =
             Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
-
         let runtime = ChatRuntime::new(ChatRuntimeConfig::new(db, blobs, html_renders));
 
         // Registering a tool provider before `start_services()` must take effect once the server starts.
         runtime.register_builtin_tool_provider(Arc::new(PingProvider));
         runtime.start_services().await.expect("start services");
-
         let bot_id = BotId::from("bot-runtime-test");
         let ws_id = WorkspaceId::from("ws-bot-home");
 
@@ -2232,12 +2119,10 @@ mod tests {
             .upsert_workspace(&ws, None)
             .await
             .expect("save bot ws");
-
         let (_dirs, resolved_bot_id) = runtime
             .resolve_workspace_session_context(&ws_id, &ws.root_path)
             .await
             .expect("resolve context");
-
         assert_eq!(resolved_bot_id, Some(bot_id.clone()));
 
         let provider = default_builtin_providers()
@@ -2293,7 +2178,6 @@ mod tests {
             call_resp["result"]["structuredContent"]["pong"],
             json!("bot-runtime-test")
         );
-
         let mut events_rx = runtime.subscribe_host_events();
 
         runtime.emit_attention(HostAttentionEvent {

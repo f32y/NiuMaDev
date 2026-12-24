@@ -57,7 +57,6 @@ impl HoverActionItem {
         if let Self::Button { debug_selector, .. } = &mut self {
             *debug_selector = Some(selector.into());
         }
-
         self
     }
 
@@ -68,7 +67,6 @@ impl HoverActionItem {
         if let Self::Button { on_click, .. } = &mut self {
             *on_click = Some(Rc::new(handler));
         }
-
         self
     }
 
@@ -76,7 +74,6 @@ impl HoverActionItem {
         if let Self::Label { margin_left, .. } = &mut self {
             *margin_left = margin;
         }
-
         self
     }
 }
@@ -112,31 +109,26 @@ impl HoverActionBar {
 
     pub fn height(mut self, height: Pixels) -> Self {
         self.height = height;
-
         self
     }
 
     pub fn align_end(mut self) -> Self {
         self.align_end = true;
-
         self
     }
 
     pub fn pr(mut self, padding: Pixels) -> Self {
         self.padding_right = Some(padding);
-
         self
     }
 
     pub fn my(mut self, margin: Pixels) -> Self {
         self.margin_y = Some(margin);
-
         self
     }
 
     pub fn debug_selector(mut self, selector: impl Into<SharedString>) -> Self {
         self.debug_selector = Some(selector.into());
-
         self
     }
 
@@ -144,7 +136,6 @@ impl HoverActionBar {
     /// closure and timestamp allocations on every hidden row per frame.
     pub fn items_lazy(mut self, builder: impl Fn() -> Vec<HoverActionItem> + 'static) -> Self {
         self.items_builder = Some(Box::new(builder));
-
         self
     }
 }
@@ -158,17 +149,14 @@ impl RenderOnce for HoverActionBar {
         let visible = self.visible;
         let debug_selector = self.debug_selector;
         let items_builder = self.items_builder;
-
         let mut slot = div().flex().items_center().h(self.height);
 
         if self.align_end {
             slot = slot.justify_end();
         }
-
         if let Some(pr) = self.padding_right {
             slot = slot.pr(pr);
         }
-
         if let Some(my) = self.margin_y {
             slot = slot.my(my);
         }
@@ -197,7 +185,6 @@ impl RenderOnce for HoverActionBar {
 
                 if let Some(selector) = &debug_selector {
                     let selector = selector.clone();
-
                     actions = actions.debug_selector(move || selector.to_string());
                 }
 
@@ -249,13 +236,11 @@ impl RenderOnce for HoverActionBar {
 
                             if let Some(selector) = debug_selector {
                                 let selector = selector.clone();
-
                                 btn = btn.debug_selector(move || selector.to_string());
                             }
 
                             if let Some(handler) = on_click {
                                 let handler = Rc::clone(handler);
-
                                 btn = btn.on_click(move |event: &ClickEvent, window, cx| {
                                     handler(event, window, cx);
                                 });

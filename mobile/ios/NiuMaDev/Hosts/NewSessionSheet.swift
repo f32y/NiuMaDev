@@ -73,7 +73,6 @@ struct NewSessionSheet: View {
 
                             Button {
                                 selectedWorkspaceId = workspace.id
-
                                 if let def = workspace.defaultProviderId,
                                    providers.contains(where: { $0.id == def }) {
                                     selectedProviderId = def
@@ -168,7 +167,6 @@ struct NewSessionSheet: View {
             .onAppear {
                 if selectedWorkspaceId.isEmpty, let first = workspaces.first {
                     selectedWorkspaceId = first.id
-
                     if let def = first.defaultProviderId,
                        providers.contains(where: { $0.id == def }) {
                         selectedProviderId = def
@@ -185,7 +183,6 @@ struct NewSessionSheet: View {
     private func createSession() {
         isCreating = true
         errorMessage = nil
-
         let title = customTitle.trimmingCharacters(in: .whitespacesAndNewlines)
 
         Task {
@@ -196,7 +193,6 @@ struct NewSessionSheet: View {
                     providerId: selectedProviderId,
                     title: title.isEmpty ? nil : title
                 )
-
                 onCreated(ChatRoute(hostId: hostId, chatId: created.chatId))
             } catch let error as MobileError {
                 errorMessage = error.friendlyMessage

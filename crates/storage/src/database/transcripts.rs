@@ -97,7 +97,6 @@ fn decode_outline_user_row(payload_json: &str, seq: usize) -> Option<OutlineEntr
 
 fn decode_outline_assistant_preview(payload_json: &str) -> Option<String> {
     let parsed: OutlineAssistantRow = serde_json::from_str(payload_json).ok()?;
-
     format_assistant_reply_preview(&parsed.text, OUTLINE_PREVIEW_MAX_CHARS)
 }
 
@@ -118,9 +117,7 @@ pub(super) fn build_keyset_page(
     }
 
     let safe_limit = page_size.max(1);
-
     let mut rows = fetch_rows((safe_limit + 1) as i64)?;
-
     let has_more_before = rows.len() > safe_limit;
 
     if has_more_before {
@@ -128,7 +125,6 @@ pub(super) fn build_keyset_page(
     }
 
     rows.reverse();
-
     let first_seq = rows.first().map(|(seq, _)| *seq);
     let last_seq = rows.last().map(|(seq, _)| *seq);
     let items = decode(&rows);
@@ -154,7 +150,6 @@ pub(super) fn replace_media_refs_for_item(
          WHERE chat_id = ?1 AND source_kind = ?2 AND source_key = ?3",
     )?
     .execute(params![chat_id.as_str(), source_kind, source_key])?;
-
     insert_media_refs_for_item(conn, chat_id, source_kind, source_key, item)
 }
 
@@ -167,7 +162,6 @@ pub(super) fn insert_media_refs_for_item(
 ) -> Result<(), StorageError> {
     let mut blob_ids = HashSet::new();
     let mut render_ids = HashSet::new();
-
     item.collect_blob_ids(&mut blob_ids);
     item.collect_html_render_ids(&mut render_ids);
 
@@ -226,7 +220,6 @@ impl DbRead<'_> {
         if expected_len == 0 {
             return Ok(count == 0);
         }
-
         let Ok(expected_count) = i64::try_from(expected_len) else {
             return Ok(false);
         };
@@ -238,13 +231,11 @@ impl DbRead<'_> {
         let mut statement = self.raw().prepare_cached(
             "SELECT DISTINCT media_id FROM transcript_media_refs WHERE media_kind = ?1",
         )?;
-
         let mut rows = statement.query([MEDIA_KIND_BLOB])?;
         let mut referenced = HashSet::new();
 
         while let Some(row) = rows.next()? {
             let media_id: String = row.get(0)?;
-
             referenced.insert(BlobId::from(media_id));
         }
 
@@ -255,13 +246,11 @@ impl DbRead<'_> {
         let mut statement = self.raw().prepare_cached(
             "SELECT DISTINCT media_id FROM transcript_media_refs WHERE media_kind = ?1",
         )?;
-
         let mut rows = statement.query([MEDIA_KIND_HTML_RENDER])?;
         let mut referenced = HashSet::new();
 
         while let Some(row) = rows.next()? {
             let media_id: String = row.get(0)?;
-
             referenced.insert(HtmlRenderId::from(media_id));
         }
 
@@ -341,7 +330,6 @@ impl DbRead<'_> {
         };
 
         let max_seq = *last_seq;
-
         Ok(TranscriptSlice {
             items: decode_transcript_rows(chat_id, &rows),
             max_seq,
@@ -356,7 +344,6 @@ impl DbRead<'_> {
             let mut statement = self
                 .raw()
                 .prepare_cached("SELECT 1 FROM chats WHERE chat_id = ?1 LIMIT 1")?;
-
             statement
                 .query_row([chat_id.as_str()], |row| row.get(0))
                 .optional()?
@@ -381,7 +368,6 @@ impl DbRead<'_> {
              WHERE chat_id = ?1 AND kind IN ('user_message', 'assistant_message')
              ORDER BY seq DESC",
         )?;
-
         let mut rows = statement.query([chat_id.as_str()])?;
         let mut entries = Vec::new();
         let mut latest_assistant_preview: Option<String> = None;
@@ -395,17 +381,13 @@ impl DbRead<'_> {
                 if latest_assistant_preview.is_none() {
                     latest_assistant_preview = decode_outline_assistant_preview(&payload_json);
                 }
-
                 continue;
             }
-
             if kind != "user_message" {
                 continue;
             }
-
             if let Some(mut entry) = decode_outline_user_row(&payload_json, seq) {
                 entry.assistant_preview = latest_assistant_preview.take();
-
                 entries.push(entry);
             }
         }
@@ -435,7 +417,6 @@ impl DbRead<'_> {
              WHERE chat_id = ?1 AND kind = 'user_message'
              ORDER BY seq DESC",
         )?;
-
         let mut rows = statement.query([chat_id.as_str()])?;
         let mut prompts = Vec::new();
 
@@ -445,7 +426,6 @@ impl DbRead<'_> {
             let Ok(parsed) = serde_json::from_str::<UserPromptRow>(&payload_json) else {
                 continue;
             };
-
             if push_prompt_history_dedup(&mut prompts, &parsed.text) && prompts.len() >= limit {
                 break;
             }
@@ -460,9 +440,7 @@ impl DbRead<'_> {
         let mut statement = self
             .raw()
             .prepare_cached("SELECT COUNT(*) FROM transcript_items WHERE chat_id = ?1")?;
-
         let count: i64 = statement.query_row([chat_id.as_str()], |row| row.get(0))?;
-
         Ok(i64_to_u64(count) as usize)
     }
 
@@ -525,10 +503,8 @@ impl DbRead<'_> {
              WHERE chat_id = ?1
              ORDER BY seq ASC",
         )?;
-
         let mapped =
             statement.query_map([chat_id.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))?;
-
         mapped
             .collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
@@ -649,7 +625,6 @@ impl DbWrite<'_> {
             tx.raw()
                 .prepare_cached("DELETE FROM transcript_items WHERE chat_id = ?1")?
                 .execute([chat_id.as_str()])?;
-
             delete_search_docs_for_chat(tx.raw(), chat_id)?;
 
             tx.raw()
@@ -794,7 +769,6 @@ impl DbWrite<'_> {
                 .raw()
                 .prepare_cached("DELETE FROM transcript_items WHERE chat_id = ?1 AND seq >= ?2")?
                 .execute(params![chat_id.as_str(), from_seq])?;
-
             delete_search_docs_from_seq(tx.raw(), chat_id, from_seq)?;
             delete_recap_stats_from_seq(tx.raw(), chat_id, from_seq)?;
 

@@ -63,9 +63,7 @@ impl SearchCache {
         if self.cached_query != query || self.cached_options != options {
             self.cached_query.clear();
             self.cached_query.push_str(query);
-
             self.cached_options = options;
-
             self.block_matches.clear();
         }
 
@@ -87,12 +85,10 @@ impl SearchCache {
 
         for entry in blocks.entries() {
             let key = (entry.handle.id(), entry.handle.generation());
-
             live_keys.insert(key);
 
             if let Some(cached_hits) = self.block_matches.get(&key) {
                 matches.extend_from_slice(cached_hits);
-
                 continue;
             }
 
@@ -101,7 +97,6 @@ impl SearchCache {
             {
                 let palette = palette_opt.get_or_insert_with(|| reader.palette());
                 let cols = block_ref.cols();
-
                 let mut rows = Vec::with_capacity(entry.rows);
 
                 for row_idx in 0..entry.rows {
@@ -143,7 +138,6 @@ impl SearchCache {
         // Prune stale entries for evicted or reflowed blocks.
         self.block_rows.retain(|key, _| live_keys.contains(key));
         self.block_matches.retain(|key, _| live_keys.contains(key));
-
         let sb = &live_frame.live_scrollback;
         let scrollback_rows = sb.total_scrollback_rows;
 
@@ -190,13 +184,11 @@ fn project_row(row: &SnapshotRow, cols: u16) -> CachedRowLine {
         while cursor_col < cell.col {
             text.push(' ');
             byte_to_col.push(cursor_col);
-
             cursor_col += 1;
         }
 
         if matches!(cell.wide, CellWide::SpacerTail | CellWide::SpacerHead) {
             cursor_col = cell.col.saturating_add(1);
-
             continue;
         }
 
@@ -213,7 +205,6 @@ fn project_row(row: &SnapshotRow, cols: u16) -> CachedRowLine {
         }
 
         text.push_str(piece);
-
         cursor_col = cell.col.saturating_add(cell_width);
     }
 
@@ -234,7 +225,6 @@ fn find_row_matches(
     if line.text.is_empty() || needle.is_empty() {
         return;
     }
-
     if case_sensitive {
         for (byte_start, matched) in line.text.match_indices(needle) {
             let byte_end = byte_start + matched.len();
@@ -298,7 +288,6 @@ fn find_row_matches(
 
     let needle_chars = if needle_chars.is_empty() {
         owned_needle_chars = needle.chars().collect::<Vec<_>>();
-
         owned_needle_chars.as_slice()
     } else {
         needle_chars
@@ -324,12 +313,10 @@ fn find_row_matches(
         if lowered_chars[idx..idx + needle_chars.len()] == *needle_chars {
             let start_byte = lowered_to_orig_byte[idx];
             let end_idx = idx + needle_chars.len();
-
             let end_byte = lowered_to_orig_byte
                 .get(end_idx)
                 .copied()
                 .unwrap_or(line.text.len());
-
             let start_col = line.byte_to_col.get(start_byte).copied().unwrap_or(0);
 
             let end_col = line

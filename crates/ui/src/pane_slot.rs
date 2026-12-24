@@ -22,7 +22,6 @@ impl PaneSlot {
             .min_w_0()
             .min_h_0()
             .size_full();
-
         view.cached_clipped(style)
     }
 
@@ -31,7 +30,6 @@ impl PaneSlot {
     #[track_caller]
     pub fn width<T: Render>(view: Entity<T>, width: Pixels) -> ViewElement<Entity<T>> {
         let style = StyleRefinement::default().w(width).h_full().flex_shrink_0();
-
         view.cached_clipped(style)
     }
 
@@ -43,7 +41,6 @@ impl PaneSlot {
             .w_full()
             .h(height)
             .flex_shrink_0();
-
         view.cached_clipped(style)
     }
 

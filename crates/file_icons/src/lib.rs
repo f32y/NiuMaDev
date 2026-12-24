@@ -47,11 +47,9 @@ impl FileIconId {
         let Some(name) = extract_basename(path) else {
             return Self::DEFAULT_FILE;
         };
-
         if let Some(id) = lookup_exact(EXACT_FILE_NAMES, name) {
             return Self(id);
         }
-
         if let Some(id) = lookup_lower(FILE_NAMES, name) {
             return Self(id);
         }
@@ -69,7 +67,6 @@ impl FileIconId {
                 if let Some(id) = lookup_exact(EXACT_FILE_EXTENSIONS, ext) {
                     return Self(id);
                 }
-
                 if let Some(id) = lookup_lower(FILE_EXTENSIONS, ext) {
                     return Self(id);
                 }
@@ -170,7 +167,6 @@ impl SvgIconId {
         let Some(blob) = SVG_BLOBS.get(self.0 as usize) else {
             return Vec::new();
         };
-
         let Some(block) = BLOCKS.get(blob.block_idx as usize) else {
             return Vec::new();
         };
@@ -191,7 +187,6 @@ impl SvgIconId {
 
         let start = blob.offset as usize;
         let end = start.saturating_add(blob.len as usize);
-
         raw_block
             .get(start..end)
             .map(ToOwned::to_owned)
@@ -257,7 +252,6 @@ fn lookup_lower(table: &[(&str, u16)], key: &str) -> Option<u16> {
 
     if bytes.len() <= STACK_LOWER_CAP {
         let mut buf = [0u8; STACK_LOWER_CAP];
-
         for (dst, &src) in buf[..bytes.len()].iter_mut().zip(bytes) {
             *dst = src.to_ascii_lowercase();
         }
@@ -265,12 +259,10 @@ fn lookup_lower(table: &[(&str, u16)], key: &str) -> Option<u16> {
         // SAFETY: `to_ascii_lowercase` only transforms ASCII bytes (`0x41..=0x5A` -> `0x61..=0x7A`),
         // preserving valid UTF-8 sequences verbatim.
         let lowered = str::from_utf8(&buf[..bytes.len()]).ok()?;
-
         return lookup_exact(table, lowered);
     }
 
     let lowered = key.to_ascii_lowercase();
-
     lookup_exact(table, &lowered)
 }
 
@@ -369,30 +361,24 @@ mod tests {
 
         // Icons without a light variant deduplicate to the same `SvgIconId`.
         let ts_icon = FileIconId::from_file_path("index.ts");
-
         assert_eq!(ts_icon.svg_id(false), ts_icon.svg_id(true));
 
         // Icons with a light variant resolve distinct `SvgIconId`s.
         let rust_icon = FileIconId::from_file_path("main.rs");
-
         assert_ne!(rust_icon.svg_id(false), rust_icon.svg_id(true));
     }
 
     #[test]
     fn all_embedded_svgs_decompress_and_parse_with_resvg() {
         let options = usvg::Options::default();
-
         let mut count = 0usize;
         let mut non_square = Vec::new();
 
         for svg_id in SvgIconId::all() {
             let bytes = svg_id.load_svg_bytes();
-
             assert!(!bytes.is_empty(), "empty svg bytes for {}", svg_id.name());
-
             let tree = usvg::Tree::from_data(&bytes, &options)
                 .unwrap_or_else(|err| panic!("usvg failed to parse {}: {err}", svg_id.name()));
-
             let size = tree.size();
 
             assert!(

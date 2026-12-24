@@ -37,7 +37,6 @@ pub fn detect_env_locale_tag() -> Option<String> {
     for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(value) = env::var(key) {
             let trimmed = value.trim();
-
             if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("c") && trimmed != "POSIX" {
                 return Some(trimmed.to_string());
             }

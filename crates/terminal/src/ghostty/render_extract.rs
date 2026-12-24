@@ -57,16 +57,13 @@ impl Drop for RenderStateReader {
 impl RenderStateReader {
     pub(crate) fn new(cols: u16, rows: u16) -> VtResult<Self> {
         let mut render_state = ptr::null_mut();
-
         VtError::from_code(unsafe { ghostty_render_state_new(ptr::null(), &mut render_state) })?;
-
         let mut row_iter = ptr::null_mut();
 
         if let Err(err) = VtError::from_code(unsafe {
             ghostty_render_state_row_iterator_new(ptr::null(), &mut row_iter)
         }) {
             unsafe { ghostty_render_state_free(render_state) };
-
             return Err(err);
         }
 
@@ -79,7 +76,6 @@ impl RenderStateReader {
                 ghostty_render_state_row_iterator_free(row_iter);
                 ghostty_render_state_free(render_state);
             }
-
             return Err(err);
         }
 
@@ -105,7 +101,6 @@ impl RenderStateReader {
         palette_epoch: u64,
     ) -> VtResult<(Vec<Arc<SnapshotRow>>, CursorSnapshot, ColorsSnapshot)> {
         VtError::from_code(unsafe { ghostty_render_state_update(self.render_state, terminal) })?;
-
         let mut dirty: VtRenderStateDirty::Type = VtRenderStateDirty::FALSE;
 
         VtError::from_code(unsafe {
@@ -117,7 +112,6 @@ impl RenderStateReader {
         })?;
 
         let rows_usize = rows as usize;
-
         let force_full = self.cached_rows.len() != rows_usize
             || self.last_cols != cols
             || self.last_palette_epoch != palette_epoch
@@ -125,7 +119,6 @@ impl RenderStateReader {
 
         if force_full || dirty != VtRenderStateDirty::FALSE {
             self.content_revision = self.content_revision.wrapping_add(1);
-
             let revision = self.content_revision;
 
             if self.cached_rows.len() != rows_usize {
@@ -145,7 +138,6 @@ impl RenderStateReader {
             })?;
 
             let clean_flag = false;
-
             let mut y = 0usize;
 
             while unsafe { ghostty_render_state_row_iterator_next(self.row_iter) } {
@@ -162,7 +154,6 @@ impl RenderStateReader {
                 if (force_full || row_dirty) && y < rows_usize {
                     let row_snapshot =
                         self.extract_dirty_row(terminal, y as u16, cols, palette, revision)?;
-
                     self.cached_rows[y] = Arc::new(row_snapshot);
                 }
 
@@ -192,7 +183,6 @@ impl RenderStateReader {
 
         let cursor = self.read_cursor()?;
         let colors = self.read_colors(terminal)?;
-
         Ok((self.cached_rows.clone(), cursor, colors))
     }
 
@@ -284,7 +274,6 @@ impl RenderStateReader {
                 && wide == CellWide::Narrow
             {
                 x += 1;
-
                 continue;
             }
 
@@ -317,7 +306,6 @@ impl RenderStateReader {
                 {
                     let is_placeholder =
                         virtual_placeholder && text.as_str().starts_with(PLACEHOLDER);
-
                     style = style_from_vt(&raw_style, palette, is_placeholder);
                 }
             }
@@ -479,10 +467,9 @@ impl RenderStateReader {
 
             Ok(Rgb::from_vt(color))
         };
-
         let fg = read(VtRenderStateData::COLOR_FOREGROUND)?;
-        let bg = read(VtRenderStateData::COLOR_BACKGROUND)?;
 
+        let bg = read(VtRenderStateData::COLOR_BACKGROUND)?;
         let mut has_cursor = false;
 
         VtError::from_code(unsafe {
@@ -510,8 +497,8 @@ impl RenderStateReader {
                 Err(error) => Err(error),
             }
         };
-
         let bg_effective = read_term(VtTerminalData::COLOR_BACKGROUND)?;
+
         let bg_default = read_term(VtTerminalData::COLOR_BACKGROUND_DEFAULT)?;
         let bg_override = bg_effective.filter(|color| Some(*color) != bg_default);
 
@@ -570,7 +557,6 @@ fn read_cell_grapheme_utf8(row_cells: VtRenderStateRowCells) -> CellText {
 
             if rc2 == VtResultCode::SUCCESS {
                 heap.truncate(heap_buf.len);
-
                 String::from_utf8(heap)
                     .map(CellText::from)
                     .unwrap_or_default()

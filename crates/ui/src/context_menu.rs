@@ -165,7 +165,6 @@ impl ContextMenuItem {
         if let Self::Action { icon: slot, .. } = &mut self {
             *slot = Some(ContextMenuIcon::Lucide(icon));
         }
-
         self
     }
 
@@ -178,7 +177,6 @@ impl ContextMenuItem {
         if let Self::Action { badge: slot, .. } = &mut self {
             *slot = Some(badge);
         }
-
         self
     }
 
@@ -191,7 +189,6 @@ impl ContextMenuItem {
         if let Self::Action { shortcut: slot, .. } = &mut self {
             *slot = Some(shortcut);
         }
-
         self
     }
 
@@ -199,7 +196,6 @@ impl ContextMenuItem {
         if let Self::Action { danger, .. } = &mut self {
             *danger = true;
         }
-
         self
     }
 
@@ -207,7 +203,6 @@ impl ContextMenuItem {
         if let Self::Action { disabled, .. } = &mut self {
             *disabled = is_disabled;
         }
-
         self
     }
 
@@ -301,19 +296,16 @@ impl ContextMenu {
 
     pub fn min_width(mut self, width: Pixels) -> Self {
         self.min_width = width;
-
         self
     }
 
     pub fn open(mut self, open: bool) -> Self {
         self.open = open;
-
         self
     }
 
     pub fn transition_key(mut self, key: u64) -> Self {
         self.transition_key = key;
-
         self
     }
 
@@ -324,7 +316,6 @@ impl ContextMenu {
     #[inline(never)]
     fn on_dismiss_rc(mut self, handler: ActionHandler) -> Self {
         self.on_dismiss = Some(handler);
-
         self
     }
 }
@@ -400,9 +391,7 @@ impl RenderOnce for ContextMenu {
                     };
 
                     let icon_color = if danger { theme.danger } else { theme.fg_muted };
-
                     let row_hover = if danger { danger_hover_bg } else { hover_bg };
-
                     let mut left = div().flex().items_center().gap(px(8.0)).min_w_0();
 
                     if let Some(ContextMenuIcon::Lucide(icon_name)) = icon {
@@ -470,7 +459,6 @@ impl RenderOnce for ContextMenu {
                                 if let Some(handler) = &on_click {
                                     handler(window, cx);
                                 }
-
                                 if let Some(dismiss_fn) = &dismiss {
                                     dismiss_fn(window, cx);
                                 }

@@ -122,12 +122,10 @@ pub fn render_work_group(
     let is_mounted = ctx.expanded_groups.is_mounted(&row.key);
     let initial_open = ctx.expanded_groups.initial_open(&row.key);
     let hover_fg = theme.fg_primary;
-
     let elapsed_ms = row
         .ended_at_ms
         .unwrap_or(ctx.now_ms)
         .saturating_sub(row.started_at_ms);
-
     let elapsed_label = format_elapsed_duration(elapsed_ms);
 
     let header_title: AnyElement = if row.streaming && row.waiting_approval {
@@ -174,7 +172,6 @@ pub fn render_work_group(
                 .into_any_element()
         } else {
             let label = tr!(cx, "chat.working_for", duration = elapsed_label);
-
             ShimmerText::new(SharedString::from(format!("{}-shimmer", row.key)), label)
                 .active(true)
                 .truncate()
@@ -203,7 +200,6 @@ pub fn render_work_group(
         .id(SharedString::from(format!("{}-header", row.key)))
         .debug_selector({
             let key = row.key.clone();
-
             move || format!("work-group-header:{key}")
         })
         .flex()
@@ -376,7 +372,6 @@ pub fn render_work_group(
         for render in &row.html_renders {
             let toggle_key =
                 tool_html_render_toggle_key(row.key.as_ref(), render.render_id.as_str());
-
             let is_open = ctx
                 .markdown_view_toggles
                 .is_some_and(|set| set.contains(&toggle_key));
@@ -452,7 +447,6 @@ fn render_semantic_group(
             })
             .on_click(move |_event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-
                 on_toggle(group_id.clone(), window, cx);
             });
     }
@@ -664,7 +658,6 @@ fn render_work_step(
                     })
                     .on_click(move |_event: &ClickEvent, window, cx| {
                         cx.stop_propagation();
-
                         on_toggle(step_key.clone(), window, cx);
                     });
             }
@@ -673,7 +666,6 @@ fn render_work_step(
 
             if is_mounted {
                 let reveal_selector = id.clone();
-
                 let mut body = div().flex().flex_col().gap(px(6.0)).w_full().pt(px(4.0));
 
                 if input.is_some() || output.is_some() || images.is_empty() {
@@ -929,7 +921,6 @@ fn render_work_step(
                     })
                     .on_click(move |_event: &ClickEvent, window, cx| {
                         cx.stop_propagation();
-
                         on_toggle(step_key.clone(), window, cx);
                     });
             }
@@ -1084,7 +1075,6 @@ fn render_work_step(
                         })
                         .on_click(move |_event: &ClickEvent, window, cx| {
                             cx.stop_propagation();
-
                             on_toggle(step_key.clone(), window, cx);
                         });
                 }
@@ -1094,7 +1084,6 @@ fn render_work_step(
 
             if is_mounted {
                 let reveal_selector = id.clone();
-
                 let mut body = div().flex().flex_col().gap(px(6.0)).w_full().pt(px(4.0));
 
                 if input.is_some() || output.is_some() {
@@ -1164,7 +1153,6 @@ fn format_preview_lines(text: &SharedString, max_lines: usize) -> SharedString {
         if kept > 0 {
             head.push('\n');
         }
-
         head.push_str(line);
     }
 
@@ -1174,7 +1162,6 @@ fn format_preview_lines(text: &SharedString, max_lines: usize) -> SharedString {
         use std::fmt::Write;
 
         let _ = write!(head, "\n... ({remaining} more lines)");
-
         SharedString::from(head)
     } else {
         text.clone()
@@ -1284,7 +1271,6 @@ fn render_tool_io_box(
         let display_input = input_display
             .cloned()
             .unwrap_or_else(|| format_tool_input_display(input_text));
-
         let input_el = render_selectable_mono_text(display_input, ctx);
 
         let copy_btn = render_io_copy_button(
@@ -1333,7 +1319,6 @@ fn render_tool_io_box(
         let display_output = output_display
             .cloned()
             .unwrap_or_else(|| format_command_output_display(output_text));
-
         let output_el = render_selectable_mono_text(display_output, ctx);
 
         let copy_btn = render_io_copy_button(
@@ -1417,7 +1402,6 @@ mod tests {
         let default_typo = WorkGroupTypography::from_theme(&theme_with_transcript_size(
             TRANSCRIPT_FONT_SIZE_DEFAULT,
         ));
-
         assert!((default_typo.primary - 14.0).abs() < f32::EPSILON);
         assert!((default_typo.step - 13.5).abs() < f32::EPSILON);
         assert!((default_typo.detail - 13.0).abs() < f32::EPSILON);
@@ -1427,7 +1411,6 @@ mod tests {
 
         let min_typo =
             WorkGroupTypography::from_theme(&theme_with_transcript_size(TRANSCRIPT_FONT_SIZE_MIN));
-
         assert!((min_typo.primary - 10.0).abs() < f32::EPSILON);
         assert!((min_typo.step - 10.0).abs() < f32::EPSILON);
         assert!((min_typo.detail - 9.5).abs() < f32::EPSILON);
@@ -1437,7 +1420,6 @@ mod tests {
 
         let max_typo =
             WorkGroupTypography::from_theme(&theme_with_transcript_size(TRANSCRIPT_FONT_SIZE_MAX));
-
         assert!((max_typo.primary - 24.0).abs() < f32::EPSILON);
         assert!((max_typo.step - 23.5).abs() < f32::EPSILON);
         assert!((max_typo.detail - 23.0).abs() < f32::EPSILON);

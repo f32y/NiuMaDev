@@ -61,7 +61,6 @@ pub fn render_turn_footer(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-
     let mut stack = div().flex().flex_col().w_full();
 
     if !row.diff_files.is_empty() {
@@ -219,7 +218,6 @@ fn render_diff_summary_card(
             let row_group = SharedString::from(format!("{file_key}-hover-group"));
             let is_deleted = file.change_type == ToolDiffChangeType::Deleted;
             let can_open = !is_deleted;
-
             let (base_name, dir_name) =
                 split_display_file_path(file.path.as_ref(), ctx.workspace_root);
 
@@ -255,7 +253,6 @@ fn render_diff_summary_card(
 
             if is_deleted {
                 let deleted_selector_key = file_key.clone();
-
                 base_name_el = base_name_el
                     .debug_selector(move || format!("diff-file-deleted:{deleted_selector_key}"))
                     .text_color(theme.fg_muted)
@@ -334,7 +331,6 @@ fn render_diff_summary_card(
                     })
                     .on_click(move |_event: &ClickEvent, window, cx| {
                         cx.stop_propagation();
-
                         on_toggle_file(toggle_key.clone(), window, cx);
                     });
             }
@@ -410,7 +406,6 @@ fn render_diff_summary_card(
                     })
                     .on_click(move |_event: &ClickEvent, window, cx| {
                         cx.stop_propagation();
-
                         on_show_all(show_more_key.clone(), window, cx);
                     });
             }
@@ -513,7 +508,6 @@ pub fn format_exact_timestamp(timestamp_ms: u64, now_ms: u64) -> Option<SharedSt
 
     let ts_millis = i64::try_from(timestamp_ms).ok()?;
     let dt = DateTime::from_timestamp_millis(ts_millis)?.with_timezone(&Local);
-
     let now = i64::try_from(now_ms)
         .ok()
         .and_then(DateTime::from_timestamp_millis)

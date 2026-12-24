@@ -128,7 +128,6 @@ pub(crate) fn render_markdown_block_iter<'a>(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-
     let mut column = div().flex().flex_col().gap(px(8.0)).w_full();
 
     for (idx, block) in blocks.enumerate() {
@@ -520,7 +519,6 @@ fn resolve_markdown_image(
         }
         Some(MarkdownImageTarget::Local(source)) => {
             let alt_opt = (!input.alt.trim().is_empty()).then(|| input.alt.clone());
-
             ResolvedMarkdownImage::Inline(
                 ImageGalleryItem::from_source(source, alt_opt)
                     .with_authored_size(input.authored_width_px, input.authored_height_px),
@@ -535,7 +533,6 @@ fn resolve_markdown_image(
             if approved {
                 let alt_opt = (!input.alt.trim().is_empty()).then(|| input.alt.clone());
                 let source = ImageSourceRef::RemoteUrl { url: img_url };
-
                 ResolvedMarkdownImage::Inline(
                     ImageGalleryItem::from_source(source, alt_opt)
                         .with_authored_size(input.authored_width_px, input.authored_height_px),
@@ -823,13 +820,11 @@ fn render_markdown_image(
                 && let Some(on_open_url) = ctx.on_open_url.as_ref().map(Rc::clone)
             {
                 let target_url = link_href.clone();
-
                 chip = attach_stop_prop_click(chip, move |window, cx| {
                     on_open_url(target_url.clone(), window, cx);
                 });
             } else if let Some(on_open_file) = ctx.on_open_file.as_ref().map(Rc::clone) {
                 let target_path = path.clone();
-
                 chip = attach_stop_prop_click(chip, move |window, cx| {
                     on_open_file(target_path.clone(), window, cx);
                 });
@@ -847,7 +842,6 @@ fn render_markdown_image(
                 .filter(|url| !url.trim().is_empty())
                 .cloned()
                 .unwrap_or_else(|| img_url.clone());
-
             let hover_bg = theme.bg_control_hover;
             let card_id = SharedString::from(format!("{}-ext-img-{block_idx}", ctx.row_key));
             let debug_id = card_id.clone();
@@ -869,7 +863,6 @@ fn render_markdown_image(
             if let Some(on_toggle_view) = ctx.on_toggle_markdown_view.as_ref().map(Rc::clone) {
                 let load_btn_id =
                     SharedString::from(format!("{}-ext-img-load-{block_idx}", ctx.row_key));
-
                 let load_debug_id = load_btn_id.clone();
                 let toggle_key = external_image_toggle_key(ctx.row_key, block_idx);
                 let accent_soft = theme.accent_soft;
@@ -897,7 +890,6 @@ fn render_markdown_image(
                         on_toggle_view(toggle_key.clone(), window, cx);
                     },
                 );
-
                 actions = actions.child(load_btn);
             }
 
@@ -1009,7 +1001,6 @@ fn render_selectable_spans(
 
     if !spans.inline_maths.is_empty() {
         let fg_rgba = pack_math_fg_rgba(fg_color, theme);
-
         let mut resolved_maths = Vec::new();
 
         for math in &spans.inline_maths {
@@ -1092,15 +1083,12 @@ pub(super) fn build_span_highlights(
         {
             continue;
         }
-
         if start < prev_end {
             non_overlapping_sorted = false;
         }
 
         prev_end = prev_end.max(end);
-
         let style = style_for_inline_span(&run.ty, theme);
-
         styled_runs.push((start..end, style));
     }
 
@@ -1135,7 +1123,6 @@ pub(super) fn build_span_highlights(
     }
 
     events.sort_unstable_by_key(|&(pos, _, _)| pos);
-
     let mut active: smallvec::SmallVec<[usize; 8]> = smallvec::SmallVec::new();
     let mut merged: Vec<(Range<usize>, HighlightStyle)> = Vec::with_capacity(styled_runs.len());
     let mut cursor = 0usize;
@@ -1167,12 +1154,10 @@ pub(super) fn build_span_highlights(
 
         // Preserve original run precedence order when merging overlapping styles.
         active.sort_unstable();
-
         let mut combined: Option<HighlightStyle> = None;
 
         for &idx in &active {
             let style = styled_runs[idx].1;
-
             combined = Some(match combined {
                 None => style,
                 Some(prev) => merge_highlight_style(prev, style),
@@ -1280,7 +1265,6 @@ fn render_code_block(
     cx: &App,
 ) -> AnyElement {
     let block_key = code_block_key(ctx.row_key, input.block_idx);
-
     let lang_label = input
         .language
         .cloned()
@@ -1303,7 +1287,6 @@ fn render_code_block(
         theme,
         cx,
     );
-
     let header_actions = render_code_header_actions(wrap_btn, copy_btn);
     let code_body = render_code_body_section(input, "scroll", ctx, theme, pending_highlights, cx);
     let header = render_code_card_header(px(32.0), None, None, lang_label, header_actions, theme);
@@ -1331,7 +1314,6 @@ fn render_html_code_block(
     let preview_key = SharedString::from(format!("{}-md-html-{block_idx}", ctx.row_key));
     let code_key = code_block_key(ctx.row_key, block_idx);
     let show_preview = ctx.has_view_toggle(&preview_key);
-
     let lang_label = input
         .language
         .cloned()
@@ -1348,7 +1330,6 @@ fn render_html_code_block(
             .map(|cb| {
                 let cb = Rc::clone(cb);
                 let key = preview_key.clone();
-
                 Rc::new(move |window: &mut Window, cx: &mut App| {
                     cb(HtmlPreviewAction::Close { key: key.clone() }, window, cx);
                 }) as ModeTabActivateHandler
@@ -1387,7 +1368,6 @@ fn render_html_code_block(
             }),
         theme,
     );
-
     let mode_tabs = render_mode_tab_group(code_tab, preview_tab, theme);
 
     let copy_btn = render_code_copy_button(
@@ -1405,7 +1385,6 @@ fn render_html_code_block(
         let snapshot = ctx
             .html_preview_owner
             .and_then(|owner_id| peek_html_frame(owner_id, &preview_key, cx));
-
         let is_ready = snapshot
             .as_ref()
             .is_some_and(|s| matches!(s.phase, HtmlFramePhase::Ready(_)));
@@ -1480,7 +1459,6 @@ fn render_html_code_block(
         theme,
         cx,
     );
-
     right_controls = right_controls.child(render_code_header_actions(wrap_btn, copy_btn));
 
     let code_body = render_code_body_section(
@@ -1581,7 +1559,6 @@ fn render_mermaid_block(
         ctx.on_toggle_markdown_view.as_ref(),
         theme,
     );
-
     let mode_tabs = render_mode_tab_group(toggle_to_diagram, toggle_to_code, theme);
 
     let copy_btn = render_code_copy_button(
@@ -1604,7 +1581,6 @@ fn render_mermaid_block(
 
         let on_expand = ctx.on_open_mermaid.as_ref().map(|on_open| {
             let on_open = Rc::clone(on_open);
-
             Rc::new(move |window: &mut Window, cx: &mut App| {
                 on_open(req.clone(), window, cx);
             }) as ModeTabActivateHandler
@@ -1668,7 +1644,6 @@ fn render_mermaid_block(
     let non_text = ctx
         .selection
         .map(|sel| sel.reserve_non_text_segment(input.segment_key, input.code.as_ref()));
-
     let stage_bg = non_text_surface_bg(non_text.as_ref(), theme);
 
     let stage: AnyElement = match cache_entry {
@@ -1814,7 +1789,6 @@ fn render_math_block(
             ctx.on_toggle_markdown_view.as_ref(),
             theme,
         );
-
         let mode_tabs = render_mode_tab_group(toggle_to_formula, toggle_to_source, theme);
 
         let wrap_btn = render_code_wrap_button(
@@ -1888,7 +1862,6 @@ fn render_math_block(
             let non_text = ctx
                 .selection
                 .map(|sel| sel.reserve_non_text_segment(segment_key, latex.as_ref()));
-
             let border_color = non_text_find_border_color(non_text.as_ref(), theme);
             let card_bg = non_text_surface_bg(non_text.as_ref(), theme);
             let active_rect_out = non_text.and_then(|state| state.active_rect_out);
@@ -1913,7 +1886,6 @@ fn render_math_block(
 
             if let Some(on_toggle) = ctx.on_toggle_markdown_view.as_ref().map(Rc::clone) {
                 let toggle_key = block_key.clone();
-
                 source_btn = attach_stop_prop_click(source_btn, move |window, cx| {
                     on_toggle(toggle_key.clone(), window, cx);
                 });
@@ -2063,7 +2035,6 @@ fn render_non_text_card_shell(
     if let Some(debug_id) = debug_id {
         card = card.debug_selector(move || debug_id.clone());
     }
-
     if let Some(header) = header {
         card = card.child(header);
     }
@@ -2073,7 +2044,6 @@ fn render_non_text_card_shell(
     if let Some(footer) = footer {
         card = card.child(footer);
     }
-
     if let Some(rect_out) = active_rect_out {
         card = card.relative().child(active_find_rect_probe(rect_out));
     }
@@ -2091,7 +2061,6 @@ fn attach_stop_prop_click<E: StatefulInteractiveElement>(
     })
     .on_click(move |_event: &ClickEvent, window, cx| {
         cx.stop_propagation();
-
         on_click(window, cx);
     })
 }
@@ -2222,9 +2191,7 @@ fn render_fallback_code_card(
         theme,
         cx,
     );
-
     let fallback_actions = render_code_header_actions(wrap_btn, copy_btn);
-
     let code_body =
         render_code_body_section(input, scroll_id_suffix, ctx, theme, pending_highlights, cx);
 
@@ -2364,7 +2331,6 @@ fn render_code_copy_button(
             if stop_propagation {
                 cx.stop_propagation();
             }
-
             on_copy(code_text.clone(), window, cx);
         });
     }
@@ -2374,11 +2340,9 @@ fn render_code_copy_button(
 
 fn render_code_header_actions(wrap_btn: Option<AnyElement>, copy_btn: AnyElement) -> AnyElement {
     let mut actions = div().flex().items_center().gap(px(4.0));
-
     if let Some(wrap_btn) = wrap_btn {
         actions = actions.child(wrap_btn);
     }
-
     actions.child(copy_btn).into_any_element()
 }
 
@@ -2432,7 +2396,6 @@ fn render_code_wrap_button(
             if stop_propagation {
                 cx.stop_propagation();
             }
-
             on_toggle(block_key.clone(), window, cx);
         })
         .child(
@@ -2503,7 +2466,6 @@ fn render_mode_tab_button(
 ) -> AnyElement {
     let on_activate = (!active).then_some(on_toggle).flatten().map(|cb| {
         let cb = Rc::clone(cb);
-
         Rc::new(move |window: &mut Window, cx: &mut App| {
             cb(block_key.clone(), window, cx);
         }) as ModeTabActivateHandler
@@ -2934,14 +2896,11 @@ mod tests {
     impl Render for MarkdownTestHost {
         fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             self.renders.set(self.renders.get() + 1);
-
             let copied = Arc::clone(&self.copied);
-
             let mut highlights = Vec::new();
             let mut images = Vec::new();
             let mut mermaid = Vec::new();
             let mut math = Vec::new();
-
             let on_html: Option<HtmlPreviewActionHandler> = self.allow_html_preview.then(|| {
                 Rc::new(|_: HtmlPreviewAction, _: &mut Window, _: &mut App| {})
                     as HtmlPreviewActionHandler
@@ -2982,15 +2941,12 @@ mod tests {
                 mermaid: &mut mermaid,
                 math: &mut math,
             };
-
             let el = render_markdown_blocks(&self.blocks, &ctx, &mut pending, cx);
-
             *self.queued_mermaid.lock() = mermaid.len();
             *self.queued_math.lock() = math.len();
 
             if !math.is_empty() {
                 let weak = cx.entity().downgrade();
-
                 cx.defer(move |cx| dispatch_math_requests(math, weak, cx));
             }
 
@@ -3014,14 +2970,11 @@ mod tests {
             "$$\n\\badmacro{1}\n$$\n\n",
             "```html\n<div>streaming"
         );
-
         let mut blocks = parse_markdown_blocks(md, true);
-
         blocks.extend(parse_markdown_blocks(
             "```mermaid\nflowchart LR\nA-->B",
             true,
         ));
-
         blocks.extend(parse_markdown_blocks("$$\n\\frac{1}{2}", true));
 
         let copied = Arc::new(Mutex::new(Vec::new()));
@@ -3046,24 +2999,19 @@ mod tests {
                 toggles: HashSet::new(),
             }
         });
-
         visual_cx.run_until_parked();
 
         // 1. 32px (plain code) vs 34px (closed HTML with tabs) border-box header difference:
         //    with 1px bottom border, centered 22px copy button has top-to-body distance
         //    (31 - 22) / 2 + 22 + 1 = 27.5px vs (33 - 22) / 2 + 22 + 1 = 28.5px.
         let rust_copy = visual_cx.debug_bounds("r-code-0-copy").expect("rust copy");
-
         let rust_body = visual_cx
             .debug_bounds("r-code-0-scroll")
             .expect("rust body");
-
         let html_copy = visual_cx.debug_bounds("r-code-1-copy").expect("html copy");
-
         let html_body = visual_cx
             .debug_bounds("r-code-1-scroll")
             .expect("html body");
-
         assert_eq!(rust_body.origin.y - rust_copy.origin.y, px(27.5));
         assert_eq!(html_body.origin.y - html_copy.origin.y, px(28.5));
         assert!(visual_cx.debug_bounds("r-md-html-preview-tab-1").is_some());
@@ -3078,9 +3026,7 @@ mod tests {
         let math_copy = visual_cx
             .debug_bounds("r-math-2-fallback-copy")
             .expect("math fallback copy");
-
         assert!(visual_cx.debug_bounds("r-math-fallback-2").is_some());
-
         visual_cx.simulate_click(rust_copy.center(), Modifiers::none());
         visual_cx.simulate_click(html_copy.center(), Modifiers::none());
         visual_cx.simulate_click(math_copy.center(), Modifiers::none());
@@ -3097,30 +3043,22 @@ mod tests {
 
         // 4. Zero extra redraws when idle.
         let settled = renders.get();
-
         visual_cx.run_until_parked();
-
         assert_eq!(renders.get(), settled);
 
         // 5. Secondary host disables native HTML preview: closed HTML falls back to 32px code card.
         view.update(visual_cx, |host, cx| {
             host.allow_html_preview = false;
-
             cx.notify();
         });
-
         visual_cx.run_until_parked();
-
         assert!(visual_cx.debug_bounds("r-md-html-preview-tab-1").is_none());
-
         let html_copy_sec = visual_cx.debug_bounds("r-code-1-copy").expect("sec copy");
         let html_body_sec = visual_cx.debug_bounds("r-code-1-scroll").expect("sec body");
-
         assert_eq!(html_body_sec.origin.y - html_copy_sec.origin.y, px(27.5));
 
         visual_cx.update(|_, cx| {
             assert_eq!(active_html_webview_count(cx), 0);
-
             clear_math_cache(cx);
         });
     }

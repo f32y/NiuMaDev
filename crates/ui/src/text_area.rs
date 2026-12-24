@@ -171,7 +171,6 @@ impl TextAreaView {
 
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = placeholder.into();
-
         self
     }
 
@@ -181,17 +180,14 @@ impl TextAreaView {
         cx: &mut Context<Self>,
     ) {
         let next = placeholder.into();
-
         if self.placeholder != next {
             self.placeholder = next;
-
             cx.notify();
         }
     }
 
     pub fn frameless(mut self, frameless: bool) -> Self {
         self.frameless = frameless;
-
         self
     }
 
@@ -199,7 +195,6 @@ impl TextAreaView {
     /// bordered presets, allowing compact single-line composers to center text and action buttons.
     pub fn content_padding(mut self, padding: Edges<Pixels>) -> Self {
         self.content_padding = Some(padding);
-
         self
     }
 
@@ -231,20 +226,17 @@ impl TextAreaView {
 
     pub fn value(mut self, initial: impl AsRef<str>) -> Self {
         self.buffer.set_text(initial);
-
         self
     }
 
     pub fn submit_shortcut(mut self, shortcut: SubmitShortcut) -> Self {
         self.submit_shortcut = shortcut;
-
         self
     }
 
     pub fn set_submit_shortcut(&mut self, shortcut: SubmitShortcut, cx: &mut Context<Self>) {
         if self.submit_shortcut != shortcut {
             self.submit_shortcut = shortcut;
-
             cx.notify();
         }
     }
@@ -252,7 +244,6 @@ impl TextAreaView {
     pub fn min_lines(mut self, min_lines: usize) -> Self {
         self.min_lines = min_lines.max(1);
         self.measured_content_height = px(self.min_lines as f32 * LINE_HEIGHT);
-
         self
     }
 
@@ -263,19 +254,16 @@ impl TextAreaView {
         let min_h = self.min_lines as f32 * LINE_HEIGHT;
         let max_h = self.max_lines as f32 * LINE_HEIGHT;
         let content = f32::from(self.measured_content_height).clamp(min_h, max_h);
-
         px(content + pad)
     }
 
     pub fn max_lines(mut self, max_lines: usize) -> Self {
         self.max_lines = max_lines.max(self.min_lines);
-
         self
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
-
         self
     }
 
@@ -283,7 +271,6 @@ impl TextAreaView {
     /// `TextAreaEvent::PasteIntercepted` instead of inserting plain text.
     pub fn intercept_paste(mut self, predicate: impl Fn(&ClipboardItem) -> bool + 'static) -> Self {
         self.paste_interceptor = Some(Box::new(predicate));
-
         self
     }
 
@@ -351,9 +338,7 @@ impl TextAreaView {
         cx: &mut Context<Self>,
     ) {
         let next = value.as_ref();
-
         let target_cursor = if cursor_at_start { 0 } else { next.len() };
-
         let unchanged = self.buffer.text() == next
             && self.buffer.marked_range().is_none()
             && self.buffer.selected_range() == (target_cursor..target_cursor)
@@ -364,14 +349,12 @@ impl TextAreaView {
         }
 
         self.buffer.set_text_with_cursor(next, cursor_at_start);
-
         self.is_selecting = false;
         self.context_menu_position = None;
         self.pending_scroll_cursor_into_view = true;
 
         if let Some(window) = window {
             self.pending_ime_sync = false;
-
             window.notify_text_input_changed(&self.focus_handle);
         } else {
             self.pending_ime_sync = true;
@@ -387,12 +370,10 @@ impl TextAreaView {
         cx: &mut Context<Self>,
     ) {
         self.buffer.set_text(value);
-
         self.pending_scroll_cursor_into_view = true;
 
         if let Some(window) = window {
             self.pending_ime_sync = false;
-
             window.notify_text_input_changed(&self.focus_handle);
         } else {
             self.pending_ime_sync = true;
@@ -418,13 +399,10 @@ impl TextAreaView {
         cx: &mut Context<Self>,
     ) {
         self.buffer.restore_snapshot(snapshot.buffer);
-
         self.is_selecting = false;
         self.pending_scroll_cursor_into_view = false;
         self.context_menu_position = None;
-
         self.scroll_handle.set_offset(snapshot.scroll_offset);
-
         let min_h = self.min_lines as f32 * LINE_HEIGHT;
         let max_h = self.max_lines as f32 * LINE_HEIGHT;
 
@@ -438,7 +416,6 @@ impl TextAreaView {
 
         if let Some(window) = window {
             self.pending_ime_sync = false;
-
             window.notify_text_input_changed(&self.focus_handle);
         } else {
             self.pending_ime_sync = true;
@@ -453,11 +430,9 @@ impl TextAreaView {
         if self.buffer.clear() {
             self.pending_ime_sync = false;
             self.pending_scroll_cursor_into_view = false;
-
             self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
 
             window.notify_text_input_changed(&self.focus_handle);
-
             cx.emit(TextInputEvent::Changed(self.buffer.shared_text()));
 
             cx.notify();
@@ -481,7 +456,6 @@ impl TextAreaView {
 
         if self.capture_navigation_keys {
             cx.emit(TextAreaEvent::InterceptedKey(TextAreaKey::Enter));
-
             return;
         }
 
@@ -507,7 +481,6 @@ impl TextAreaView {
         if self.disabled {
             return;
         }
-
         self.insert_newline(window, cx);
     }
 
@@ -515,7 +488,6 @@ impl TextAreaView {
         if self.disabled {
             return;
         }
-
         cx.emit(TextInputEvent::Submit(self.buffer.shared_text()));
     }
 
@@ -528,7 +500,6 @@ impl TextAreaView {
         if self.disabled {
             return;
         }
-
         cx.emit(TextAreaEvent::SecondarySubmit(self.buffer.shared_text()));
     }
 
@@ -537,7 +508,6 @@ impl TextAreaView {
 
         if self.capture_navigation_keys {
             cx.emit(TextAreaEvent::InterceptedKey(TextAreaKey::Up));
-
             return;
         }
 
@@ -547,13 +517,10 @@ impl TextAreaView {
         {
             if self.buffer.is_empty() {
                 cx.emit(TextAreaEvent::UpAtEmpty);
-
                 return;
             }
-
             if self.capture_up_at_top && self.is_cursor_on_first_visual_line() {
                 cx.emit(TextAreaEvent::UpAtTop);
-
                 return;
             }
         }
@@ -566,10 +533,8 @@ impl TextAreaView {
 
         if self.capture_navigation_keys {
             cx.emit(TextAreaEvent::InterceptedKey(TextAreaKey::Down));
-
             return;
         }
-
         if !self.disabled
             && self.capture_down_at_bottom
             && self.buffer.marked_range().is_none()
@@ -577,7 +542,6 @@ impl TextAreaView {
             && self.is_cursor_on_last_visual_line()
         {
             cx.emit(TextAreaEvent::DownAtBottom);
-
             return;
         }
 
@@ -603,7 +567,6 @@ impl TextAreaView {
         if self.buffer.is_empty() {
             return true;
         }
-
         if let Some(pos) = self.fresh_cursor_position() {
             return pos.y < px(LINE_HEIGHT * 0.5);
         }
@@ -615,13 +578,11 @@ impl TextAreaView {
         if self.buffer.is_empty() {
             return true;
         }
-
         if let Some(pos) = self.fresh_cursor_position() {
             let total_height = self
                 .last_paragraphs
                 .last()
                 .map_or(px(LINE_HEIGHT), |p| p.y_offset + p.height);
-
             return pos.y + px(LINE_HEIGHT * 1.5) > total_height;
         }
 
@@ -630,29 +591,23 @@ impl TextAreaView {
 
     fn page_up(&mut self, _: &PageUp, window: &mut Window, cx: &mut Context<Self>) {
         self.context_menu_position = None;
-
         let lines = self.page_line_count();
-
         self.move_vertically(-lines, false, window, cx);
     }
 
     fn page_down(&mut self, _: &PageDown, window: &mut Window, cx: &mut Context<Self>) {
         self.context_menu_position = None;
-
         let lines = self.page_line_count();
-
         self.move_vertically(lines, false, window, cx);
     }
 
     fn select_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
         self.context_menu_position = None;
-
         self.move_vertically(-1, true, window, cx);
     }
 
     fn select_down(&mut self, _: &SelectDown, window: &mut Window, cx: &mut Context<Self>) {
         self.context_menu_position = None;
-
         self.move_vertically(1, true, window, cx);
     }
 
@@ -678,13 +633,10 @@ impl TextAreaView {
 
         if max_scroll <= 0.0 {
             let offset = self.scroll_handle.offset();
-
             if f32::from(offset.y).abs() > 0.5 {
                 self.scroll_handle.set_offset(point(offset.x, px(0.0)));
-
                 return true;
             }
-
             return false;
         }
 
@@ -719,7 +671,6 @@ impl TextAreaView {
         }
 
         let current_x = self.scroll_handle.offset().x;
-
         self.scroll_handle
             .set_offset(point(current_x, px(-clamped)));
 
@@ -736,7 +687,6 @@ impl TextAreaView {
         if self.last_bounds.is_none() {
             return;
         }
-
         let Some(cursor_pos) = position_for_byte_index(
             &self.last_paragraphs,
             self.buffer.cursor_offset(),
@@ -762,13 +712,11 @@ impl TextAreaView {
             self.buffer.select_to(target_index);
         } else {
             self.buffer.move_to(target_index);
-
             cx.emit(TextAreaEvent::CursorMoved(self.buffer.cursor_offset()));
         }
 
         self.scroll_cursor_into_view();
         window.notify_text_selection_changed(&self.focus_handle);
-
         cx.notify();
     }
 
@@ -776,7 +724,6 @@ impl TextAreaView {
         if self.buffer.is_empty() {
             return 0;
         }
-
         let Some(bounds) = self.last_bounds else {
             return 0;
         };
@@ -833,11 +780,9 @@ impl EditableTextView for TextAreaView {
         if self.disabled {
             return;
         }
-
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
-
         if self
             .paste_interceptor
             .as_ref()
@@ -846,7 +791,6 @@ impl EditableTextView for TextAreaView {
             cx.emit(TextAreaEvent::PasteIntercepted(Rc::new(RefCell::new(
                 Some(item),
             ))));
-
             return;
         }
 
@@ -861,7 +805,6 @@ impl EditableTextView for TextAreaView {
         if scroll && self.scroll_cursor_into_view() {
             cx.notify();
         }
-
         cx.emit(TextAreaEvent::CursorMoved(self.buffer.cursor_offset()));
     }
 
@@ -888,7 +831,6 @@ impl EntityInputHandler for TextAreaView {
         let line_height = px(LINE_HEIGHT);
         let start = position_for_byte_index(&self.last_paragraphs, range.start, line_height)?;
         let end = position_for_byte_index(&self.last_paragraphs, range.end, line_height)?;
-
         Some(Bounds::from_corners(
             point(bounds.left() + start.x, bounds.top() + start.y),
             point(bounds.left() + end.x, bounds.top() + end.y + line_height),
@@ -947,9 +889,7 @@ impl Element for MultiLineTextElement {
         _cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
-
         style.size.width = relative(1.0).into();
-
         let input = self.input.clone();
         let min_height = self.min_height;
 
@@ -962,10 +902,8 @@ impl Element for MultiLineTextElement {
                         AvailableSpace::Definite(w) => w,
                         _ => px(320.0),
                     });
-
                 let wrap_width = width.max(px(40.0));
                 let paragraphs = shape_paragraphs(&input, wrap_width, window, cx);
-
                 let content_height = paragraphs
                     .last()
                     .map_or(px(LINE_HEIGHT), |p| p.y_offset + p.height);
@@ -999,7 +937,6 @@ impl Element for MultiLineTextElement {
         let content_revision = (!is_empty).then_some(view.buffer.content_revision());
         let selected = view.buffer.selected_range();
         let cursor_offset = view.buffer.cursor_offset();
-
         let mut selections = Vec::new();
         let mut cursor = None;
 
@@ -1022,7 +959,6 @@ impl Element for MultiLineTextElement {
             let mask_bounds = window.content_mask().bounds;
             let visible_top = (mask_bounds.top() - bounds.top()).max(px(0.0));
             let visible_bottom = mask_bounds.bottom() - bounds.top();
-
             let first_visible =
                 paragraphs.partition_point(|para| para.y_offset + para.height <= visible_top);
 
@@ -1030,7 +966,6 @@ impl Element for MultiLineTextElement {
                 if para.y_offset > visible_bottom {
                     break;
                 }
-
                 if selected.end <= para.byte_start || selected.start > para.byte_end {
                     continue;
                 }
@@ -1039,7 +974,6 @@ impl Element for MultiLineTextElement {
                     .start
                     .saturating_sub(para.byte_start)
                     .min(para.wrapped.len());
-
                 let local_end = selected
                     .end
                     .saturating_sub(para.byte_start)
@@ -1049,7 +983,6 @@ impl Element for MultiLineTextElement {
                 else {
                     continue;
                 };
-
                 let Some(end_pt) = para.wrapped.position_for_index(local_end, line_height) else {
                     continue;
                 };
@@ -1153,7 +1086,6 @@ impl Element for MultiLineTextElement {
         let mask_bounds = window.content_mask().bounds;
         let visible_top = (mask_bounds.top() - bounds.top()).max(px(0.0));
         let visible_bottom = mask_bounds.bottom() - bounds.top();
-
         let first_visible = prepaint
             .paragraphs
             .partition_point(|para| para.y_offset + para.height <= visible_top);
@@ -1164,7 +1096,6 @@ impl Element for MultiLineTextElement {
             }
 
             let origin = point(bounds.left(), bounds.top() + para.y_offset);
-
             let _ = para
                 .wrapped
                 .paint(origin, px(LINE_HEIGHT), TextAlign::Left, None, window, cx);
@@ -1177,7 +1108,6 @@ impl Element for MultiLineTextElement {
         }
 
         let stored = Rc::clone(&prepaint.paragraphs);
-
         let content_height = stored
             .last()
             .map_or(px(LINE_HEIGHT), |p| p.y_offset + p.height);
@@ -1186,17 +1116,14 @@ impl Element for MultiLineTextElement {
             input.last_paragraphs = stored;
             input.last_paragraphs_revision = prepaint.content_revision;
             input.last_bounds = Some(bounds);
-
             let min_h = input.min_lines as f32 * LINE_HEIGHT;
             let max_h = input.max_lines as f32 * LINE_HEIGHT;
             let clamped = px(f32::from(content_height).clamp(min_h, max_h));
-
             let height_changed =
                 (f32::from(input.measured_content_height) - f32::from(clamped)).abs() > 0.5;
 
             if height_changed {
                 input.measured_content_height = clamped;
-
                 cx.emit(TextAreaEvent::HeightChanged(clamped));
             }
 
@@ -1210,7 +1137,6 @@ impl Element for MultiLineTextElement {
                     cx.notify();
                 } else {
                     input.pending_scroll_cursor_into_view = false;
-
                     if scrolled {
                         cx.notify();
                     }
@@ -1224,7 +1150,6 @@ impl Render for TextAreaView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.pending_ime_sync {
             self.pending_ime_sync = false;
-
             window.notify_text_input_changed(&self.focus_handle);
         }
 
@@ -1397,9 +1322,7 @@ fn shape_paragraphs(
         underline: None,
         strikethrough: None,
     };
-
     let runs = build_text_runs(display_text.len(), base_run, marked.as_ref());
-
     let shaped_lines = window
         .text_system()
         .shape_text(display_text, font_size, &runs, Some(wrap_width), None)
@@ -1430,9 +1353,7 @@ fn shape_paragraphs(
 
     {
         let mut cache = view.shaped_cache.borrow_mut();
-
         cache[1] = cache[0].take();
-
         cache[0] = Some(CachedTextAreaLayout {
             key,
             paragraphs: Rc::clone(&paragraphs),
@@ -1454,12 +1375,10 @@ fn position_for_byte_index(
         && byte_index <= para.byte_end
     {
         let local = byte_index - para.byte_start;
-
         let pt = para
             .wrapped
             .position_for_index(local, line_height)
             .unwrap_or_else(|| point(px(0.0), px(0.0)));
-
         return Some(point(pt.x, para.y_offset + pt.y));
     }
 
@@ -1468,7 +1387,6 @@ fn position_for_byte_index(
             .wrapped
             .position_for_index(last.wrapped.len(), line_height)
             .unwrap_or_else(|| point(px(0.0), px(0.0)));
-
         point(pt.x, last.y_offset + pt.y)
     })
 }

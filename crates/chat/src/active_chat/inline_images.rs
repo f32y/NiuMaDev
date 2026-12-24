@@ -74,7 +74,6 @@ pub(super) fn persist_inline_image(
                 raw_path.to_path_buf()
             } else {
                 let cwd = chat_cwd.filter(|val| !val.trim().is_empty())?;
-
                 Path::new(cwd).join(raw_path)
             };
 
@@ -97,7 +96,6 @@ pub(super) fn persist_inline_image(
     }
 
     let media_type = sniff_image_media_type(&bytes)?;
-
     blobs.put(&bytes, media_type).ok()
 }
 
@@ -133,6 +131,5 @@ pub(super) fn load_prompt_images(
 pub(super) fn is_duplicate_error_text(assistant_text: &str, error_message: &str) -> bool {
     let assistant = assistant_text.trim();
     let error = error_message.trim();
-
     !assistant.is_empty() && !error.is_empty() && assistant == error
 }

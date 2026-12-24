@@ -40,7 +40,6 @@ pub struct PreformattedInlineOutput {
 impl PreformattedInlineOutput {
     pub fn from_text(full: SharedString) -> Self {
         let (tail, omitted_lines) = split_inline_output_tail(&full);
-
         Self {
             full,
             tail,
@@ -58,9 +57,7 @@ impl PreformattedInlineOutput {
             "background_task.earlier_lines_omitted",
             count = self.omitted_lines
         );
-
         let mut out = String::with_capacity(prefix.len() + 1 + self.tail.len());
-
         out.push_str(&prefix);
         out.push('\n');
         out.push_str(&self.tail);
@@ -157,7 +154,6 @@ pub fn format_background_task_elapsed(
         if started_at_ms == 0 {
             return None;
         }
-
         return Some(format_elapsed_duration(
             now_ms.saturating_sub(started_at_ms),
         ));
@@ -182,7 +178,6 @@ pub fn render_background_task_group_row(
     let mut container = div()
         .debug_selector({
             let key = group.key.clone();
-
             move || format!("bg-task-group:{key}")
         })
         .flex()
@@ -244,7 +239,6 @@ fn render_inline_background_task_row(
         .id(SharedString::from(format!("{entry_key}-row")))
         .debug_selector({
             let task_dbg = entry.task_id.clone();
-
             move || format!("bg-task-row:{}", task_dbg.as_str())
         })
         .group(entry_key.clone())
@@ -353,7 +347,6 @@ fn render_inline_background_task_row(
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_ev: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-
                     on_stop(stop_id.clone(), window, cx);
                 })
                 .child(Icon::new(IconName::Square).size(px(10.5)).color(danger)),
@@ -398,7 +391,6 @@ fn render_inline_background_task_row(
                 .w_full()
                 .debug_selector({
                     let task_dbg = entry.task_id.clone();
-
                     move || format!("bg-task-reveal:{}", task_dbg.as_str())
                 })
                 .child(
@@ -424,7 +416,6 @@ fn format_inline_headline(
     if active {
         return tr!(cx, "background_task.inline_running", label = label.as_ref());
     }
-
     if entry.is_settlement {
         if entry.status == BackgroundTaskStatus::Completed && entry.exit_code.is_none_or(|c| c == 0)
         {
@@ -474,7 +465,6 @@ fn render_inline_terminal_box(
 
     let active_output: Option<&PreformattedInlineOutput> =
         preformatted_loaded.or(entry.fallback_output.as_ref());
-
     let copy_output: Option<SharedString> = active_output.map(|pre| pre.full.clone());
 
     let is_loading = matches!(output_state, Some(BackgroundTaskOutputState::Loading));
@@ -535,7 +525,6 @@ fn render_inline_terminal_box(
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_ev: &ClickEvent, window, cx| {
                         cx.stop_propagation();
-
                         on_copy(payload.clone(), window, cx);
                     })
                     .child(
@@ -566,7 +555,6 @@ fn render_inline_terminal_box(
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_ev: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-
                     on_open(open_id.clone(), window, cx);
                 })
                 .child(
@@ -697,14 +685,12 @@ fn split_inline_output_tail(text: &SharedString) -> (SharedString, usize) {
 
     let omitted = total_lines - MAX_INLINE_OUTPUT_LINES;
     let start = total_lines % MAX_INLINE_OUTPUT_LINES;
-
     let mut out = String::with_capacity(text.len().min(8192));
 
     for offset in 0..MAX_INLINE_OUTPUT_LINES {
         if offset > 0 {
             out.push('\n');
         }
-
         out.push_str(tail_ring[(start + offset) % MAX_INLINE_OUTPUT_LINES]);
     }
 
@@ -721,19 +707,15 @@ mod tests {
     fn preformatted_inline_output_slices_tail_in_single_pass() {
         let short = SharedString::from("line-1\nline-2");
         let short_out = PreformattedInlineOutput::from_text(short.clone());
-
         assert_eq!(short_out.omitted_lines, 0);
         assert_eq!(short_out.tail, short);
 
         let total = MAX_INLINE_OUTPUT_LINES + 25;
-
         let long_text: String = (1..=total)
             .map(|n| format!("line-{n}"))
             .collect::<Vec<_>>()
             .join("\n");
-
         let long_out = PreformattedInlineOutput::from_text(SharedString::from(long_text));
-
         assert_eq!(long_out.omitted_lines, 25);
         assert!(long_out.tail.starts_with("line-26\n"));
         assert!(long_out.tail.ends_with(&format!("line-{total}")));

@@ -128,7 +128,6 @@ struct OutputThrottle {
 impl OutputThrottle {
     fn on_output(&mut self, now: Instant) {
         self.dirty_since.get_or_insert(now);
-
         self.last_output_at = Some(now);
     }
 
@@ -148,7 +147,6 @@ impl OutputThrottle {
         let last_output = self.last_output_at.unwrap_or(dirty_since);
         let coalesce = last_output + OUTPUT_COALESCE_WINDOW;
         let soft_target = min_interval.map_or(coalesce, |min_at| coalesce.max(min_at));
-
         let hard_cap = min_interval.map_or(dirty_since + SNAPSHOT_MIN_INTERVAL, |min_at| {
             min_at.max(dirty_since + SNAPSHOT_MIN_INTERVAL)
         });
@@ -177,10 +175,8 @@ impl OutputCursorGuard {
         if bytes.is_empty() {
             return false;
         }
-
         if bytes.iter().any(|&b| b == b'\r' || b == b'\n' || b == 0x03) {
             self.last_typing_input_at = None;
-
             return false;
         }
 
@@ -199,10 +195,8 @@ impl OutputCursorGuard {
     ) {
         if semantic_idle_in_chunk || alt_screen {
             self.hidden_until = None;
-
             return;
         }
-
         if bytes_len == 0 {
             return;
         }
@@ -229,7 +223,6 @@ impl OutputCursorGuard {
     fn should_hide(&mut self, now: Instant, app_controls_cursor: bool) -> bool {
         if app_controls_cursor {
             self.hidden_until = None;
-
             return false;
         }
 
@@ -237,7 +230,6 @@ impl OutputCursorGuard {
             Some(until) if now < until => true,
             Some(_) => {
                 self.hidden_until = None;
-
                 false
             }
             None => false,
@@ -256,7 +248,6 @@ impl OutputCursorGuard {
         if !visible || !self.suppressed_in_last_frame {
             return None;
         }
-
         self.hidden_until
     }
 
@@ -265,10 +256,8 @@ impl OutputCursorGuard {
     fn on_tick(&mut self, now: Instant) -> bool {
         if self.hidden_until.is_some_and(|until| now >= until) {
             self.hidden_until = None;
-
             return self.suppressed_in_last_frame;
         }
-
         false
     }
 }
@@ -302,10 +291,8 @@ impl PtyWriteQueue {
                 if offset >= buf.len() {
                     break;
                 }
-
                 if written >= MAX_WRITE_BATCH {
                     self.current = Some((buf, offset));
-
                     return Ok(written);
                 }
 
@@ -315,7 +302,6 @@ impl PtyWriteQueue {
                 match pty.poll_write(cx, slice) {
                     Poll::Ready(Ok(0)) => {
                         self.current = Some((buf, offset));
-
                         return Err(ErrorKind::WriteZero.into());
                     }
                     Poll::Ready(Ok(n)) => {
@@ -324,12 +310,10 @@ impl PtyWriteQueue {
                     }
                     Poll::Ready(Err(error)) => {
                         self.current = Some((buf, offset));
-
                         return Err(error);
                     }
                     Poll::Pending => {
                         self.current = Some((buf, offset));
-
                         return Ok(written);
                     }
                 }
@@ -398,7 +382,6 @@ pub(crate) struct Termio<P: AsyncPty> {
 impl<P: AsyncPty> Termio<P> {
     pub(crate) fn new(init: TermioInit<P>) -> Self {
         let initial_modes = init.ghostty.read_modes();
-
         init.vt_modes.store(initial_modes.bits(), Ordering::Relaxed);
 
         Self {
@@ -463,10 +446,8 @@ impl<P: AsyncPty> Termio<P> {
                 result = poll_fn(|cx| self.poll_io(&mut writes, &mut buf, cx)) => result,
                 () = &mut timer, if deadline.is_some() => {
                     let now = Instant::now();
-
                     self.activity.on_tick(now);
                     self.emit_busy_if_changed();
-
                     let restore_cursor = self.cursor_guard.on_tick(now);
 
                     if self.snapshot_pending {
@@ -485,14 +466,12 @@ impl<P: AsyncPty> Termio<P> {
                     if !self.child_exited {
                         requested_shutdown = true;
                     }
-
                     break;
                 }
                 Err(error) => {
                     if error.kind() != ErrorKind::BrokenPipe {
                         error!("terminal PTY I/O failed: {error}");
                     }
-
                     break;
                 }
             }
@@ -518,7 +497,6 @@ impl<P: AsyncPty> Termio<P> {
         self.flush_pending_on_exit();
         self.activity.on_exit();
         self.emit_busy_if_changed();
-
         self.emit(TerminalEvent::Exited(self.exit_code));
 
         // Drain output while poll_shutdown runs so a full output pipe cannot stall ConPTY close.
@@ -610,10 +588,8 @@ impl<P: AsyncPty> Termio<P> {
                 Ok(0) => break,
                 Ok(count) => {
                     let now = Instant::now();
-
                     self.on_pty_chunk(&buf[..count], now);
                     self.output_throttle.on_output(now);
-
                     self.snapshot_pending = true;
                     self.content_version = self.content_version.wrapping_add(1);
                     processed += count;
@@ -631,7 +607,6 @@ impl<P: AsyncPty> Termio<P> {
         if !responses.is_empty() {
             writes.push(Cow::Owned(responses));
         }
-
         if processed == 0 && !self.snapshot_pending {
             return Ok(0);
         }
@@ -651,7 +626,6 @@ impl<P: AsyncPty> Termio<P> {
         let block_snapshots = &self.block_snapshots;
         let event_tx = &self.event_tx;
         let activity = &mut self.activity;
-
         let mut semantic_idle_in_chunk = false;
 
         self.sniffer.feed_hooked(
@@ -662,7 +636,6 @@ impl<P: AsyncPty> Termio<P> {
             |mark| {
                 if matches!(mark.sub, b'A' | b'B' | b'D') {
                     semantic_idle_in_chunk = true;
-
                     activity.on_semantic_idle();
                 } else if mark.sub == b'C' {
                     activity.on_semantic_busy();
@@ -684,19 +657,15 @@ impl<P: AsyncPty> Termio<P> {
         if self.block_store.history_epoch() != prev_history_epoch {
             self.live_scrollback_window = None;
         }
-
         if let Some(trusted) = self.sniffer.take_boundary_trust_changed() {
             self.emit(TerminalEvent::PromptBoundaryTrusted(trusted));
         }
 
         let alt_screen = self.ghostty.mode(mode::ALT_SCREEN);
-
         self.activity
             .on_output(input.len(), semantic_idle_in_chunk, now);
-
         self.cursor_guard
             .on_output(input.len(), semantic_idle_in_chunk, alt_screen, now);
-
         self.emit_busy_if_changed();
     }
 
@@ -719,7 +688,6 @@ impl<P: AsyncPty> Termio<P> {
         if let Some(report) = progress {
             self.activity.on_progress(report.state);
             self.emit_busy_if_changed();
-
             self.emit(TerminalEvent::ProgressReport(report));
         }
 
@@ -736,7 +704,6 @@ impl<P: AsyncPty> Termio<P> {
 
         if let Some(raw_cwd) = pwd {
             let cwd = normalize_osc7_cwd(&raw_cwd);
-
             if !cwd.is_empty() {
                 self.emit(TerminalEvent::CwdChanged(cwd));
             }
@@ -773,15 +740,12 @@ impl<P: AsyncPty> Termio<P> {
 
         if alt_screen != self.prev_alt_screen {
             self.prev_alt_screen = alt_screen;
-
             self.cursor_guard.on_alt_screen_changed(alt_screen);
-
             self.emit(TerminalEvent::AltScreenChanged(alt_screen));
         }
 
         if !(capture_due || sync_finished) || sync_output {
             self.snapshot_pending = true;
-
             return Ok(());
         }
 
@@ -801,23 +765,19 @@ impl<P: AsyncPty> Termio<P> {
                     || vt_modes.contains(
                         TerminalModes::BRACKETED_PASTE | TerminalModes::DISAMBIGUATE_ESC_CODES,
                     );
-
                 let suppress_cursor = self.cursor_guard.should_hide(now, app_controls_cursor);
 
                 let suppressed_by_output = if self.ghostty.progress_active() {
                     extracted.cursor.visible = false;
-
                     false
                 } else if suppress_cursor && extracted.cursor.visible {
                     extracted.cursor.visible = false;
-
                     true
                 } else {
                     false
                 };
 
                 self.cursor_guard.record_frame(suppressed_by_output);
-
                 let image_delta = self.ghostty.take_image_deltas(&extracted.placements);
 
                 if !image_delta.is_empty() {
@@ -845,15 +805,11 @@ impl<P: AsyncPty> Termio<P> {
                     alt_screen,
                     modes: vt_modes,
                 });
-
                 self.frame_store.publish(frame);
 
                 self.capture_failed = false;
-
                 self.output_throttle.on_published(Instant::now());
-
                 self.snapshot_pending = false;
-
                 self.emit(TerminalEvent::FrameReady);
             }
             Err(error) => {
@@ -927,10 +883,8 @@ impl<P: AsyncPty> Termio<P> {
                 TermioCmd::Input(bytes) => {
                     #[cfg(windows)]
                     let limit = self.ps_compat.input_limit(Instant::now());
-
                     #[cfg(not(windows))]
                     let limit = None;
-
                     self.pending_commands
                         .push_back((TermioCmd::Input(bytes), limit));
                 }
@@ -993,7 +947,6 @@ impl<P: AsyncPty> Termio<P> {
                     Poll::Pending => return step,
                     Poll::Ready(Err(error)) => {
                         error!("failed to flush PTY writes before resize: {error}");
-
                         return Step::Shutdown;
                     }
                 }
@@ -1028,7 +981,6 @@ impl<P: AsyncPty> Termio<P> {
                     if !focused {
                         self.ghostty.reset_mouse_encoder();
                     }
-
                     if self.ghostty.mode(mode::FOCUS_EVENT) {
                         writes.push(Cow::Owned(encode_focus(focused)));
                     }
@@ -1040,7 +992,6 @@ impl<P: AsyncPty> Termio<P> {
                 } => {
                     let _ = self.ghostty.paste(&text, from_clipboard, allow_unsafe);
                     let encoded = self.ghostty.take_pty_writes();
-
                     if !encoded.is_empty() {
                         self.record_user_input(&encoded);
                         writes.push(Cow::Owned(encoded));
@@ -1049,7 +1000,6 @@ impl<P: AsyncPty> Termio<P> {
                 TermioCmd::PasteCommand(command) => {
                     let bracketed = self.ghostty.mode(mode::BRACKETED_PASTE);
                     let formatted = format_shell_command_for_input(&command, bracketed);
-
                     if !formatted.is_empty() {
                         self.record_user_input(&formatted);
                         writes.push(Cow::Owned(formatted));
@@ -1057,9 +1007,7 @@ impl<P: AsyncPty> Termio<P> {
                 }
                 TermioCmd::Resize(size) => {
                     let grid_changed = self.on_resize(size);
-
                     self.activity.on_resize(Instant::now());
-
                     self.pending_resize = Some(ResizeInFlight { size, grid_changed });
                 }
                 TermioCmd::ScrollDelta(delta) => {
@@ -1069,11 +1017,9 @@ impl<P: AsyncPty> Termio<P> {
                 TermioCmd::ScrollTo(target) => {
                     let sb = self.ghostty.scrollbar();
                     let clamped = target.min(sb.total.saturating_sub(sb.len));
-
                     let delta = (i128::from(clamped) - i128::from(sb.offset))
                         .clamp(isize::MIN as i128, isize::MAX as i128)
                         as isize;
-
                     self.ghostty.scroll_viewport_delta(delta);
                     self.publish_command();
                 }
@@ -1084,7 +1030,6 @@ impl<P: AsyncPty> Termio<P> {
                 TermioCmd::SetLiveScrollbackWindow(window) => {
                     if self.live_scrollback_window != window {
                         self.live_scrollback_window = window;
-
                         if !self.ghostty.mode(mode::ALT_SCREEN) && self.block_list_enabled() {
                             self.publish_command();
                         }
@@ -1092,7 +1037,6 @@ impl<P: AsyncPty> Termio<P> {
                 }
                 TermioCmd::SetVisible(visible) => {
                     let became_visible = !self.visible && visible;
-
                     self.visible = visible;
 
                     if became_visible
@@ -1103,9 +1047,7 @@ impl<P: AsyncPty> Termio<P> {
                 }
                 TermioCmd::SetPalette(palette) => {
                     self.ghostty.set_palette(&palette);
-
                     self.theme_revision = self.theme_revision.wrapping_add(1);
-
                     self.publish_command();
                 }
                 TermioCmd::SetCursorShape(shape) => {
@@ -1135,7 +1077,6 @@ impl<P: AsyncPty> Termio<P> {
 
                         self.block_store.apply([BlockEvent::HistoryCleared]);
                         self.block_snapshots.publish(self.block_store.snapshot());
-
                         self.emit(TerminalEvent::BlocksChanged);
                     }
 
@@ -1145,7 +1086,6 @@ impl<P: AsyncPty> Termio<P> {
                 TermioCmd::Shutdown => return Step::Shutdown,
                 TermioCmd::ShutdownAck(tx) => {
                     self.shutdown_acks.push(tx);
-
                     return Step::Shutdown;
                 }
             }
@@ -1168,12 +1108,9 @@ impl<P: AsyncPty> Termio<P> {
         if self.command_blocks && self.ghostty.block_count() > 0 {
             let live = collect_live_blocks(&mut self.ghostty);
             let total_bytes = self.ghostty.blocks_bytes();
-
             self.block_store
                 .apply([BlockEvent::Synced { live, total_bytes }]);
-
             self.block_snapshots.publish(self.block_store.snapshot());
-
             self.emit(TerminalEvent::BlocksChanged);
         }
 
@@ -1188,9 +1125,7 @@ impl<P: AsyncPty> Termio<P> {
 
     fn record_user_input(&mut self, bytes: &[u8]) {
         let now = Instant::now();
-
         self.activity.on_input(bytes, now);
-
         if self.cursor_guard.on_input(bytes, now) {
             self.restore_cursor_if_visible();
         }
@@ -1208,7 +1143,6 @@ impl<P: AsyncPty> Termio<P> {
     fn publish_command(&mut self) {
         self.content_version = self.content_version.wrapping_add(1);
         self.snapshot_pending = true;
-
         if let Err(error) = self.flush_engine_state(FlushReason::Command) {
             warn!("failed to publish terminal command frame: {error}");
         }
@@ -1236,17 +1170,14 @@ impl<P: AsyncPty> Termio<P> {
             if self.pending_resize.is_some() {
                 return None;
             }
-
             let (TermioCmd::Input(bytes), limit) = self.pending_commands.front()? else {
                 return None;
             };
-
             if bytes.is_empty() {
                 return None;
             }
 
             let deadline = self.ps_compat.deadline(*limit)?;
-
             (!self.ghostty.mode(mode::ALT_SCREEN)).then_some(deadline)
         }
     }
@@ -1257,7 +1188,6 @@ impl<P: AsyncPty> Termio<P> {
         if !self.snapshot_pending && !self.cursor_guard.suppressed_in_last_frame() {
             return;
         }
-
         if self.ghostty.mode(mode::SYNC_OUTPUT) {
             self.ghostty.write_vt(b"\x1b[?2026l");
         }
@@ -1276,7 +1206,6 @@ impl<P: AsyncPty> Termio<P> {
 
         if is_frame && let Some(wake) = &self.wake {
             wake();
-
             if self.suppress_frame_ready_events {
                 return;
             }
@@ -1290,14 +1219,12 @@ fn collect_live_blocks(
     engine: &mut GhosttyTerminal,
 ) -> Vec<(BlockHandle, usize, Vec<BlockPlacement>)> {
     let count = engine.block_count();
-
     let mut live = Vec::with_capacity(count);
 
     for index in 0..count {
         if let Some(handle) = engine.block_at(index) {
             let rows = engine.block_row_count(handle).unwrap_or(0);
             let placements = engine.block_placements(handle);
-
             live.push((handle, rows, placements));
         }
     }
@@ -1319,37 +1246,28 @@ fn apply_sniffer_mark(
     let send = |event: TerminalEvent| {
         let _ = event_tx.send(event);
     };
-
     let mut blocks_dirty = false;
-
     engine_cell.borrow_mut().write_vt(mark.bytes);
 
     if mark.prompt_started && mark.trusted {
         *mark_seq += 1;
-
         send(TerminalEvent::PromptStarted);
     }
 
     if let Some(mut start) = mark.command_started.take() {
         let cwd = engine_cell.borrow().current_directory();
-
         start.seq = *mark_seq;
         start.cwd = cwd.clone();
         *launch_cwd = cwd;
-
         block_store.set_active_command(Some(start.clone()));
-
         blocks_dirty = true;
-
         send(TerminalEvent::CommandStarted(start));
     }
 
     if let Some(mut cmd) = mark.command_finished.take() {
         let cwd = launch_cwd.take();
-
         cmd.seq = *mark_seq;
         cmd.cwd = cwd;
-
         let in_alt_screen = engine_cell.borrow().mode(mode::ALT_SCREEN);
 
         if mark.trusted && !in_alt_screen && command_blocks {
@@ -1379,28 +1297,21 @@ fn apply_sniffer_mark(
 
                     let live = collect_live_blocks(&mut engine);
                     let total_bytes = engine.blocks_bytes();
-
                     block_store.apply([
                         BlockEvent::Frozen { entry },
                         BlockEvent::Synced { live, total_bytes },
                     ]);
-
                     block_snapshots.publish(block_store.snapshot());
-
                     blocks_dirty = false;
-
                     send(TerminalEvent::BlocksChanged);
                 }
                 Ok(None) => {
                     block_store.set_active_command(None);
-
                     blocks_dirty = true;
                 }
                 Err(error) => {
                     warn!("finish_block failed: {error}");
-
                     block_store.set_active_command(None);
-
                     blocks_dirty = true;
                 }
             }
@@ -1408,7 +1319,6 @@ fn apply_sniffer_mark(
             engine.write_vt(BLOCK_BOUNDARY_CLEAR);
         } else {
             block_store.set_active_command(None);
-
             blocks_dirty = true;
         }
 
@@ -1420,17 +1330,12 @@ fn apply_sniffer_mark(
 
         if !in_alt_screen {
             let mut engine = engine_cell.borrow_mut();
-
             engine.write_vt(BLOCK_BOUNDARY_CLEAR);
             engine.clear_blocks();
-
             drop(engine);
-
             block_store.apply([BlockEvent::HistoryCleared]);
             block_snapshots.publish(block_store.snapshot());
-
             blocks_dirty = false;
-
             send(TerminalEvent::BlocksChanged);
         }
     }
@@ -1447,54 +1352,41 @@ mod tests {
     #[test]
     fn output_throttle_coalesces_fragmented_writes_within_1ms_and_caps_at_8ms() {
         let t0 = Instant::now();
-
         let mut throttle = OutputThrottle::default();
 
         // Fragment 1 arrives (e.g. Git's 1-byte leading write `b"C"`): defer by 1ms.
         throttle.on_output(t0);
-
         assert!(!throttle.is_due(t0));
         assert_eq!(throttle.deadline(t0), t0 + OUTPUT_COALESCE_WINDOW);
 
         // Fragment 2 arrives 50us later: trailing 1ms window slides to t0 + 1.05ms.
         let t1 = t0 + Duration::from_micros(50);
-
         throttle.on_output(t1);
-
         assert!(!throttle.is_due(t1));
         assert_eq!(throttle.deadline(t1), t1 + OUTPUT_COALESCE_WINDOW);
         assert!(throttle.is_due(t1 + OUTPUT_COALESCE_WINDOW));
 
         // After publishing, a long idle gap followed by fragmented writes still coalesces by 1ms.
         let published_at = t1 + OUTPUT_COALESCE_WINDOW;
-
         throttle.on_published(published_at);
-
         let after_idle = published_at + Duration::from_millis(50);
-
         throttle.on_output(after_idle);
-
         assert!(!throttle.is_due(after_idle));
         assert_eq!(
             throttle.deadline(after_idle),
             after_idle + OUTPUT_COALESCE_WINDOW
         );
-
         throttle.on_published(after_idle + OUTPUT_COALESCE_WINDOW);
 
         // Continuous high-rate streaming cannot starve past the 8ms frame interval cap.
         let stream_start = after_idle + Duration::from_millis(2);
-
         throttle.on_output(stream_start);
-
         let hard_cap = (after_idle + OUTPUT_COALESCE_WINDOW + SNAPSHOT_MIN_INTERVAL)
             .max(stream_start + SNAPSHOT_MIN_INTERVAL);
 
         for step in 1..=20 {
             let tick = stream_start + Duration::from_micros(step * 500);
-
             throttle.on_output(tick);
-
             assert!(throttle.deadline(tick) <= hard_cap);
         }
 
@@ -1504,20 +1396,14 @@ mod tests {
     #[test]
     fn cursor_guard_hides_during_output_restores_after_50ms_and_preserves_typing_and_alt_screen() {
         let t0 = Instant::now();
-
         let mut guard = OutputCursorGuard::default();
 
         // Command submission clears typing grace; output hides cursor for 50ms.
         assert!(!guard.on_input(b"\r", t0));
-
         let t_out = t0 + Duration::from_millis(2);
-
         guard.on_output(32, false, false, t_out);
-
         assert!(guard.should_hide(t_out + Duration::from_millis(1), false));
-
         guard.record_frame(true);
-
         assert_eq!(
             guard.restore_deadline(true),
             Some(t_out + CURSOR_OUTPUT_QUIET_DELAY)
@@ -1529,47 +1415,32 @@ mod tests {
 
         // At 50ms quiet, triggers restore frame once.
         let t_quiet = t_out + CURSOR_OUTPUT_QUIET_DELAY;
-
         assert!(guard.on_tick(t_quiet));
         assert!(!guard.should_hide(t_quiet, false));
-
         guard.record_frame(false);
-
         assert_eq!(guard.restore_deadline(true), None);
 
         // Interactive typing echo within grace window does not hide cursor.
         let t_type = t_quiet + Duration::from_millis(10);
-
         assert!(!guard.on_input(b"g", t_type));
-
         guard.on_output(1, false, false, t_type + Duration::from_millis(5));
-
         assert!(!guard.should_hide(t_type + Duration::from_millis(5), false));
 
         // Typing while cursor is currently hidden requests an immediate restore.
         let t_cmd = t_type + Duration::from_millis(300);
-
         assert!(!guard.on_input(b"\r", t_cmd));
-
         guard.on_output(64, false, false, t_cmd + Duration::from_millis(2));
         guard.record_frame(true);
-
         assert!(guard.on_input(b"x", t_cmd + Duration::from_millis(10)));
         assert!(!guard.should_hide(t_cmd + Duration::from_millis(10), false));
 
         // OSC 133 semantic idle and alt screen both immediately lift suppression.
         let t_osc = t_cmd + Duration::from_millis(300);
-
         guard.on_output(64, false, false, t_osc);
-
         assert!(guard.should_hide(t_osc + Duration::from_millis(1), false));
-
         guard.on_output(12, true, false, t_osc + Duration::from_millis(5));
-
         assert!(!guard.should_hide(t_osc + Duration::from_millis(5), false));
-
         guard.on_output(64, false, false, t_osc + Duration::from_millis(10));
-
         assert!(!guard.should_hide(t_osc + Duration::from_millis(11), true));
     }
 }

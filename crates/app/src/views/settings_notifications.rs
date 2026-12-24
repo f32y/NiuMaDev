@@ -189,12 +189,9 @@ impl NotificationsSettingsPanel {
             }
 
             this.last_settings_revision = settings_rev;
-
             this.sync_time_inputs_from_store(cx);
-
             cx.notify();
         });
-
         let mut subscriptions = vec![store_sub];
 
         for slot in QuietTimeSlot::ALL {
@@ -207,9 +204,7 @@ impl NotificationsSettingsPanel {
                     TextInputEvent::Submit(_) => this.commit_time_input(slot, cx),
                     TextInputEvent::Escape => {
                         this.revert_time_input(slot, cx);
-
                         this.pending_restore_focus = true;
-
                         cx.notify();
                     }
                 },
@@ -235,7 +230,6 @@ impl NotificationsSettingsPanel {
 
     pub fn on_activated(&mut self, cx: &mut Context<Self>) {
         self.last_settings_revision = self.store.read(cx).settings_revision();
-
         self.sync_time_inputs_from_store(cx);
         self.refresh_remote_status(cx);
         self.ensure_local_timezone_loaded(cx);
@@ -256,7 +250,6 @@ impl NotificationsSettingsPanel {
             let _ = this.update(cx, |this, cx| {
                 if this.local_timezone != tz {
                     this.local_timezone = tz;
-
                     this.notify_if_active(cx);
                 }
             });
@@ -294,7 +287,6 @@ impl NotificationsSettingsPanel {
                     && this.remote_status != status
                 {
                     this.remote_status = status;
-
                     cx.notify();
                 }
             });
@@ -316,7 +308,6 @@ impl NotificationsSettingsPanel {
             if state.last_synced != target {
                 state.last_synced = target;
                 state.invalid = false;
-
                 let expected = format_time_of_day(target);
 
                 if state.input.read(cx).text().trim() != expected {
@@ -337,10 +328,8 @@ impl NotificationsSettingsPanel {
         if let Some(minute) = parse_time_of_day(raw) {
             let state = &mut self.time_slots[slot.index()];
             let cleared_invalid = state.invalid;
-
             state.invalid = false;
             state.last_synced = minute;
-
             self.patch_quiet_hours(slot.patch_minute(minute), cx);
 
             if cleared_invalid {
@@ -348,10 +337,8 @@ impl NotificationsSettingsPanel {
             }
         } else {
             let state = &mut self.time_slots[slot.index()];
-
             if !state.invalid {
                 state.invalid = true;
-
                 cx.notify();
             }
         }
@@ -370,14 +357,11 @@ impl NotificationsSettingsPanel {
             .read(cx)
             .text()
             .to_string();
-
         let target = parse_time_of_day(&raw).unwrap_or(current);
         let state = &mut self.time_slots[slot.index()];
         let cleared_invalid = state.invalid;
-
         state.invalid = false;
         state.last_synced = target;
-
         let normalized = format_time_of_day(target);
 
         if state.input.read(cx).text() != normalized {
@@ -402,10 +386,8 @@ impl NotificationsSettingsPanel {
         );
 
         let state = &mut self.time_slots[slot.index()];
-
         state.invalid = false;
         state.last_synced = current;
-
         let formatted = format_time_of_day(current);
 
         if state.input.read(cx).text() != formatted {
@@ -422,21 +404,16 @@ impl NotificationsSettingsPanel {
                 .preferences()
                 .notify_mobile_push_quiet_hours,
         );
-
         let next =
             ((i32::from(current) + delta_minutes).rem_euclid(i32::from(MINUTES_PER_DAY))) as u16;
-
         let state = &mut self.time_slots[slot.index()];
-
         state.invalid = false;
         state.last_synced = next;
 
         let formatted = format_time_of_day(next);
-
         state
             .input
             .update(cx, |input, cx| input.set_value(&formatted, cx));
-
         self.patch_quiet_hours(slot.patch_minute(next), cx);
     }
 
@@ -510,7 +487,6 @@ impl Render for NotificationsSettingsPanel {
                     .input
                     .read(cx)
                     .focus_handle(cx);
-
                 self.time_slots[slot.index()].blur_sub =
                     Some(cx.on_blur(&input_focus, window, move |this, _window, cx| {
                         this.commit_time_input(slot, cx);
@@ -520,13 +496,11 @@ impl Render for NotificationsSettingsPanel {
 
         if self.pending_restore_focus {
             self.pending_restore_focus = false;
-
             window.focus(&self.focus_handle, cx);
         }
 
         let (fg_muted, danger) = {
             let theme = cx.theme();
-
             (theme.fg_muted, theme.danger)
         };
 
@@ -888,11 +862,9 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         init_test_app(cx);
-
         let dir = TempDir::new().expect("temp dir");
         let runtime = AppRuntime::open_in_memory(dir.path()).expect("in-memory runtime");
         let (view, visual_cx) = mount_main_view(runtime.clone(), cx);
-
         wait_for_runtime(&runtime, visual_cx).await;
 
         let (store, overlays, dialog) = view.read_with(visual_cx, |v, _| {
@@ -902,12 +874,9 @@ mod tests {
                 v.settings_dialog().clone(),
             )
         });
-
         overlays.update(visual_cx, |o, cx| o.open_settings(cx));
-
         let panel = dialog.update(visual_cx, |d, cx| {
             d.set_section_for_test(SettingsSection::Notifications, cx);
-
             d.notifications_panel_for_test().clone()
         });
 
@@ -927,9 +896,7 @@ mod tests {
         // Type exact-to-the-minute times including full-width colon via simulated keyboard input.
         start_input.update_in(visual_cx, |input, window, cx| {
             input.clear(window, cx);
-
             let handle = input.focus_handle(cx);
-
             window.focus(&handle, cx);
         });
 
@@ -939,9 +906,7 @@ mod tests {
 
         end_input.update_in(visual_cx, |input, window, cx| {
             input.clear(window, cx);
-
             let handle = input.focus_handle(cx);
-
             window.focus(&handle, cx);
         });
 
@@ -952,7 +917,6 @@ mod tests {
         let quiet = store.read_with(visual_cx, |s, _| {
             s.preferences().notify_mobile_push_quiet_hours
         });
-
         assert!(quiet.enabled);
         assert_eq!(quiet.start_minute, 22 * 60 + 45);
         assert_eq!(quiet.end_minute, 7 * 60 + 15);
@@ -965,20 +929,15 @@ mod tests {
         // Invalid input flags error state and reverts cleanly on Escape without closing Settings.
         start_input.update_in(visual_cx, |input, window, cx| {
             input.clear(window, cx);
-
             let handle = input.focus_handle(cx);
-
             window.focus(&handle, cx);
         });
 
         visual_cx.simulate_input("25:99");
         visual_cx.run_until_parked();
-
         assert!(panel.read_with(visual_cx, |p, _| p.has_invalid_time_input_for_test()));
-
         visual_cx.simulate_keystrokes("escape");
         visual_cx.run_until_parked();
-
         assert!(!panel.read_with(visual_cx, |p, _| p.has_invalid_time_input_for_test()));
         assert!(overlays.read_with(visual_cx, |o, _| o.is_settings_open()));
         assert_eq!(
@@ -991,11 +950,9 @@ mod tests {
             p.step_time_slot_for_test(false, 15, cx);
             p.step_time_slot_for_test(true, -1, cx);
         });
-
         let quiet_stepped = store.read_with(visual_cx, |s, _| {
             s.preferences().notify_mobile_push_quiet_hours
         });
-
         assert_eq!(quiet_stepped.start_minute, 23 * 60);
         assert_eq!(quiet_stepped.end_minute, 7 * 60 + 14);
 

@@ -59,7 +59,6 @@ pub(crate) fn format_cache_minutes_label(minutes: u32, cx: &App) -> SharedString
     if safe < 60 {
         return tr!(cx, "composer.cache_minutes_short", minutes = safe);
     }
-
     if safe >= 1440 && safe.is_multiple_of(1440) {
         return tr!(cx, "composer.cache_days_short", days = safe / 1440);
     }
@@ -85,7 +84,6 @@ pub(crate) fn format_elapsed_cache_duration(elapsed_ms: u64, cx: &App) -> Shared
     if total_minutes < 60 {
         return tr!(cx, "composer.cache_minutes_short", minutes = total_minutes);
     }
-
     if total_minutes >= 1440 {
         return tr!(cx, "composer.cache_days_short", days = total_minutes / 1440);
     }
@@ -120,10 +118,8 @@ mod tests {
             evaluate_cache_expiry(Some(100_000), Some(0), 1_000_000),
             None
         );
-
         let before =
             evaluate_cache_expiry(Some(1_000), Some(5), 1_000 + 299_999).expect("valid evaluation");
-
         assert!(!before.expired);
         assert_eq!(before.elapsed_ms, 299_999);
         assert_eq!(before.remaining_ms, 1);
@@ -131,7 +127,6 @@ mod tests {
 
         let exact =
             evaluate_cache_expiry(Some(1_000), Some(5), 1_000 + 300_000).expect("valid evaluation");
-
         assert!(exact.expired);
         assert_eq!(exact.elapsed_ms, 300_000);
         assert_eq!(exact.remaining_ms, 0);
@@ -142,7 +137,6 @@ mod tests {
 
         // Clock moving backwards must clamp elapsed to 0 instead of underflowing.
         let skewed = evaluate_cache_expiry(Some(500_000), Some(5), 400_000).expect("clamped");
-
         assert!(!skewed.expired);
         assert_eq!(skewed.elapsed_ms, 0);
         assert_eq!(skewed.remaining_ms, 300_000);
@@ -152,7 +146,6 @@ mod tests {
     fn cache_duration_formatters_render_localized_units(cx: &mut TestAppContext) {
         cx.update(|cx| {
             UiLocale::init(cx, ResolvedLocale::En);
-
             assert_eq!(format_cache_minutes_label(5, cx).as_ref(), "5m");
             assert_eq!(format_cache_minutes_label(60, cx).as_ref(), "1h");
             assert_eq!(format_cache_minutes_label(90, cx).as_ref(), "1h 30m");
@@ -171,7 +164,6 @@ mod tests {
             );
 
             UiLocale::set(cx, ResolvedLocale::ZhCn);
-
             assert_eq!(format_cache_minutes_label(5, cx).as_ref(), "5 分钟");
             assert_eq!(format_cache_minutes_label(60, cx).as_ref(), "1 小时");
             assert_eq!(

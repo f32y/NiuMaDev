@@ -112,9 +112,7 @@ impl PromptSniffer {
         if !self.carry.is_empty() {
             let cl = self.carry.len();
             let take = (OSC133_MAX - cl).min(input.len());
-
             let mut buf = mem::take(&mut self.carry);
-
             buf.extend_from_slice(&input[..take]);
 
             match parse_sniffed_osc(&buf) {
@@ -126,32 +124,25 @@ impl PromptSniffer {
                     cmdline,
                 } => {
                     self.apply(sub, next, exit, cmdline);
-
                     let mark = self.drain_mark(&buf[..len], sub);
-
                     on_mark(mark);
-
                     pos = len - cl;
                 }
                 SniffedOsc::Incomplete if cl + take < OSC133_MAX => {
                     self.carry = buf;
-
                     return;
                 }
                 SniffedOsc::NotMark => {
                     self.pre_forward(&buf[..cl]);
-
                     forward(self.region, self.boundary_trusted(), &buf[..cl]);
                 }
                 _ => {
                     self.reset_boundary_state();
-
                     forward(self.region, self.boundary_trusted(), &buf[..cl]);
                 }
             }
 
             buf.clear();
-
             self.carry = buf;
         }
 
@@ -173,7 +164,6 @@ impl PromptSniffer {
                         } => {
                             if esc > seg_start {
                                 self.pre_forward(&input[seg_start..esc]);
-
                                 forward(
                                     self.region,
                                     self.boundary_trusted(),
@@ -182,18 +172,14 @@ impl PromptSniffer {
                             }
 
                             self.apply(sub, next, exit, cmdline);
-
                             let mark = self.drain_mark(&input[esc..esc + len], sub);
-
                             on_mark(mark);
-
                             pos = esc + len;
                             seg_start = pos;
                         }
                         SniffedOsc::Incomplete => {
                             if esc > seg_start {
                                 self.pre_forward(&input[seg_start..esc]);
-
                                 forward(
                                     self.region,
                                     self.boundary_trusted(),
@@ -202,7 +188,6 @@ impl PromptSniffer {
                             }
 
                             let tail = &input[esc..];
-
                             self.carry
                                 .extend_from_slice(&tail[..tail.len().min(OSC133_MAX)]);
 
@@ -212,7 +197,6 @@ impl PromptSniffer {
                         SniffedOsc::Malformed => {
                             if esc > seg_start {
                                 self.pre_forward(&input[seg_start..esc]);
-
                                 forward(
                                     self.region,
                                     self.boundary_trusted(),
@@ -221,7 +205,6 @@ impl PromptSniffer {
                             }
 
                             self.reset_boundary_state();
-
                             pos = esc + 1;
                             seg_start = esc;
                         }
@@ -232,7 +215,6 @@ impl PromptSniffer {
 
         if input.len() > seg_start {
             self.pre_forward(&input[seg_start..]);
-
             forward(self.region, self.boundary_trusted(), &input[seg_start..]);
         }
     }
@@ -271,7 +253,6 @@ impl PromptSniffer {
             if sub == b'K' {
                 self.history_cleared_edge = true;
             }
-
             return;
         };
 
@@ -290,10 +271,8 @@ impl PromptSniffer {
         ) || !self.advance_lifecycle(next_region)
         {
             self.reset_boundary_state();
-
             return;
         }
-
         if next_region == PromptRegion::Prompt {
             self.prompt_start_edge = true;
         }
@@ -304,7 +283,6 @@ impl PromptSniffer {
                 Some(text) => (Some(text), true),
                 None => {
                     let echo = render_command_echo(&self.command_buf);
-
                     ((!echo.is_empty()).then_some(echo), true)
                 }
             };
@@ -321,7 +299,6 @@ impl PromptSniffer {
         if sub == b'D' && next_region == PromptRegion::None {
             let started_at = self.command_started_at.take();
             let command = mem::take(&mut self.current_command);
-
             self.command_buf.clear();
 
             if was_trusted && let Some(started_at) = started_at {
@@ -344,25 +321,20 @@ impl PromptSniffer {
             (ShellLifecycleProgress::AwaitPrompt, PromptRegion::Prompt)
             | (ShellLifecycleProgress::InPrompt, PromptRegion::Prompt) => {
                 self.lifecycle = ShellLifecycleProgress::InPrompt;
-
                 true
             }
             (ShellLifecycleProgress::InPrompt, PromptRegion::Command)
             | (ShellLifecycleProgress::InCommand, PromptRegion::Command) => {
                 self.lifecycle = ShellLifecycleProgress::InCommand;
-
                 true
             }
             (ShellLifecycleProgress::InCommand, PromptRegion::Output) => {
                 self.lifecycle = ShellLifecycleProgress::InOutput;
-
                 true
             }
             (ShellLifecycleProgress::InOutput, PromptRegion::None) => {
                 self.lifecycle = ShellLifecycleProgress::AwaitPrompt;
-
                 self.set_boundary_trust(true);
-
                 true
             }
             _ => false,
@@ -371,12 +343,9 @@ impl PromptSniffer {
 
     fn reset_boundary_state(&mut self) {
         self.set_boundary_trust(false);
-
         self.lifecycle = ShellLifecycleProgress::AwaitPrompt;
         self.region = PromptRegion::None;
-
         self.command_buf.clear();
-
         self.command_started_at = None;
         self.current_command = None;
         self.prompt_start_edge = false;
@@ -426,7 +395,6 @@ fn parse_sniffed_osc(s: &[u8]) -> SniffedOsc {
     if s[..pn] != OSC133_PREFIX[..pn] {
         return SniffedOsc::NotMark;
     }
-
     if s.len() <= OSC133_PREFIX.len() {
         return SniffedOsc::Incomplete;
     }
@@ -438,7 +406,6 @@ fn parse_sniffed_osc(s: &[u8]) -> SniffedOsc {
         (sub == b'D')
             .then(|| {
                 let digits = s[arg_start..term].strip_prefix(b";")?;
-
                 str::from_utf8(digits).ok()?.parse().ok()
             })
             .flatten()
@@ -448,7 +415,6 @@ fn parse_sniffed_osc(s: &[u8]) -> SniffedOsc {
         (sub == b'C')
             .then(|| {
                 let encoded = s[arg_start..term].strip_prefix(b";cmdline=")?;
-
                 String::from_utf8(STANDARD.decode(encoded).ok()?).ok()
             })
             .flatten()
@@ -461,7 +427,6 @@ fn parse_sniffed_osc(s: &[u8]) -> SniffedOsc {
     };
 
     let end = s.len().min(limit);
-
     let mut i = OSC133_PREFIX.len();
 
     while i < end {
@@ -502,7 +467,6 @@ fn parse_sniffed_osc(s: &[u8]) -> SniffedOsc {
 pub fn render_command_echo(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
     let chars: Vec<char> = text.chars().collect();
-
     let mut line: Vec<char> = Vec::new();
     let mut col = 0usize;
     let mut i = 0;
@@ -515,7 +479,6 @@ pub fn render_command_echo(bytes: &[u8]) -> String {
                 match chars.get(i) {
                     Some('[') => {
                         i += 1;
-
                         let params_start = i;
 
                         while i < chars.len() && !('\x40'..='\x7e').contains(&chars[i]) {
@@ -523,9 +486,7 @@ pub fn render_command_echo(bytes: &[u8]) -> String {
                         }
 
                         let Some(&fin) = chars.get(i) else { break };
-
                         let params: String = chars[params_start..i].iter().collect();
-
                         i += 1;
 
                         let nth = |n: usize, def: usize| {
@@ -552,7 +513,6 @@ pub fn render_command_echo(bytes: &[u8]) -> String {
                             },
                             'X' => {
                                 let end = (col + nth(0, 1).max(1)).min(line.len());
-
                                 for c in line.iter_mut().take(end).skip(col) {
                                     *c = ' ';
                                 }
@@ -566,13 +526,10 @@ pub fn render_command_echo(bytes: &[u8]) -> String {
                         while i < chars.len() {
                             if chars[i] == '\x07' {
                                 i += 1;
-
                                 break;
                             }
-
                             if chars[i] == '\x1b' && chars.get(i + 1) == Some(&'\\') {
                                 i += 2;
-
                                 break;
                             }
 
@@ -620,7 +577,6 @@ mod tests {
     #[test]
     fn handles_chunk_split_marks_base64_cmdline_and_exit_codes() {
         let mut sniffer = PromptSniffer::default();
-
         let encoded = STANDARD.encode("cargo test --lib");
 
         let stream = format!(
@@ -641,7 +597,6 @@ mod tests {
                     if let Some(cmd) = mark.command_started {
                         started.push(cmd);
                     }
-
                     if let Some(done) = mark.command_finished {
                         finished.push(done);
                     }
@@ -660,12 +615,9 @@ mod tests {
     #[test]
     fn empty_cmdline_produces_no_command_block_and_k_marks_clear() {
         let mut sniffer = PromptSniffer::default();
-
         let prime = b"\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;0\x07";
-
         let empty_enter =
             b"\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;C;cmdline=\x07\x1b]133;D;0\x07\x1b]133;K\x07";
-
         let mut finished_count = 0usize;
         let mut cleared = false;
 
@@ -677,7 +629,6 @@ mod tests {
                     if mark.command_finished.is_some() {
                         finished_count += 1;
                     }
-
                     if mark.history_cleared {
                         cleared = true;
                     }

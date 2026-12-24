@@ -57,7 +57,6 @@ impl RemoteRelayHint {
     /// Returns all unique non-empty relay URLs in preference order (primary first, then fallbacks).
     pub fn all_urls(&self) -> Vec<&str> {
         let mut out = Vec::with_capacity(1 + self.fallback_urls.len());
-
         let primary = self.url.trim();
 
         if !primary.is_empty() {
@@ -66,7 +65,6 @@ impl RemoteRelayHint {
 
         for candidate in &self.fallback_urls {
             let trimmed = candidate.trim();
-
             if !trimmed.is_empty() && !out.contains(&trimmed) {
                 out.push(trimmed);
             }

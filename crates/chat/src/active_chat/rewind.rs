@@ -32,11 +32,9 @@ impl ActiveChat {
             if core.closed {
                 return Err(ChatError::not_ready("Chat is closed"));
             }
-
             if core.publisher.slots().phase.is_working() {
                 return Err(ChatError::busy("Cannot rewind while a turn is running"));
             }
-
             let Some(client) = core.client.clone() else {
                 return Err(ChatError::not_ready("Chat client is not running"));
             };
@@ -110,7 +108,6 @@ impl ActiveChat {
 
                 let (chat_id, new_ext_id, transcript_plan, checkpoints) = {
                     let mut core = self.core.lock();
-
                     core.publisher.truncate_from_turn(target_turn);
                     core.rebuild_answered_async_questions();
                     core.rebuild_background_task_indices();
@@ -126,7 +123,6 @@ impl ActiveChat {
                         subagents,
                         ..
                     } = &mut *core;
-
                     subagents.truncate_from_turn(target_turn, publisher);
 
                     for slot in core.background_tasks.values_mut() {
@@ -148,35 +144,25 @@ impl ActiveChat {
                         .values()
                         .filter_map(|slot| slot.task.clone())
                         .collect();
-
                     core.publisher
                         .replace_slot(ViewSlotPatch::BackgroundTasks(bg_tasks));
-
                     core.turn_plan_updated = false;
-
                     core.publisher.replace_slot(ViewSlotPatch::Plan(Vec::new()));
 
                     let remaining_plan_artifact =
                         latest_plan_artifact_from_items(core.publisher.items());
-
                     core.publisher
                         .replace_slot(ViewSlotPatch::LatestPlanArtifact(remaining_plan_artifact));
-
                     core.publisher.replace_slot(ViewSlotPatch::Usage(None));
-
                     core.publisher
                         .replace_slot(ViewSlotPatch::ContextComposition(None));
-
                     core.publisher
                         .replace_slot(ViewSlotPatch::SessionStats(None));
-
                     core.publisher.replace_slot(ViewSlotPatch::LastError(None));
-
                     core.publisher
                         .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
 
                     let derived_activity = derive_last_model_activity_at_ms(core.publisher.items());
-
                     core.publisher
                         .replace_slot(ViewSlotPatch::LastModelActivityAtMs(derived_activity));
 
@@ -200,12 +186,10 @@ impl ActiveChat {
                     {
                         core.driver_has_native_full_access =
                             config_options_have_native_full_access(&options);
-
                         apply_client_full_access_overlay(
                             &mut options,
                             &mut core.full_access_active,
                         );
-
                         core.publisher
                             .replace_slot(ViewSlotPatch::ConfigOptions(options));
                     }
@@ -218,9 +202,7 @@ impl ActiveChat {
                     }
 
                     core.flush_scheduled = false;
-
                     core.publisher.flush();
-
                     let transcript_plan = core.publisher.take_persistence_plan();
 
                     (
@@ -246,7 +228,6 @@ impl ActiveChat {
                     .write(move |db| {
                         let transcript_failed =
                             apply_transcript_persistence_plan(db, &chat_id_write, &transcript_plan);
-
                         let mut has_external_file = false;
 
                         if let Ok(Some(mut record)) = db.read().get_chat(&chat_id_write) {
@@ -255,7 +236,6 @@ impl ActiveChat {
                             }
 
                             let rewind_now = now_ms();
-
                             record.backend_meta.turn_checkpoints = checkpoints;
 
                             if monitoring_enabled
@@ -286,7 +266,6 @@ impl ActiveChat {
                             record.plan = Vec::new();
                             record.updated_at_ms = rewind_now;
                             record.last_activity_at_ms = has_remaining_items.then_some(rewind_now);
-
                             let _ = db.upsert_chat(&record);
                         }
 
@@ -308,7 +287,6 @@ impl ActiveChat {
 
             if monitoring_enabled {
                 self.note_local_external_activity();
-
                 if has_external_file {
                     self.schedule_external_watermark_followup(chat_id);
                 }

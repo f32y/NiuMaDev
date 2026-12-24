@@ -139,20 +139,16 @@ impl QueuedPromptsPanel {
         self.editing_id = editing_id;
         self.running = running;
         self.cancelling = cancelling;
-
         let prev_expanded_len = self.expanded_ids.len();
-
         self.expanded_ids
             .retain(|id| self.items.iter().any(|item| &item.id == id));
 
         if self.expanded_ids.len() != prev_expanded_len {
             changed = true;
         }
-
         if self.items.len() <= VISIBLE_QUEUE_ROWS && self.show_all {
             self.show_all = false;
         }
-
         if changed {
             cx.notify();
         }
@@ -161,9 +157,7 @@ impl QueuedPromptsPanel {
     pub fn reset_for_chat_switch(&mut self, cx: &mut Context<Self>) {
         if self.show_all || !self.expanded_ids.is_empty() {
             self.show_all = false;
-
             self.expanded_ids.clear();
-
             cx.notify();
         }
     }
@@ -188,13 +182,11 @@ impl QueuedPromptsPanel {
         let Some(current_from) = self.items.iter().position(|entry| entry.id == dragged_id) else {
             return;
         };
-
         if current_from == target_idx || target_idx >= self.items.len() {
             return;
         }
 
         let delta = target_idx as isize - current_from as isize;
-
         cx.emit(QueuedPromptsPanelEvent::Move {
             item_id: dragged_id.to_string(),
             delta,
@@ -205,7 +197,6 @@ impl QueuedPromptsPanel {
         if !self.expanded_ids.remove(&item_id) {
             self.expanded_ids.insert(item_id);
         }
-
         cx.emit(QueuedPromptsPanelEvent::HeightChanged);
         cx.notify();
     }
@@ -335,7 +326,6 @@ impl Render for QueuedPromptsPanel {
         };
 
         let mut list = div().flex().flex_col().gap(px(4.0)).w_full();
-
         let move_up_tip = tr!(cx, "composer.move_queued_up");
         let move_down_tip = tr!(cx, "composer.move_queued_down");
         let edit_tip = tr!(cx, "composer.edit_queued");
@@ -380,7 +370,6 @@ impl Render for QueuedPromptsPanel {
             let is_expanded = expandable && self.expanded_ids.contains(&item.id);
             let att_count = item.attachments.len();
             let ref_count = item.references.as_ref().map_or(0, Vec::len);
-
             let mut row_left = div().flex().items_center().gap(px(6.0)).min_w_0().flex_1();
 
             if count > 1 {
@@ -666,7 +655,6 @@ impl Render for QueuedPromptsPanel {
                     cx.emit(QueuedPromptsPanelEvent::Remove(remove_id.clone()));
                 }))
                 .child(Icon::new(IconName::X).size(px(12.0)).color(theme.fg_muted));
-
             actions = actions.child(edit_btn).child(steer_btn).child(remove_btn);
 
             let row_bg = if is_editing {
@@ -821,7 +809,6 @@ impl Render for QueuedPromptsPanel {
                     .hover(move |s| s.bg(hover_bg))
                     .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
                         this.show_all = !this.show_all;
-
                         cx.emit(QueuedPromptsPanelEvent::HeightChanged);
                         cx.notify();
                     }))
@@ -908,10 +895,8 @@ mod tests {
             &"a".repeat(EXPANDABLE_QUEUE_TEXT_CHARS + 1)
         ));
         assert!(is_queued_item_expandable("short\nline"));
-
         let long_multiline = format!("first\n{}", "x".repeat(MAX_QUEUED_PREVIEW_CHARS * 4));
         let preview = build_queued_single_line_preview(&long_multiline, 0, 0);
-
         assert!(!preview.contains('\n'));
         assert_eq!(preview.chars().count(), MAX_QUEUED_PREVIEW_CHARS);
 

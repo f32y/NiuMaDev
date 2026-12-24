@@ -168,7 +168,6 @@ pub fn parse_discovered_models(raw: Option<&Value>) -> Vec<ClaudeModelDescriptor
         let Some(obj) = entry.as_object() else {
             continue;
         };
-
         let Some(value) = obj
             .get("value")
             .and_then(Value::as_str)
@@ -243,7 +242,6 @@ pub fn build_claude_config_options(snapshot: &ClaudeConfigSnapshot) -> Vec<ChatC
     if !snapshot.models.is_empty() || trimmed_current_model.is_some() {
         let matched_model = trimmed_current_model
             .and_then(|slug| snapshot.models.iter().find(|model| model.value == slug));
-
         let current_model_slug = trimmed_current_model
             .map(str::to_string)
             .or_else(|| snapshot.models.first().map(|model| model.value.clone()))
@@ -344,17 +342,14 @@ pub fn build_claude_mcp_config_json(servers: &[McpServerConfig]) -> Option<Strin
         let entry = match &server.transport {
             McpTransportConfig::Http { url, headers, .. } => {
                 let mut obj = Map::new();
-
                 obj.insert("type".to_string(), Value::String("http".to_string()));
                 obj.insert("url".to_string(), Value::String(url.clone()));
 
                 if !headers.is_empty() {
                     let mut hdrs = Map::new();
-
                     for item in headers {
                         hdrs.insert(item.name.clone(), Value::String(item.value.clone()));
                     }
-
                     obj.insert("headers".to_string(), Value::Object(hdrs));
                 }
 
@@ -362,17 +357,14 @@ pub fn build_claude_mcp_config_json(servers: &[McpServerConfig]) -> Option<Strin
             }
             McpTransportConfig::Sse { url, headers, .. } => {
                 let mut obj = Map::new();
-
                 obj.insert("type".to_string(), Value::String("sse".to_string()));
                 obj.insert("url".to_string(), Value::String(url.clone()));
 
                 if !headers.is_empty() {
                     let mut hdrs = Map::new();
-
                     for item in headers {
                         hdrs.insert(item.name.clone(), Value::String(item.value.clone()));
                     }
-
                     obj.insert("headers".to_string(), Value::Object(hdrs));
                 }
 
@@ -382,7 +374,6 @@ pub fn build_claude_mcp_config_json(servers: &[McpServerConfig]) -> Option<Strin
                 command, args, env, ..
             } => {
                 let mut obj = Map::new();
-
                 obj.insert("type".to_string(), Value::String("stdio".to_string()));
                 obj.insert("command".to_string(), Value::String(command.clone()));
 
@@ -395,11 +386,9 @@ pub fn build_claude_mcp_config_json(servers: &[McpServerConfig]) -> Option<Strin
 
                 if !env.is_empty() {
                     let mut env_obj = Map::new();
-
                     for item in env {
                         env_obj.insert(item.name.clone(), Value::String(item.value.clone()));
                     }
-
                     obj.insert("env".to_string(), Value::Object(env_obj));
                 }
 
@@ -499,7 +488,6 @@ pub fn format_claude_tool_title(tool_name: &str, input: Option<&Value>) -> Strin
     if let Some(target) = extract_mcp_target_from_tool_and_input(tool_name, input) {
         let formatted =
             format_mcp_tool_display(&target.server_name, target.tool_name.as_deref(), input);
-
         if !formatted.title.is_empty() {
             return formatted.title;
         }
@@ -542,7 +530,6 @@ pub fn extract_claude_tool_input_text(tool_name: &str, input: Option<&Value>) ->
         return format_mcp_tool_display(&target.server_name, target.tool_name.as_deref(), input)
             .input_text;
     }
-
     if tool_name.eq_ignore_ascii_case("bash") {
         return extract_shell_command_input(input);
     }
@@ -589,19 +576,16 @@ pub fn extract_claude_plan_steps(
     }
 
     let obj = payload.and_then(Value::as_object)?;
-
     let raw_todos = obj
         .get("newTodos")
         .or_else(|| obj.get("todos"))
         .and_then(Value::as_array)?;
-
     let mut steps = Vec::new();
 
     for entry in raw_todos {
         let Some(item) = entry.as_object() else {
             continue;
         };
-
         let Some(content) = item
             .get("content")
             .and_then(Value::as_str)
@@ -633,7 +617,6 @@ pub fn extract_claude_tool_output(
     tool_use_result: Option<&Value>,
 ) -> ExtractedClaudeToolOutput {
     let diffs = extract_claude_tool_diffs(tool_name, tool_use_result);
-
     let mut exit_code: Option<i32> = None;
     let mut output_text: Option<String> = None;
 
@@ -665,7 +648,6 @@ pub fn extract_claude_tool_output(
             if !stdout.is_empty() {
                 parts.push(stdout);
             }
-
             if !stderr.is_empty() {
                 parts.push(stderr);
             }
@@ -685,7 +667,6 @@ pub fn extract_claude_tool_output(
     {
         if let Some(obj) = structured.as_object() {
             images.extend(extract_inline_images_from_value(obj.get("content")));
-
             if images.is_empty() {
                 images.extend(extract_inline_images_from_value(Some(structured)));
             }
@@ -710,7 +691,6 @@ pub fn extract_claude_context_window(
     active_model: Option<&str>,
 ) -> Option<u64> {
     let models_map = model_usage.and_then(Value::as_object)?;
-
     let chosen = active_model
         .and_then(|model| models_map.get(model))
         .or_else(|| models_map.values().next())?;
@@ -728,7 +708,6 @@ pub fn parse_claude_token_usage_breakdown(usage: Option<&Value>) -> Option<Token
     let cache_write_input_tokens = json_u64(usage_obj.get("cache_creation_input_tokens"));
     let cache_read_input_tokens = json_u64(usage_obj.get("cache_read_input_tokens"));
     let output_tokens = json_u64(usage_obj.get("output_tokens"));
-
     let has_input = direct_input.is_some()
         || cache_write_input_tokens.is_some()
         || cache_read_input_tokens.is_some();
@@ -737,7 +716,6 @@ pub fn parse_claude_token_usage_breakdown(usage: Option<&Value>) -> Option<Token
         .unwrap_or(0)
         .saturating_add(cache_write_input_tokens.unwrap_or(0))
         .saturating_add(cache_read_input_tokens.unwrap_or(0));
-
     let total_tokens = input_total.saturating_add(output_tokens.unwrap_or(0));
 
     (total_tokens > 0).then_some(TokenUsageBreakdown {
@@ -759,7 +737,6 @@ pub fn update_claude_breakdown_output(
     };
 
     current.output_tokens = Some(output_tokens);
-
     current.total_tokens = current
         .input_tokens
         .unwrap_or(0)
@@ -934,7 +911,6 @@ pub fn build_claude_permission_prompt(
     } else {
         let formatted = serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string());
         let trimmed = formatted.trim();
-
         (!trimmed.is_empty()).then(|| truncate_chars(trimmed, MAX_RAW_INPUT_PREVIEW_CHARS))
     };
 
@@ -963,7 +939,6 @@ pub fn build_claude_permission_response_payload(
     match decision {
         PermissionDecision::Selected { option_id } if option_id == "allow_always" => {
             let mut obj = Map::new();
-
             obj.insert("behavior".to_string(), Value::String("allow".to_string()));
             obj.insert("updatedInput".to_string(), input.clone());
 
@@ -982,7 +957,6 @@ pub fn build_claude_permission_response_payload(
         }
         PermissionDecision::Selected { option_id } if option_id == "allow_once" => {
             let mut obj = Map::new();
-
             obj.insert("behavior".to_string(), Value::String("allow".to_string()));
             obj.insert("updatedInput".to_string(), input.clone());
 
@@ -1025,7 +999,6 @@ pub fn parse_ask_user_question_prompt(
         let Some(entry) = raw_entry.as_object() else {
             continue;
         };
-
         let Some(question_text) = entry
             .get("question")
             .and_then(Value::as_str)
@@ -1046,7 +1019,6 @@ pub fn parse_ask_user_question_prompt(
             .get("multiSelect")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-
         let mut parsed_opts = Vec::new();
         let mut question_opts = Vec::new();
 
@@ -1055,7 +1027,6 @@ pub fn parse_ask_user_question_prompt(
                 let Some(opt_obj) = raw_opt.as_object() else {
                     continue;
                 };
-
                 let Some(label) = opt_obj
                     .get("label")
                     .and_then(Value::as_str)
@@ -1066,7 +1037,6 @@ pub fn parse_ask_user_question_prompt(
                 };
 
                 let opt_id = format!("opt_{opt_idx}");
-
                 parsed_opts.push((opt_id.clone(), label.to_string()));
 
                 question_opts.push(QuestionOption {
@@ -1147,7 +1117,6 @@ pub fn build_ask_user_question_response_payload(
             for spec in specs {
                 if let Some(raw_val) = answers.get(&spec.id) {
                     let text = resolve_ask_answer_text(raw_val, spec);
-
                     if !text.is_empty() {
                         mapped_answers.insert(spec.question_text.clone(), Value::String(text));
                     }
@@ -1155,7 +1124,6 @@ pub fn build_ask_user_question_response_payload(
             }
 
             let mut updated_input = input.as_object().cloned().unwrap_or_default();
-
             updated_input.insert("answers".to_string(), Value::Object(mapped_answers));
 
             json!({
@@ -1189,7 +1157,6 @@ pub fn build_claude_question_elicitation_response(decision: QuestionDecision) ->
     match decision {
         QuestionDecision::Accepted { answers } => {
             let content: Map<String, Value> = answers.into_iter().collect();
-
             json!({
                 "action": "accept",
                 "content": Value::Object(content),
@@ -1270,11 +1237,9 @@ fn extract_claude_tool_diffs(tool_name: &str, tool_use_result: Option<&Value>) -
                 .get("filePath")
                 .or_else(|| result.get("file_path"))
                 .and_then(Value::as_str);
-
             let old_string = result.get("oldString").and_then(Value::as_str);
             let new_string = result.get("newString").and_then(Value::as_str);
             let original_file = result.get("originalFile").and_then(Value::as_str);
-
             let replace_all = result
                 .get("replaceAll")
                 .and_then(Value::as_bool)
@@ -1284,7 +1249,6 @@ fn extract_claude_tool_diffs(tool_name: &str, tool_use_result: Option<&Value>) -
             else {
                 return Vec::new();
             };
-
             if let Some(orig) = original_file
                 && orig.len() <= MAX_RAW_DIFF_INPUT_BYTES
                 && !old_str.is_empty()
@@ -1310,7 +1274,6 @@ fn extract_claude_tool_diffs(tool_name: &str, tool_use_result: Option<&Value>) -
                 .get("filePath")
                 .or_else(|| result.get("file_path"))
                 .and_then(Value::as_str);
-
             let content = result.get("content").and_then(Value::as_str);
             let original_file = result.get("originalFile").and_then(Value::as_str);
 
@@ -1359,7 +1322,6 @@ fn extract_text_from_tool_result_content(content: Option<&Value>) -> Option<Stri
     match content {
         Some(Value::String(text)) => {
             let trimmed = text.trim();
-
             (!trimmed.is_empty()).then(|| truncate_chars(trimmed, MAX_TOOL_OUTPUT_CHARS))
         }
         Some(Value::Array(entries)) => {
@@ -1409,7 +1371,6 @@ pub fn build_claude_cli_args(
     if allow_bypass_permissions {
         args.push("--allow-dangerously-skip-permissions".to_string());
     }
-
     if let Some(mcp_json) = mcp_config_json {
         args.push("--mcp-config".to_string());
         args.push(mcp_json.to_string());
@@ -1417,7 +1378,6 @@ pub fn build_claude_cli_args(
 
     for dir in additional_dirs {
         let trimmed = dir.trim();
-
         if !trimmed.is_empty() {
             args.push("--add-dir".to_string());
             args.push(trimmed.to_string());
@@ -1569,11 +1529,9 @@ pub fn merge_claude_commands(
 
     for cmd in existing {
         let key = cmd.name.trim().trim_start_matches('/').to_ascii_lowercase();
-
         if key.is_empty() || index_by_key.contains_key(&key) {
             continue;
         }
-
         index_by_key.insert(key, merged.len());
         merged.push(cmd.clone());
     }
@@ -1591,15 +1549,12 @@ pub fn merge_claude_commands(
             if !cmd.description.trim().is_empty() {
                 slot.description = cmd.description.clone();
             }
-
             if cmd.argument_hint.is_some() {
                 slot.argument_hint = cmd.argument_hint.clone();
             }
-
             if cmd.path.is_some() {
                 slot.path = cmd.path.clone();
             }
-
             if cmd.command_type == SlashCommandType::Skill {
                 slot.command_type = SlashCommandType::Skill;
             }
@@ -1622,7 +1577,6 @@ pub fn replace_claude_commands(
         .iter()
         .filter_map(|cmd| {
             let key = cmd.name.trim().trim_start_matches('/').to_ascii_lowercase();
-
             (!key.is_empty()).then_some((key, cmd))
         })
         .collect();
@@ -1643,11 +1597,9 @@ pub fn replace_claude_commands(
             if next.description.trim().is_empty() && !prev.description.trim().is_empty() {
                 next.description = prev.description.clone();
             }
-
             if next.argument_hint.is_none() {
                 next.argument_hint = prev.argument_hint.clone();
             }
-
             if next.path.is_none() {
                 next.path = prev.path.clone();
             }
@@ -1677,7 +1629,6 @@ pub fn apply_env_overrides(
     config_dir: Option<&str>,
 ) {
     apply_env_overrides_and_unsets(base, overrides, unset_env);
-
     if let Some(dir) = config_dir.map(str::trim).filter(|val| !val.is_empty()) {
         set_env_key(base, "CLAUDE_CONFIG_DIR", dir);
     }
@@ -1707,7 +1658,6 @@ mod tests {
                 "argument_hint": "[scope]"
             }
         ]);
-
         let init_commands = parse_commands_list(Some(&init_raw));
 
         assert_eq!(init_commands.len(), 2);
@@ -1719,15 +1669,12 @@ mod tests {
         assert_eq!(init_commands[1].argument_hint.as_deref(), Some("[scope]"));
 
         let system_init_cmds = parse_commands_list(Some(&json!(["compact", "review"])));
-
         let system_init_skills = parse_commands_list_with_kind(
             Some(&json!(["commit", "deploy"])),
             SlashCommandType::Skill,
         );
-
         let merged = merge_claude_commands(&init_commands, &system_init_cmds);
         let merged = merge_claude_commands(&merged, &system_init_skills);
-
         assert_eq!(merged.len(), 4);
         assert_eq!(merged[0].name, "compact");
         assert_eq!(merged[0].description, "Compact conversation history");
@@ -1751,7 +1698,6 @@ mod tests {
                 &json!(["commit", { "name": "cost", "description": "Show cost" }]),
             )),
         );
-
         assert_eq!(refreshed.len(), 2);
         assert_eq!(refreshed[0].name, "commit");
         assert_eq!(refreshed[0].description, "Create a conventional commit");
@@ -1771,9 +1717,7 @@ mod tests {
         }
 
         let original_file = lines.join("\n");
-
         assert!(original_file.len() > 150_000);
-
         let old_str = lines[2_900].clone();
         let new_str = "const ITEM_2901: &str = \"patched_value\";";
 
@@ -1784,9 +1728,7 @@ mod tests {
             "newString": new_str,
             "replaceAll": false
         });
-
         let diffs = extract_claude_tool_diffs("Edit", Some(&payload));
-
         assert_eq!(diffs.len(), 1);
         assert_eq!(diffs[0].old_text, None);
         assert!(diffs[0].new_text.is_empty());
@@ -1835,7 +1777,6 @@ mod tests {
 
         let non_mcp =
             build_claude_permission_prompt("Bash", &json!({ "command": "ls" }), &req, "tu-bash-1");
-
         assert_eq!(non_mcp.mcp_target, None);
     }
 
@@ -1854,7 +1795,6 @@ mod tests {
                 { "name": "Autocompact buffer", "tokens": 15_000 }
             ]
         });
-
         let comp = super::parse_claude_context_composition(&payload).expect("claude composition");
 
         assert_eq!(comp.used_tokens, 45_000);
@@ -1873,9 +1813,7 @@ mod tests {
         let input = json!({
             "command": "python3 - <<'PY'\nimport os, glob, json\nprint(1)\nPY"
         });
-
         let title = super::format_claude_tool_title("Bash", Some(&input));
-
         assert!(!title.contains('\n') && !title.contains('\r'));
         assert_eq!(
             title,

@@ -100,7 +100,6 @@ impl Render for DailyBarTooltipView {
         let fg = theme.fg_primary;
         let muted = theme.fg_muted;
         let divider = theme.border_subtle;
-
         let mut rows_box = div().flex().flex_col().gap(px(4.0)).py(px(6.0));
 
         for row in &self.rows {
@@ -260,7 +259,6 @@ pub(super) fn render_daily_chart(
 
     let total_tokens_label = tr!(cx, "token_usage.kpi_total_tokens");
     let est_cost_label = tr!(cx, "token_usage.est_cost_label");
-
     let mut columns = div().flex().items_end().gap(px(8.0)).w_full();
 
     for (day_idx, entry) in days.iter().enumerate() {
@@ -295,7 +293,6 @@ pub(super) fn render_daily_chart(
 
         if raw_sum > CHART_BAR_PLOT_HEIGHT_PX {
             let scale = CHART_BAR_PLOT_HEIGHT_PX / raw_sum;
-
             for (_, h) in &mut segment_specs {
                 *h *= scale;
             }
@@ -325,7 +322,6 @@ pub(super) fn render_daily_chart(
         let tooltip_exact_total = format_integer_tokens(total);
         let tooltip_total_label = total_tokens_label.clone();
         let tooltip_cost_label = est_cost_label.clone();
-
         let tooltip_cost_value =
             (entry.total_cost > 0.0).then(|| format_usd_cost(entry.total_cost));
 

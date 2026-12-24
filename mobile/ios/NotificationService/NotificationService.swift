@@ -16,7 +16,6 @@ final class NotificationService: UNNotificationServiceExtension {
     ) {
         let content = (request.content.mutableCopy() as? UNMutableNotificationContent)
             ?? UNMutableNotificationContent()
-
         self.handler = handler
         self.content = content
 

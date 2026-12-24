@@ -49,9 +49,7 @@ struct ProviderLogoView: View {
 
     private static func resolveHint(_ raw: String) -> String? {
         let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-
         guard !lower.isEmpty else { return nil }
-
         if lower.contains("antigravity") || lower == "agy" {
             return "provider_antigravity"
         } else if lower.contains("claude") {

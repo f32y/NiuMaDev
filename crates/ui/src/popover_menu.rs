@@ -48,7 +48,6 @@ impl MenuTrigger {
 
     pub fn open(mut self, open: bool) -> Self {
         self.open = open;
-
         self
     }
 
@@ -57,7 +56,6 @@ impl MenuTrigger {
         handler: impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_open = Some(Rc::new(handler));
-
         self
     }
 }
@@ -87,7 +85,6 @@ impl Element for MenuTrigger {
             .as_mut()
             .expect("MenuTrigger child should exist during layout")
             .request_layout(window, cx);
-
         (layout_id, ())
     }
 
@@ -103,7 +100,6 @@ impl Element for MenuTrigger {
         if let Some(child) = self.child.as_mut() {
             child.prepaint(window, cx);
         }
-
         window.insert_hitbox(bounds, HitboxBehavior::Normal)
     }
 
@@ -138,7 +134,6 @@ impl Element for MenuTrigger {
                     if !open && let Some(handler) = &on_open {
                         let translated =
                             Bounds::new(hitbox.bounds.origin + offset, hitbox.bounds.size);
-
                         handler(translated, window, cx);
                     }
                 }
@@ -189,31 +184,26 @@ impl PopoverMenu {
 
     pub fn attach(mut self, corner: Anchor) -> Self {
         self.attach = corner;
-
         self
     }
 
     pub fn anchor(mut self, anchor: Anchor) -> Self {
         self.anchor = anchor;
-
         self
     }
 
     pub fn offset(mut self, offset: Point<Pixels>) -> Self {
         self.offset = offset;
-
         self
     }
 
     pub fn priority(mut self, priority: usize) -> Self {
         self.priority = priority;
-
         self
     }
 
     pub fn min_width(mut self, width: Pixels) -> Self {
         self.min_width = Some(width);
-
         self
     }
 
@@ -221,7 +211,6 @@ impl PopoverMenu {
         self.trigger = Some(Box::new(move |_open, _window, _cx| {
             element.into_any_element()
         }));
-
         self
     }
 
@@ -232,7 +221,6 @@ impl PopoverMenu {
         self.trigger = Some(Box::new(move |open, window, cx| {
             builder(open, window, cx).into_any_element()
         }));
-
         self
     }
 
@@ -241,7 +229,6 @@ impl PopoverMenu {
         builder: impl FnOnce(&mut Window, &mut App) -> Vec<ContextMenuItem> + 'static,
     ) -> Self {
         self.body = Some(PopoverMenuBody::Items(Box::new(builder)));
-
         self
     }
 
@@ -253,7 +240,6 @@ impl PopoverMenu {
             builder: Box::new(move |window, cx| builder(window, cx).into_any_element()),
             debug_selector: None,
         });
-
         self
     }
 
@@ -266,7 +252,6 @@ impl PopoverMenu {
             builder: Box::new(move |window, cx| builder(window, cx).into_any_element()),
             debug_selector: Some(selector.into()),
         });
-
         self
     }
 }
@@ -303,7 +288,6 @@ impl RenderOnce for PopoverMenu {
                         state.presence.open(bounds, cx);
                     });
                 });
-
         let mut container = div().flex().items_center().flex_shrink_0().child(trigger);
 
         if let (Some(bounds), Some(body)) = (mounted_bounds, self.body) {
@@ -345,7 +329,6 @@ impl RenderOnce for PopoverMenu {
                 } => {
                     let content = builder(window, cx);
                     let theme = cx.theme();
-
                     let mut sheet = popover_surface_div(theme).child(content);
 
                     if let Some(selector) = debug_selector {

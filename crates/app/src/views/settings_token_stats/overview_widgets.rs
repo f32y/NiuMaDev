@@ -109,12 +109,10 @@ pub(super) fn render_daily_intensity_grid(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-
     let first_day = days
         .first()
         .map(|d| format_short_date_label(&d.date, locale))
         .unwrap_or_default();
-
     let last_day = days
         .last()
         .map(|d| format_short_date_label(&d.date, locale))
@@ -181,7 +179,6 @@ pub(super) fn render_daily_intensity_grid(
     };
 
     let cell_height = if cols_per_row <= 7 { 22.0 } else { 16.0 };
-
     let mut grid = div().flex().flex_col().gap(px(4.0));
 
     for (row_idx, chunk) in days.chunks(cols_per_row).enumerate() {

@@ -100,7 +100,6 @@ pub fn commit_external_scan_cache_updates(
     if !updates.upserts.is_empty() {
         let _ = db.upsert_external_chat_cache(&updates.upserts);
     }
-
     if !updates.stale_paths.is_empty() {
         let _ = db.delete_external_chat_cache(&updates.stale_paths);
     }
@@ -158,7 +157,6 @@ fn scan_worker_count(job_count: usize) -> usize {
     let cores = thread::available_parallelism()
         .map(NonZeroUsize::get)
         .unwrap_or(4);
-
     cores.clamp(2, 8).min(job_count)
 }
 
@@ -182,7 +180,6 @@ pub fn run_parallel_external_disk_scan(
                 .into_iter()
                 .map(|root| {
                     let files = collect_claude_files(&root.path, max_files_per_source);
-
                     DiscoveredClaudeRoot {
                         provider_ids: root.provider_ids,
                         files,
@@ -213,7 +210,6 @@ pub fn run_parallel_external_disk_scan(
                 .map(|root| {
                     let cwd_index = AntigravityCwdIndex::load(&root.path);
                     let files = collect_antigravity_files(&root.path, max_files_per_source);
-
                     let covered_ids: HashSet<String> = files
                         .iter()
                         .filter_map(|(path, _)| extract_antigravity_conv_id(path))
@@ -239,7 +235,6 @@ pub fn run_parallel_external_disk_scan(
         let claude = claude_handle.join().unwrap_or_default();
         let codex = codex_handle.join().unwrap_or_default();
         let ag = ag_handle.join().unwrap_or_default();
-
         (claude, codex, ag)
     });
 
@@ -251,7 +246,6 @@ pub fn run_parallel_external_disk_scan(
     for root in claude_roots {
         for (path, watermark) in root.files {
             let path_str = path.to_string_lossy().to_string();
-
             seen_paths.insert(path_str.clone());
 
             if let Some(summary) =
@@ -273,7 +267,6 @@ pub fn run_parallel_external_disk_scan(
     for (root_idx, root) in codex_roots.iter().enumerate() {
         for (path, watermark) in &root.files {
             let path_str = path.to_string_lossy().to_string();
-
             seen_paths.insert(path_str.clone());
 
             if let Some(mut summary) =
@@ -283,7 +276,6 @@ pub fn run_parallel_external_disk_scan(
                     && summary.title != *indexed
                 {
                     summary.title = indexed.clone();
-
                     cache_upserts.push(summary_to_cache_record(&summary, scan_now));
                 }
 
@@ -304,7 +296,6 @@ pub fn run_parallel_external_disk_scan(
     for (root_idx, root) in ag_roots.iter().enumerate() {
         for (path, watermark) in &root.files {
             let path_str = path.to_string_lossy().to_string();
-
             seen_paths.insert(path_str.clone());
 
             if let Some(mut summary) =
@@ -319,7 +310,6 @@ pub fn run_parallel_external_disk_scan(
                     )
                 {
                     summary.cwd = Some(enriched);
-
                     cache_upserts.push(summary_to_cache_record(&summary, scan_now));
                 }
 
@@ -344,7 +334,6 @@ pub fn run_parallel_external_disk_scan(
     // Stage 2: parse all cache-miss files concurrently using LPT work-stealing across CPU threads.
     if !parse_jobs.is_empty() {
         parse_jobs.sort_by_key(|job| Reverse(job.size_bytes()));
-
         let worker_count = scan_worker_count(parse_jobs.len());
         let next_idx = AtomicUsize::new(0);
         let jobs_ref = parse_jobs.as_slice();
@@ -398,7 +387,6 @@ pub fn run_parallel_external_disk_scan(
         for batch in worker_results {
             for (summary, provider_ids) in batch {
                 cache_upserts.push(summary_to_cache_record(&summary, scan_now));
-
                 if !summary.skipped {
                     parsed_entries.push((summary, provider_ids));
                 }
@@ -426,10 +414,8 @@ pub fn run_parallel_external_disk_scan(
         let cwd_matches = is_path_in_workspace(summary.cwd.as_deref(), workspace);
         let existing = snapshot.existing_index.get(&key);
         let was_deleted = snapshot.tombstones.contains(&key);
-
         let has_external_update = existing.and_then(|record| {
             let sync = inspect_chat_external_sync(record, scan_now);
-
             (sync.status == ExternalChatSyncState::Modified).then_some(true)
         });
 
@@ -465,7 +451,6 @@ pub fn run_parallel_external_disk_scan(
     }
 
     let mut out: Vec<ExternalChatCandidate> = by_key.into_values().collect();
-
     sort_candidates(&mut out);
 
     (
@@ -518,7 +503,6 @@ pub async fn scan_external_chats_on_disk(
         .read(|db| Ok(load_external_scan_db_snapshot(db)))
         .await
         .unwrap_or_default();
-
     let workspace = workspace.clone();
     let providers = providers.to_vec();
     let roots_override = roots_override.cloned();
@@ -539,7 +523,6 @@ pub async fn scan_external_chats_on_disk(
         let _ = db
             .write(move |db| {
                 commit_external_scan_cache_updates(db, &updates);
-
                 Ok(())
             })
             .await;
@@ -558,7 +541,6 @@ pub fn merge_remote_external_chats(
     let existing_index = build_existing_chat_index(db);
     let tombstones = db.list_deleted_tombstones().unwrap_or_default();
     let fallback_now = now_ms();
-
     let mut by_key: HashMap<(ProviderType, ExternalChatId), ExternalChatCandidate> = existing
         .drain(..)
         .map(|cand| ((cand.provider_type, cand.external_chat_id.clone()), cand))
@@ -569,7 +551,6 @@ pub fn merge_remote_external_chats(
             discovered.provider_type,
             discovered.chat.external_chat_id.clone(),
         );
-
         let cwd = discovered.chat.cwd.filter(|c| !c.trim().is_empty());
         let cwd_matches = is_path_in_workspace(cwd.as_deref(), workspace);
         let existing_rec = existing_index.get(&key);
@@ -623,7 +604,6 @@ pub fn merge_remote_external_chats(
     }
 
     let mut out: Vec<ExternalChatCandidate> = by_key.into_values().collect();
-
     sort_candidates(&mut out);
 
     out
@@ -648,9 +628,7 @@ pub fn preview_external_chat_file(
                 .and_then(Path::parent)
                 .and_then(Path::parent)
                 .and_then(Path::parent);
-
             let cwd_index = root.map(AntigravityCwdIndex::load).unwrap_or_default();
-
             preview_antigravity_file(file_path, external_chat_id, &cwd_index, limit)
         }
         ExternalChatSource::Acp => None,
@@ -697,7 +675,6 @@ pub fn prepare_external_chat_import(
     };
 
     let disk_watermark = read_file_watermark(path);
-
     PreparedExternalChatImport {
         items,
         disk_watermark,
@@ -723,7 +700,6 @@ pub fn commit_prepared_external_chat(
         .find_chat_by_external_id(candidate.provider_type, &candidate.external_chat_id)?
     {
         let prev_lifecycle = existing.lifecycle;
-
         let mut imported_item_count = 0usize;
 
         if candidate.has_external_update == Some(true)
@@ -751,8 +727,8 @@ pub fn commit_prepared_external_chat(
                             dismissed_size_bytes: None,
                             last_local_write_at_ms: None,
                         });
-
                 meta.file_path = Some(file_path.to_string());
+
                 meta.synced_mtime_ms = Some(disk.mtime_ms);
                 meta.synced_size_bytes = Some(disk.size_bytes);
                 meta.dismissed_mtime_ms = None;
@@ -846,7 +822,6 @@ pub fn commit_prepared_external_chat(
         .first()
         .map(TranscriptItem::created_at_ms)
         .filter(|&ts| ts > 0);
-
     let last_item_ts = items
         .last()
         .map(TranscriptItem::created_at_ms)
@@ -908,7 +883,6 @@ pub fn commit_prepared_external_chat(
         last_activity_at_ms: Some(updated_at_ms),
         archived_at_ms: None,
     };
-
     tx.upsert_chat(&record)?;
 
     if !items.is_empty() {
@@ -947,11 +921,9 @@ pub async fn import_external_chat(
 
     let ty = candidate.provider_type;
     let ext_id = candidate.external_chat_id.clone();
-
     let exists = db
         .read(move |db| Ok(db.find_chat_by_external_id(ty, &ext_id)?.is_some()))
         .await?;
-
     let should_hydrate = !exists || candidate.has_external_update == Some(true);
 
     let prepared = if candidate.file_path.is_some() {
@@ -1119,7 +1091,6 @@ fn merge_candidate_in_place(prev: &mut ExternalChatCandidate, next: ExternalChat
     if prev.model.is_none() {
         prev.model = next.model;
     }
-
     if prev.git_branch.is_none() {
         prev.git_branch = next.git_branch;
     }
@@ -1143,7 +1114,6 @@ pub fn resolve_resume_cwd(record: &ChatRecord) -> String {
         .and_then(|meta| meta.source_cwd.as_deref())
     {
         let trimmed = source_cwd.trim();
-
         if !trimmed.is_empty() && PathBuf::from(trimmed).is_dir() {
             return trimmed.to_string();
         }

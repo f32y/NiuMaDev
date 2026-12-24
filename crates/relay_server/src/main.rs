@@ -38,7 +38,6 @@ async fn main() -> Result<()> {
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-
     let cors_origins = env::var("CORS_ORIGINS")
         .ok()
         .map(|s| s.trim().to_string())
@@ -73,15 +72,11 @@ async fn main() -> Result<()> {
         bindings_path,
         accept_timeout: DEFAULT_ACCEPT_TIMEOUT,
     };
-
     let server = RelayServer::bind(config).await?;
-
     info!(addr = %server.local_addr(), "relay server ready");
-
     wait_for_signals(&server).await;
 
     info!("shutting down relay server gracefully");
-
     server.shutdown().await;
 
     Ok(())

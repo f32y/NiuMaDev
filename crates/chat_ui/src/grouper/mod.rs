@@ -126,12 +126,10 @@ impl AssistantParseJob {
     pub(crate) fn run(self) -> AssistantParsedResult {
         if self.streaming {
             let mut prefix = self.prefix.unwrap_or_default();
-
             let additional_split = find_stable_markdown_split(&self.unparsed_tail);
 
             if additional_split > 0 {
                 let newly_closed = &self.unparsed_tail[..additional_split];
-
                 prefix.prefix_has_footnote_marker |= newly_closed.contains("[^");
 
                 prefix.prefix_blocks.extend(
@@ -141,7 +139,6 @@ impl AssistantParseJob {
                 );
 
                 advance_prefix_preview(&mut prefix, newly_closed);
-
                 prefix.stable_prefix_len += additional_split;
             }
 
@@ -149,9 +146,7 @@ impl AssistantParseJob {
             let tail = &self.unparsed_tail[additional_split..];
             let tail_blocks = parse_markdown_blocks(tail, true);
             let preview_text = compose_preview_with_tail(&prefix, tail);
-
             let mut blocks = Vec::with_capacity(prefix.prefix_blocks.len() + tail_blocks.len());
-
             blocks.extend(prefix.prefix_blocks.iter().map(Arc::clone));
             blocks.extend(tail_blocks.into_iter().map(Arc::new));
 
@@ -167,7 +162,6 @@ impl AssistantParseJob {
             }
         } else if let Some(prefix) = self.prefix {
             let preview_text = compose_preview_with_tail(&prefix, &self.unparsed_tail);
-
             let mut blocks = prefix.prefix_blocks;
 
             if !self.unparsed_tail.is_empty() {
@@ -195,11 +189,9 @@ impl AssistantParseJob {
                 .into_iter()
                 .map(Arc::new)
                 .collect();
-
             let preview_text =
                 format_assistant_reply_preview(&self.unparsed_tail, OUTLINE_PREVIEW_MAX_CHARS)
                     .map(SharedString::from);
-
             let stable_block_count = blocks.len();
 
             AssistantParsedResult {
@@ -220,13 +212,11 @@ fn advance_prefix_preview(prefix: &mut AssistantStreamPrefix, newly_closed: &str
     if prefix.preview_saturated || newly_closed.is_empty() {
         return;
     }
-
     let Some(chunk_preview) =
         format_assistant_reply_preview(newly_closed, OUTLINE_PREVIEW_MAX_CHARS + 1)
     else {
         return;
     };
-
     if !prefix.preview_raw.is_empty() {
         prefix.preview_raw.push(' ');
     }
@@ -235,7 +225,6 @@ fn advance_prefix_preview(prefix: &mut AssistantStreamPrefix, newly_closed: &str
 
     if prefix.preview_raw.chars().count() > OUTLINE_PREVIEW_MAX_CHARS {
         let truncated = truncate_preview_text(&prefix.preview_raw, OUTLINE_PREVIEW_MAX_CHARS);
-
         prefix.preview_raw = truncated.clone();
         prefix.saturated_preview = Some(SharedString::from(truncated));
         prefix.preview_saturated = true;
@@ -263,7 +252,6 @@ fn compose_preview_with_tail(prefix: &AssistantStreamPrefix, tail: &str) -> Opti
         ))),
         (false, Some(tail_str)) => {
             let mut combined = String::with_capacity(prefix.preview_raw.len() + 1 + tail_str.len());
-
             combined.push_str(&prefix.preview_raw);
             combined.push(' ');
             combined.push_str(&tail_str);
@@ -345,7 +333,6 @@ pub struct PreparsedChatSnapshot {
 impl PreparsedChatSnapshot {
     pub fn new(snapshot: ChatSnapshot) -> Self {
         let preparsed = preparse_transcript_markdown_trusted(&snapshot.items);
-
         Self {
             snapshot,
             preparsed,
@@ -372,7 +359,6 @@ pub struct PreparsedHistoryItems {
 impl PreparsedHistoryItems {
     pub fn new(items: Vec<TranscriptItem>) -> Self {
         let preparsed = preparse_transcript_markdown_trusted(&items);
-
         Self { items, preparsed }
     }
 
@@ -462,7 +448,6 @@ impl PreparsedTranscriptMarkdown {
         text: &str,
     ) -> Option<PreparsedAsyncUserReply> {
         let trusted = self.is_trusted_index(item_idx);
-
         let matches = self.async_user_replies.get(item_id).is_some_and(|entry| {
             entry.text_len == text.len()
                 && (trusted || entry.digest == Some(ContentDigest::of_str(text)))
@@ -514,7 +499,6 @@ fn preparse_transcript_markdown_impl(
                 {
                     let digest = (!trusted).then(|| ContentDigest::of_str(trimmed));
                     let blocks = parse_markdown_blocks(trimmed, false);
-
                     out.subagent_previews
                         .insert(sub.id.clone(), (trimmed.len(), digest, blocks));
                 }
@@ -660,15 +644,12 @@ impl TranscriptGrouper {
         let cached_buf = self.cached.capacity() * size_of::<CachedRow>();
         let rows_buf = self.rows.capacity() * size_of::<Rc<PreparedRow>>();
         let rows_data = self.rows.len() * size_of::<PreparedRow>();
-
         let stream_cache = self
             .stream_cache
             .as_ref()
             .map_or(0, |_| size_of::<AssistantStreamCache>() + 256);
-
         let async_reply_cache = self.async_reply_cache.capacity()
             * size_of::<(TranscriptItemId, CachedAsyncUserReply)>();
-
         cached_buf + rows_buf + rows_data + stream_cache + async_reply_cache
     }
 
@@ -688,7 +669,6 @@ impl TranscriptGrouper {
             if self.async_reply_cache.remove(&user.id).is_some() {
                 self.answered_async_index_dirty = true;
             }
-
             return false;
         }
 
@@ -724,9 +704,7 @@ impl TranscriptGrouper {
                 replies,
                 answered_keys,
             };
-
             self.async_reply_cache.insert(user.id.clone(), entry);
-
             self.answered_async_index_dirty = true;
         }
 
@@ -785,7 +763,6 @@ impl TranscriptGrouper {
     /// Clears staged background parses and cached stream prefix across chat/snapshot replacement.
     pub(crate) fn clear_background_parse_state(&mut self) {
         self.stream_cache = None;
-
         self.ready_background_parses.clear();
     }
 
@@ -799,7 +776,6 @@ impl TranscriptGrouper {
         if !msg.streaming {
             return false;
         }
-
         let Some(target_idx) = self.tail_non_ephemeral_row_index() else {
             return false;
         };
@@ -814,7 +790,6 @@ impl TranscriptGrouper {
         }
 
         let fp = fingerprint_assistant_message(msg, item_version);
-
         self.cached[target_idx].fingerprint != fp
     }
 
@@ -869,10 +844,8 @@ impl TranscriptGrouper {
         let Some(target_idx) = target_idx else {
             self.ready_background_parses
                 .insert(parsed.item_id.clone(), parsed);
-
             return None;
         };
-
         let PreparedRow::AssistantMarkdown(prev) = self.cached[target_idx].row.as_ref() else {
             return None;
         };
@@ -966,7 +939,6 @@ impl TranscriptGrouper {
         let PreparedRow::WorkGroup(prev_wg) = self.cached[target_idx].row.as_ref() else {
             return None;
         };
-
         if !prev_wg.streaming {
             return None;
         }
@@ -984,11 +956,9 @@ impl TranscriptGrouper {
         else {
             return None;
         };
-
         if *item_id != thought.id {
             return None;
         }
-
         if prev_text.as_ref() == trimmed {
             return Some(GrouperUpdate::NoChange);
         }
@@ -1089,10 +1059,8 @@ impl TranscriptGrouper {
         needed_parses: Option<&mut Vec<TranscriptItemId>>,
     ) -> GrouperUpdate {
         let versions = item_versions.filter(|vers| vers.len() == items.len());
-
         let mut prev_by_key: PrevRowsByKey =
             FxHashMap::with_capacity_and_hasher(self.cached.len(), Default::default());
-
         let mut prev_assistant_states: PrevAssistantStatesByKey = FxHashMap::default();
 
         for entry in &self.cached {
@@ -1135,12 +1103,10 @@ impl TranscriptGrouper {
                 }
                 TranscriptItem::UserMessage(user) => {
                     let item_version = versions.map(|v| v[idx]);
-
                     if self.sync_async_user_reply(idx, user, item_version, preparsed.as_deref_mut())
                     {
                         seen_async_reply_ids.insert(&user.id);
                     }
-
                     last_content_idx_by_turn.insert(turn, idx);
                 }
                 _ => {
@@ -1161,14 +1127,11 @@ impl TranscriptGrouper {
         }
 
         self.ensure_answered_async_index();
-
         let last_item_turn = items.last().map(TranscriptItem::turn);
-
         let latest_turn = pending_users
             .last()
             .map(|user| user.turn)
             .or(last_item_turn);
-
         let latest_turn_settled =
             !turn_active || latest_turn.is_some_and(|turn| turn_outcomes.contains_key(&turn));
 
@@ -1230,7 +1193,6 @@ impl TranscriptGrouper {
         let mut turn_has_streaming = false;
         let mut turn_footer_emitted = false;
         let mut active_stream_item_id: Option<TranscriptItemId> = None;
-
         let use_versions = versions.is_some();
 
         let flush_turn_footer = |next_cached: &mut Vec<CachedRow>,
@@ -1248,9 +1210,7 @@ impl TranscriptGrouper {
             }
 
             let key = SharedString::from(format!("turn-footer-{turn}"));
-
             let mut hasher = DefaultHasher::new();
-
             turn.hash(&mut hasher);
             has_copy_text.hash(&mut hasher);
             ended_at_ms.hash(&mut hasher);
@@ -1263,7 +1223,6 @@ impl TranscriptGrouper {
             } else {
                 0u8.hash(&mut hasher);
                 diffs.len().hash(&mut hasher);
-
                 for diff in diffs.iter() {
                     hash_tool_diff_identity(diff, &mut hasher);
                 }
@@ -1279,10 +1238,8 @@ impl TranscriptGrouper {
 
                 for diff in diffs.iter() {
                     let summary = compute_tool_diff_summary(diff);
-
                     total_added += summary.added;
                     total_deleted += summary.deleted;
-
                     files.push(summary);
                 }
 
@@ -1300,7 +1257,6 @@ impl TranscriptGrouper {
             });
 
             *has_copy_text = false;
-
             diffs.clear();
             diff_versions.clear();
             diff_indices.clear();
@@ -1334,7 +1290,6 @@ impl TranscriptGrouper {
                     }
                 } else {
                     turn_has_copy_text = false;
-
                     turn_diffs.clear();
                     turn_diff_versions.clear();
                     turn_diff_indices.clear();
@@ -1347,7 +1302,6 @@ impl TranscriptGrouper {
 
             current_turn = Some(item_turn);
             turn_last_ts = turn_last_ts.max(item.created_at_ms());
-
             let item_start = index;
             let is_turn_status = matches!(item, TranscriptItem::TurnStatus(_));
 
@@ -1370,9 +1324,7 @@ impl TranscriptGrouper {
                         versions.map(|v| v[index]),
                         &prev_by_key,
                     );
-
                     next_cached.push(cached);
-
                     index += 1;
                 }
                 TranscriptItem::AssistantMessage(msg) => {
@@ -1382,7 +1334,6 @@ impl TranscriptGrouper {
                         turn_has_streaming = true;
                         active_stream_item_id = Some(msg.id.clone());
                     }
-
                     if !msg.text.is_empty() {
                         turn_has_copy_text = true;
                     }
@@ -1417,7 +1368,6 @@ impl TranscriptGrouper {
                             parse_mode,
                             &mut deferred_parse_ids,
                         );
-
                         next_cached.push(cached);
                     }
 
@@ -1437,16 +1387,13 @@ impl TranscriptGrouper {
                     }
 
                     let slice = &items[start..index];
-
                     let next_item_ts = items
                         .get(index)
                         .filter(|next| next.turn() == item_turn)
                         .map(TranscriptItem::created_at_ms);
-
                     let is_last_work_in_turn = last_work_idx_by_turn
                         .get(&item_turn)
                         .is_none_or(|&last| last < index);
-
                     let is_latest_turn = latest_turn == Some(item_turn);
                     let turn_is_live_latest = is_latest_turn && show_live_plan_card;
 
@@ -1459,19 +1406,16 @@ impl TranscriptGrouper {
                     let (show_plan_done, show_plan_total, work_plan_steps) =
                         if let Some(steps) = attached_turn_plan {
                             turn_plan_attached.insert(item_turn);
-
                             let completed = steps
                                 .iter()
                                 .filter(|step| step.status == PlanStepStatus::Completed)
                                 .count();
-
                             (completed, steps.len(), steps)
                         } else if is_last_work_in_turn && turn_is_live_latest {
                             let completed = plan
                                 .iter()
                                 .filter(|step| step.status == PlanStepStatus::Completed)
                                 .count();
-
                             (completed, plan.len(), &[][..])
                         } else {
                             (0, 0, &[][..])
@@ -1499,16 +1443,13 @@ impl TranscriptGrouper {
 
                                         if let Some(&pos) = turn_diff_indices.get(path_key) {
                                             turn_diffs[pos] = diff;
-
                                             if use_versions {
                                                 turn_diff_versions[pos] = (entry_version, diff_idx);
                                             }
                                         } else {
                                             let pos = turn_diffs.len();
-
                                             turn_diff_indices.insert(path_key, pos);
                                             turn_diffs.push(diff);
-
                                             if use_versions {
                                                 turn_diff_versions.push((entry_version, diff_idx));
                                             }
@@ -1521,21 +1462,17 @@ impl TranscriptGrouper {
                     }
 
                     let turn_outcome = turn_outcomes.get(&item_turn).copied();
-
                     let has_following_content = last_content_idx_by_turn
                         .get(&item_turn)
                         .is_some_and(|&last| last >= index);
-
                     let is_active_tail = turn_active
                         && turn_outcome.is_none()
                         && !has_following_content
                         && pending_users.is_empty();
-
                     let group_waiting_approval = is_active_tail
                         && pending_status.is_some_and(|status| status.waiting_approval);
 
                     let group_outcome = (!has_following_content).then_some(turn_outcome).flatten();
-
                     let work_active_plan_step =
                         is_latest_turn.then_some(active_plan_step).flatten();
 
@@ -1553,7 +1490,6 @@ impl TranscriptGrouper {
                         work_active_plan_step,
                         &prev_by_key,
                     );
-
                     next_cached.push(cached);
                 }
                 TranscriptItem::Notice(notice) => {
@@ -1562,7 +1498,6 @@ impl TranscriptGrouper {
                         versions.map(|v| v[index]),
                         &prev_by_key,
                     ));
-
                     index += 1;
                 }
                 TranscriptItem::QuestionAnswer(qa) => {
@@ -1571,7 +1506,6 @@ impl TranscriptGrouper {
                         versions.map(|v| v[index]),
                         &prev_by_key,
                     ));
-
                     index += 1;
                 }
                 TranscriptItem::Subagent(first) => {
@@ -1632,7 +1566,6 @@ impl TranscriptGrouper {
                         versions.map(|v| v[index]),
                         &prev_by_key,
                     ));
-
                     index += 1;
                 }
                 TranscriptItem::TurnStatus(status) => {
@@ -1745,7 +1678,6 @@ impl TranscriptGrouper {
         if show_live_plan_card && let Some(plan_turn) = latest_turn {
             let plan_cached = build_or_reuse_plan_card(plan_turn, plan, true, &prev_by_key);
             let insert_pos = find_live_plan_card_insert_index(&next_cached, plan_turn);
-
             next_cached.insert(insert_pos, plan_cached);
         }
 
@@ -1755,10 +1687,8 @@ impl TranscriptGrouper {
             if turn_plan_attached.contains(&turn) {
                 continue;
             }
-
             let chip_cached = build_or_reuse_plan_chip(turn, steps.as_ref(), &prev_by_key);
             let insert_pos = find_settled_plan_chip_insert_index(&next_cached, turn);
-
             next_cached.insert(insert_pos, chip_cached);
         }
 
@@ -1772,15 +1702,12 @@ impl TranscriptGrouper {
             && (!tail_is_streaming_work_group || status.stopping)
         {
             let key = SharedString::from("pending-agent-status");
-
             let mut hasher = DefaultHasher::new();
-
             status.label.hash(&mut hasher);
             status.started_at_ms.hash(&mut hasher);
             status.stopping.hash(&mut hasher);
             status.waiting_approval.hash(&mut hasher);
             status.waiting_input.hash(&mut hasher);
-
             let fp = hasher.finish();
 
             next_cached.push(reuse_or_build(key, fp, &prev_by_key, |key| {
@@ -1799,9 +1726,7 @@ impl TranscriptGrouper {
             .iter()
             .map(|entry| Rc::clone(&entry.row))
             .collect();
-
         let update = diff_row_lists(&self.rows, &next_rows);
-
         self.cached = next_cached;
         self.rows = next_rows;
 
@@ -1869,7 +1794,6 @@ impl TranscriptGrouper {
                 parsed_assistant_state: Some(target_state),
             };
         }
-
         if let Some(ready) = self.take_ready_background_parse(&msg.id, item_version, msg.streaming)
         {
             if ready.streaming {
@@ -1905,7 +1829,6 @@ impl TranscriptGrouper {
                 parsed_assistant_state: Some((ready.item_version, ready.streaming)),
             };
         }
-
         if let Some(pre) = preparsed
             .and_then(|cache| cache.take_assistant(item_idx, &msg.id, &msg.text, msg.streaming))
         {
@@ -1942,7 +1865,6 @@ impl TranscriptGrouper {
                 parsed_assistant_state: target_parsed_state,
             };
         }
-
         if msg.text.is_empty() {
             if !msg.streaming
                 && self
@@ -2013,7 +1935,6 @@ impl TranscriptGrouper {
         }
 
         let existing_prefix = self.stream_prefix_for(&msg.id);
-
         let parsed =
             AssistantParseJob::prepare(msg, item_version.unwrap_or(0), existing_prefix).run();
 
@@ -2096,7 +2017,6 @@ fn fingerprint_assistant_message_with_questions(
         1u8.hash(&mut hasher);
         msg.id.hash(&mut hasher);
         ver.hash(&mut hasher);
-
         return hasher.finish();
     }
 
@@ -2107,7 +2027,6 @@ fn fingerprint_assistant_message_with_questions(
 
     if let Some(images) = &msg.images {
         images.len().hash(&mut hasher);
-
         for blob in images {
             blob.blob_id.hash(&mut hasher);
         }
@@ -2119,7 +2038,6 @@ fn fingerprint_assistant_message_with_questions(
 fn diff_row_lists(old: &[Rc<PreparedRow>], new: &[Rc<PreparedRow>]) -> GrouperUpdate {
     let old_len = old.len();
     let new_len = new.len();
-
     let mut prefix = 0usize;
 
     while prefix < old_len && prefix < new_len && Rc::ptr_eq(&old[prefix], &new[prefix]) {
@@ -2184,16 +2102,12 @@ mod tests {
             user.clone(),
             TranscriptItem::Thought(Box::new(thought.clone())),
         ];
-
         let _ = grouper.reconcile(&items, &[], true);
-
         assert_eq!(grouper.len(), 2);
 
         // Appending body text without changing the headline hits the O(1) fast path.
         thought.text.push_str(" and step 2");
-
         let update = grouper.try_fast_update_streaming_thought(&thought);
-
         assert_eq!(update, Some(GrouperUpdate::Remeasure(1..2)));
 
         let PreparedRow::WorkGroup(wg) = grouper.get(1).expect("work group").as_ref() else {
@@ -2215,12 +2129,10 @@ mod tests {
 
         // Changing the headline falls back cleanly to full reconciliation.
         thought.text = "**Updated headline**\nLooking at step 1 and step 2".to_string();
-
         assert_eq!(grouper.try_fast_update_streaming_thought(&thought), None);
 
         // Settled thoughts never use the streaming fast path.
         thought.streaming = false;
-
         assert_eq!(grouper.try_fast_update_streaming_thought(&thought), None);
     }
 
@@ -2251,8 +2163,8 @@ mod tests {
                 created_at_ms: 1_100,
             })),
         ];
-
         let mut preparsed = preparse_transcript_markdown(&items);
+
         let mut versions = vec![10u64, 20u64];
         let mut grouper = TranscriptGrouper::new();
 
@@ -2271,7 +2183,6 @@ mod tests {
             preparsed.is_empty(),
             "preparsed assistant markdown entry should be consumed by grouper"
         );
-
         let first_user_row = Rc::clone(&grouper.rows()[0]);
         let first_assistant_row = Rc::clone(&grouper.rows()[1]);
 
@@ -2321,10 +2232,9 @@ mod tests {
                 created_at_ms: 1,
             }))
         };
-
         let mut items = [reply("first"), reply("second")];
-        let mut grouper = TranscriptGrouper::new();
 
+        let mut grouper = TranscriptGrouper::new();
         grouper.reconcile(&items, &[], false);
 
         assert!(matches!(
@@ -2337,9 +2247,7 @@ mod tests {
         };
 
         first.text = "plain replacement".into();
-
         grouper.reconcile(&items, &[], false);
-
         assert!(
             matches!(grouper.rows()[0].as_ref(), PreparedRow::UserMessage(msg) if msg.text.as_ref() == "plain replacement")
         );
@@ -2388,7 +2296,6 @@ mod tests {
             streaming: false,
             created_at_ms: 1_000,
         }));
-
         let _ = grouper.reconcile(from_ref(&question_msg), &[], false);
 
         let initial_asst = grouper
@@ -2404,7 +2311,6 @@ mod tests {
             .async_questions
             .as_ref()
             .expect("async questions meta");
-
         assert_eq!(aq.message_id.as_ref(), "codex-call-1");
         assert_eq!(aq.question_count, 1);
         assert!(!aq.answered);
@@ -2423,7 +2329,6 @@ mod tests {
             references: None,
             created_at_ms: 2_000,
         }));
-
         let _ = grouper.reconcile(&[question_msg, reply_msg], &[], false);
 
         let updated_asst = grouper
@@ -2452,7 +2357,6 @@ mod tests {
                 _ => None,
             })
             .expect("QuestionAnswer row for reply block");
-
         assert_eq!(qa.outcome, QuestionAnswerOutcome::Answered);
         assert_eq!(qa.entries.len(), 1);
         assert_eq!(qa.entries[0].question, "Which environment?");
@@ -2478,7 +2382,6 @@ mod tests {
             streaming: true,
             created_at_ms: 1_000,
         };
-
         let first = AssistantParseJob::prepare(&msg, 1, None).run();
 
         assert_eq!(first.stable_block_count, 1);
@@ -2492,25 +2395,18 @@ mod tests {
 
         // Growing an unclosed code fence reuses the stabilized first paragraph pointer.
         msg.text.push_str("fn part_two() {}\n");
-
         let second = AssistantParseJob::prepare(&msg, 2, Some(&first_prefix)).run();
-
         assert_eq!(second.stable_block_count, 1);
         assert!(Arc::ptr_eq(&first_stable_block, &second.blocks[0]));
 
         // Closing the code fence and adding >240 chars of prose saturates the prefix preview.
         let long_prose = format!("\n{}\n\nTail note.", "word ".repeat(64));
-
         msg.text.push_str("```\n");
         msg.text.push_str(&long_prose);
-
         let second_prefix = second.next_prefix.expect("second streaming prefix");
         let third = AssistantParseJob::prepare(&msg, 3, Some(&second_prefix)).run();
-
         assert!(Arc::ptr_eq(&first_stable_block, &third.blocks[0]));
-
         let third_prefix = third.next_prefix.expect("third streaming prefix");
-
         assert!(third_prefix.preview_saturated);
         assert_eq!(
             third.preview_text.as_deref(),
@@ -2519,9 +2415,7 @@ mod tests {
 
         // Finalizing without footnote markers in the prefix reuses stabilized blocks.
         msg.streaming = false;
-
         let settled = AssistantParseJob::prepare(&msg, 4, Some(&third_prefix)).run();
-
         assert!(!settled.streaming);
         assert!(settled.next_prefix.is_none());
         assert!(Arc::ptr_eq(&first_stable_block, &settled.blocks[0]));
@@ -2540,16 +2434,12 @@ mod tests {
             streaming: true,
             created_at_ms: 2_000,
         };
-
         let fn_stream = AssistantParseJob::prepare(&fn_msg, 1, None).run();
         let fn_prefix = fn_stream.next_prefix.expect("footnote streaming prefix");
-
         assert!(fn_prefix.prefix_has_footnote_marker);
 
         fn_msg.text.push_str("\n\n[^1]: Resolved footnote body.");
-
         fn_msg.streaming = false;
-
         let fn_settled = AssistantParseJob::prepare(&fn_msg, 2, Some(&fn_prefix)).run();
 
         assert!(
@@ -2578,9 +2468,7 @@ mod tests {
                 created_at_ms: 1_000,
             },
         ))];
-
         let sealed = PreparsedHistoryItems::new(older);
-
         let (items, mut preparsed) = sealed.into_parts();
 
         assert!(
@@ -2645,13 +2533,10 @@ mod tests {
 
         let sealed =
             PreparsedHistoryItems::new(vec![reply_item("r-1", "m-1"), reply_item("r-2", "m-2")]);
-
         let (items, mut preparsed) = sealed.into_parts();
-
         assert_eq!(preparsed.async_user_replies.len(), 2);
 
         let versions = vec![10u64, 20u64];
-
         let mut grouper = TranscriptGrouper::new();
 
         let _ = grouper.reconcile_with_versions_and_preparsed(

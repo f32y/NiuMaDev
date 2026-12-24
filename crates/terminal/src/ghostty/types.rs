@@ -27,7 +27,6 @@ impl Rgb {
         let r = u8::from_str_radix(&normalized[1..3], 16).ok()?;
         let g = u8::from_str_radix(&normalized[3..5], 16).ok()?;
         let b = u8::from_str_radix(&normalized[5..7], 16).ok()?;
-
         Some(Self { r, g, b })
     }
 
@@ -36,7 +35,6 @@ impl Rgb {
         let mix = |a: u8, b: u8| -> u8 {
             (f32::from(a) * weight + f32::from(b) * (1.0 - weight)).round() as u8
         };
-
         Self::new(mix(self.r, bg.r), mix(self.g, bg.g), mix(self.b, bg.b))
     }
 
@@ -259,9 +257,7 @@ impl Default for CellText {
 impl From<char> for CellText {
     fn from(ch: char) -> Self {
         let mut buf = [0u8; 22];
-
         let len = ch.encode_utf8(&mut buf).len() as u8;
-
         Self(CellTextRepr::Inline { len, buf })
     }
 }
@@ -270,9 +266,7 @@ impl From<&str> for CellText {
     fn from(text: &str) -> Self {
         if text.len() <= 22 {
             let mut buf = [0u8; 22];
-
             buf[..text.len()].copy_from_slice(text.as_bytes());
-
             Self(CellTextRepr::Inline {
                 len: text.len() as u8,
                 buf,
@@ -346,13 +340,11 @@ impl SnapshotRow {
         for cell in &self.cells {
             while cursor_col < cell.col {
                 out.push(' ');
-
                 cursor_col += 1;
             }
 
             if cell.wide == CellWide::SpacerTail || cell.wide == CellWide::SpacerHead {
                 cursor_col = cell.col.saturating_add(1);
-
                 continue;
             }
 
@@ -367,7 +359,6 @@ impl SnapshotRow {
 
         while cursor_col < cols {
             out.push(' ');
-
             cursor_col += 1;
         }
 

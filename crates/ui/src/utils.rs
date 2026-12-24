@@ -81,11 +81,8 @@ pub fn schedule_view_frame_tick(window: &mut Window, cx: &App, interval: Duratio
             view_id,
             generation,
         };
-
         cx.background_executor().timer(delay).await;
-
         drop(clear);
-
         let _ = cx.update(move |_, cx| cx.notify(view_id));
     });
 
@@ -99,6 +96,5 @@ pub fn schedule_view_frame_tick(window: &mut Window, cx: &App, interval: Duratio
             },
         )
     });
-
     drop(previous);
 }

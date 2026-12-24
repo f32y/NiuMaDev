@@ -65,12 +65,9 @@ impl WorkerState {
 
         ensure_identity_once();
         set_process_aumid()?;
-
         let app_id: HSTRING = active_notification_identity().app_id.into();
-
         let notifier = ToastNotificationManager::CreateToastNotifierWithId(&app_id)
             .map_err(|error| error.to_string())?;
-
         self.notifier = Some(notifier.clone());
 
         Ok(notifier)
@@ -147,7 +144,6 @@ pub(crate) fn submit_show(notification: OsNotification) {
 
 pub(crate) fn submit_dismiss(tag: String) {
     let app_id = active_notification_identity().app_id;
-
     let _ = worker_sender().send(WorkerCommand::Dismiss {
         tag,
         group: app_id.to_string(),
@@ -166,9 +162,7 @@ fn worker_sender() -> &'static Sender<WorkerCommand> {
                 // MTA lets WinRT deliver Activated callbacks on RPC threads without a Win32
                 // message loop while this worker blocks on `rx.recv()`.
                 let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-
                 let should_uninit = com.is_ok();
-
                 let mut state = WorkerState::new();
 
                 for cmd in rx {
@@ -217,13 +211,10 @@ fn create_toast(
 ) -> Result<ToastNotification, String> {
     let xml = XmlDocument::new().map_err(|error| error.to_string())?;
     let app_id = active_notification_identity().app_id;
-
     xml.LoadXml(&build_windows_toast_xml(app_id, title, body).into())
         .map_err(|error| error.to_string())?;
-
     let toast =
         ToastNotification::CreateToastNotification(&xml).map_err(|error| error.to_string())?;
-
     let tag = normalize_toast_tag(raw_tag);
 
     if !tag.is_empty() {
@@ -242,7 +233,6 @@ fn create_toast(
         .Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
             move |_sender, _args| {
                 emit_notification_activation(activation_id.clone());
-
                 Ok(())
             },
         ))
@@ -253,7 +243,6 @@ fn create_toast(
 
 fn set_process_aumid() -> Result<(), String> {
     let app_id: HSTRING = active_notification_identity().app_id.into();
-
     unsafe { SetCurrentProcessExplicitAppUserModelID(&app_id) }.map_err(|error| error.to_string())
 }
 
@@ -277,7 +266,6 @@ pub(crate) fn ensure_identity_once() {
         let Ok(exe_path) = env::current_exe() else {
             return;
         };
-
         let Ok(shortcut) = shortcut_path() else {
             return;
         };
@@ -329,7 +317,6 @@ fn sync_shortcut_in_com(exe_path: &Path, shortcut: &Path) -> Result<(), WindowsE
     if shortcut.is_file() && shortcut_matches_identity(exe_path, shortcut).unwrap_or(false) {
         return Ok(());
     }
-
     write_shortcut(exe_path, shortcut)
 }
 
@@ -341,18 +328,13 @@ pub(crate) fn shortcut_matches_identity(
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         let persist: IPersistFile = link.cast()?;
         let shortcut_h: HSTRING = shortcut.to_string_lossy().as_ref().into();
-
         persist.Load(&shortcut_h, STGM_READ)?;
-
         let mut target_buf = [0u16; 1024];
-
         link.GetPath(&mut target_buf, ptr::null_mut(), 0)?;
-
         let nul_pos = target_buf
             .iter()
             .position(|&ch| ch == 0)
             .unwrap_or(target_buf.len());
-
         let target = String::from_utf16_lossy(&target_buf[..nul_pos]);
         let expected = exe_path.to_string_lossy();
 
@@ -362,7 +344,6 @@ pub(crate) fn shortcut_matches_identity(
 
         let store: IPropertyStore = link.cast()?;
         let actual_app_id = store.GetValue(&APP_ID_KEY)?;
-
         Ok(actual_app_id.to_string() == active_notification_identity().app_id)
     }
 }
@@ -371,19 +352,14 @@ fn write_shortcut(exe_path: &Path, shortcut: &Path) -> Result<(), WindowsError> 
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         let exe: HSTRING = exe_path.to_string_lossy().as_ref().into();
-
         link.SetPath(&exe)?;
         link.SetIconLocation(&exe, 0)?;
-
         let store: IPropertyStore = link.cast()?;
         let app_id: PROPVARIANT = active_notification_identity().app_id.into();
-
         store.SetValue(&APP_ID_KEY, &app_id)?;
         store.Commit()?;
-
         let persist: IPersistFile = link.cast()?;
         let shortcut_h: HSTRING = shortcut.to_string_lossy().as_ref().into();
-
         persist.Save(&shortcut_h, true)
     }
 }
@@ -403,16 +379,12 @@ mod tests {
         let exe_a = dir.path().join("NiuMaDevA.exe");
         let exe_b = dir.path().join("NiuMaDevB.exe");
         let shortcut = dir.path().join("NiuMaDev.lnk");
-
         fs::write(&exe_a, b"stub-a").expect("write stub exe A");
         fs::write(&exe_b, b"stub-b").expect("write stub exe B");
 
         ensure_identity_at(&exe_a, &shortcut).expect("write initial shortcut");
-
         assert!(shortcut.is_file());
-
         let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-
         assert!(
             shortcut_matches_identity(&exe_a, &shortcut).expect("read back shortcut"),
             "shortcut must match exe A and NiuMaDev AUMID"
@@ -428,9 +400,7 @@ mod tests {
 
         // Re-running with a moved exe path updates the shortcut in place.
         ensure_identity_at(&exe_b, &shortcut).expect("update shortcut for exe B");
-
         let com2 = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-
         assert!(
             shortcut_matches_identity(&exe_b, &shortcut).expect("verify updated shortcut"),
             "shortcut must update to exe B when executable moves"

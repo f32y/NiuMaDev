@@ -42,13 +42,10 @@ impl BotFormDialog {
     ) -> Self {
         let name_input =
             cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "bot.name_placeholder")));
-
         let emoji_input =
             cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "bot.emoji_placeholder")));
-
         let model_input =
             cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "bot.model_placeholder")));
-
         let specialty_input =
             cx.new(|cx| TextAreaView::new(cx).placeholder(tr!(cx, "bot.specialty_placeholder")));
 
@@ -75,16 +72,12 @@ impl BotFormDialog {
             let emoji_ph = tr!(cx, "bot.emoji_placeholder");
             let model_ph = tr!(cx, "bot.model_placeholder");
             let specialty_ph = tr!(cx, "bot.specialty_placeholder");
-
             this.name_input
                 .update(cx, |i, cx| i.set_placeholder(name_ph, cx));
-
             this.emoji_input
                 .update(cx, |i, cx| i.set_placeholder(emoji_ph, cx));
-
             this.model_input
                 .update(cx, |i, cx| i.set_placeholder(model_ph, cx));
-
             this.specialty_input
                 .update(cx, |i, cx| i.set_placeholder(specialty_ph, cx));
 
@@ -112,11 +105,9 @@ impl BotFormDialog {
     pub(crate) fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
         if self.open != open {
             self.open = open;
-
             if !open {
                 self.provider_select_open = false;
             }
-
             cx.notify();
         }
     }
@@ -165,23 +156,16 @@ impl BotFormDialog {
         };
 
         self.selected_provider_id = provider_id;
-
         self.name_input
             .update(cx, |input, cx| input.set_text(name, window, cx));
-
         self.emoji_input
             .update(cx, |input, cx| input.set_text(emoji, window, cx));
-
         self.model_input
             .update(cx, |input, cx| input.set_text(model, window, cx));
-
         self.specialty_input
             .update(cx, |input, cx| input.set_text("", window, cx));
-
         let handle = self.name_input.focus_handle(cx);
-
         window.focus(&handle, cx);
-
         cx.notify();
     }
 
@@ -215,9 +199,7 @@ impl BotFormDialog {
 
         if name.is_empty() {
             let msg = tr!(cx, "bot.name_required");
-
             self.overlays.toast_err(msg, None, cx);
-
             return;
         }
 
@@ -231,9 +213,7 @@ impl BotFormDialog {
 
         let Some(provider_id) = provider_id else {
             let msg = tr!(cx, "bot.provider_required");
-
             self.overlays.toast_err(msg, None, cx);
-
             return;
         };
 
@@ -248,10 +228,8 @@ impl BotFormDialog {
 
         let runtime = self.store.read(cx).runtime().clone();
         let provider_cfg = self.store.read(cx).provider_by_id(&provider_id).cloned();
-
         self.submitting = true;
         self.provider_select_open = false;
-
         cx.notify();
 
         if let Some(bot_id) = self.editing_bot_id.clone() {
@@ -262,16 +240,13 @@ impl BotFormDialog {
                 avatar_emoji: FieldPatch::from_option(emoji),
                 ..BotRecordPatch::default()
             };
-
             let update_fut = runtime.update_bot(bot_id, patch, cx);
             let overlays = self.overlays.downgrade();
 
             cx.spawn(async move |this, cx| {
                 let res = update_fut.await;
-
                 let _ = this.update(cx, |this, cx| {
                     this.submitting = false;
-
                     cx.notify();
                 });
 
@@ -312,24 +287,21 @@ impl BotFormDialog {
                 avatar_emoji: emoji,
                 avatar_color: None,
             };
-
             let create_fut = runtime.create_bot(input, cx);
+
             let store = self.store.downgrade();
             let overlays = self.overlays.downgrade();
 
             cx.spawn(async move |this, cx| {
                 let res = create_fut.await;
-
                 let _ = this.update(cx, |this, cx| {
                     this.submitting = false;
-
                     cx.notify();
                 });
 
                 match res {
                     Ok((summary, workspace)) => {
                         let bot_name = summary.bot.name.clone();
-
                         let _ = store.update(cx, |store, cx| {
                             store.upsert_bot_home_workspace(workspace, cx);
                         });
@@ -401,7 +373,6 @@ impl Render for BotFormDialog {
             .iter()
             .map(|(_, label)| SelectOption::new(label.clone()).leading_icon(IconName::Cpu))
             .collect();
-
         let provider_ids: Vec<ProviderId> = providers.iter().map(|(id, _)| id.clone()).collect();
 
         let title = if is_editing {
@@ -485,7 +456,6 @@ impl Render for BotFormDialog {
                             this_open.update(cx, |this, cx| {
                                 if this.provider_select_open != open {
                                     this.provider_select_open = open;
-
                                     cx.notify();
                                 }
                             });
@@ -495,7 +465,6 @@ impl Render for BotFormDialog {
                                 this_select.update(cx, |this, cx| {
                                     this.selected_provider_id = Some(pid);
                                     this.provider_select_open = false;
-
                                     cx.notify();
                                 });
                             }

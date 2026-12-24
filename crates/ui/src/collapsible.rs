@@ -150,9 +150,7 @@ impl AnimatedDisclosureSet {
         cx: &mut Context<E>,
     ) -> bool {
         let next_open = !self.is_open(&key);
-
         self.set_open(key, next_open, accessor, on_unmount, cx);
-
         next_open
     }
 
@@ -175,7 +173,6 @@ impl AnimatedDisclosureSet {
             match self.entries.entry(key) {
                 Entry::Occupied(mut occupied) => {
                     let entry = occupied.get_mut();
-
                     entry.open = true;
                     entry.mounted = true;
                     entry.animate_enter = false;
@@ -227,7 +224,6 @@ impl AnimatedDisclosureSet {
 
             if self.default_open && !animate_enter {
                 self.entries.remove(&key);
-
                 return;
             }
 
@@ -321,7 +317,6 @@ impl AnimatedDisclosureSet {
 
                 if should_unmount {
                     on_unmount(this, &key, cx);
-
                     cx.notify();
                 }
             });
@@ -335,7 +330,6 @@ impl AnimatedDisclosureSet {
             match self.entries.entry(key.clone()) {
                 Entry::Occupied(mut occupied) => {
                     let entry = occupied.get_mut();
-
                     entry.open = false;
                     entry.mounted = false;
                     entry.animate_enter = false;
@@ -388,7 +382,6 @@ pub fn render_rotating_chevron(
                 .with_epsilon(CollapsibleMotion::EPSILON),
             |icon, phase: AnimationPhase| {
                 let angle = phase.0.clamp(0.0, 1.0) * FRAC_PI_2;
-
                 icon.with_transformation(Transformation::rotate(radians(angle)))
             },
         )
@@ -427,7 +420,6 @@ impl CollapsibleReveal {
     /// zero height (`false`).
     pub fn initial_open(mut self, initial_open: bool) -> Self {
         self.initial_open = initial_open;
-
         self
     }
 
@@ -437,7 +429,6 @@ impl CollapsibleReveal {
         handler: impl FnOnce(Pixels, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_height_change = Some(Box::new(handler));
-
         self
     }
 }
@@ -479,9 +470,7 @@ impl Element for CollapsibleReveal {
             global_id.expect("CollapsibleReveal requires an ElementId"),
             |state: Option<CollapsibleRevealState>, _window| {
                 let now = cx.background_executor().now();
-
                 let target = if open { 1.0 } else { 0.0 };
-
                 let initial = if initial_open { 1.0 } else { 0.0 };
 
                 let mut state = state.unwrap_or_else(|| CollapsibleRevealState {
@@ -493,7 +482,6 @@ impl Element for CollapsibleReveal {
                     updated_at: now,
                     measured_height: Rc::new(Cell::new(None)),
                 });
-
                 let elapsed = now.duration_since(state.updated_at).as_secs_f32();
 
                 let config = if open {
@@ -535,7 +523,6 @@ impl Element for CollapsibleReveal {
                 let progress = state.spring.position.clamp(0.0, 1.0);
                 let cell = Rc::clone(&state.measured_height);
                 let known_height = cell.get();
-
                 ((progress, done, cell, known_height), state)
             },
         );
@@ -545,7 +532,6 @@ impl Element for CollapsibleReveal {
         }
 
         let settled_open = done && open;
-
         let inner = self
             .child
             .take()
@@ -570,12 +556,10 @@ impl Element for CollapsibleReveal {
             flex_direction: FlexDirection::Column,
             ..Style::default()
         };
-
         style.size.width = relative(1.0).into();
 
         if !settled_open {
             let height = known_height.map_or(px(0.0), |natural| natural * progress);
-
             style.size.height = height.into();
             style.overflow.y = Overflow::Hidden;
         }
@@ -609,7 +593,6 @@ impl Element for CollapsibleReveal {
             .size
             .height
             .max(px(0.0));
-
         layout.measured_height.set(Some(natural_height));
 
         if let Some(callback) = layout.on_height_change.take() {
@@ -643,7 +626,6 @@ impl Element for CollapsibleReveal {
     ) {
         if layout.settled_open {
             layout.child.paint(window, cx);
-
             return;
         }
 
@@ -696,7 +678,6 @@ impl Collapsible {
         if self.open {
             self.body = Some(body.into_any_element());
         }
-
         self
     }
 
@@ -705,7 +686,6 @@ impl Collapsible {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_toggle = Some(Box::new(handler));
-
         self
     }
 }

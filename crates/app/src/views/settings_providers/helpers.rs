@@ -72,7 +72,6 @@ pub(super) fn render_verify_banner(snapshot: &ProviderStatusSnapshot, cx: &App) 
             if let Some(ver) = &snapshot.version {
                 parts.push(format!("v{ver}"));
             }
-
             if let Some(path) = &snapshot.resolved_path {
                 parts.push(path.clone());
             }
@@ -166,7 +165,6 @@ pub(super) fn build_api_protocol_select_options(
 
     let mut values = Vec::with_capacity(ProviderApiProtocol::ALL.len() + 1);
     let mut select_options = Vec::with_capacity(ProviderApiProtocol::ALL.len() + 1);
-
     values.push(None);
     select_options.push(SelectOption::new(auto_label));
 
@@ -198,9 +196,7 @@ pub(super) fn compact_row_icon_button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let hover_bg = theme.bg_control_hover;
-
     let fg = if active { theme.accent } else { theme.fg_muted };
-
     let dbg_id = id.clone();
 
     div()
@@ -230,7 +226,6 @@ pub(super) fn replace_slug_in_vec(list: &mut Vec<String>, old_slug: &str, new_sl
 
     if replaced {
         let mut seen = HashSet::new();
-
         list.retain(|item| seen.insert(item.clone()));
     }
 }
@@ -241,7 +236,6 @@ pub(super) fn extract_discovered_thought_levels(
     let Some(options) = options else {
         return Vec::new();
     };
-
     let Some(choices) = options.iter().find_map(|desc| match desc {
         ModelOptionDescriptor::Select { id, choices, .. }
             if is_thought_level_option_id(id) && !choices.is_empty() =>
@@ -343,7 +337,6 @@ pub(super) fn collect_provider_effort_choices(
 
     let mut values: Vec<Option<String>> = Vec::with_capacity(sorted.len() + 1);
     let mut options: Vec<SelectOption> = Vec::with_capacity(sorted.len() + 1);
-
     values.push(None);
     options.push(SelectOption::new(auto_label));
 

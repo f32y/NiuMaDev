@@ -97,7 +97,6 @@ impl DshStreamHandle {
 
         let existed = {
             let mut guard = self.mux_state.lock();
-
             !guard.closed && guard.streams.remove(&self.stream_id).is_some()
         };
 
@@ -107,7 +106,6 @@ impl DshStreamHandle {
                 "streamId": self.stream_id,
             })
             .to_string();
-
             let _ = self.ws_write_tx.try_send(WsOutgoingFrame::Text(payload));
         }
     }
@@ -128,10 +126,8 @@ enum WsOutgoingFrame {
 /// Parses an HTTP(S) launch or base URL (`http://127.0.0.1:PORT/path?query`).
 pub fn parse_http_url(raw: &str) -> Result<ParsedHttpUrl, ChatError> {
     let trimmed = raw.trim();
-
     let url = Url::parse(trimmed)
         .map_err(|err| ChatError::invalid_request(format!("Invalid DSH URL '{trimmed}': {err}")))?;
-
     let scheme = url.scheme();
 
     if scheme != "http" && scheme != "https" {
@@ -139,7 +135,6 @@ pub fn parse_http_url(raw: &str) -> Result<ParsedHttpUrl, ChatError> {
             "Unsupported DSH URL scheme: '{trimmed}'"
         )));
     }
-
     let Some(host) = url.host_str() else {
         return Err(ChatError::invalid_request(format!(
             "DSH URL missing host: '{trimmed}'"
@@ -194,11 +189,9 @@ pub async fn exchange_dsh_launch_token(
         .map_err(|err| ChatError::internal(format!("Failed building DSH HTTP client: {err}")))?;
 
     let target_url = format!("{}{}", parsed.base_url, parsed.path_and_query);
-
     let response = client.get(&target_url).send().await.map_err(|err| {
         ChatError::internal(format!("Failed connecting to DSH web server: {err}"))
     })?;
-
     let status = response.status().as_u16();
 
     let headers: Vec<(String, String)> = response
@@ -252,7 +245,6 @@ impl DshRpcClient {
             "{ws_scheme}://{}{DSH_REMOTE_STREAM_MUX_PATH}",
             auth.host_header
         );
-
         let mut request = ws_url.into_client_request().map_err(|err| {
             ChatError::internal(format!("Failed building DSH WebSocket request: {err}"))
         })?;
@@ -260,7 +252,6 @@ impl DshRpcClient {
         let origin_header = HeaderValue::from_str(&auth.base_url).map_err(|err| {
             ChatError::invalid_request(format!("Invalid DSH Origin header: {err}"))
         })?;
-
         let cookie_header = HeaderValue::from_str(&auth.auth_cookie).map_err(|err| {
             ChatError::invalid_request(format!("Invalid DSH Cookie header: {err}"))
         })?;
@@ -291,17 +282,13 @@ impl DshRpcClient {
             })?;
 
         let (mut ws_sink, mut ws_incoming) = ws_stream.split();
-
         let (ws_write_tx, mut ws_write_rx) =
             mpsc::channel::<WsOutgoingFrame>(WS_WRITE_QUEUE_CAPACITY);
-
         let (closed_tx, closed_rx) = mpsc::unbounded_channel::<String>();
-
         let mux_state = Arc::new(Mutex::new(MuxStreamState {
             closed: false,
             streams: HashMap::new(),
         }));
-
         let writer_mux_state = Arc::clone(&mux_state);
         let writer_closed_tx = closed_tx.clone();
 
@@ -313,7 +300,6 @@ impl DshRpcClient {
                     WsOutgoingFrame::Close => {
                         let _ = ws_sink.send(WsMessage::Close(None)).await;
                         let _ = ws_sink.close().await;
-
                         break;
                     }
                 };
@@ -346,7 +332,6 @@ impl DshRpcClient {
                     }
                     Some(Ok(WsMessage::Close(_))) | None => {
                         let _ = reader_write_tx.try_send(WsOutgoingFrame::Close);
-
                         break "DSH WebSocket stream mux closed by server".to_string();
                     }
                     Some(Ok(WsMessage::Pong(_) | WsMessage::Binary(_) | WsMessage::Frame(_))) => {}
@@ -455,7 +440,6 @@ impl DshRpcClient {
                     }
                 }
             })?;
-
         let status = response.status().as_u16();
 
         if !(200..300).contains(&status) {
@@ -489,7 +473,6 @@ impl DshRpcClient {
             message: format!("Invalid JSON body from DSH RPC '{endpoint}': {err}"),
             details: Value::Null,
         })?;
-
         let valid_header = parsed.get("type").and_then(Value::as_str) == Some("server-response")
             && parsed.get("rpcId").and_then(Value::as_str) == Some(rpc_id.as_str());
 
@@ -584,7 +567,6 @@ impl DshRpcClient {
             .is_err()
         {
             self.mux_state.lock().streams.remove(&stream_id);
-
             return Err(ChatError::not_ready(format!(
                 "DSH WebSocket stream mux write queue is full or closed for '{endpoint}'"
             )));
@@ -603,13 +585,10 @@ impl DshRpcClient {
     pub async fn close(&self) {
         let active: Vec<mpsc::UnboundedSender<DshStreamEvent>> = {
             let mut guard = self.mux_state.lock();
-
             if guard.closed {
                 return;
             }
-
             guard.closed = true;
-
             guard.streams.drain().map(|(_, tx)| tx).collect()
         };
 
@@ -656,13 +635,10 @@ fn terminate_mux_streams(
 ) {
     let pending: Vec<mpsc::UnboundedSender<DshStreamEvent>> = {
         let mut guard = mux_state.lock();
-
         if guard.closed {
             return;
         }
-
         guard.closed = true;
-
         guard.streams.drain().map(|(_, tx)| tx).collect()
     };
 
@@ -680,18 +656,14 @@ fn terminate_mux_streams(
 fn dispatch_ws_text_frame(payload: &[u8], mux_state: &Arc<Mutex<MuxStreamState>>) {
     let Ok(parsed) = serde_json::from_slice::<Value>(payload) else {
         debug!("Ignoring non-JSON text frame on DSH WebSocket stream mux");
-
         return;
     };
-
     let Some(obj) = parsed.as_object() else {
         return;
     };
-
     let Some(frame_type) = obj.get("type").and_then(Value::as_str) else {
         return;
     };
-
     let Some(stream_id) = obj.get("streamId").and_then(Value::as_str) else {
         return;
     };
@@ -699,7 +671,6 @@ fn dispatch_ws_text_frame(payload: &[u8], mux_state: &Arc<Mutex<MuxStreamState>>
     match frame_type {
         "item" => {
             let sender = mux_state.lock().streams.get(stream_id).cloned();
-
             if let Some(tx) = sender {
                 let value = obj.get("value").cloned().unwrap_or(Value::Null);
                 let _ = tx.send(DshStreamEvent::Item(value));
@@ -707,7 +678,6 @@ fn dispatch_ws_text_frame(payload: &[u8], mux_state: &Arc<Mutex<MuxStreamState>>
         }
         "end" => {
             let sender = mux_state.lock().streams.remove(stream_id);
-
             if let Some(tx) = sender {
                 let _ = tx.send(DshStreamEvent::End);
             }

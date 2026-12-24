@@ -64,13 +64,11 @@ impl ActiveChat {
         if let Ok(handle) = TokioHandle::try_current() {
             *self.tokio_handle.lock() = Some(handle);
         }
-
         let Some(runtime_handle) = self.resolve_tokio_handle() else {
             return;
         };
 
         let active = Arc::clone(self);
-
         let (sync_tx, mut sync_rx) = mpsc::unbounded_channel::<oneshot::Sender<()>>();
 
         let task = runtime_handle.spawn(async move {
@@ -98,7 +96,6 @@ impl ActiveChat {
                 }
             }
         });
-
         self.tasks.lock().pump = Some(EventPump { task, sync_tx });
     }
 
@@ -123,7 +120,6 @@ impl ActiveChat {
             ClientEvent::AssistantImage(source) => {
                 let blobs = Arc::clone(&self.blobs);
                 let source = source.clone();
-
                 let cwd =
                     matches!(source, InlineImageSource::LocalFile { .. }).then(|| self.cwd.clone());
 
@@ -137,14 +133,11 @@ impl ActiveChat {
             }
             ClientEvent::ToolCallUpdated(update) if !update.images.is_empty() => {
                 let raw_images = mem::take(&mut update.images);
-
                 let needs_cwd = raw_images
                     .iter()
                     .any(|src| matches!(src, InlineImageSource::LocalFile { .. }));
-
                 let blobs = Arc::clone(&self.blobs);
                 let cwd = needs_cwd.then(|| self.cwd.clone());
-
                 spawn_blocking(move || persist_inline_images(&blobs, &raw_images, cwd.as_deref()))
                     .await
                     .unwrap_or_default()
@@ -158,7 +151,6 @@ impl ActiveChat {
                     let needs_cwd = raw_images
                         .iter()
                         .any(|src| matches!(src, InlineImageSource::LocalFile { .. }));
-
                     let blobs = Arc::clone(&self.blobs);
                     let cwd = needs_cwd.then(|| self.cwd.clone());
 
@@ -192,7 +184,6 @@ impl ActiveChat {
             } => {
                 self.prepare_db_for_subagent_rebind(from_subagent_id, to_subagent_id)
                     .await;
-
                 None
             }
             _ => None,
@@ -213,9 +204,7 @@ impl ActiveChat {
                 ClientEvent::AssistantTextDelta { delta } => {
                     reactive_settle_action =
                         core.note_reactive_model_activity(now, &mut flush_immediately);
-
                     let metrics_update = core.metrics_tracker.record_model_text_chunk(&delta, now);
-
                     apply_metrics_update(&mut core, metrics_update, &mut flush_immediately);
 
                     let outcome = core.publisher.apply_event(
@@ -223,7 +212,6 @@ impl ActiveChat {
                         Vec::new(),
                         now,
                     );
-
                     flush_immediately |= outcome.flush_immediately;
                     schedule_coalesced_flush |= outcome.schedule_coalesced_flush;
                     checkpoint_needed |= outcome.checkpoint_needed;
@@ -238,7 +226,6 @@ impl ActiveChat {
                             persisted_images,
                             now,
                         );
-
                         flush_immediately |= outcome.flush_immediately;
                         schedule_coalesced_flush |= outcome.schedule_coalesced_flush;
                         checkpoint_needed |= outcome.checkpoint_needed;
@@ -247,10 +234,8 @@ impl ActiveChat {
                 ClientEvent::ThoughtTextDelta { delta } => {
                     reactive_settle_action =
                         core.note_reactive_model_activity(now, &mut flush_immediately);
-
                     let metrics_update =
                         core.metrics_tracker.record_thought_text_chunk(&delta, now);
-
                     apply_metrics_update(&mut core, metrics_update, &mut flush_immediately);
 
                     let outcome = core.publisher.apply_event(
@@ -258,14 +243,12 @@ impl ActiveChat {
                         Vec::new(),
                         now,
                     );
-
                     flush_immediately |= outcome.flush_immediately;
                     schedule_coalesced_flush |= outcome.schedule_coalesced_flush;
                     checkpoint_needed |= outcome.checkpoint_needed;
                 }
                 ClientEvent::ToolInputDelta { delta } => {
                     let metrics_update = core.metrics_tracker.record_tool_input_chunk(&delta, now);
-
                     apply_metrics_update(&mut core, metrics_update, &mut flush_immediately);
                 }
                 ClientEvent::ToolCallStarted {
@@ -278,7 +261,6 @@ impl ActiveChat {
                     input_text,
                 } => {
                     let metrics_update = core.metrics_tracker.record_tool_call_activity(now);
-
                     apply_metrics_update(&mut core, metrics_update, &mut flush_immediately);
 
                     let outcome = core.publisher.apply_event(
@@ -296,10 +278,8 @@ impl ActiveChat {
                     );
 
                     core.sync_metrics_external_wait(now);
-
                     reactive_settle_action =
                         core.note_reactive_model_activity(now, &mut flush_immediately);
-
                     flush_immediately |= outcome.flush_immediately;
                     schedule_coalesced_flush |= outcome.schedule_coalesced_flush;
                     checkpoint_needed |= outcome.checkpoint_needed;
@@ -312,48 +292,37 @@ impl ActiveChat {
                     );
 
                     core.sync_metrics_external_wait(now);
-
                     reactive_settle_action =
                         core.note_reactive_model_activity(now, &mut flush_immediately);
-
                     flush_immediately |= outcome.flush_immediately;
                     schedule_coalesced_flush |= outcome.schedule_coalesced_flush;
                     checkpoint_needed |= outcome.checkpoint_needed;
                 }
                 ClientEvent::PlanUpdated(steps) => {
                     core.turn_plan_updated = !steps.is_empty();
-
                     core.publisher.replace_slot(ViewSlotPatch::Plan(steps));
-
                     flush_immediately = true;
                 }
                 ClientEvent::ArtifactUpserted(artifact) => {
                     upsert_artifact(&mut core, artifact, now);
-
                     flush_immediately = true;
                     checkpoint_needed = true;
                 }
                 ClientEvent::CommandsUpdated(commands) => {
                     core.publisher
                         .replace_slot(ViewSlotPatch::Commands(commands));
-
                     flush_immediately = true;
                 }
                 ClientEvent::ConfigOptionsUpdated(mut options) => {
                     core.driver_has_native_full_access =
                         config_options_have_native_full_access(&options);
-
                     apply_client_full_access_overlay(&mut options, &mut core.full_access_active);
-
                     let (active_model, active_thought) =
                         extract_selected_model_and_thought(&options);
-
                     core.thought_level_tracker
                         .seed_if_absent(active_model.as_deref(), active_thought.as_deref());
-
                     core.publisher
                         .replace_slot(ViewSlotPatch::ConfigOptions(options));
-
                     flush_immediately = true;
                 }
                 ClientEvent::ModeChanged { mode_id } => {
@@ -368,7 +337,6 @@ impl ActiveChat {
                     };
 
                     core.last_mode_id = Some(effective_mode.clone());
-
                     let mut options = core.publisher.slots().config_options.clone();
 
                     for opt in &mut options {
@@ -379,7 +347,6 @@ impl ActiveChat {
 
                     core.publisher
                         .replace_slot(ViewSlotPatch::ConfigOptions(options));
-
                     flush_immediately = true;
                 }
                 ClientEvent::SessionInfoUpdated {
@@ -397,7 +364,6 @@ impl ActiveChat {
                             {
                                 core.publisher
                                     .replace_slot(ViewSlotPatch::Title(normalized.clone()));
-
                                 flush_immediately = true;
                             }
 
@@ -409,24 +375,20 @@ impl ActiveChat {
                 ClientEvent::UsageUpdated(usage) => {
                     core.publisher
                         .replace_slot(ViewSlotPatch::Usage(Some(usage)));
-
                     schedule_coalesced_flush = true;
                 }
                 ClientEvent::ContextCompositionUpdated(composition) => {
                     core.publisher
                         .replace_slot(ViewSlotPatch::ContextComposition(composition));
-
                     schedule_coalesced_flush = true;
                 }
                 ClientEvent::SessionStatsUpdated(stats) => {
                     core.publisher
                         .replace_slot(ViewSlotPatch::SessionStats(Some(stats)));
-
                     schedule_coalesced_flush = true;
                 }
                 ClientEvent::TurnUsageMetrics(sample) => {
                     let metrics_update = core.metrics_tracker.record_usage_sample(&sample, now);
-
                     apply_metrics_update(&mut core, metrics_update, &mut flush_immediately);
                 }
                 ClientEvent::SubagentUpserted(delta) => {
@@ -438,11 +400,9 @@ impl ActiveChat {
                         subagents,
                         ..
                     } = &mut *core;
-
                     subagents.upsert(delta, main_turn, now, publisher, rehydrated_subagent_items);
 
                     core.sync_metrics_external_wait(now);
-
                     reactive_settle_action = core.note_background_work_updated();
 
                     if (core.turn_in_flight && core.has_active_background_work())
@@ -495,7 +455,6 @@ impl ActiveChat {
                             subagents,
                             ..
                         } = &mut *core;
-
                         subagents.rebind(&from_subagent_id, &to_subagent_id, now, publisher)
                     };
 
@@ -510,9 +469,7 @@ impl ActiveChat {
                 }
                 ClientEvent::BackgroundTaskUpserted(task) => {
                     upsert_background_task(&mut core, task, now);
-
                     core.sync_metrics_external_wait(now);
-
                     reactive_settle_action = core.note_background_work_updated();
 
                     if (core.turn_in_flight && core.has_active_background_work())
@@ -530,9 +487,7 @@ impl ActiveChat {
                     to_task_id,
                 } => {
                     rebind_background_task(&mut core, &from_task_id, &to_task_id);
-
                     core.sync_metrics_external_wait(now);
-
                     reactive_settle_action = core.note_background_work_updated();
                     flush_immediately = true;
                 }
@@ -582,7 +537,6 @@ impl ActiveChat {
                             });
                         } else {
                             prompt.options = inject_client_mcp_permission_options(prompt.options);
-
                             core.metrics_tracker.pause_generation(now);
 
                             core.pending_permissions.push(PendingPermission {
@@ -592,7 +546,6 @@ impl ActiveChat {
                             });
 
                             core.sync_pending_slots();
-
                             reactive_settle_action = ReactiveSettleAction::Cancel;
                             flush_immediately = true;
                         }
@@ -606,7 +559,6 @@ impl ActiveChat {
                         });
 
                         core.sync_pending_slots();
-
                         reactive_settle_action = ReactiveSettleAction::Cancel;
                         flush_immediately = true;
                     }
@@ -619,12 +571,10 @@ impl ActiveChat {
                         prompt.subagent_id.as_ref(),
                         &mut prompt.subagent_label,
                     );
-
                     let blocks_turn = prompt.blocks_turn();
 
                     if blocks_turn {
                         core.metrics_tracker.pause_generation(now);
-
                         reactive_settle_action = ReactiveSettleAction::Cancel;
                     }
 
@@ -632,9 +582,7 @@ impl ActiveChat {
                         prompt,
                         channel: PendingQuestionChannel::Blocking(responder),
                     });
-
                     core.sync_pending_slots();
-
                     flush_immediately = true;
                 }
                 ClientEvent::AsyncQuestionMessage {
@@ -644,9 +592,7 @@ impl ActiveChat {
                 } => {
                     reactive_settle_action =
                         core.note_reactive_model_activity(now, &mut flush_immediately);
-
                     core.publisher.finish_streaming_blocks();
-
                     let turn = core.publisher.turn_counter().max(1);
 
                     let item = AssistantMessageItem {
@@ -661,13 +607,11 @@ impl ActiveChat {
                         streaming: false,
                         created_at_ms: now,
                     };
-
                     core.publisher
                         .push_item(TranscriptItem::AssistantMessage(Box::new(item)));
 
                     let already_answered = core
                         .is_async_question_message_answered(&message_id, prompt.questions.len());
-
                     let already_pending = core.pending_questions.iter().any(|entry| {
                         entry.prompt.question_request_id == prompt.question_request_id
                     });
@@ -689,10 +633,8 @@ impl ActiveChat {
                 }
                 ClientEvent::AsyncQuestionsAnswered { question_item_ids } => {
                     core.record_answered_async_question_ids(&question_item_ids);
-
                     if core.prune_answered_async_questions() {
                         core.sync_pending_slots();
-
                         flush_immediately = true;
                     }
                 }
@@ -704,19 +646,16 @@ impl ActiveChat {
                         prompt.subagent_id.as_ref(),
                         &mut prompt.subagent_label,
                     );
-
                     core.metrics_tracker.pause_generation(now);
 
                     core.pending_urls.push(PendingUrl { prompt, responder });
                     core.sync_pending_slots();
-
                     reactive_settle_action = ReactiveSettleAction::Cancel;
                     flush_immediately = true;
                 }
                 ClientEvent::UrlCompleted { elicitation_id } => {
                     core.pending_urls
                         .retain(|entry| entry.prompt.elicitation_id != elicitation_id);
-
                     core.sync_metrics_external_wait(now);
                     core.sync_pending_slots();
 
@@ -758,7 +697,6 @@ impl ActiveChat {
                 }
                 ClientEvent::ContextCompacted { message } => {
                     core.publisher.finish_streaming_blocks();
-
                     let turn = core.publisher.turn_counter().max(1);
 
                     let already_trailing_compacted = matches!(
@@ -799,7 +737,6 @@ impl ActiveChat {
                     core.turn_in_flight = false;
                     core.waiting_for_background_work = false;
                     core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
-
                     core.cancel_all_pending_interactions();
                     core.publisher.finish_streaming_blocks();
 
@@ -821,12 +758,10 @@ impl ActiveChat {
                     }
 
                     core.client = None;
-
                     self.is_live.store(false, Ordering::Release);
 
                     if core.publisher.slots().phase != ChatPhase::Closed {
                         let disconnect_turn = core.publisher.turn_counter();
-
                         core.publisher
                             .replace_slot(ViewSlotPatch::LastError(Some(reason.clone())));
 
@@ -851,7 +786,6 @@ impl ActiveChat {
 
             if flush_immediately {
                 core.flush_scheduled = false;
-
                 core.publisher.flush();
             } else if schedule_coalesced_flush && !core.flush_scheduled {
                 let delay_ms = self.coalesce_ms.load(Ordering::Relaxed);
@@ -860,12 +794,9 @@ impl ActiveChat {
                     core.publisher.flush();
                 } else if let Some(runtime_handle) = self.resolve_tokio_handle() {
                     core.flush_scheduled = true;
-
                     let active = Arc::clone(self);
-
                     runtime_handle.spawn(async move {
                         sleep(Duration::from_millis(delay_ms)).await;
-
                         active.flush_now();
                     });
                 } else {
@@ -900,7 +831,6 @@ impl ActiveChat {
 
             if let Some((chat_id, title, updated_at_ms)) = auto_title_persist {
                 let ts = updated_at_ms.unwrap_or_else(now_ms);
-
                 let _ = self
                     .db
                     .write(move |db| db.update_chat_auto_title(&chat_id, &title, ts))
@@ -915,7 +845,6 @@ impl ActiveChat {
             {
                 let idle_live_chat = {
                     let core = self.core.lock();
-
                     (!core.closed
                         && core.client.is_some()
                         && !core.publisher.slots().phase.is_working())

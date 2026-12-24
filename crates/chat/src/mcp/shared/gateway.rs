@@ -50,12 +50,9 @@ impl SharedMcpHttpGateway {
     pub(crate) async fn start() -> Result<Arc<Self>, ChatError> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
-
         let routes: Arc<RwLock<HashMap<String, RegisteredRoute>>> =
             Arc::new(RwLock::new(HashMap::new()));
-
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
-
         let loop_routes = Arc::clone(&routes);
 
         let task = tokio::spawn(async move {
@@ -71,7 +68,6 @@ impl SharedMcpHttpGateway {
                         };
 
                         let conn_routes = Arc::clone(&loop_routes);
-
                         tokio::spawn(async move {
                             let _ = handle_connection(stream, port, conn_routes).await;
                         });
@@ -137,7 +133,6 @@ async fn handle_connection(
 
     let service = service_fn(move |req: Request<Incoming>| {
         let routes = Arc::clone(&routes);
-
         async move {
             Ok::<Response<Full<Bytes>>, Infallible>(
                 handle_http_request(req, listening_port, routes).await,
@@ -164,7 +159,6 @@ async fn handle_http_request(
     if req.headers().contains_key(ORIGIN) || !is_allowed_host(req.headers(), listening_port) {
         return build_json_response(StatusCode::FORBIDDEN, &json!({ "error": "Forbidden" }));
     }
-
     let Some(route_id) = req
         .uri()
         .path()
@@ -208,7 +202,6 @@ async fn handle_http_request(
             if is_initialize_request(item) {
                 saw_initialize = true;
             }
-
             if let Some(reply) = route.upstream.handle_json_rpc(item).await {
                 replies.push(reply);
             }
@@ -232,11 +225,9 @@ async fn handle_http_request(
     match route.upstream.handle_json_rpc(&body_json).await {
         Some(reply) => {
             let mut response = build_json_response(StatusCode::OK, &reply);
-
             if is_init {
                 attach_session_header(&mut response, &route.session_id);
             }
-
             response
         }
         None => build_empty_response(StatusCode::ACCEPTED, None),

@@ -88,7 +88,6 @@ pub fn cleanup_startup_update(updates_dir: Option<&Path>) {
     if let Some(install_dir) = current_install_dir() {
         discard_previous(&install_dir);
     }
-
     #[cfg(not(target_os = "macos"))]
     if let Some(dir) = updates_dir {
         cleanup_updates_dir(dir);

@@ -193,7 +193,6 @@ mod tests {
     fn linked_inline_code_and_overlapping_highlights_merge_without_overlap() {
         let source =
             "Open [`chat_view.rs`](file:///repo/chat_view.rs) and **[docs](https://example.com)**";
-
         let blocks = parse_markdown_blocks(source, false);
 
         let MarkdownBlock::Paragraph(spans) = &blocks[0] else {
@@ -205,14 +204,12 @@ mod tests {
             .iter()
             .find_map(|run| matches!(run.ty, InlineSpanType::Code).then(|| run.range.clone()))
             .expect("inline code run");
-
         assert_eq!(&spans.text[code_range.clone()], "chat_view.rs");
 
         assert!(spans.runs.iter().any(|run| {
             run.range == code_range
                 && matches!(&run.ty, InlineSpanType::Link(url) if url.as_ref() == "file:///repo/chat_view.rs")
         }));
-
         let theme = Theme::default_dark();
         let highlights = build_span_highlights(spans, &theme);
 
@@ -228,7 +225,6 @@ mod tests {
             .find(|(range, _)| *range == code_range)
             .map(|(_, style)| *style)
             .expect("merged style for linked code");
-
         assert_eq!(merged_code.background_color, Some(theme.bg_inline_code));
         assert_eq!(merged_code.color, Some(theme.accent));
         assert!(merged_code.underline.is_some());
@@ -416,7 +412,6 @@ mod tests {
     fn footnotes_assign_consistent_ordinals_and_collect_definitions() {
         let source =
             "Claim one[^alpha] and two[^beta].\n\n[^beta]: Second note.\n[^alpha]: First note.";
-
         let blocks = parse_markdown_blocks(source, false);
 
         let MarkdownBlock::Paragraph(spans) = &blocks[0] else {
@@ -457,30 +452,23 @@ mod tests {
             .map(|i| format!("line {i}"))
             .collect::<Vec<_>>()
             .join("\n");
-
         assert!(build_streaming_code_tail_preview(&short, INITIAL_VISIBLE_CODE_LINES).is_none());
 
         let total = INITIAL_VISIBLE_CODE_LINES + 25;
-
         let long: String = (1..=total)
             .map(|i| format!("line {i}"))
             .collect::<Vec<_>>()
             .join("\n");
-
         let tail = build_streaming_code_tail_preview(&long, total).expect("tail slice");
         let tail_lines: Vec<&str> = tail.lines().collect();
-
         assert_eq!(tail_lines.len(), INITIAL_VISIBLE_CODE_LINES);
         assert_eq!(tail_lines.first().copied(), Some("line 26"));
         assert_eq!(tail_lines.last().copied(), Some("line 185"));
 
         let long_trailing_nl = format!("{long}\n");
-
         let tail_nl = build_streaming_code_tail_preview(&long_trailing_nl, total)
             .expect("tail slice with trailing newline");
-
         let tail_nl_lines: Vec<&str> = tail_nl.lines().collect();
-
         assert_eq!(tail_nl_lines.len(), INITIAL_VISIBLE_CODE_LINES);
         assert_eq!(tail_nl_lines.first().copied(), Some("line 26"));
         assert_eq!(tail_nl_lines.last().copied(), Some("line 185"));
@@ -496,7 +484,6 @@ mod tests {
             "```latex\n\\documentclass{article}\n```\n\n",
             "Keep `$x$` and \\$5 and \\\\(not math\\\\) literal."
         );
-
         let blocks = parse_markdown_blocks(source, false);
 
         let MarkdownBlock::Paragraph(first_p) = &blocks[0] else {
@@ -529,7 +516,6 @@ mod tests {
                     ..
                 } => {
                     assert_ne!(*content_digest, ContentDigest::ZERO);
-
                     Some(latex.as_ref())
                 }
                 _ => None,
@@ -590,12 +576,10 @@ mod tests {
         );
 
         let closed = "Intro\n\n$$\na = 1\n\nb = 2\n$$\nTail";
-
         assert_eq!(
             find_stable_markdown_split(closed),
             "Intro\n\n$$\na = 1\n\nb = 2\n$$\n".len()
         );
-
         let unclosed_dollar = parse_markdown_blocks("Before\n\n$$\n\\frac{a}{b", true);
 
         assert!(matches!(
@@ -674,7 +658,6 @@ mod tests {
             "| 1 | 这是一段中等长度的中文说明文字用于验证列宽分配 | 完成 | 128 | 1.2s | 42% |\n",
             "| 2 | 另一条常规表格描述内容 | 运行 | 64 | 0.8s | 21% |"
         );
-
         let blocks = parse_markdown_blocks(source, false);
 
         let MarkdownBlock::Table {
@@ -710,7 +693,6 @@ mod tests {
         }
 
         let total_min_w: f32 = widths.iter().sum();
-
         assert!(
             total_min_w < 600.0,
             "6-column table total min width should comfortably fit default chat width, got {total_min_w}"
@@ -729,7 +711,6 @@ mod tests {
             "<a href=\"https://example.com/spec\"><img src=\"./badge.svg\" alt=\"Build\"></a>\n\n",
             "Before <img src=\"C:\\tmp\\shot.png\" width=\"300\"> after"
         );
-
         let blocks = parse_markdown_blocks(source, false);
 
         assert!(

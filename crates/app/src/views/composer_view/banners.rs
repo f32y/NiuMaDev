@@ -27,7 +27,6 @@ use crate::app_runtime::now_ms;
 impl ComposerView {
     pub(super) fn active_provider(&self) -> Option<&ProviderConfig> {
         let provider_id = self.session.provider_id.as_ref()?;
-
         self.providers
             .iter()
             .find(|provider| &provider.id == provider_id)
@@ -75,14 +74,11 @@ impl ComposerView {
 
         if visible {
             let prev_banner = self.is_cache_expired_banner_visible();
-
             self.sync_cache_expiry_timer(cx);
-
             let next_banner = self.is_cache_expired_banner_visible();
 
             if prev_banner != next_banner || next_banner {
                 self.report_height_if_changed(cx);
-
                 cx.notify();
             }
         } else {
@@ -98,17 +94,14 @@ impl ComposerView {
         }
 
         let now = now_ms();
-
         let prev_expired = self
             .evaluate_cache_expiry_at(self.cache_clock_ms)
             .is_some_and(|eval| eval.expired);
-
         self.cache_clock_ms = now;
 
         let Some(eval) = self.evaluate_cache_expiry_at(now) else {
             return;
         };
-
         if prev_expired != eval.expired {
             self.report_height_if_changed(cx);
         }
@@ -119,7 +112,6 @@ impl ComposerView {
             cx.background_executor()
                 .timer(Duration::from_millis(delay_ms))
                 .await;
-
             let _ = this.update(cx, |this, cx| {
                 this.on_cache_expiry_tick(cx);
             });
@@ -134,9 +126,7 @@ impl ComposerView {
         }
 
         let prev_banner = self.is_cache_expired_banner_visible();
-
         self.cache_clock_ms = now_ms();
-
         let next_banner = self.is_cache_expired_banner_visible();
 
         if prev_banner != next_banner {
@@ -144,7 +134,6 @@ impl ComposerView {
         }
 
         self.sync_cache_expiry_timer(cx);
-
         cx.notify();
     }
 
@@ -156,7 +145,6 @@ impl ComposerView {
         let expiry = self
             .evaluate_cache_expiry_at(self.cache_clock_ms)
             .filter(|eval| eval.expired)?;
-
         let theme = cx.theme();
         let elapsed = format_elapsed_cache_duration(expiry.elapsed_ms, cx);
         let ttl = format_cache_minutes_label(expiry.ttl_minutes, cx);
@@ -215,7 +203,6 @@ impl ComposerView {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         self.editing_queued_id.as_ref()?;
-
         let theme = cx.theme();
         let hover_bg = theme.bg_control_hover;
         let accent_hover = theme.accent_hover;
@@ -324,7 +311,6 @@ impl ComposerView {
             .as_ref()
             .and_then(|id| enabled_providers.iter().position(|p| &p.id == id))
             .unwrap_or(0);
-
         let current = enabled_providers[current_idx];
 
         if self.session.is_live {
@@ -432,7 +418,6 @@ impl ComposerView {
 
         let this_select = cx.entity().clone();
         let this_open = cx.entity().clone();
-
         let is_full_access = option
             .options
             .get(current_idx)

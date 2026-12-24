@@ -230,7 +230,6 @@ impl SidebarView {
     ) -> Self {
         let (last_slice, last_data_revision) = {
             let s = store.read(cx);
-
             (s.sidebar_slice(), s.data_revision())
         };
 
@@ -239,7 +238,6 @@ impl SidebarView {
                 .inline()
                 .placeholder(tr!(cx, "chat.title_placeholder"))
         });
-
         let rename_focus = rename_input.read(cx).focus_handle(cx);
 
         let store_sub = cx.observe(&store, |this, store, cx| {
@@ -251,7 +249,6 @@ impl SidebarView {
             }
 
             this.last_data_revision = data_rev;
-
             let next = s.sidebar_slice();
             let current_ms = now_ms();
 
@@ -281,11 +278,9 @@ impl SidebarView {
                 }
 
                 this.last_slice = next;
-
                 this.rebuild_workspace_indices();
 
                 this.sync_relative_time_timer(cx);
-
                 cx.notify();
             } else {
                 this.last_slice = next;
@@ -301,7 +296,6 @@ impl SidebarView {
             |this, input, event, window, cx| match event {
                 TextInputEvent::Submit(_) => {
                     let value = input.read(cx).text().to_string();
-
                     this.commit_inline_rename(value, window, cx);
                 }
                 TextInputEvent::Escape => {
@@ -316,24 +310,18 @@ impl SidebarView {
         });
 
         let window_visible = store.read(cx).is_window_visible();
-
         let mut disclosures = AnimatedDisclosureSet::default_open();
-
         let scroll_handle = ScrollHandle::new();
         let sidebar_entity_id = cx.entity_id();
-
         let scrollbar =
             cx.new(|cx| SidebarScrollbarView::new(scroll_handle.clone(), sidebar_entity_id, cx));
 
         let bots_section =
             cx.new(|cx| SidebarBotsSection::new(store.clone(), overlays.clone(), cx));
-
         let workspaces_header =
             cx.new(|cx| WorkspacesSectionHeader::new(overlays.clone(), true, cx));
-
         let quota_button =
             cx.new(|cx| SidebarQuotaButton::new(store.clone(), overlays.clone(), cx));
-
         let token_usage_button =
             cx.new(|cx| SidebarTokenUsageButton::new(store.clone(), overlays.clone(), cx));
 
@@ -358,7 +346,6 @@ impl SidebarView {
                     }
 
                     this.sync_relative_time_timer(cx);
-
                     cx.notify();
                 }
             },
@@ -398,7 +385,6 @@ impl SidebarView {
                 header_sub,
             ],
         };
-
         view.rebuild_workspace_indices();
         view.sync_relative_time_timer(cx);
 
@@ -407,7 +393,6 @@ impl SidebarView {
 
     fn rebuild_workspace_indices(&mut self) {
         self.resolved_workspace_tabs.clear();
-
         self.resolved_workspace_tabs
             .reserve(self.last_slice.workspaces.len());
 
@@ -418,7 +403,6 @@ impl SidebarView {
                 &self.last_slice.chats,
                 &self.last_slice.terminals,
             );
-
             self.resolved_workspace_tabs.push(tabs);
         }
     }
@@ -486,7 +470,6 @@ impl SidebarView {
         }
 
         self.window_visible = visible;
-
         self.bots_section
             .update(cx, |section, cx| section.set_window_visible(visible, cx));
 
@@ -533,13 +516,10 @@ impl SidebarView {
 
         self.relative_time_task = Some(schedule_relative_time_refresh(delay_ms, cx, |this, cx| {
             this.relative_time_task = None;
-
             if !this.window_visible {
                 return;
             }
-
             this.sync_relative_time_timer(cx);
-
             cx.notify();
         }));
     }
@@ -605,7 +585,6 @@ impl SidebarView {
 impl Render for SidebarView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_count.set(self.render_count.get() + 1);
-
         let theme = cx.theme();
         let palette = sidebar_row_palette(theme);
         let hover_surface = palette.hover_surface;
@@ -628,7 +607,6 @@ impl Render for SidebarView {
         let section_open = self.disclosures.is_open(&section_key);
         let section_mounted = self.disclosures.is_mounted(&section_key);
         let section_initial_open = self.disclosures.initial_open(&section_key);
-
         let mut list_content = div().flex().flex_col().w_full().px(px(8.0));
 
         if section_mounted {
@@ -698,7 +676,6 @@ impl Render for SidebarView {
                 let is_working = is_chat_busy(c)
                     || c.activity.active_subagent_count > 0
                     || c.activity.active_background_task_count > 0;
-
                 c.phase == ChatPhase::AwaitingPermission
                     || c.activity.pending_blocker_title.is_some()
                     || (!is_working && c.activity.plan_artifact_awaiting_review)
@@ -813,7 +790,6 @@ impl Render for SidebarView {
 
                 if last_sb_sync.get() != sample {
                     last_sb_sync.set(sample);
-
                     let scrollbar = scrollbar_for_sync.clone();
 
                     cx.defer(move |cx| {

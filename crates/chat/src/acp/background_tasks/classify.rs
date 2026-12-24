@@ -68,7 +68,6 @@ pub(super) fn is_mcp_tool_call(
     if parse_mcp_tool_name(lower_name).is_some() {
         return true;
     }
-
     if extract_mcp_target_from_acp_fields(Some(update), None).is_some() {
         return true;
     }
@@ -84,7 +83,6 @@ pub(super) fn is_manage_task_input(raw_input: Option<&Value>) -> bool {
     let Some(obj) = raw_input.and_then(Value::as_object) else {
         return false;
     };
-
     let Some(action) = non_empty_str(obj.get("Action").or_else(|| obj.get("action"))) else {
         return false;
     };
@@ -128,7 +126,6 @@ pub(super) fn resolve_task_kind(
     {
         return BackgroundTaskType::Workflow;
     }
-
     if lower_name == "schedule"
         || input_obj.is_some_and(|obj| {
             obj.contains_key("DurationSeconds") || obj.contains_key("CronExpression")
@@ -198,19 +195,15 @@ pub(super) fn extract_normalized_tool_fields(
                 if data.name.is_some() {
                     fields.name = data.name.clone();
                 }
-
                 if data.tool_type.is_some() {
                     fields.ty = data.tool_type;
                 }
-
                 if data.status.is_some() {
                     fields.status = data.status;
                 }
-
                 if data.output_text.is_some() {
                     fields.output = data.output_text.clone();
                 }
-
                 if data.exit_code.is_some() {
                     fields.exit_code = data.exit_code;
                 }
@@ -227,7 +220,6 @@ pub(super) fn extract_notification_text(update: &Map<String, Value>) -> String {
         if let Some(text) = content.as_str() {
             return text.to_string();
         }
-
         if let Some(text) = content.get("text").and_then(Value::as_str) {
             return text.to_string();
         }

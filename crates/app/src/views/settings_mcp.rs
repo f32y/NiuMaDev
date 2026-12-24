@@ -174,7 +174,6 @@ impl McpSettingsPanel {
             }
 
             last_data_revision = data_rev;
-
             cx.notify();
         }));
 
@@ -286,7 +285,6 @@ impl McpSettingsPanel {
     pub fn on_activated(&mut self, cx: &mut Context<Self>) {
         let (latest_approvals, latest_statuses) = {
             let runtime = self.store.read(cx).runtime();
-
             (
                 runtime.always_allowed_mcp_servers(),
                 runtime.shared_mcp_statuses(),
@@ -299,12 +297,10 @@ impl McpSettingsPanel {
             self.always_allowed = latest_approvals;
             changed = true;
         }
-
         if self.shared_statuses.as_ref() != latest_statuses.as_ref() {
             self.shared_statuses = latest_statuses;
             changed = true;
         }
-
         if changed {
             cx.notify();
         }
@@ -315,7 +311,6 @@ impl McpSettingsPanel {
     pub fn close_transient_popovers(&mut self, cx: &mut Context<Self>) {
         if self.open_select.is_some() {
             self.open_select = None;
-
             cx.notify();
         }
     }
@@ -327,25 +322,20 @@ impl McpSettingsPanel {
     pub fn dismiss_active_submodal(&mut self, cx: &mut Context<Self>) -> bool {
         if self.open_select.take().is_some() {
             cx.notify();
-
             return true;
         }
 
         if self.editor_open {
             self.editor_open = false;
             self.editor_error = None;
-
             cx.notify();
-
             return true;
         }
 
         if self.import_open {
             self.import_open = false;
             self.import_error = None;
-
             cx.notify();
-
             return true;
         }
 
@@ -360,7 +350,6 @@ impl McpSettingsPanel {
     fn refresh_discovered(&mut self, cx: &mut Context<Self>) {
         let (active_ws, bridge) = {
             let store = self.store.read(cx);
-
             (store.active_workspace().cloned(), store.runtime().clone())
         };
 
@@ -369,7 +358,6 @@ impl McpSettingsPanel {
         bridge.discover_external_mcp(active_ws, cx, move |discovered, cx| {
             let _ = weak.update(cx, |this, cx| {
                 this.discovered = discovered;
-
                 cx.notify();
             });
         });
@@ -390,12 +378,10 @@ impl McpSettingsPanel {
             self.editing_id = Some(server.id.clone());
             self.editor_enabled = server.enabled;
             self.editor_scope = server.scope;
-
             self.editor_workspace_id = server
                 .workspace_id
                 .clone()
                 .or_else(|| self.store.read(cx).active_workspace_id().cloned());
-
             self.editor_transport = server.transport.kind();
 
             match &server.transport {
@@ -480,26 +466,19 @@ impl McpSettingsPanel {
 
         self.editor_name_input
             .update(cx, |i, cx| i.set_value(name, cx));
-
         self.editor_command_input
             .update(cx, |i, cx| i.set_value(cmd, cx));
-
         self.editor_args_input
             .update(cx, |i, cx| i.set_value(args, cx));
-
         self.editor_url_input
             .update(cx, |i, cx| i.set_value(url, cx));
-
         self.editor_kv_input
             .update(cx, |i, cx| i.set_text_and_emit(kv, None, cx));
-
         self.editor_launch_env_input
             .update(cx, |i, cx| i.set_text_and_emit(launch_env, None, cx));
 
         let focus_handle = self.editor_name_input.read(cx).focus_handle(cx);
-
         window.focus(&focus_handle, cx);
-
         cx.notify();
     }
 
@@ -514,7 +493,6 @@ impl McpSettingsPanel {
             let command = self.editor_command_input.read(cx).text().trim().to_string();
             let args = parse_shell_args(self.editor_args_input.read(cx).text());
             let env = parse_kv_lines(self.editor_launch_env_input.read(cx).text(), false);
-
             Some(McpManagedLaunch { command, args, env })
         };
 
@@ -580,19 +558,14 @@ impl McpSettingsPanel {
         match res {
             Ok(saved) => {
                 self.verify_states.remove(&saved.id);
-
                 self.editor_open = false;
                 self.editor_error = None;
-
                 let title = tr!(cx, "mcp.saved_toast", name = saved.name.as_str());
-
                 self.overlays.toast_ok(title, None, cx);
-
                 cx.notify();
             }
             Err(err) => {
                 self.editor_error = Some(SharedString::from(err.to_string()));
-
                 cx.notify();
             }
         }
@@ -610,7 +583,6 @@ impl McpSettingsPanel {
 
         self.verify_states
             .insert(server_id.clone(), McpVerifyState::Verifying);
-
         let bridge = self.store.read(cx).runtime().clone();
         let weak = cx.weak_entity();
 
@@ -618,7 +590,6 @@ impl McpSettingsPanel {
             let _ = weak.update(cx, |this, cx| {
                 this.verify_states
                     .insert(server_id, McpVerifyState::Done(outcome));
-
                 cx.notify();
             });
         });
@@ -660,12 +631,10 @@ impl McpSettingsPanel {
                 let _ = this.update(cx, |this, cx| match res {
                     Ok(_) => {
                         let title = tr!(cx, "mcp.started_toast", name = name.as_str());
-
                         this.overlays.toast_ok(title, None, cx);
                     }
                     Err(err) => {
                         let title = tr!(cx, "mcp.start_failed_toast", name = name.as_str());
-
                         this.overlays.toast_err(
                             title,
                             Some(SharedString::from(err.to_string())),
@@ -684,12 +653,10 @@ impl McpSettingsPanel {
                 let _ = this.update(cx, |this, cx| match res {
                     Ok(_) => {
                         let title = tr!(cx, "mcp.started_toast", name = name.as_str());
-
                         this.overlays.toast_ok(title, None, cx);
                     }
                     Err(err) => {
                         let title = tr!(cx, "mcp.start_failed_toast", name = name.as_str());
-
                         this.overlays.toast_err(
                             title,
                             Some(SharedString::from(err.to_string())),
@@ -716,10 +683,8 @@ impl McpSettingsPanel {
 
         cx.spawn(async move |this, cx| {
             fut.await;
-
             let _ = this.update(cx, |this, cx| {
                 let title = tr!(cx, "mcp.stopped_toast", name = server_name.as_str());
-
                 this.overlays.toast_info(title, None, cx);
             });
         })
@@ -733,7 +698,6 @@ impl McpSettingsPanel {
         cx: &mut Context<Self>,
     ) {
         let strategy = self.import_strategy;
-
         let task = self.store.update(cx, |store, cx| {
             store.import_mcp_servers(incoming, strategy, cx)
         });
@@ -747,7 +711,6 @@ impl McpSettingsPanel {
                         if close_drawer {
                             this.import_error = None;
                             this.import_open = false;
-
                             this.import_json_input
                                 .update(cx, |i, cx| i.set_text_and_emit("", None, cx));
                         }
@@ -759,7 +722,6 @@ impl McpSettingsPanel {
                             updated = report.updated_count,
                             skipped = report.skipped_count
                         );
-
                         this.overlays.toast_ok(title, None, cx);
                     }
                     Err(err) => {
@@ -793,7 +755,6 @@ impl McpSettingsPanel {
         };
 
         self.import_parse_seq = self.import_parse_seq.wrapping_add(1);
-
         let seq = self.import_parse_seq;
         let now = now_ms();
 
@@ -813,7 +774,6 @@ impl McpSettingsPanel {
                     Ok(parsed) => this.apply_import(parsed, true, cx),
                     Err(err) => {
                         this.import_error = Some(SharedString::from(err.user_message()));
-
                         cx.notify();
                     }
                 }
@@ -871,7 +831,6 @@ impl McpSettingsPanel {
 
         if self.editor_scope == McpServerScope::Workspace {
             let ws_ids: Vec<WorkspaceId> = workspaces.iter().map(|ws| ws.id.clone()).collect();
-
             let ws_options: Vec<SelectOption> = workspaces
                 .iter()
                 .map(|ws| SelectOption::new(ws.name.clone()))
@@ -897,10 +856,8 @@ impl McpSettingsPanel {
                         .priority(MCP_SELECT_PRIORITY)
                         .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
                             let next = open.then_some(OpenMcpSelect::EditorWorkspace);
-
                             if this.open_select != next {
                                 this.open_select = next;
-
                                 cx.notify();
                             }
                         }))
@@ -926,7 +883,6 @@ impl McpSettingsPanel {
                 move |transport, _window, cx| {
                     let _ = entity_transport.update(cx, |this, cx| {
                         this.editor_transport = transport;
-
                         cx.notify();
                     });
                 },
@@ -964,7 +920,6 @@ impl McpSettingsPanel {
                                     |this, &checked: &bool, _window, cx| {
                                         if this.editor_share_via_http != checked {
                                             this.editor_share_via_http = checked;
-
                                             cx.notify();
                                         }
                                     },
@@ -997,7 +952,6 @@ impl McpSettingsPanel {
                                     |this, &checked: &bool, _window, cx| {
                                         if this.editor_managed_launch != checked {
                                             this.editor_managed_launch = checked;
-
                                             cx.notify();
                                         }
                                     },
@@ -1035,7 +989,6 @@ impl McpSettingsPanel {
             cx.listener(|this, _event, _window, cx| {
                 this.editor_open = false;
                 this.editor_error = None;
-
                 cx.notify();
             }),
             "mcp-editor-save",
@@ -1051,9 +1004,7 @@ impl McpSettingsPanel {
     fn render_import_card(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let workspaces = self.store.read(cx).workspaces().to_vec();
-
         let mut scope_ids: Vec<Option<WorkspaceId>> = vec![None];
-
         let mut scope_options: Vec<SelectOption> =
             vec![SelectOption::new(tr!(cx, "mcp.scope_global"))];
 
@@ -1066,9 +1017,7 @@ impl McpSettingsPanel {
             .iter()
             .position(|candidate| candidate == &self.import_workspace_id)
             .unwrap_or(0);
-
         let entity_strategy = cx.entity().downgrade();
-
         let mut discovered_col = div().flex().flex_col().gap(px(6.0));
 
         if self.discovered.is_empty() {
@@ -1145,7 +1094,6 @@ impl McpSettingsPanel {
             cx.listener(|this, _event, _window, cx| {
                 this.import_open = false;
                 this.import_error = None;
-
                 cx.notify();
             }),
             "mcp-import-json-submit",
@@ -1174,7 +1122,6 @@ impl McpSettingsPanel {
                     move |strategy, _window, cx| {
                         let _ = entity_strategy.update(cx, |this, cx| {
                             this.import_strategy = strategy;
-
                             cx.notify();
                         });
                     },
@@ -1208,10 +1155,8 @@ impl McpSettingsPanel {
                         .priority(MCP_SELECT_PRIORITY)
                         .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
                             let next = open.then_some(OpenMcpSelect::ImportScope);
-
                             if this.open_select != next {
                                 this.open_select = next;
-
                                 cx.notify();
                             }
                         }))
@@ -1300,9 +1245,7 @@ impl McpSettingsPanel {
                                     if matches!(res, Ok(true)) {
                                         let _ = this.update(cx, |this, cx| {
                                             let title = tr!(cx, "mcp.approvals_cleared_toast");
-
                                             this.overlays.toast_info(title, None, cx);
-
                                             cx.notify();
                                         });
                                     }
@@ -1387,9 +1330,7 @@ impl McpSettingsPanel {
                                                             "mcp.approval_revoked_toast",
                                                             name = server_name.as_str()
                                                         );
-
                                                         this.overlays.toast_info(title, None, cx);
-
                                                         cx.notify();
                                                     });
                                                 }
@@ -1421,7 +1362,6 @@ impl Render for McpSettingsPanel {
 
         let (servers, workspaces, idle_shutdown) = {
             let store = self.store.read(cx);
-
             (
                 store.mcp_servers().to_vec(),
                 store.workspaces().to_vec(),
@@ -1431,7 +1371,6 @@ impl Render for McpSettingsPanel {
 
         let always_allowed = Arc::clone(&self.always_allowed);
         let shared_statuses = Arc::clone(&self.shared_statuses);
-
         let global_count = servers
             .iter()
             .filter(|s| s.scope == McpServerScope::Global)
@@ -1480,7 +1419,6 @@ impl Render for McpSettingsPanel {
                 scope_pills.child(btn.on_click(cx.listener(move |this, _event, _window, cx| {
                     if this.scope_filter != filter {
                         this.scope_filter = filter.clone();
-
                         cx.notify();
                     }
                 })));
@@ -1531,7 +1469,6 @@ impl Render for McpSettingsPanel {
             .iter()
             .map(|policy| SelectOption::new(idle_shutdown_label(*policy, cx)))
             .collect();
-
         let selected_idle_idx = McpSharedIdleShutdown::ALL
             .iter()
             .position(|policy| *policy == idle_shutdown)
@@ -1552,10 +1489,8 @@ impl Render for McpSettingsPanel {
                     .priority(MCP_SELECT_PRIORITY)
                     .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
                         let next = open.then_some(OpenMcpSelect::IdleShutdown);
-
                         if this.open_select != next {
                             this.open_select = next;
-
                             cx.notify();
                         }
                     }))
@@ -1585,7 +1520,6 @@ impl Render for McpSettingsPanel {
         if self.editor_open {
             col = col.child(self.render_editor_card(cx));
         }
-
         if self.import_open {
             col = col.child(self.render_import_card(cx));
         }
@@ -1651,7 +1585,6 @@ impl Render for McpSettingsPanel {
             };
 
             let is_managed_or_shared = server.transport.is_managed_or_shared();
-
             let runtime_status = shared_statuses
                 .iter()
                 .find(|entry| entry.server_id == server_id);
@@ -1834,7 +1767,6 @@ impl Render for McpSettingsPanel {
             let id_for_delete = server_id;
             let name_for_delete = server.name.clone();
             let store_toggle = self.store.clone();
-
             let mut right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
 
             if is_managed_or_shared {
@@ -1917,10 +1849,8 @@ impl Render for McpSettingsPanel {
 
                             if res.is_ok() {
                                 this.verify_states.remove(&id_for_delete);
-
                                 let title =
                                     tr!(cx, "mcp.deleted_toast", name = name_for_delete.as_str());
-
                                 this.overlays.toast_info(title, None, cx);
                             }
                         })),

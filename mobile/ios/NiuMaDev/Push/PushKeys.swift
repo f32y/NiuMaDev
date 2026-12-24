@@ -20,13 +20,10 @@ enum PushKeys {
         }
 
         var bytes = Data(count: 32)
-
         let status = bytes.withUnsafeMutableBytes { ptr -> OSStatus in
             guard let base = ptr.baseAddress else { return errSecParam }
-
             return SecRandomCopyBytes(kSecRandomDefault, 32, base)
         }
-
         guard status == errSecSuccess, let group else { return nil }
 
         let item: [String: Any] = [
@@ -37,7 +34,6 @@ enum PushKeys {
             kSecValueData as String: bytes,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
-
         guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { return nil }
 
         return bytes.base64EncodedString()
@@ -52,7 +48,6 @@ enum PushKeys {
             kSecAttrAccount as String: host,
             kSecAttrAccessGroup as String: group,
         ]
-
         SecItemDelete(query as CFDictionary)
     }
 

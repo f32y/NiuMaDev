@@ -71,7 +71,6 @@ fn split_launch_for_storage<'a>(
     secrets: &mut Vec<(&'static str, &'a str, &'a str)>,
 ) -> Option<StoredMcpManagedLaunch> {
     let launch = launch.as_ref()?;
-
     let mut env_keys = Vec::with_capacity(launch.env.len());
 
     for entry in &launch.env {
@@ -120,7 +119,6 @@ fn split_transport_for_storage(
             launch,
         } => {
             let mut keys = Vec::with_capacity(headers.len());
-
             let mut secrets =
                 Vec::with_capacity(headers.len() + launch.as_ref().map_or(0, |l| l.env.len()));
 
@@ -146,7 +144,6 @@ fn split_transport_for_storage(
             launch,
         } => {
             let mut keys = Vec::with_capacity(headers.len());
-
             let mut secrets =
                 Vec::with_capacity(headers.len() + launch.as_ref().map_or(0, |l| l.env.len()));
 
@@ -215,7 +212,6 @@ fn assemble_mcp_server(
         Ok(skeleton) => skeleton,
         Err(error) => {
             warn!(server_id = %raw.id, %error, "skipping mcp_servers row with corrupted config_json");
-
             return None;
         }
     };
@@ -225,7 +221,6 @@ fn assemble_mcp_server(
         "global" => McpServerScope::Global,
         other => {
             warn!(server_id = %raw.id, scope = other, "skipping mcp_servers row with invalid scope");
-
             return None;
         }
     };
@@ -310,7 +305,6 @@ impl DbRead<'_> {
             let mut statement = self.raw().prepare_cached(
                 "SELECT server_id, entry_kind, entry_name, ciphertext FROM mcp_secrets",
             )?;
-
             let mut rows = statement.query([])?;
 
             while let Some(row) = rows.next()? {
@@ -318,7 +312,6 @@ impl DbRead<'_> {
                 let entry_kind: String = row.get(1)?;
                 let entry_name: String = row.get(2)?;
                 let ciphertext: Vec<u8> = row.get(3)?;
-
                 secrets_by_server
                     .entry(server_id)
                     .or_default()
@@ -327,12 +320,10 @@ impl DbRead<'_> {
         }
 
         let empty_map = BTreeMap::new();
-
         let mut servers = Vec::with_capacity(raw_rows.len());
 
         for raw in raw_rows {
             let encrypted_map = secrets_by_server.get(&raw.id).unwrap_or(&empty_map);
-
             if let Some(server) = assemble_mcp_server(raw, encrypted_map, cipher) {
                 servers.push(server);
             }
@@ -412,13 +403,11 @@ impl DbWrite<'_> {
     ) -> Result<(), StorageError> {
         let (skeleton, entries) = split_transport_for_storage(&server.transport);
         let config_json = serde_json::to_string(&skeleton)?;
-
         let mut encrypted_rows = Vec::with_capacity(entries.len());
 
         for (entry_kind, name, value) in entries {
             let aad = mcp_secret_aad(server.id.as_str(), entry_kind, name);
             let ciphertext = cipher.encrypt_with_aad(value, aad.as_bytes())?;
-
             encrypted_rows.push((entry_kind, name.to_string(), ciphertext));
         }
 
@@ -482,9 +471,7 @@ impl DbWrite<'_> {
         let mut statement = self
             .raw()
             .prepare_cached("DELETE FROM mcp_servers WHERE id = ?1")?;
-
         let changes = statement.execute([server_id.as_str()])?;
-
         Ok(changes > 0)
     }
 }

@@ -214,35 +214,27 @@ impl TerminalPreferences {
         if let Some(font_size) = patch.font_size {
             self.font_size = font_size.clamp(TERMINAL_FONT_SIZE_MIN, TERMINAL_FONT_SIZE_MAX);
         }
-
         if let Some(line_height) = patch.line_height {
             self.line_height = clamp_terminal_line_height(line_height);
         }
-
         if let Some(prompt_position) = patch.prompt_position {
             self.prompt_position = prompt_position;
         }
-
         if let Some(command_blocks) = patch.command_blocks {
             self.command_blocks = command_blocks;
         }
-
         if let Some(shell_integration) = patch.shell_integration {
             self.shell_integration = shell_integration;
         }
-
         if let Some(option_as_meta) = patch.option_as_meta {
             self.option_as_meta = option_as_meta;
         }
-
         if let Some(color_schemes) = patch.color_schemes {
             self.color_schemes = color_schemes;
         }
-
         if let Some(light_scheme_id) = patch.light_scheme_id {
             self.light_scheme_id = normalize_scheme_id_preference(&light_scheme_id);
         }
-
         if let Some(dark_scheme_id) = patch.dark_scheme_id {
             self.dark_scheme_id = normalize_scheme_id_preference(&dark_scheme_id);
         }
@@ -253,7 +245,6 @@ pub fn clamp_terminal_line_height(value: f32) -> f32 {
     if !value.is_finite() {
         return TERMINAL_LINE_HEIGHT_DEFAULT;
     }
-
     ((value * 10.0).round() / 10.0).clamp(TERMINAL_LINE_HEIGHT_MIN, TERMINAL_LINE_HEIGHT_MAX)
 }
 
@@ -290,11 +281,9 @@ pub fn normalize_hex_color(raw: &str) -> Option<String> {
         8 if trimmed.starts_with('#') => Some(format!("#{}", hex_body[..6].to_ascii_lowercase())),
         3 | 4 if trimmed.starts_with('#') => {
             let mut chars = hex_body.chars();
-
             let red = chars.next()?.to_ascii_lowercase();
             let green = chars.next()?.to_ascii_lowercase();
             let blue = chars.next()?.to_ascii_lowercase();
-
             Some(format!("#{red}{red}{green}{green}{blue}{blue}"))
         }
         _ => None,
@@ -317,7 +306,6 @@ pub fn detect_terminal_scheme_appearance(background_hex: &str) -> ThemeAppearanc
             ((channel + 0.055) / 1.055).powf(2.4)
         }
     };
-
     let red = linearize(parse_byte(1..3));
     let green = linearize(parse_byte(3..5));
     let blue = linearize(parse_byte(5..7));
@@ -363,7 +351,6 @@ mod tests {
     #[test]
     fn preferences_patch_clamps_and_normalizes_terminal_fields() {
         let mut prefs = TerminalPreferences::default();
-
         assert_eq!(prefs.font_size, TERMINAL_FONT_SIZE_DEFAULT);
         assert_eq!(prefs.line_height, TERMINAL_LINE_HEIGHT_DEFAULT);
         assert_eq!(prefs.prompt_position, TerminalPromptPosition::Bottom);

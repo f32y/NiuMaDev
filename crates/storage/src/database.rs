@@ -73,7 +73,6 @@ pub fn migrate_file_if_needed(
     if legacy_path == target_path {
         return Ok(false);
     }
-
     if target_path.try_exists()? {
         if legacy_path.try_exists()? {
             warn!(
@@ -85,17 +84,14 @@ pub fn migrate_file_if_needed(
 
         return Ok(false);
     }
-
     if !legacy_path.try_exists()? {
         return Ok(false);
     }
-
     if let Some(parent) = target_path.parent() {
         fs::create_dir_all(parent)?;
     }
 
     remove_file_if_exists(&sqlite_sidecar_path(target_path, "-shm"))?;
-
     let mut moved_sidecars = Vec::new();
 
     for suffix in ["-wal", "-journal"] {
@@ -103,20 +99,16 @@ pub fn migrate_file_if_needed(
 
         if legacy_sidecar.try_exists()? {
             let target_sidecar = sqlite_sidecar_path(target_path, suffix);
-
             if let Err(error) = fs::rename(&legacy_sidecar, &target_sidecar) {
                 rollback_renamed_files(&moved_sidecars);
-
                 return Err(error.into());
             }
-
             moved_sidecars.push((legacy_sidecar, target_sidecar));
         }
     }
 
     if let Err(error) = fs::rename(legacy_path, target_path) {
         rollback_renamed_files(&moved_sidecars);
-
         return Err(error.into());
     }
 
@@ -148,7 +140,6 @@ impl SqliteConn {
         }
 
         let conn = Connection::open(&path)?;
-
         configure_writer_connection(&conn, true)?;
         run_migrations(&conn)?;
 
@@ -162,7 +153,6 @@ impl SqliteConn {
         let path = db_path.as_ref().to_path_buf();
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(&path, flags)?;
-
         conn.pragma_update(None, "busy_timeout", 3000)?;
         conn.pragma_update(None, "temp_store", "MEMORY")?;
         conn.pragma_update(None, "query_only", "ON")?;
@@ -177,7 +167,6 @@ impl SqliteConn {
 
     pub(crate) fn open_in_memory() -> Result<Self, StorageError> {
         let conn = Connection::open_in_memory()?;
-
         configure_writer_connection(&conn, false)?;
         run_migrations(&conn)?;
 
@@ -199,7 +188,6 @@ impl SqliteConn {
         if self.db_path.is_none() {
             return;
         }
-
         if let Err(error) = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
             warn!(%error, "sqlite wal_checkpoint(TRUNCATE) failed during shutdown");
         }
@@ -211,21 +199,18 @@ impl SqliteConn {
     ) -> Result<T, StorageError> {
         let id = SAVEPOINT_COUNTER.fetch_add(1, Ordering::Relaxed);
         let name = format!("nmd_sp_{id}");
-
         self.conn.execute_batch(&format!("SAVEPOINT {name};"))?;
 
         match catch_unwind(AssertUnwindSafe(|| f(self))) {
             Ok(Ok(value)) => {
                 self.conn
                     .execute_batch(&format!("RELEASE SAVEPOINT {name};"))?;
-
                 Ok(value)
             }
             Ok(Err(error)) => {
                 let _ = self
                     .conn
                     .execute_batch(&format!("ROLLBACK TO SAVEPOINT {name};"));
-
                 let _ = self
                     .conn
                     .execute_batch(&format!("RELEASE SAVEPOINT {name};"));
@@ -236,11 +221,9 @@ impl SqliteConn {
                 let _ = self
                     .conn
                     .execute_batch(&format!("ROLLBACK TO SAVEPOINT {name};"));
-
                 let _ = self
                     .conn
                     .execute_batch(&format!("RELEASE SAVEPOINT {name};"));
-
                 resume_unwind(payload);
             }
         }
@@ -272,7 +255,6 @@ impl<'conn> DbRead<'conn> {
             .raw()
             .prepare_cached("SELECT COUNT(*) FROM chats WHERE lifecycle != 'archived'")?
             .query_row([], |row| row.get(0))?;
-
         let archived_chat_count: i64 = self
             .raw()
             .prepare_cached("SELECT COUNT(*) FROM chats WHERE lifecycle = 'archived'")?
@@ -282,7 +264,6 @@ impl<'conn> DbRead<'conn> {
             .raw()
             .prepare_cached("SELECT COUNT(*) FROM transcript_items")?
             .query_row([], |row| row.get(0))?;
-
         let deleted_tombstone_count: i64 = self
             .raw()
             .prepare_cached("SELECT COUNT(*) FROM deleted_chats")?
@@ -311,7 +292,6 @@ impl<'conn> DbRead<'conn> {
             .raw()
             .prepare_cached("SELECT COUNT(*) FROM deleted_chats")?
             .query_row([], |row| row.get(0))?;
-
         Ok(i64_to_u64(count))
     }
 }
@@ -334,7 +314,6 @@ impl<'conn> DbWrite<'conn> {
     ) -> Result<T, StorageError> {
         self.conn.savepoint(|conn| {
             let mut tx = DbWrite { conn };
-
             f(&mut tx)
         })
     }
@@ -354,7 +333,6 @@ impl<'conn> DbWrite<'conn> {
     pub fn clear_transcript_cache(&mut self) -> Result<usize, StorageError> {
         let changes = self.transaction(|tx| {
             search::delete_all_search_docs(tx.raw())?;
-
             let deleted = tx
                 .raw()
                 .prepare_cached("DELETE FROM transcript_items")?
@@ -380,9 +358,7 @@ impl<'conn> DbWrite<'conn> {
 
 fn sqlite_sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
     let mut os = db_path.as_os_str().to_os_string();
-
     os.push(suffix);
-
     PathBuf::from(os)
 }
 
@@ -444,7 +420,6 @@ pub(super) fn parse_string_array_json(raw: Option<&str>, context: &str) -> Vec<S
         Ok(items) => items,
         Err(error) => {
             warn!(context, %error, "failed to parse string array JSON");
-
             Vec::new()
         }
     }
@@ -462,7 +437,6 @@ pub(super) fn parse_validated_array_json<T: DeserializeOwned>(
         Ok(values) => values,
         Err(error) => {
             warn!(context, %error, "failed to parse JSON array");
-
             return Vec::new();
         }
     };

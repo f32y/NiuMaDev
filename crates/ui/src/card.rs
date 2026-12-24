@@ -29,7 +29,6 @@ impl InsetCanvas {
     #[inline(never)]
     fn push_child(mut self, child: AnyElement) -> Self {
         self.children.push(child);
-
         self
     }
 }
@@ -92,32 +91,27 @@ impl Card {
 
     pub fn glass(mut self) -> Self {
         self.glass = true;
-
         self
     }
 
     pub fn hairline(mut self) -> Self {
         self.hairline = true;
-
         self
     }
 
     /// Stretches the card vertically (`h_full`) to match sibling cards in equal-height flex rows.
     pub fn fill_height(mut self) -> Self {
         self.fill_height = true;
-
         self
     }
 
     pub fn padding(mut self, padding: f32) -> Self {
         self.padding = padding;
-
         self
     }
 
     pub fn debug_selector(mut self, selector: impl FnOnce() -> String + 'static) -> Self {
         self.debug_selector = Some(Box::new(selector));
-
         self
     }
 
@@ -128,7 +122,6 @@ impl Card {
     #[inline(never)]
     fn push_child(mut self, child: AnyElement) -> Self {
         self.children.push(child);
-
         self
     }
 }
@@ -157,11 +150,9 @@ impl RenderOnce for Card {
         if self.fill_height {
             card = card.h_full();
         }
-
         if let Some(selector) = self.debug_selector {
             card = card.debug_selector(selector);
         }
-
         if self.glass {
             card = card.shadow(theme.shadow_glass.clone());
         }
@@ -172,7 +163,6 @@ impl RenderOnce for Card {
             if self.glass {
                 rim = rim.top_specular(theme.surface_specular_top);
             }
-
             if self.hairline {
                 rim = rim.hairline(theme.surface_hairline);
             }
@@ -224,19 +214,16 @@ impl SurfaceRim {
 
     pub fn top_specular(mut self, color: Hsla) -> Self {
         self.top_specular = Some(color);
-
         self
     }
 
     pub fn bottom_bevel(mut self, color: Hsla) -> Self {
         self.bottom_bevel = Some(color);
-
         self
     }
 
     pub fn hairline(mut self, color: Hsla) -> Self {
         self.hairline = Some(color);
-
         self
     }
 }
@@ -281,7 +268,6 @@ impl RenderOnce for SurfaceRim {
                             point(bounds.left() + px(horizontal_inset), bounds.top() + px(0.5)),
                             size(px(span_width), px(1.0)),
                         );
-
                         window.paint_quad(
                             fill(line_bounds, color).corner_radii(Corners::all(px(0.5))),
                         );
@@ -373,7 +359,6 @@ impl RenderOnce for EdgeFadeMask {
             gpui::linear_color_stop(self.color, 0.0),
             gpui::linear_color_stop(self.color.opacity(0.0), 1.0),
         );
-
         let el = div().bg(gradient);
 
         match self.direction {
@@ -415,7 +400,6 @@ impl Banner {
 
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
-
         self
     }
 
@@ -426,20 +410,17 @@ impl Banner {
     #[inline(never)]
     fn title_inner(mut self, title: SharedString) -> Self {
         self.title = Some(title);
-
         self
     }
 
     pub fn compact(mut self) -> Self {
         self.compact = true;
-
         self
     }
 
     /// Renders as a full-bleed flat strip with a bottom hairline instead of a rounded inset card.
     pub fn flat(mut self) -> Self {
         self.flat = true;
-
         self
     }
 }
@@ -541,7 +522,6 @@ impl Divider {
 
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.center = Some(DividerCenter::Label(label.into()));
-
         self
     }
 
@@ -550,13 +530,11 @@ impl Divider {
             icon: Some((icon, None)),
             label: label.into(),
         });
-
         self
     }
 
     pub fn margin_y(mut self, margin_y: Pixels) -> Self {
         self.margin_y = Some(margin_y);
-
         self
     }
 }
@@ -568,11 +546,9 @@ impl RenderOnce for Divider {
 
         let Some(center) = self.center else {
             let mut line = div().w_full().h(px(1.0)).bg(color).flex_shrink_0();
-
             if let Some(my) = self.margin_y {
                 line = line.my(my);
             }
-
             return line;
         };
 
@@ -648,7 +624,6 @@ impl EmptyState {
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
-
         self
     }
 }

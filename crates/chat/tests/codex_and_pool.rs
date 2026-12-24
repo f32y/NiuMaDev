@@ -158,19 +158,15 @@ impl CodexServerConnector for FakeCodexConnector {
             }
 
             state.spawn_count.fetch_add(1, Ordering::SeqCst);
-
             let (client_stream, server_stream) = duplex(512 * 1024);
             let (client_read, client_write) = split(client_stream);
             let (server_read, server_write) = split(server_stream);
 
             let (crash_tx, crash_rx) = oneshot::channel();
-
             state.controls.lock().push(FakeCodexServerControl {
                 crash_tx: Some(crash_tx),
             });
-
             spawn_fake_codex_server(server_read, server_write, state, crash_rx);
-
             let (transport, incoming_rx) =
                 StdioLineTransport::start(client_read, client_write, transport_config);
 
@@ -193,7 +189,6 @@ fn spawn_fake_codex_server<R, W>(
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
-
     state.server_out_txs.lock().push(out_tx.clone());
 
     let writer_handle = tokio::spawn(async move {
@@ -201,7 +196,6 @@ fn spawn_fake_codex_server<R, W>(
             tokio::select! {
                 _ = &mut crash_rx => {
                     let _ = write_half.shutdown().await;
-
                     break;
                 }
 
@@ -209,15 +203,12 @@ fn spawn_fake_codex_server<R, W>(
                     let Some(line) = maybe_line else {
                         break;
                     };
-
                     if write_half.write_all(line.as_bytes()).await.is_err() {
                         break;
                     }
-
                     if write_half.write_all(b"\n").await.is_err() {
                         break;
                     }
-
                     if write_half.flush().await.is_err() {
                         break;
                     }
@@ -236,7 +227,6 @@ fn spawn_fake_codex_server<R, W>(
             let Ok(bytes) = reader.read_line(&mut line).await else {
                 break;
             };
-
             if bytes == 0 {
                 break;
             }
@@ -246,7 +236,6 @@ fn spawn_fake_codex_server<R, W>(
             if trimmed.is_empty() {
                 continue;
             }
-
             let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
                 continue;
             };
@@ -256,7 +245,6 @@ fn spawn_fake_codex_server<R, W>(
             {
                 let key = id_val.to_string();
                 let payload = msg.get("result").cloned().unwrap_or(Value::Null);
-
                 state
                     .server_replies
                     .lock()
@@ -347,13 +335,11 @@ fn spawn_fake_codex_server<R, W>(
                             .lock()
                             .clone()
                             .unwrap_or_else(|| json!({ "data": [] }));
-
                         send_rpc_ok(&out_tx, req_id, payload);
                     }
                 }
                 "thread/start" => {
                     state.thread_start_params.lock().push(params.clone());
-
                     let num = state.next_thread_num.fetch_add(1, Ordering::SeqCst);
                     let thread_id = format!("thread-{num}");
 
@@ -429,7 +415,6 @@ fn spawn_fake_codex_server<R, W>(
                 }
                 "thread/fork" => {
                     state.thread_fork_params.lock().push(params.clone());
-
                     let num = state.next_thread_num.fetch_add(1, Ordering::SeqCst);
                     let thread_id = format!("thread-fork-{num}");
 
@@ -488,7 +473,6 @@ fn spawn_fake_codex_server<R, W>(
 
                     let num_turns =
                         params.get("numTurns").and_then(Value::as_u64).unwrap_or(0) as usize;
-
                     state.rollback_requests.lock().push((thread_id, num_turns));
 
                     if let Some(req_id) = id {
@@ -522,13 +506,11 @@ fn spawn_fake_codex_server<R, W>(
                         && requested_model == rejected_model.as_deref()
                     {
                         *state.reject_next_settings_model.lock() = None;
-
                         if let Some(req_id) = id {
                             send_rpc_err(&out_tx, req_id, -32602, "Rejected model update");
                         }
                     } else {
                         state.settings_updates.lock().push(params);
-
                         if let Some(req_id) = id {
                             send_rpc_ok(&out_tx, req_id, json!({}));
                         }
@@ -567,7 +549,6 @@ fn spawn_fake_codex_server<R, W>(
                             if state.delay_steer_ack.load(Ordering::Relaxed) {
                                 // Let the turn/completed notification overtake the RPC response.
                                 let out_tx = out_tx.clone();
-
                                 tokio::spawn(async move {
                                     sleep(Duration::from_millis(150)).await;
                                     send_rpc_ok(&out_tx, req_id, reply);
@@ -599,7 +580,6 @@ fn spawn_fake_codex_server<R, W>(
                     if let Some(waiter) = state.turn_interrupt_waiters.lock().remove(&turn_id) {
                         let _ = waiter.send(());
                     }
-
                     if let Some(req_id) = id {
                         send_rpc_ok(&out_tx, req_id, json!({}));
                     }
@@ -616,7 +596,6 @@ fn spawn_fake_codex_server<R, W>(
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
-
                     state.thread_name_sets.lock().push((tid, name));
 
                     if let Some(req_id) = id {
@@ -629,7 +608,6 @@ fn spawn_fake_codex_server<R, W>(
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
-
                     state.unsubscribed_threads.lock().push(tid);
 
                     if let Some(req_id) = id {
@@ -641,7 +619,6 @@ fn spawn_fake_codex_server<R, W>(
                         .get("turnTrigger")
                         .and_then(Value::as_str)
                         .map(str::to_string);
-
                     state.turn_start_params.lock().push(params.clone());
 
                     if let Some(input) = params.get("input") {
@@ -669,7 +646,6 @@ fn spawn_fake_codex_server<R, W>(
                     // Register interrupt waiter synchronously before replying to turn/start so
                     // an immediate turn/interrupt cannot race ahead of turn execution.
                     let (interrupt_tx, interrupt_rx) = oneshot::channel();
-
                     state
                         .turn_interrupt_waiters
                         .lock()
@@ -998,7 +974,6 @@ async fn run_fake_turn(
                 }),
             )
             .await;
-
             assert_eq!(cmd_reply["decision"], json!("acceptForSession"));
 
             let file_reply = request_from_client(
@@ -1013,7 +988,6 @@ async fn run_fake_turn(
                 }),
             )
             .await;
-
             assert_eq!(file_reply["decision"], json!("accept"));
 
             let perm_reply = request_from_client(
@@ -1029,7 +1003,6 @@ async fn run_fake_turn(
                 }),
             )
             .await;
-
             assert_eq!(perm_reply["scope"], json!("session"));
             assert_eq!(perm_reply["permissions"], json!({ "network": ["docs.rs"] }));
 
@@ -1053,7 +1026,6 @@ async fn run_fake_turn(
                 }),
             )
             .await;
-
             assert_eq!(input_reply["answers"]["env"]["answers"], json!(["staging"]));
 
             let url_reply = request_from_client(
@@ -1070,7 +1042,6 @@ async fn run_fake_turn(
                 }),
             )
             .await;
-
             assert_eq!(url_reply["action"], json!("accept"));
 
             // Also verify serverRequest/resolved cancels a pending request without waiting for reply.
@@ -1158,7 +1129,6 @@ async fn run_fake_turn(
         }
         "async_question_mid_turn" => {
             let (steer_tx, steer_rx) = oneshot::channel();
-
             state
                 .turn_steer_waiters
                 .lock()
@@ -1278,7 +1248,6 @@ async fn run_fake_turn(
                 }),
             )
             .await;
-
             assert_eq!(reply, json!({ "answers": {} }));
 
             send_rpc_notification(
@@ -1302,7 +1271,6 @@ async fn run_fake_turn(
         }
         "steerable_turn" => {
             let (steer_tx, steer_rx) = oneshot::channel();
-
             state
                 .turn_steer_waiters
                 .lock()
@@ -1386,9 +1354,7 @@ async fn request_from_client(
 ) -> Value {
     let key = id.to_string();
     let (tx, rx) = oneshot::channel();
-
     state.reply_waiters.lock().insert(key, tx);
-
     send_rpc_server_request(out_tx, id, method, params);
 
     timeout(Duration::from_secs(5), rx)
@@ -1404,7 +1370,6 @@ fn send_rpc_ok(out_tx: &mpsc::UnboundedSender<String>, id: Value, result: Value)
         "result": result,
     })
     .to_string();
-
     let _ = out_tx.send(line);
 }
 
@@ -1415,7 +1380,6 @@ fn send_rpc_err(out_tx: &mpsc::UnboundedSender<String>, id: Value, code: i32, me
         "error": { "code": code, "message": message },
     })
     .to_string();
-
     let _ = out_tx.send(line);
 }
 
@@ -1426,7 +1390,6 @@ fn send_rpc_notification(out_tx: &mpsc::UnboundedSender<String>, method: &str, p
         "params": params,
     })
     .to_string();
-
     let _ = out_tx.send(line);
 }
 
@@ -1443,7 +1406,6 @@ fn send_rpc_server_request(
         "params": params,
     })
     .to_string();
-
     let _ = out_tx.send(line);
 }
 
@@ -1486,14 +1448,11 @@ async fn setup_codex_runtime(
     Arc<ChatRuntime>,
 ) {
     let connector = Arc::new(FakeCodexConnector { state });
-
     let pool =
         CodexProcessPool::with_options(connector, idle_shutdown, StdioTransportConfig::default());
-
     let factory = Arc::new(DefaultAgentClientFactory::with_codex_pool(Arc::clone(
         &pool,
     )));
-
     let provider = make_codex_provider("codex", "", true, Vec::new());
 
     let env = common::start_runtime_env(
@@ -1505,19 +1464,15 @@ async fn setup_codex_runtime(
         5,
     )
     .await;
-
     let cwd = env.workspace_dir.to_string_lossy().to_string();
-
     (env.temp, env.workspace_id, cwd, pool, env.runtime)
 }
 
 #[tokio::test]
 async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads() {
     let state = FakeCodexState::new(Duration::from_millis(35));
-
     let (_dir, workspace_id, cwd, pool, runtime) =
         setup_codex_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
-
     let provider = make_codex_provider("codex", "/tmp/codex-home", true, Vec::new());
 
     let (r1, r2, r3) = tokio::join!(
@@ -1549,15 +1504,14 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
             bot_session: None,
         }),
     );
-
     let chat_a = r1.expect("chat A");
+
     let chat_b = r2.expect("chat B");
     let chat_c = r3.expect("chat C");
 
     assert_eq!(state.spawn_count.load(Ordering::SeqCst), 1);
     assert_eq!(state.initialize_count.load(Ordering::SeqCst), 1);
     assert_eq!(pool.pool_size(), 1);
-
     let (snap_a, _) = chat_a.attach(None);
 
     assert!(
@@ -1605,7 +1559,6 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
     wait_for_phase(&chat_a, ChatPhase::Ready, Duration::from_secs(5)).await;
     wait_for_turns(&chat_b, 1, Duration::from_secs(5)).await;
     wait_for_phase(&chat_b, ChatPhase::Ready, Duration::from_secs(5)).await;
-
     let (final_a, _) = chat_a.attach(None);
     let (final_b, _) = chat_b.attach(None);
 
@@ -1617,7 +1570,6 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
             _ => None,
         })
         .collect();
-
     assert_eq!(assistant_a, "Thread A complete.");
 
     let thought_a: String = final_a
@@ -1628,7 +1580,6 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
             _ => None,
         })
         .collect();
-
     assert_eq!(thought_a, "Inspecting repository layout");
 
     assert!(final_a.items.iter().any(|item| match item {
@@ -1695,7 +1646,6 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
             _ => None,
         })
         .collect();
-
     assert!(assistant_b.contains("only_for_b"));
     assert!(!assistant_b.contains("Thread A"));
     assert!(final_b.slots.plan.is_empty());
@@ -1714,16 +1664,13 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
 
     let shared = pool.acquire(key);
     let (probe_client, _probe_rx) = CodexClient::new(shared);
-
     probe_client.initialize().await.expect("probe init");
 
     let listed = probe_client
         .list_chats(Some(cwd.clone()))
         .await
         .expect("list threads");
-
     assert_eq!(listed.len(), 3);
-
     probe_client.close().await;
 
     let forked = runtime
@@ -1736,9 +1683,7 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
         })
         .await
         .expect("fork chat");
-
     assert_ne!(forked.chat_id(), chat_a.chat_id());
-
     runtime.hibernate_chat(&chat_c.chat_id()).await;
 
     let resumed = runtime
@@ -1751,7 +1696,6 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
         })
         .await
         .expect("resume chat");
-
     assert_eq!(resumed.chat_id(), chat_c.chat_id());
     assert_eq!(state.spawn_count.load(Ordering::SeqCst), 1);
 
@@ -1761,10 +1705,8 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
 #[tokio::test]
 async fn codex_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
     let state = FakeCodexState::new(Duration::ZERO);
-
     let (_dir, workspace_id, cwd, pool, runtime) =
         setup_codex_runtime(Arc::clone(&state), Duration::from_millis(90)).await;
-
     let provider = make_codex_provider("codex", "/tmp/codex-idle", true, Vec::new());
 
     let chat_a = runtime
@@ -1803,7 +1745,6 @@ async fn codex_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
         unset_env: Vec::new(),
         debug_log: false,
     };
-
     let shared_server = pool.acquire(key);
 
     assert_eq!(state.spawn_count.load(Ordering::SeqCst), 1);
@@ -1811,7 +1752,6 @@ async fn codex_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
 
     // Closing Chat A must NOT terminate the shared server or disrupt Chat B.
     runtime.close_chat(&chat_a.chat_id()).await;
-
     assert_eq!(shared_server.active_subscriber_count(), 1);
     assert!(shared_server.is_running());
 
@@ -1826,14 +1766,11 @@ async fn codex_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
 
     wait_for_turns(&chat_b, 1, Duration::from_secs(5)).await;
     wait_for_phase(&chat_b, ChatPhase::Ready, Duration::from_secs(5)).await;
-
     assert_eq!(state.spawn_count.load(Ordering::SeqCst), 1);
 
     // Closing the last subscriber triggers idle teardown after 90ms.
     runtime.close_chat(&chat_b.chat_id()).await;
-
     assert_eq!(shared_server.active_subscriber_count(), 0);
-
     let deadline = Instant::now() + Duration::from_secs(2);
 
     while shared_server.is_running() && Instant::now() < deadline {
@@ -1864,7 +1801,6 @@ async fn codex_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
 
     // Simulating unexpected EOF disconnects attached chats and lets new chats reconnect cleanly.
     state.trigger_latest_crash();
-
     wait_for_phase(&chat_c, ChatPhase::Error, Duration::from_secs(5)).await;
 
     let chat_d = runtime
@@ -1893,19 +1829,15 @@ async fn codex_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
 
     wait_for_turns(&chat_d, 1, Duration::from_secs(5)).await;
     wait_for_phase(&chat_d, ChatPhase::Ready, Duration::from_secs(5)).await;
-
     runtime.shutdown().await;
-
     assert!(!shared_server.is_running());
 }
 
 #[tokio::test]
 async fn codex_approvals_user_input_elicitation_cancel_and_auth_error() {
     let state = FakeCodexState::new(Duration::ZERO);
-
     let (_dir, workspace_id, cwd, _pool, runtime) =
         setup_codex_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
-
     let provider = make_codex_provider("codex", "/tmp/codex-interactive", true, Vec::new());
 
     let chat = runtime
@@ -1920,7 +1852,6 @@ async fn codex_approvals_user_input_elicitation_cancel_and_auth_error() {
         })
         .await
         .expect("create chat");
-
     let chat_id = chat.chat_id();
 
     runtime
@@ -1973,11 +1904,8 @@ async fn codex_approvals_user_input_elicitation_cancel_and_auth_error() {
 
     // 4. Tool user input question
     let q_id = wait_for_question(&chat).await;
-
     let mut answers = BTreeMap::new();
-
     answers.insert("env".to_string(), json!("staging"));
-
     runtime
         .respond_question(&chat_id, &q_id, QuestionDecision::Accepted { answers })
         .await
@@ -1985,11 +1913,9 @@ async fn codex_approvals_user_input_elicitation_cancel_and_auth_error() {
 
     // 5. MCP URL elicitation
     let url_id = wait_for_url(&chat).await;
-
     runtime
         .respond_url(&chat_id, &url_id, UrlDecision::Accepted)
         .expect("reply url elicitation");
-
     wait_for_turns(&chat, 1, Duration::from_secs(5)).await;
     wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
 
@@ -2000,12 +1926,10 @@ async fn codex_approvals_user_input_elicitation_cancel_and_auth_error() {
     runtime
         .submit_prompt(&chat_id, "slow_turn".to_string(), Vec::new(), Vec::new())
         .expect("submit slow turn");
-
     let wait_deadline = Instant::now() + Duration::from_secs(3);
 
     while Instant::now() < wait_deadline {
         let (snap, _) = chat.attach(None);
-
         let has_delta = snap.items.iter().any(|item| match item {
             TranscriptItem::AssistantMessage(msg) => msg.text.contains("Working on long"),
             _ => false,
@@ -2028,12 +1952,9 @@ async fn codex_approvals_user_input_elicitation_cancel_and_auth_error() {
         .expect("queue followup");
 
     runtime.cancel_turn(&chat_id).await.expect("cancel turn");
-
     wait_for_turns(&chat, 2, Duration::from_secs(5)).await;
     wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
-
     assert_eq!(state.interrupts.lock().len(), 1);
-
     let (after_cancel, _) = chat.attach(None);
 
     assert_eq!(
@@ -2057,19 +1978,15 @@ async fn codex_approvals_user_input_elicitation_cancel_and_auth_error() {
     runtime
         .submit_prompt(&chat_id, "auth_fail".to_string(), Vec::new(), Vec::new())
         .expect("submit auth fail");
-
     wait_for_phase(&chat, ChatPhase::AuthRequired, Duration::from_secs(5)).await;
-
     runtime.shutdown().await;
 }
 
 #[tokio::test]
 async fn codex_config_mutations_serialized_and_pool_key_isolation() {
     let state = FakeCodexState::new(Duration::ZERO);
-
     let (_dir, workspace_id, cwd, pool, runtime) =
         setup_codex_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
-
     let provider_restricted =
         make_codex_provider("codex-a", "/tmp/codex-home-a", false, Vec::new());
 
@@ -2092,7 +2009,6 @@ async fn codex_config_mutations_serialized_and_pool_key_isolation() {
         .upsert_provider(&provider_restricted)
         .await
         .expect("seed codex-a");
-
     runtime
         .upsert_provider(&provider_other_home)
         .await
@@ -2126,7 +2042,6 @@ async fn codex_config_mutations_serialized_and_pool_key_isolation() {
 
     assert_eq!(pool.pool_size(), 2);
     assert_eq!(state.spawn_count.load(Ordering::SeqCst), 2);
-
     let chat_a_id = chat_a.chat_id();
 
     // Bypass mode is enabled by default even for legacy configs with allow_bypass_permissions = false.
@@ -2147,12 +2062,10 @@ async fn codex_config_mutations_serialized_and_pool_key_isolation() {
         .set_mode(&chat_a_id, "plan".to_string())
         .await
         .expect("set plan mode");
-
     runtime
         .set_config_option(&chat_a_id, "model".to_string(), "gpt-5.3-mini".to_string())
         .await
         .expect("set model");
-
     runtime
         .set_config_option(&chat_a_id, "thought_level".to_string(), "high".to_string())
         .await
@@ -2160,14 +2073,11 @@ async fn codex_config_mutations_serialized_and_pool_key_isolation() {
 
     // Failed server model update must not corrupt committed local model state.
     *state.reject_next_settings_model.lock() = Some("gpt-5.4-codex".to_string());
-
     let reject_err = runtime
         .set_config_option(&chat_a_id, "model".to_string(), "gpt-5.4-codex".to_string())
         .await
         .expect_err("rejected model must fail");
-
     assert_eq!(reject_err.code(), DomainErrorCode::InvalidRequest);
-
     let (snap, _) = chat_a.attach(None);
 
     assert!(
@@ -2185,7 +2095,6 @@ async fn codex_config_mutations_serialized_and_pool_key_isolation() {
     assert_ne!(chat_a.chat_id(), chat_b.chat_id());
 
     runtime.shutdown().await;
-
     assert_eq!(pool.pool_size(), 0);
 }
 
@@ -2193,7 +2102,6 @@ async fn codex_config_mutations_serialized_and_pool_key_isolation() {
 async fn json_rpc_queued_cancel_timeout_and_error_codes() {
     let (client_stream, peer_stream) = duplex(1024);
     let (client_read, client_write) = split(client_stream);
-
     let (peer_read, mut peer_write) = split(peer_stream);
 
     let transport_config = StdioTransportConfig {
@@ -2201,34 +2109,27 @@ async fn json_rpc_queued_cancel_timeout_and_error_codes() {
         max_write_queue_items: 16,
         read_channel_capacity: 16,
     };
-
     let (transport, incoming_rx) =
         StdioLineTransport::start(client_read, client_write, transport_config);
-
     let (rpc, _events) = JsonRpcClient::start(transport, incoming_rx);
 
     // 1. Oversized single request fails locally without closing the shared JSON-RPC client.
     let huge = "x".repeat(4096);
-
     let oversized_err = rpc
         .request("echo", json!({ "data": huge }), DEFAULT_JSON_RPC_TIMEOUT)
         .await
         .expect_err("oversized payload must fail");
-
     assert_eq!(oversized_err.code(), DomainErrorCode::InvalidRequest);
     assert!(!rpc.is_closed());
 
     // 2. Fill the tiny duplex pipe buffer so a subsequent enqueue stays queued and can be cancelled.
     let filler = "a".repeat(800);
-
     let _fill_1 = rpc
         .enqueue_request("slow_fill", json!({ "p": filler }), Duration::from_secs(5))
         .expect("fill 1");
-
     let _fill_2 = rpc
         .enqueue_request("slow_fill", json!({ "p": filler }), Duration::from_secs(5))
         .expect("fill 2");
-
     let _fill_3 = rpc
         .enqueue_request("slow_fill", json!({ "p": filler }), Duration::from_secs(5))
         .expect("fill 3");
@@ -2240,16 +2141,13 @@ async fn json_rpc_queued_cancel_timeout_and_error_codes() {
             Duration::from_secs(5),
         )
         .expect("enqueue cancellable");
-
     let outcome = cancellable.cancel_token.cancel();
-
     assert_eq!(outcome, WriteCancelOutcome::RemovedFromQueue);
 
     let cancel_err = cancellable
         .response
         .await
         .expect_err("cancelled call must return error");
-
     assert_eq!(cancel_err.code(), DomainErrorCode::InvalidRequest);
 
     // Now start reading peer stream and respond selectively.
@@ -2266,11 +2164,9 @@ async fn json_rpc_queued_cancel_timeout_and_error_codes() {
             let Ok(bytes) = reader.read_line(&mut line).await else {
                 break;
             };
-
             if bytes == 0 {
                 break;
             }
-
             let Ok(msg) = serde_json::from_str::<Value>(line.trim()) else {
                 continue;
             };
@@ -2282,7 +2178,6 @@ async fn json_rpc_queued_cancel_timeout_and_error_codes() {
                 .to_string();
 
             let id = msg.get("id").cloned().unwrap_or(Value::Null);
-
             seen_clone.lock().push(method.clone());
 
             let reply = match method.as_str() {
@@ -2313,7 +2208,6 @@ async fn json_rpc_queued_cancel_timeout_and_error_codes() {
         .request("hang_once", json!({}), Duration::from_millis(50))
         .await
         .expect_err("hang_once must time out");
-
     assert_eq!(timeout_err.code(), DomainErrorCode::Internal);
     assert!(!rpc.is_closed());
 
@@ -2322,14 +2216,11 @@ async fn json_rpc_queued_cancel_timeout_and_error_codes() {
         .request("missing_method", json!({}), DEFAULT_JSON_RPC_TIMEOUT)
         .await
         .expect_err("missing_method must fail");
-
     assert_eq!(unsupported_err.code(), DomainErrorCode::Unsupported);
-
     let invalid_err = rpc
         .request("bad_params", json!({}), DEFAULT_JSON_RPC_TIMEOUT)
         .await
         .expect_err("bad_params must fail");
-
     assert_eq!(invalid_err.code(), DomainErrorCode::InvalidRequest);
 
     // 5. Healthy request succeeds and cancelled method was never transmitted.
@@ -2337,10 +2228,8 @@ async fn json_rpc_queued_cancel_timeout_and_error_codes() {
         .request("ping", json!({}), DEFAULT_JSON_RPC_TIMEOUT)
         .await
         .expect("ping must succeed");
-
     assert_eq!(ok["pong"], json!(true));
     assert!(!seen_methods.lock().iter().any(|m| m == "never_sent"));
-
     rpc.close().await;
     peer_task.abort();
 }
@@ -2348,7 +2237,6 @@ async fn json_rpc_queued_cancel_timeout_and_error_codes() {
 #[tokio::test]
 async fn codex_oversized_prompt_and_missing_resume_isolate_shared_server() {
     let state = FakeCodexState::new(Duration::ZERO);
-
     let connector = Arc::new(FakeCodexConnector {
         state: Arc::clone(&state),
     });
@@ -2385,7 +2273,6 @@ async fn codex_oversized_prompt_and_missing_resume_isolate_shared_server() {
         .start_chat("/tmp/ws".to_string(), Vec::new(), Vec::new())
         .await
         .expect("start A");
-
     let start_b = client_b
         .start_chat("/tmp/ws".to_string(), Vec::new(), Vec::new())
         .await
@@ -2403,7 +2290,6 @@ async fn codex_oversized_prompt_and_missing_resume_isolate_shared_server() {
         .send_prompt(start_a.external_chat_id.clone(), huge_prompt)
         .await
         .expect_err("oversized prompt should fail");
-
     assert_eq!(err.code(), DomainErrorCode::InvalidRequest);
     assert!(server.is_running());
 
@@ -2417,7 +2303,6 @@ async fn codex_oversized_prompt_and_missing_resume_isolate_shared_server() {
         )
         .await
         .expect_err("missing thread should return not found");
-
     assert_eq!(missing_err.code(), DomainErrorCode::NotFound);
     assert!(server.is_running());
 
@@ -2433,7 +2318,6 @@ async fn codex_oversized_prompt_and_missing_resume_isolate_shared_server() {
         .send_prompt(start_b.external_chat_id.clone(), ok_prompt)
         .await
         .expect("client B turn must succeed");
-
     assert_eq!(outcome.stop_reason, PromptStopReason::EndTurn);
     assert_eq!(state.spawn_count.load(Ordering::SeqCst), 1);
 
@@ -2455,10 +2339,9 @@ async fn codex_oversized_prompt_and_missing_resume_isolate_shared_server() {
             "high".to_string(),
         ),
     );
-
     m_res.expect("mode ok");
-    mod_res.expect("model ok");
 
+    mod_res.expect("model ok");
     let final_opts = eff_res.expect("effort ok");
 
     assert!(
@@ -2485,10 +2368,8 @@ async fn codex_oversized_prompt_and_missing_resume_isolate_shared_server() {
 #[tokio::test]
 async fn codex_native_rewind_uses_thread_revert_and_falls_back_to_rollback() {
     let state = FakeCodexState::new(Duration::ZERO);
-
     let (_dir, workspace_id, cwd, _pool, runtime) =
         setup_codex_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
-
     let provider = make_codex_provider("codex", "/tmp/codex-home", true, Vec::new());
 
     let chat = runtime
@@ -2503,17 +2384,14 @@ async fn codex_native_rewind_uses_thread_revert_and_falls_back_to_rollback() {
         })
         .await
         .expect("create codex chat");
-
     let chat_id = chat.chat_id();
     let thread_id = chat.external_chat_id();
 
     let (snap0, _) = chat.attach(None);
-
     let caps = snap0
         .slots
         .rewind_capabilities
         .expect("Codex rewind capabilities exposed");
-
     assert!(caps.conversation);
     assert!(!caps.files);
 
@@ -2521,7 +2399,6 @@ async fn codex_native_rewind_uses_thread_revert_and_falls_back_to_rollback() {
         runtime
             .submit_prompt(&chat_id, prompt.to_string(), Vec::new(), Vec::new())
             .expect("submit codex prompt");
-
         wait_for_turns(&chat, turns, Duration::from_secs(5)).await;
         wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
     }
@@ -2537,7 +2414,6 @@ async fn codex_native_rewind_uses_thread_revert_and_falls_back_to_rollback() {
             allow_html_file_read: false,
         })
         .await;
-
     assert!(files_err.is_err());
 
     // Modern Codex server uses thread/revert with beforeTurnId.
@@ -2576,7 +2452,6 @@ async fn codex_native_rewind_uses_thread_revert_and_falls_back_to_rollback() {
 
     wait_for_turns(&chat, 2, Duration::from_secs(5)).await;
     wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
-
     *state.reject_thread_revert.lock() = true;
 
     let fallback = runtime
@@ -2600,7 +2475,6 @@ async fn codex_native_rewind_uses_thread_revert_and_falls_back_to_rollback() {
         vec![(thread_id.as_str().to_string(), 1)]
     );
     assert!(chat.attach(None).0.items.iter().all(|item| item.turn() < 2));
-
     runtime.shutdown().await;
 }
 
@@ -2624,10 +2498,8 @@ async fn codex_unauthenticated_fails_fast_recovers_after_login_and_settles_error
 
             Box::pin(async move {
                 spawn_count.fetch_add(1, Ordering::SeqCst);
-
                 let (client_stream, server_stream) = duplex(128 * 1024);
                 let (client_read, client_write) = split(client_stream);
-
                 let (server_read, mut server_write) = split(server_stream);
 
                 tokio::spawn(async move {
@@ -2640,7 +2512,6 @@ async fn codex_unauthenticated_fails_fast_recovers_after_login_and_settles_error
 
                         let method = value.get("method").and_then(Value::as_str).unwrap_or("");
                         let id = value.get("id").cloned();
-
                         let mut outgoing = Vec::new();
 
                         match method {
@@ -2751,7 +2622,6 @@ async fn codex_unauthenticated_fails_fast_recovers_after_login_and_settles_error
 
                         for payload in outgoing {
                             let encoded = format!("{payload}\n");
-
                             if server_write.write_all(encoded.as_bytes()).await.is_err() {
                                 return;
                             }
@@ -2780,7 +2650,6 @@ async fn codex_unauthenticated_fails_fast_recovers_after_login_and_settles_error
         signed_in: Arc::clone(&signed_in),
         emit_error_without_completed: Arc::clone(&emit_error),
     });
-
     let pool = CodexProcessPool::new(connector);
 
     let key = CodexPoolKey {
@@ -2797,22 +2666,17 @@ async fn codex_unauthenticated_fails_fast_recovers_after_login_and_settles_error
     // 1. Unauthenticated initialize must fail fast with AuthRequired instead of hanging on turn/start.
     let server = pool.acquire(key.clone());
     let (client_1, _events_1) = CodexClient::new(Arc::clone(&server));
-
     let init_err = timeout(Duration::from_secs(3), client_1.initialize())
         .await
         .expect("unauthenticated initialize must not hang")
         .expect_err("unauthenticated initialize must return AuthRequired");
-
     assert_eq!(init_err.code(), DomainErrorCode::AuthRequired);
     assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
-
     client_1.close().await;
 
     // 2. After running `codex login`, the next initialize spawns a fresh server and succeeds.
     signed_in.store(true, Ordering::SeqCst);
-
     let (client_2, _events_2) = CodexClient::new(pool.acquire(key));
-
     timeout(Duration::from_secs(3), client_2.initialize())
         .await
         .expect("signed-in initialize must finish quickly")
@@ -2845,7 +2709,6 @@ async fn codex_unauthenticated_fails_fast_recovers_after_login_and_settles_error
     .await
     .expect("fatal error notification must settle turn instead of hanging")
     .expect_err("error notification must fail turn");
-
     assert_eq!(turn_err.code(), DomainErrorCode::AuthRequired);
     assert_eq!(turn_err.user_message(), "401 Unauthorized: token expired");
 
@@ -2882,7 +2745,6 @@ async fn codex_client_fetches_workspace_skills_and_attaches_skill_inputs() {
     let connector = Arc::new(FakeCodexConnector {
         state: Arc::clone(&state),
     });
-
     let pool = CodexProcessPool::new(connector);
 
     let key = CodexPoolKey {
@@ -2898,14 +2760,12 @@ async fn codex_client_fetches_workspace_skills_and_attaches_skill_inputs() {
 
     let server = pool.acquire(key);
     let (client, _events) = CodexClient::new(server);
-
     client.initialize().await.expect("initialize codex");
 
     let started = client
         .start_chat("/repo".to_string(), Vec::new(), Vec::new())
         .await
         .expect("start codex chat");
-
     assert_eq!(started.commands.len(), 1);
     assert_eq!(started.commands[0].name, "review-pr");
     assert_eq!(started.commands[0].description, "Review pull request");
@@ -2927,22 +2787,17 @@ async fn codex_client_fetches_workspace_skills_and_attaches_skill_inputs() {
         )
         .await
         .expect("send codex prompt with skill");
-
     assert_eq!(outcome.stop_reason, PromptStopReason::EndTurn);
 
     let recorded = state.turn_inputs.lock().clone();
-
     assert_eq!(recorded.len(), 1);
-
     let items = recorded[0].as_array().expect("turn input array");
-
     assert_eq!(items.len(), 2);
     assert_eq!(items[0]["type"], "text");
     assert_eq!(items[0]["text"], "Please run $review-pr on this diff");
     assert_eq!(items[1]["type"], "skill");
     assert_eq!(items[1]["name"], "review-pr");
     assert_eq!(items[1]["path"], "/repo/.codex/skills/review-pr/SKILL.md");
-
     client.close().await;
     pool.shutdown().await;
 }
@@ -2950,11 +2805,9 @@ async fn codex_client_fetches_workspace_skills_and_attaches_skill_inputs() {
 #[tokio::test]
 async fn codex_thread_start_nests_mcp_servers_inside_config() {
     let state = FakeCodexState::new(Duration::ZERO);
-
     let connector = Arc::new(FakeCodexConnector {
         state: Arc::clone(&state),
     });
-
     let pool = CodexProcessPool::new(connector);
 
     let key = CodexPoolKey {
@@ -2970,7 +2823,6 @@ async fn codex_thread_start_nests_mcp_servers_inside_config() {
 
     let server = pool.acquire(key);
     let (client, _events) = CodexClient::new(server);
-
     client.initialize().await.expect("initialize codex");
 
     let mcp_servers = vec![McpServerConfig {
@@ -2992,9 +2844,7 @@ async fn codex_thread_start_nests_mcp_servers_inside_config() {
         .start_chat("/repo".to_string(), Vec::new(), mcp_servers)
         .await
         .expect("start codex chat with MCP");
-
     let recorded = state.thread_start_params.lock().clone();
-
     assert_eq!(recorded.len(), 1);
     assert!(recorded[0].get("mcpServers").is_none());
     assert_eq!(recorded[0]["config"]["thread_unload_delay_secs"], json!(0));
@@ -3015,17 +2865,13 @@ async fn codex_forwards_workspace_additional_dirs_to_thread_and_sandbox_policy()
     let extra_b = dir.path().join("shared-b").to_string_lossy().to_string();
 
     let state = FakeCodexState::new(Duration::ZERO);
-
     let connector = Arc::new(FakeCodexConnector {
         state: Arc::clone(&state),
     });
-
     let pool = Arc::new(CodexProcessPool::new(connector));
-
     let factory = Arc::new(DefaultAgentClientFactory::with_codex_pool(Arc::clone(
         &pool,
     )));
-
     let db = Database::open(dir.path().join("runtime.db")).expect("open sqlite");
 
     let ws_seed = WorkspaceConfig {
@@ -3051,30 +2897,24 @@ async fn codex_forwards_workspace_additional_dirs_to_thread_and_sandbox_policy()
 
     db.write(move |db| {
         db.upsert_provider(&make_codex_provider("codex", "", true, Vec::new()), 1)?;
-
         db.upsert_workspace(&ws_seed, None)
     })
     .await
     .expect("seed codex dirs");
 
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("open blobs"));
-
     let html_renders =
         Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("open html renders"));
-
     let mut config = ChatRuntimeConfig::new(db, blobs, html_renders);
-
     config.coalesce_ms = 5;
     config.client_factory = Some(factory);
 
     let runtime = ChatRuntime::start(config).await.expect("start runtime");
     let provider = make_codex_provider("codex-dirs", "", true, Vec::new());
-
     runtime
         .upsert_provider(&provider)
         .await
         .expect("seed provider");
-
     let expected_roots = json!([root, extra_a, extra_b]);
 
     let chat = runtime
@@ -3094,7 +2934,6 @@ async fn codex_forwards_workspace_additional_dirs_to_thread_and_sandbox_policy()
         state.thread_start_params.lock()[0]["runtimeWorkspaceRoots"],
         expected_roots
     );
-
     chat.submit_prompt("hello".to_string(), Vec::new(), Vec::new())
         .expect("submit codex prompt");
 
@@ -3121,11 +2960,9 @@ async fn codex_forwards_workspace_additional_dirs_to_thread_and_sandbox_policy()
         state.turn_start_params.lock()[0]["sandboxPolicy"]["writableRoots"],
         expected_roots
     );
-
     chat.set_mode("ask".to_string())
         .await
         .expect("switch codex mode");
-
     assert_eq!(
         state.settings_updates.lock().last().unwrap()["sandboxPolicy"]["writableRoots"],
         expected_roots
@@ -3146,9 +2983,7 @@ async fn codex_forwards_workspace_additional_dirs_to_thread_and_sandbox_policy()
         state.thread_fork_params.lock()[0]["runtimeWorkspaceRoots"],
         expected_roots
     );
-
     let chat_id = chat.chat_id();
-
     runtime.hibernate_chat(&chat_id).await;
 
     let _resumed = runtime
@@ -3166,7 +3001,6 @@ async fn codex_forwards_workspace_additional_dirs_to_thread_and_sandbox_policy()
         state.thread_resume_params.lock()[0]["runtimeWorkspaceRoots"],
         expected_roots
     );
-
     runtime.shutdown().await;
 }
 
@@ -3176,17 +3010,13 @@ async fn codex_sticky_thought_level_persists_across_switches_chats_and_invalidat
     let root = dir.path().to_string_lossy().to_string();
 
     let state = FakeCodexState::new(Duration::ZERO);
-
     let connector = Arc::new(FakeCodexConnector {
         state: Arc::clone(&state),
     });
-
     let pool = Arc::new(CodexProcessPool::new(connector));
-
     let factory = Arc::new(DefaultAgentClientFactory::with_codex_pool(Arc::clone(
         &pool,
     )));
-
     let db = Database::open(dir.path().join("runtime.db")).expect("open sqlite");
 
     let ws_seed = WorkspaceConfig {
@@ -3206,26 +3036,19 @@ async fn codex_sticky_thought_level_persists_across_switches_chats_and_invalidat
 
     db.write(move |db| {
         db.upsert_provider(&make_codex_provider("codex", "", true, Vec::new()), 1)?;
-
         db.upsert_workspace(&ws_seed, None)
     })
     .await
     .expect("seed sticky test");
 
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("open blobs"));
-
     let html_renders =
         Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("open html renders"));
-
     let mut config = ChatRuntimeConfig::new(db, blobs, html_renders);
-
     config.coalesce_ms = 5;
     config.client_factory = Some(factory);
-
     let runtime = ChatRuntime::start(config).await.expect("start runtime");
-
     let mut provider = make_codex_provider("codex-sticky", "", true, Vec::new());
-
     runtime
         .save_provider(&provider)
         .await
@@ -3252,28 +3075,22 @@ async fn codex_sticky_thought_level_persists_across_switches_chats_and_invalidat
         })
         .await
         .expect("create chat A");
-
     assert_eq!(read_thought(&chat_a), "medium");
-
     chat_a
         .set_config_option("thought_level".to_string(), "xhigh".to_string())
         .await
         .expect("set xhigh on chat A");
 
     assert_eq!(read_thought(&chat_a), "xhigh");
-
     chat_a
         .set_config_option("model".to_string(), "gpt-5.3-mini".to_string())
         .await
         .expect("switch chat A to mini");
-
     assert_eq!(read_thought(&chat_a), "low");
-
     chat_a
         .set_config_option("thought_level".to_string(), "high".to_string())
         .await
         .expect("set high on mini in chat A");
-
     assert_eq!(read_thought(&chat_a), "high");
 
     // Switching back to gpt-5.4-codex in chat A restores session sticky "xhigh".
@@ -3281,7 +3098,6 @@ async fn codex_sticky_thought_level_persists_across_switches_chats_and_invalidat
         .set_config_option("model".to_string(), "gpt-5.4-codex".to_string())
         .await
         .expect("switch chat A back to codex");
-
     assert_eq!(read_thought(&chat_a), "xhigh");
 
     // 2. Chat B: fresh session seeds gpt-5.4-codex -> medium locally, while switching to
@@ -3298,9 +3114,7 @@ async fn codex_sticky_thought_level_persists_across_switches_chats_and_invalidat
         })
         .await
         .expect("create chat B");
-
     assert_eq!(read_thought(&chat_b), "medium");
-
     chat_b
         .set_config_option("model".to_string(), "gpt-5.3-mini".to_string())
         .await
@@ -3329,12 +3143,10 @@ async fn codex_sticky_thought_level_persists_across_switches_chats_and_invalidat
         default_thought_level: Some("low".to_string()),
         ..ProviderModelSettings::default()
     });
-
     runtime
         .save_provider(&provider)
         .await
         .expect("save updated provider default effort");
-
     chat_b
         .set_config_option("model".to_string(), "gpt-5.3-mini".to_string())
         .await
@@ -3363,10 +3175,8 @@ async fn codex_sticky_thought_level_persists_across_switches_chats_and_invalidat
 #[tokio::test]
 async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_updated() {
     let state = FakeCodexState::new(Duration::ZERO);
-
     let (_dir, workspace_id, cwd, _pool, runtime) =
         setup_codex_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
-
     let provider = make_codex_provider("codex", "/tmp/codex-title", true, Vec::new());
 
     let chat = runtime
@@ -3381,7 +3191,6 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
         })
         .await
         .expect("create untitled Codex chat");
-
     let chat_id = chat.chat_id();
 
     let primary_tid = runtime
@@ -3399,10 +3208,8 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
     runtime
         .submit_prompt(&chat_id, "/review".to_string(), Vec::new(), Vec::new())
         .expect("submit slash prompt");
-
     wait_for_turns(&chat, 1, Duration::from_secs(5)).await;
     wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
-
     assert!(state.thread_name_sets.lock().is_empty());
     assert_eq!(chat.attach(None).0.slots.title, "");
 
@@ -3418,7 +3225,6 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
 
     wait_for_turns(&chat, 2, Duration::from_secs(5)).await;
     wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
-
     let title_deadline = Instant::now() + Duration::from_secs(5);
 
     while Instant::now() < title_deadline {
@@ -3449,6 +3255,7 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
         }),
         "ephemeral title JSON must not leak into main transcript"
     );
+
     assert_eq!(
         state.thread_name_sets.lock().as_slice(),
         &[(primary_tid.clone(), "Investigate auth crash".to_string())]
@@ -3470,7 +3277,6 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
         if chat.attach(None).0.slots.title == "Remote Updated Title" {
             break;
         }
-
         sleep(Duration::from_millis(10)).await;
     }
 
@@ -3481,7 +3287,6 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
         .rename_chat(&chat_id, Some("Pinned Codex Title"))
         .await
         .expect("manual Codex rename");
-
     let rename_deadline = Instant::now() + Duration::from_secs(5);
 
     while Instant::now() < rename_deadline {
@@ -3514,7 +3319,6 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
     );
 
     sleep(Duration::from_millis(80)).await;
-
     assert_eq!(chat.attach(None).0.slots.title, "Pinned Codex Title");
 
     // 5. Resuming a chat with thread.name in thread/resume response applies the restored name.
@@ -3530,7 +3334,6 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
         })
         .await
         .expect("create second Codex chat");
-
     let chat2_id = chat2.chat_id();
 
     let chat2_tid = runtime
@@ -3543,7 +3346,6 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
         .to_string();
 
     runtime.hibernate_chat(&chat2_id).await;
-
     state
         .resume_thread_names
         .lock()
@@ -3566,19 +3368,16 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
         if resumed.attach(None).0.slots.title == "Resumed Thread Name" {
             break;
         }
-
         sleep(Duration::from_millis(10)).await;
     }
 
     assert_eq!(resumed.attach(None).0.slots.title, "Resumed Thread Name");
-
     runtime.shutdown().await;
 }
 
 #[tokio::test]
 async fn async_question_rejects_incomplete_and_duplicate_answers_and_allows_retry() {
     let state = FakeCodexState::new(Duration::ZERO);
-
     let (_temp, workspace_id, cwd, _pool, runtime) =
         setup_codex_runtime(Arc::clone(&state), Duration::from_secs(60)).await;
 
@@ -3594,9 +3393,7 @@ async fn async_question_rejects_incomplete_and_duplicate_answers_and_allows_retr
         })
         .await
         .unwrap();
-
     let chat_id = chat.chat_id();
-
     runtime
         .submit_prompt(&chat_id, "async_question_mid_turn".into(), vec![], vec![])
         .unwrap();
@@ -3605,11 +3402,9 @@ async fn async_question_rejects_incomplete_and_duplicate_answers_and_allows_retr
 
     let answer = |deadline: Option<Value>| {
         let mut answers = BTreeMap::from([("q_0".to_string(), json!("Staging"))]);
-
         if let Some(value) = deadline {
             answers.insert("q_1".into(), value);
         }
-
         runtime.respond_question(&chat_id, &q_id, QuestionDecision::Accepted { answers })
     };
 
@@ -3623,7 +3418,6 @@ async fn async_question_rejects_incomplete_and_duplicate_answers_and_allows_retr
         Some(json!(0)),
     ] {
         let err = answer(incomplete).await.unwrap_err();
-
         assert_eq!(err.code(), DomainErrorCode::InvalidRequest);
     }
 
@@ -3631,39 +3425,29 @@ async fn async_question_rejects_incomplete_and_duplicate_answers_and_allows_retr
         ("q_0".into(), json!(["Staging"])),
         ("q_1".into(), json!("Friday")),
     ]);
-
     let err = runtime
         .respond_question(&chat_id, &q_id, QuestionDecision::Accepted { answers })
         .await
         .unwrap_err();
-
     assert_eq!(err.code(), DomainErrorCode::InvalidRequest);
     assert_eq!(wait_for_question(&chat).await, q_id);
     assert!(state.turn_steer_params.lock().is_empty());
 
     *state.reject_next_steer_error.lock() = Some("Try again".into());
-
     assert!(answer(Some(json!("Friday"))).await.is_err());
     assert_eq!(wait_for_question(&chat).await, q_id);
-
     state.delay_steer_ack.store(true, Ordering::Relaxed);
-
     runtime
         .submit_prompt(&chat_id, "next".into(), vec![], vec![])
         .unwrap();
-
     let (first, second) =
         tokio::join!(biased; answer(Some(json!("Friday"))), answer(Some(json!("Friday"))));
-
     first.unwrap();
-
     assert_eq!(second.unwrap_err().code(), DomainErrorCode::Busy);
 
     let steers = state.turn_steer_params.lock().clone();
-
     assert_eq!(steers.len(), 1);
     assert_eq!(steers[0]["expectedTurnId"], json!("turn-1"));
-
     assert_steer_before_completion(&chat, steers[0]["input"][0]["text"].as_str().unwrap()).await;
 
     assert!(
@@ -3682,7 +3466,6 @@ async fn async_question_rejects_incomplete_and_duplicate_answers_and_allows_retr
 #[tokio::test]
 async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
     let state = FakeCodexState::new(Duration::ZERO);
-
     let (_temp, workspace_id, cwd, _pool, runtime) =
         setup_codex_runtime(Arc::clone(&state), Duration::from_secs(60)).await;
 
@@ -3698,9 +3481,7 @@ async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
         })
         .await
         .unwrap();
-
     let id = chat.chat_id();
-
     runtime
         .submit_prompt(&id, "async_question_mid_turn".into(), vec![], vec![])
         .unwrap();
@@ -3723,7 +3504,6 @@ async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
 
     let queue_reply = || async {
         *state.reject_next_steer_error.lock() = Some("cannot steer".into());
-
         submit().await.unwrap();
 
         let snapshot = chat.attach(None).0;
@@ -3745,15 +3525,11 @@ async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
 
         queued.into_iter().next().unwrap()
     };
-
     let item = queue_reply().await;
-
     assert!(runtime.remove_queued_prompt(&id, &item.id).unwrap());
 
     reopen().unwrap();
-
     let item = queue_reply().await;
-
     runtime
         .update_queued_prompt(&id, &item.id, item.text, vec![], vec![])
         .unwrap();
@@ -3766,22 +3542,17 @@ async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
     runtime
         .update_queued_prompt(&id, &item.id, "replacement".into(), vec![], vec![])
         .unwrap();
-
     reopen().unwrap();
     runtime.clear_queue(&id).unwrap();
-
     queue_reply().await;
-
     runtime.clear_queue(&id).unwrap();
     reopen().unwrap();
-
     let item = queue_reply().await;
 
     runtime
         .steer_prompt(&id, "continue".into(), vec![], vec![])
         .await
         .unwrap();
-
     wait_for_turns(&chat, 2, Duration::from_secs(5)).await;
     wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
 
@@ -3791,7 +3562,6 @@ async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
     );
 
     let inputs = state.turn_inputs.lock().clone();
-
     assert_eq!(inputs.len(), 2);
     assert_eq!(inputs[1][0]["text"], item.text);
 
@@ -3809,15 +3579,12 @@ async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
         .unwrap();
 
     reopen().unwrap();
-
     assert_eq!(wait_for_question(&chat).await, request);
-
     runtime.shutdown().await;
 }
 
 async fn assert_steer_before_completion(chat: &Arc<ActiveChat>, text: &str) {
     wait_for_turns(chat, 2, Duration::from_secs(5)).await;
-
     let snapshot = chat.attach(None).0;
 
     let position = |predicate: &dyn Fn(&TranscriptItem) -> bool| {
@@ -3831,13 +3598,10 @@ async fn assert_steer_before_completion(chat: &Arc<ActiveChat>, text: &str) {
     let steer = position(
         &|item| matches!(item, TranscriptItem::UserMessage(m) if m.turn == 1 && m.text == text),
     );
-
     let completed = position(&|item| matches!(item, TranscriptItem::TurnStatus(s) if s.turn == 1));
-
     let next = position(
         &|item| matches!(item, TranscriptItem::UserMessage(m) if m.turn == 2 && m.text == "next"),
     );
-
     assert!(steer < completed && completed < next);
 }
 
@@ -3845,9 +3609,7 @@ async fn assert_steer_before_completion(chat: &Arc<ActiveChat>, text: &str) {
 async fn delayed_direct_and_queued_steers_commit_before_the_next_turn() {
     for from_queue in [false, true] {
         let state = FakeCodexState::new(Duration::ZERO);
-
         state.delay_steer_ack.store(true, Ordering::Relaxed);
-
         let (_temp, workspace_id, cwd, _pool, runtime) =
             setup_codex_runtime(Arc::clone(&state), Duration::from_secs(60)).await;
 
@@ -3863,9 +3625,7 @@ async fn delayed_direct_and_queued_steers_commit_before_the_next_turn() {
             })
             .await
             .unwrap();
-
         let id = chat.chat_id();
-
         runtime
             .submit_prompt(&id, "steerable_turn".into(), vec![], vec![])
             .unwrap();
@@ -3886,7 +3646,6 @@ async fn delayed_direct_and_queued_steers_commit_before_the_next_turn() {
             runtime
                 .submit_prompt(&id, "steer".into(), vec![], vec![])
                 .unwrap();
-
             let snapshot = chat.attach(None).0;
 
             let item = snapshot
@@ -3896,7 +3655,6 @@ async fn delayed_direct_and_queued_steers_commit_before_the_next_turn() {
                 .unwrap()
                 .last()
                 .unwrap();
-
             runtime.steer_queued_prompt(&id, &item.id).await.unwrap();
         } else {
             runtime
@@ -3906,7 +3664,6 @@ async fn delayed_direct_and_queued_steers_commit_before_the_next_turn() {
         }
 
         assert_steer_before_completion(&chat, "steer").await;
-
         runtime.shutdown().await;
     }
 }
@@ -3914,10 +3671,8 @@ async fn delayed_direct_and_queued_steers_commit_before_the_next_turn() {
 #[tokio::test]
 async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
     let state = FakeCodexState::new(Duration::ZERO);
-
     let (_temp, workspace_id, cwd, _pool, runtime) =
         setup_codex_runtime(Arc::clone(&state), Duration::from_secs(60)).await;
-
     let provider = make_codex_provider("codex", "", true, Vec::new());
 
     let chat = runtime
@@ -3932,7 +3687,6 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
         })
         .await
         .expect("create chat");
-
     let chat_id = chat.chat_id();
 
     // 1. Mid-turn async question arrives without blocking the turn or switching to AwaitingPermission.
@@ -3960,7 +3714,6 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
         .as_deref()
         .and_then(|list| list.first())
         .expect("pending async question");
-
     assert_eq!(pending_q.question_request_id, "async-msg:async-mid-1");
     assert_eq!(pending_q.source, QuestionPromptSource::AsyncMessage);
     assert_eq!(pending_q.delivery_mode, QuestionPromptDeliveryMode::Async);
@@ -3975,15 +3728,12 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
 
     // 2. Submitting whole-batch answers mid-turn sends real JSON-RPC `turn/steer` (no interrupt).
     let mut answers = BTreeMap::new();
-
     answers.insert("q_0".to_string(), json!("Staging"));
     answers.insert("q_1".to_string(), json!("Friday"));
-
     runtime
         .respond_question(&chat_id, &q_id, QuestionDecision::Accepted { answers })
         .await
         .expect("submit mid-turn async answers");
-
     wait_for_turns(&chat, 1, Duration::from_secs(5)).await;
     wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
 
@@ -3993,7 +3743,6 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
     );
 
     let steers = state.turn_steer_params.lock().clone();
-
     assert_eq!(steers.len(), 1);
     assert_eq!(steers[0]["expectedTurnId"], json!("turn-1"));
 
@@ -4008,10 +3757,8 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
     let steer_text = steers[0]["input"][0]["text"]
         .as_str()
         .expect("steer text payload");
-
     let parsed = nmd_chat_core::parse_async_question_reply_message(steer_text)
         .expect("valid <send_user_message_question_reply> block");
-
     assert_eq!(parsed.len(), 2);
     assert_eq!(parsed[0].answer, "Staging");
     assert_eq!(parsed[1].answer, "Friday");
@@ -4029,7 +3776,6 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
 
     wait_for_turns(&chat, 2, Duration::from_secs(5)).await;
     wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
-
     let (after_snap, _) = chat.attach(None);
 
     let after_q = after_snap
@@ -4038,7 +3784,6 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
         .as_deref()
         .and_then(|list| list.first())
         .expect("async question must survive turn completion");
-
     assert_eq!(after_q.question_request_id, "async-msg:async-after-1");
 
     // Dismiss ("Answer later") clears pending floating card without creating a cancelled receipt.
@@ -4072,22 +3817,16 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
     // A historical question can be reopened without launching a client.
     runtime.hibernate_chat(&chat_id).await;
     runtime.attach_chat(&chat_id, None).await.unwrap();
-
     let chat = runtime.get_active_chat(&chat_id).unwrap();
-
     runtime
         .reopen_async_question(&chat_id, "async-after-1")
         .expect("reopen async question");
-
     let reopened_id = wait_for_question(&chat).await;
-
     assert_eq!(reopened_id, "async-msg:async-after-1");
     assert!(!chat.is_live());
 
     let mut late_answers = BTreeMap::new();
-
     late_answers.insert("q_0".to_string(), json!("Yes"));
-
     let reply = || QuestionDecision::Accepted {
         answers: late_answers.clone(),
     };
@@ -4098,16 +3837,13 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
         })
         .await
         .unwrap_err();
-
     assert_eq!(failure.code(), DomainErrorCode::NotReady);
     assert_eq!(wait_for_question(&chat).await, reopened_id);
-
     let (started, waiting) = oneshot::channel();
 
     let interrupted =
         runtime.respond_question_with_resume(&chat_id, &reopened_id, reply(), |_, _| async move {
             started.send(()).unwrap();
-
             pending().await
         });
 
@@ -4115,43 +3851,34 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
         result = interrupted => panic!("unexpected resume result: {result:?}"),
         ready = waiting => ready.unwrap(),
     }
-
     assert!(!chat.is_live());
     assert_eq!(wait_for_question(&chat).await, reopened_id);
-
     runtime
         .respond_question(&chat_id, &reopened_id, reply())
         .await
         .expect("answer reopened async question");
 
     assert!(chat.is_live());
-
     wait_for_turns(&chat, 3, Duration::from_secs(5)).await;
     wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
 
     let turn_inputs = state.turn_inputs.lock().clone();
-
     let last_turn_text = turn_inputs
         .last()
         .and_then(|input| input[0]["text"].as_str())
         .expect("turn/start text");
-
     let late_parsed = nmd_chat_core::parse_async_question_reply_message(last_turn_text)
         .expect("turn/start reply block");
-
     assert_eq!(late_parsed.len(), 1);
     assert_eq!(late_parsed[0].answer, "Yes");
-
     runtime.shutdown().await;
 }
 
 #[tokio::test]
 async fn codex_native_mid_turn_steer_and_optional_user_input() {
     let state = FakeCodexState::new(Duration::ZERO);
-
     let (_temp, workspace_id, cwd, _pool, runtime) =
         setup_codex_runtime(Arc::clone(&state), Duration::from_secs(60)).await;
-
     let provider = make_codex_provider("codex", "", true, Vec::new());
 
     let chat = runtime
@@ -4166,7 +3893,6 @@ async fn codex_native_mid_turn_steer_and_optional_user_input() {
         })
         .await
         .expect("create chat");
-
     let chat_id = chat.chat_id();
 
     // 1. Regular mid-turn steer uses native Codex `turn/steer` without cancelling the turn.
@@ -4208,14 +3934,11 @@ async fn codex_native_mid_turn_steer_and_optional_user_input() {
 
     wait_for_turns(&chat, 1, Duration::from_secs(5)).await;
     wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
-
     assert!(
         state.interrupts.lock().is_empty(),
         "Codex steer_prompt must use turn/steer instead of turn/interrupt"
     );
-
     let steers = state.turn_steer_params.lock().clone();
-
     assert_eq!(steers.len(), 1);
     assert_eq!(
         steers[0]["input"][0]["text"],
@@ -4252,14 +3975,11 @@ async fn codex_native_mid_turn_steer_and_optional_user_input() {
         .respond_question(&chat_id, &opt_id, QuestionDecision::Declined)
         .await
         .expect("skip optional question");
-
     wait_for_turns(&chat, 2, Duration::from_secs(5)).await;
     wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
-
     assert_eq!(
         state.server_replies.lock().get("205"),
         Some(&json!({ "answers": {} }))
     );
-
     runtime.shutdown().await;
 }

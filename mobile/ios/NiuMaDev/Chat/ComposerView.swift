@@ -32,26 +32,21 @@ struct ComposerView: View {
 
     private var slashQuery: String? {
         guard draftText.hasPrefix("/") else { return nil }
-
         let body = String(draftText.dropFirst())
-
         if body.contains(" ") || body.contains("\n") {
             return nil
         }
-
         return body.lowercased()
     }
 
     private var filteredCommands: [SlashCommandPayload] {
         guard let query = slashQuery else { return [] }
-
         let includeSkills = session.appModel.codexMergeSkills
 
         return slots.commands.filter { cmd in
             if cmd.commandType == "skill" && !includeSkills {
                 return false
             }
-
             if query.isEmpty {
                 return true
             }
@@ -65,7 +60,6 @@ struct ComposerView: View {
 
         if atIdx > draftText.startIndex {
             let prev = draftText[draftText.index(before: atIdx)]
-
             if !prev.isWhitespace && !prev.isNewline {
                 return nil
             }
@@ -86,7 +80,6 @@ struct ComposerView: View {
 
     private var thoughtLevelConfigOption: ChatConfigOptionPayload? {
         let modelId = modelConfigOption?.id
-
         return slots.configOptions.first { opt in
             opt.id != modelId && opt.isThoughtLevelOption && opt.type != "boolean"
         }
@@ -95,7 +88,6 @@ struct ComposerView: View {
     private var otherConfigOptions: [ChatConfigOptionPayload] {
         let modelId = modelConfigOption?.id
         let thoughtId = thoughtLevelConfigOption?.id
-
         return slots.configOptions.filter { $0.id != modelId && $0.id != thoughtId }
     }
 
@@ -115,7 +107,6 @@ struct ComposerView: View {
                 if !attachments.isEmpty || !references.isEmpty {
                     chipsStrip
                 }
-
                 inputField
 
                 bottomControlBar
@@ -134,14 +125,11 @@ struct ComposerView: View {
                 attachments: attachments,
                 references: references
             )
-
             updateFileMentionSearch()
         }
         .onChange(of: pickedPhotos) { _, items in
             guard !items.isEmpty else { return }
-
             handlePickedPhotos(items)
-
             pickedPhotos = []
         }
     }
@@ -157,7 +145,6 @@ struct ComposerView: View {
                     HStack(spacing: 6) {
                         Image(systemName: queueExpanded ? "chevron.down" : "chevron.right")
                             .font(.caption2.weight(.semibold))
-
                         Text(tr("Queue (%d)", queuedPrompts.count))
                             .font(.caption.weight(.semibold))
 
@@ -206,20 +193,16 @@ struct ComposerView: View {
 
                                 Button(tr("Save")) {
                                     let updated = editingQueueText.trimmingCharacters(in: .whitespacesAndNewlines)
-
                                     if !updated.isEmpty {
                                         session.queueUpdate(itemId: item.id, text: updated)
                                     }
-
                                     session.queueSetEditing(itemId: nil)
-
                                     editingQueueItemId = nil
                                 }
                                 .font(.caption.weight(.semibold))
 
                                 Button(tr("Cancel")) {
                                     session.queueSetEditing(itemId: nil)
-
                                     editingQueueItemId = nil
                                 }
                                 .font(.caption)
@@ -230,12 +213,10 @@ struct ComposerView: View {
                                 Text("\(idx + 1).")
                                     .font(.caption2.weight(.medium))
                                     .foregroundStyle(Theme.tertiary)
-
                                 Text(item.text)
                                     .font(.caption)
                                     .foregroundStyle(Theme.ink)
                                     .lineLimit(2)
-
                                 Spacer()
 
                                 Button {
@@ -252,7 +233,6 @@ struct ComposerView: View {
                                     Button(tr("Edit")) {
                                         editingQueueItemId = item.id
                                         editingQueueText = item.text
-
                                         session.queueSetEditing(itemId: item.id)
                                     }
 
@@ -316,7 +296,6 @@ struct ComposerView: View {
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondary)
                                 .lineLimit(1)
-
                             Spacer()
                         }
                         .padding(.horizontal, 10)
@@ -406,7 +385,6 @@ struct ComposerView: View {
                     HStack(spacing: 4) {
                         Image(systemName: ref.referenceType == "directory" ? "folder" : "doc")
                             .font(.caption2)
-
                         Text(ref.relativePath)
                             .font(.caption2.weight(.medium))
                             .lineLimit(1)
@@ -466,7 +444,6 @@ struct ComposerView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     modelSelectorControl
-
                     ForEach(otherConfigOptions) { opt in
                         configOptionControl(opt)
                     }
@@ -522,7 +499,6 @@ struct ComposerView: View {
                                 get: { modelOpt.currentValue },
                                 set: { newValue in
                                     guard newValue != modelOpt.currentValue else { return }
-
                                     session.setConfigOption(configId: modelOpt.id, value: newValue)
                                 }
                             )
@@ -542,7 +518,6 @@ struct ComposerView: View {
                         get: { thoughtOpt.currentValue },
                         set: { newValue in
                             guard newValue != thoughtOpt.currentValue else { return }
-
                             session.setConfigOption(configId: thoughtOpt.id, value: newValue)
                         }
                     )
@@ -560,7 +535,6 @@ struct ComposerView: View {
                                 .pickerStyle(.inline)
                             } label: {
                                 Text(tr("Reasoning Effort"))
-
                                 if !thoughtOpt.currentOptionLabel.isEmpty {
                                     Text(thoughtOpt.currentOptionLabel)
                                 }
@@ -590,7 +564,6 @@ struct ComposerView: View {
                         Text("·")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(Theme.tertiary)
-
                         Text(secondaryLabel)
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(Theme.secondary)
@@ -615,7 +588,6 @@ struct ComposerView: View {
                     Text(tr("Model"))
                         .font(.caption.weight(.medium))
                         .lineLimit(1)
-
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 8.5, weight: .semibold))
                         .foregroundStyle(Theme.tertiary)
@@ -630,7 +602,6 @@ struct ComposerView: View {
             HStack(spacing: 5) {
                 ProgressView()
                     .controlSize(.mini)
-
                 Text(tr("Model"))
                     .font(.caption.weight(.medium))
                     .lineLimit(1)
@@ -678,7 +649,6 @@ struct ComposerView: View {
                     Text(currentLabel)
                         .font(.caption2.weight(.medium))
                         .lineLimit(1)
-
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 8))
                         .foregroundStyle(Theme.secondary)
@@ -740,7 +710,6 @@ struct ComposerView: View {
 
     private var canSend: Bool {
         let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-
         return !trimmed.isEmpty || !attachments.isEmpty
     }
 
@@ -748,7 +717,6 @@ struct ComposerView: View {
         let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let currentAttachments = attachments
         let currentReferences = references
-
         guard !text.isEmpty || !currentAttachments.isEmpty else { return }
 
         Task {
@@ -765,7 +733,6 @@ struct ComposerView: View {
                 attachmentThumbs = [:]
                 references = []
                 fileSuggestions = []
-
                 session.scheduleDraftSave(text: "", attachments: [], references: [])
             }
         }
@@ -776,17 +743,13 @@ struct ComposerView: View {
 
         guard let query = atMentionQuery else {
             fileSuggestions = []
-
             return
         }
 
         fileSearchTask = Task {
             try? await Task.sleep(for: .milliseconds(160))
-
             guard !Task.isCancelled else { return }
-
             let results = await session.searchWorkspaceFiles(query: query)
-
             if !Task.isCancelled {
                 fileSuggestions = results
             }
@@ -797,7 +760,6 @@ struct ComposerView: View {
         if let atIdx = draftText.lastIndex(of: "@") {
             draftText = String(draftText[..<atIdx])
         }
-
         if !references.contains(where: { $0.absolutePath == file.absolutePath }) {
             references.append(file)
         }
@@ -813,7 +775,6 @@ struct ComposerView: View {
 
             for item in items {
                 guard attachments.count < 5 else { break }
-
                 guard let raw = try? await item.loadTransferable(type: Data.self),
                       let prepared = await BlobImageCache.prepareImageForUpload(rawData: raw)
                 else { continue }
@@ -823,7 +784,6 @@ struct ComposerView: View {
                         data: prepared.data,
                         mediaType: prepared.mediaType
                     )
-
                     attachments.append(blob)
 
                     if let uiImage = UIImage(data: prepared.data) {

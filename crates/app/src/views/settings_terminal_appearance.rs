@@ -164,7 +164,6 @@ impl SchemeEditorState {
             .iter()
             .chain(SchemeColorField::NORMAL_ANSI.iter())
             .chain(SchemeColorField::BRIGHT_ANSI.iter());
-
         let mut color_inputs = Vec::with_capacity(20);
 
         for &field in all_fields {
@@ -177,7 +176,6 @@ impl SchemeEditorState {
                     .placeholder("#000000")
                     .value(initial_hex)
             });
-
             color_inputs.push((field, input));
         }
 
@@ -196,7 +194,6 @@ impl SchemeEditorState {
         cx: &App,
     ) -> TerminalColorScheme {
         let mut scheme = fallback.clone();
-
         scheme.appearance = self.appearance;
 
         for (field, input) in &self.color_inputs {
@@ -313,7 +310,6 @@ impl TerminalAppearanceSection {
     ) -> Self {
         let (initial_font, default_mono_label) = {
             let store_ref = store.read(cx);
-
             (
                 store_ref.preferences().terminal.font_family.clone(),
                 store_ref.default_mono_font_family().clone(),
@@ -360,7 +356,6 @@ impl TerminalAppearanceSection {
             |this, _picker, event: &FontSelectEvent, cx| match event {
                 FontSelectEvent::Select(family) => {
                     this.font_preview_override = None;
-
                     let next = family.as_ref().map(ToString::to_string);
 
                     this.store.update(cx, |store, cx| {
@@ -376,7 +371,6 @@ impl TerminalAppearanceSection {
                 FontSelectEvent::PreviewChanged(preview) => {
                     if this.font_preview_override != *preview {
                         this.font_preview_override = preview.clone();
-
                         cx.notify();
                     }
                 }
@@ -427,11 +421,9 @@ impl TerminalAppearanceSection {
         }
 
         self.last_terminal_prefs_revision = rev;
-
         self.font_select.update(cx, |picker, cx| {
             picker.set_selected(target_font, cx);
         });
-
         cx.notify();
     }
 
@@ -445,28 +437,21 @@ impl TerminalAppearanceSection {
     pub fn dismiss_active_submodal(&mut self, cx: &mut Context<Self>) -> bool {
         if self.font_select.read(cx).is_open() {
             self.font_select.update(cx, |picker, cx| picker.close(cx));
-
             return true;
         }
-
         if self.open_select.take().is_some() {
             cx.notify();
-
             return true;
         }
-
         if self.editor.take().is_some() {
             cx.notify();
-
             return true;
         }
 
         if self.import_open {
             self.import_open = false;
             self.import_error = None;
-
             cx.notify();
-
             return true;
         }
 
@@ -477,7 +462,6 @@ impl TerminalAppearanceSection {
         if self.font_select.read(cx).is_open() {
             self.font_select.update(cx, |picker, cx| picker.close(cx));
         }
-
         if self.open_select.take().is_some() {
             cx.notify();
         }
@@ -485,7 +469,6 @@ impl TerminalAppearanceSection {
 
     fn step_font_size(&mut self, delta: i8, cx: &mut Context<Self>) {
         let current = self.store.read(cx).preferences().terminal.font_size;
-
         let next = (i16::from(current) + i16::from(delta)).clamp(
             i16::from(TERMINAL_FONT_SIZE_MIN),
             i16::from(TERMINAL_FONT_SIZE_MAX),
@@ -506,10 +489,8 @@ impl TerminalAppearanceSection {
 
     fn step_line_height(&mut self, delta: f32, cx: &mut Context<Self>) {
         let current = self.store.read(cx).preferences().terminal.line_height;
-
         let stepped =
             ((current + delta) / TERMINAL_LINE_HEIGHT_STEP).round() * TERMINAL_LINE_HEIGHT_STEP;
-
         let clamped = stepped.clamp(TERMINAL_LINE_HEIGHT_MIN, TERMINAL_LINE_HEIGHT_MAX);
 
         if (clamped - current).abs() >= 0.005 {
@@ -553,11 +534,9 @@ impl TerminalAppearanceSection {
 
     fn open_new_scheme_editor(&mut self, cx: &mut Context<Self>) {
         let base = self.active_preview_scheme(cx);
-
         self.import_open = false;
         self.open_select = None;
         self.editor = Some(SchemeEditorState::open(&base, None, cx));
-
         cx.notify();
     }
 
@@ -565,7 +544,6 @@ impl TerminalAppearanceSection {
         self.import_open = false;
         self.open_select = None;
         self.editor = Some(SchemeEditorState::open(scheme, Some(scheme.id.clone()), cx));
-
         cx.notify();
     }
 
@@ -586,20 +564,16 @@ impl TerminalAppearanceSection {
         };
 
         let base = builtin_terminal_color_schemes()[0].clone();
-
         let id = editor
             .editing_existing_id
             .clone()
             .unwrap_or_else(|| format!("custom-scheme-{}", Uuid::new_v4()));
-
         let mut scheme = create_custom_terminal_color_scheme(&base, id, &name);
 
         for (field, input) in &editor.color_inputs {
             let Some(hex) = normalize_hex_color(input.read(cx).text()) else {
                 editor.error = Some(tr!(cx, "terminal_appearance.invalid_hex_error"));
-
                 cx.notify();
-
                 return;
             };
 
@@ -645,7 +619,6 @@ impl TerminalAppearanceSection {
         });
 
         let saved_name = scheme.name;
-
         self.editor = None;
 
         self.overlays.update(cx, |overlays, cx| {
@@ -682,13 +655,10 @@ impl TerminalAppearanceSection {
         };
 
         schemes.retain(|scheme| scheme.id != scheme_id);
-
         let light_patch =
             (light_id == scheme_id).then(|| TERMINAL_COLOR_SCHEME_FOLLOW_APP.to_string());
-
         let dark_patch =
             (dark_id == scheme_id).then(|| TERMINAL_COLOR_SCHEME_FOLLOW_APP.to_string());
-
         let mut profiles_changed = false;
 
         for profile in &mut profiles {
@@ -738,9 +708,7 @@ impl TerminalAppearanceSection {
 
     fn export_scheme_to_clipboard(&self, scheme: &TerminalColorScheme, cx: &mut Context<Self>) {
         let json = export_terminal_color_scheme_to_json(scheme);
-
         cx.write_to_clipboard(ClipboardItem::new_string(json));
-
         let name = scheme.name.clone();
 
         self.overlays.update(cx, |overlays, cx| {
@@ -764,7 +732,6 @@ impl TerminalAppearanceSection {
         cx: &mut Context<Self>,
     ) {
         self.import_parse_seq = self.import_parse_seq.wrapping_add(1);
-
         let seq = self.import_parse_seq;
 
         cx.spawn(async move |this, cx| {
@@ -781,7 +748,6 @@ impl TerminalAppearanceSection {
                 if this.import_parse_seq != seq {
                     return;
                 }
-
                 this.finish_import_schemes(parsed, cx);
             });
         })
@@ -856,7 +822,6 @@ impl TerminalAppearanceSection {
             }
             Err(err) => {
                 self.import_error = Some(SharedString::from(err));
-
                 cx.notify();
             }
         }
@@ -872,14 +837,12 @@ impl TerminalAppearanceSection {
         });
 
         self.import_parse_seq = self.import_parse_seq.wrapping_add(1);
-
         let seq = self.import_parse_seq;
 
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else {
                 return;
             };
-
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
@@ -892,7 +855,6 @@ impl TerminalAppearanceSection {
             let parsed = cx
                 .background_spawn(async move {
                     let content = fs::read_to_string(&path).map_err(|err| err.to_string())?;
-
                     parse_terminal_color_scheme_import(&content, fallback.as_deref(), || {
                         format!("imported-{}", Uuid::new_v4())
                     })
@@ -904,7 +866,6 @@ impl TerminalAppearanceSection {
                 if this.import_parse_seq != seq {
                     return;
                 }
-
                 this.finish_import_schemes(parsed, cx);
             });
         })
@@ -1025,12 +986,9 @@ impl TerminalAppearanceSection {
         let store_ref = self.store.read(cx);
         let prefs = &store_ref.preferences().terminal;
         let all_schemes = collect_unique_terminal_color_schemes(&prefs.color_schemes);
-
         let mut scheme_ids = Vec::with_capacity(all_schemes.len() + 1);
         let mut scheme_options = Vec::with_capacity(all_schemes.len() + 1);
-
         scheme_ids.push(TERMINAL_COLOR_SCHEME_FOLLOW_APP.to_string());
-
         scheme_options.push(
             SelectOption::new(tr!(cx, "terminal_appearance.follow_app_theme"))
                 .leading_split_color(theme.bg_canvas, theme.fg_primary),
@@ -1039,7 +997,6 @@ impl TerminalAppearanceSection {
         for scheme in all_schemes {
             let bg = parse_css_color(&scheme.background).unwrap_or(theme.bg_canvas);
             let fg = parse_css_color(&scheme.foreground).unwrap_or(theme.fg_primary);
-
             scheme_ids.push(scheme.id.clone());
             scheme_options.push(SelectOption::new(scheme.name.clone()).leading_split_color(bg, fg));
         }
@@ -1048,7 +1005,6 @@ impl TerminalAppearanceSection {
             .iter()
             .position(|id| id == &prefs.light_scheme_id)
             .unwrap_or(0);
-
         let dark_selected_idx = scheme_ids
             .iter()
             .position(|id| id == &prefs.dark_scheme_id)
@@ -1087,7 +1043,6 @@ impl TerminalAppearanceSection {
         cx: &Context<Self>,
     ) -> AnyElement {
         let colors = ParsedTerminalPreviewColors::from_scheme(scheme, cx.theme());
-
         self.render_mock_terminal_preview_colors(
             SharedString::from(scheme.name.clone()),
             colors,
@@ -1221,10 +1176,8 @@ impl TerminalAppearanceSection {
                 .priority(TERMINAL_APPEARANCE_SELECT_PRIORITY)
                 .on_open_change(cx.listener(move |this, open: &bool, _window, cx| {
                     let next = (*open).then_some(slot);
-
                     if this.open_select != next {
                         this.open_select = next;
-
                         cx.notify();
                     }
                 }))
@@ -1298,7 +1251,6 @@ impl TerminalAppearanceSection {
                             this.editor = None;
                             this.import_open = !this.import_open;
                             this.import_error = None;
-
                             cx.notify();
                         })),
                     )
@@ -1316,7 +1268,6 @@ impl TerminalAppearanceSection {
                                 .as_ref()
                                 .map(|cache| cache.active_scheme.clone())
                                 .unwrap_or_else(|| this.active_preview_scheme(cx));
-
                             this.export_scheme_to_clipboard(&scheme, cx);
                         })),
                     ),
@@ -1377,7 +1328,6 @@ impl TerminalAppearanceSection {
                                     |this, _ev, _window, cx| {
                                         this.import_open = false;
                                         this.import_error = None;
-
                                         cx.notify();
                                     },
                                 )),
@@ -1392,7 +1342,6 @@ impl TerminalAppearanceSection {
                                 .on_click(cx.listener(
                                     |this, _ev, _window, cx| {
                                         let text = this.import_input.read(cx).text().to_string();
-
                                         this.apply_import_text(text, None, cx);
                                     },
                                 )),
@@ -1604,7 +1553,6 @@ impl TerminalAppearanceSection {
             .get(SchemeColorField::Background.index())
             .map(|(_, input)| input.read(cx).text().to_string())
             .unwrap_or_default();
-
         let auto_appearance =
             normalize_hex_color(&bg_hex).map(|hex| detect_terminal_scheme_appearance(&hex));
 
@@ -1665,7 +1613,6 @@ impl TerminalAppearanceSection {
 
                                     if ed.appearance != next {
                                         ed.appearance = next;
-
                                         cx.notify();
                                     }
                                 }
@@ -1712,7 +1659,6 @@ impl TerminalAppearanceSection {
                             .ghost()
                             .on_click(cx.listener(|this, _ev, _window, cx| {
                                 this.editor = None;
-
                                 cx.notify();
                             })),
                     )

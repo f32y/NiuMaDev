@@ -129,7 +129,6 @@ impl TokenStatsSettingsPanel {
     pub(crate) fn close_popovers(&mut self, cx: &mut Context<Self>) {
         if self.agent_select_open {
             self.agent_select_open = false;
-
             cx.notify();
         }
     }
@@ -209,15 +208,12 @@ impl Render for TokenStatsSettingsPanel {
             .1;
 
         let has_any_snapshot_data = snapshot_updated_at_ms.is_some();
-
         let has_visible_tokens =
             view_model.totals.total_tokens > 0 || !view_model.recent_sessions.is_empty();
-
         let last_updated_text = snapshot_updated_at_ms
             .and_then(|ms| format_exact_timestamp(ms, now_ms()))
             .map(|time| tr!(cx, "token_usage.last_updated", time = time.as_ref()))
             .unwrap_or_else(|| tr!(cx, "token_usage.not_scanned_yet"));
-
         let selected_range_idx = RANGE_DAY_OPTIONS
             .iter()
             .position(|&days| days == self.range_days)
@@ -245,14 +241,12 @@ impl Render for TokenStatsSettingsPanel {
                 && this.range_days != days
             {
                 this.range_days = days;
-
                 cx.notify();
             }
         }));
 
         // Build agent filter options: Overview ("all") + detected agents.
         let mut agent_values = vec!["all".to_string()];
-
         let mut agent_options = vec![
             SelectOption::new(tr!(cx, "token_usage.overview_label"))
                 .leading_icon(IconName::BarChart3),
@@ -260,9 +254,7 @@ impl Render for TokenStatsSettingsPanel {
 
         for agent in &view_model.available_agents {
             let logo = ProviderLogo::from_icon_key(agent);
-
             agent_values.push(agent.clone());
-
             agent_options.push(
                 SelectOption::new(format_agent_display_name(agent))
                     .leading_svg_path(ProviderLogo::asset_path_or_fallback(logo)),
@@ -273,7 +265,6 @@ impl Render for TokenStatsSettingsPanel {
             .iter()
             .position(|val| val.eq_ignore_ascii_case(&view_model.effective_agent))
             .unwrap_or(0);
-
         let agent_values_for_select = agent_values;
 
         let agent_select = Select::new(
@@ -288,13 +279,11 @@ impl Render for TokenStatsSettingsPanel {
         .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
             if this.agent_select_open != open {
                 this.agent_select_open = open;
-
                 cx.notify();
             }
         }))
         .on_select(cx.listener(move |this, &idx: &usize, _window, cx| {
             let mut changed = this.agent_select_open;
-
             this.agent_select_open = false;
 
             if let Some(value) = agent_values_for_select.get(idx)
@@ -414,7 +403,6 @@ impl Render for TokenStatsSettingsPanel {
 
             return root;
         }
-
         if snapshot_status == TokenUsageStatus::Error && !has_any_snapshot_data {
             root = root.child(
                 div()
@@ -475,7 +463,6 @@ impl Render for TokenStatsSettingsPanel {
 
             return root;
         }
-
         if is_fetching && !has_any_snapshot_data {
             root = root.child(
                 Card::new().hairline().padding(28.0).child(
@@ -606,7 +593,6 @@ impl Render for TokenStatsSettingsPanel {
                         &theme,
                     )),
             );
-
         root = root.child(kpi_row);
 
         // Overview row: multi-day ranges pair Heatmap (~58%) + Token mix (~42%);
@@ -649,7 +635,6 @@ impl Render for TokenStatsSettingsPanel {
                         .min_w_0()
                         .child(render_token_mix_bar(&view_model.totals, cx)),
                 );
-
             root = root.child(overview_row);
         }
 
@@ -663,7 +648,6 @@ impl Render for TokenStatsSettingsPanel {
             move |series_key, _window, cx| {
                 let _ = panel_weak_chart.update(cx, |this, cx| {
                     this.hidden_chart_series.toggle(series_key);
-
                     cx.notify();
                 });
             },
@@ -750,7 +734,6 @@ impl Render for TokenStatsSettingsPanel {
                             let _ = panel_weak.update(cx, |this, cx| {
                                 if this.selected_agent != agent {
                                     this.selected_agent = agent;
-
                                     cx.notify();
                                 }
                             });
@@ -798,7 +781,6 @@ impl Render for TokenStatsSettingsPanel {
             move |_window, cx| {
                 let _ = panel_weak_sessions.update(cx, |this, cx| {
                     this.sessions_expanded = !this.sessions_expanded;
-
                     cx.notify();
                 });
             },
@@ -846,15 +828,12 @@ mod tests {
 
         let temp_dir = TempDir::new().expect("create temp dir");
         let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
         let hydrated = bridge
             .hydrate_initial_state()
             .expect("hydrate initial state");
-
         let store = cx.update(|cx| {
             cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Light, cx))
         });
-
         let today = Local::now().date_naive();
 
         let yesterday = today.checked_sub_days(Days::new(1)).unwrap_or(today);
@@ -980,13 +959,10 @@ mod tests {
         store.update(cx, |s, cx| {
             s.apply_token_usage(snapshot, cx);
         });
-
         let panel = cx.update(|cx| cx.new(|cx| TokenStatsSettingsPanel::new(store.clone(), cx)));
-
         let (_host, visual_cx) = cx.add_window_view(|_window, _cx| TokenStatsTestHost {
             panel: panel.clone(),
         });
-
         visual_cx.run_until_parked();
 
         // In default multi-day view, "Total tokens" must render untruncated alongside "Today 46.7M",
@@ -994,7 +970,6 @@ mod tests {
         let total_label = visual_cx
             .debug_bounds("token-stats-kpi-label:total-tokens")
             .expect("total tokens label bounds");
-
         let today_hint = visual_cx
             .debug_bounds("token-stats-kpi-hint:total-tokens")
             .expect("today hint badge bounds");
@@ -1013,7 +988,6 @@ mod tests {
         let card_total = visual_cx
             .debug_bounds("token-stats-kpi-card:total-tokens")
             .expect("total card bounds");
-
         let card_cost = visual_cx
             .debug_bounds("token-stats-kpi-card:est-cost")
             .expect("cost card bounds");
@@ -1032,7 +1006,6 @@ mod tests {
         let heatmap_42d = visual_cx
             .debug_bounds("token-stats-heatmap-surface")
             .expect("42D heatmap card surface bounds");
-
         let token_mix_42d = visual_cx
             .debug_bounds("token-stats-token-mix-surface")
             .expect("42D token mix card surface bounds");
@@ -1049,14 +1022,11 @@ mod tests {
         let range_7d_segment = visual_cx
             .debug_bounds("segmented-item:token-stats-range-control:1")
             .expect("7D range segment bounds");
-
         visual_cx.simulate_click(range_7d_segment.center(), Modifiers::none());
         visual_cx.run_until_parked();
-
         let heatmap_7d = visual_cx
             .debug_bounds("token-stats-heatmap-surface")
             .expect("7D heatmap card surface bounds");
-
         let token_mix_7d = visual_cx
             .debug_bounds("token-stats-token-mix-surface")
             .expect("7D token mix card surface bounds");
@@ -1072,7 +1042,6 @@ mod tests {
         let today_segment = visual_cx
             .debug_bounds("segmented-item:token-stats-range-control:0")
             .expect("Today range segment bounds");
-
         visual_cx.simulate_click(today_segment.center(), Modifiers::none());
         visual_cx.run_until_parked();
 
@@ -1095,12 +1064,10 @@ mod tests {
 
         panel.read_with(visual_cx, |panel, _| {
             assert_eq!(panel.range_days, 1);
-
             let (_, vm) = panel
                 .cached_view_model
                 .as_ref()
                 .expect("cached view model for Today");
-
             assert_eq!(vm.totals.total_tokens, 46_700_000);
             assert_eq!(vm.active_days, 1);
             assert_eq!(vm.chart_days.len(), 1);

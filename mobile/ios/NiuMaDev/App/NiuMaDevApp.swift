@@ -74,7 +74,6 @@ struct RootShellView: View {
             if let hostId = model.newSessionHostId {
                 NewSessionSheet(model: model, hostId: hostId) { route in
                     model.newSessionHostId = nil
-
                     model.openChat(hostId: route.hostId, chatId: route.chatId)
                 }
             }

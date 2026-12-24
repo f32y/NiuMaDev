@@ -155,10 +155,8 @@ impl AppState {
                 let merged_profiles = self.merged_terminal_profiles();
 
                 let title = term.display_title(&merged_profiles, "Terminal");
-
                 let icon = find_terminal_profile(&merged_profiles, term.profile_id.as_deref())
                     .map(|profile| profile.icon);
-
                 (Some(title), icon)
             } else {
                 (None, None)
@@ -167,10 +165,8 @@ impl AppState {
         let active_chat_drawer_open = active_chat
             .and_then(|chat| self.chat_drawer(&chat.chat_id))
             .is_some_and(TerminalSummary::is_drawer_open);
-
         let active_chat_right_panel_open =
             active_chat.is_some_and(|chat| self.is_right_panel_open(&chat.chat_id));
-
         let active_chat_bot_id = active_chat.and_then(|chat| self.chat_bot_id(&chat.chat_id));
 
         TopbarSlice {
@@ -256,7 +252,6 @@ impl AppState {
     pub fn active_content_slice(&self) -> ActiveContentSlice {
         let active_chat = self.active_chat().cloned();
         let active_terminal = self.active_terminal().cloned();
-
         let active_chat_drawer = active_chat
             .as_ref()
             .and_then(|chat| self.chat_drawer(&chat.chat_id))
@@ -266,10 +261,8 @@ impl AppState {
             .as_ref()
             .and_then(|chat| chat.parent_chat_id.as_ref())
             .and_then(|parent_id| self.chats.iter().find(|chat| &chat.chat_id == parent_id));
-
         let parent_chat_available = parent_chat.is_some();
         let parent_chat_title = parent_chat.map(|chat| chat.title.clone());
-
         let provider_name = active_chat
             .as_ref()
             .and_then(|chat| self.provider_by_id(&chat.provider_id))

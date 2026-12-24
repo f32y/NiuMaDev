@@ -58,7 +58,6 @@ pub fn parse_git_head_content(raw: &str) -> ParsedGitHead {
                 }
             };
         }
-
         if let Some(tag_name) = target.strip_prefix("refs/tags/") {
             let trimmed = tag_name.trim();
 
@@ -78,7 +77,6 @@ pub fn parse_git_head_content(raw: &str) -> ParsedGitHead {
                 }
             };
         }
-
         if !target.is_empty() {
             return ParsedGitHead {
                 branch: Some(target.to_string()),
@@ -156,7 +154,6 @@ pub fn resolve_git_dir(start_dir: &Path) -> Option<PathBuf> {
         let Some(parent) = current.parent() else {
             break;
         };
-
         if parent == current {
             break;
         }
@@ -183,7 +180,6 @@ pub fn read_git_branch_for_dir(dir_path: &Path) -> WorkspaceGitBranch {
     };
 
     let head = read_bounded_utf8_file(&git_dir.join("HEAD"), MAX_HEAD_FILE_BYTES);
-
     to_branch_info(cwd, head.as_deref())
 }
 
@@ -269,7 +265,6 @@ impl GitBranchReader {
                 let cached_dir = guard.git_dir_cache.get(&key).cloned();
                 let (tx, rx) = watch::channel(None);
                 let probe_id = self.next_probe_id.fetch_add(1, Ordering::Relaxed);
-
                 guard
                     .in_flight
                     .insert(key.clone(), InFlightProbe { id: probe_id, rx });
@@ -284,7 +279,6 @@ impl GitBranchReader {
                     if let Some(result) = rx.borrow().clone() {
                         return result;
                     }
-
                     if rx.changed().await.is_err() {
                         break;
                     }
@@ -382,7 +376,6 @@ fn read_with_cached_git_dir(
             Some(cached.to_path_buf()),
         );
     }
-
     let Some(git_dir) = resolve_git_dir(dir_path) else {
         return (
             WorkspaceGitBranch {
@@ -398,7 +391,6 @@ fn read_with_cached_git_dir(
 
     let head = read_bounded_utf8_file(&git_dir.join("HEAD"), MAX_HEAD_FILE_BYTES);
     let remember = head.as_ref().map(|_| git_dir);
-
     (to_branch_info(cwd, head.as_deref()), remember)
 }
 
@@ -426,11 +418,8 @@ fn to_branch_info(cwd: String, head_content: Option<&str>) -> WorkspaceGitBranch
 
 fn read_bounded_utf8_file(path: &Path, max_bytes: usize) -> Option<String> {
     let file = File::open(path).ok()?;
-
     let mut buf = Vec::with_capacity(max_bytes.min(4096));
-
     file.take(max_bytes as u64).read_to_end(&mut buf).ok()?;
-
     String::from_utf8(buf).ok()
 }
 
@@ -440,7 +429,6 @@ fn parse_gitdir_pointer(content: &str) -> Option<String> {
 
         if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("gitdir:") {
             let target = trimmed[7..].trim();
-
             if !target.is_empty() {
                 return Some(target.to_string());
             }
@@ -456,7 +444,6 @@ fn is_hex_commit_sha(raw: &str) -> bool {
 
 fn normalize_cache_key(path: &Path) -> String {
     let text = path.to_string_lossy().replace('\\', "/");
-
     text.trim_end_matches('/').to_string()
 }
 
@@ -469,7 +456,6 @@ fn remember_git_dir(state: &mut BranchReaderState, key: &str, git_dir: PathBuf) 
         let Some(oldest) = state.cache_order.pop_front() else {
             break;
         };
-
         state.git_dir_cache.remove(&oldest);
     }
 }
@@ -504,7 +490,6 @@ mod tests {
             !reader.state.lock().in_flight.contains_key(&key),
             "dropped guard must remove its own in_flight entry"
         );
-
         let (_tx2, rx2) = watch::channel(None);
 
         reader

@@ -31,7 +31,6 @@ pub fn install_and_relaunch(
     await_exit_flag: &str,
 ) -> Result<(), InstallError> {
     install_zip_package(zip_path, staging_dir, install_dir, layout)?;
-
     let exe_path = install_dir.join(layout.executable_name);
     let pid = process::id().to_string();
 

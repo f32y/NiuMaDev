@@ -168,7 +168,6 @@ impl UpdaterController {
     ) -> Self {
         let (auto_check, channel) = {
             let prefs = store.read(cx).preferences();
-
             (prefs.auto_check_updates, prefs.update_channel)
         };
 
@@ -178,7 +177,6 @@ impl UpdaterController {
                 Ok(handle) => (handle, true, None),
                 Err(err) => {
                     warn!(?err, "Sparkle updater disabled for this build");
-
                     (None, false, Some(err.to_string()))
                 }
             }
@@ -212,13 +210,10 @@ impl UpdaterController {
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
             let settings_rev = store.read(cx).settings_revision();
-
             if settings_rev == last_settings_revision && !this.waiting_for_idle {
                 return;
             }
-
             last_settings_revision = settings_rev;
-
             this.handle_store_changed(&store, cx);
         });
 
@@ -362,7 +357,6 @@ impl UpdaterController {
         if self.config.use_sparkle || !self.state.enabled {
             return false;
         }
-
         let Some(key) = self.current_card_key() else {
             return false;
         };
@@ -374,9 +368,7 @@ impl UpdaterController {
         if self.state.status == AppUpdateStatus::Installing {
             return;
         }
-
         self.dismissed_card_key = self.current_card_key();
-
         cx.notify();
     }
 
@@ -389,7 +381,6 @@ impl UpdaterController {
         self.active_op_seq = self.active_op_seq.saturating_add(1);
         self.in_flight_op = Some(in_flight_op);
         self.waiting_for_idle = false;
-
         self.clear_error();
 
         if dismiss_reset {
@@ -457,7 +448,6 @@ impl UpdaterController {
             let _ = this.update(cx, |controller, cx| {
                 if controller.active_op_seq == op_seq {
                     controller.in_flight_op = None;
-
                     on_done(controller, result, cx);
                 }
             });
@@ -488,14 +478,11 @@ impl UpdaterController {
         if !self.can_trigger_check() {
             return;
         }
-
         if self.config.use_sparkle {
             #[cfg(target_os = "macos")]
             if let Some(sparkle) = &self.sparkle {
                 sparkle.check();
-
                 self.state.checked_at_ms = Some(now_ms());
-
                 cx.notify();
             }
 
@@ -515,26 +502,19 @@ impl UpdaterController {
         let op_seq = match mode {
             CheckMode::Manual => {
                 let seq = self.begin_op(AppUpdateStatus::Checking, InFlightOp::Check, true);
-
                 self.state.progress = None;
-
                 cx.notify();
-
                 seq
             }
             CheckMode::Auto => {
                 let seq = self.begin_op(AppUpdateStatus::Checking, InFlightOp::Check, false);
-
                 self.state.progress = None;
-
                 cx.notify();
-
                 seq
             }
             CheckMode::SilentRefresh => {
                 self.active_op_seq = self.active_op_seq.saturating_add(1);
                 self.in_flight_op = Some(InFlightOp::SilentRefresh);
-
                 self.active_op_seq
             }
         };
@@ -599,14 +579,11 @@ impl UpdaterController {
                 self.available_update = None;
                 self.state.release = None;
                 self.state.status = AppUpdateStatus::UpToDate;
-
                 self.clear_error();
-
                 cx.notify();
             }
             Ok((CheckOutcome::Available(update), archive_exists)) => {
                 let update = *update;
-
                 self.state.checked_at_ms = Some(now_ms());
 
                 let same_downloaded = archive_exists
@@ -623,18 +600,15 @@ impl UpdaterController {
                 };
 
                 let update_changed = self.available_update.as_ref() != Some(&update);
-
                 let artifact_changed = self
                     .available_update
                     .as_ref()
                     .is_none_or(|existing| !is_same_update_artifact(existing, &update));
-
                 let status_changed = self.state.status != next_status;
 
                 if !same_downloaded && let Some(old_archive) = self.downloaded_archive.take() {
                     remove_stale_archive(old_archive, cx);
                 }
-
                 if artifact_changed {
                     self.dismissed_card_key = None;
                 }
@@ -642,7 +616,6 @@ impl UpdaterController {
                 self.state.release = Some(update.release.clone());
                 self.available_update = Some(update);
                 self.state.status = next_status;
-
                 self.clear_error();
 
                 if !silent || update_changed || status_changed {
@@ -652,18 +625,13 @@ impl UpdaterController {
             Err(err) => {
                 if silent {
                     warn!(?err, "silent background update check failed");
-
                     return;
                 }
 
                 self.state.checked_at_ms = Some(now_ms());
-
                 let manual = mode == CheckMode::Manual;
-
                 warn!(?err, manual, "update check failed");
-
                 self.set_generic_error(err.to_string(), manual, false);
-
                 cx.notify();
             }
         }
@@ -675,10 +643,8 @@ impl UpdaterController {
         };
 
         let now = now_ms();
-
         let max_age_ms =
             u64::try_from(PRE_DOWNLOAD_REFRESH_MAX_AGE.as_millis()).unwrap_or(u64::MAX);
-
         now < checked_at_ms || now.saturating_sub(checked_at_ms) >= max_age_ms
     }
 
@@ -688,7 +654,6 @@ impl UpdaterController {
         if self.config.use_sparkle || !self.state.enabled {
             return;
         }
-
         if matches!(
             self.state.status,
             AppUpdateStatus::Downloading | AppUpdateStatus::Installing
@@ -703,10 +668,8 @@ impl UpdaterController {
         ) {
             return;
         }
-
         let Some(update) = self.available_update.clone() else {
             self.check_for_updates(true, cx);
-
             return;
         };
 
@@ -714,7 +677,6 @@ impl UpdaterController {
         // thread before emitting any Downloading state or progress bar.
         self.active_op_seq = self.active_op_seq.saturating_add(1);
         self.in_flight_op = Some(InFlightOp::DownloadProbe);
-
         let probe_seq = self.active_op_seq;
         let install_dir = self.config.install_dir.clone();
         let has_install_hook = self.config.install_hook.is_some();
@@ -735,7 +697,6 @@ impl UpdaterController {
 
                 if !writable {
                     controller.set_not_writable_error(cx);
-
                     return;
                 }
 
@@ -753,7 +714,6 @@ impl UpdaterController {
         let op_seq = self.begin_op(AppUpdateStatus::Downloading, InFlightOp::Download, true);
 
         let cancel = Arc::new(AtomicBool::new(false));
-
         self.cancel_download = Some(Arc::clone(&cancel));
 
         self.state.progress = Some(UpdateDownloadProgress {
@@ -767,7 +727,6 @@ impl UpdaterController {
 
         if !needs_refresh {
             self.run_download_transfer(op_seq, update, cancel, cx);
-
             return;
         }
 
@@ -798,18 +757,14 @@ impl UpdaterController {
             move |controller, result, cx| {
                 if cancel.load(Ordering::Acquire) {
                     controller.cancel_download = None;
-
                     controller.reset_cancelled_download_state();
-
                     cx.notify();
-
                     return;
                 }
 
                 let resolved_update = match result {
                     Ok(CheckOutcome::Available(latest)) => {
                         let latest = *latest;
-
                         controller.state.checked_at_ms = Some(now_ms());
 
                         if controller.available_update.as_ref() != Some(&latest) {
@@ -841,20 +796,15 @@ impl UpdaterController {
                         controller.state.release = None;
                         controller.state.progress = None;
                         controller.state.status = AppUpdateStatus::UpToDate;
-
                         controller.clear_error();
-
                         cx.notify();
 
                         return;
                     }
                     Err(UpdaterError::Cancelled) => {
                         controller.cancel_download = None;
-
                         controller.reset_cancelled_download_state();
-
                         cx.notify();
-
                         return;
                     }
                     Err(err) => {
@@ -863,7 +813,6 @@ impl UpdaterController {
                             cached_version = %update.release.version,
                             "pre-download manifest refresh failed; falling back to cached release"
                         );
-
                         update
                     }
                 };
@@ -881,9 +830,7 @@ impl UpdaterController {
         cx: &mut Context<Self>,
     ) {
         self.in_flight_op = Some(InFlightOp::Download);
-
         let cancel_for_task = Arc::clone(&cancel);
-
         let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<UpdateDownloadProgress>();
 
         self._progress_task = Some(cx.spawn(async move |this, cx| {
@@ -892,7 +839,6 @@ impl UpdaterController {
 
             while let Some(progress) = progress_rx.recv().await {
                 let now = Instant::now();
-
                 let should_notify = progress.percent >= 100.0
                     || (progress.percent - last_notified_percent).abs() >= 1.0
                     || now.duration_since(last_notified_at) >= Duration::from_millis(100);
@@ -910,7 +856,6 @@ impl UpdaterController {
                         if should_notify {
                             last_notified_at = now;
                             last_notified_percent = progress.percent;
-
                             cx.notify();
                         }
 
@@ -969,9 +914,7 @@ impl UpdaterController {
 
                         controller.state.status = AppUpdateStatus::Downloaded;
                         controller.state.progress = None;
-
                         controller.clear_error();
-
                         controller.dismissed_card_key = None;
                     }
                     Err(UpdaterError::Cancelled) => {
@@ -979,7 +922,6 @@ impl UpdaterController {
                     }
                     Err(err) => {
                         warn!(?err, "update download failed");
-
                         controller.set_generic_error(err.to_string(), true, true);
                     }
                 }
@@ -997,7 +939,6 @@ impl UpdaterController {
         };
 
         self.state.progress = None;
-
         self.clear_error();
     }
 
@@ -1005,7 +946,6 @@ impl UpdaterController {
         if self.state.status != AppUpdateStatus::Downloading {
             return;
         }
-
         if let Some(flag) = self.cancel_download.take() {
             flag.store(true, Ordering::Release);
         }
@@ -1014,9 +954,7 @@ impl UpdaterController {
         self.in_flight_op = None;
         self._op_task = None;
         self._progress_task = None;
-
         self.reset_cancelled_download_state();
-
         cx.notify();
     }
 
@@ -1030,20 +968,16 @@ impl UpdaterController {
         {
             return;
         }
-
         if self.store.read(cx).busy_chat_count() == 0 {
             self.install_and_restart(cx);
-
             return;
         }
 
         // Cancel any in-flight silent background refresh so it cannot invalidate the downloaded
         // archive that the user just scheduled for automatic installation.
         self.cancel_silent_refresh_if_running();
-
         self.waiting_for_idle = true;
         self.dismissed_card_key = None;
-
         cx.notify();
     }
 
@@ -1051,9 +985,7 @@ impl UpdaterController {
         if !self.waiting_for_idle {
             return;
         }
-
         self.waiting_for_idle = false;
-
         cx.notify();
     }
 
@@ -1062,7 +994,6 @@ impl UpdaterController {
         if self.config.use_sparkle || !self.state.enabled {
             return;
         }
-
         if self.state.status != AppUpdateStatus::Downloaded
             || matches!(
                 self.in_flight_op,
@@ -1071,26 +1002,20 @@ impl UpdaterController {
         {
             return;
         }
-
         let Some(archive_path) = self.downloaded_archive.clone() else {
             self.cancel_silent_refresh_if_running();
             self.set_generic_error("Downloaded update file is missing.", true, false);
-
             cx.notify();
-
             return;
         };
-
         let Some(install_dir) = self.config.install_dir.clone() else {
             self.cancel_silent_refresh_if_running();
             self.set_not_writable_error(cx);
-
             return;
         };
 
         self.active_op_seq = self.active_op_seq.saturating_add(1);
         self.in_flight_op = Some(InFlightOp::InstallProbe);
-
         let probe_seq = self.active_op_seq;
         let probe_install_dir = Some(install_dir.clone());
         let has_install_hook = self.config.install_hook.is_some();
@@ -1115,13 +1040,11 @@ impl UpdaterController {
 
                 if !writable {
                     controller.set_not_writable_error(cx);
-
                     return None;
                 }
 
                 let op_seq =
                     controller.begin_op(AppUpdateStatus::Installing, InFlightOp::Install, true);
-
                 cx.notify();
 
                 Some(op_seq)
@@ -1139,7 +1062,6 @@ impl UpdaterController {
                     if let Some(hook) = install_hook {
                         return hook(&archive_path, &install_dir);
                     }
-
                     run_platform_install(&archive_path, &staging_dir, &install_dir)
                 })
                 .await;
@@ -1154,7 +1076,6 @@ impl UpdaterController {
                 match result {
                     Ok(()) => {
                         info!("update applied successfully; exiting for relaunch");
-
                         if quit_on_install {
                             cx.quit();
                         }
@@ -1166,7 +1087,6 @@ impl UpdaterController {
                             controller.set_not_writable_error(cx);
                         } else {
                             controller.set_generic_error(err.to_string(), true, true);
-
                             cx.notify();
                         }
                     }
@@ -1226,7 +1146,6 @@ impl UpdaterController {
 
                 if self.state.enabled {
                     self.state.status = AppUpdateStatus::Idle;
-
                     if auto_check && self.config.auto_schedule {
                         self.check_for_updates(false, cx);
                     }
@@ -1272,15 +1191,12 @@ impl UpdaterController {
         self.waiting_for_idle = false;
         self.state.status = AppUpdateStatus::Error;
         self.state.progress = None;
-
         self.state.error_message = Some(format!(
             "No write permission to {dir_hint}. Please download and replace manually."
         ));
-
         self.error_type = Some(UpdateErrorType::NotWritable);
         self.show_error_in_card = true;
         self.dismissed_card_key = None;
-
         cx.notify();
     }
 
@@ -1370,14 +1286,12 @@ fn run_platform_install(
     #[cfg(target_os = "linux")]
     {
         let _ = (staging_dir, install_dir);
-
         linux_install_and_relaunch(archive_path)
     }
 
     #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (archive_path, staging_dir);
-
         Err(InstallError::NotWritable {
             install_dir: install_dir.to_path_buf(),
         })

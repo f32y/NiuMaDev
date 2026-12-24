@@ -53,9 +53,7 @@ impl MockPty {
 impl MockPtyController {
     pub fn push_output(&self, bytes: &[u8]) {
         let mut state = self.state.lock();
-
         state.output_queue.extend(bytes);
-
         if let Some(waker) = state.read_waker.take() {
             waker.wake();
         }
@@ -63,13 +61,11 @@ impl MockPtyController {
 
     pub fn exit(&self, code: Option<i32>) {
         let mut state = self.state.lock();
-
         state.exit_state = MockExitState::Exited(code);
 
         if let Some(waker) = state.exit_waker.take() {
             waker.wake();
         }
-
         if let Some(waker) = state.read_waker.take() {
             waker.wake();
         }
@@ -131,37 +127,28 @@ impl AsyncPty for MockPty {
 
     fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<Option<i32>> {
         let mut state = self.state.lock();
-
         if let MockExitState::Exited(code) = state.exit_state {
             return Poll::Ready(code);
         }
-
         state.exit_waker = Some(cx.waker().clone());
-
         Poll::Pending
     }
 
     fn poll_resize(&mut self, _cx: &mut Context<'_>, size: PtySize) -> Poll<io::Result<()>> {
         let mut state = self.state.lock();
-
         if state.closed {
             return Poll::Ready(Err(io::Error::other("mock pty is closed")));
         }
-
         state.resizes.push(size);
-
         Poll::Ready(Ok(()))
     }
 
     fn poll_shutdown(&mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let mut state = self.state.lock();
-
         state.closed = true;
-
         if let Some(waker) = state.read_waker.take() {
             waker.wake();
         }
-
         Poll::Ready(Ok(()))
     }
 }

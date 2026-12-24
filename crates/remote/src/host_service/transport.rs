@@ -41,7 +41,6 @@ impl RemoteHostService {
                     cfg.wt_cert_current = Some(outcome.current);
                     cfg.wt_cert_next = outcome.next;
                     cfg.updated_at_ms = now;
-
                     let cfg_write = cfg.clone();
 
                     let _ = self
@@ -58,11 +57,9 @@ impl RemoteHostService {
                 // Regenerate cleanly if the persisted cert cannot be unsealed under the current cipher.
                 let fresh = seal_wt_cert(cipher, generate_wt_cert(now)?)?;
                 let id = unseal_wt_identity(cipher, &fresh)?;
-
                 cfg.wt_cert_current = Some(fresh);
                 cfg.wt_cert_next = None;
                 cfg.updated_at_ms = now;
-
                 let cfg_write = cfg.clone();
 
                 let _ = self
@@ -85,7 +82,6 @@ impl RemoteHostService {
         if !cfg.enabled || !cfg.lan_enabled {
             return;
         }
-
         let Ok((identity, current_replaced)) = self.ensure_and_load_wt_identity(&mut cfg).await
         else {
             return;
@@ -116,12 +112,10 @@ impl RemoteHostService {
         }
 
         let mut cfg = self.load_stored_config().await;
-
         let bind_ip = self
             .inner
             .bind_ip_override
             .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
-
         let desired_lan_addr =
             (cfg.enabled && cfg.lan_enabled).then(|| SocketAddr::new(bind_ip, cfg.lan_port));
 
@@ -162,11 +156,9 @@ impl RemoteHostService {
             old_announcer,
         ) = {
             let mut transport = self.inner.transport.lock();
-
             let keep_lan = desired_lan_addr.is_some_and(|want| {
                 transport.lan_server.is_some() && transport.bound_lan_addr == Some(want)
             });
-
             let keep_wt = keep_lan
                 && transport.lan_wt_server.is_some()
                 && transport.bound_lan_wt_addr == desired_lan_addr;
@@ -174,7 +166,6 @@ impl RemoteHostService {
             let keep_primary_relay = desired_primary_relay.is_some()
                 && transport.relay_primary.client.is_some()
                 && transport.relay_primary.key == desired_primary_relay;
-
             let keep_fallback_relay = desired_fallback_relay.is_some()
                 && transport.relay_fallback.client.is_some()
                 && transport.relay_fallback.key == desired_fallback_relay;
@@ -183,7 +174,6 @@ impl RemoteHostService {
                 None
             } else {
                 transport.bound_lan_addr = None;
-
                 transport.lan_server.take()
             };
 
@@ -191,7 +181,6 @@ impl RemoteHostService {
                 None
             } else {
                 transport.bound_lan_wt_addr = None;
-
                 transport.lan_wt_server.take()
             };
 
@@ -205,7 +194,6 @@ impl RemoteHostService {
                         status: RemoteRelayStatus::Disabled,
                         last_error: None,
                     });
-
                     transport.relay_primary.status_rx = disabled_rx;
                 }
 
@@ -222,7 +210,6 @@ impl RemoteHostService {
                         status: RemoteRelayStatus::Disabled,
                         last_error: None,
                     });
-
                     transport.relay_fallback.status_rx = disabled_rx;
                 }
 
@@ -231,7 +218,6 @@ impl RemoteHostService {
 
             let old_announcer = if desired_lan_addr.is_none() {
                 transport.announcer_key = None;
-
                 transport.announcer.take()
             } else {
                 None
@@ -258,7 +244,6 @@ impl RemoteHostService {
         if let Some(wt) = old_wt {
             wt.shutdown().await;
         }
-
         if let Some(lan) = old_lan {
             lan.shutdown().await;
         }
@@ -287,7 +272,6 @@ impl RemoteHostService {
                     Ok(server) => server,
                     Err(err) if self.inner.bind_ip_override.is_none() => {
                         warn!(port = cfg.lan_port, error = %err, "configured LAN port busy, binding ephemeral port");
-
                         LanWebSocketServer::bind(
                             SocketAddr::new(bind_ip, 0),
                             self.inner.lan_incoming_tx.clone(),
@@ -298,7 +282,6 @@ impl RemoteHostService {
                 };
 
                 let actual_addr = server.local_addr();
-
                 active_lan_addr = Some(actual_addr);
                 new_bound_lan_addr = Some(actual_addr);
                 new_lan_server = Some(server);
@@ -318,7 +301,6 @@ impl RemoteHostService {
                             ) {
                                 Ok(wt) => {
                                     bind_result = Some(Ok(wt));
-
                                     break;
                                 }
                                 Err(RemoteTransportError::Io(ref err))
@@ -329,7 +311,6 @@ impl RemoteHostService {
                                 }
                                 Err(err) => {
                                     bind_result = Some(Err(err));
-
                                     break;
                                 }
                             }
@@ -367,7 +348,6 @@ impl RemoteHostService {
 
         let start_relay_slot = |desired: Option<(String, String, String)>, label: &str| {
             let (relay_url, access_key, host_token) = desired?;
-
             let (relay_status_tx, relay_status_rx) = watch::channel(RelayRuntimeStatus {
                 status: RemoteRelayStatus::Disabled,
                 last_error: None,
@@ -384,7 +364,6 @@ impl RemoteHostService {
                 Ok(client) => Some((client, (relay_url, access_key, host_token), relay_status_rx)),
                 Err(err) => {
                     warn!(relay = label, error = %err, "failed to start Relay client");
-
                     None
                 }
             }
@@ -406,7 +385,6 @@ impl RemoteHostService {
             if let Some(wt) = new_lan_wt_server {
                 wt.shutdown().await;
             }
-
             if let Some(lan) = new_lan_server {
                 lan.shutdown().await;
             }
@@ -424,7 +402,6 @@ impl RemoteHostService {
                 transport.lan_server = new_lan_server;
                 transport.bound_lan_addr = new_bound_lan_addr;
             }
-
             if !keep_wt {
                 transport.lan_wt_server = new_lan_wt_server;
                 transport.bound_lan_wt_addr = new_bound_lan_wt_addr;
@@ -444,7 +421,6 @@ impl RemoteHostService {
 
             if transport.announcer_key != desired_announcer_key {
                 transport.announcer_key = None;
-
                 (true, transport.announcer.take())
             } else {
                 (false, None)
@@ -457,7 +433,6 @@ impl RemoteHostService {
 
             let next_announcer = run_blocking(move || {
                 drop(replaced_announcer);
-
                 next_key.and_then(|(name, port)| LanAnnouncer::start(&host_id, &name, port))
             })
             .await
@@ -468,12 +443,10 @@ impl RemoteHostService {
                 if let Some(announcer) = next_announcer {
                     let _ = run_blocking(move || drop(announcer)).await;
                 }
-
                 return Ok(());
             }
 
             let mut transport = self.inner.transport.lock();
-
             transport.announcer = next_announcer;
             transport.announcer_key = desired_announcer_key;
         }

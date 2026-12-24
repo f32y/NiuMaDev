@@ -47,7 +47,6 @@ impl Render for RecapBarTooltipView {
         let fg = theme.fg_primary;
         let muted = theme.fg_muted;
         let divider = theme.border_subtle;
-
         let mut body = div().flex().flex_col().gap(px(4.0)).py(px(6.0));
 
         for row in &self.rows {
@@ -148,10 +147,8 @@ pub(super) fn render_activity_chart(
             RecapChartMode::Characters => b.total_chars(),
         }
     };
-
     let max_val = buckets.iter().map(bucket_total).max().unwrap_or(1).max(1);
     let compact_bars = buckets.len() > 10;
-
     let bar_gap = if compact_bars { px(3.0) } else { px(10.0) };
 
     let prompts_label = tr!(cx, "chat_recap.series_prompts");
@@ -161,7 +158,6 @@ pub(super) fn render_activity_chart(
     let thought_label = tr!(cx, "chat_recap.series_thought");
     let sessions_label = tr!(cx, "chat_recap.series_sessions");
     let total_chars_label = tr!(cx, "chat_recap.series_total_chars");
-
     let mut columns = div().flex().items_end().gap(bar_gap).w_full();
 
     for (idx, bucket) in buckets.iter().enumerate() {
@@ -183,19 +179,15 @@ pub(super) fn render_activity_chart(
                 if val == 0 {
                     return None;
                 }
-
                 let h = ((val as f32 / max_val as f32) * CHART_BAR_PLOT_HEIGHT_PX)
                     .clamp(2.5, CHART_BAR_PLOT_HEIGHT_PX);
-
                 Some((color, h))
             })
             .collect();
-
         let sum_h: f32 = segment_specs.iter().map(|(_, h)| *h).sum();
 
         if sum_h > CHART_BAR_PLOT_HEIGHT_PX {
             let scale = CHART_BAR_PLOT_HEIGHT_PX / sum_h;
-
             for (_, h) in &mut segment_specs {
                 *h *= scale;
             }
@@ -484,9 +476,7 @@ pub(super) fn render_rhythm_heatmap_card(
         .unwrap_or(0);
 
     let cols_per_row: usize = if buckets.len() <= 7 { 7 } else { 11 };
-
     let cell_height = if cols_per_row <= 7 { 22.0 } else { 16.0 };
-
     let mut grid = div().flex().flex_col().gap(px(4.0));
 
     for (row_idx, chunk) in buckets.chunks(cols_per_row).enumerate() {
@@ -607,7 +597,6 @@ pub(super) fn render_rhythm_heatmap_card(
         .first()
         .map(|b| format_peak_bucket_label(granularity, b, locale))
         .unwrap_or_default();
-
     let last_day = buckets
         .last()
         .map(|b| format_peak_bucket_label(granularity, b, locale))

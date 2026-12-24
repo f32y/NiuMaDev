@@ -35,7 +35,6 @@ impl RemoteHostService {
             Ok(pref) => pref,
             Err(err) => {
                 debug!(error = %err, "host preface negotiation failed");
-
                 return;
             }
         };
@@ -56,7 +55,6 @@ impl RemoteHostService {
     pub(super) async fn handle_pairing_handshake(&self, mut sock: HostSocket, prologue: &[u8]) {
         let Some(psk) = self.inner.pairing.lock().current_psk() else {
             let _ = sock.send_close(4401, "no active pairing").await;
-
             return;
         };
 
@@ -65,7 +63,6 @@ impl RemoteHostService {
                 Ok(hs) => hs,
                 Err(err) => {
                     warn!(error = %err, "failed to build IKpsk1 responder");
-
                     return;
                 }
             };
@@ -79,9 +76,7 @@ impl RemoteHostService {
             Ok(raw) => raw,
             Err(_) => {
                 self.inner.pairing.lock().record_failure();
-
                 let _ = sock.send_close(4401, "pairing failed").await;
-
                 return;
             }
         };
@@ -90,7 +85,6 @@ impl RemoteHostService {
             Ok(hello) => hello,
             Err(_) => {
                 self.inner.pairing.lock().record_failure();
-
                 return;
             }
         };
@@ -126,7 +120,6 @@ impl RemoteHostService {
             .await
         {
             warn!(error = %err, "failed to save paired device");
-
             return;
         }
 
@@ -135,19 +128,15 @@ impl RemoteHostService {
         let Ok(hello_json) = serde_json::to_vec(&host_hello) else {
             return;
         };
-
         let Ok(msg2) = handshake.write_message(&hello_json) else {
             return;
         };
-
         if sock.send_binary(msg2).await.is_err() {
             return;
         }
 
         self.inner.pairing.lock().consume_success();
-
         let _ = sock.send_close(1000, "paired").await;
-
         info!(device = %device_id.as_str(), "paired remote device");
     }
 
@@ -173,7 +162,6 @@ impl RemoteHostService {
                 let _ = sock
                     .send_close(WS_CLOSE_DEVICE_REVOKED, "unauthorized")
                     .await;
-
                 return;
             }
         };
@@ -197,7 +185,6 @@ impl RemoteHostService {
             let _ = sock
                 .send_close(WS_CLOSE_DEVICE_REVOKED, "device not paired")
                 .await;
-
             return;
         };
 
@@ -205,7 +192,6 @@ impl RemoteHostService {
             Ok(hello) => hello,
             Err(_) => {
                 let _ = sock.send_close(1002, "invalid client hello").await;
-
                 return;
             }
         };
@@ -270,21 +256,17 @@ impl RemoteHostService {
         let Ok(hello_json) = serde_json::to_vec(&host_hello) else {
             return;
         };
-
         let Ok(msg2) = handshake.write_message(&hello_json) else {
             return;
         };
-
         if sock.send_binary(msg2).await.is_err() {
             return;
         }
-
         let Ok(transport) = handshake.into_transport() else {
             return;
         };
 
         let (channel, mut rx) = spawn_host_encrypted_channel(sock, transport);
-
         let conn_id = self.inner.next_conn_id.fetch_add(1, Ordering::Relaxed);
         let device_id = paired.device_id;
 
@@ -307,16 +289,13 @@ impl RemoteHostService {
                 info: Box::new(self.build_host_info().await),
             }),
         };
-
         let _ = channel.send_control(&ready);
 
         // Per-connection subscription handles and pending binary uploads.
         let mut attached_chats: HashMap<ChatId, JoinHandle<()>> = HashMap::new();
         let mut attached_subagents: HashMap<(ChatId, SubagentId), JoinHandle<()>> = HashMap::new();
-
         let mut attached_bgtasks: HashMap<(ChatId, BackgroundTaskId), JoinHandle<()>> =
             HashMap::new();
-
         let mut pending_uploads: HashMap<u64, PendingBlobUpload> = HashMap::new();
 
         while let Some(inbound) = rx.recv().await {
@@ -339,7 +318,6 @@ impl RemoteHostService {
                             id,
                             result: response,
                         };
-
                         let _ = channel.send_control_async(&reply).await;
                     }
                 }
@@ -369,7 +347,6 @@ impl RemoteHostService {
 
             if let Some(list) = clients.get_mut(&device_id) {
                 list.retain(|entry| entry.conn_id != conn_id);
-
                 if list.is_empty() {
                     clients.remove(&device_id);
                 }
@@ -382,7 +359,6 @@ pub(super) async fn send_remote_event(channel: &EncryptedChannel, event: RemoteE
     let msg = RemoteControlMessage::Event {
         event: Box::new(event),
     };
-
     channel.send_control_async(&msg).await.is_ok()
 }
 
@@ -438,7 +414,6 @@ pub(super) fn spawn_subagent_forwarder(
                     to_subagent_id,
                 }) if from_subagent_id == active_id => {
                     active_id = to_subagent_id.clone();
-
                     RemoteEvent::SubagentRebound {
                         chat_id: chat_id.clone(),
                         old_id: from_subagent_id,

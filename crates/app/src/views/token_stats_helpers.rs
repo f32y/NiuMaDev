@@ -202,16 +202,13 @@ pub(crate) fn format_session_timestamp(iso: Option<&str>, locale: ResolvedLocale
     let Some(raw) = iso.map(str::trim).filter(|s| !s.is_empty()) else {
         return "—".to_string();
     };
-
     if let Ok(dt) = DateTime::parse_from_rfc3339(raw) {
         let local = dt.with_timezone(&Local);
-
         return match locale {
             ResolvedLocale::ZhCn => local.format("%m/%d %H:%M").to_string(),
             ResolvedLocale::En => local.format("%b %-d, %H:%M").to_string(),
         };
     }
-
     if let Ok(date) = NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
         return format_short_date_label(&date.format("%Y-%m-%d").to_string(), locale);
     }
@@ -222,11 +219,9 @@ pub(crate) fn format_session_timestamp(iso: Option<&str>, locale: ResolvedLocale
 /// Parses a session activity timestamp into its local calendar date for range filtering.
 fn session_activity_local_date(iso: Option<&str>) -> Option<NaiveDate> {
     let raw = iso.map(str::trim).filter(|s| !s.is_empty())?;
-
     if let Ok(dt) = DateTime::parse_from_rfc3339(raw) {
         return Some(dt.with_timezone(&Local).date_naive());
     }
-
     NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok()
 }
 
@@ -236,7 +231,6 @@ pub(crate) fn get_today_day_entry(
     anchor_date: NaiveDate,
 ) -> Option<&TokenUsageDayEntry> {
     let today_key = anchor_date.format("%Y-%m-%d").to_string();
-
     snapshot
         .daily
         .iter()
@@ -246,14 +240,12 @@ pub(crate) fn get_today_day_entry(
 
 fn build_date_window_keys(day_count: u32, anchor: NaiveDate) -> Vec<String> {
     let count = day_count.max(1);
-
     let mut keys = Vec::with_capacity(count as usize);
 
     for offset in (0..count).rev() {
         let date = anchor
             .checked_sub_days(Days::new(u64::from(offset)))
             .unwrap_or(anchor);
-
         keys.push(date.format("%Y-%m-%d").to_string());
     }
 
@@ -313,7 +305,6 @@ fn accumulate_agent_model_tokens(
         for model in &agent_entry.model_breakdowns {
             *model_tokens.entry(model.model_name.clone()).or_insert(0) += model.total_tokens;
         }
-
         return;
     }
 
@@ -352,11 +343,9 @@ pub(crate) fn build_token_stats_view_model(
 ) -> TokenStatsViewModel {
     let today_key = anchor_date.format("%Y-%m-%d").to_string();
     let window_days = range_days.max(1);
-
     let window_start_date = anchor_date
         .checked_sub_days(Days::new(u64::from(window_days - 1)))
         .unwrap_or(anchor_date);
-
     let window_keys = build_date_window_keys(window_days, anchor_date);
     let window_key_set: HashSet<&str> = window_keys.iter().map(String::as_str).collect();
 
@@ -446,7 +435,6 @@ pub(crate) fn build_token_stats_view_model(
             }
         })
         .collect();
-
     let available_agents: Vec<String> = agent_rows.iter().map(|row| row.agent.clone()).collect();
 
     let effective_agent = if selected_agent == "all"
@@ -520,11 +508,9 @@ pub(crate) fn build_token_stats_view_model(
     }
 
     let cache_tokens = cache_read_tokens.saturating_add(cache_creation_tokens);
-
     let known_parts = input_tokens
         .saturating_add(output_tokens)
         .saturating_add(cache_tokens);
-
     let other_tokens = total_tokens.saturating_sub(known_parts);
     let cache_share = (total_tokens > 0).then(|| cache_tokens as f64 / total_tokens as f64);
 
@@ -581,12 +567,10 @@ pub(crate) fn build_token_stats_view_model(
             let day_cache = slice
                 .cache_read_tokens
                 .saturating_add(slice.cache_creation_tokens);
-
             let day_known = slice
                 .input_tokens
                 .saturating_add(slice.output_tokens)
                 .saturating_add(day_cache);
-
             let day_other = slice.total_tokens.saturating_sub(day_known);
 
             TokenDailyChartPoint {
@@ -634,7 +618,6 @@ pub(crate) fn build_token_stats_view_model(
             },
         })
         .collect();
-
     let top_model = model_rows.first().map(|row| row.model_name.clone());
     let today_slice = scoped_by_date.get(today_key.as_str());
 
@@ -822,7 +805,6 @@ mod tests {
             error: None,
             retry_at_ms: None,
         };
-
         let overview = build_token_stats_view_model(&snapshot, 7, "all", anchor);
 
         assert_eq!(overview.totals.total_tokens, 12_000);
@@ -840,7 +822,6 @@ mod tests {
         );
 
         let codex_only = build_token_stats_view_model(&snapshot, 7, "codex", anchor);
-
         assert_eq!(codex_only.effective_agent, "codex");
         assert_eq!(codex_only.totals.total_tokens, 2_000);
         assert_eq!(codex_only.today_tokens, 0);
@@ -849,7 +830,6 @@ mod tests {
         assert_eq!(codex_only.recent_sessions[0].session_id, "s2");
 
         let today_only = build_token_stats_view_model(&snapshot, 1, "all", anchor);
-
         assert_eq!(today_only.totals.total_tokens, 10_000);
         assert_eq!(today_only.today_tokens, 10_000);
         assert_eq!(today_only.active_days, 1);
@@ -864,7 +844,6 @@ mod tests {
 
         // Filtering by an agent inactive today falls back to Overview ("all") for today's view.
         let codex_today = build_token_stats_view_model(&snapshot, 1, "codex", anchor);
-
         assert_eq!(codex_today.effective_agent, "all");
         assert_eq!(codex_today.totals.total_tokens, 10_000);
     }

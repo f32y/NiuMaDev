@@ -26,7 +26,6 @@ struct FeedView: View {
                             ProgressView()
                                 .controlSize(.regular)
                                 .tint(Theme.accent)
-
                             Text(tr("Syncing sessions..."))
                                 .font(.title3.weight(.semibold))
                                 .foregroundStyle(Theme.ink)
@@ -34,7 +33,6 @@ struct FeedView: View {
                             Image(systemName: "tray")
                                 .font(.system(size: 44))
                                 .foregroundStyle(Theme.tertiary)
-
                             Text(tr("All Caught Up"))
                                 .font(.title3.weight(.semibold))
                                 .foregroundStyle(Theme.ink)
@@ -70,13 +68,10 @@ struct FeedView: View {
                             HStack(spacing: 8) {
                                 Image(systemName: "exclamationmark.triangle.fill")
                                     .foregroundStyle(Theme.danger)
-
                                 Text(actionError)
                                     .font(.footnote)
                                     .foregroundStyle(Theme.danger)
-
                                 Spacer()
-
                                 Button(tr("Dismiss")) {
                                     self.actionError = nil
                                 }
@@ -160,14 +155,12 @@ struct FeedView: View {
 
         return order.compactMap { key, title in
             let items = model.feedEntries.filter { $0.bucket == key }
-
             return items.isEmpty ? nil : (key, title, items)
         }
     }
 
     private func respondPermission(entry: FeedEntryRecord, requestId: String, optionId: String?) {
         busyEntryIds.insert(entry.id)
-
         actionError = nil
 
         Task {
@@ -190,7 +183,6 @@ struct FeedView: View {
 
     private func reviewArtifact(entry: FeedEntryRecord, artifactId: String, action: ArtifactAction) {
         busyEntryIds.insert(entry.id)
-
         actionError = nil
 
         Task {
@@ -242,9 +234,7 @@ struct FeedEntryRow: View {
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(Theme.ink)
                             .lineLimit(1)
-
                         Spacer()
-
                         Text(RelativeTime.format(ms: entry.chat.updatedAtMs))
                             .font(.caption)
                             .foregroundStyle(Theme.tertiary)
@@ -254,10 +244,8 @@ struct FeedEntryRow: View {
                         Text(entry.hostName)
                             .font(.caption.weight(.medium))
                             .foregroundStyle(Theme.secondary)
-
                         Text("·")
                             .foregroundStyle(Theme.tertiary)
-
                         Text(entry.workspaceName)
                             .font(.caption)
                             .foregroundStyle(Theme.secondary)
@@ -265,11 +253,9 @@ struct FeedEntryRow: View {
 
                         Text("·")
                             .foregroundStyle(Theme.tertiary)
-
                         Text(entry.providerName)
                             .font(.caption)
                             .foregroundStyle(Theme.accent)
-
                         Spacer()
 
                         if entry.chat.activeSubagentCount > 0 {
@@ -315,7 +301,6 @@ struct FeedEntryRow: View {
                     Image(systemName: "hand.raised.fill")
                         .font(.caption)
                         .foregroundStyle(Theme.attention)
-
                     Text("\(toolName): \(title)")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(Theme.ink)
@@ -352,14 +337,11 @@ struct FeedEntryRow: View {
                 HStack(spacing: 6) {
                     Image(systemName: "questionmark.circle.fill")
                         .foregroundStyle(Theme.attention)
-
                     Text(title)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(Theme.ink)
                         .lineLimit(2)
-
                     Spacer()
-
                     Text(tr("Answer"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Theme.accent)
@@ -373,14 +355,11 @@ struct FeedEntryRow: View {
                 HStack(spacing: 6) {
                     Image(systemName: "link.circle.fill")
                         .foregroundStyle(Theme.attention)
-
                     Text("\(displayHost): \(message)")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(Theme.ink)
                         .lineLimit(2)
-
                     Spacer()
-
                     Text(tr("Review"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Theme.accent)
@@ -395,7 +374,6 @@ struct FeedEntryRow: View {
                     Image(systemName: "doc.text.fill")
                         .font(.caption)
                         .foregroundStyle(Theme.attention)
-
                     Text(tr("Review plan: %@", title))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(Theme.ink)
@@ -430,7 +408,6 @@ struct FeedEntryRow: View {
 
     private func decodePermissionOptions(_ raw: String) -> [InlinePermissionOption] {
         guard let data = raw.data(using: .utf8) else { return [] }
-
         return (try? JSONDecoder().decode([InlinePermissionOption].self, from: data)) ?? []
     }
 }
@@ -447,11 +424,9 @@ struct EmptyPairedStateView: View {
     var body: some View {
         VStack(spacing: 18) {
             Spacer()
-
             Image(systemName: "laptopcomputer.and.iphone")
                 .font(.system(size: 56))
                 .foregroundStyle(Theme.accent)
-
             Text(tr("Pair with NiuMaDev"))
                 .font(.title2.weight(.semibold))
                 .foregroundStyle(Theme.ink)

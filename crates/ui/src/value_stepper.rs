@@ -73,25 +73,21 @@ impl ValueStepper {
 
     pub fn size(mut self, size: UiSize) -> Self {
         self.size = size;
-
         self
     }
 
     pub fn decrement_disabled(mut self, disabled: bool) -> Self {
         self.decrement_disabled = disabled;
-
         self
     }
 
     pub fn increment_disabled(mut self, disabled: bool) -> Self {
         self.increment_disabled = disabled;
-
         self
     }
 
     pub fn show_reset(mut self, show: bool) -> Self {
         self.show_reset = show;
-
         self
     }
 
@@ -100,7 +96,6 @@ impl ValueStepper {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_decrement = Some(Box::new(handler));
-
         self
     }
 
@@ -109,7 +104,6 @@ impl ValueStepper {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_increment = Some(Box::new(handler));
-
         self
     }
 
@@ -118,7 +112,6 @@ impl ValueStepper {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_reset = Some(Box::new(handler));
-
         self
     }
 }
@@ -126,7 +119,6 @@ impl ValueStepper {
 impl Disableable for ValueStepper {
     fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
-
         self
     }
 }
@@ -135,7 +127,6 @@ impl RenderOnce for ValueStepper {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let base_id = self.id;
-
         let mut row = div().flex().items_center().gap(px(6.0));
 
         if self.show_reset

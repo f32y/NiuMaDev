@@ -260,37 +260,27 @@ mod tests {
         let docs = HtmlDocumentRegistry::new();
         let hex_id = "a".repeat(64);
         let render_id = HtmlRenderId::from(hex_id.as_str());
-
         docs.acquire(render_id, Arc::from("<html>ok</html>"));
-
         let valid_url = format!("nmd-html://render/{hex_id}#nmd-theme=1");
 
         let ok_get = resolve_html_scheme_response(&docs, &valid_url, "GET");
-
         assert_eq!(ok_get.status_code, 200);
         assert_eq!(ok_get.reason, "OK");
         assert!(ok_get.include_csp);
         assert_eq!(ok_get.body.as_bytes(), b"<html>ok</html>");
-
         let ok_head = resolve_html_scheme_response(&docs, &valid_url, "HEAD");
-
         assert_eq!(ok_head.status_code, 200);
         assert!(ok_head.include_csp);
         assert!(ok_head.body.as_bytes().is_empty());
 
         let bad_method = resolve_html_scheme_response(&docs, &valid_url, "POST");
-
         assert_eq!(bad_method.status_code, 405);
         assert!(!bad_method.include_csp);
-
         let missing_url = format!("nmd-html://render/{}", "b".repeat(64));
         let not_found = resolve_html_scheme_response(&docs, &missing_url, "GET");
-
         assert_eq!(not_found.status_code, 404);
         assert!(!not_found.include_csp);
-
         let invalid = resolve_html_scheme_response(&docs, "nmd-html://other/bad", "GET");
-
         assert_eq!(invalid.status_code, 400);
         assert!(!invalid.include_csp);
     }

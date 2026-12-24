@@ -44,7 +44,6 @@ impl<'a> ExternalImageImporter<'a> {
         }
 
         let bytes = STANDARD.decode(compact.as_bytes()).ok()?;
-
         self.store_bytes(&bytes, declared_media_type)
     }
 
@@ -57,7 +56,6 @@ impl<'a> ExternalImageImporter<'a> {
         }
 
         let declared = meta.split(';').next().map(str::trim);
-
         self.import_base64(payload, declared)
     }
 
@@ -91,7 +89,6 @@ impl<'a> ExternalImageImporter<'a> {
         }
 
         let bytes = fs::read(path).ok()?;
-
         self.store_bytes(&bytes, None)
     }
 
@@ -107,9 +104,7 @@ impl<'a> ExternalImageImporter<'a> {
                     .map(normalize_image_media_type)
                     .filter(|mt| is_supported_image_media_type(mt))
             })?;
-
         let blob_ref = self.blobs.put(bytes, &media_type).ok()?;
-
         self.imported_count += 1;
 
         Some(blob_ref)

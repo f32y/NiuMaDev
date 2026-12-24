@@ -51,7 +51,6 @@ pub fn used_live_rows(frame: &PublishedFrame) -> usize {
 
         if has_content {
             last_non_empty = index;
-
             break;
         }
     }
@@ -76,13 +75,11 @@ pub fn bottom_slack(
     {
         return 0.0;
     }
-
     if used_rows >= visible_rows {
         return 0.0;
     }
 
     let content_h = used_rows.max(1) as f32 * cell_h;
-
     (viewport_h - content_h).max(0.0)
 }
 
@@ -103,7 +100,6 @@ mod tests {
     fn bottom_slack_anchors_sparse_prompts_and_collapses_on_scrollback_or_top_mode() {
         // Bottom mode with 2 used rows out of 20 rows in a 320px viewport (16px cells).
         let slack = bottom_slack(TerminalPromptPosition::Bottom, false, 20, 2, 16.0, 320.0);
-
         assert!((slack - 288.0).abs() < 1e-3);
 
         // Top mode always yields zero slack.

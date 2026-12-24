@@ -38,7 +38,6 @@ pub fn render_external_sync_banner(
 
     let detail = if let Some(delta) = sync.size_delta_bytes.filter(|&d| d != 0) {
         let formatted = format_byte_delta(delta);
-
         tr!(
             cx,
             "external_sessions.banner_detail_delta",
@@ -150,7 +149,6 @@ pub fn render_external_sync_banner(
 
 pub fn format_byte_delta(delta: i64) -> String {
     let sign = if delta >= 0 { "+" } else { "-" };
-
     let abs = delta.unsigned_abs();
 
     if abs >= 1024 * 1024 {

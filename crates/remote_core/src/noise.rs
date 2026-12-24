@@ -39,12 +39,10 @@ impl NoiseHandshake {
 
     pub fn responder_ik(local: &DeviceKey, prologue: &[u8]) -> Result<Self, RemoteCoreError> {
         let params = NOISE_PATTERN_IK.parse()?;
-
         let state = Builder::new(params)
             .prologue(prologue)?
             .local_private_key(local.private_bytes())?
             .build_responder()?;
-
         Ok(Self { state })
     }
 
@@ -91,9 +89,7 @@ impl NoiseHandshake {
         }
 
         let mut buf = vec![0u8; MAX_NOISE_MESSAGE];
-
         let written = self.state.write_message(payload, &mut buf)?;
-
         buf.truncate(written);
 
         Ok(buf)
@@ -108,9 +104,7 @@ impl NoiseHandshake {
         }
 
         let mut buf = vec![0u8; MAX_NOISE_MESSAGE];
-
         let read = self.state.read_message(message, &mut buf)?;
-
         buf.truncate(read);
 
         Ok(buf)
@@ -121,7 +115,6 @@ impl NoiseHandshake {
             .state
             .get_remote_static()
             .ok_or(RemoteCoreError::Malformed("remote static key unavailable"))?;
-
         slice_to_key(bytes)
     }
 
@@ -131,7 +124,6 @@ impl NoiseHandshake {
 
     pub fn into_transport(self) -> Result<NoiseTransport, RemoteCoreError> {
         let state = self.state.into_transport_mode()?;
-
         Ok(NoiseTransport { state })
     }
 }
@@ -151,9 +143,7 @@ impl NoiseTransport {
         }
 
         let mut buf = vec![0u8; plaintext.len() + NOISE_TAG_LEN];
-
         let written = self.state.write_message(plaintext, &mut buf)?;
-
         buf.truncate(written);
 
         Ok(buf)
@@ -165,7 +155,6 @@ impl NoiseTransport {
                 "noise ciphertext shorter than tag",
             ));
         }
-
         if ciphertext.len() > MAX_NOISE_MESSAGE {
             return Err(RemoteCoreError::PayloadTooLarge {
                 actual: ciphertext.len(),
@@ -174,9 +163,7 @@ impl NoiseTransport {
         }
 
         let mut buf = vec![0u8; ciphertext.len()];
-
         let read = self.state.read_message(ciphertext, &mut buf)?;
-
         buf.truncate(read);
 
         Ok(buf)
@@ -187,7 +174,6 @@ impl NoiseTransport {
             .state
             .get_remote_static()
             .ok_or(RemoteCoreError::Malformed("remote static key unavailable"))?;
-
         slice_to_key(bytes)
     }
 }
@@ -201,36 +187,27 @@ mod tests {
         let host = DeviceKey::generate().unwrap();
         let client = DeviceKey::generate().unwrap();
         let prologue = b"NiuMaDev remote v3-test";
-
         let mut init =
             NoiseHandshake::initiator_ik(&client, host.public_bytes(), prologue).unwrap();
-
         let mut resp = NoiseHandshake::responder_ik(&host, prologue).unwrap();
-
         let msg1 = init.write_message(b"client-hello").unwrap();
         let recv1 = resp.read_message(&msg1).unwrap();
-
         assert_eq!(recv1, b"client-hello");
         assert_eq!(resp.remote_static_public().unwrap(), *client.public_bytes());
 
         let msg2 = resp.write_message(b"host-hello").unwrap();
         let recv2 = init.read_message(&msg2).unwrap();
-
         assert_eq!(recv2, b"host-hello");
         assert!(init.is_handshake_finished());
         assert!(resp.is_handshake_finished());
 
         let mut client_tx = init.into_transport().unwrap();
         let mut host_tx = resp.into_transport().unwrap();
-
         let ct = client_tx.encrypt(b"hello v3").unwrap();
         let pt = host_tx.decrypt(&ct).unwrap();
-
         assert_eq!(pt, b"hello v3");
-
         let reply_ct = host_tx.encrypt(b"ack v3").unwrap();
         let reply_pt = client_tx.decrypt(&reply_ct).unwrap();
-
         assert_eq!(reply_pt, b"ack v3");
     }
 
@@ -241,14 +218,10 @@ mod tests {
         let prologue = b"NiuMaDev pair v3-test";
         let psk = [0x42u8; 32];
         let wrong_psk = [0x99u8; 32];
-
         let mut init =
             NoiseHandshake::initiator_ikpsk1(&client, host.public_bytes(), &psk, prologue).unwrap();
-
         let mut resp = NoiseHandshake::responder_ikpsk1(&host, &wrong_psk, prologue).unwrap();
-
         let msg1 = init.write_message(b"pair-req").unwrap();
-
         assert!(resp.read_message(&msg1).is_err());
     }
 }

@@ -26,11 +26,9 @@ pub(super) fn render_model_breakdown_card(
     }
 
     let theme = cx.theme();
-
     let top_label = top_model
         .map(SharedString::from)
         .unwrap_or_else(|| tr!(cx, "token_usage.not_available"));
-
     let mut list = div().flex().flex_col().gap(px(12.0));
 
     for row in rows.iter().take(MAX_MODEL_ROWS) {
@@ -338,7 +336,6 @@ pub(super) fn render_recent_sessions_table(
             let cache_total = session
                 .cache_read_tokens
                 .saturating_add(session.cache_creation_tokens);
-
             let logo = ProviderLogo::from_icon_key(&session.agent);
 
             let model_text = match session.models_used.first() {

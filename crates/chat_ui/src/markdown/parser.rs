@@ -17,7 +17,6 @@ use crate::cache_util::ContentDigest;
 
 fn data_uri_digest_if_applicable(src: &str) -> Option<ContentDigest> {
     let trimmed = src.trim();
-
     starts_with_ignore_ascii_case(trimmed, "data:image/").then(|| ContentDigest::of_str(trimmed))
 }
 
@@ -79,7 +78,6 @@ pub fn find_stable_markdown_split(source: &str) -> usize {
                 in_fence = false;
                 fence_char = '\0';
                 fence_len = 0;
-
                 if raw_line.ends_with('\n') {
                     last_stable = line_end;
                 }
@@ -95,7 +93,6 @@ pub fn find_stable_markdown_split(source: &str) -> usize {
             if let Some(ty) = in_math_block {
                 if is_math_block_close(trimmed, ty) {
                     in_math_block = None;
-
                     if raw_line.ends_with('\n') {
                         last_stable = line_end;
                     }
@@ -111,7 +108,6 @@ pub fn find_stable_markdown_split(source: &str) -> usize {
                 in_math_block = Some(ty);
                 prev_blank = false;
                 offset = line_end;
-
                 continue;
             }
 
@@ -119,7 +115,6 @@ pub fn find_stable_markdown_split(source: &str) -> usize {
                 if !prev_blank && raw_line.ends_with('\n') {
                     last_stable = line_end;
                 }
-
                 prev_blank = true;
             } else {
                 prev_blank = false;
@@ -263,9 +258,7 @@ fn split_unclosed_trailing_block(source: &str) -> Option<UnclosedTrailingBlock<'
                 fence_len = count;
                 block_start = offset;
                 body_start = line_end;
-
                 let lang_token = rest.split_whitespace().next().unwrap_or("");
-
                 fence_lang =
                     (!lang_token.is_empty()).then(|| SharedString::from(lang_token.to_string()));
             } else if ch == fence_char && count >= fence_len && rest.trim().is_empty() {
@@ -282,7 +275,6 @@ fn split_unclosed_trailing_block(source: &str) -> Option<UnclosedTrailingBlock<'
             } else if let Some(ty) = detect_math_block_open(trimmed) {
                 in_math_block = Some(ty);
                 block_start = offset;
-
                 let leading_ws = raw_line.len() - raw_line.trim_start().len();
                 let after_open = offset + leading_ws + 2;
 
@@ -299,17 +291,14 @@ fn split_unclosed_trailing_block(source: &str) -> Option<UnclosedTrailingBlock<'
 
     if in_fence {
         let code = source.get(body_start..).unwrap_or("");
-
         return Some(UnclosedTrailingBlock::CodeFence {
             prefix: &source[..block_start],
             language: fence_lang,
             code,
         });
     }
-
     if in_math_block.is_some() {
         let latex = source.get(body_start..).unwrap_or("");
-
         return Some(UnclosedTrailingBlock::MathBlock {
             prefix: &source[..block_start],
             latex,
@@ -330,7 +319,6 @@ fn close_dangling_inline_syntax(source: &str) -> Cow<'_, str> {
     }
 
     let mut owned = String::with_capacity(tail_start + rewritten_tail.len() + suffix.len());
-
     owned.push_str(&source[..tail_start]);
     owned.push_str(&rewritten_tail);
     owned.push_str(&suffix);
@@ -385,7 +373,6 @@ fn find_active_inline_tail_start(source: &str) -> usize {
 fn rewrite_dangling_link_or_image(tail: &str) -> Cow<'_, str> {
     let bytes = tail.as_bytes();
     let len = bytes.len();
-
     let mut idx = 0usize;
     let mut open_backticks: Option<usize> = None;
 
@@ -393,11 +380,9 @@ fn rewrite_dangling_link_or_image(tail: &str) -> Cow<'_, str> {
         if let Some(expected) = open_backticks {
             if bytes[idx] == b'`' {
                 let run = count_byte_run(bytes, idx, b'`');
-
                 if run == expected {
                     open_backticks = None;
                 }
-
                 idx += run;
             } else {
                 idx += 1;
@@ -405,19 +390,15 @@ fn rewrite_dangling_link_or_image(tail: &str) -> Cow<'_, str> {
 
             continue;
         }
-
         if bytes[idx] == b'\\' && idx + 1 < len {
             idx += 2;
-
             continue;
         }
 
         if bytes[idx] == b'`' {
             let run = count_byte_run(bytes, idx, b'`');
-
             open_backticks = Some(run);
             idx += run;
-
             continue;
         }
 
@@ -428,7 +409,6 @@ fn rewrite_dangling_link_or_image(tail: &str) -> Cow<'_, str> {
                 && let Some(close_end) = find_closing_dollar_math(bytes, idx + run, run)
             {
                 idx = close_end;
-
                 continue;
             }
 
@@ -442,7 +422,6 @@ fn rewrite_dangling_link_or_image(tail: &str) -> Cow<'_, str> {
 
         if !is_image && !is_link {
             idx += 1;
-
             continue;
         }
 
@@ -450,13 +429,10 @@ fn rewrite_dangling_link_or_image(tail: &str) -> Cow<'_, str> {
 
         let Some(bracket_close) = find_matching_bracket(bytes, bracket_open) else {
             idx = bracket_open + 1;
-
             continue;
         };
-
         if bracket_close + 1 >= len || bytes[bracket_close + 1] != b'(' {
             idx = bracket_open + 1;
-
             continue;
         }
 
@@ -466,13 +442,10 @@ fn rewrite_dangling_link_or_image(tail: &str) -> Cow<'_, str> {
             }
             LinkDestScan::UnclosedAtEof => {
                 let mut out = String::with_capacity(tail.len());
-
                 out.push_str(&tail[..idx]);
-
                 if !is_image {
                     out.push_str(&tail[bracket_open + 1..bracket_close]);
                 }
-
                 return Cow::Owned(out);
             }
             LinkDestScan::BrokenAtNewline => {
@@ -499,11 +472,9 @@ fn find_matching_bracket(bytes: &[u8], open_idx: usize) -> Option<usize> {
         if let Some(expected) = open_backticks {
             if bytes[idx] == b'`' {
                 let run = count_byte_run(bytes, idx, b'`');
-
                 if run == expected {
                     open_backticks = None;
                 }
-
                 idx += run;
             } else {
                 idx += 1;
@@ -511,19 +482,15 @@ fn find_matching_bracket(bytes: &[u8], open_idx: usize) -> Option<usize> {
 
             continue;
         }
-
         if bytes[idx] == b'\\' && idx + 1 < bytes.len() {
             idx += 2;
-
             continue;
         }
 
         if bytes[idx] == b'`' {
             let run = count_byte_run(bytes, idx, b'`');
-
             open_backticks = Some(run);
             idx += run;
-
             continue;
         }
 
@@ -534,7 +501,6 @@ fn find_matching_bracket(bytes: &[u8], open_idx: usize) -> Option<usize> {
                 && let Some(close_end) = find_closing_dollar_math(bytes, idx + run, run)
             {
                 idx = close_end;
-
                 continue;
             }
 
@@ -547,7 +513,6 @@ fn find_matching_bracket(bytes: &[u8], open_idx: usize) -> Option<usize> {
             b'[' => depth += 1,
             b']' => {
                 depth -= 1;
-
                 if depth == 0 {
                     return Some(idx);
                 }
@@ -569,7 +534,6 @@ fn scan_link_destination_end(bytes: &[u8], open_paren: usize) -> LinkDestScan {
     while idx < bytes.len() {
         if bytes[idx] == b'\\' && idx + 1 < bytes.len() {
             idx += 2;
-
             continue;
         }
 
@@ -577,7 +541,6 @@ fn scan_link_destination_end(bytes: &[u8], open_paren: usize) -> LinkDestScan {
             b'(' => depth += 1,
             b')' => {
                 depth -= 1;
-
                 if depth == 0 {
                     return LinkDestScan::Closed(idx);
                 }
@@ -595,7 +558,6 @@ fn scan_link_destination_end(bytes: &[u8], open_paren: usize) -> LinkDestScan {
 fn compute_dangling_delimiter_suffix(tail: &str) -> String {
     let bytes = tail.as_bytes();
     let len = bytes.len();
-
     let mut open_backticks: Option<usize> = None;
     let mut open_delims: Vec<&'static str> = Vec::new();
     let mut idx = 0usize;
@@ -610,7 +572,6 @@ fn compute_dangling_delimiter_suffix(tail: &str) -> String {
             if is_star_thematic_break(&tail[line_start..line_end]) {
                 idx = (line_end + 1).min(len);
                 line_start = idx;
-
                 continue;
             }
         }
@@ -618,18 +579,15 @@ fn compute_dangling_delimiter_suffix(tail: &str) -> String {
         if bytes[idx] == b'\n' {
             idx += 1;
             line_start = idx;
-
             continue;
         }
 
         if let Some(expected) = open_backticks {
             if bytes[idx] == b'`' {
                 let run = count_byte_run(bytes, idx, b'`');
-
                 if run == expected {
                     open_backticks = None;
                 }
-
                 idx += run;
             } else {
                 idx += 1;
@@ -637,19 +595,15 @@ fn compute_dangling_delimiter_suffix(tail: &str) -> String {
 
             continue;
         }
-
         if bytes[idx] == b'\\' && idx + 1 < len {
             idx += 2;
-
             continue;
         }
 
         if bytes[idx] == b'`' {
             let run = count_byte_run(bytes, idx, b'`');
-
             open_backticks = Some(run);
             idx += run;
-
             continue;
         }
 
@@ -660,7 +614,6 @@ fn compute_dangling_delimiter_suffix(tail: &str) -> String {
                 && let Some(close_end) = find_closing_dollar_math(bytes, idx + run, run)
             {
                 idx = close_end;
-
                 continue;
             }
 
@@ -672,11 +625,8 @@ fn compute_dangling_delimiter_suffix(tail: &str) -> String {
         if bytes[idx..].starts_with(b"**") {
             let next_byte = bytes.get(idx + 2).copied();
             let prev_byte = idx.checked_sub(1).and_then(|p| bytes.get(p).copied());
-
             toggle_dangling_delim(&mut open_delims, "**", prev_byte, next_byte);
-
             idx += 2;
-
             continue;
         }
 
@@ -689,7 +639,6 @@ fn compute_dangling_delimiter_suffix(tail: &str) -> String {
             if !is_bullet {
                 let next_byte = bytes.get(idx + 1).copied();
                 let prev_byte = idx.checked_sub(1).and_then(|p| bytes.get(p).copied());
-
                 toggle_dangling_delim(&mut open_delims, "*", prev_byte, next_byte);
             }
 
@@ -701,11 +650,8 @@ fn compute_dangling_delimiter_suffix(tail: &str) -> String {
         if bytes[idx..].starts_with(b"~~") {
             let next_byte = bytes.get(idx + 2).copied();
             let prev_byte = idx.checked_sub(1).and_then(|p| bytes.get(p).copied());
-
             toggle_dangling_delim(&mut open_delims, "~~", prev_byte, next_byte);
-
             idx += 2;
-
             continue;
         }
 
@@ -744,11 +690,9 @@ fn toggle_dangling_delim(
 
 fn count_byte_run(bytes: &[u8], start: usize, target: u8) -> usize {
     let mut end = start;
-
     while end < bytes.len() && bytes[end] == target {
         end += 1;
     }
-
     end - start
 }
 
@@ -758,23 +702,18 @@ fn find_closing_dollar_math(bytes: &[u8], start: usize, delim_len: usize) -> Opt
     while idx < bytes.len() {
         if bytes[idx] == b'\\' && idx + 1 < bytes.len() {
             idx += 2;
-
             continue;
         }
-
         if delim_len == 1 && bytes[idx] == b'\n' {
             return None;
         }
 
         if bytes[idx] == b'$' {
             let run = count_byte_run(bytes, idx, b'$');
-
             if run == delim_len {
                 return Some(idx + run);
             }
-
             idx += run;
-
             continue;
         }
 
@@ -786,7 +725,6 @@ fn find_closing_dollar_math(bytes: &[u8], start: usize, delim_len: usize) -> Opt
 
 fn is_star_thematic_break(line: &str) -> bool {
     let trimmed = line.trim();
-
     let mut star_count = 0usize;
 
     for ch in trimmed.chars() {
@@ -819,7 +757,6 @@ pub(crate) fn build_collapsed_code_preview(code: &str, line_count: usize) -> Opt
         for (idx, byte) in code.bytes().enumerate() {
             if byte == b'\n' {
                 lines_seen += 1;
-
                 if lines_seen == INITIAL_VISIBLE_CODE_LINES {
                     return Some(SharedString::from(code[..idx].to_string()));
                 }
@@ -847,17 +784,14 @@ pub(crate) fn build_streaming_code_tail_preview(
     }
 
     let trimmed = code.strip_suffix('\n').unwrap_or(code);
-
     let mut newlines_seen = 0usize;
     let mut start_idx = 0usize;
 
     for (idx, &byte) in trimmed.as_bytes().iter().enumerate().rev() {
         if byte == b'\n' {
             newlines_seen += 1;
-
             if newlines_seen == INITIAL_VISIBLE_CODE_LINES {
                 start_idx = idx + 1;
-
                 break;
             }
         }
@@ -888,9 +822,7 @@ impl InlineBuilder {
         }
 
         let start = self.text.len();
-
         self.text.push_str(fragment);
-
         let end = self.text.len();
 
         if self.bold_depth > 0 && self.italic_depth > 0 {
@@ -931,11 +863,8 @@ impl InlineBuilder {
         }
 
         let start = self.text.len();
-
         self.text.push_str(code);
-
         let end = self.text.len();
-
         self.runs.push(InlineStyleRun {
             range: start..end,
             ty: InlineSpanType::Code,
@@ -957,11 +886,8 @@ impl InlineBuilder {
         }
 
         let start = self.text.len();
-
         self.text.push_str(trimmed);
-
         let end = self.text.len();
-
         self.runs.push(InlineStyleRun {
             range: start..end,
             ty: InlineSpanType::Math,
@@ -987,11 +913,8 @@ impl InlineBuilder {
         }
 
         let start = self.text.len();
-
         self.text.push_str(marker);
-
         let end = self.text.len();
-
         self.runs.push(InlineStyleRun {
             range: start..end,
             ty: InlineSpanType::FootnoteRef,
@@ -1004,11 +927,8 @@ impl InlineBuilder {
         }
 
         let start = self.text.len();
-
         self.text.push_str(label);
-
         let end = self.text.len();
-
         self.runs.push(InlineStyleRun {
             range: start..end,
             ty: InlineSpanType::Link(href),
@@ -1017,10 +937,8 @@ impl InlineBuilder {
 
     fn take_spans(&mut self) -> StyledSpans {
         let mut runs = mem::take(&mut self.runs);
-
         let inline_maths = mem::take(&mut self.inline_maths);
         let text = mem::take(&mut self.text);
-
         append_bare_url_autolinks(&text, &mut runs);
 
         StyledSpans {
@@ -1068,15 +986,12 @@ fn append_bare_url_autolinks(text: &str, runs: &mut Vec<InlineStyleRun>) {
             .any(|range| start >= range.start && start < range.end)
         {
             search_from = start + 4;
-
             continue;
         }
-
         if let Some(prev_char) = text[..start].chars().next_back()
             && !is_valid_autolink_boundary(prev_char)
         {
             search_from = start + 4;
-
             continue;
         }
 
@@ -1100,7 +1015,6 @@ fn append_bare_url_autolinks(text: &str, runs: &mut Vec<InlineStyleRun>) {
         }
 
         end = trim_autolink_trailing(text, start, end);
-
         let candidate = &text[start..end];
 
         if is_valid_autolink_candidate(candidate, is_www) {
@@ -1114,7 +1028,6 @@ fn append_bare_url_autolinks(text: &str, runs: &mut Vec<InlineStyleRun>) {
                 range: start..end,
                 ty: InlineSpanType::Link(href),
             });
-
             search_from = end;
         } else {
             search_from = start + 4;
@@ -1126,7 +1039,6 @@ fn find_next_autolink_prefix(slice: &str) -> Option<(usize, bool)> {
     let https = slice.find("https://").map(|pos| (pos, false));
     let http = slice.find("http://").map(|pos| (pos, false));
     let www = slice.find("www.").map(|pos| (pos, true));
-
     [https, http, www]
         .into_iter()
         .flatten()
@@ -1219,21 +1131,17 @@ fn is_valid_autolink_candidate(candidate: &str, is_www: bool) -> bool {
         .split(['/', '?', '#'])
         .next()
         .unwrap_or_default();
-
     let host = authority.split(':').next().unwrap_or_default();
 
     if host.is_empty() {
         return false;
     }
-
     if host.eq_ignore_ascii_case("localhost") {
         return !is_www;
     }
 
     let mut labels = host.split('.');
-
     let first = labels.next().unwrap_or_default();
-
     let mut count = 1usize;
 
     if first.is_empty() {
@@ -1244,7 +1152,6 @@ fn is_valid_autolink_candidate(candidate: &str, is_www: bool) -> bool {
         if label.is_empty() {
             return false;
         }
-
         count += 1;
     }
 
@@ -1302,9 +1209,7 @@ fn resolve_footnote_ordinal(
     }
 
     let assigned = *next_ordinal;
-
     *next_ordinal += 1;
-
     ordinals.insert(raw_label.to_string(), assigned);
 
     assigned
@@ -1319,7 +1224,6 @@ fn normalize_latex_delimiters(source: &str) -> Cow<'_, str> {
 
     let bytes = source.as_bytes();
     let len = bytes.len();
-
     let mut out: Option<String> = None;
     let mut copied_until = 0usize;
     let mut idx = 0usize;
@@ -1354,7 +1258,6 @@ fn normalize_latex_delimiters(source: &str) -> Cow<'_, str> {
             if in_fence {
                 idx = line_end;
                 at_line_start = true;
-
                 continue;
             }
         }
@@ -1362,7 +1265,6 @@ fn normalize_latex_delimiters(source: &str) -> Cow<'_, str> {
         if bytes[idx] == b'\n' {
             idx += 1;
             at_line_start = true;
-
             continue;
         }
 
@@ -1371,11 +1273,9 @@ fn normalize_latex_delimiters(source: &str) -> Cow<'_, str> {
         if let Some(expected) = open_backticks {
             if bytes[idx] == b'`' {
                 let run = count_byte_run(bytes, idx, b'`');
-
                 if run == expected {
                     open_backticks = None;
                 }
-
                 idx += run;
             } else {
                 idx += 1;
@@ -1386,10 +1286,8 @@ fn normalize_latex_delimiters(source: &str) -> Cow<'_, str> {
 
         if bytes[idx] == b'`' {
             let run = count_byte_run(bytes, idx, b'`');
-
             open_backticks = Some(run);
             idx += run;
-
             continue;
         }
 
@@ -1397,7 +1295,6 @@ fn normalize_latex_delimiters(source: &str) -> Cow<'_, str> {
             match bytes[idx + 1] {
                 b'\\' => {
                     idx += 2;
-
                     continue;
                 }
                 b'[' => {
@@ -1406,12 +1303,10 @@ fn normalize_latex_delimiters(source: &str) -> Cow<'_, str> {
 
                         if !inner.trim().is_empty() {
                             let buf = out.get_or_insert_with(|| String::with_capacity(len));
-
                             buf.push_str(&source[copied_until..idx]);
                             buf.push_str("$$");
                             buf.push_str(inner);
                             buf.push_str("$$");
-
                             idx = close_idx + 2;
                             copied_until = idx;
 
@@ -1425,12 +1320,10 @@ fn normalize_latex_delimiters(source: &str) -> Cow<'_, str> {
 
                         if !inner.is_empty() {
                             let buf = out.get_or_insert_with(|| String::with_capacity(len));
-
                             buf.push_str(&source[copied_until..idx]);
                             buf.push('$');
                             buf.push_str(inner);
                             buf.push('$');
-
                             idx = close_idx + 2;
                             copied_until = idx;
 
@@ -1452,7 +1345,6 @@ fn normalize_latex_delimiters(source: &str) -> Cow<'_, str> {
     match out {
         Some(mut buf) => {
             buf.push_str(&source[copied_until..]);
-
             Cow::Owned(buf)
         }
         None => Cow::Borrowed(source),
@@ -1466,7 +1358,6 @@ fn find_closing_latex_delim(
     allow_blank_lines: bool,
 ) -> Option<usize> {
     let mut idx = start;
-
     let len = bytes.len();
 
     while idx + 1 < len {
@@ -1478,9 +1369,7 @@ fn find_closing_latex_delim(
             if bytes[idx + 1] == close_char {
                 return Some(idx);
             }
-
             idx += 2;
-
             continue;
         }
 
@@ -1519,7 +1408,6 @@ fn looks_like_currency_false_positive(raw: &str) -> bool {
     if !first.is_ascii_digit() {
         return false;
     }
-
     if trimmed.contains('_') {
         return false;
     }
@@ -1544,9 +1432,7 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_MATH;
-
     let parser = Parser::new_ext(&normalized, options);
-
     let mut stack: Vec<ContainerFrame> = vec![ContainerFrame::Root(Vec::new())];
     let mut footnote_ordinals: HashMap<String, usize> = HashMap::new();
     let mut next_footnote_ordinal = 1usize;
@@ -1575,7 +1461,6 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                     let language = match kind {
                         CodeBlockKind::Fenced(info) => {
                             let token = info.split_whitespace().next().unwrap_or("");
-
                             (!token.is_empty()).then(|| SharedString::from(token.to_string()))
                         }
                         CodeBlockKind::Indented => None,
@@ -1629,7 +1514,6 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                     }) = stack.last_mut()
                     {
                         *in_head = true;
-
                         current_row.clear();
                     }
                 }
@@ -1694,7 +1578,6 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                 TagEnd::Heading(_) => {
                     if let Some(ContainerFrame::Heading { level, inline }) = stack.pop() {
                         let spans = inline.finish();
-
                         if !spans.is_empty() {
                             push_block(&mut stack, MarkdownBlock::Heading { level, spans });
                         }
@@ -1705,7 +1588,6 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                         && let Some(ContainerFrame::Paragraph(inline)) = stack.pop()
                     {
                         let spans = inline.finish();
-
                         if !spans.is_empty() {
                             push_block(&mut stack, MarkdownBlock::Paragraph(spans));
                         }
@@ -1737,7 +1619,6 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                         let line_count = count_code_lines(&code);
                         let collapsed_preview = build_collapsed_code_preview(&code, line_count);
                         let content_digest = ContentDigest::of_str(&code);
-
                         let collapsed_digest =
                             collapsed_preview.as_deref().map(ContentDigest::of_str);
 
@@ -1963,7 +1844,6 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                 if trimmed.is_empty() {
                     continue;
                 }
-
                 if let Some(
                     ContainerFrame::Table {
                         current_cell: Some(inline),
@@ -1973,7 +1853,6 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                 ) = stack.last_mut()
                 {
                     inline.push_inline_math(trimmed);
-
                     continue;
                 }
 
@@ -1984,9 +1863,7 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
 
                     if !preceding.is_empty() {
                         let paragraph = stack.pop();
-
                         push_block(&mut stack, MarkdownBlock::Paragraph(preceding));
-
                         if let Some(frame) = paragraph {
                             stack.push(frame);
                         }
@@ -2002,9 +1879,7 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
 
                 if matches!(stack.last(), Some(ContainerFrame::Paragraph(_))) {
                     let para = stack.pop();
-
                     push_block(&mut stack, block);
-
                     if let Some(frame) = para {
                         stack.push(frame);
                     }
@@ -2055,14 +1930,12 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
         match frame {
             ContainerFrame::Paragraph(inline) => {
                 let spans = inline.finish();
-
                 if !spans.is_empty() {
                     push_block(&mut stack, MarkdownBlock::Paragraph(spans));
                 }
             }
             ContainerFrame::Heading { level, inline } => {
                 let spans = inline.finish();
-
                 if !spans.is_empty() {
                     push_block(&mut stack, MarkdownBlock::Heading { level, spans });
                 }
@@ -2117,7 +1990,6 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
 
     if !footnotes.is_empty() {
         footnotes.sort_by_key(|(ordinal, _)| *ordinal);
-
         root_blocks.push(MarkdownBlock::Footnotes(
             footnotes.into_iter().map(|(_, item)| item).collect(),
         ));
@@ -2190,7 +2062,6 @@ fn compute_table_column_min_widths(
 
         let width = (max_units.clamp(2.0, 25.0) * 7.8 + 20.0)
             .clamp(TABLE_COL_MIN_WIDTH, TABLE_COL_MAX_WIDTH);
-
         *slot = width.to_bits();
     }
 
@@ -2229,7 +2100,6 @@ fn emit_parsed_image(stack: &mut Vec<ContainerFrame>, spec: ParsedImageSpec) {
         };
 
         let target = spec.href.unwrap_or_else(|| spec.src.clone());
-
         inline.push_linked_label(label, target);
 
         return;
@@ -2242,9 +2112,7 @@ fn emit_parsed_image(stack: &mut Vec<ContainerFrame>, spec: ParsedImageSpec) {
 
         if !preceding.is_empty() {
             let paragraph = stack.pop();
-
             push_block(stack, MarkdownBlock::Paragraph(preceding));
-
             if let Some(frame) = paragraph {
                 stack.push(frame);
             }
@@ -2252,12 +2120,10 @@ fn emit_parsed_image(stack: &mut Vec<ContainerFrame>, spec: ParsedImageSpec) {
     }
 
     let src_digest = data_uri_digest_if_applicable(&spec.src);
-
     let dark_src_digest = spec
         .dark_src
         .as_deref()
         .and_then(data_uri_digest_if_applicable);
-
     let light_src_digest = spec
         .light_src
         .as_deref()
@@ -2278,9 +2144,7 @@ fn emit_parsed_image(stack: &mut Vec<ContainerFrame>, spec: ParsedImageSpec) {
 
     if matches!(stack.last(), Some(ContainerFrame::Paragraph(_))) {
         let para = stack.pop();
-
         push_block(stack, block);
-
         if let Some(frame) = para {
             stack.push(frame);
         }
@@ -2311,7 +2175,6 @@ fn process_html_image_chunk(
     html: &str,
 ) {
     let bytes = html.as_bytes();
-
     let mut cursor = 0usize;
 
     while cursor < bytes.len() {
@@ -2325,25 +2188,20 @@ fn process_html_image_chunk(
             cursor = html[tag_start + 4..]
                 .find("-->")
                 .map_or(bytes.len(), |end| tag_start + 4 + end + 3);
-
             continue;
         }
-
         let Some(tag_end) = find_html_tag_end(html, tag_start) else {
             break;
         };
 
         let inner = html[tag_start + 1..tag_end].trim();
-
         handle_html_tag(stack, state, inner);
-
         cursor = tag_end + 1;
     }
 }
 
 fn find_html_tag_end(html: &str, tag_start: usize) -> Option<usize> {
     let bytes = html.as_bytes();
-
     let mut idx = tag_start + 1;
     let mut quote: Option<u8> = None;
 
@@ -2381,7 +2239,6 @@ fn handle_html_tag(
     let name_end = rest
         .find(|ch: char| ch.is_ascii_whitespace() || ch == '/')
         .unwrap_or(rest.len());
-
     let tag_name = &rest[..name_end];
     let attrs_str = rest[name_end..].trim().trim_end_matches('/').trim();
 
@@ -2390,13 +2247,11 @@ fn handle_html_tag(
             state.reset_picture();
         } else {
             state.reset_picture();
-
             state.in_picture = true;
         }
 
         return;
     }
-
     if tag_name.eq_ignore_ascii_case("a") {
         if is_closing {
             state.html_link_stack.pop();
@@ -2410,7 +2265,6 @@ fn handle_html_tag(
 
         return;
     }
-
     if is_closing {
         return;
     }
@@ -2462,13 +2316,10 @@ fn handle_html_tag(
         let alt = parse_html_attr(attrs_str, "alt")
             .map(|val| SharedString::from(val.trim().to_string()))
             .unwrap_or_default();
-
         let authored_width_px =
             parse_html_attr(attrs_str, "width").and_then(|val| parse_html_px_dimension(&val));
-
         let authored_height_px =
             parse_html_attr(attrs_str, "height").and_then(|val| parse_html_px_dimension(&val));
-
         let href = state.html_link_stack.last().cloned().or_else(|| {
             active_inline_mut(stack).and_then(|inline| inline.link_stack.last().cloned())
         });
@@ -2490,7 +2341,6 @@ fn handle_html_tag(
 
 fn parse_html_attr(attrs: &str, target: &str) -> Option<String> {
     let bytes = attrs.as_bytes();
-
     let mut idx = 0usize;
 
     while idx < bytes.len() {
@@ -2529,9 +2379,7 @@ fn parse_html_attr(attrs: &str, target: &str) -> Option<String> {
                 ""
             } else if bytes[idx] == b'"' || bytes[idx] == b'\'' {
                 let quote = bytes[idx];
-
                 idx += 1;
-
                 let val_start = idx;
 
                 while idx < bytes.len() && bytes[idx] != quote {
@@ -2547,11 +2395,9 @@ fn parse_html_attr(attrs: &str, target: &str) -> Option<String> {
                 slice
             } else {
                 let val_start = idx;
-
                 while idx < bytes.len() && !bytes[idx].is_ascii_whitespace() {
                     idx += 1;
                 }
-
                 &attrs[val_start..idx]
             }
         } else {
@@ -2608,7 +2454,6 @@ fn parse_html_px_dimension(raw: &str) -> Option<u32> {
         .or_else(|| trimmed.strip_suffix("PX"))
         .unwrap_or(trimmed)
         .trim();
-
     let parsed: f32 = numeric.parse().ok()?;
 
     if !parsed.is_finite() || parsed <= 0.0 {

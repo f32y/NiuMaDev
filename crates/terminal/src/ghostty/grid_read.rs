@@ -25,7 +25,6 @@ pub(crate) fn resolve_style_color(color: &VtStyleColor, palette: &RawPalette) ->
     match VtStyleColorTag::Type::from(color.tag) {
         VtStyleColorTag::PALETTE => {
             let idx = unsafe { color.value.palette } as usize;
-
             palette.get(idx).copied()
         }
         VtStyleColorTag::RGB => Some(Rgb::from_vt(unsafe { color.value.rgb })),
@@ -48,19 +47,16 @@ pub(crate) fn style_from_vt(
     is_placeholder: bool,
 ) -> CellStyle {
     let mut flags = CellFlags::empty();
-
     flags.set(CellFlags::BOLD, raw.flags & STYLE_FLAG_BOLD != 0);
     flags.set(CellFlags::ITALIC, raw.flags & STYLE_FLAG_ITALIC != 0);
     flags.set(CellFlags::FAINT, raw.flags & STYLE_FLAG_FAINT != 0);
     flags.set(CellFlags::BLINK, raw.flags & STYLE_FLAG_BLINK != 0);
     flags.set(CellFlags::INVERSE, raw.flags & STYLE_FLAG_INVERSE != 0);
     flags.set(CellFlags::INVISIBLE, raw.flags & STYLE_FLAG_INVISIBLE != 0);
-
     flags.set(
         CellFlags::STRIKETHROUGH,
         raw.flags & STYLE_FLAG_STRIKETHROUGH != 0,
     );
-
     flags.set(CellFlags::OVERLINE, raw.flags & STYLE_FLAG_OVERLINE != 0);
 
     let (fg, underline_color) = if is_placeholder {
@@ -152,11 +148,8 @@ pub(crate) fn read_row_hyperlinks(mut grid_ref: VtGridRef, cols: u16) -> Vec<Hyp
 pub(crate) fn row_is_blank(mut grid_ref: VtGridRef, cols: u16) -> VtResult<bool> {
     for x in 0..cols {
         grid_ref.x = x;
-
         let mut raw: VtCell = 0;
-
         VtError::from_code(unsafe { ghostty_grid_ref_cell(&grid_ref, &mut raw) })?;
-
         let mut tag: VtCellContentTag::Type = VtCellContentTag::CODEPOINT;
         let mut cp: u32 = 0;
 
@@ -196,21 +189,15 @@ pub(crate) fn read_grid_ref_row(
     version: u64,
 ) -> VtResult<SnapshotRow> {
     let mut raw_row: VtRow = 0;
-
     VtError::from_code(unsafe { ghostty_grid_ref_row(&grid_ref, &mut raw_row) })?;
-
     let (wrapped, prompt_start, has_link, virtual_placeholder) = read_row_meta_flags(raw_row)?;
-
     let mut hyperlinks: Vec<HyperlinkSpan> = Vec::new();
     let mut cells: Vec<TerminalCell> = Vec::with_capacity(cols as usize);
 
     for x in 0..cols {
         grid_ref.x = x;
-
         let mut raw: VtCell = 0;
-
         VtError::from_code(unsafe { ghostty_grid_ref_cell(&grid_ref, &mut raw) })?;
-
         let mut tag: VtCellContentTag::Type = VtCellContentTag::CODEPOINT;
         let mut wide_raw: VtCellWide::Type = VtCellWide::NARROW;
         let mut has_styling = false;
@@ -264,7 +251,6 @@ pub(crate) fn read_grid_ref_row(
             if unsafe { ghostty_grid_ref_style(&grid_ref, &mut raw_style) } == VtResultCode::SUCCESS
             {
                 let is_placeholder = virtual_placeholder && text.as_str().starts_with(PLACEHOLDER);
-
                 style = style_from_vt(&raw_style, palette, is_placeholder);
             }
         }

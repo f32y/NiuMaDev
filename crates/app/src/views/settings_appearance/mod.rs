@@ -123,18 +123,13 @@ impl AppearanceSettingsPanel {
 
         let custom_themes =
             cx.new(|cx| CustomThemesSection::new(store.clone(), overlays.clone(), cx));
-
         let typography = cx.new(|cx| TypographySection::new(store.clone(), overlays.clone(), cx));
-
         let terminal_appearance =
             cx.new(|cx| TerminalAppearanceSection::new(store.clone(), overlays.clone(), cx));
-
         let status_bar =
             cx.new(|cx| StatusBarEditorSection::new(store.clone(), overlays.clone(), cx));
-
         #[cfg(test)]
         let typography_test_handles = typography.read(cx).test_handles();
-
         let mut last_data_revision = store.read(cx).settings_revision();
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
@@ -153,7 +148,6 @@ impl AppearanceSettingsPanel {
             }
 
             last_data_revision = data_rev;
-
             this.sync_from_store(&store, cx);
         });
 
@@ -161,7 +155,6 @@ impl AppearanceSettingsPanel {
             TextInputEvent::Submit(_) => this.apply_custom_accent(cx),
             TextInputEvent::Escape => {
                 this.custom_accent_open = false;
-
                 cx.notify();
             }
             TextInputEvent::Changed(_) => cx.notify(),
@@ -202,7 +195,6 @@ impl AppearanceSettingsPanel {
 
         if self.last_synced_accent != accent {
             self.last_synced_accent = accent.clone();
-
             self.accent_hex_input.update(cx, |input, cx| {
                 input.set_value(accent.as_deref().unwrap_or(""), cx);
             });
@@ -213,14 +205,10 @@ impl AppearanceSettingsPanel {
 
     pub fn on_activated(&mut self, cx: &mut Context<Self>) {
         ensure_system_fonts_loaded(cx, false);
-
         let store = self.store.clone();
-
         self.sync_from_store(&store, cx);
-
         self.typography
             .update(cx, |section, cx| section.sync_from_store(&store, cx));
-
         self.terminal_appearance
             .update(cx, |section, cx| section.sync_from_store(&store, cx));
     }
@@ -253,17 +241,14 @@ impl AppearanceSettingsPanel {
     pub fn close_transient_popovers(&mut self, cx: &mut Context<Self>) {
         self.typography
             .update(cx, |section, cx| section.close_transient_popovers(cx));
-
         self.custom_themes
             .update(cx, |section, cx| section.close_transient_popovers(cx));
-
         self.terminal_appearance
             .update(cx, |section, cx| section.close_transient_popovers(cx));
 
         if self.open_select.is_some() || self.custom_accent_open {
             self.open_select = None;
             self.custom_accent_open = false;
-
             cx.notify();
         }
     }
@@ -283,18 +268,14 @@ impl AppearanceSettingsPanel {
         {
             return true;
         }
-
         if self.open_select.take().is_some() {
             cx.notify();
-
             return true;
         }
 
         if self.custom_accent_open {
             self.custom_accent_open = false;
-
             cx.notify();
-
             return true;
         }
 
@@ -313,14 +294,12 @@ impl AppearanceSettingsPanel {
         if self.open_select == target {
             return;
         }
-
         if target.is_some() {
             self.typography
                 .update(cx, |section, cx| section.close_font_selects(cx));
         }
 
         self.open_select = target;
-
         cx.notify();
     }
 
@@ -355,13 +334,10 @@ impl AppearanceSettingsPanel {
 
         if raw.is_empty() {
             self.custom_accent_open = false;
-
             self.store.update(cx, |store, cx| {
                 store.set_accent_color(None, cx);
             });
-
             cx.notify();
-
             return;
         }
 
@@ -373,19 +349,15 @@ impl AppearanceSettingsPanel {
 
         if parse_css_color(&normalized).is_none() {
             let title = tr!(cx, "settings.accent_invalid_title");
-
             self.overlays
                 .toast_warn(title, Some(SharedString::from(normalized)), cx);
-
             return;
         }
 
         self.custom_accent_open = false;
-
         self.store.update(cx, |store, cx| {
             store.set_accent_color(Some(&normalized), cx);
         });
-
         cx.notify();
     }
 
@@ -421,7 +393,6 @@ impl AppearanceSettingsPanel {
         let builtins = builtin_themes();
 
         let total_themes = builtins.len() + custom_themes.len();
-
         let mut theme_ids: Vec<ThemeId> = Vec::with_capacity(total_themes);
         let mut light_theme_options: Vec<SelectOption> = Vec::with_capacity(total_themes);
         let mut dark_theme_options: Vec<SelectOption> = Vec::with_capacity(total_themes);
@@ -429,15 +400,11 @@ impl AppearanceSettingsPanel {
         let mut push_theme = |file: &CustomThemeFile, label: SharedString| {
             let (light_l, light_r) =
                 theme_split_swatch(file, ThemeAppearance::Light, theme.bg_canvas, theme.accent);
-
             let (dark_l, dark_r) =
                 theme_split_swatch(file, ThemeAppearance::Dark, theme.accent, theme.bg_panel);
-
             theme_ids.push(file.id.clone());
-
             light_theme_options
                 .push(SelectOption::new(label.clone()).leading_split_color(light_l, light_r));
-
             dark_theme_options.push(SelectOption::new(label).leading_split_color(dark_l, dark_r));
         };
 
@@ -459,21 +426,16 @@ impl AppearanceSettingsPanel {
             .iter()
             .position(|id| id == &prefs.light_theme_id)
             .unwrap_or(0);
-
         let dark_index = theme_ids
             .iter()
             .position(|id| id == &prefs.dark_theme_id)
             .unwrap_or(0);
-
         let mut code_theme_ids: Vec<String> = Vec::with_capacity(CURATED_CODE_THEMES.len() + 1);
-
         let mut code_theme_options: Vec<SelectOption> =
             Vec::with_capacity(CURATED_CODE_THEMES.len() + 1);
-
         let (follow_code_l, follow_code_r) = order_light_dark(theme.bg_code, theme.accent);
 
         code_theme_ids.push("follow-theme".to_string());
-
         code_theme_options.push(
             SelectOption::new(tr!(cx, "settings.follow_theme"))
                 .leading_split_color(follow_code_l, follow_code_r),
@@ -484,7 +446,6 @@ impl AppearanceSettingsPanel {
         for (idx, &(id, label)) in CURATED_CODE_THEMES.iter().enumerate() {
             let (code_l, code_r) = static_code_swatches[idx]
                 .unwrap_or_else(|| order_light_dark(theme.bg_code, theme.accent));
-
             code_theme_ids.push(id.to_string());
             code_theme_options.push(SelectOption::new(label).leading_split_color(code_l, code_r));
         }
@@ -493,7 +454,6 @@ impl AppearanceSettingsPanel {
             .iter()
             .position(|id| id.eq_ignore_ascii_case(&prefs.code_theme))
             .unwrap_or(0);
-
         let static_diff = static_diff_palette_swatches();
 
         let diff_palette_options = vec![
@@ -559,16 +519,13 @@ impl AppearanceSettingsPanel {
         };
 
         let mut accent_options = Vec::with_capacity(ACCENT_PRESETS.len() + 2);
-
         accent_options.push(
             SelectOption::new(tr!(cx, "settings.follow_theme")).leading_color(theme_default_accent),
         );
-
         let preset_colors = static_accent_preset_colors();
 
         for (idx, &(hex, label_key)) in ACCENT_PRESETS.iter().enumerate() {
             let color = preset_colors[idx].unwrap_or(theme.accent);
-
             accent_options.push(
                 SelectOption::new(translate_in_app(cx, label_key))
                     .leading_color(color)
@@ -579,7 +536,6 @@ impl AppearanceSettingsPanel {
         let custom_option = match (active_accent, matched_preset_index) {
             (Some(hex), None) => {
                 let color = parse_css_color(hex).unwrap_or(theme.accent);
-
                 SelectOption::new(tr!(cx, "settings.accent_custom_value", hex = hex))
                     .leading_color(color)
             }
@@ -633,7 +589,6 @@ impl AppearanceSettingsPanel {
             .iter()
             .position(|&palette| palette == prefs.diff_palette)
             .unwrap_or(0);
-
         let store_appearance = self.store.clone();
         let store_contrast = self.store.clone();
         let store_locale = self.store.clone();
@@ -647,19 +602,15 @@ impl AppearanceSettingsPanel {
                 move |this, index, window, cx| {
                     if index == 0 {
                         this.custom_accent_open = false;
-
                         this.store
                             .update(cx, |store, cx| store.set_accent_color(None, cx));
                     } else if let Some(&(hex, _)) = ACCENT_PRESETS.get(index - 1) {
                         this.custom_accent_open = false;
-
                         this.store
                             .update(cx, |store, cx| store.set_accent_color(Some(hex), cx));
                     } else {
                         this.custom_accent_open = true;
-
                         let focus_handle = this.accent_hex_input.read(cx).focus_handle(cx);
-
                         window.focus(&focus_handle, cx);
                     }
                 },
@@ -714,11 +665,9 @@ impl AppearanceSettingsPanel {
                         .ghost()
                         .on_click(cx.listener(|this, _event, _window, cx| {
                             this.custom_accent_open = false;
-
                             cx.notify();
                         })),
                 );
-
             accent_block = accent_block.child(custom_hex_drawer);
         }
 
@@ -899,7 +848,6 @@ fn theme_split_swatch(
     };
 
     let accent = parse_css_color(&variant.colors.accent).unwrap_or(fallback_dark);
-
     order_light_dark(surface, accent)
 }
 
@@ -931,7 +879,6 @@ fn curated_code_theme_swatches() -> &'static [Option<(Hsla, Hsla)>] {
 
                 let l = parse_css_color(light_hex)?;
                 let r = parse_css_color(dark_hex)?;
-
                 Some(order_light_dark(l, r))
             })
             .collect()

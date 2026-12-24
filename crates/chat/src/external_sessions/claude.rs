@@ -49,7 +49,6 @@ pub fn collect_claude_files(root: &Path, max_files: usize) -> Vec<(PathBuf, File
         let Ok(file_type) = bucket_entry.file_type() else {
             continue;
         };
-
         if !file_type.is_dir() {
             continue;
         }
@@ -107,11 +106,9 @@ fn claude_line_may_match_summary(line: &[u8], need_meta: bool, need_model: bool)
     {
         return false;
     }
-
     if contains_bytes(line, b"\"custom-title\"") || contains_bytes(line, b"\"ai-title\"") {
         return true;
     }
-
     if contains_bytes(line, b"\"type\":\"progress\"")
         || contains_bytes(line, b"\"type\":\"file-history-snapshot\"")
         || contains_bytes(line, b"\"type\":\"system\"")
@@ -153,7 +150,6 @@ fn apply_claude_summary_record(acc: &mut ClaudeSummaryAcc, record: &Value, count
     {
         return;
     }
-
     if let Some(ts) = record.get("timestamp").and_then(parse_timestamp_ms) {
         acc.created_at_ms = Some(acc.created_at_ms.map_or(ts, |prev| prev.min(ts)));
         acc.updated_at_ms = Some(acc.updated_at_ms.map_or(ts, |prev| prev.max(ts)));
@@ -163,7 +159,6 @@ fn apply_claude_summary_record(acc: &mut ClaudeSummaryAcc, record: &Value, count
         && let Some(raw_cwd) = record.get("cwd").and_then(Value::as_str)
     {
         let trimmed = raw_cwd.trim();
-
         if !trimmed.is_empty() {
             acc.cwd = Some(trimmed.to_string());
         }
@@ -173,7 +168,6 @@ fn apply_claude_summary_record(acc: &mut ClaudeSummaryAcc, record: &Value, count
         && let Some(branch) = record.get("gitBranch").and_then(Value::as_str)
     {
         let trimmed = branch.trim();
-
         if !trimmed.is_empty() {
             acc.git_branch = Some(trimmed.to_string());
         }
@@ -192,7 +186,6 @@ fn apply_claude_summary_record(acc: &mut ClaudeSummaryAcc, record: &Value, count
                 .and_then(Value::as_str)
             {
                 let clean = single_line_truncate(title, 120);
-
                 if !clean.is_empty() {
                     acc.custom_title = Some(clean);
                 }
@@ -205,7 +198,6 @@ fn apply_claude_summary_record(acc: &mut ClaudeSummaryAcc, record: &Value, count
                 .and_then(Value::as_str)
             {
                 let clean = single_line_truncate(title, 120);
-
                 if !clean.is_empty() {
                     acc.ai_title = Some(clean);
                 }
@@ -221,7 +213,6 @@ fn apply_claude_summary_record(acc: &mut ClaudeSummaryAcc, record: &Value, count
                     if count_messages {
                         acc.message_count += 1;
                     }
-
                     if acc.first_user_text.is_none() {
                         acc.first_user_text = Some(single_line_truncate(&text, 120));
                         acc.preview_snippet = Some(single_line_truncate(&text, 180));
@@ -233,7 +224,6 @@ fn apply_claude_summary_record(acc: &mut ClaudeSummaryAcc, record: &Value, count
             if let Some(msg) = record.get("message") {
                 if let Some(raw_model) = msg.get("model").and_then(Value::as_str) {
                     let trimmed = raw_model.trim();
-
                     if !trimmed.is_empty() {
                         acc.model = Some(trimmed.to_string());
                     }
@@ -244,7 +234,6 @@ fn apply_claude_summary_record(acc: &mut ClaudeSummaryAcc, record: &Value, count
 
                     if !text.is_empty() {
                         acc.saw_any_message = true;
-
                         if count_messages {
                             acc.message_count += 1;
                         }
@@ -277,7 +266,6 @@ pub fn parse_claude_summary(
             if !claude_line_may_match_summary(line, need_meta, true) {
                 return true;
             }
-
             if let Some(record) = parse_jsonl_bytes(line) {
                 apply_claude_summary_record(&mut acc, &record, true);
             }
@@ -358,11 +346,9 @@ pub fn preview_claude_file(
         if !claude_line_may_match_summary(line, cwd.is_none(), false) {
             return true;
         }
-
         let Some(record) = parse_jsonl_bytes(line) else {
             return true;
         };
-
         if record.get("isMeta").and_then(Value::as_bool) == Some(true)
             || record.get("isSidechain").and_then(Value::as_bool) == Some(true)
         {
@@ -377,7 +363,6 @@ pub fn preview_claude_file(
         }
 
         let ts = record.get("timestamp").and_then(parse_timestamp_ms);
-
         let record_type = record
             .get("type")
             .and_then(Value::as_str)
@@ -391,7 +376,6 @@ pub fn preview_claude_file(
                     .and_then(Value::as_str)
                 {
                     let clean = single_line_truncate(title, 120);
-
                     if !clean.is_empty() {
                         custom_title = Some(clean);
                     }
@@ -404,7 +388,6 @@ pub fn preview_claude_file(
                     .and_then(Value::as_str)
                 {
                     let clean = single_line_truncate(title, 120);
-
                     if !clean.is_empty() {
                         ai_title = Some(clean);
                     }
@@ -429,7 +412,6 @@ pub fn preview_claude_file(
                             });
                         } else {
                             stopped_early = true;
-
                             return false;
                         }
                     }
@@ -450,7 +432,6 @@ pub fn preview_claude_file(
                             });
                         } else {
                             stopped_early = true;
-
                             return false;
                         }
                     }
@@ -480,7 +461,6 @@ pub fn preview_claude_file(
                         .and_then(Value::as_str)
                 {
                     let clean = single_line_truncate(title, 120);
-
                     if !clean.is_empty() {
                         custom_title = Some(clean);
                     }
@@ -491,7 +471,6 @@ pub fn preview_claude_file(
                         .and_then(Value::as_str)
                 {
                     let clean = single_line_truncate(title, 120);
-
                     if !clean.is_empty() {
                         ai_title = Some(clean);
                     }
@@ -526,10 +505,8 @@ pub fn hydrate_claude_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem
     let mut image_importer = ExternalImageImporter::new(blobs);
     let mut current_turn: u32 = 0;
     let mut seq: u64 = 0;
-
     let mut next_id = |prefix: &str| {
         seq += 1;
-
         TranscriptItemId::from(format!("imp-claude-{prefix}-{seq}"))
     };
 
@@ -544,7 +521,6 @@ pub fn hydrate_claude_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem
             .get("timestamp")
             .and_then(parse_timestamp_ms)
             .unwrap_or(0);
-
         let record_type = record
             .get("type")
             .and_then(Value::as_str)
@@ -578,7 +554,6 @@ pub fn hydrate_claude_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem
                             "text" => {
                                 if let Some(raw) = block.get("text").and_then(Value::as_str) {
                                     let cleaned = strip_claude_wrapper_noise(raw);
-
                                     if !cleaned.is_empty() {
                                         text_parts.push(cleaned);
                                     }
@@ -642,7 +617,6 @@ pub fn hydrate_claude_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem
                                       images: &mut Vec<BlobRef>,
                                       next_id: &mut dyn FnMut(&str) -> TranscriptItemId| {
                         let joined = text_parts.join("\n\n");
-
                         text_parts.clear();
 
                         let attached = if images.is_empty() {
@@ -749,7 +723,6 @@ pub fn hydrate_claude_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem
                             "text" => {
                                 if let Some(raw) = block.get("text").and_then(Value::as_str) {
                                     let trimmed = raw.trim();
-
                                     if !trimmed.is_empty() {
                                         text_parts.push(trimmed.to_string());
                                     }
@@ -824,11 +797,9 @@ fn apply_claude_tool_result(
     let Some(call_id) = block.get("tool_use_id").and_then(Value::as_str) else {
         return;
     };
-
     let Some(&idx) = tool_index_by_id.get(call_id) else {
         return;
     };
-
     let Some(TranscriptItem::ToolCall(tool)) = items.get_mut(idx) else {
         return;
     };
@@ -895,12 +866,10 @@ fn import_claude_image_block(
         Some("base64") => {
             let data = source.get("data").and_then(Value::as_str)?;
             let media_type = source.get("media_type").and_then(Value::as_str);
-
             importer.import_base64(data, media_type)
         }
         Some("url") => {
             let url = source.get("url").and_then(Value::as_str)?;
-
             importer.import_local_path_or_uri(url)
         }
         _ => None,
@@ -911,7 +880,6 @@ fn extract_claude_user_text(content: &Value) -> String {
     if let Some(raw) = content.as_str() {
         return strip_claude_wrapper_noise(raw);
     }
-
     let Some(blocks) = content.as_array() else {
         return String::new();
     };
@@ -923,7 +891,6 @@ fn extract_claude_user_text(content: &Value) -> String {
             && let Some(raw) = block.get("text").and_then(Value::as_str)
         {
             let cleaned = strip_claude_wrapper_noise(raw);
-
             if !cleaned.is_empty() {
                 parts.push(cleaned);
             }
@@ -937,7 +904,6 @@ fn extract_claude_assistant_text(content: &Value) -> String {
     if let Some(raw) = content.as_str() {
         return raw.trim().to_string();
     }
-
     let Some(blocks) = content.as_array() else {
         return String::new();
     };
@@ -949,7 +915,6 @@ fn extract_claude_assistant_text(content: &Value) -> String {
             && let Some(raw) = block.get("text").and_then(Value::as_str)
         {
             let trimmed = raw.trim();
-
             if !trimmed.is_empty() {
                 parts.push(trimmed.to_string());
             }
@@ -980,13 +945,11 @@ fn strip_claude_wrapper_noise(raw: &str) -> String {
 fn strip_xml_tag_block(input: &str, tag: &str) -> String {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
-
     let mut out = input.to_string();
 
     while let Some(start) = out.find(&open) {
         if let Some(rel_end) = out[start + open.len()..].find(&close) {
             let end = start + open.len() + rel_end + close.len();
-
             out.replace_range(start..end, "");
         } else {
             break;

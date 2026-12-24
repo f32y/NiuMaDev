@@ -53,7 +53,6 @@ struct SettingsView: View {
                 )
             ) {
                 TextField(tr("Computer Name"), text: $renameText)
-
                 Button(tr("Cancel"), role: .cancel) {
                     hostToRename = nil
                 }
@@ -61,7 +60,6 @@ struct SettingsView: View {
                 Button(tr("Save")) {
                     if let host = hostToRename {
                         let trimmed = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
-
                         hostToRename = nil
 
                         if !trimmed.isEmpty {
@@ -123,7 +121,6 @@ struct SettingsView: View {
                             Text(host.hostName)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(Theme.ink)
-
                             Text("\(host.formattedHostId) · v\(host.appVersion)")
                                 .font(Theme.mono(11))
                                 .foregroundStyle(Theme.secondary)
@@ -155,7 +152,6 @@ struct SettingsView: View {
 
             Button {
                 dismiss()
-
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                     model.showingPairing = true
                 }
@@ -173,7 +169,6 @@ struct SettingsView: View {
             Button {
                 UIPasteboard.general.string = model.formattedDeviceId
                 copiedDeviceId = true
-
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                     copiedDeviceId = false
                 }
@@ -181,9 +176,7 @@ struct SettingsView: View {
                 HStack {
                     Text(tr("Device ID"))
                         .foregroundStyle(Theme.ink)
-
                     Spacer()
-
                     Text(copiedDeviceId ? tr("Copied") : model.formattedDeviceId)
                         .font(Theme.mono(13))
                         .foregroundStyle(copiedDeviceId ? Theme.online : Theme.secondary)
@@ -201,7 +194,6 @@ struct SettingsView: View {
                 Text(tr("Push Status"))
 
                 Spacer()
-
                 Text(pushStatusLabel)
                     .foregroundStyle(pushStatusColor)
             }
@@ -237,7 +229,6 @@ struct SettingsView: View {
                 Text(tr("Transcript Font Size"))
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
-
                 Spacer(minLength: 4)
 
                 if abs(model.transcriptFontSize - AppModel.defaultTranscriptFontSize) > 0.01 {
@@ -281,7 +272,6 @@ struct SettingsView: View {
         if size.truncatingRemainder(dividingBy: 1) == 0 {
             return "\(Int(size))pt"
         }
-
         return String(format: "%.1fpt", size)
     }
 
@@ -334,7 +324,6 @@ struct SettingsView: View {
                 Text(tr("Version"))
 
                 Spacer()
-
                 Text(model.appVersion)
                     .foregroundStyle(Theme.secondary)
             }

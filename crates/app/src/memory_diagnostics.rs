@@ -120,11 +120,9 @@ impl TabMemorySnapshot {
     /// Approximate main-process RSS outside tab data and shared UI caches (GPUI, allocator, runtime).
     pub(crate) fn framework_and_other_bytes(&self) -> Option<u64> {
         let rss = self.main_process_rss_bytes?;
-
         let attributed = self
             .total_tab_in_app_bytes
             .saturating_add(self.shared_ui_caches.total_bytes());
-
         Some(rss.saturating_sub(attributed))
     }
 }
@@ -290,12 +288,10 @@ pub(crate) fn sample_tab_memory_blocking(
                 .into_iter()
                 .map(|(id, session)| {
                     let stats = session.memory_stats();
-
                     let pids = session
                         .process_tracker()
                         .map(|tracker| tracker.pids())
                         .unwrap_or_default();
-
                     (id, (stats, pids))
                 })
                 .collect()
@@ -357,16 +353,13 @@ fn build_snapshot_from_samples(
                     }
                     ProcessOwnership::SharedPool { pool_key, label } => {
                         all_pids.extend_from_slice(&pids);
-
                         let entry = shared_pool_pids
                             .entry(pool_key.clone())
                             .or_insert_with(|| (label.clone(), HashSet::new(), 0));
-
                         entry.1.extend(pids);
 
                         if seen_pools_for_chat.insert(pool_key.clone()) {
                             entry.2 = entry.2.saturating_add(1);
-
                             chat_shared_pools
                                 .entry(chat.id.clone())
                                 .or_default()
@@ -403,17 +396,14 @@ fn build_snapshot_from_samples(
     }
 
     let queried_entries = query_pids(&all_pids);
-
     let pid_map: HashMap<u32, ProcessMemoryEntry> = queried_entries
         .iter()
         .map(|entry| (entry.pid, entry.clone()))
         .collect();
-
     let total_external_process_bytes: u64 = queried_entries
         .iter()
         .map(|entry| entry.resident_bytes)
         .sum();
-
     let total_external_process_count = queried_entries.len();
 
     let collect_sorted_entries = |pids: &[u32]| -> (u64, Vec<ProcessMemoryEntry>) {
@@ -426,7 +416,6 @@ fn build_snapshot_from_samples(
                 && let Some(entry) = pid_map.get(&pid)
             {
                 sum = sum.saturating_add(entry.resident_bytes);
-
                 list.push(entry.clone());
             }
         }
@@ -450,7 +439,6 @@ fn build_snapshot_from_samples(
             .unwrap_or_default();
 
         let backend_bytes = active_chats.get(&chat.id).map_or(0, |(bytes, _)| *bytes);
-
         let mut internal_bytes = (chat.summary_bytes as u64).saturating_add(backend_bytes as u64);
         let mut terminal_history_bytes = 0u64;
         let mut terminal_block_bytes = 0u64;
@@ -465,19 +453,15 @@ fn build_snapshot_from_samples(
 
                 if let Some((stats, _)) = live_terminals.get(&drawer.id) {
                     internal_bytes = internal_bytes.saturating_add(stats.internal_bytes as u64);
-
                     terminal_history_bytes =
                         terminal_history_bytes.saturating_add(stats.history_bytes as u64);
-
                     terminal_block_bytes =
                         terminal_block_bytes.saturating_add(stats.block_bytes as u64);
-
                     terminal_block_count = terminal_block_count.saturating_add(stats.block_count);
                 }
 
                 terminal_history_bytes =
                     terminal_history_bytes.saturating_add(drawer.ui_stats.history_ui_bytes as u64);
-
                 terminal_block_bytes =
                     terminal_block_bytes.saturating_add(drawer.ui_stats.block_ui_bytes as u64);
             }
@@ -487,7 +471,6 @@ fn build_snapshot_from_samples(
             .get(&chat.id)
             .map(|pids| collect_sorted_entries(pids))
             .unwrap_or((0, Vec::new()));
-
         let shared_pool_labels = chat_shared_pools
             .remove(&chat.id)
             .map(|pools| pools.into_iter().map(|(_, label)| label).collect())
@@ -535,15 +518,12 @@ fn build_snapshot_from_samples(
                     stats.block_count,
                 )
             });
-
         let internal_bytes = (term.summary_bytes as u64).saturating_add(session_internal as u64);
 
         let terminal_history_bytes =
             (session_history as u64).saturating_add(term.ui_stats.history_ui_bytes as u64);
-
         let terminal_block_bytes =
             (session_blocks as u64).saturating_add(term.ui_stats.block_ui_bytes as u64);
-
         let (external_process_bytes, external_processes) = term_exclusive_pids
             .get(&term.id)
             .map(|pids| collect_sorted_entries(pids))
@@ -800,7 +780,6 @@ mod tests {
             .iter()
             .find(|r| r.ty == TabMemoryType::Terminal(stand_t.clone()))
             .expect("terminal row");
-
         assert_eq!(row_t.chat_ui_bytes, 0);
         assert_eq!(row_t.terminal_history_bytes, 6_000);
         assert_eq!(row_t.terminal_block_bytes, 6_200);

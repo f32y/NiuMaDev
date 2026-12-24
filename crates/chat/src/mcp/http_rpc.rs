@@ -40,7 +40,6 @@ pub(crate) fn parse_loopback_http_url(raw: &str) -> Result<Url, ChatError> {
             "MCP endpoint URL must use http://",
         ));
     }
-
     if parsed.port().is_none() {
         return Err(ChatError::invalid_request(
             "MCP endpoint URL must specify a port",
@@ -83,7 +82,6 @@ pub async fn post_mcp_loopback_request(
         .map_err(|err| {
             ChatError::internal(format!("Failed connecting to built-in MCP server: {err}"))
         })?;
-
     let status_code = response.status().as_u16();
 
     if status_code == 202 || status_code == 204 {
@@ -91,7 +89,6 @@ pub async fn post_mcp_loopback_request(
     }
 
     let mut body_bytes = Vec::new();
-
     let max_bytes = MAX_MCP_REQUEST_BODY_BYTES + MAX_HTTP_HEADER_BYTES;
 
     while let Some(chunk) = response
@@ -102,20 +99,17 @@ pub async fn post_mcp_loopback_request(
         if body_bytes.len().saturating_add(chunk.len()) > max_bytes {
             return Err(ChatError::internal("MCP server response exceeded size cap"));
         }
-
         body_bytes.extend_from_slice(&chunk);
     }
 
     if !(200..300).contains(&status_code) {
         let message = String::from_utf8_lossy(&body_bytes);
-
         return Err(ChatError::internal(format!(
             "Built-in MCP server returned HTTP {status_code}: {message}"
         )));
     }
 
     let parsed: Value = serde_json::from_slice(&body_bytes)?;
-
     Ok(parsed)
 }
 
@@ -157,14 +151,12 @@ pub(crate) async fn read_mcp_post_json(
     if req.method() == Method::DELETE {
         return Err(build_empty_response(StatusCode::NO_CONTENT, None));
     }
-
     if req.method() != Method::POST {
         return Err(build_empty_response(
             StatusCode::METHOD_NOT_ALLOWED,
             Some("POST, DELETE"),
         ));
     }
-
     if req.body().size_hint().lower() > max_body_bytes as u64 {
         return Err(build_json_response(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -203,20 +195,15 @@ pub(crate) async fn read_mcp_post_json(
 
 pub(crate) fn build_json_response(status: StatusCode, payload: &Value) -> Response<Full<Bytes>> {
     let body = serde_json::to_vec(payload).unwrap_or_default();
-
     let mut response = Response::new(Full::new(Bytes::from(body)));
-
     *response.status_mut() = status;
 
     let headers = response.headers_mut();
-
     headers.insert(
         CONTENT_TYPE,
         HeaderValue::from_static("application/json; charset=utf-8"),
     );
-
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-
     headers.insert(
         "x-content-type-options",
         HeaderValue::from_static("nosniff"),
@@ -230,9 +217,7 @@ pub(crate) fn build_empty_response(
     allow: Option<&'static str>,
 ) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::new(Bytes::new()));
-
     *response.status_mut() = status;
-
     let headers = response.headers_mut();
 
     if let Some(allow_val) = allow {
@@ -265,10 +250,8 @@ pub(crate) fn json_rpc_error(id: Value, code: i32, message: &str) -> Value {
 
 pub(crate) fn generate_bearer_token() -> Result<String, ChatError> {
     let mut bytes = [0u8; 32];
-
     getrandom::fill(&mut bytes)
         .map_err(|error| ChatError::internal(format!("Failed generating MCP token: {error}")))?;
-
     Ok(hex::encode(bytes))
 }
 

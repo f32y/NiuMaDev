@@ -86,7 +86,6 @@ impl TableColWidths {
         }
 
         let mut next = self.clone();
-
         next.widths[col_idx] = default_width.max(1.0);
         next.customized[col_idx] = false;
 
@@ -143,7 +142,6 @@ fn attach_col_bounds_probe(
         canvas(
             move |bounds, _window, _cx| {
                 let mut slots = bounds_ref.borrow_mut();
-
                 if let Some(slot) = slots.get_mut(col_idx) {
                     *slot = bounds;
                 }
@@ -240,14 +238,12 @@ impl ResizableMarkdownTable {
             .len()
             .max(header_cells.len())
             .max(body_rows.first().map_or(0, Vec::len));
-
         let mut col_min_widths = SmallVec::with_capacity(col_count);
 
         for col_idx in 0..col_count {
             let min_w = col_min_widths_bits
                 .get(col_idx)
                 .map_or(TABLE_COL_MIN_WIDTH, |&bits| f32::from_bits(bits));
-
             col_min_widths.push(min_w);
         }
 
@@ -274,9 +270,7 @@ impl RenderOnce for ResizableMarkdownTable {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let col_count = self.col_min_widths.len();
         let resizable = col_count >= 2;
-
         let cell_px = if col_count >= 5 { 8.0 } else { 10.0 };
-
         let any_wide_col = self
             .col_min_widths
             .iter()
@@ -324,7 +318,6 @@ impl RenderOnce for ResizableMarkdownTable {
 
         let captured_col_bounds: Option<ColBoundsSlots> =
             resizable.then(|| Rc::new(RefCell::new(smallvec![Bounds::default(); col_count])));
-
         let capture_from_header = !self.header_cells.is_empty();
 
         let mut inner = div()
@@ -354,7 +347,6 @@ impl RenderOnce for ResizableMarkdownTable {
                 let custom_w = active_override
                     .as_ref()
                     .and_then(|custom| custom.widths.get(col_idx).copied());
-
                 let col_debug_key = self.table_key.clone();
 
                 let cell_el = attach_col_bounds_probe(
@@ -364,7 +356,6 @@ impl RenderOnce for ResizableMarkdownTable {
                     col_idx,
                     captured_col_bounds.as_ref(),
                 );
-
                 header_row = header_row.child(cell_el);
             }
 
@@ -377,7 +368,6 @@ impl RenderOnce for ResizableMarkdownTable {
             if row_idx > 0 {
                 row_el = row_el.border_t_1().border_color(theme.border_subtle);
             }
-
             if row_idx % 2 == 1 {
                 row_el = row_el.bg(theme.bg_control.opacity(0.35));
             }
@@ -396,14 +386,12 @@ impl RenderOnce for ResizableMarkdownTable {
                 let custom_w = active_override
                     .as_ref()
                     .and_then(|custom| custom.widths.get(col_idx).copied());
-
                 let mut cell_el =
                     build_table_cell(col_idx, min_w, custom_w, align, body_layout, theme)
                         .child(cell_content);
 
                 if capture_this_row {
                     let col_debug_key = self.table_key.clone();
-
                     cell_el = attach_col_bounds_probe(
                         cell_el.debug_selector(move || format!("{col_debug_key}-col-{col_idx}")),
                         col_idx,
@@ -427,7 +415,6 @@ impl RenderOnce for ResizableMarkdownTable {
 
             let (hovered_col, dragging_col) = {
                 let s = state.read(cx);
-
                 (s.hovered_col, s.active_drag.as_ref().map(|d| d.col_idx))
             };
 
@@ -437,7 +424,6 @@ impl RenderOnce for ResizableMarkdownTable {
             let overlay = canvas(
                 move |inner_bounds, window, _cx| {
                     let slots = bounds_for_prepaint.borrow();
-
                     let mut dividers: SmallVec<[(usize, Pixels, Hitbox); 8]> = SmallVec::new();
 
                     if inner_bounds.size.height <= px(0.0) {
@@ -448,7 +434,6 @@ impl RenderOnce for ResizableMarkdownTable {
                         let Some(col_bounds) = slots.get(col_idx).copied() else {
                             continue;
                         };
-
                         if col_bounds.size.width <= px(0.0) {
                             continue;
                         }
@@ -465,9 +450,7 @@ impl RenderOnce for ResizableMarkdownTable {
                                 inner_bounds.size.height,
                             ),
                         );
-
                         let hitbox = window.insert_hitbox(strip, HitboxBehavior::Normal);
-
                         dividers.push((col_idx, divider_x, hitbox));
                     }
 
@@ -497,7 +480,6 @@ impl RenderOnce for ResizableMarkdownTable {
                                 ),
                                 size(px(DIVIDER_LINE_WIDTH_PX), inner_bounds.size.height),
                             );
-
                             window.paint_quad(fill(line_bounds, color));
                         }
                     }
@@ -528,7 +510,6 @@ impl RenderOnce for ResizableMarkdownTable {
                             if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
                                 return;
                             }
-
                             let Some(col_idx) = hovered_divider_col(&hitboxes_down, window) else {
                                 return;
                             };
@@ -551,7 +532,6 @@ impl RenderOnce for ResizableMarkdownTable {
                                             cx.notify();
                                         }
                                     });
-
                                     return;
                                 };
 
@@ -570,13 +550,11 @@ impl RenderOnce for ResizableMarkdownTable {
                                     state_down.update(cx, |s, _cx| {
                                         s.active_drag = None;
                                     });
-
                                     handler(table_key_down.clone(), next, window, cx);
                                 } else {
                                     state_down.update(cx, |s, cx| {
                                         s.active_drag = None;
                                         s.local_widths = next;
-
                                         cx.notify();
                                     });
                                 }
@@ -662,7 +640,6 @@ impl RenderOnce for ResizableMarkdownTable {
                                     state_move.update(cx, |s, cx| {
                                         s.active_drag = None;
                                         s.hovered_col = next_hover;
-
                                         cx.notify();
                                     });
 
@@ -670,10 +647,8 @@ impl RenderOnce for ResizableMarkdownTable {
                                 }
 
                                 cx.stop_propagation();
-
                                 let delta = f32::from(event.position.x) - start_x;
                                 let min_floor = TABLE_RESIZE_MIN_COL_WIDTH.min(start_width);
-
                                 let next_w = (start_width + delta)
                                     .round()
                                     .clamp(min_floor, TABLE_RESIZE_MAX_COL_WIDTH);
@@ -684,18 +659,14 @@ impl RenderOnce for ResizableMarkdownTable {
 
                                 let updated = state_move.update(cx, |s, cx| {
                                     let drag = s.active_drag.as_mut()?;
-
                                     drag.last_width = next_w;
-
                                     let mut next_widths = drag.base_widths.clone();
 
                                     if !next_widths.set_column_width(col_idx, next_w) {
                                         return None;
                                     }
-
                                     if on_resize_move.is_none() {
                                         s.local_widths = Some(next_widths.clone());
-
                                         cx.notify();
                                     }
 
@@ -722,7 +693,6 @@ impl RenderOnce for ResizableMarkdownTable {
                             if state_move.read(cx).hovered_col != next_hover {
                                 state_move.update(cx, |s, cx| {
                                     s.hovered_col = next_hover;
-
                                     cx.notify();
                                 });
                             }
@@ -743,13 +713,11 @@ impl RenderOnce for ResizableMarkdownTable {
                             }
 
                             cx.stop_propagation();
-
                             let next_hover = hovered_divider_col(&hitboxes_up, window);
 
                             state_up.update(cx, |s, cx| {
                                 s.active_drag = None;
                                 s.hovered_col = next_hover;
-
                                 cx.notify();
                             });
                         });
@@ -766,14 +734,12 @@ impl RenderOnce for ResizableMarkdownTable {
 
                             let needs_clear = {
                                 let s = state_exit.read(cx);
-
                                 s.active_drag.is_none() && s.hovered_col.is_some()
                             };
 
                             if needs_clear {
                                 state_exit.update(cx, |s, cx| {
                                     s.hovered_col = None;
-
                                     cx.notify();
                                 });
                             }
@@ -781,7 +747,6 @@ impl RenderOnce for ResizableMarkdownTable {
                     }
                 },
             );
-
             inner = inner.child(overlay.absolute().inset_0());
         }
 
@@ -800,7 +765,6 @@ mod tests {
     #[test]
     fn table_col_widths_snapshot_preserves_compact_columns_and_clamps_resized_column() {
         let mut widths = TableColWidths::from_measured(&[44.0, 325.0, 325.0]);
-
         assert!(widths.is_valid_for(3));
         assert!(!widths.is_valid_for(4));
         assert_eq!(widths.widths.as_slice(), &[44.0, 325.0, 325.0]);
@@ -827,7 +791,6 @@ mod tests {
     #[test]
     fn table_col_widths_reset_column_restores_single_column_or_drops_override() {
         let mut widths = TableColWidths::from_measured(&[50.0, 300.0, 300.0]);
-
         assert!(widths.set_column_width(0, 120.0));
         assert!(widths.set_column_width(1, 420.0));
 
@@ -835,7 +798,6 @@ mod tests {
         let after_col1_reset = widths
             .reset_column(1, 180.0, false)
             .expect("col 0 is still customized");
-
         assert_eq!(after_col1_reset.widths.as_slice(), &[120.0, 180.0, 300.0]);
         assert_eq!(
             after_col1_reset.customized.as_slice(),
@@ -920,15 +882,12 @@ mod tests {
         }
 
         cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
         let md = concat!("| Key | Value |\n", "| --- | --- |\n", "| alpha | beta |");
         let blocks = parse_markdown_blocks(md, false);
-
         let (_view, visual_cx) = cx.add_window_view(|_window, _cx| StandaloneTableHost {
             blocks,
             expanded: HashSet::new(),
         });
-
         visual_cx.run_until_parked();
 
         const COL0: &str = "standalone-q-table-0-col-0";
@@ -936,15 +895,12 @@ mod tests {
         let initial = visual_cx
             .debug_bounds(COL0)
             .expect("standalone col 0 initial bounds");
-
         let start = point(initial.right(), initial.center().y);
         let end = point(initial.right() + px(90.0), initial.center().y);
-
         visual_cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
         visual_cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
         visual_cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
         visual_cx.run_until_parked();
-
         let resized = visual_cx
             .debug_bounds(COL0)
             .expect("standalone col 0 resized bounds");
@@ -974,11 +930,9 @@ mod tests {
         });
 
         visual_cx.run_until_parked();
-
         let reset = visual_cx
             .debug_bounds(COL0)
             .expect("standalone col 0 reset bounds");
-
         assert!(
             (f32::from(reset.size.width) - f32::from(initial.size.width)).abs() <= 2.0,
             "double-click must reset standalone keyed-state table back to initial width"

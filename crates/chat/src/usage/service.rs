@@ -231,7 +231,6 @@ impl TokenUsageActorRunner {
             failure_streak: 0,
             next_token: 1,
         };
-
         actor.run().await;
     }
 }
@@ -267,7 +266,6 @@ impl TokenUsageActor {
                 TokenUsageActorMsg::Shutdown => {
                     self.abort_active_probe();
                     self.resolve_pending_replies();
-
                     break;
                 }
             }
@@ -295,7 +293,6 @@ impl TokenUsageActor {
         if let Some(active) = self.active_probe.as_ref() {
             if !options.force && active.scope.covers(requested_scope) {
                 self.pending_replies.push(reply);
-
                 return;
             }
 
@@ -306,7 +303,6 @@ impl TokenUsageActor {
         let current_ms = self.backend.now_ms();
         let timezone = self.backend.timezone();
         let anchor_date = local_date_from_ms(current_ms);
-
         let expected_since_date =
             format_iso_date(compute_since_date(requested_range_days, anchor_date));
 
@@ -324,10 +320,8 @@ impl TokenUsageActor {
                     < self.config.auto_refresh_ttl_ms
             {
                 let _ = reply.send(Ok(self.snapshot.clone()));
-
                 return;
             }
-
             if self.snapshot.status == TokenUsageStatus::Unavailable
                 && self.snapshot.unavailable_reason
                     == Some(TokenUsageUnavailableReason::NpxNotFound)
@@ -335,22 +329,18 @@ impl TokenUsageActor {
                     < self.config.auto_refresh_ttl_ms
             {
                 let _ = reply.send(Ok(self.snapshot.clone()));
-
                 return;
             }
-
             if !options.include_sessions
                 && let Some(retry_at) = self.snapshot.retry_at_ms
                 && current_ms < retry_at
             {
                 let _ = reply.send(Ok(self.snapshot.clone()));
-
                 return;
             }
         }
 
         let token = self.next_token;
-
         self.next_token = self.next_token.wrapping_add(1).max(1);
 
         let fetching = TokenUsageSnapshot {
@@ -360,13 +350,10 @@ impl TokenUsageActor {
             retry_at_ms: None,
             ..self.snapshot.clone()
         };
-
         self.snapshot = fetching;
-
         self.emit_now();
 
         self.pending_replies.push(reply);
-
         let backend = Arc::clone(&self.backend);
         let cmd_tx = self.cmd_tx.clone();
         let probe_timeout = self.config.probe_timeout;
@@ -415,7 +402,6 @@ impl TokenUsageActor {
         }
 
         self.active_probe = None;
-
         let previous = &self.snapshot;
 
         match result {
@@ -436,13 +422,10 @@ impl TokenUsageActor {
             }
             Err(error) => {
                 let message = error.user_message();
-
                 tracing::debug!(error = %message, "ccusage token usage probe failed");
-
                 let retain_previous = previous.has_display_data();
                 let next_streak = self.failure_streak + 1;
                 let backoff_idx = (next_streak - 1).min(ERROR_BACKOFF_STEPS_MS.len() - 1);
-
                 let retry_at_ms =
                     finished_at_ms.saturating_add(ERROR_BACKOFF_STEPS_MS[backoff_idx]);
 
@@ -515,7 +498,6 @@ impl TokenUsageActor {
 
     fn resolve_pending_replies(&mut self) {
         let snapshot = self.snapshot.clone();
-
         for reply in self.pending_replies.drain(..) {
             let _ = reply.send(Ok(snapshot.clone()));
         }

@@ -29,18 +29,15 @@ pub fn parse_schedule_timezone(raw: Option<&str>) -> BotResult<ScheduleTimezone>
     let Some(text) = raw.map(str::trim).filter(|val| !val.is_empty()) else {
         return Ok(ScheduleTimezone::Local);
     };
-
     if text.eq_ignore_ascii_case("local") {
         return Ok(ScheduleTimezone::Local);
     }
-
     if text.eq_ignore_ascii_case("utc")
         || text.eq_ignore_ascii_case("gmt")
         || text.eq_ignore_ascii_case("z")
     {
         let zero = FixedOffset::east_opt(0)
             .ok_or_else(|| BotError::Internal("UTC FixedOffset unavailable".to_string()))?;
-
         return Ok(ScheduleTimezone::Fixed(zero));
     }
 
@@ -76,7 +73,6 @@ pub fn parse_schedule_timezone(raw: Option<&str>) -> BotResult<ScheduleTimezone>
     let hours: i32 = hours_str
         .parse()
         .map_err(|_| BotError::InvalidInput(format!("Invalid UTC offset hours in `{text}`")))?;
-
     let mins: i32 = mins_str
         .parse()
         .map_err(|_| BotError::InvalidInput(format!("Invalid UTC offset minutes in `{text}`")))?;
@@ -88,10 +84,8 @@ pub fn parse_schedule_timezone(raw: Option<&str>) -> BotResult<ScheduleTimezone>
     }
 
     let total_secs = sign * (hours * 3600 + mins * 60);
-
     let offset = FixedOffset::east_opt(total_secs)
         .ok_or_else(|| BotError::InvalidInput(format!("UTC offset out of range in `{text}`")))?;
-
     Ok(ScheduleTimezone::Fixed(offset))
 }
 
@@ -110,12 +104,10 @@ pub fn schedule_to_cron_expression(schedule: &BotAutomationSchedule) -> BotResul
         }
         BotAutomationSchedule::Daily { hour, minute } => {
             validate_hour_minute(*hour, *minute)?;
-
             Ok(Some(format!("{minute} {hour} * * *")))
         }
         BotAutomationSchedule::Weekdays { hour, minute } => {
             validate_hour_minute(*hour, *minute)?;
-
             Ok(Some(format!("{minute} {hour} * * 1-5")))
         }
         BotAutomationSchedule::Weekly {
@@ -162,7 +154,6 @@ fn validate_hour_minute(hour: u8, minute: u8) -> BotResult<()> {
             "Hour must be 0..=23, got {hour}"
         )));
     }
-
     if minute > 59 {
         return Err(BotError::InvalidInput(format!(
             "Minute must be 0..=59, got {minute}"
@@ -190,11 +181,9 @@ pub fn validate_schedule(
     timezone: Option<&str>,
 ) -> BotResult<()> {
     let _ = parse_schedule_timezone(timezone)?;
-
     if let Some(expr) = schedule_to_cron_expression(schedule)? {
         let _ = parse_strict_5field_cron(&expr)?;
     }
-
     Ok(())
 }
 
@@ -219,7 +208,6 @@ pub fn compute_deterministic_jitter_ms(
 
     let digest = fnv_hash(automation_id.as_str().as_bytes());
     let jitter_secs = digest % (MAX_JITTER_SECS + 1);
-
     jitter_secs * 1000
 }
 
@@ -249,25 +237,21 @@ pub fn compute_next_run_at_ms(
     };
 
     let cron = parse_strict_5field_cron(&expr)?;
-
     let after_utc = DateTime::<Utc>::from_timestamp_millis(after_ms as i64)
         .ok_or_else(|| BotError::InvalidInput(format!("Timestamp out of range: {after_ms}")))?;
 
     let (next1_ms, next2_ms) = match tz {
         ScheduleTimezone::Local => {
             let local_dt = after_utc.with_timezone(&Local);
-
             find_two_occurrences(&cron, &local_dt)?
         }
         ScheduleTimezone::Fixed(offset) => {
             let fixed_dt = offset.from_utc_datetime(&after_utc.naive_utc());
-
             find_two_occurrences(&cron, &fixed_dt)?
         }
     };
 
     let jitter_ms = compute_deterministic_jitter_ms(automation_id, schedule, next1_ms, next2_ms);
-
     Ok(Some(next1_ms.saturating_add(jitter_ms)))
 }
 
@@ -281,14 +265,10 @@ where
     let next1 = cron.find_next_occurrence(after, false).map_err(|err| {
         BotError::InvalidInput(format!("Failed to compute next cron occurrence: {err}"))
     })?;
-
     let next2 = cron.find_next_occurrence(&next1, false).ok();
-
     let next1_ms = u64::try_from(next1.timestamp_millis())
         .map_err(|_| BotError::InvalidInput("Negative next occurrence timestamp".to_string()))?;
-
     let next2_ms = next2.and_then(|dt| u64::try_from(dt.timestamp_millis()).ok());
-
     Ok((next1_ms, next2_ms))
 }
 

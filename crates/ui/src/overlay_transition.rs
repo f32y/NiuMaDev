@@ -138,7 +138,6 @@ impl<T: 'static> AnimatedPresence<T> {
         self.open = true;
         self.generation = self.generation.wrapping_add(1);
         self.open_epoch = self.open_epoch.wrapping_add(1);
-
         cx.notify();
     }
 
@@ -159,14 +158,11 @@ impl<T: 'static> AnimatedPresence<T> {
 
         if cx.reduce_motion() || duration.is_zero() {
             self.value = None;
-
             cx.notify();
-
             return;
         }
 
         let expected_generation = self.generation;
-
         cx.notify();
 
         cx.spawn(async move |entity, cx| {
@@ -174,10 +170,8 @@ impl<T: 'static> AnimatedPresence<T> {
 
             let _ = entity.update(cx, |this, cx| {
                 let slot = accessor(this);
-
                 if slot.generation == expected_generation && !slot.open {
                     slot.value = None;
-
                     cx.notify();
                 }
             });
@@ -188,7 +182,6 @@ impl<T: 'static> AnimatedPresence<T> {
     /// Clears the overlay immediately without running an exit timer.
     pub fn close_immediately<E: 'static>(&mut self, cx: &mut Context<E>) {
         let changed = self.open || self.value.is_some();
-
         self.value = None;
         self.open = false;
         self.generation = self.generation.wrapping_add(1);
@@ -221,25 +214,21 @@ impl TransformSurface {
 
     pub fn scale(mut self, scale: f32) -> Self {
         self.scale = scale;
-
         self
     }
 
     pub fn pivot(mut self, pivot: Point<f32>) -> Self {
         self.pivot = pivot;
-
         self
     }
 
     pub fn offset(mut self, offset: Point<Pixels>) -> Self {
         self.offset = offset;
-
         self
     }
 
     pub fn opacity(mut self, opacity: f32) -> Self {
         self.opacity = opacity;
-
         self
     }
 }
@@ -269,7 +258,6 @@ impl Element for TransformSurface {
             .as_mut()
             .expect("TransformSurface child should exist during layout")
             .request_layout(window, cx);
-
         (layout_id, ())
     }
 
@@ -302,7 +290,6 @@ impl Element for TransformSurface {
         };
 
         let opacity = self.opacity.clamp(0.0, 1.0);
-
         let is_identity = (self.scale - 1.0).abs() <= 1e-4
             && f32::from(self.offset.x).abs() <= 1e-3
             && f32::from(self.offset.y).abs() <= 1e-3
@@ -310,7 +297,6 @@ impl Element for TransformSurface {
 
         if is_identity {
             child.paint(window, cx);
-
             return;
         }
 
@@ -318,7 +304,6 @@ impl Element for TransformSurface {
             bounds.origin.x + bounds.size.width * self.pivot.x,
             bounds.origin.y + bounds.size.height * self.pivot.y,
         );
-
         window.with_paint_transform(self.scale, pivot, self.offset, Some(opacity), |window| {
             child.paint(window, cx);
         });
@@ -364,7 +349,6 @@ pub fn overlay_surface_transition(
                 };
 
                 let scale = start_scale + (1.0 - start_scale) * progress;
-
                 let offset = point(
                     start_offset.x * (1.0 - progress),
                     start_offset.y * (1.0 - progress),
@@ -374,7 +358,6 @@ pub fn overlay_surface_transition(
                 // become crisp immediately while the subtle scale settle finishes smoothly.
                 let opacity = if open {
                     let t = (progress / 0.55).clamp(0.0, 1.0);
-
                     1.0 - (1.0 - t) * (1.0 - t)
                 } else {
                     progress
@@ -410,7 +393,6 @@ pub fn overlay_backdrop_transition<E: Styled + IntoElement + 'static>(
             .with_epsilon(0.005),
         move |element, phase: AnimationPhase| {
             let progress = phase.0.clamp(0.0, 1.0);
-
             element.bg(backdrop_color.opacity(progress))
         },
     )

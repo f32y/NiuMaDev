@@ -46,7 +46,6 @@ impl FindSegmentKey {
 
     pub const fn work_thought(semantic_group_idx: usize, step_idx: usize) -> Self {
         let group = Self::derive(Self::ROOT_SEED, 5, semantic_group_idx);
-
         Self::derive(group.0, 6, step_idx)
     }
 
@@ -60,7 +59,6 @@ impl FindSegmentKey {
 
     pub const fn list_item_child(self, item_idx: usize, child_idx: usize) -> Self {
         let item = Self::derive(self.0, 12, item_idx);
-
         Self::derive(item.0, 13, child_idx)
     }
 
@@ -74,22 +72,18 @@ impl FindSegmentKey {
 
     pub const fn table_cell(self, row_idx: usize, col_idx: usize) -> Self {
         let row = Self::derive(self.0, 16, row_idx);
-
         Self::derive(row.0, 17, col_idx)
     }
 
     pub const fn footnote_child(self, item_idx: usize, child_idx: usize) -> Self {
         let item = Self::derive(self.0, 18, item_idx);
-
         Self::derive(item.0, 19, child_idx)
     }
 
     const fn derive(parent: u64, tag: u8, index: usize) -> Self {
         let mut x = parent.wrapping_mul(0x9e3779b97f4a7c15) ^ ((tag as u64) << 56) ^ (index as u64);
-
         x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
         x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
-
         Self(x ^ (x >> 31))
     }
 }
@@ -130,13 +124,11 @@ pub fn find_substring_ranges(text: &str, needle: &str, case_sensitive: bool) -> 
     if text.is_empty() || needle.is_empty() {
         return Vec::new();
     }
-
     if case_sensitive {
         return find_exact_ranges(text, needle);
     }
 
     let lowered_needle = needle.to_lowercase();
-
     find_substring_ranges_with_needle(text, FindNeedle::new(needle, Some(&lowered_needle), false))
 }
 
@@ -145,7 +137,6 @@ pub fn find_substring_ranges_with_needle(text: &str, needle: FindNeedle<'_>) -> 
     if text.is_empty() || needle.raw.is_empty() {
         return Vec::new();
     }
-
     if needle.case_sensitive {
         return find_exact_ranges(text, needle.raw);
     }
@@ -156,7 +147,6 @@ pub fn find_substring_ranges_with_needle(text: &str, needle: FindNeedle<'_>) -> 
         Some(pre) => pre,
         None => {
             owned_lower = needle.raw.to_lowercase();
-
             owned_lower.as_str()
         }
     };
@@ -179,7 +169,6 @@ pub fn find_substring_ranges_with_needle(text: &str, needle: FindNeedle<'_>) -> 
     for (orig_start, ch) in text.char_indices() {
         let orig_end = orig_start + ch.len_utf8();
         let lower_len: usize = ch.to_lowercase().map(char::len_utf8).sum();
-
         for _ in 0..lower_len {
             byte_map.push((orig_start, orig_end));
         }
@@ -218,11 +207,8 @@ fn find_exact_ranges(haystack: &str, needle: &str) -> Vec<Range<usize>> {
 
         let start = search_from + rel_start;
         let end = start + needle.len();
-
         ranges.push(start..end);
-
         let step = haystack[start..].chars().next().map_or(1, char::len_utf8);
-
         search_from = end.max(start + step);
     }
 
@@ -343,10 +329,8 @@ impl FindRowInputCache {
             } else {
                 let extracted: Arc<[FindSegmentTemplate]> =
                     extract_row_segment_templates(row.as_ref()).into();
-
                 self.entries
                     .insert(key.clone(), (Rc::downgrade(row), Arc::clone(&extracted)));
-
                 extracted
             };
 
@@ -374,7 +358,6 @@ fn extract_row_segment_templates(row: &PreparedRow) -> Vec<FindSegmentTemplate> 
         PreparedRow::UserMessage(user) => {
             if !user.text.is_empty() {
                 let expand_key = user_bubble_expand_key(user.key.as_ref());
-
                 segments.push(FindSegmentTemplate {
                     key: FindSegmentKey::user_text(),
                     text: user.text.clone(),
@@ -678,10 +661,8 @@ pub(crate) fn compute_find_index(
                         .clone()
                         .or_else(|| build_collapsed_code_preview(seg.text.as_ref(), *line_count))
                         .unwrap_or_else(|| seg.text.clone());
-
                     let preview_ranges =
                         find_substring_ranges_with_needle(preview_text.as_ref(), needle);
-
                     let preview_hits = preview_ranges.len();
 
                     entries.insert(
@@ -726,7 +707,6 @@ pub(crate) fn compute_find_index(
                                 .iter()
                                 .take_while(|r| r.start < tail_start)
                                 .count();
-
                             let tail_ranges: Vec<Range<usize>> = full_ranges[base_match_index..]
                                 .iter()
                                 .map(|r| (r.start - tail_start)..(r.end - tail_start))
@@ -739,9 +719,7 @@ pub(crate) fn compute_find_index(
                         } else {
                             let tail_ranges =
                                 find_substring_ranges_with_needle(tail.as_ref(), needle);
-
                             let base_match_index = full_hits.saturating_sub(tail_ranges.len());
-
                             PreviewFindHighlights {
                                 ranges: tail_ranges.into_boxed_slice(),
                                 base_match_index,
@@ -822,15 +800,12 @@ pub fn collect_row_find_matches(
         Some(pre) => pre,
         None => {
             owned_lower = needle.raw.to_lowercase();
-
             owned_lower.as_str()
         }
     };
 
     let mut cache = FindRowInputCache::default();
-
     let snapshot = cache.snapshot(rows);
-
     compute_find_index(snapshot, needle.raw, query_lower, needle.case_sensitive).matches
 }
 
@@ -844,18 +819,13 @@ mod tests {
         let text = "TestFlight 与 test 脚本测试";
 
         let insensitive = find_substring_ranges(text, "test", false);
-
         assert_eq!(insensitive.len(), 2);
         assert_eq!(&text[insensitive[0].clone()], "Test");
         assert_eq!(&text[insensitive[1].clone()], "test");
-
         let sensitive = find_substring_ranges(text, "Test", true);
-
         assert_eq!(sensitive.len(), 1);
         assert_eq!(&text[sensitive[0].clone()], "Test");
-
         let cjk = find_substring_ranges(text, "测试", false);
-
         assert_eq!(cjk.len(), 1);
         assert_eq!(&text[cjk[0].clone()], "测试");
     }
@@ -863,9 +833,7 @@ mod tests {
     #[test]
     fn scans_display_math_block_and_inline_math_for_find_matches() {
         let blocks = parse_markdown_blocks("Inline $E = mc^2$.\n\n$$\nE = mc^2 + p\n$$", false);
-
         let mut segments = Vec::new();
-
         let row_key = SharedString::new_static("row-math");
 
         for (idx, block) in blocks.iter().enumerate() {
@@ -940,41 +908,31 @@ mod tests {
         ];
 
         let mut grouper = TranscriptGrouper::new();
-
         let _ = grouper.reconcile(&items, &[], false);
 
         let needle = FindNeedle::new("test", Some("test"), false);
 
         let expected = collect_row_find_matches(grouper.rows(), needle);
-
         let mut cache = FindRowInputCache::default();
-
         let snapshot_first = cache.snapshot(grouper.rows());
         let first_user_segments = Arc::clone(&snapshot_first.rows[0].segments);
 
         let snapshot_second = cache.snapshot(grouper.rows());
-
         assert!(
             Arc::ptr_eq(&first_user_segments, &snapshot_second.rows[0].segments),
             "unchanged PreparedRow pointers must reuse cached Arc segment templates"
         );
-
         let result = compute_find_index(snapshot_second, "test", "test", false);
-
         assert_eq!(result.matches, expected);
         assert_eq!(result.row_highlights.len(), 2);
 
         let non_matching_key = grouper.rows()[1].key();
-
         assert!(!result.row_highlights.contains_key(non_matching_key));
-
         let user_key = grouper.rows()[0].key();
-
         let user_hl = result
             .row_highlights
             .get(user_key)
             .expect("user row highlights");
-
         let expected_range = 7..11;
 
         assert_eq!(
@@ -1020,14 +978,10 @@ mod tests {
         ];
 
         let mut grouper = TranscriptGrouper::new();
-
         let _ = grouper.reconcile(&items, &[], false);
-
         let mut cache = FindRowInputCache::default();
-
         let snapshot = cache.snapshot(grouper.rows());
         let result = compute_find_index(snapshot, "needle", "needle", false);
-
         assert_eq!(result.matches.len(), 3, "compacted notice must not match");
         assert_eq!(
             result.matches[0].segment_key,
@@ -1050,12 +1004,10 @@ mod tests {
         assert_eq!(result.matches[2].match_in_segment, 0);
 
         let assistant_key = grouper.rows()[1].key();
-
         let hl = result
             .row_highlights
             .get(assistant_key)
             .expect("assistant highlights");
-
         let code_hl = hl
             .get(FindSegmentKey::markdown_root(0))
             .expect("code block highlights");
@@ -1079,10 +1031,8 @@ mod tests {
         }
 
         md.push_str("let needle_tail = 2;");
-
         let blocks = parse_markdown_blocks(&md, true);
         let row_key = SharedString::new_static("row-stream-code");
-
         let mut segments = Vec::new();
 
         for (idx, block) in blocks.iter().enumerate() {
@@ -1117,9 +1067,7 @@ mod tests {
             .get(&row_key)
             .and_then(|row| row.get(FindSegmentKey::markdown_root(0)))
             .expect("streaming code block highlights");
-
         let preview = hl.preview.as_ref().expect("tail preview highlights");
-
         assert_eq!(preview.base_match_index, 1);
         assert_eq!(preview.ranges.len(), 1);
     }

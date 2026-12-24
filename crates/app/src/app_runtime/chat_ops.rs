@@ -56,7 +56,6 @@ impl AppRuntime {
             .unwrap_or_default();
 
         let record = new_local_chat_record(workspace_id, provider, cwd, title.as_deref());
-
         self.inner
             .chat_runtime
             .register_new_local_chat(record.clone(), provider);
@@ -81,11 +80,9 @@ impl AppRuntime {
     /// Materializes a lazily created local chat record into SQLite and notifies remote observers.
     pub fn persist_local_chat(&self, record: ChatRecord) {
         let chat_id = record.chat_id.clone();
-
         self.inner
             .db
             .write_detached(move |db| db.upsert_chat(&record));
-
         self.inner
             .chat_runtime
             .host_events()
@@ -104,7 +101,6 @@ impl AppRuntime {
 
         if let Some(runtime) = self.chat_runtime() {
             let target = chat_id.clone();
-
             gpui_tokio::Tokio::handle(cx).spawn(async move {
                 runtime.close_chat_without_db(&target, false).await;
             });
@@ -113,7 +109,6 @@ impl AppRuntime {
 
     pub fn update_unpersisted_chat_provider(&self, chat_id: &ChatId, provider: &ProviderConfig) {
         self.clear_pending_chat_options(chat_id);
-
         self.inner.chat_runtime.update_dormant_chat_provider(
             chat_id,
             provider.id.clone(),
@@ -150,7 +145,6 @@ impl AppRuntime {
 
         let task = Tokio::spawn(cx, async move {
             let _ = db.flush().await;
-
             Ok(runtime
                 .fork_local_chat(&source_chat_id, title, up_to_turn)
                 .await?)
@@ -168,10 +162,8 @@ impl AppRuntime {
         let db = self.inner.db.clone();
         let runtime = Arc::clone(&self.inner.chat_runtime);
         let parent_chat_id = parent_chat_id.clone();
-
         let task = Tokio::spawn(cx, async move {
             let _ = db.flush().await;
-
             Ok(runtime.create_side_chat(&parent_chat_id, title).await?)
         });
 
@@ -209,10 +201,8 @@ impl AppRuntime {
         let db = self.inner.db.clone();
         let runtime = Arc::clone(&self.inner.chat_runtime);
         let side_chat_id = side_chat_id.clone();
-
         let task = Tokio::spawn(cx, async move {
             let _ = db.flush().await;
-
             Ok(runtime.promote_side_chat(&side_chat_id).await?)
         });
 
@@ -228,10 +218,8 @@ impl AppRuntime {
 
         let chat_id_write = chat_id.clone();
         let custom_for_write = custom_title.map(str::to_owned);
-
         self.inner.db.write_detached(move |db| {
             let _ = rename_chat_in_db(db, &chat_id_write, custom_for_write.as_deref())?;
-
             Ok(())
         });
 
@@ -247,7 +235,6 @@ impl AppRuntime {
 
     pub fn update_chat_provider(&self, chat_id: &ChatId, provider: &ProviderConfig) {
         self.clear_pending_chat_options(chat_id);
-
         let chat_id_write = chat_id.clone();
         let provider_id = provider.id.clone();
         let provider_kind = provider.ty();
@@ -288,7 +275,6 @@ impl AppRuntime {
             if draft.is_empty() {
                 return db.delete_draft(&chat_id);
             }
-
             if db.read().get_chat(&chat_id)?.is_none() {
                 return Ok(());
             }
@@ -315,17 +301,14 @@ impl AppRuntime {
 
         if let Some(runtime) = self.chat_runtime() {
             let target = chat_id.clone();
-
             gpui_tokio::Tokio::handle(cx).spawn(async move {
                 runtime.close_chat_without_db(&target, false).await;
             });
         }
 
         let chat_id_write = chat_id.clone();
-
         self.inner.db.write_detached(move |db| {
             let _ = db.delete_chat(&chat_id_write, &ChatDeleteOptions::default())?;
-
             Ok(())
         });
 
@@ -354,10 +337,8 @@ impl AppRuntime {
         cx: &App,
     ) -> ChatRecord {
         let old_pending = self.inner.pending_options.lock().remove(chat_id);
-
         self.delete_draft(chat_id);
         self.inner.chat_start_locks.lock().remove(chat_id);
-
         let active_chat = self
             .chat_runtime()
             .and_then(|rt| rt.get_active_chat(chat_id));
@@ -407,7 +388,6 @@ impl AppRuntime {
             .or(saved_thought_level);
 
         let mut record = new_local_chat_record(&workspace_id, provider, cwd, None);
-
         let now = record.created_at_ms;
 
         if let Some(tab_order) = old_unpersisted_tab_order {
@@ -417,17 +397,14 @@ impl AppRuntime {
         record.last_mode_id = inherited_mode.clone();
         record.last_model_id = inherited_model.clone();
         record.last_thought_level = inherited_thought.clone();
-
         let mut next_pending = PendingChatOptions::default();
 
         if let Some(mode) = inherited_mode {
             next_pending.set_mode(mode);
         }
-
         if let Some(model) = inherited_model {
             next_pending.set_config_option("model".to_string(), model);
         }
-
         if let Some(thought) = inherited_thought {
             next_pending.set_config_option("thought_level".to_string(), thought);
         }
@@ -465,13 +442,11 @@ impl AppRuntime {
 
                         if live_has_items || db_has_items {
                             let _ = tx.close_chat_tab(&old_chat_id, now)?;
-
                             return Ok(Some(HostEvent::ChatSummaryChanged {
                                 chat_id: old_chat_id.clone(),
                             }));
                         } else {
                             let _ = tx.delete_chat(&old_chat_id, &ChatDeleteOptions::default())?;
-
                             return Ok(Some(HostEvent::ChatDeleted {
                                 chat_id: old_chat_id.clone(),
                             }));
@@ -495,7 +470,6 @@ impl AppRuntime {
 
         if let Some(runtime) = self.chat_runtime() {
             let target = chat_id.clone();
-
             gpui_tokio::Tokio::handle(cx).spawn(async move {
                 runtime.close_chat_without_db(&target, live_has_items).await;
             });
@@ -534,12 +508,10 @@ impl AppRuntime {
         items: Vec<TranscriptItem>,
     ) -> Result<()> {
         let chat_id = chat_id.clone();
-
         self.inner
             .db
             .write(move |db| db.replace_transcript(&chat_id, &items))
             .await?;
-
         Ok(())
     }
 
@@ -549,7 +521,6 @@ impl AppRuntime {
 
         if let Some(runtime) = self.chat_runtime() {
             let target = chat_id.clone();
-
             gpui_tokio::Tokio::handle(cx).spawn(async move {
                 runtime.close_chat(&target).await;
             });
@@ -557,20 +528,16 @@ impl AppRuntime {
 
         let chat_id_write = chat_id.clone();
         let now = now_ms();
-
         self.inner.db.write_detached(move |db| {
             let _ = db.close_chat_tab(&chat_id_write, now)?;
-
             Ok(())
         });
     }
 
     pub fn set_chat_pinned(&self, chat_id: &ChatId, pinned: bool, updated_at_ms: u64) {
         let chat_id_write = chat_id.clone();
-
         self.inner.db.write_detached(move |db| {
             let _ = db.set_chat_pinned(&chat_id_write, pinned, updated_at_ms)?;
-
             Ok(())
         });
     }
@@ -581,7 +548,6 @@ impl AppRuntime {
 
         if let Some(runtime) = self.chat_runtime() {
             let target = chat_id.clone();
-
             gpui_tokio::Tokio::handle(cx).spawn(async move {
                 runtime.archive_chat(&target).await;
             });
@@ -589,10 +555,8 @@ impl AppRuntime {
 
         let chat_id_write = chat_id.clone();
         let now = now_ms();
-
         self.inner.db.write_detached(move |db| {
             let _ = db.archive_chat(&chat_id_write, now)?;
-
             Ok(())
         });
     }
@@ -647,7 +611,6 @@ impl AppRuntime {
                 };
 
                 let updated = db.update_chat(&chat_id_write, &patch)?;
-
                 Ok((updated, source_empty))
             })
             .await?;
@@ -666,11 +629,9 @@ impl AppRuntime {
 
     pub fn hibernate_chat(&self, chat_id: &ChatId, cx: &mut App) {
         self.clear_pending_chat_options(chat_id);
-
         let runtime = Arc::clone(&self.inner.chat_runtime);
         let epoch = runtime.begin_hibernate_chat(chat_id);
         let target = chat_id.clone();
-
         gpui_tokio::Tokio::handle(cx).spawn(async move {
             runtime.finish_hibernate_chat(&target, epoch).await;
         });
@@ -892,7 +853,6 @@ impl AppRuntime {
             if let Some(active) = runtime.get_active_chat(&chat_id) {
                 let (snapshot, patches_rx) = active.attach(Some(page_size));
                 let prepared_snapshot = PreparsedChatSnapshot::new(snapshot);
-
                 return Ok(AttachedChat::Live {
                     prepared_snapshot,
                     patches_rx,
@@ -903,7 +863,6 @@ impl AppRuntime {
 
             let (snapshot, patches_rx) = runtime.attach_chat(&chat_id, Some(page_size)).await?;
             let prepared_snapshot = PreparsedChatSnapshot::new(snapshot);
-
             Ok(AttachedChat::Live {
                 prepared_snapshot,
                 patches_rx,
@@ -1333,7 +1292,6 @@ impl AppRuntime {
         let Some(runtime) = self.chat_runtime() else {
             return;
         };
-
         Tokio::spawn(cx, async move { op(runtime) }).detach();
     }
 
@@ -1367,7 +1325,6 @@ impl AppRuntime {
     pub fn remove_queued_prompt(&self, chat_id: &ChatId, item_id: &str, cx: &App) {
         let chat_id = chat_id.clone();
         let item_id = item_id.to_string();
-
         self.spawn_chat_runtime(cx, move |rt| {
             let _ = rt.remove_queued_prompt(&chat_id, &item_id);
         });
@@ -1375,7 +1332,6 @@ impl AppRuntime {
 
     pub fn pause_queue(&self, chat_id: &ChatId, cx: &App) {
         let chat_id = chat_id.clone();
-
         self.spawn_chat_runtime(cx, move |rt| {
             let _ = rt.pause_queue(&chat_id);
         });
@@ -1383,7 +1339,6 @@ impl AppRuntime {
 
     pub fn clear_queue(&self, chat_id: &ChatId, cx: &App) {
         let chat_id = chat_id.clone();
-
         self.spawn_chat_runtime(cx, move |rt| {
             let _ = rt.clear_queue(&chat_id);
         });
@@ -1427,7 +1382,6 @@ impl AppRuntime {
     pub fn move_queued_prompt(&self, chat_id: &ChatId, item_id: &str, delta: isize, cx: &App) {
         let chat_id = chat_id.clone();
         let item_id = item_id.to_string();
-
         self.spawn_chat_runtime(cx, move |rt| {
             let _ = rt.move_queued_prompt(&chat_id, &item_id, delta);
         });
@@ -1449,7 +1403,6 @@ impl AppRuntime {
                 let Some(rt) = runtime else {
                     return Err("Chat is not running".to_string());
                 };
-
                 rt.steer_queued_prompt(&chat_id, &item_id)
                     .await
                     .map_err(|err| err.to_string())
@@ -1485,7 +1438,6 @@ impl AppRuntime {
 
         let chat_id = chat_id.clone();
         let artifact_id = artifact_id.to_string();
-
         Tokio::spawn(cx, async move {
             let _ = runtime.set_artifact_status(&chat_id, &artifact_id, status);
         })
@@ -1507,7 +1459,6 @@ impl AppRuntime {
             "Respond permission task failed",
             async move {
                 let runtime = runtime.ok_or_else(|| "runtime is not ready".to_string())?;
-
                 runtime
                     .respond_permission(&chat_id, &permission_request_id, decision)
                     .map_err(|err| err.to_string())
@@ -1654,7 +1605,6 @@ impl AppRuntime {
                     load_background_task_output_blocking(chat_id, task, external_chat_id.as_deref())
                 })
                 .await;
-
             on_loaded(snapshot, cx);
         })
         .detach();
@@ -1731,7 +1681,6 @@ impl AppRuntime {
             "Reopen async question task failed",
             async move {
                 let runtime = runtime.ok_or_else(|| "runtime is not ready".to_string())?;
-
                 runtime
                     .reopen_async_question(&chat_id, &message_id)
                     .map_err(|err| err.to_string())
@@ -1755,7 +1704,6 @@ impl AppRuntime {
             "Respond url task failed",
             async move {
                 let runtime = runtime.ok_or_else(|| "runtime is not ready".to_string())?;
-
                 runtime
                     .respond_url(&chat_id, &elicitation_request_id, decision)
                     .map_err(|err| err.to_string())

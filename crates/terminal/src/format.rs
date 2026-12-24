@@ -27,11 +27,9 @@ pub fn format_terminal_context_for_agent(
     if let Some(cmd) = command.map(str::trim).filter(|c| !c.is_empty()) {
         header_parts.push(format!("Command: `{cmd}`"));
     }
-
     if let Some(dir) = cwd.map(normalize_osc7_cwd).filter(|d| !d.is_empty()) {
         header_parts.push(format!("Directory: `{dir}`"));
     }
-
     if let Some(code) = exit_code {
         header_parts.push(format!("Exit code: `{code}`"));
     }
@@ -40,7 +38,6 @@ pub fn format_terminal_context_for_agent(
     let body = truncate_terminal_output(trimmed);
 
     let fence = safe_markdown_fence(&body);
-
     let mut out = String::new();
 
     if !header_parts.is_empty() {
@@ -70,7 +67,6 @@ fn truncate_terminal_output(text: &str) -> String {
 
     let omitted = total_chars.saturating_sub(ASK_AGENT_HEAD_CHARS + ASK_AGENT_TAIL_CHARS);
     let head: String = text.chars().take(ASK_AGENT_HEAD_CHARS).collect();
-
     let tail: String = text
         .chars()
         .skip(total_chars.saturating_sub(ASK_AGENT_TAIL_CHARS))
@@ -97,7 +93,6 @@ pub fn resolve_terminal_display_title(
     if !osc.is_empty() {
         return osc.to_string();
     }
-
     if let Some(profile) = profile_name.map(str::trim).filter(|s| !s.is_empty()) {
         return profile.to_string();
     }
@@ -129,7 +124,6 @@ pub fn find_terminal_profile<'a>(
     id: Option<&str>,
 ) -> Option<&'a TerminalProfile> {
     let target = id?;
-
     profiles
         .iter()
         .find(|profile| profile.id.as_str() == target)
@@ -147,7 +141,6 @@ mod tests {
             Some(1),
             "before ```code``` after",
         );
-
         assert!(with_ticks.contains("Command: `cargo test`"));
         assert!(with_ticks.contains("Directory: `C:/repo`"));
         assert!(with_ticks.contains("Exit code: `1`"));
@@ -155,7 +148,6 @@ mod tests {
 
         let huge = "x".repeat(15_000);
         let formatted = format_terminal_context_for_agent(None, None, None, &huge);
-
         assert!(formatted.contains("3200 characters omitted"));
     }
 

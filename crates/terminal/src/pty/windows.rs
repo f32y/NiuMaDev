@@ -96,7 +96,6 @@ impl ConptyApi {
                         if candidate.is_file() {
                             let wide = win32_string(candidate.as_os_str());
                             let loaded = LoadLibraryW(wide.as_ptr());
-
                             if !loaded.is_null() {
                                 return Some(loaded);
                             }
@@ -110,21 +109,17 @@ impl ConptyApi {
             if hmodule.is_null() {
                 hmodule = LoadLibraryW(w!("conpty.dll"));
             }
-
             if hmodule.is_null() {
                 hmodule = LoadLibraryW(w!("OpenConsoleProxy.dll"));
             }
-
             if hmodule.is_null() {
                 return None;
             }
 
             let create_fn = GetProcAddress(hmodule, s!("ConptyCreatePseudoConsole"))
                 .or_else(|| GetProcAddress(hmodule, s!("CreatePseudoConsole")))?;
-
             let resize_fn = GetProcAddress(hmodule, s!("ConptyResizePseudoConsole"))
                 .or_else(|| GetProcAddress(hmodule, s!("ResizePseudoConsole")))?;
-
             let close_fn = GetProcAddress(hmodule, s!("ConptyClosePseudoConsole"))
                 .or_else(|| GetProcAddress(hmodule, s!("ClosePseudoConsole")))?;
 
@@ -160,11 +155,9 @@ impl Conpty {
             // Run ClosePseudoConsole on the blocking pool with a bounded timeout,
             // then drop the job object so stuck descendants cannot hang teardown.
             let closing = spawn_blocking(move || unsafe { close(handle) });
-
             if timeout(CLOSE_TIMEOUT, closing).await.is_err() {
                 warn!("conpty close timed out; terminating remaining job processes");
             }
-
             drop(job);
         }
     }
@@ -178,7 +171,6 @@ impl Conpty {
             X: size.cols.max(1) as i16,
             Y: size.rows.max(1) as i16,
         };
-
         let result = unsafe { (self.api.resize)(self.handle, coord) };
 
         if result != S_OK {
@@ -191,7 +183,6 @@ impl Drop for Conpty {
     fn drop(&mut self) {
         if self.handle != 0 {
             let fut = self.begin_close();
-
             self.runtime.spawn(fut);
         }
     }
@@ -222,12 +213,10 @@ impl WindowsPty {
         match ready!(Pin::new(task).poll(cx)) {
             Ok(backend) => {
                 self.console = Console::Owned(backend);
-
                 Poll::Ready(Ok(()))
             }
             Err(error) => {
                 self.console = Console::Closed;
-
                 Poll::Ready(Err(Error::other(error)))
             }
         }
@@ -258,14 +247,12 @@ impl AsyncPty for WindowsPty {
                 // while ResizePseudoConsole communicates with OpenConsole.exe.
                 self.console = Console::Resizing(spawn_blocking(move || {
                     backend.set_winsize(size);
-
                     backend
                 }));
             }
             Console::Resizing(task) => self.console = Console::Resizing(task),
             closed => {
                 self.console = closed;
-
                 return Poll::Ready(Err(Error::other("console is closed")));
             }
         }
@@ -275,7 +262,6 @@ impl AsyncPty for WindowsPty {
 
     fn poll_shutdown(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
         ready!(self.poll_resize_completion(cx))?;
-
         self.console = match mem::replace(&mut self.console, Console::Closed) {
             Console::Owned(backend) => Console::Closing(Box::pin(backend.close())),
             other => other,
@@ -325,7 +311,6 @@ impl ProcThreadAttributeList {
         }
 
         let mut storage: Box<[u8]> = vec![0; attr_size].into_boxed_slice();
-
         #[allow(clippy::cast_ptr_alignment)]
         let raw_ptr: LPPROC_THREAD_ATTRIBUTE_LIST = storage.as_mut_ptr().cast();
 
@@ -364,17 +349,14 @@ impl Drop for ProcThreadAttributeList {
 pub(crate) fn spawn_managed_pty(options: &PtySpawnOptions) -> Result<WindowsPty> {
     let runtime = TokioHandle::try_current()
         .map_err(|_| Error::other("spawn_pty must be called inside a Tokio runtime context"))?;
-
     let api = ConptyApi::get()?;
     let job = KillOnCloseJob::new()?;
     let (conout, conout_pty_handle) = conout_pair()?;
     let (conin_pty_handle, conin) = conin_pair()?;
-
     let coord = COORD {
         X: options.size.cols.max(1) as i16,
         Y: options.size.rows.max(1) as i16,
     };
-
     let mut pty_handle: HPCON = 0;
 
     let result = unsafe {
@@ -405,18 +387,13 @@ pub(crate) fn spawn_managed_pty(options: &PtySpawnOptions) -> Result<WindowsPty>
     };
 
     let mut startup_info_ex: STARTUPINFOEXW = unsafe { mem::zeroed() };
-
     let mut title = options.starting_title.as_deref().map(win32_string);
-
     startup_info_ex.StartupInfo.lpTitle = title
         .as_mut()
         .map_or(ptr::null_mut(), |value| value.as_mut_ptr());
-
     startup_info_ex.StartupInfo.cb = mem::size_of::<STARTUPINFOEXW>() as u32;
     startup_info_ex.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
-
     let mut attr_list = ProcThreadAttributeList::new(1)?;
-
     startup_info_ex.lpAttributeList = attr_list.as_mut_ptr();
 
     unsafe {
@@ -435,11 +412,8 @@ pub(crate) fn spawn_managed_pty(options: &PtySpawnOptions) -> Result<WindowsPty>
     }
 
     let mut cmdline = win32_string(&command_line(&options.shell, &options.args));
-
     let cwd = options.cwd.as_deref().map(win32_string);
-
     let mut environment = build_environment_block(&options.env);
-
     let mut proc_info: PROCESS_INFORMATION = unsafe { mem::zeroed() };
 
     unsafe {
@@ -462,7 +436,6 @@ pub(crate) fn spawn_managed_pty(options: &PtySpawnOptions) -> Result<WindowsPty>
     }
 
     let process = unsafe { OwnedHandle::from_raw_handle(proc_info.hProcess) };
-
     let primary_thread = unsafe { OwnedHandle::from_raw_handle(proc_info.hThread) };
 
     // Assign the suspended child to the Job Object before resuming it so
@@ -483,12 +456,10 @@ pub(crate) fn spawn_managed_pty(options: &PtySpawnOptions) -> Result<WindowsPty>
 
     if let Err(error) = started {
         unsafe { TerminateProcess(process.as_raw_handle(), 1) };
-
         return Err(error);
     }
 
     drop(primary_thread);
-
     let child_watcher = ChildExitWatcher::new(process.into_raw_handle())?;
 
     Ok(WindowsPty {
@@ -501,10 +472,8 @@ pub(crate) fn spawn_managed_pty(options: &PtySpawnOptions) -> Result<WindowsPty>
 
 fn build_environment_block(overrides: &[(String, String)]) -> Vec<u16> {
     let mut values: Vec<(OsString, OsString)> = env::vars_os().collect();
-
     set_env_case_insensitive(&mut values, "COLORTERM", "truecolor");
     set_env_case_insensitive(&mut values, "TERM_PROGRAM", TERM_PROGRAM_NAME);
-
     let mut term_features = env::var("TERM_FEATURES").unwrap_or_default();
 
     if !term_features.contains('P') {
@@ -539,7 +508,6 @@ fn build_environment_block(overrides: &[(String, String)]) -> Vec<u16> {
 
 fn set_env_case_insensitive(values: &mut Vec<(OsString, OsString)>, key: &str, value: &str) {
     let folded = key.to_lowercase();
-
     values.retain(|(existing, _)| existing.to_string_lossy().to_lowercase() != folded);
     values.push((key.into(), value.into()));
 }
@@ -575,9 +543,7 @@ fn quote_command_arg(arg: &str) -> String {
     }
 
     let mut out = String::with_capacity(arg.len() + 2);
-
     out.push('"');
-
     let mut backslashes = 0;
 
     for ch in arg.chars() {
@@ -586,13 +552,11 @@ fn quote_command_arg(arg: &str) -> String {
             '"' => {
                 out.extend(iter::repeat_n('\\', backslashes * 2 + 1));
                 out.push('"');
-
                 backslashes = 0;
             }
             _ => {
                 out.extend(iter::repeat_n('\\', backslashes));
                 out.push(ch);
-
                 backslashes = 0;
             }
         }

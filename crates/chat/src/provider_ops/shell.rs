@@ -10,7 +10,6 @@ use crate::drivers::driver_for_kind;
 /// Returns `(command, driver_prefix_args)` resolved with driver and ACP preset defaults.
 pub fn resolve_provider_command(options: &ProviderOptions) -> (String, Vec<String>) {
     let spec = driver_for_kind(options.ty()).build_launch_spec(options);
-
     (spec.command, spec.args)
 }
 
@@ -101,7 +100,6 @@ fn build_command_preview_parts_for_platform(
     }
 
     let (command, args) = resolve_provider_command(options);
-
     let mut cmd_parts: Vec<String> = Vec::new();
 
     if command.is_empty() {
@@ -112,7 +110,6 @@ fn build_command_preview_parts_for_platform(
 
     for arg in args {
         let trimmed = arg.trim();
-
         if !trimmed.is_empty() {
             cmd_parts.push(quote_shell_token(trimmed));
         }
@@ -152,7 +149,6 @@ fn build_command_preview_parts_for_platform(
 
     if !unset_names.is_empty() {
         parts.push("env".to_string());
-
         for name in unset_names {
             parts.push("-u".to_string());
             parts.push(name);
@@ -195,7 +191,6 @@ pub(super) fn parse_shell_args_for_platform(raw: &str, windows_paths: bool) -> V
 
             continue;
         }
-
         if in_double {
             match ch {
                 '"' => in_double = false,
@@ -241,13 +236,11 @@ pub(super) fn parse_shell_args_for_platform(raw: &str, windows_paths: bool) -> V
             c if c.is_whitespace() => {
                 if in_token {
                     args.push(mem::take(&mut current));
-
                     in_token = false;
                 }
             }
             _ => {
                 in_token = true;
-
                 current.push(ch);
             }
         }

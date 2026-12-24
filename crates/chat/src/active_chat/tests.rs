@@ -98,7 +98,6 @@ impl TestAgentClient for ImmediateReplyClient {
             let _ = events_tx.send(ClientEvent::AssistantTextDelta {
                 delta: format!("Reply: {}", submission.text),
             });
-
             let _ = events_tx.send(ClientEvent::TurnCheckpointRecorded {
                 ty: TurnCheckpointType::AssistantMessage,
                 id: format!("ckpt-{}", submission.text),
@@ -155,12 +154,10 @@ async fn finish_turn_drains_enqueued_client_events_before_turn_status() {
         prompt_injector: None,
     })
     .await;
-
     let (_, mut patches) = active.attach(None);
 
     for turn in 1..=50u32 {
         let prompt = format!("turn-{turn}");
-
         active
             .submit_prompt(prompt.clone(), Vec::new(), Vec::new())
             .expect("submit prompt");
@@ -267,9 +264,7 @@ fn provider_normalizers_extract_inline_images_across_formats() {
         { "type": "text", "text": "Read screenshot" },
         anthropic_block
     ]);
-
     let claude_out = extract_claude_tool_output("Read", Some(&claude_tool_content), None);
-
     assert_eq!(claude_out.output_text.as_deref(), Some("Read screenshot"));
     assert_eq!(claude_out.images.len(), 1);
 
@@ -290,7 +285,6 @@ fn provider_normalizers_extract_inline_images_across_formats() {
         codex_mcp.as_object().expect("codex mcp object"),
         None,
     );
-
     assert!(matches!(
         codex_mcp_event,
         Some(TranscriptEvent::ToolCallUpdated(update)) if update.images.len() == 1
@@ -330,7 +324,6 @@ fn provider_normalizers_extract_inline_images_across_formats() {
             ]
         }
     });
-
     let dsh_patch =
         extract_dsh_tool_result_patch(&dsh_result, Some("read_image")).expect("dsh patch");
 
@@ -396,11 +389,9 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
                     media_type: Some("image/png".to_string()),
                     base64_data: TINY_PNG_B64.to_string(),
                 }));
-
                 let _ = tx.send(ClientEvent::AssistantTextDelta {
                     delta: "Here is the rendered screenshot.".to_string(),
                 });
-
                 let _ = tx.send(ClientEvent::AssistantImage(InlineImageSource::Base64 {
                     media_type: Some("image/png".to_string()),
                     base64_data: TINY_PNG_B64.to_string(),
@@ -416,9 +407,7 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
 
     let dir = TempDir::new().expect("temp dir");
     let gif_bytes = BASE64_STANDARD.decode(TINY_GIF_B64).expect("decode gif");
-
     fs::write(dir.path().join("local_shot.gif"), &gif_bytes).expect("write local gif");
-
     let db = Database::open_in_memory().expect("in-memory sqlite");
 
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
@@ -445,7 +434,6 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
 
     db.write(move |db| {
         db.upsert_workspace(&workspace, Some(0))?;
-
         db.upsert_chat(&record_seed)
     })
     .await
@@ -473,9 +461,7 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
         prompt_injector: None,
     })
     .await;
-
     let (_, mut patches) = active.attach(None);
-
     active
         .submit_prompt("Capture a screenshot".to_string(), Vec::new(), Vec::new())
         .expect("submit prompt");
@@ -505,7 +491,6 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
             _ => None,
         })
         .expect("tool call item");
-
     let tool_images = tool_item.images.as_ref().expect("tool images");
 
     assert_eq!(tool_images.len(), 2);
@@ -522,23 +507,19 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
             _ => None,
         })
         .expect("assistant message item");
-
     assert_eq!(assistant_item.text, "Here is the rendered screenshot.");
 
     let assistant_images = assistant_item.images.as_ref().expect("assistant images");
-
     assert_eq!(assistant_images.len(), 1);
     assert_eq!(assistant_images[0].media_type, "image/png");
     assert!(blobs.has(&assistant_images[0].blob_id));
 
     // Verify persisted SQLite transcript retains both tool and assistant image references.
     let chat_id_read = chat_id.clone();
-
     let reloaded = db
         .read(move |db| db.get_transcript_tail(&chat_id_read, 32))
         .await
         .expect("reload transcript");
-
     assert!(reloaded.items.iter().any(|item| matches!(
         item,
         TranscriptItem::ToolCall(tc) if tc.images.as_ref().is_some_and(|imgs| imgs.len() == 2)
@@ -627,7 +608,6 @@ async fn active_chat_open_hydrates_last_model_activity_and_error_turn_preserves_
         prompt_injector: None,
     })
     .await;
-
     let (initial_snap, mut patches) = active.attach(None);
 
     assert_eq!(
@@ -733,12 +713,10 @@ async fn background_task_keeps_phase_prompting_until_reactive_followup_settles()
         workspace.root_path.clone(),
         "Bg Hold",
     );
-
     let rec_seed = record.clone();
 
     db.write(move |db| {
         db.upsert_workspace(&workspace, None)?;
-
         db.upsert_chat(&rec_seed)
     })
     .await
@@ -770,7 +748,6 @@ async fn background_task_keeps_phase_prompting_until_reactive_followup_settles()
 
     // Allow send_prompt to resolve with EndTurn and drain events.
     sleep(Duration::from_millis(80)).await;
-
     let (snap_waiting, _) = active.attach(None);
 
     assert_eq!(
@@ -807,13 +784,10 @@ async fn background_task_keeps_phase_prompting_until_reactive_followup_settles()
     }));
 
     sleep(Duration::from_millis(30)).await;
-
     let _ = events_tx.send(ClientEvent::AssistantTextDelta {
         delta: "All tests passed!".to_string(),
     });
-
     sleep(Duration::from_millis(50)).await;
-
     let (snap_streaming, _) = active.attach(None);
 
     assert_eq!(
@@ -827,13 +801,10 @@ async fn background_task_keeps_phase_prompting_until_reactive_followup_settles()
 
     for _ in 0..40 {
         let (snap, _) = active.attach(None);
-
         if snap.slots.phase == ChatPhase::Ready {
             settled = true;
-
             break;
         }
-
         sleep(Duration::from_millis(100)).await;
     }
 
@@ -841,7 +812,6 @@ async fn background_task_keeps_phase_prompting_until_reactive_followup_settles()
         settled,
         "phase must return to Ready after reactive follow-up finishes"
     );
-
     active.close().await;
 }
 
@@ -853,7 +823,6 @@ async fn background_wait_cancel_and_daemon_task_return_to_ready() {
 
     let workspace = test_workspace("ws-bg-2", "Bg2", dir.path().to_string_lossy().to_string());
     let ws_seed = workspace.clone();
-
     db.write(move |db| db.upsert_workspace(&ws_seed, None))
         .await
         .expect("ws");
@@ -875,9 +844,7 @@ async fn background_wait_cancel_and_daemon_task_return_to_ready() {
         workspace.root_path.clone(),
         "Bg Cancel",
     );
-
     let rec_seed = record.clone();
-
     db.write(move |db| db.upsert_chat(&rec_seed))
         .await
         .expect("chat");
@@ -905,15 +872,10 @@ async fn background_wait_cancel_and_daemon_task_return_to_ready() {
     active
         .submit_prompt("Run long job".to_string(), Vec::new(), Vec::new())
         .expect("submit");
-
     sleep(Duration::from_millis(80)).await;
-
     assert_eq!(active.attach(None).0.slots.phase, ChatPhase::Prompting);
-
     active.cancel_turn().await.expect("cancel turn");
-
     assert_eq!(active.attach(None).0.slots.phase, ChatPhase::Ready);
-
     active.close().await;
 
     // Long-lived daemons (IsDaemon: true) must not hold the chat in Prompting after EndTurn.
@@ -933,9 +895,7 @@ async fn background_wait_cancel_and_daemon_task_return_to_ready() {
         workspace.root_path.clone(),
         "Bg Daemon",
     );
-
     let daemon_seed = daemon_record.clone();
-
     db.write(move |db| db.upsert_chat(&daemon_seed))
         .await
         .expect("daemon chat");
@@ -963,7 +923,6 @@ async fn background_wait_cancel_and_daemon_task_return_to_ready() {
     daemon_active
         .submit_prompt("Start dev server".to_string(), Vec::new(), Vec::new())
         .expect("submit daemon");
-
     sleep(Duration::from_millis(80)).await;
 
     assert_eq!(
@@ -994,11 +953,9 @@ async fn active_chat_multi_step_tool_turn_tracks_step_decode_time_excluding_ttft
             Box::pin(async move {
                 // Step 1: pre-TTFT wait (~80ms), then decode (~50ms) before tool handoff.
                 sleep(Duration::from_millis(80)).await;
-
                 let _ = events_tx.send(ClientEvent::AssistantTextDelta {
                     delta: "Reading Cargo.toml".to_string(),
                 });
-
                 sleep(Duration::from_millis(50)).await;
 
                 let _ = events_tx.send(ClientEvent::ToolCallStarted {
@@ -1024,11 +981,9 @@ async fn active_chat_multi_step_tool_turn_tracks_step_decode_time_excluding_ttft
 
                 // Step 2: pre-first-token wait (~80ms), then reply decode (~50ms).
                 sleep(Duration::from_millis(80)).await;
-
                 let _ = events_tx.send(ClientEvent::AssistantTextDelta {
                     delta: "Done.".to_string(),
                 });
-
                 sleep(Duration::from_millis(50)).await;
 
                 let _ = events_tx.send(ClientEvent::TurnUsageMetrics(TurnUsageMetricsSample {
@@ -1074,12 +1029,10 @@ async fn active_chat_multi_step_tool_turn_tracks_step_decode_time_excluding_ttft
         workspace.root_path.clone(),
         "Multi-step metrics",
     );
-
     let rec_seed = record.clone();
 
     db.write(move |db| {
         db.upsert_workspace(&workspace, None)?;
-
         db.upsert_chat(&rec_seed)
     })
     .await
@@ -1131,7 +1084,6 @@ async fn active_chat_multi_step_tool_turn_tracks_step_decode_time_excluding_ttft
         .slots
         .turn_metrics
         .expect("settled turn metrics");
-
     assert!(!settled.streaming);
     assert!(!settled.tokens_per_sec_estimated);
     assert_eq!(settled.output_tokens, Some(309));
@@ -1185,12 +1137,10 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
                 };
 
                 let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(make_task("tc-prov-1")));
-
                 let _ = events_tx.send(ClientEvent::BackgroundTaskRebound {
                     from_task_id: BackgroundTaskId::from("tc-prov-1"),
                     to_task_id: BackgroundTaskId::from("conv-poll/task-5"),
                 });
-
                 let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(make_task(
                     "conv-poll/task-5",
                 )));
@@ -1249,12 +1199,10 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
     let (events_tx, events_rx) = mpsc::unbounded_channel();
     let poll_count = Arc::new(AtomicUsize::new(0));
-
     let client: SharedAgentClient = Arc::new(PollingSubagentClient {
         events_tx,
         poll_count: Arc::clone(&poll_count),
     });
-
     let workspace = test_workspace("ws-poll", "Poll", dir.path().to_string_lossy().to_string());
 
     let record = test_chat_record(
@@ -1265,12 +1213,10 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
         workspace.root_path.clone(),
         "Poll Settle",
     );
-
     let rec_seed = record.clone();
 
     db.write(move |db| {
         db.upsert_workspace(&workspace, None)?;
-
         db.upsert_chat(&rec_seed)
     })
     .await
@@ -1299,11 +1245,8 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
     active
         .submit_prompt("Analyze files".to_string(), Vec::new(), Vec::new())
         .expect("submit");
-
     sleep(Duration::from_millis(80)).await;
-
     let (waiting_snap, _) = active.attach(None);
-
     assert_eq!(waiting_snap.slots.phase, ChatPhase::Prompting);
     assert_eq!(
         waiting_snap.slots.background_tasks.as_ref().map(Vec::len),
@@ -1316,10 +1259,8 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
     for _ in 0..80 {
         if active.attach(None).0.slots.phase == ChatPhase::Ready {
             settled = true;
-
             break;
         }
-
         sleep(Duration::from_millis(100)).await;
     }
 
@@ -1353,7 +1294,6 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
     assert!(bg_items[1].is_settlement_entry());
     assert_eq!(bg_items[0].task_id.as_str(), "conv-poll/task-5");
     assert_eq!(bg_items[1].task_id.as_str(), "conv-poll/task-5");
-
     active.close().await;
 }
 
@@ -1379,7 +1319,6 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
                 if let Some(tx) = started_tx {
                     let _ = tx.send(());
                 }
-
                 if let Some(rx) = release_rx {
                     let _ = rx.await;
                 }
@@ -1472,7 +1411,6 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
     db.write(move |db| {
         db.upsert_workspace(&ws_seed, None)?;
         db.upsert_chat(&rec_seed)?;
-
         db.replace_transcript(&chat_seed, &items_seed)
     })
     .await
@@ -1520,7 +1458,6 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
     }));
 
     let chat_sentinel = chat_id.clone();
-
     db.write(move |db| db.upsert_transcript_item(&chat_sentinel, 0, &sentinel_row))
         .await
         .expect("write sentinel");
@@ -1536,46 +1473,36 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
             .write(move |_| {
                 let _ = db_locked_tx.send(());
                 let _ = release_db_rx.recv();
-
                 Ok(())
             })
             .await;
     });
 
     db_locked_rx.await.expect("db blocker acquired writer");
-
     active
         .submit_prompt("turn 2 prompt".to_string(), Vec::new(), Vec::new())
         .expect("submit prompt while db writer is busy");
-
     timeout(Duration::from_secs(2), prompt_started_rx)
         .await
         .expect("send_prompt must start even while db writer is busy")
         .expect("started channel");
-
     let _ = release_db_tx.send(());
-
     db_blocker.await.expect("join db blocker");
 
     // Release the mock turn reply and wait until turn 2 settles.
     let _ = release_reply_tx.send(());
-
     let mut settled = false;
 
     for _ in 0..50 {
         if active.attach(None).0.slots.phase == ChatPhase::Ready {
             settled = true;
-
             break;
         }
-
         sleep(Duration::from_millis(20)).await;
     }
 
     assert!(settled, "turn 2 must complete cleanly");
-
     let chat_read = chat_id.clone();
-
     let persisted = db
         .read(move |db| db.get_transcript_tail(&chat_read, 20))
         .await
@@ -1592,7 +1519,6 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
         item,
         TranscriptItem::AssistantMessage(msg) if msg.text == "second reply"
     )));
-
     active.close().await;
 }
 
@@ -1748,9 +1674,7 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
         .unwrap();
 
     active.drain_pending_events().await;
-
     let pending = active.attach(None).0.slots.pending_permissions;
-
     assert_eq!(pending.len(), 3);
 
     let fastsh_opt_ids: Vec<&str> = pending[0]
@@ -1774,7 +1698,6 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
         .iter()
         .map(|o| o.option_id.as_str())
         .collect();
-
     assert_eq!(shell_opt_ids, vec!["allow", "deny"]);
 
     // 2. Choose "Allow in this session" on req-fastsh-1 -> translates to native "allow",
@@ -1809,7 +1732,6 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
     );
 
     let remaining = active.attach(None).0.slots.pending_permissions;
-
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].permission_request_id, "req-shell-1");
 
@@ -1861,7 +1783,6 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
         .unwrap();
 
     active.drain_pending_events().await;
-
     assert_eq!(active.attach(None).0.slots.pending_permissions.len(), 1);
 
     active
@@ -1881,12 +1802,10 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
     );
 
     db.flush().await.expect("flush coalesced approvals");
-
     let persisted = db
         .read(|db| db.get_mcp_approvals())
         .await
         .expect("read persisted approvals");
-
     assert_eq!(persisted.always_allowed_servers.len(), 1);
     assert_eq!(persisted.always_allowed_servers[0].server_name, "renderdoc");
 
@@ -1911,9 +1830,7 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
 
     // 5. Revoking restores prompting immediately.
     assert!(mcp_approvals.lock().revoke_always_allow("renderdoc"));
-
     active.revoke_session_mcp_server("renderdoc");
-
     let (tx_rd3, _rx_rd3) = oneshot::channel();
 
     events_tx
@@ -1924,9 +1841,7 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
         .unwrap();
 
     active.drain_pending_events().await;
-
     assert_eq!(active.attach(None).0.slots.pending_permissions.len(), 1);
-
     active.close().await;
 }
 
@@ -2076,7 +1991,6 @@ async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle()
         .unwrap();
 
     active.drain_pending_events().await;
-
     assert_eq!(active.attach(None).0.slots.pending_permissions.len(), 2);
 
     // 2. Toggle ON live: queued MCP prompt is auto-approved immediately, shell stays pending.
@@ -2090,7 +2004,6 @@ async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle()
     );
 
     let pending = active.attach(None).0.slots.pending_permissions;
-
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].permission_request_id, "shell-1");
 
@@ -2138,7 +2051,6 @@ async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle()
     );
 
     let pending = active.attach(None).0.slots.pending_permissions;
-
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].permission_request_id, "shell-2");
 
@@ -2159,9 +2071,7 @@ async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle()
         .unwrap();
 
     active.drain_pending_events().await;
-
     let pending = active.attach(None).0.slots.pending_permissions;
-
     assert_eq!(pending.len(), 2);
     assert!(pending.iter().any(|p| p.permission_request_id == "mcp-3"));
 
@@ -2175,7 +2085,6 @@ async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle()
     active.drain_pending_events().await;
 
     active.set_auto_allow_mcp_in_auto_mode(false);
-
     let (tx_mcp4, _rx_mcp4) = oneshot::channel();
 
     events_tx
@@ -2307,7 +2216,6 @@ fn build_question_receipt_resolves_option_labels_and_folds_optional_freeform() {
     };
 
     let mut answers = BTreeMap::new();
-
     answers.insert("q1".to_string(), Value::String("1".to_string()));
 
     answers.insert(
@@ -2347,11 +2255,9 @@ fn build_question_receipt_resolves_option_labels_and_folds_optional_freeform() {
         questions: fold_optional_freeform_fields(prompt.questions),
         ..prompt
     };
-
     assert_eq!(folded_prompt.questions.len(), 2);
 
     let mut folded_answers = BTreeMap::new();
-
     folded_answers.insert(
         "q1_freeform".to_string(),
         Value::String("Use a workspace crate".to_string()),
@@ -2361,7 +2267,6 @@ fn build_question_receipt_resolves_option_labels_and_folds_optional_freeform() {
         "q2".to_string(),
         Value::Array(vec![Value::String("ci".to_string())]),
     );
-
     folded_answers.insert(
         "q2_freeform".to_string(),
         Value::String("Also update docs".to_string()),
@@ -2444,7 +2349,6 @@ async fn context_compacted_client_event_emits_deduplicated_notice() {
 
     db.write(move |db| {
         db.upsert_workspace(&ws_seed, None)?;
-
         db.upsert_chat(&rec_seed)
     })
     .await
@@ -2475,21 +2379,16 @@ async fn context_compacted_client_event_emits_deduplicated_notice() {
     let _ = events_tx.send(ClientEvent::AssistantTextDelta {
         delta: "Before compaction".to_string(),
     });
-
     let _ = events_tx.send(ClientEvent::ContextCompacted { message: None });
-
     let _ = events_tx.send(ClientEvent::ContextCompacted {
         message: Some("Duplicate".to_string()),
     });
-
     let _ = events_tx.send(ClientEvent::AssistantTextDelta {
         delta: "After compaction".to_string(),
     });
-
     let _ = events_tx.send(ClientEvent::ContextCompacted { message: None });
 
     active.drain_pending_events().await;
-
     let (snapshot, _) = active.attach(None);
 
     let compacted_count = snapshot
@@ -2582,14 +2481,12 @@ async fn continuing_conversation_dismisses_pending_artifact_review_while_explici
 
     db.write(move |db| {
         db.upsert_workspace(&ws_seed, None)?;
-
         db.upsert_chat(&rec_seed)
     })
     .await
     .expect("seed");
 
     let (events_tx, events_rx) = mpsc::unbounded_channel();
-
     let client: SharedAgentClient = Arc::new(ImmediateReplyClient {
         events_tx: events_tx.clone(),
     });
@@ -2625,7 +2522,6 @@ async fn continuing_conversation_dismisses_pending_artifact_review_while_explici
     }));
 
     active.drain_pending_events().await;
-
     let (snap_before, _) = active.attach(None);
 
     assert_eq!(
@@ -2645,7 +2541,6 @@ async fn continuing_conversation_dismisses_pending_artifact_review_while_explici
         if active.phase() == ChatPhase::Ready {
             break;
         }
-
         sleep(Duration::from_millis(10)).await;
     }
 
@@ -2676,7 +2571,6 @@ async fn continuing_conversation_dismisses_pending_artifact_review_while_explici
     }));
 
     active.drain_pending_events().await;
-
     assert!(active.set_artifact_status("plan-2", ArtifactStatus::Approved));
 
     active
@@ -2691,7 +2585,6 @@ async fn continuing_conversation_dismisses_pending_artifact_review_while_explici
         if active.phase() == ChatPhase::Ready {
             break;
         }
-
         sleep(Duration::from_millis(10)).await;
     }
 
@@ -2751,7 +2644,6 @@ fn dismiss_superseded_artifact_reviews_uses_turn_order() {
             created_at_ms: 3,
         })),
     ];
-
     dismiss_superseded_artifact_reviews(&mut items);
 
     assert!(matches!(
@@ -2781,9 +2673,7 @@ async fn turn_status_persists_completed_plan_and_clears_slot_on_next_turn() {
 
             let turn_num = {
                 let mut count = self.prompts.lock();
-
                 *count += 1;
-
                 *count
             };
 
@@ -2868,14 +2758,12 @@ async fn turn_status_persists_completed_plan_and_clears_slot_on_next_turn() {
 
     db.write(move |db| {
         db.upsert_workspace(&ws_seed, None)?;
-
         db.upsert_chat(&rec_seed)
     })
     .await
     .expect("seed");
 
     let (events_tx, events_rx) = mpsc::unbounded_channel();
-
     let client: SharedAgentClient = Arc::new(PlanOnFirstTurnClient {
         events_tx,
         prompts: Mutex::new(0),
@@ -2909,12 +2797,10 @@ async fn turn_status_persists_completed_plan_and_clears_slot_on_next_turn() {
         if active.phase() == ChatPhase::Ready {
             break;
         }
-
         sleep(Duration::from_millis(10)).await;
     }
 
     let (snap1, _) = active.attach(None);
-
     assert_eq!(snap1.slots.plan.len(), 2);
 
     let turn1_status = snap1
@@ -2940,12 +2826,10 @@ async fn turn_status_persists_completed_plan_and_clears_slot_on_next_turn() {
         if active.phase() == ChatPhase::Ready {
             break;
         }
-
         sleep(Duration::from_millis(10)).await;
     }
 
     let (snap2, _) = active.attach(None);
-
     assert!(
         snap2.slots.plan.is_empty(),
         "starting Turn 2 without a new plan must clear slots.plan"
@@ -2990,9 +2874,7 @@ async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snap
 
             let turn_num = {
                 let mut count = self.prompts.lock();
-
                 *count += 1;
-
                 *count
             };
 
@@ -3129,14 +3011,12 @@ async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snap
 
     db.write(move |db| {
         db.upsert_workspace(&ws_seed, None)?;
-
         db.upsert_chat(&rec_seed)
     })
     .await
     .expect("seed");
 
     let (events_tx, events_rx) = mpsc::unbounded_channel();
-
     let client: SharedAgentClient = Arc::new(TrailingInProgressPlanClient {
         events_tx,
         prompts: Mutex::new(0),
@@ -3171,7 +3051,6 @@ async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snap
         if active.phase() == ChatPhase::Ready {
             break;
         }
-
         sleep(Duration::from_millis(10)).await;
     }
 
@@ -3214,7 +3093,6 @@ async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snap
         if active.phase() == ChatPhase::Ready {
             break;
         }
-
         sleep(Duration::from_millis(10)).await;
     }
 
@@ -3228,9 +3106,7 @@ async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snap
             _ => None,
         })
         .expect("turn 2 status");
-
     let turn2_plan = turn2_status.plan.as_ref().expect("turn 2 plan");
-
     assert_eq!(turn2_plan[1].status, PlanStepStatus::InProgress);
     assert_eq!(turn2_plan[2].status, PlanStepStatus::Pending);
 
@@ -3243,7 +3119,6 @@ async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snap
         if active.phase() == ChatPhase::Ready {
             break;
         }
-
         sleep(Duration::from_millis(10)).await;
     }
 
@@ -3257,9 +3132,7 @@ async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snap
             _ => None,
         })
         .expect("turn 3 status");
-
     let turn3_plan = turn3_status.plan.as_ref().expect("turn 3 plan");
-
     assert_eq!(turn3_status.status, TurnOutcome::Cancelled);
     assert_eq!(turn3_plan[1].status, PlanStepStatus::InProgress);
 }
@@ -3280,7 +3153,6 @@ async fn sync_provider_updates_identity_and_model_switch_serializes_before_turn(
             _submission: PromptSubmission,
         ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
             let model_now = self.active_model.lock().clone();
-
             self.prompt_models_seen.lock().push(model_now);
 
             Box::pin(async {
@@ -3305,7 +3177,6 @@ async fn sync_provider_updates_identity_and_model_switch_serializes_before_turn(
                 if config_id == "model" {
                     entered.notify_one();
                     release.notified().await;
-
                     *active_model.lock() = value.clone();
                 }
 
@@ -3379,7 +3250,6 @@ async fn sync_provider_updates_identity_and_model_switch_serializes_before_turn(
 
     db.write(move |db| {
         db.upsert_workspace(&ws_seed, None)?;
-
         db.upsert_chat(&rec_seed)
     })
     .await
@@ -3412,7 +3282,6 @@ async fn sync_provider_updates_identity_and_model_switch_serializes_before_turn(
 
     assert_eq!(active.core.lock().provider_id.as_str(), "codex-custom");
     assert_eq!(active.core.lock().provider_kind, ProviderType::Codex);
-
     let active_model = Arc::new(Mutex::new("old-model".to_string()));
     let prompt_models_seen = Arc::new(Mutex::new(Vec::new()));
     let model_switch_release = Arc::new(Notify::new());
@@ -3456,12 +3325,10 @@ async fn sync_provider_updates_identity_and_model_switch_serializes_before_turn(
 
     // Let the turn task reach the config_mutation_lock barrier, then release the switch.
     sleep(Duration::from_millis(20)).await;
-
     assert!(
         prompt_models_seen.lock().is_empty(),
         "turn must wait for in-flight model switch instead of sending with old model"
     );
-
     model_switch_release.notify_one();
     switch_task.await.expect("switch task done");
 
@@ -3469,7 +3336,6 @@ async fn sync_provider_updates_identity_and_model_switch_serializes_before_turn(
         if !prompt_models_seen.lock().is_empty() && active.phase() == ChatPhase::Ready {
             break;
         }
-
         sleep(Duration::from_millis(10)).await;
     }
 
@@ -3526,7 +3392,6 @@ async fn cancelling_subagent_history_load_releases_in_flight_slot_and_non_tokio_
             Box::pin(async move {
                 if call_idx == 0 {
                     entered.notify_one();
-
                     pending::<()>().await;
                 }
 
@@ -3614,15 +3479,11 @@ async fn cancelling_subagent_history_load_releases_in_flight_slot_and_non_tokio_
 
     // Register a subagent via event so apply_loaded_history has a target entry.
     let sub_id = SubagentId::from("sub-cancel-test");
-
     let mut delta = SubagentDelta::new(sub_id.clone());
-
     delta.label = Some("Worker".to_string());
     delta.status = Some(SubagentStatus::Completed);
     delta.has_transcript = Some(true);
-
     let _ = events_tx.send(ClientEvent::SubagentUpserted(delta));
-
     active.drain_pending_events().await;
 
     // 1. Start and cancel the first history load mid-await.
@@ -3637,7 +3498,6 @@ async fn cancelling_subagent_history_load_releases_in_flight_slot_and_non_tokio_
 
     first_call_entered.notified().await;
     task.abort();
-
     let _ = task.await;
 
     // 2. Subsequent load must NOT be permanently blocked by the cancelled load.
@@ -3645,7 +3505,6 @@ async fn cancelling_subagent_history_load_releases_in_flight_slot_and_non_tokio_
         .load_subagent_history_if_needed(sub_id)
         .await
         .expect("second load must succeed after first was cancelled");
-
     assert_eq!(load_calls.load(Ordering::SeqCst), 2);
     assert!(!snap.view.items.is_empty());
 
@@ -3657,14 +3516,12 @@ async fn cancelling_subagent_history_load_releases_in_flight_slot_and_non_tokio_
     })
     .join()
     .expect("non-tokio thread must not panic");
-
     assert!(submit_result.is_ok());
 
     for _ in 0..50 {
         if !prompts_received.lock().is_empty() && active.phase() == ChatPhase::Ready {
             break;
         }
-
         sleep(Duration::from_millis(10)).await;
     }
 
@@ -3696,9 +3553,7 @@ async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
             Box::pin(async move {
                 let first = {
                     let mut guard = submissions.lock();
-
                     guard.push(submission);
-
                     guard.len() == 1
                 };
 
@@ -3721,7 +3576,6 @@ async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
 
     let ws = test_workspace("ws-queue-edge", "Queue", dir.path().display().to_string());
     let ws_seed = ws.clone();
-
     db.write(move |db| db.upsert_workspace(&ws_seed, None))
         .await
         .expect("insert ws");
@@ -3734,21 +3588,17 @@ async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
         ws.root_path.clone(),
         "Queue edge",
     );
-
     let rec_seed = record.clone();
-
     db.write(move |db| db.upsert_chat(&rec_seed))
         .await
         .expect("insert chat");
 
     let release_turn = Arc::new(Notify::new());
     let submissions = Arc::new(Mutex::new(Vec::new()));
-
     let client: SharedAgentClient = Arc::new(CapturingQueueClient {
         release_turn: Arc::clone(&release_turn),
         submissions: Arc::clone(&submissions),
     });
-
     let (_events_tx, events_rx) = mpsc::unbounded_channel();
 
     let active = ActiveChat::open(ActiveChatInit {
@@ -3778,11 +3628,9 @@ async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
     active
         .submit_prompt("turn-1".into(), Vec::new(), Vec::new())
         .expect("start turn 1");
-
     active
         .submit_prompt("queued-1".into(), Vec::new(), Vec::new())
         .expect("enqueue 1");
-
     active
         .submit_prompt("queued-2".into(), Vec::new(), Vec::new())
         .expect("enqueue 2");
@@ -3797,7 +3645,6 @@ async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
     let err = active
         .update_queued_prompt(&id1, "   ".into(), Vec::new(), Vec::new())
         .expect_err("empty update must fail");
-
     assert_eq!(err.code(), DomainErrorCode::InvalidRequest);
     assert_eq!(active.attach(None).0.cursor.revision, rev_before);
 
@@ -3818,22 +3665,18 @@ async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
     // 4. Valid move reorders queue and lock blocks steering + auto-drain after turn 1 finishes.
     assert!(active.move_queued_prompt(&id2, -1));
     assert!(active.set_queued_prompt_editing(&id2, true).expect("lock"));
-
     let steer_err = active
         .steer_queued_prompt(&id2)
         .await
         .expect_err("steering locked item must fail");
-
     assert_eq!(steer_err.code(), DomainErrorCode::Busy);
     assert!(active.steer_queued_prompt("missing").await.is_ok());
-
     release_turn.notify_one();
 
     for _ in 0..50 {
         if active.phase() == ChatPhase::Ready {
             break;
         }
-
         sleep(Duration::from_millis(10)).await;
     }
 
@@ -3863,12 +3706,10 @@ async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
         if submissions.lock().len() >= 3 && active.phase() == ChatPhase::Ready {
             break;
         }
-
         sleep(Duration::from_millis(10)).await;
     }
 
     let sent = submissions.lock();
-
     assert_eq!(sent.len(), 3);
     assert_eq!(sent[1].text, "updated-2");
     assert_eq!(sent[1].images.len(), 1);
@@ -3900,7 +3741,6 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
 
             Box::pin(async move {
                 release.notified().await;
-
                 Ok(PromptOutcome {
                     stop_reason: PromptStopReason::EndTurn,
                     usage: None,
@@ -3923,7 +3763,6 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
 
     db.write({
         let ws = ws.clone();
-
         move |db| db.upsert_workspace(&ws, None)
     })
     .await
@@ -3940,7 +3779,6 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
 
     db.write({
         let record = record.clone();
-
         move |db| db.upsert_chat(&record)
     })
     .await
@@ -3948,7 +3786,6 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
 
     let (events_tx, events_rx) = mpsc::unbounded_channel();
     let release = Arc::new(Notify::new());
-
     let client: SharedAgentClient = Arc::new(BlockingSteerUnsupportedClient {
         release: Arc::clone(&release),
     });
@@ -4030,12 +3867,10 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
 
     // 1. Answering while native steer is unsupported queues the reply and reserves `msg-1`.
     let answers = BTreeMap::from([("q_0".to_string(), json!("Yes"))]);
-
     active
         .respond_question("async-msg:msg-1", QuestionDecision::Accepted { answers })
         .await
         .expect("queue async reply");
-
     assert_eq!(
         active.reopen_async_question("msg-1").unwrap_err().code(),
         DomainErrorCode::AlreadyResolved
@@ -4057,14 +3892,11 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
         .steer_queued_prompt(&queued_id)
         .await
         .expect("begin cancel-and-steer");
-
     assert_eq!(
         active.reopen_async_question("msg-1").unwrap_err().code(),
         DomainErrorCode::AlreadyResolved
     );
-
     active.prepare_reconnect().await;
-
     active
         .reopen_async_question("msg-1")
         .expect("discarded pending steer must release reservation");
@@ -4082,12 +3914,10 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
 
     {
         let mut core = active.core.lock();
-
         core.answered_async_questions.insert("msg-1".into());
     }
 
     assert!(active.start_queued_item(orphan).is_err());
-
     active
         .reopen_async_question("msg-1")
         .expect("failed queued start must release reservation");
@@ -4180,7 +4010,6 @@ fn async_question_reply_validation_covers_all_field_kinds_and_skipped_optional_r
             ("i".into(), json!(42)),
             ("n".into(), json!(3.5)),
         ]);
-
         answers.insert(key.into(), bad_val);
 
         assert_eq!(
@@ -4196,10 +4025,8 @@ fn async_question_reply_validation_covers_all_field_kinds_and_skipped_optional_r
         ("i".into(), json!(42)),
         ("n".into(), json!(3.5)),
     ]);
-
     let typed_entries = build_async_question_reply_entries("batch-1", &typed, &valid_typed)
         .expect("valid typed answers");
-
     assert_eq!(typed_entries[0].answer, "false");
     assert_eq!(typed_entries[1].answer, "42");
     assert_eq!(typed_entries[2].answer, "3.5");
@@ -4226,27 +4053,20 @@ fn async_question_reply_validation_covers_all_field_kinds_and_skipped_optional_r
         multi_opt,
         make_field("q_1", QuestionFieldType::Text, false),
     ]);
-
     let answers = BTreeMap::from([("q_0".into(), json!(["a", " ", "b"]))]);
-
     let entries = build_async_question_reply_entries("batch-1", &optional_prompt, &answers)
         .expect("optional skipped field should succeed");
-
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].answer, "Alpha, Beta");
     assert_eq!(entries[1].answer, "");
 
     let reply_message = format_async_question_reply_message(&entries);
     let parsed = parse_async_question_reply_message(&reply_message).expect("round-trip");
-
     let mut answered = HashSet::new();
-
     record_answered_async_question_replies(&mut answered, &parsed);
-
     assert!(is_async_question_message_answered(&answered, "batch-1", 2));
 
     let receipts = async_question_replies_to_receipt_entries(&parsed);
-
     assert_eq!(receipts[0].answer, "Alpha, Beta");
     assert_eq!(receipts[0].skipped, None);
     assert_eq!(receipts[1].answer, "");
@@ -4292,7 +4112,6 @@ async fn async_question_submission_flushes_once_across_idle_queue_and_native_ste
 
             Box::pin(async move {
                 release.notified().await;
-
                 Ok(PromptOutcome {
                     stop_reason: PromptStopReason::EndTurn,
                     usage: None,
@@ -4360,7 +4179,6 @@ async fn async_question_submission_flushes_once_across_idle_queue_and_native_ste
 
         db.write({
             let ws = ws.clone();
-
             move |db| db.upsert_workspace(&ws, None)
         })
         .await
@@ -4377,7 +4195,6 @@ async fn async_question_submission_flushes_once_across_idle_queue_and_native_ste
 
         db.write({
             let record = record.clone();
-
             move |db| db.upsert_chat(&record)
         })
         .await
@@ -4385,7 +4202,6 @@ async fn async_question_submission_flushes_once_across_idle_queue_and_native_ste
 
         let (events_tx, events_rx) = mpsc::unbounded_channel();
         let release = Arc::new(Notify::new());
-
         let client: SharedAgentClient = Arc::new(ConfigurableSteerClient {
             release: Arc::clone(&release),
             native_steer,
@@ -4441,9 +4257,7 @@ async fn async_question_submission_flushes_once_across_idle_queue_and_native_ste
         .expect("pending question published");
 
         let (_snap, mut rx) = active.attach(None);
-
         let answers = BTreeMap::from([("q_0".to_string(), json!("Yes"))]);
-
         active
             .respond_question("async-msg:msg-1", QuestionDecision::Accepted { answers })
             .await
@@ -4452,7 +4266,6 @@ async fn async_question_submission_flushes_once_across_idle_queue_and_native_ste
         let first_patch = rx
             .try_recv()
             .expect("submission should emit one immediate patch");
-
         assert!(
             rx.try_recv().is_err(),
             "{label}: async question submission must emit a single patch without a second flush"
@@ -4502,22 +4315,17 @@ async fn is_live_and_set_coalesce_ms_are_lock_free_and_track_client_lifecycle() 
         auto_allow_mcp_in_auto_mode: false,
         prompt_injector: None,
     });
-
     assert!(!active.is_live());
 
     // Both `is_live` and `set_coalesce_ms` must succeed without acquiring `core.lock()`.
     {
         let _guard = active.core.lock();
-
         assert!(!active.is_live());
-
         active.set_coalesce_ms(33);
-
         assert_eq!(active.coalesce_ms.load(Ordering::Relaxed), 33);
     }
 
     let (events_tx, events_rx) = mpsc::unbounded_channel();
-
     let client: SharedAgentClient = Arc::new(ImmediateReplyClient {
         events_tx: events_tx.clone(),
     });
@@ -4618,7 +4426,6 @@ impl PromptInjector for SequencePromptInjector {
     ) -> BoxFuture<'a, ()> {
         let settled_outcomes = Arc::clone(&self.settled_outcomes);
         let settled_notify = Arc::clone(&self.settled_notify);
-
         Box::pin(async move {
             settled_outcomes.lock().push(outcome);
             settled_notify.notify_one();
@@ -4690,14 +4497,12 @@ async fn prompt_injector_prepends_invisible_prefix_and_reports_outcomes() {
     active
         .submit_prompt("Hello bot".to_string(), Vec::new(), Vec::new())
         .expect("submit turn 1");
-
     timeout(Duration::from_secs(2), settled_notify.notified())
         .await
         .expect("turn 1 settled");
 
     {
         let sent = submissions.lock();
-
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].text, "[BOT PREAMBLE]\n\nHello bot");
         assert_eq!(sent[0].title_prompt.as_deref(), Some("Hello bot"));
@@ -4713,7 +4518,6 @@ async fn prompt_injector_prepends_invisible_prefix_and_reports_outcomes() {
             _ => None,
         })
         .collect();
-
     assert_eq!(user_texts, vec!["Hello bot"]);
     assert_eq!(*settled_outcomes.lock(), vec![TurnOutcome::Completed]);
 
@@ -4721,14 +4525,12 @@ async fn prompt_injector_prepends_invisible_prefix_and_reports_outcomes() {
     active
         .submit_prompt("Second message".to_string(), Vec::new(), Vec::new())
         .expect("submit turn 2");
-
     timeout(Duration::from_secs(2), settled_notify.notified())
         .await
         .expect("turn 2 settled");
 
     {
         let sent = submissions.lock();
-
         assert_eq!(sent.len(), 2);
         assert_eq!(sent[1].text, "Second message");
     }
@@ -4740,11 +4542,9 @@ async fn prompt_injector_prepends_invisible_prefix_and_reports_outcomes() {
 
     // Turn 3: Failed turn reports TurnOutcome::Error to on_turn_finished.
     fail_next.store(true, Ordering::Release);
-
     active
         .submit_prompt("Will fail".to_string(), Vec::new(), Vec::new())
         .expect("submit turn 3");
-
     timeout(Duration::from_secs(2), settled_notify.notified())
         .await
         .expect("turn 3 settled");

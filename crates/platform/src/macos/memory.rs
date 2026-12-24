@@ -31,15 +31,12 @@ pub(crate) fn read_resident_bytes() -> Option<u64> {
     }
 
     let info = unsafe { info.assume_init() };
-
     Some(info.resident_size)
 }
 
 pub(crate) fn read_pid_memory(pid: u32) -> Option<ProcessMemoryEntry> {
     let raw_pid = c_int::try_from(pid).ok()?;
-
     let mut info = MaybeUninit::<libc::proc_taskinfo>::zeroed();
-
     let info_size = c_int::try_from(size_of::<libc::proc_taskinfo>()).ok()?;
 
     unsafe extern "C" {
@@ -70,7 +67,6 @@ pub(crate) fn read_pid_memory(pid: u32) -> Option<ProcessMemoryEntry> {
     }
 
     let info = unsafe { info.assume_init() };
-
     let mut name_buf = [0u8; 256];
 
     let name_len = unsafe {

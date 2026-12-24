@@ -29,7 +29,6 @@ pub fn resolve_data_dir(env_override: &str, app_name: &str) -> PathBuf {
     {
         return PathBuf::from(override_dir);
     }
-
     #[cfg(target_os = "macos")]
     if let Some(home) = env::var_os("HOME") {
         return PathBuf::from(home)
@@ -37,7 +36,6 @@ pub fn resolve_data_dir(env_override: &str, app_name: &str) -> PathBuf {
             .join("Application Support")
             .join(app_name);
     }
-
     #[cfg(target_os = "windows")]
     if let Some(local_app_data) = env::var_os("LOCALAPPDATA")
         && !local_app_data.is_empty()
@@ -52,7 +50,6 @@ pub fn resolve_data_dir(env_override: &str, app_name: &str) -> PathBuf {
         {
             return PathBuf::from(xdg).join(app_name);
         }
-
         if let Some(home) = env::var_os("HOME") {
             return PathBuf::from(home)
                 .join(".local")

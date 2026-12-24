@@ -168,7 +168,6 @@ impl CodexClient {
         if guard.closed {
             return Err(ChatError::not_ready("Codex client is closed"));
         }
-
         if !guard.initialized {
             return Err(ChatError::not_ready("Codex client is not initialized"));
         }
@@ -250,9 +249,7 @@ impl CodexClient {
         }
 
         let options = build_codex_config_options(&guard.config);
-
         drop(guard);
-
         self.server
             .register_thread(thread_id.to_string(), self.subscriber_id);
 
@@ -266,17 +263,13 @@ impl CodexClient {
         mcp_servers: &[McpServerConfig],
     ) -> (Vec<String>, Map<String, Value>) {
         let mode_id = self.state.lock().config.mode_id.clone();
-
         let preset = get_codex_mode_preset(&mode_id)
             .or_else(|| get_codex_mode_preset(CODEX_DEFAULT_MODE_ID))
             .expect("default Codex mode preset exists");
 
         let workspace_roots = build_workspace_roots(cwd, additional_dirs);
-
         let mut params = Map::new();
-
         params.insert("cwd".to_string(), Value::String(cwd.to_string()));
-
         params.insert(
             "runtimeWorkspaceRoots".to_string(),
             Value::Array(workspace_roots.iter().cloned().map(Value::String).collect()),
@@ -286,12 +279,10 @@ impl CodexClient {
             "approvalPolicy".to_string(),
             Value::String(preset.approval_policy.to_string()),
         );
-
         params.insert(
             "approvalsReviewer".to_string(),
             Value::String(preset.approvals_reviewer.to_string()),
         );
-
         params.insert(
             "sandbox".to_string(),
             Value::String(preset.sandbox_mode.to_string()),
@@ -320,10 +311,8 @@ impl CodexClient {
         mcp_servers: Vec<McpServerConfig>,
     ) -> Result<ChatSessionStart, ChatError> {
         self.require_initialized()?;
-
         let (workspace_roots, mut params) =
             self.build_base_thread_params(&cwd, &additional_dirs, &mcp_servers);
-
         let is_resume = method == "thread/resume";
 
         if let Some((ref ext_id, exclude_turns)) = source_thread {
@@ -331,7 +320,6 @@ impl CodexClient {
                 "threadId".to_string(),
                 Value::String(ext_id.as_str().to_string()),
             );
-
             params.insert("excludeTurns".to_string(), Value::Bool(exclude_turns));
         } else if let Some(model) = self.state.lock().config.current_model.clone() {
             params.insert("model".to_string(), Value::String(model));
@@ -356,7 +344,6 @@ impl CodexClient {
         };
 
         let skills_cwd = cwd.clone();
-
         let (config_options, downgraded_bypass) =
             self.bind_thread(&thread_id, cwd, workspace_roots, &response, is_resume);
 
@@ -409,13 +396,11 @@ impl CodexClient {
                     cwd = trimmed,
                     "Codex skills/list unavailable"
                 );
-
                 return Vec::new();
             }
         };
 
         let skills = normalize_codex_skills(&response);
-
         let mut skills_map = HashMap::with_capacity(skills.len());
 
         for skill in &skills {
@@ -424,7 +409,6 @@ impl CodexClient {
 
         let next_skills = Arc::new(skills_map);
         let prev_skills = mem::replace(&mut self.state.lock().skills_by_name, next_skills);
-
         drop(prev_skills);
 
         skills
@@ -555,7 +539,6 @@ impl AgentClient for CodexClient {
     ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, ChatError>> {
         Box::pin(async move {
             self.require_initialized()?;
-
             let mut params = Map::new();
 
             if let Some(dir) = cwd.filter(|val| !val.trim().is_empty()) {
@@ -628,11 +611,9 @@ impl AgentClient for CodexClient {
                 if guard.closed {
                     return Err(ChatError::not_ready("Codex client is closed"));
                 }
-
                 if !guard.initialized {
                     return Err(ChatError::not_ready("Codex client is not initialized"));
                 }
-
                 if guard.active_turn.is_some() {
                     return Err(ChatError::busy("Codex turn is already in progress"));
                 }
@@ -659,9 +640,7 @@ impl AgentClient for CodexClient {
                 .expect("default Codex mode preset exists");
 
             let mut params = Map::new();
-
             params.insert("threadId".to_string(), Value::String(thread_id.clone()));
-
             params.insert(
                 "input".to_string(),
                 Value::Array(map_prompt_to_codex_inputs(&submission, &skills)),
@@ -671,12 +650,10 @@ impl AgentClient for CodexClient {
                 "approvalPolicy".to_string(),
                 Value::String(preset.approval_policy.to_string()),
             );
-
             params.insert(
                 "approvalsReviewer".to_string(),
                 Value::String(preset.approvals_reviewer.to_string()),
             );
-
             params.insert(
                 "sandboxPolicy".to_string(),
                 build_codex_sandbox_policy(preset.sandbox_mode, &roots),
@@ -685,7 +662,6 @@ impl AgentClient for CodexClient {
             if let Some(ref model) = current_model {
                 params.insert("model".to_string(), Value::String(model.clone()));
             }
-
             if let Some(ref effort) = current_effort {
                 params.insert("effort".to_string(), Value::String(effort.clone()));
             }
@@ -714,7 +690,6 @@ impl AgentClient for CodexClient {
                 if guard.closed {
                     return Err(ChatError::not_ready("Codex client is closed"));
                 }
-
                 if guard.active_turn.is_some() {
                     return Err(ChatError::busy("Codex turn is already in progress"));
                 }
@@ -724,7 +699,6 @@ impl AgentClient for CodexClient {
                 .server
                 .enqueue_request("turn/start", turn_params)
                 .await?;
-
             let (done_tx, mut done_rx) = oneshot::channel();
 
             let rejection = {
@@ -744,10 +718,8 @@ impl AgentClient for CodexClient {
                     guard.streamed_agent_items.clear();
                     guard.streamed_reasoning_items.clear();
                     guard.command_output_tails.clear();
-
                     guard.last_turn_usage = None;
                     guard.next_turn_seq = guard.next_turn_seq.wrapping_add(1);
-
                     let local_seq = guard.next_turn_seq;
                     let (turn_id_tx, _turn_id_rx) = watch::channel(None);
 
@@ -768,7 +740,6 @@ impl AgentClient for CodexClient {
 
             if let Some((cancel_token, error)) = rejection {
                 let _ = cancel_token.cancel();
-
                 return Err(error);
             }
 
@@ -801,7 +772,6 @@ impl AgentClient for CodexClient {
                                 && let Some(ref tid) = resp_turn_id
                             {
                                 turn.turn_id = Some(tid.clone());
-
                                 let _ = turn.turn_id_tx.send(Some(tid.clone()));
                             }
 
@@ -810,7 +780,6 @@ impl AgentClient for CodexClient {
                                 && let Some(tid) = turn.turn_id.clone()
                             {
                                 turn.interrupt_sent = true;
-
                                 Some((turn.thread_id.clone(), tid))
                             } else {
                                 None
@@ -833,7 +802,6 @@ impl AgentClient for CodexClient {
                         // `turn/start` so the main turn owns initial thread setup ordering.
                         let context = {
                             let guard = self.state.lock();
-
                             (!guard.closed
                                 && guard.initialized
                                 && guard.active_thread_id.as_deref() == Some(thread_id.as_str()))
@@ -858,9 +826,7 @@ impl AgentClient for CodexClient {
                     }
 
                     let mut guard = self.state.lock();
-
                     guard.active_turn = None;
-
                     drop(guard);
 
                     return Err(map_codex_error(error));
@@ -886,15 +852,12 @@ impl AgentClient for CodexClient {
                 if guard.closed {
                     return Err(ChatError::not_ready("Codex client is closed"));
                 }
-
                 if !guard.initialized {
                     return Err(ChatError::not_ready("Codex client is not initialized"));
                 }
-
                 let Some(turn) = guard.active_turn.as_ref() else {
                     return Ok(SteerOutcome::NoActiveTurn);
                 };
-
                 if turn.cancel_requested {
                     return Ok(SteerOutcome::NoActiveTurn);
                 }
@@ -930,7 +893,6 @@ impl AgentClient for CodexClient {
                             {
                                 return Some(tid);
                             }
-
                             if turn_id_rx.changed().await.is_err() {
                                 return None;
                             }
@@ -952,7 +914,6 @@ impl AgentClient for CodexClient {
                 if guard.closed {
                     return Err(ChatError::not_ready("Codex client is closed"));
                 }
-
                 let Some(turn) = guard
                     .active_turn
                     .as_ref()
@@ -986,7 +947,6 @@ impl AgentClient for CodexClient {
                         if lower.contains("no active turn") {
                             return Ok(SteerOutcome::NoActiveTurn);
                         }
-
                         if lower.contains("expected active turn id") {
                             if attempt == 0 {
                                 let latest = self
@@ -1002,14 +962,12 @@ impl AgentClient for CodexClient {
 
                                 if let Some(updated_tid) = latest {
                                     expected_turn_id = updated_tid;
-
                                     continue;
                                 }
                             }
 
                             return Ok(SteerOutcome::NoActiveTurn);
                         }
-
                         if lower.contains("cannot steer")
                             || lower.contains("not steerable")
                             || lower.contains("different output schema")
@@ -1033,13 +991,10 @@ impl AgentClient for CodexClient {
         Box::pin(async move {
             let cancel_token = {
                 let mut guard = self.state.lock();
-
                 let Some(turn) = guard.active_turn.as_mut() else {
                     return Ok(());
                 };
-
                 turn.cancel_requested = true;
-
                 turn.cancel_token.take()
             };
 
@@ -1068,7 +1023,6 @@ impl AgentClient for CodexClient {
                     && let Some(turn_id) = turn.turn_id.clone()
                 {
                     turn.interrupt_sent = true;
-
                     Some((turn.thread_id.clone(), turn_id))
                 } else {
                     None
@@ -1099,12 +1053,9 @@ impl AgentClient for CodexClient {
     ) -> BoxFuture<'_, Result<(), ChatError>> {
         Box::pin(async move {
             self.require_initialized()?;
-
             let _mutation_guard = self.config_mutation_lock.lock().await;
-
             self.apply_mode_change(external_chat_id.as_str(), &mode_id)
                 .await?;
-
             Ok(())
         })
     }
@@ -1117,7 +1068,6 @@ impl AgentClient for CodexClient {
     ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, ChatError>> {
         Box::pin(async move {
             self.require_initialized()?;
-
             let _mutation_guard = self.config_mutation_lock.lock().await;
             let thread_id = external_chat_id.as_str();
 
@@ -1146,7 +1096,6 @@ impl AgentClient for CodexClient {
                     "Codex does not support native file rewind",
                 ));
             }
-
             if self.state.lock().active_turn.is_some() {
                 return Err(ChatError::busy("Cannot rewind while a turn is running"));
             }
@@ -1350,7 +1299,6 @@ impl AgentClient for CodexClient {
                 }
 
                 guard.closed = true;
-
                 guard.pending_server_requests.cancel_all();
 
                 guard.active_turn.take()

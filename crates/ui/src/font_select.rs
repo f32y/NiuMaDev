@@ -158,7 +158,6 @@ impl SystemFontEntry {
     fn new(name: impl Into<SharedString>) -> Self {
         let name = name.into();
         let search_key = name.to_lowercase();
-
         Self { name, search_key }
     }
 }
@@ -194,7 +193,6 @@ impl SystemFontCatalog {
         });
 
         all.dedup_by(|a, b| a.name == b.name);
-
         let mut recommended = Vec::new();
 
         for &candidate in CURATED_FONT_FAMILIES {
@@ -264,11 +262,9 @@ pub fn ensure_system_fonts_loaded(cx: &mut App, force: bool) {
         let catalog = cx
             .background_spawn(async move {
                 let raw_names = text_system.all_font_names();
-
                 SystemFontCatalog::from_font_names(raw_names)
             })
             .await;
-
         let catalog = Rc::new(catalog);
 
         cx.update_global::<SystemFontCatalogStore, _>(|store, _cx| {
@@ -422,9 +418,7 @@ impl FontSelect {
                     TextInputEvent::Changed(value) => {
                         this.query = value.to_string();
                         this.hovered_row = None;
-
                         this.rebuild_rows(cx);
-
                         this.highlighted_row = this.first_selectable_row();
 
                         if let Some(idx) = this.highlighted_row {
@@ -446,7 +440,6 @@ impl FontSelect {
                     }
                     TextInputEvent::Escape => {
                         this.pending_restore_focus = true;
-
                         this.close(cx);
                     }
                 },
@@ -477,7 +470,6 @@ impl FontSelect {
 
         let locale_sub = cx.observe_global::<UiLabels>(move |this, cx| {
             let placeholder = cx.ui_labels().font_search_placeholder.clone();
-
             input_for_locale.update(cx, |input, cx| {
                 input.set_placeholder(placeholder, cx);
             });
@@ -515,37 +507,31 @@ impl FontSelect {
 
     pub fn align(mut self, align: SelectAlign) -> Self {
         self.align = align;
-
         self
     }
 
     pub fn preset(mut self, preset: FontSelectPreset) -> Self {
         self.preset = preset;
-
         self
     }
 
     pub fn default_font_name(mut self, name: impl Into<SharedString>) -> Self {
         self.default_font_name = Some(name.into());
-
         self
     }
 
     pub fn min_width(mut self, width: Pixels) -> Self {
         self.min_width = width;
-
         self
     }
 
     pub fn menu_width(mut self, width: Pixels) -> Self {
         self.menu_width = width;
-
         self
     }
 
     pub fn priority(mut self, priority: usize) -> Self {
         self.priority = priority;
-
         self
     }
 
@@ -573,23 +559,18 @@ impl FontSelect {
         }
 
         ensure_system_fonts_loaded(cx, false);
-
         self.query.clear();
-
         self.hovered_row = None;
         self.pending_restore_focus = false;
-
         self.search_input.update(cx, |input, cx| {
             input.set_value("", cx);
         });
-
         self.open_presence.open((), cx);
         self.rebuild_rows(cx);
 
         let initial_row = self
             .selected_row_index()
             .or_else(|| self.first_selectable_row());
-
         self.highlighted_row = initial_row;
 
         if let Some(idx) = initial_row {
@@ -598,17 +579,13 @@ impl FontSelect {
         }
 
         let input_focus = self.search_input.read(cx).focus_handle(cx);
-
         window.focus(&input_focus, cx);
-
         cx.emit(FontSelectEvent::OpenChanged(true));
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
         let was_open = self.open_presence.is_open();
-
         self.hovered_row = None;
-
         self.set_preview(None, cx);
 
         if !was_open {
@@ -616,7 +593,6 @@ impl FontSelect {
         }
 
         self.query.clear();
-
         self.search_input.update(cx, |input, cx| {
             input.set_value("", cx);
         });
@@ -632,17 +608,13 @@ impl FontSelect {
 
     pub fn close_immediately(&mut self, cx: &mut Context<Self>) {
         let was_open = self.open_presence.is_open();
-
         self.hovered_row = None;
-
         self.set_preview(None, cx);
         self.query.clear();
         self.rows.clear();
-
         self.search_input.update(cx, |input, cx| {
             input.set_value("", cx);
         });
-
         self.open_presence.close_immediately(cx);
 
         if was_open {
@@ -653,18 +625,13 @@ impl FontSelect {
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_search_query_for_test(&mut self, query: impl Into<String>, cx: &mut Context<Self>) {
         let query = query.into();
-
         self.query = query.clone();
         self.hovered_row = None;
-
         self.search_input.update(cx, |input, cx| {
             input.set_value(&query, cx);
         });
-
         self.rebuild_rows(cx);
-
         self.highlighted_row = self.first_selectable_row();
-
         cx.notify();
     }
 
@@ -685,16 +652,13 @@ impl FontSelect {
         if self.preview_font == next {
             return;
         }
-
         self.preview_font = next.clone();
-
         cx.emit(FontSelectEvent::PreviewChanged(next));
     }
 
     fn select_option(&mut self, family: Option<SharedString>, cx: &mut Context<Self>) {
         self.selected = family.clone();
         self.pending_restore_focus = true;
-
         cx.emit(FontSelectEvent::Select(family));
 
         self.close(cx);
@@ -721,12 +685,10 @@ impl FontSelect {
 
         if len == 0 {
             self.highlighted_row = None;
-
             return;
         }
 
         let step: isize = if delta >= 0 { 1 } else { -1 };
-
         let mut remaining = delta.unsigned_abs().max(1);
 
         let mut cursor = match self.highlighted_row {
@@ -742,17 +704,14 @@ impl FontSelect {
 
             for _ in 0..len {
                 cursor = (cursor as isize + step).rem_euclid(len as isize) as usize;
-
                 if self.rows[cursor].is_selectable() {
                     found = Some(cursor);
-
                     break;
                 }
             }
 
             let Some(hit) = found else {
                 self.highlighted_row = None;
-
                 return;
             };
 
@@ -766,7 +725,6 @@ impl FontSelect {
 
         self.highlighted_row = Some(next_row);
         self.hovered_row = None;
-
         self.scroll_handle
             .scroll_to_item(next_row, ScrollStrategy::Nearest);
 
@@ -820,7 +778,6 @@ impl FontSelect {
 impl Disableable for FontSelect {
     fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
-
         self
     }
 }
@@ -830,10 +787,8 @@ impl Render for FontSelect {
         if !self.open_presence.is_mounted() && !self.rows.is_empty() {
             self.rows.clear();
         }
-
         if self.pending_restore_focus {
             self.pending_restore_focus = false;
-
             window.focus(&self.focus_handle, cx);
         }
 
@@ -841,7 +796,6 @@ impl Render for FontSelect {
         let is_open = self.open_presence.is_open();
         let is_mounted = self.open_presence.is_mounted();
         let (_, loading) = system_font_catalog_snapshot(cx);
-
         let selected_label = self
             .selected
             .clone()
@@ -904,17 +858,14 @@ impl Render for FontSelect {
         }
 
         let mut root = div().track_focus(&self.focus_handle).flex().flex_col();
-
         root = match self.align {
             SelectAlign::Left => root.items_start(),
             SelectAlign::Right => root.items_end(),
         };
-
         root = root.child(trigger);
 
         if is_mounted && !self.disabled {
             let row_count = self.rows.len();
-
             let list_height = px((row_count.min(MAX_VISIBLE_ROWS) as f32) * FONT_ROW_HEIGHT)
                 .max(px(FONT_ROW_HEIGHT * 2.0));
 
@@ -1015,7 +966,6 @@ impl Render for FontSelect {
                                     let family_hover = family.clone();
                                     let entity_click = entity.clone();
                                     let entity_hover = entity.clone();
-
                                     let mut trailing =
                                         div().flex().items_center().gap(px(6.0)).flex_shrink_0();
 
@@ -1091,13 +1041,10 @@ impl Render for FontSelect {
 
                                                         this.hovered_row = Some(index);
                                                         this.highlighted_row = Some(index);
-
                                                         this.set_preview(Some(preview_target), cx);
-
                                                         cx.notify();
                                                     } else if this.hovered_row == Some(index) {
                                                         this.hovered_row = None;
-
                                                         this.set_preview(None, cx);
                                                     }
                                                 });
@@ -1106,9 +1053,7 @@ impl Render for FontSelect {
                                                 MouseButton::Left,
                                                 move |_event, _window, cx| {
                                                     cx.stop_propagation();
-
                                                     let chosen = family_click.clone();
-
                                                     entity_click.update(cx, |this, cx| {
                                                         this.select_option(chosen, cx);
                                                     });
@@ -1138,7 +1083,6 @@ impl Render for FontSelect {
                         viewport.on_hover(cx.listener(|this, &hovered: &bool, _window, cx| {
                             if !hovered && this.hovered_row.is_some() {
                                 this.hovered_row = None;
-
                                 this.set_preview(None, cx);
                             }
                         }));
@@ -1178,9 +1122,7 @@ impl Render for FontSelect {
                             }
                             "escape" => {
                                 cx.stop_propagation();
-
                                 this.pending_restore_focus = true;
-
                                 this.close(cx);
                             }
                             _ => {}
@@ -1268,14 +1210,12 @@ fn build_font_picker_rows(
     cx: &App,
 ) -> Vec<FontPickerRow> {
     let needle = query.trim().to_lowercase();
-
     let missing_selected = selected.filter(|current| {
         catalog.is_some_and(|cat| !cat.all.is_empty() && !cat.contains_case_insensitive(current))
     });
 
     if needle.is_empty() {
         let labels = cx.ui_labels();
-
         let mut rows = Vec::new();
 
         rows.push(FontPickerRow::Option {
@@ -1293,7 +1233,6 @@ fn build_font_picker_rows(
         }
 
         let has_installed_all = catalog.is_some_and(|cat| !cat.all.is_empty());
-
         let recommended = catalog
             .map(|cat| recommended_entries(cat, preset))
             .unwrap_or_default();
@@ -1344,7 +1283,6 @@ fn build_font_picker_rows(
     }
 
     let labels = cx.ui_labels();
-
     let mut rows = Vec::new();
 
     if system_default_label.to_lowercase().contains(&needle) || "system default".contains(&needle) {
@@ -1371,7 +1309,6 @@ fn build_font_picker_rows(
         Some(cat) if !cat.all.is_empty() => &cat.all,
         _ => {
             fallback = fallback_entries(preset);
-
             &fallback
         }
     };
@@ -1425,7 +1362,6 @@ mod tests {
             "Georgia".to_string(),
             "helvetica neue".to_string(),
         ];
-
         let catalog = SystemFontCatalog::from_font_names(raw);
 
         let all_names: Vec<&str> = catalog.all.iter().map(|e| e.name.as_ref()).collect();
@@ -1462,16 +1398,13 @@ mod tests {
         cx.update(|cx| {
             crate::init(cx, WindowAppearance::Light);
         });
-
         cx.update(|cx| {
             ensure_system_fonts_loaded(cx, false);
         });
-
         cx.run_until_parked();
 
         cx.update(|cx| {
             let (catalog, loading) = system_font_catalog_snapshot(cx);
-
             assert!(!loading, "background font scan should finish cleanly");
             assert!(
                 catalog.is_some(),
@@ -1526,13 +1459,11 @@ mod tests {
         picker.update_in(visual_cx, |picker, window, cx| {
             picker.open(window, cx);
         });
-
         visual_cx.run_until_parked();
 
         let browse_options = picker.read_with(visual_cx, |picker, _| {
             picker.visible_option_names_for_test()
         });
-
         assert_eq!(browse_options[0], None);
         assert_eq!(browse_options[1].as_deref(), Some("MissingFont"));
         assert!(
@@ -1546,9 +1477,7 @@ mod tests {
         picker.update(visual_cx, |picker, cx| {
             picker.set_search_query_for_test("jet", cx);
         });
-
         visual_cx.run_until_parked();
-
         let filtered = picker.read_with(visual_cx, |picker, _| {
             picker.visible_option_names_for_test()
         });
@@ -1594,14 +1523,10 @@ mod tests {
         picker.update_in(visual_cx, |picker, window, cx| {
             picker.open(window, cx);
         });
-
         visual_cx.run_until_parked();
-
         assert!(picker.read_with(visual_cx, |picker, _| picker.is_open()));
-
         visual_cx.simulate_keystrokes("escape");
         visual_cx.run_until_parked();
-
         assert!(!picker.read_with(visual_cx, |picker, _| picker.is_open()));
     }
 
@@ -1630,13 +1555,10 @@ mod tests {
         mono_picker.update_in(visual_cx, |picker, window, cx| {
             picker.open(window, cx);
         });
-
         visual_cx.run_until_parked();
-
         let mono_rows = mono_picker.read_with(visual_cx, |picker, _| {
             picker.visible_option_names_for_test()
         });
-
         assert_eq!(mono_rows[0], None);
         assert_eq!(mono_rows[1].as_deref(), Some("Cascadia Mono"));
         assert_eq!(mono_rows[2].as_deref(), Some("Consolas"));

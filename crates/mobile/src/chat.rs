@@ -79,7 +79,6 @@ impl ChatSessionHandle {
 
         let dirty = Arc::new(AtomicBool::new(false));
         let dirty_notify = Arc::new(Notify::new());
-
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
         let handle = Arc::new(Self {
@@ -100,7 +99,6 @@ impl ChatSessionHandle {
         let wake_dirty = Arc::clone(&handle.dirty);
         let wake_notify = Arc::clone(&handle.dirty_notify);
         let wake_observer = Arc::clone(&handle.observer);
-
         let mut wake_shutdown = handle.shutdown_tx.subscribe();
 
         // Event-driven 16ms coalescing loop that stays parked while idle.
@@ -197,17 +195,13 @@ impl ChatSessionHandle {
 
                                         let previous = {
                                             let mut st = ev_handle.state.lock();
-
                                             let prev = st.replica.replace(next_replica);
-
                                             st.is_loading = false;
                                             st.error_message = None;
-
                                             prev
                                         };
 
                                         drop(previous);
-
                                         ev_handle.notify_immediate();
                                     }
                                     _ => {}
@@ -246,7 +240,6 @@ impl ChatSessionHandle {
                     if st.replica.is_none() && (!st.is_loading || st.error_message.is_some()) {
                         st.is_loading = true;
                         st.error_message = None;
-
                         true
                     } else {
                         false
@@ -267,7 +260,6 @@ impl ChatSessionHandle {
                     if st.replica.is_none() {
                         st.is_loading = false;
                         st.error_message = Some(connection_state_error_message(&state));
-
                         true
                     } else {
                         false
@@ -285,7 +277,6 @@ impl ChatSessionHandle {
     async fn attach_after_online(&self) {
         let (rev, hibernated_preview) = {
             let st = self.state.lock();
-
             (
                 st.replica.as_deref().map(ChatViewReplica::revision),
                 st.replica.is_none() && st.is_hibernated_preview,
@@ -315,7 +306,6 @@ impl ChatSessionHandle {
             | HostConnectionState::Unreachable { .. }) => {
                 {
                     let mut st = self.state.lock();
-
                     if st.replica.is_none() {
                         st.is_loading = false;
                         st.error_message = Some(connection_state_error_message(&state));
@@ -343,13 +333,10 @@ impl ChatSessionHandle {
 
                         let previous = {
                             let mut st = self.state.lock();
-
                             let prev = st.replica.replace(next_replica);
-
                             st.is_hibernated_preview = true;
                             st.is_loading = false;
                             st.error_message = None;
-
                             prev
                         };
 
@@ -386,13 +373,10 @@ impl ChatSessionHandle {
 
                     let previous = {
                         let mut st = self.state.lock();
-
                         let prev = st.replica.replace(next_replica);
-
                         st.is_hibernated_preview = false;
                         st.is_loading = false;
                         st.error_message = None;
-
                         prev
                     };
 
@@ -413,7 +397,6 @@ impl ChatSessionHandle {
                                     PatchApplyOutcome::RevisionGap { .. }
                                 ) {
                                     gap = true;
-
                                     break;
                                 }
                             }
@@ -428,13 +411,11 @@ impl ChatSessionHandle {
 
                     if gap {
                         Box::pin(self.attach_live(None)).await;
-
                         return;
                     }
                 }
                 Err(err) => {
                     let mut st = self.state.lock();
-
                     st.is_loading = false;
                     st.error_message = Some(err.to_string());
                 }
@@ -449,7 +430,6 @@ impl ChatSessionHandle {
 
     fn record_attach_error(&self, err: RemoteTransportError) {
         let current_state = self.client.state();
-
         let mut st = self.state.lock();
 
         if st.replica.is_none()
@@ -489,7 +469,6 @@ impl ChatSessionHandle {
 
     fn send_unit(&self, command: RemoteCommand) -> Result<(), MobileError> {
         self.request_value(command)?;
-
         Ok(())
     }
 
@@ -555,7 +534,6 @@ impl ChatSessionHandle {
         if !matches!(self.client.state(), HostConnectionState::Online { .. }) {
             {
                 let mut st = self.state.lock();
-
                 if st.replica.is_none() {
                     st.is_loading = true;
                     st.error_message = None;
@@ -595,7 +573,6 @@ impl ChatSessionHandle {
             let Some(replica) = &st.replica else {
                 return Ok(false);
             };
-
             if !replica.has_older_items() {
                 return Ok(false);
             }
@@ -608,12 +585,10 @@ impl ChatSessionHandle {
             before_index: before,
             page_size: Some(OLDER_PAGE_SIZE),
         })?;
-
         let loaded = !page.items.is_empty();
 
         {
             let mut st = self.state.lock();
-
             if let Some(replica) = st.replica.as_mut() {
                 Arc::make_mut(replica).prepend_older_page(page);
             }
@@ -628,7 +603,6 @@ impl ChatSessionHandle {
         for _ in 0..MAX_OUTLINE_JUMP_PAGES {
             let found = {
                 let st = self.state.lock();
-
                 st.replica
                     .as_ref()
                     .is_some_and(|r| r.items().iter().any(|item| item.id().as_str() == item_id))
@@ -637,7 +611,6 @@ impl ChatSessionHandle {
             if found {
                 return Ok(true);
             }
-
             if !self.load_older_page()? {
                 return Ok(false);
             }
@@ -650,7 +623,6 @@ impl ChatSessionHandle {
         let outline: ConversationOutline = self.request_decoded(RemoteCommand::ChatOutline {
             chat_id: self.chat_id.clone(),
         })?;
-
         encode_internal(&outline)
     }
 
@@ -662,7 +634,6 @@ impl ChatSessionHandle {
         intent: PromptIntent,
     ) -> Result<(), MobileError> {
         let attachments: Vec<BlobRef> = serde_json::from_str(&attachments_json).unwrap_or_default();
-
         let references: Vec<FileReference> =
             serde_json::from_str(&references_json).unwrap_or_default();
 
@@ -775,7 +746,6 @@ impl ChatSessionHandle {
         references_json: String,
     ) -> Result<(), MobileError> {
         let attachments: Vec<BlobRef> = serde_json::from_str(&attachments_json).unwrap_or_default();
-
         let references: Vec<FileReference> =
             serde_json::from_str(&references_json).unwrap_or_default();
 
@@ -847,7 +817,6 @@ impl ChatSessionHandle {
             chat_id: self.chat_id.clone(),
             target_turn,
         })?;
-
         Ok(ChatSummaryRecord::from_summary(&self.host_id, &summary))
     }
 
@@ -955,7 +924,6 @@ impl SubagentSessionHandle {
             observer,
             shutdown_tx,
         });
-
         let init_handle = Arc::downgrade(&handle);
 
         tokio.spawn(async move {
@@ -979,12 +947,9 @@ impl SubagentSessionHandle {
 
                         let previous = {
                             let mut st = init_handle.state.lock();
-
                             st.subagent_id = snap.subagent_id;
                             st.summary = Some(snap.summary);
-
                             let prev = st.replica.replace(next_replica);
-
                             st.is_loading = false;
                             st.error_message = None;
 
@@ -995,14 +960,12 @@ impl SubagentSessionHandle {
                     }
                     Err(err) => {
                         let mut st = init_handle.state.lock();
-
                         st.is_loading = false;
                         st.error_message = Some(err.to_string());
                     }
                 },
                 Err(err) => {
                     let mut st = init_handle.state.lock();
-
                     st.is_loading = false;
                     st.error_message = Some(err.to_string());
                 }
@@ -1045,7 +1008,6 @@ impl SubagentSessionHandle {
                                             && let Some(replica) = st.replica.as_mut()
                                         {
                                             let _ = Arc::make_mut(replica).apply_patch(&patch);
-
                                             changed = true;
                                         }
                                     }
@@ -1053,7 +1015,6 @@ impl SubagentSessionHandle {
                                         if chat_id == ev_handle.chat_id =>
                                     {
                                         let mut st = ev_handle.state.lock();
-
                                         if st.subagent_id == summary.subagent_id {
                                             st.summary = Some(*summary);
                                             changed = true;
@@ -1065,7 +1026,6 @@ impl SubagentSessionHandle {
                                         new_id,
                                     } if chat_id == ev_handle.chat_id => {
                                         let mut st = ev_handle.state.lock();
-
                                         if st.subagent_id == old_id {
                                             st.subagent_id = new_id;
                                             changed = true;
@@ -1130,7 +1090,6 @@ impl SubagentSessionHandle {
             let Some(replica) = &st.replica else {
                 return Ok(false);
             };
-
             if !replica.has_older_items() {
                 return Ok(false);
             }
@@ -1146,14 +1105,12 @@ impl SubagentSessionHandle {
                 before_index: before,
                 page_size: Some(OLDER_PAGE_SIZE),
             }))?;
-
         let page: ChatSnapshot = decode_internal(val)?;
 
         let loaded = !page.items.is_empty();
 
         {
             let mut st = self.state.lock();
-
             if let Some(replica) = st.replica.as_mut() {
                 Arc::make_mut(replica).prepend_older_page(page);
             }
@@ -1225,7 +1182,6 @@ impl BackgroundTaskHandle {
     ) -> Arc<Self> {
         let observer: Arc<dyn BackgroundTaskObserver> = Arc::from(observer);
         let snapshot = Mutex::new(None);
-
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
         let handle = Arc::new(Self {
@@ -1238,7 +1194,6 @@ impl BackgroundTaskHandle {
             observer,
             shutdown_tx,
         });
-
         let init_handle = Arc::downgrade(&handle);
 
         tokio.spawn(async move {
@@ -1290,7 +1245,6 @@ impl BackgroundTaskHandle {
                                             if let Some(truncated) = delta.truncated {
                                                 existing.truncated = truncated;
                                             }
-
                                             if let Some(streaming) = delta.streaming {
                                                 existing.streaming = streaming;
                                             }
@@ -1319,13 +1273,10 @@ impl BackgroundTaskHandle {
                 task_id: self.task_id.clone(),
             })
             .await?;
-
         let snap: BackgroundTaskOutputSnapshot = decode_internal(val)?;
         let next = Arc::new(snap);
         let previous = self.snapshot.lock().replace(next);
-
         drop(previous);
-
         self.observer.changed();
 
         Ok(())
@@ -1353,7 +1304,6 @@ impl BackgroundTaskHandle {
                 chat_id: self.chat_id.clone(),
                 task_id: self.task_id.clone(),
             }))?;
-
         Ok(())
     }
 

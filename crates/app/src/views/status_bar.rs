@@ -45,7 +45,6 @@ impl StatusBar {
     pub fn new(store: Entity<AppState>, window_visible: bool, cx: &mut Context<Self>) -> Self {
         let (prefs, last_settings_revision) = {
             let s = store.read(cx);
-
             (s.status_bar_prefs_slice(), s.settings_revision())
         };
 
@@ -58,12 +57,10 @@ impl StatusBar {
             }
 
             this.last_settings_revision = settings_rev;
-
             let next = s.status_bar_prefs_slice();
 
             if this.prefs != next {
                 this.prefs = next;
-
                 cx.notify();
             }
         });
@@ -138,9 +135,7 @@ impl StatusBar {
         }
 
         let prev_pulsing = self.is_ttft_pulsing();
-
         self.phase = phase;
-
         let next_pulsing = self.is_ttft_pulsing();
 
         if prev_pulsing != next_pulsing {
@@ -151,7 +146,6 @@ impl StatusBar {
     pub fn set_git_branch(&mut self, branch: Option<WorkspaceGitBranch>, cx: &mut Context<Self>) {
         if self.git_branch != branch {
             self.git_branch = branch;
-
             cx.notify();
         }
     }
@@ -159,14 +153,12 @@ impl StatusBar {
     pub fn set_metrics(&mut self, metrics: Option<ChatTurnMetrics>, cx: &mut Context<Self>) {
         if self.metrics != metrics {
             self.metrics = metrics;
-
             cx.notify();
         }
     }
 
     fn is_ttft_pulsing(&self) -> bool {
         let has_ttft = self.metrics.as_ref().is_some_and(|m| m.ttft_ms.is_some());
-
         !has_ttft
             && (self.phase == ChatPhase::Prompting
                 || self.metrics.as_ref().is_some_and(|m| m.streaming))
@@ -190,7 +182,6 @@ impl StatusBar {
     fn render_visible_items(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme();
         let allow_motion = self.window_visible && !cx.reduce_motion();
-
         let mut rendered = Vec::new();
 
         for item in &self.prefs.items {
@@ -355,7 +346,6 @@ impl StatusBar {
                                 .text_color(theme.fg_primary)
                                 .child(label),
                         );
-
                     sheet = sheet.child(row);
                 }
 
@@ -367,7 +357,6 @@ impl StatusBar {
 impl Render for StatusBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_count.set(self.render_count.get() + 1);
-
         let theme = cx.theme();
         let entries = self.render_visible_items(cx);
 
@@ -385,7 +374,6 @@ impl Render for StatusBar {
             if idx > 0 {
                 left = left.child(div().text_color(theme.border_strong).child("·"));
             }
-
             left = left.child(entry);
         }
 

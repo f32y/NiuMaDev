@@ -15,6 +15,5 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 pub fn file_mtime_ms(path: &Path) -> Option<u64> {
     let modified = fs::metadata(path).ok()?.modified().ok()?;
     let duration = modified.duration_since(UNIX_EPOCH).ok()?;
-
     Some(duration.as_millis() as u64)
 }

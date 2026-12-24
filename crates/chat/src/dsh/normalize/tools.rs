@@ -42,10 +42,8 @@ pub fn normalize_dsh_tool_call(
     let args = serde_json::from_str::<Value>(raw_arguments)
         .ok()
         .and_then(|val| val.as_object().cloned());
-
     let lower = name.to_ascii_lowercase();
     let tool_kind = classify_dsh_tool_kind(&lower);
-
     let mut locations = Vec::new();
     let mut seen = HashSet::new();
 
@@ -100,7 +98,6 @@ pub fn extract_dsh_tool_result_call_id(data: &Value) -> Option<String> {
     {
         return Some(id.to_string());
     }
-
     if let Some(id) = message
         .get("source")
         .and_then(Value::as_object)
@@ -136,7 +133,6 @@ pub fn extract_dsh_tool_result_patch(
 ) -> Option<DshToolResultPatch> {
     let record = data.as_object()?;
     let message = record.get("message").and_then(Value::as_object);
-
     let mut tool_call_id = extract_dsh_tool_result_call_id(data).unwrap_or_default();
 
     let mut is_error = record
@@ -207,7 +203,6 @@ pub fn extract_dsh_tool_result_patch(
         None
     } else if raw_output.chars().count() > MAX_TOOL_OUTPUT_CHARS {
         let truncated: String = raw_output.chars().take(MAX_TOOL_OUTPUT_CHARS).collect();
-
         Some(format!("{truncated}\n... [truncated]"))
     } else {
         Some(raw_output.clone())
@@ -225,7 +220,6 @@ pub fn extract_dsh_tool_result_patch(
             let Some(diff_obj) = entry.as_object() else {
                 continue;
             };
-
             let Some(path) = diff_obj
                 .get("path")
                 .and_then(Value::as_str)
@@ -234,7 +228,6 @@ pub fn extract_dsh_tool_result_patch(
             else {
                 continue;
             };
-
             let Some(new_text) = diff_obj.get("newText").and_then(Value::as_str) else {
                 continue;
             };
@@ -252,7 +245,6 @@ pub fn extract_dsh_tool_result_patch(
     }
 
     let mut exit_code = None;
-
     let lower_tool = tool_name.map(str::to_ascii_lowercase).unwrap_or_default();
 
     if matches!(lower_tool.as_str(), "bash" | "pwsh" | "shell") {
@@ -322,7 +314,6 @@ pub(super) fn format_dsh_tool_title(
         {
             return desc;
         }
-
         if let Some(cmd) = obj
             .get("command")
             .and_then(Value::as_str)
@@ -341,7 +332,6 @@ pub(super) fn format_dsh_tool_title(
     {
         return format!("{name} {path}");
     }
-
     if matches!(lower, "grep" | "glob")
         && let Some(pattern) = args
             .and_then(|o| o.get("pattern"))
@@ -381,7 +371,6 @@ pub(super) fn extract_dsh_tool_input_text(
         return format_mcp_tool_display(&target.server_name, target.tool_name.as_deref(), args)
             .input_text;
     }
-
     if matches!(lower, "bash" | "pwsh" | "shell" | "exec") {
         return extract_shell_command_input(args);
     }
@@ -394,6 +383,5 @@ pub(super) fn parse_bracketed_exit_code(output: &str) -> Option<i32> {
     let idx = lower.rfind("[exit code:")?;
     let after = &output[idx + "[exit code:".len()..];
     let end = after.find(']')?;
-
     after[..end].trim().parse::<i32>().ok()
 }

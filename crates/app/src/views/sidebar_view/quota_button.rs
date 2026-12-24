@@ -89,7 +89,6 @@ impl SidebarQuotaButton {
     ) -> Self {
         let (initial_revs, initial_tone) = {
             let state = store.read(cx);
-
             (
                 (state.quota_revision(), state.providers_revision()),
                 compute_button_tone(state),
@@ -105,10 +104,8 @@ impl SidebarQuotaButton {
             }
 
             this.last_revisions = revs;
-
             let next_tone = compute_button_tone(state);
             let tone_changed = next_tone != this.last_tone;
-
             this.last_tone = next_tone;
 
             if tone_changed || this.popover_presence.is_mounted() {
@@ -152,7 +149,6 @@ impl SidebarQuotaButton {
         if !self.popover_presence.is_open() {
             self.popover_presence.open(bounds, cx);
             self.schedule_countdown_tick(cx);
-
             cx.notify();
         }
     }
@@ -162,10 +158,8 @@ impl SidebarQuotaButton {
 
         self.close_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(HOVER_CLOSE_DELAY).await;
-
             let _ = this.update(cx, |this, cx| {
                 this.close_task = None;
-
                 this.close_popover(cx);
             });
         }));
@@ -173,7 +167,6 @@ impl SidebarQuotaButton {
 
     fn close_popover(&mut self, cx: &mut Context<Self>) {
         self.cancel_close_timer();
-
         self.countdown_task = None;
 
         if self.popover_presence.is_open() {
@@ -187,11 +180,8 @@ impl SidebarQuotaButton {
 
     fn navigate_to_usage(&mut self, cx: &mut Context<Self>) {
         self.cancel_close_timer();
-
         self.countdown_task = None;
-
         self.popover_presence.close_immediately(cx);
-
         self.overlays.update(cx, |overlays, cx| {
             overlays.open_usage_settings(cx);
         });
@@ -200,7 +190,6 @@ impl SidebarQuotaButton {
     fn schedule_countdown_tick(&mut self, cx: &mut Context<Self>) {
         if !self.popover_presence.is_open() {
             self.countdown_task = None;
-
             return;
         }
 
@@ -210,7 +199,6 @@ impl SidebarQuotaButton {
             |this, cx| {
                 if this.popover_presence.is_open() {
                     this.schedule_countdown_tick(cx);
-
                     cx.notify();
                 } else {
                     this.countdown_task = None;
@@ -237,12 +225,10 @@ impl SidebarQuotaButton {
             .map(|(provider, snapshot)| {
                 let logo = resolve_provider_logo(Some(provider.ty()), Some(&provider.icon));
                 let plan_label = format_plan_label(snapshot.plan_type.as_deref());
-
                 let extra_text = snapshot
                     .extra_usage
                     .as_ref()
                     .and_then(|extra| format_extra_usage_compact(extra, cx));
-
                 let stale_id = (snapshot.status == ProviderQuotaStatus::Error).then(|| {
                     SharedString::from(format!("quota-popover-stale-{}", provider.id.as_str()))
                 });
@@ -286,7 +272,6 @@ impl SidebarQuotaButton {
             any_fetching,
             entries,
         });
-
         self.popover_cache = Some(Rc::clone(&built));
 
         built
@@ -676,7 +661,6 @@ impl Render for SidebarQuotaButton {
                     .text_color(icon_color)
                     .group_hover(quota_group, move |style| style.text_color(hover_icon_color)),
             );
-
         let mut container = div().flex().items_center().flex_shrink_0().child(trigger);
 
         if let Some((&bounds, is_open)) = self.popover_presence.current() {
@@ -710,7 +694,6 @@ impl Render for SidebarQuotaButton {
 fn compute_button_tone(state: &AppState) -> Option<QuotaHealthTone> {
     let signed_in = signed_in_quota_entries(state.providers(), state.provider_quotas());
     let max_used = highest_used_percent_across(signed_in.into_iter().map(|(_, snap)| snap))?;
-
     Some(quota_health_tone(max_used))
 }
 
@@ -728,27 +711,20 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         init_test_app(cx);
-
         let dir = TempDir::new().unwrap();
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, cx) = mount_main_view(runtime, cx);
 
         let store = view.read_with(cx, |v, _| v.store.clone());
         let overlays = view.read_with(cx, |v, _| v.overlays.clone());
-
         let button = cx.update(|_window, app| {
             app.new(|cx| SidebarQuotaButton::new(store.clone(), overlays.clone(), cx))
         });
-
         let first_ptr = button.update(cx, |b, cx| Rc::as_ptr(&b.ensure_popover_cache(cx)));
         let second_ptr = button.update(cx, |b, cx| Rc::as_ptr(&b.ensure_popover_cache(cx)));
-
         assert_eq!(first_ptr, second_ptr);
-
         store.update(cx, |s, cx| s.toggle_locale(cx));
-
         let after_locale_ptr = button.update(cx, |b, cx| Rc::as_ptr(&b.ensure_popover_cache(cx)));
-
         assert_ne!(after_locale_ptr, first_ptr);
     }
 }

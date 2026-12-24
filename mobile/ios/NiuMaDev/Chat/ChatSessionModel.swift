@@ -35,13 +35,11 @@ final class ChatSessionModel {
 
     var workspace: WorkspaceRecord? {
         guard let wsId = summary?.workspaceId else { return nil }
-
         return appModel.workspace(hostId: route.hostId, workspaceId: wsId)
     }
 
     var provider: ProviderRecord? {
         guard let pid = summary?.providerId else { return nil }
-
         return appModel.provider(hostId: route.hostId, providerId: pid)
     }
 
@@ -49,17 +47,13 @@ final class ChatSessionModel {
         if !state.slots.title.isEmpty {
             return state.slots.title
         }
-
         return summary?.displayTitle ?? tr("Session")
     }
 
     func attach() {
         guard handle == nil, let core = appModel.core else { return }
-
         appModel.activeChatRoute = route
-
         let bridge = ChatObserverBridge(model: self)
-
         self.observerBridge = bridge
 
         do {
@@ -68,9 +62,7 @@ final class ChatSessionModel {
                 chatId: route.chatId,
                 observer: bridge
             )
-
             self.handle = opened
-
             refreshRenderState()
         } catch let error as MobileError {
             bannerError = error.friendlyMessage
@@ -81,7 +73,6 @@ final class ChatSessionModel {
 
     func detach() {
         draftTask?.cancel()
-
         draftTask = nil
 
         if appModel.activeChatRoute == route {
@@ -89,14 +80,12 @@ final class ChatSessionModel {
         }
 
         handle?.detach()
-
         handle = nil
         observerBridge = nil
     }
 
     func refreshRenderState() {
         guard let handle else { return }
-
         let json = handle.renderStateJson()
 
         guard let data = json.data(using: .utf8),
@@ -109,7 +98,6 @@ final class ChatSessionModel {
 
     func reload() {
         guard let handle else { return }
-
         Task.detached(priority: .userInitiated) {
             try? handle.reload()
         }
@@ -117,7 +105,6 @@ final class ChatSessionModel {
 
     func wakeAndAttach() {
         guard let handle else { return }
-
         bannerError = nil
 
         Task {
@@ -135,9 +122,7 @@ final class ChatSessionModel {
 
     func loadOlderPage() async -> Bool {
         guard let handle, state.hasOlder, !isLoadingOlder else { return false }
-
         isLoadingOlder = true
-
         defer { isLoadingOlder = false }
 
         do {
@@ -152,11 +137,9 @@ final class ChatSessionModel {
             return loaded
         } catch let error as MobileError {
             bannerError = error.friendlyMessage
-
             return false
         } catch {
             bannerError = error.localizedDescription
-
             return false
         }
     }
@@ -170,11 +153,9 @@ final class ChatSessionModel {
             }.value
         } catch let error as MobileError {
             bannerError = error.friendlyMessage
-
             return false
         } catch {
             bannerError = error.localizedDescription
-
             return false
         }
     }
@@ -202,12 +183,9 @@ final class ChatSessionModel {
         intent: PromptIntent
     ) async -> Bool {
         guard let handle else { return false }
-
         isSubmitting = true
         bannerError = nil
-
         defer { isSubmitting = false }
-
         let attachmentsJson = encodeJson(attachments)
         let referencesJson = encodeJson(references)
 
@@ -224,11 +202,9 @@ final class ChatSessionModel {
             return true
         } catch let error as MobileError {
             bannerError = error.friendlyMessage
-
             return false
         } catch {
             bannerError = error.localizedDescription
-
             return false
         }
     }
@@ -283,15 +259,12 @@ final class ChatSessionModel {
         references: [FileReferencePayload]
     ) {
         draftTask?.cancel()
-
         guard let handle else { return }
-
         let attachmentsJson = encodeJson(attachments)
         let referencesJson = encodeJson(references)
 
         draftTask = Task {
             try? await Task.sleep(for: .milliseconds(500))
-
             guard !Task.isCancelled else { return }
 
             await Task.detached(priority: .utility) {
@@ -346,7 +319,6 @@ final class ChatSessionModel {
         guard let handle else {
             throw MobileError.NotConnected(message: tr("Session is not attached."))
         }
-
         return try await Task.detached(priority: .userInitiated) {
             try handle.rewind(targetTurn: targetTurn, scope: scope)
         }.value
@@ -367,7 +339,6 @@ final class ChatSessionModel {
                 limit: 20
             )
         }.value
-
         guard let json, let data = json.data(using: .utf8) else { return [] }
 
         return (try? JSONDecoder().decode([FileReferencePayload].self, from: data)) ?? []
@@ -379,7 +350,6 @@ final class ChatSessionModel {
         }
 
         let hostId = route.hostId
-
         let json = try await Task.detached(priority: .userInitiated) {
             try core.uploadBlob(hostId: hostId, mediaType: mediaType, bytes: data)
         }.value
@@ -393,7 +363,6 @@ final class ChatSessionModel {
 
     private func runHandleAction(_ action: @escaping @Sendable (ChatSessionHandle) throws -> Void) {
         guard let handle else { return }
-
         bannerError = nil
 
         Task {
@@ -413,7 +382,6 @@ final class ChatSessionModel {
         guard let data = try? JSONEncoder().encode(value),
               let raw = String(data: data, encoding: .utf8)
         else { return "[]" }
-
         return raw
     }
 }

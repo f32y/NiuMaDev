@@ -32,9 +32,7 @@ pub(super) fn mount_main_view(
     cx: &mut TestAppContext,
 ) -> (Entity<MainView>, &mut VisualTestContext) {
     let (view, visual_cx) = mount_main_view_raw(bridge, cx);
-
     visual_cx.run_until_parked();
-
     (view, visual_cx)
 }
 
@@ -42,7 +40,6 @@ pub(super) fn click_debug(visual_cx: &mut VisualTestContext, selector: &'static 
     let bounds = visual_cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("expected debug selector `{selector}` to be rendered"));
-
     visual_cx.simulate_click(bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
 }
@@ -51,7 +48,6 @@ pub(super) fn click_debug_no_park(visual_cx: &mut VisualTestContext, selector: &
     let bounds = visual_cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("expected debug selector `{selector}` to be rendered"));
-
     visual_cx.simulate_click(bounds.center(), Modifiers::none());
 }
 
@@ -78,12 +74,10 @@ where
 
         let real_yield = visual_cx.update(|_window, cx| {
             let real_ms = step_ms.clamp(2, 8);
-
             Tokio::spawn(cx, async move {
                 sleep(Duration::from_millis(real_ms)).await;
             })
         });
-
         let _ = real_yield.await;
     }
 
@@ -106,7 +100,6 @@ where
                 sleep(Duration::from_millis(12)).await;
             })
         });
-
         let _ = wait.await;
     }
 

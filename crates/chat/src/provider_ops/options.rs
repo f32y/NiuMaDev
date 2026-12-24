@@ -109,7 +109,6 @@ pub fn codex_models_to_discovered(models: &[CodexModelDescriptor]) -> Vec<Discov
 /// Converts a DeepSeek Harness model catalog into normalized `DiscoveredProviderModel` entries.
 pub fn dsh_catalog_to_discovered(catalog: &DshModelCatalog) -> Vec<DiscoveredProviderModel> {
     let mut models = Vec::new();
-
     let multi_group = catalog.groups.len() > 1;
 
     for group in &catalog.groups {
@@ -235,7 +234,6 @@ impl PendingChatOptions {
     pub fn set_config_option(&mut self, config_id: String, value: String) {
         if config_id.eq_ignore_ascii_case("mode") {
             self.set_mode(value);
-
             return;
         }
 
@@ -343,7 +341,6 @@ pub fn resolve_saved_model_choice<'a>(
     if trimmed.is_empty() {
         return None;
     }
-
     if let Some(exact) = choices.iter().find(|choice| choice.value == trimmed) {
         return Some(exact.value.as_str());
     }
@@ -441,13 +438,10 @@ fn resolve_effective_thought_option_inner(
     }
 
     let spec = provider_settings.and_then(|s| s.thought_level_spec(clean_slug));
-
     let has_discovered_entry = discovered_models
         .iter()
         .any(|entry| entry.slug == clean_slug);
-
     let discovered_thought = find_discovered_thought_option(discovered_models, clean_slug);
-
     let option_id = native_option
         .map(|opt| opt.id.clone())
         .or_else(|| discovered_thought.map(|(id, _, _, _)| id.to_string()))
@@ -518,7 +512,6 @@ fn resolve_effective_thought_option_inner(
                 {
                     let native_current = (!native.current_value.trim().is_empty())
                         .then(|| native.current_value.clone());
-
                     (native.options.clone(), native_current)
                 } else if let Some((_, _, _, choices)) = discovered_thought {
                     let mapped: Vec<ConfigSelectOption> = choices
@@ -543,7 +536,6 @@ fn resolve_effective_thought_option_inner(
 
     let per_model_default = spec.and_then(|s| s.default_level.as_deref());
     let provider_default = provider_settings.and_then(|s| s.default_thought_level.as_deref());
-
     let native_current = native_option
         .map(|opt| opt.current_value.as_str())
         .map(str::trim)
@@ -589,11 +581,9 @@ fn curate_model_choices(
     let favorites: HashSet<&str> = settings
         .map(|s| s.favorite_models.iter().map(String::as_str).collect())
         .unwrap_or_default();
-
     let hidden: HashSet<&str> = settings
         .map(|s| s.hidden_models.iter().map(String::as_str).collect())
         .unwrap_or_default();
-
     let mut by_slug: HashMap<String, ConfigSelectOption> = HashMap::new();
     let mut natural_order: Vec<String> = Vec::new();
 
@@ -724,7 +714,6 @@ pub fn apply_provider_model_curation(
     let settings = provider.models.as_ref();
     let has_custom_endpoint = provider_has_custom_endpoint(provider);
     let use_discovered_catalog = has_custom_endpoint && !discovered_models.is_empty();
-
     let mut active_model_slug: Option<String> = None;
 
     let mut curated_options: Vec<ChatConfigOption> = options
@@ -781,9 +770,7 @@ pub fn apply_provider_model_curation(
         let existing_idx = curated_options
             .iter()
             .position(ChatConfigOption::is_thought_level);
-
         let native_thought = existing_idx.map(|idx| curated_options[idx].clone());
-
         let native_current = native_thought
             .as_ref()
             .map(|opt| opt.current_value.as_str())
@@ -810,7 +797,6 @@ pub fn apply_provider_model_curation(
                     .iter()
                     .position(is_model_opt)
                     .map_or(curated_options.len(), |idx| idx + 1);
-
                 curated_options.insert(insert_at, opt);
             }
             (None, None) => {}
@@ -840,14 +826,11 @@ pub fn build_prestart_config_options(
                 .cloned()
         })
         .unwrap_or_else(|| default_mode_option_for_provider(provider));
-
     ensure_full_access_mode_choice(&mut mode_opt, provider_kind);
 
     let configured_default_mode = resolve_provider_default_mode(provider);
-
     let normalized_saved_mode =
         saved_mode.and_then(|raw| normalize_provider_mode_id(provider_kind, raw));
-
     let preferred_mode = normalized_saved_mode
         .as_deref()
         .or(configured_default_mode.as_deref());
@@ -893,7 +876,6 @@ pub fn build_prestart_config_options(
         .and_then(|s| s.default_model.as_deref())
         .map(str::trim)
         .filter(|val| !val.is_empty());
-
     let discovered_default_model = discovered_models
         .iter()
         .find(|entry| entry.is_default == Some(true))
@@ -902,7 +884,6 @@ pub fn build_prestart_config_options(
     let matched_saved_base = saved_model.and_then(|raw| {
         resolve_saved_model_choice(provider_kind, raw, &base_model_choices).or_else(|| {
             let trimmed = raw.trim();
-
             (!trimmed.is_empty()).then_some(trimmed)
         })
     });
@@ -911,9 +892,7 @@ pub fn build_prestart_config_options(
         .or(configured_default_model)
         .or(discovered_default_model)
         .unwrap_or("");
-
     let curated_models = curate_model_choices(&base_model_choices, curation_current, settings);
-
     let matched_saved_curated =
         saved_model.and_then(|raw| resolve_saved_model_choice(provider_kind, raw, &curated_models));
 
@@ -1008,7 +987,6 @@ pub fn apply_pending_option_overlay(
                 if model_opt.current_value != value {
                     model_changed_to = Some(value.clone());
                 }
-
                 model_opt.current_value = value;
             }
         } else if is_thought_level_option_id(&config_id)
@@ -1084,7 +1062,6 @@ fn refresh_thought_option_for_model(
                 .iter()
                 .position(is_model_opt)
                 .map_or(options.len(), |idx| idx + 1);
-
             options.insert(insert_at, opt);
         }
         (None, None) => {}

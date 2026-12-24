@@ -203,6 +203,5 @@ pub fn render_url_card(
 
 pub fn is_safe_http_url(url: &str) -> bool {
     let trimmed = url.trim();
-
     trimmed.starts_with("https://") || trimmed.starts_with("http://")
 }

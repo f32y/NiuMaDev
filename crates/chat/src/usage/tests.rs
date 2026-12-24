@@ -70,10 +70,8 @@ fn build_args_supports_online_offline_and_sessions() {
 #[test]
 fn apply_env_sets_silent_npx_overrides() {
     let mut env = BTreeMap::new();
-
     env.insert("PATH".to_string(), "/usr/bin".to_string());
     env.insert("NO_COLOR".to_string(), "0".to_string());
-
     apply_ccusage_env(&mut env);
 
     assert_eq!(env.get("NO_COLOR").map(String::as_str), Some("1"));
@@ -92,12 +90,9 @@ fn apply_env_sets_silent_npx_overrides() {
 fn parse_ccusage_json_skips_npx_banners_and_trailing_lines() {
     let noisy = "npm warn exec The following package was not found\n{\"daily\":[],\"totals\":{}}\n";
     let parsed = parse_ccusage_json(noisy).expect("should extract embedded JSON object");
-
     assert!(parsed.contains_key("daily"));
-
     let trailing_line = "some warning {not json}\n{\"daily\":[]}";
     let parsed2 = parse_ccusage_json(trailing_line).expect("should scan JSON line from bottom");
-
     assert!(parsed2.contains_key("daily"));
 
     assert!(parse_ccusage_json("   \n  ").is_none());
@@ -209,7 +204,6 @@ fn normalize_response_handles_agents_sole_fallback_and_fair_session_cap() {
     assert_eq!(snap.sessions.len(), TOKEN_USAGE_MAX_RECENT_SESSIONS);
 
     let codex_count = snap.sessions.iter().filter(|s| s.agent == "codex").count();
-
     assert_eq!(codex_count, 5);
 }
 
@@ -257,7 +251,6 @@ impl TokenUsageProbeBackend for MockTokenBackend {
                 if let Some(s) = started {
                     s.notify_one();
                 }
-
                 if let Some(notify) = blocker {
                     notify.notified().await;
                 }
@@ -342,19 +335,16 @@ async fn service_respects_ttl_preserves_sessions_and_backs_off_on_errors() {
         })
         .await
         .unwrap();
-
     assert_eq!(s1.status, TokenUsageStatus::Ok);
     assert!(s1.sessions_loaded);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     // 2. Within TTL -> returns cached without probing.
     now.fetch_add(10_000, Ordering::Relaxed);
-
     let _ = service
         .refresh(RefreshTokenUsageOptions::default())
         .await
         .unwrap();
-
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     // 3. After TTL, daily-only refresh preserves previously loaded sessions.
@@ -375,12 +365,10 @@ async fn service_respects_ttl_preserves_sessions_and_backs_off_on_errors() {
     // 4. Error retains previous data and enforces backoff.
     fail_mode.store(1, Ordering::Relaxed);
     now.fetch_add(70_000, Ordering::Relaxed);
-
     let s4 = service
         .refresh(RefreshTokenUsageOptions::default())
         .await
         .unwrap();
-
     assert_eq!(s4.status, TokenUsageStatus::Error);
     assert!(s4.updated_at_ms.is_some());
     assert!(s4.retry_at_ms.is_some());
@@ -388,14 +376,11 @@ async fn service_respects_ttl_preserves_sessions_and_backs_off_on_errors() {
 
     // Within backoff window -> skipped.
     now.fetch_add(5_000, Ordering::Relaxed);
-
     let _ = service
         .refresh(RefreshTokenUsageOptions::default())
         .await
         .unwrap();
-
     assert_eq!(calls.load(Ordering::SeqCst), 3);
-
     service.shutdown();
 }
 
@@ -415,9 +400,7 @@ async fn service_upgrades_in_flight_daily_probe_when_sessions_requested() {
     });
 
     let (service, runner) = TokenUsageService::channel();
-
     tokio::spawn(runner.run(backend, TokenUsageServiceConfig::default()));
-
     let svc1 = service.clone();
 
     let t1 = tokio::spawn(async move {
@@ -443,10 +426,8 @@ async fn service_upgrades_in_flight_daily_probe_when_sessions_requested() {
         .unwrap();
 
     let s1 = t1.await.unwrap();
-
     assert!(s2.sessions_loaded);
     assert!(s1.sessions_loaded);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-
     service.shutdown();
 }

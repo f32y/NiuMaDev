@@ -50,23 +50,19 @@ impl StderrRingBuffer {
     pub fn push_line(&mut self, mut line: String) {
         if line.len() > self.max_bytes {
             let mut cutoff = self.max_bytes;
-
             while cutoff > 0 && !line.is_char_boundary(cutoff) {
                 cutoff -= 1;
             }
-
             line.truncate(cutoff);
         }
 
         self.total_bytes += line.len();
-
         self.lines.push_back(line);
 
         while self.lines.len() > self.max_lines || self.total_bytes > self.max_bytes {
             let Some(removed) = self.lines.pop_front() else {
                 break;
             };
-
             self.total_bytes = self.total_bytes.saturating_sub(removed.len());
         }
     }
@@ -194,7 +190,6 @@ impl ManagedProcess {
                     %error,
                     "failed to create Windows Job Object for managed process; falling back to direct child kill"
                 );
-
                 None
             }
         };
@@ -209,7 +204,6 @@ impl ManagedProcess {
 
             map_spawn_error(&spec.program, error)
         })?;
-
         let pid = child.id();
 
         #[cfg(windows)]
@@ -235,7 +229,6 @@ impl ManagedProcess {
             .stdin
             .take()
             .ok_or_else(|| ChatError::internal("child process stdin unavailable"))?;
-
         let stdout = child
             .stdout
             .take()
@@ -244,7 +237,6 @@ impl ManagedProcess {
         let stderr = child.stderr.take();
         let stderr_buffer = Arc::new(Mutex::new(StderrRingBuffer::default()));
         let debug_log_file = spec.debug_log_path.as_deref().and_then(open_debug_log_file);
-
         let stderr_task = stderr
             .map(|stream| spawn_stderr_reader(stream, Arc::clone(&stderr_buffer), debug_log_file));
 
@@ -273,7 +265,6 @@ impl ManagedProcess {
             if let Some(job) = self.windows_job.lock().as_ref() {
                 return Some(ProcessTracker::from_windows_job(job.process_tree()));
             }
-
             self.pid
                 .map(|pid| ProcessTracker::from_pid_and_group(Some(pid), None))
         }
@@ -298,7 +289,6 @@ impl ManagedProcess {
     /// Non-blocking check returning the child's exit status if it has already terminated.
     pub fn try_exit_status(&self) -> Option<ExitStatus> {
         let mut guard = self.child.lock();
-
         guard
             .as_mut()
             .and_then(|child| child.try_wait().ok().flatten())
@@ -313,7 +303,6 @@ impl ManagedProcess {
         if let Ok(Some(_)) = child.try_wait() {
             self.close_windows_job();
             self.finish_stderr_task().await;
-
             return;
         }
 
@@ -324,9 +313,7 @@ impl ManagedProcess {
             }
 
             self.close_windows_job();
-
             let _ = child.start_kill();
-
             self.finish_stderr_task().await;
 
             return;
@@ -348,7 +335,6 @@ impl ManagedProcess {
             // Closing the Windows Job Object first terminates the child and every descendant
             // process immediately via `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
             self.close_windows_job();
-
             let _ = child.kill().await;
             let _ = child.wait().await;
         } else {
@@ -406,7 +392,6 @@ fn open_debug_log_file(path: &Path) -> Option<File> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-
     OpenOptions::new().create(true).append(true).open(path).ok()
 }
 
@@ -443,11 +428,9 @@ fn spawn_stderr_reader(
                 Ok(0) | Err(_) => break,
                 Ok(_) => {
                     let trimmed = line.trim_end_matches(['\r', '\n']).to_string();
-
                     if let Some(tx) = &debug_tx {
                         let _ = tx.try_send(trimmed.clone());
                     }
-
                     buffer.lock().push_line(trimmed);
                 }
             }
@@ -528,9 +511,7 @@ mod spawn_validation_tests {
         };
 
         assert_eq!(err.code(), DomainErrorCode::NotFound);
-
         let message = err.user_message();
-
         assert!(
             message.contains("Working directory does not exist"),
             "unexpected error: {message}"
@@ -545,7 +526,6 @@ mod spawn_validation_tests {
     async fn spawn_reports_file_passed_as_working_directory() {
         let temp = TempDir::new().expect("temp dir");
         let file_path = temp.path().join("not-a-dir.txt");
-
         fs::write(&file_path, "hello").expect("write file");
 
         let err =
@@ -556,9 +536,7 @@ mod spawn_validation_tests {
             };
 
         assert_eq!(err.code(), DomainErrorCode::InvalidRequest);
-
         let message = err.user_message();
-
         assert!(
             message.contains("Working directory is not a directory"),
             "unexpected error: {message}"
@@ -583,9 +561,7 @@ mod spawn_validation_tests {
         };
 
         assert_eq!(err.code(), DomainErrorCode::NotFound);
-
         let message = err.user_message();
-
         assert!(
             message.contains("could not be found"),
             "unexpected error: {message}"
@@ -601,12 +577,9 @@ mod spawn_validation_tests {
     async fn spawn_reports_missing_script_interpreter_distinct_from_missing_executable() {
         let temp = TempDir::new().expect("temp dir");
         let script = temp.path().join("broken-shebang.sh");
-
         fs::write(&script, "#!/nonexistent/nmd-missing-interpreter\necho hi\n")
             .expect("write script");
-
         let mut perms = fs::metadata(&script).expect("metadata").permissions();
-
         perms.set_mode(0o755);
 
         fs::set_permissions(&script, perms).expect("chmod");
@@ -620,9 +593,7 @@ mod spawn_validation_tests {
         };
 
         assert_eq!(err.code(), DomainErrorCode::Internal);
-
         let message = err.user_message();
-
         assert!(
             message.contains("missing interpreter or runtime dependency"),
             "unexpected error: {message}"
@@ -666,7 +637,6 @@ mod tests {
 
         // SAFETY: `GetConsoleWindow` takes no pointers and returns null under `CREATE_NO_WINDOW`.
         let hwnd = unsafe { GetConsoleWindow() };
-
         println!("{CONSOLE_PROBE_PREFIX}{}", hwnd as usize);
     }
 
@@ -692,7 +662,6 @@ mod tests {
             .stderr(Stdio::null())
             .spawn()
             .expect("spawn grandchild sleeper");
-
         println!("{GRANDCHILD_PID_PREFIX}{}", grandchild.id());
 
         // Block on the grandchild until the parent closes the ManagedProcess job object.
@@ -705,16 +674,13 @@ mod tests {
         if env::var_os(TREE_GRANDCHILD_ENV).is_none() {
             return;
         }
-
         thread::sleep(Duration::from_secs(30));
     }
 
     #[tokio::test]
     async fn managed_process_spawns_without_console_window_on_windows() {
         let current_exe = env::current_exe().expect("resolve test executable");
-
         let mut child_env = BTreeMap::new();
-
         child_env.insert(CONSOLE_PROBE_ENV.to_string(), "1".to_string());
 
         let (process, _stdin, stdout) = ManagedProcess::spawn(&ProcessLaunchSpec {
@@ -731,14 +697,12 @@ mod tests {
             debug_log_path: None,
         })
         .expect("spawn console window probe");
-
         let mut lines = BufReader::new(stdout).lines();
         let mut observed_hwnd = None;
 
         while let Ok(Ok(Some(line))) = timeout(Duration::from_secs(5), lines.next_line()).await {
             if let Some(raw_hwnd) = line.strip_prefix(CONSOLE_PROBE_PREFIX) {
                 observed_hwnd = raw_hwnd.trim().parse::<usize>().ok();
-
                 break;
             }
         }
@@ -755,9 +719,7 @@ mod tests {
     #[tokio::test]
     async fn managed_process_windows_job_cleans_up_descendant_process_tree() {
         let current_exe = env::current_exe().expect("resolve test executable");
-
         let mut child_env = BTreeMap::new();
-
         child_env.insert(TREE_PARENT_ENV.to_string(), "1".to_string());
 
         let (process, _stdin, stdout) = ManagedProcess::spawn(&ProcessLaunchSpec {
@@ -774,14 +736,12 @@ mod tests {
             debug_log_path: None,
         })
         .expect("spawn job tree parent probe");
-
         let mut lines = BufReader::new(stdout).lines();
         let mut grandchild_pid = None;
 
         while let Ok(Ok(Some(line))) = timeout(Duration::from_secs(5), lines.next_line()).await {
             if let Some(raw_pid) = line.strip_prefix(GRANDCHILD_PID_PREFIX) {
                 grandchild_pid = raw_pid.trim().parse::<u32>().ok();
-
                 break;
             }
         }
@@ -804,11 +764,9 @@ mod tests {
 
         let in_job = {
             let job_guard = process.windows_job.lock();
-
             let job = job_guard
                 .as_ref()
                 .expect("ManagedProcess should own a Windows Job Object");
-
             unsafe { job.contains_process(grandchild_handle) }
                 .expect("IsProcessInJob call should succeed")
         };
@@ -820,7 +778,6 @@ mod tests {
 
         // Terminating with a short grace closes the Job Object and must kill the grandchild too.
         process.terminate(Duration::from_millis(50)).await;
-
         let wait_result = unsafe { WaitForSingleObject(grandchild_handle, 5_000) };
 
         unsafe {
@@ -840,9 +797,7 @@ mod tests {
         use std::task::{Context as TaskContext, Poll, Waker};
 
         let current_exe = env::current_exe().expect("resolve current test executable");
-
         let mut child_env = BTreeMap::new();
-
         child_env.insert(TREE_GRANDCHILD_ENV.to_string(), "1".to_string());
 
         let (process, _stdin, _stdout) = ManagedProcess::spawn(&ProcessLaunchSpec {
@@ -859,7 +814,6 @@ mod tests {
             debug_log_path: None,
         })
         .expect("spawn sleeper child");
-
         let pid = process.pid().expect("child pid");
 
         let child_handle = unsafe {
@@ -876,9 +830,7 @@ mod tests {
         thread::spawn(move || {
             let fut = pin!(process.terminate(DEFAULT_TERMINATE_GRACE));
             let waker = Waker::noop();
-
             let mut task_cx = TaskContext::from_waker(waker);
-
             assert!(
                 matches!(fut.poll(&mut task_cx), Poll::Ready(())),
                 "fallback terminate without a Tokio reactor must complete synchronously"

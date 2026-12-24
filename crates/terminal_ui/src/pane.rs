@@ -56,11 +56,9 @@ use crate::{
 pub fn create_wake_hook() -> (WakeHook, WakeSignal, WakeReceiver) {
     let (signal, receiver) = wake_channel();
     let hook_signal = signal.clone();
-
     let hook: WakeHook = Arc::new(move || {
         hook_signal.signal();
     });
-
     (hook, signal, receiver)
 }
 
@@ -202,18 +200,14 @@ impl TerminalPane {
     ) -> Self {
         let focus_handle = cx.focus_handle();
         let release_queue: ReleaseQueue = Rc::new(RefCell::new(ImageReleases::default()));
-
         let render_state = Rc::new(RefCell::new(TerminalRenderState::new(Rc::clone(
             &release_queue,
         ))));
-
         let generations = Rc::new(RefCell::new(GenerationStore::new(Rc::clone(
             &release_queue,
         ))));
-
         let alignment = alignment_for_prompt(config.prompt_position);
         let list_state = ListState::new(1, alignment, px(120.0));
-
         list_state.set_follow_mode(FollowMode::Tail);
         list_state.set_smooth_wheel_enabled(true);
 
@@ -232,7 +226,6 @@ impl TerminalPane {
             TextInputEvent::Changed(value) => {
                 this.controller.set_find_query(value.to_string());
                 this.schedule_find_refresh(false, cx);
-
                 cx.notify();
             }
             TextInputEvent::Submit(_) => {
@@ -240,13 +233,10 @@ impl TerminalPane {
             }
             TextInputEvent::Escape => {
                 this.close_find_state();
-
                 cx.notify();
             }
         });
-
         subscriptions.push(find_sub);
-
         let mut tasks = Vec::new();
 
         // Pump host/lifecycle/image events from the `Termio` actor onto the GPUI foreground thread,
@@ -270,9 +260,7 @@ impl TerminalPane {
                 }
             }
         });
-
         tasks.push(event_task);
-
         let wake_signal_for_pane = wake.as_ref().map(|(signal, _)| signal.clone());
 
         if let Some((_wake_signal, mut wake_rx)) = wake {
@@ -282,7 +270,6 @@ impl TerminalPane {
                         if this.controller.find.open && !this.controller.find.query.is_empty() {
                             this.controller.mark_find_dirty();
                         }
-
                         this.notify_if_visible(cx);
                     });
 
@@ -291,7 +278,6 @@ impl TerminalPane {
                     }
                 }
             });
-
             tasks.push(wake_task);
         }
 
@@ -353,7 +339,6 @@ impl TerminalPane {
     pub fn estimated_ui_memory_bytes(&self) -> TerminalPaneMemoryStats {
         let (history_ui, block_ui) = self.render_state.borrow().estimated_memory_bytes();
         let live_images = self.generations.borrow().estimated_bytes();
-
         TerminalPaneMemoryStats {
             history_ui_bytes: history_ui.saturating_add(live_images),
             block_ui_bytes: block_ui,
@@ -370,7 +355,6 @@ impl TerminalPane {
 
     pub fn cursor_ime_bounds(&self) -> Option<Bounds<Pixels>> {
         let frame = self.session.latest_frame();
-
         self.render_state.borrow().hit_map.cursor_bounds(&frame)
     }
 
@@ -378,17 +362,14 @@ impl TerminalPane {
         if self.config == config {
             return;
         }
-
         if self.config.command_blocks != config.command_blocks {
             self.session.set_command_blocks(config.command_blocks);
         }
-
         if self.config.cursor_shape != config.cursor_shape {
             self.session.set_cursor_shape(config.cursor_shape);
         }
 
         self.config = config;
-
         self.notify_if_visible(cx);
     }
 
@@ -399,9 +380,7 @@ impl TerminalPane {
 
         self.session.set_palette(theme.palette);
         self.render_state.borrow_mut().invalidate_theme();
-
         self.theme = theme;
-
         self.notify_if_visible(cx);
     }
 
@@ -411,25 +390,19 @@ impl TerminalPane {
         }
 
         let placeholder = labels.find_placeholder.clone();
-
         self.find_input.update(cx, |input, cx| {
             input.set_placeholder(placeholder, cx);
         });
-
         self.labels = labels;
-
         self.notify_if_visible(cx);
     }
 
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.visible != visible {
             self.visible = visible;
-
             self.session.set_visible(visible);
-
             if visible && self.dirty_while_hidden {
                 self.dirty_while_hidden = false;
-
                 cx.notify();
             }
         }
@@ -456,11 +429,9 @@ impl TerminalPane {
     pub fn extract_selected_text(&self) -> Option<String> {
         let range = self.controller.selection?;
         let frame = self.session.latest_frame();
-
         let text = with_selection_surface!(self, &frame, |surface| {
             extract_selected_text(surface, range)
         });
-
         (!text.is_empty()).then_some(text)
     }
 
@@ -484,7 +455,6 @@ impl TerminalPane {
         ) == ViewportMode::BlockList
         {
             let frozen_rows: usize = blocks.entries().iter().map(|e| e.rows).sum();
-
             if start.line < frozen_rows {
                 return true;
             }
@@ -508,7 +478,6 @@ impl TerminalPane {
         let text = if is_block_list {
             let frozen_lines: usize = blocks.entries().iter().map(|entry| entry.rows).sum();
             let surface = LiveBlockSurface::new(frame, frozen_lines);
-
             extract_selected_text(&surface, range)
         } else {
             extract_selected_text(frame, range)
@@ -529,7 +498,6 @@ impl TerminalPane {
         cx: &mut Context<Self>,
     ) {
         self.selection_expand_seq = self.selection_expand_seq.wrapping_add(1);
-
         let seq = self.selection_expand_seq;
         let reader = self.session.block_reader().clone();
 
@@ -597,7 +565,6 @@ impl TerminalPane {
                             ) == ViewportMode::BlockList
                             {
                                 let surface = UnifiedSurface::new(&blocks, &reader, &frame);
-
                                 extract_selected_text(&surface, range)
                             } else {
                                 extract_selected_text(frame.as_ref(), range)
@@ -620,7 +587,6 @@ impl TerminalPane {
             // cannot make this synchronous branch acquire a frozen `BlockRef`.
             if let Some(text) = self.extract_live_selected_text(range, &frame, &blocks) {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
-
                 return true;
             }
         }
@@ -632,7 +598,6 @@ impl TerminalPane {
         if frame.rows_data.is_empty() {
             return false;
         }
-
         if frame.rows_data.len() > ASYNC_COPY_ROW_THRESHOLD {
             cx.spawn(async move |_weak, cx| {
                 let text = cx.background_spawn(async move { frame.plain_text() }).await;
@@ -663,18 +628,15 @@ impl TerminalPane {
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
-
         let Some(text) = item.text() else {
             return;
         };
-
         if text.is_empty() {
             return;
         }
 
         let had_selection = self.controller.selection.is_some();
         let scrolled = self.scroll_to_bottom_if_needed();
-
         self.controller.clear_selection();
         self.session.paste_text(text, true, true);
 
@@ -685,9 +647,7 @@ impl TerminalPane {
 
     pub fn clear_terminal(&mut self, cx: &mut Context<Self>) {
         self.controller.clear_selection();
-
         self.controller.active_block_id = None;
-
         self.controller.search_cache.clear();
 
         if let Some(cache) = self.search_cache.as_mut() {
@@ -703,34 +663,27 @@ impl TerminalPane {
         self.pending_block_click = None;
         self.link_probe_seq = self.link_probe_seq.wrapping_add(1);
         self.link_probe_task = None;
-
         self.link_path_cache.clear();
 
         {
             let mut state = self.render_state.borrow_mut();
-
             state.frozen_images.clear();
             state.frozen_rows.clear();
             state.frozen_block_cols.clear();
-
             state.frozen_fetch_epoch = state.frozen_fetch_epoch.wrapping_add(1);
-
             state.in_flight_frozen_rows.clear();
             state.in_flight_frozen_images.clear();
             state.pending_frozen_row_fetches.clear();
             state.pending_frozen_image_fetches.clear();
             state.live_scrollback_rows.clear();
-
             state.last_live_scrollback_request = None;
         }
 
         self.kitty_delta_seq = self.kitty_delta_seq.wrapping_add(1);
-
         self.kitty_latest_seq.clear();
 
         self.session.clear();
         self.list_state.scroll_to_end();
-
         cx.emit(TerminalPaneEvent::ClearRequested);
         cx.notify();
     }
@@ -746,7 +699,6 @@ impl TerminalPane {
         ) == ViewportMode::BlockList
         {
             let frozen_lines: usize = blocks.entries().iter().map(|entry| entry.rows).sum();
-
             frozen_lines + frame.live_block_row_count()
         } else {
             frame.rows_data.len()
@@ -754,28 +706,22 @@ impl TerminalPane {
 
         self.controller
             .select_all_lines(total_lines, frame.cols.saturating_sub(1));
-
         cx.notify();
     }
 
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.controller.open_find();
         self.schedule_find_refresh(false, cx);
-
         let input_focus = self.find_input.read(cx).focus_handle(cx);
-
         window.focus(&input_focus, cx);
-
         self.find_input.update(cx, |input, cx| {
             input.select_all_text(window, cx);
         });
-
         cx.notify();
     }
 
     fn close_find_state(&mut self) {
         self.controller.close_find();
-
         self.find_search_seq = self.find_search_seq.wrapping_add(1);
         self.find_debounce_task = None;
         self.find_reschedule_needed = false;
@@ -784,16 +730,13 @@ impl TerminalPane {
     pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_find_state();
         window.focus(&self.focus_handle, cx);
-
         cx.notify();
     }
 
     pub fn set_find_query(&mut self, query: impl Into<String>, cx: &mut Context<Self>) {
         let query = query.into();
-
         self.controller.open_find();
         self.controller.set_find_query(query.clone());
-
         self.find_input.update(cx, |input, cx| {
             input.set_value(&query, cx);
         });
@@ -808,7 +751,6 @@ impl TerminalPane {
     pub(crate) fn toggle_find_case(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.controller.toggle_find_case();
         self.schedule_find_refresh(false, cx);
-
         cx.notify();
     }
 
@@ -816,10 +758,8 @@ impl TerminalPane {
         if self.controller.find.dirty {
             self.schedule_find_refresh(false, cx);
         }
-
         if let Some(matched) = self.controller.find_next() {
             self.reveal_search_match(matched);
-
             cx.notify();
         }
     }
@@ -828,10 +768,8 @@ impl TerminalPane {
         if self.controller.find.dirty {
             self.schedule_find_refresh(false, cx);
         }
-
         if let Some(matched) = self.controller.find_prev() {
             self.reveal_search_match(matched);
-
             cx.notify();
         }
     }
@@ -845,12 +783,10 @@ impl TerminalPane {
 
         let current_top = self.list_state.logical_scroll_top().item_ix;
         let target = current_top.saturating_sub(1).min(count - 1);
-
         self.list_state.scroll_to(ListOffset {
             item_ix: target,
             offset_in_item: px(0.0),
         });
-
         cx.notify();
     }
 
@@ -903,7 +839,6 @@ impl TerminalPane {
                     let output = cx
                         .background_spawn(async move {
                             let block_ref = reader.acquire(handle)?;
-
                             block_ref.format_plain().ok()
                         })
                         .await;
@@ -919,14 +854,10 @@ impl TerminalPane {
             BlockPillAction::Rerun => {
                 if let Some(cmd) = entry.meta.command {
                     let mut payload = cmd.into_bytes();
-
                     payload.push(b'\r');
-
                     self.controller.active_block_id = None;
-
                     self.scroll_to_bottom();
                     self.session.send_input(payload);
-
                     cx.notify();
                 }
             }
@@ -989,7 +920,6 @@ impl TerminalPane {
                         ) == ViewportMode::BlockList
                         {
                             let surface = UnifiedSurface::new(&blocks, &reader, &frame);
-
                             extract_selected_text(&surface, range)
                         } else {
                             extract_selected_text(frame.as_ref(), range)
@@ -1041,7 +971,6 @@ impl TerminalPane {
                 if self.wake_signal.is_some() {
                     return;
                 }
-
                 if self.controller.find.open && !self.controller.find.query.is_empty() {
                     self.controller.mark_find_dirty();
                 }
@@ -1053,7 +982,6 @@ impl TerminalPane {
             }
             TerminalEvent::CwdChanged(cwd) => {
                 self.last_cwd = Some(cwd.clone());
-
                 cx.emit(TerminalPaneEvent::CwdChanged(cwd));
             }
             TerminalEvent::BusyChanged(busy) => {
@@ -1073,12 +1001,10 @@ impl TerminalPane {
             }
             TerminalEvent::AltScreenChanged(_) => {
                 self.controller.clear_selection();
-
                 self.controller.hovered_link = None;
                 self.controller.last_link_probe = None;
                 self.controller.active_block_id = None;
                 self.pending_block_click = None;
-
                 self.notify_if_visible(cx);
             }
             TerminalEvent::PromptBoundaryTrusted(_) => {}
@@ -1102,15 +1028,12 @@ impl TerminalPane {
 
                 {
                     let mut state = self.render_state.borrow_mut();
-
                     state.live_scrollback_rows.clear();
-
                     state.last_live_scrollback_request = None;
                 }
 
                 let needs_prune = {
                     let state = self.render_state.borrow();
-
                     !state.frozen_images.is_empty() || !state.frozen_rows.is_empty()
                 };
 
@@ -1124,18 +1047,14 @@ impl TerminalPane {
                         .collect();
 
                     let mut state = self.render_state.borrow_mut();
-
                     state.frozen_images.retain_blocks(&live_ids);
                     state.frozen_rows.retain_blocks(&live_ids);
-
                     state
                         .frozen_block_cols
                         .retain(|(block_id, _), _| live_ids.contains(block_id));
-
                     state
                         .in_flight_frozen_rows
                         .retain(|(block_id, ..), _| live_ids.contains(block_id));
-
                     state
                         .in_flight_frozen_images
                         .retain(|(block_id, ..)| live_ids.contains(block_id));
@@ -1149,7 +1068,6 @@ impl TerminalPane {
             }
             TerminalEvent::ImageDelta(delta) => {
                 self.kitty_delta_seq = self.kitty_delta_seq.wrapping_add(1);
-
                 let seq = self.kitty_delta_seq;
 
                 for &(id, _) in &delta.added {
@@ -1179,7 +1097,6 @@ impl TerminalPane {
                 }
 
                 self.kitty_inflight_decodes += 1;
-
                 let added = delta.added;
 
                 cx.spawn(async move |weak, cx| {
@@ -1189,7 +1106,6 @@ impl TerminalPane {
 
                     let _ = weak.update(cx, |this, cx| {
                         this.kitty_inflight_decodes = this.kitty_inflight_decodes.saturating_sub(1);
-
                         let mut inserted_any = false;
 
                         {
@@ -1198,7 +1114,6 @@ impl TerminalPane {
                             for item in decoded {
                                 if this.kitty_latest_seq.get(&item.id).copied() == Some(seq) {
                                     store.insert_decoded(item);
-
                                     inserted_any = true;
                                 }
                             }
@@ -1240,7 +1155,6 @@ impl TerminalPane {
             let (row_results, img_results) = cx
                 .background_spawn(async move {
                     let palette = reader.palette();
-
                     let mut decoded_rows: Vec<DecodedFrozenBlockRows> =
                         Vec::with_capacity(row_reqs.len());
 
@@ -1251,12 +1165,10 @@ impl TerminalPane {
 
                         let Some(block_ref) = reader.acquire(req.handle) else {
                             decoded_rows.push((flight_key, 0, Vec::new()));
-
                             continue;
                         };
 
                         let block_cols = block_ref.cols();
-
                         let mut lines = Vec::with_capacity(req.row_range.len());
 
                         for local_row in req.row_range {
@@ -1278,13 +1190,11 @@ impl TerminalPane {
                                     req.default_fg,
                                     req.default_bg,
                                 );
-
                                 lines.push((cache_key, display));
                             }
                         }
 
                         drop(block_ref);
-
                         decoded_rows.push((flight_key, block_cols, lines));
                     }
 
@@ -1297,7 +1207,6 @@ impl TerminalPane {
 
                         let Some(block_ref) = reader.acquire(req.handle) else {
                             decoded_imgs.push((block_id, block_gen, req.image_ids, Vec::new()));
-
                             continue;
                         };
 
@@ -1317,7 +1226,6 @@ impl TerminalPane {
                         }
 
                         drop(block_ref);
-
                         decoded_imgs.push((block_id, block_gen, req.image_ids, decoded));
                     }
 
@@ -1346,7 +1254,6 @@ impl TerminalPane {
 
                         for (cache_key, line) in lines {
                             state.frozen_rows.insert(cache_key, line);
-
                             inserted_any = true;
                         }
                     }
@@ -1360,7 +1267,6 @@ impl TerminalPane {
 
                         for item in decoded {
                             state.frozen_images.insert_decoded(block_id, item);
-
                             inserted_any = true;
                         }
                     }
@@ -1383,9 +1289,7 @@ impl TerminalPane {
             self.find_search_seq = self.find_search_seq.wrapping_add(1);
             self.find_debounce_task = None;
             self.find_reschedule_needed = false;
-
             self.controller.find.matches.clear();
-
             self.controller.find.match_index = Arc::default();
             self.controller.find.active_index = None;
             self.controller.find.dirty = false;
@@ -1401,7 +1305,6 @@ impl TerminalPane {
             if self.search_cache.is_none() {
                 self.find_reschedule_needed = true;
                 self.find_reschedule_debounced = true;
-
                 return;
             }
 
@@ -1410,7 +1313,6 @@ impl TerminalPane {
 
                 let _ = weak.update(cx, |this, cx| {
                     this.find_debounce_task = None;
-
                     if this.controller.find.open && this.controller.find.dirty {
                         this.launch_find_worker(cx);
                     }
@@ -1421,7 +1323,6 @@ impl TerminalPane {
         }
 
         self.find_debounce_task = None;
-
         self.launch_find_worker(cx);
     }
 
@@ -1429,17 +1330,14 @@ impl TerminalPane {
         if !self.controller.find.open || self.controller.find.query.is_empty() {
             return;
         }
-
         let Some(mut cache) = self.search_cache.take() else {
             self.find_reschedule_needed = true;
             self.find_reschedule_debounced = false;
-
             return;
         };
 
         self.find_search_seq = self.find_search_seq.wrapping_add(1);
         self.controller.find.dirty = false;
-
         let seq = self.find_search_seq;
         let query = self.controller.find.query.clone();
         let options = self.controller.find.options;
@@ -1452,7 +1350,6 @@ impl TerminalPane {
                 .background_spawn(async move {
                     let matches = cache.search(&query, options, &blocks, &reader, &frame);
                     let index = Arc::new(build_search_match_index(&matches));
-
                     (cache, matches, index)
                 })
                 .await;
@@ -1460,7 +1357,6 @@ impl TerminalPane {
             let _ = weak.update(cx, |this, cx| {
                 if this.find_clear_cache_pending {
                     cache.clear();
-
                     this.find_clear_cache_pending = false;
                 }
 
@@ -1473,10 +1369,8 @@ impl TerminalPane {
 
                 if this.find_reschedule_needed {
                     let debounced = this.find_reschedule_debounced;
-
                     this.find_reschedule_needed = false;
                     this.find_reschedule_debounced = false;
-
                     if this.controller.find.open && !this.controller.find.query.is_empty() {
                         this.schedule_find_refresh(debounced, cx);
                     }
@@ -1497,7 +1391,6 @@ impl TerminalPane {
                     .position(|entry| entry.handle.id() == block_id)
                 {
                     let cell_h = self.render_state.borrow().last_cell.height_px;
-
                     self.list_state.scroll_to(ListOffset {
                         item_ix: ix,
                         offset_in_item: px(row as f32 * cell_h),
@@ -1511,7 +1404,6 @@ impl TerminalPane {
                 if scrollback > 0 && row < scrollback {
                     let live_ix = self.session.block_snapshot().entries().len();
                     let cell_h = self.render_state.borrow().last_cell.height_px;
-
                     self.list_state.scroll_to(ListOffset {
                         item_ix: live_ix,
                         offset_in_item: px(row as f32 * cell_h),
@@ -1534,7 +1426,6 @@ impl TerminalPane {
             || {
                 let frame = self.session.latest_frame();
                 let max_off = frame.scrollbar.total.saturating_sub(frame.scrollbar.len);
-
                 frame.scrollbar.offset < max_off
             };
 
@@ -1545,14 +1436,11 @@ impl TerminalPane {
 
     fn handle_blur(&mut self, cx: &mut Context<Self>) {
         let was_focused = self.focused;
-
         self.focused = false;
-
         self.controller.clear_pressed_keys();
 
         if was_focused {
             self.session.send_focus(false);
-
             cx.notify();
         }
     }
@@ -1581,9 +1469,7 @@ impl TerminalPane {
         let focus_sub = cx.on_focus(&self.focus_handle, window, |this, _window, cx| {
             if !this.focused {
                 this.focused = true;
-
                 this.session.send_focus(true);
-
                 cx.notify();
             }
         });
@@ -1591,7 +1477,6 @@ impl TerminalPane {
         let blur_sub = cx.on_blur(&self.focus_handle, window, |this, _window, cx| {
             this.handle_blur(cx);
         });
-
         self._subscriptions.push(focus_sub);
         self._subscriptions.push(blur_sub);
     }
@@ -1601,7 +1486,6 @@ impl TerminalPane {
 
         if self.last_alignment != desired_alignment {
             self.last_alignment = desired_alignment;
-
             self.list_state.set_alignment(desired_alignment);
         }
 
@@ -1624,9 +1508,7 @@ impl TerminalPane {
         if self.context_menu.is_some() {
             if event.keystroke.key.eq_ignore_ascii_case("escape") {
                 self.context_menu = None;
-
                 cx.stop_propagation();
-
                 cx.notify();
             }
 
@@ -1654,9 +1536,7 @@ impl TerminalPane {
                 self.copy_selection_or_screen(cx);
                 self.controller.clear_selection();
                 cx.stop_propagation();
-
                 cx.notify();
-
                 return;
             }
             KeyGuardDecision::EncodeToPty => {}
@@ -1701,7 +1581,6 @@ impl TerminalPane {
         };
 
         let had_selection = self.controller.selection.is_some();
-
         self.controller.record_key_press(key);
         self.controller.clear_selection();
         self.scroll_to_bottom();
@@ -1741,7 +1620,6 @@ impl TerminalPane {
             unshifted_codepoint: unshifted_codepoint(&event.keystroke.key),
             composing: false,
         };
-
         self.session.send_key(key_input, self.option_as_alt(cx));
     }
 
@@ -1752,7 +1630,6 @@ impl TerminalPane {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
-
         let dismissed_menu = self.context_menu.take().is_some();
 
         if dismissed_menu {
@@ -1760,7 +1637,6 @@ impl TerminalPane {
         }
 
         self.pending_block_click = None;
-
         let frame = self.session.latest_frame();
 
         if event.button == GpuiMouseButton::Right {
@@ -1817,7 +1693,6 @@ impl TerminalPane {
 
             return;
         }
-
         if event.button != GpuiMouseButton::Left {
             return;
         }
@@ -1828,7 +1703,6 @@ impl TerminalPane {
         {
             return;
         }
-
         if PaneController::should_report_mouse(frame.modes, event.modifiers.shift)
             && self.send_live_mouse_event(
                 MouseAction::Press,
@@ -1848,7 +1722,6 @@ impl TerminalPane {
                 .hit_map
                 .hovered_block(event.position)
                 .and_then(|c| c.block_id);
-
             self.pending_block_click = Some(clicked_block);
         }
 
@@ -1863,7 +1736,6 @@ impl TerminalPane {
 
             if event.click_count <= 1 {
                 self.selection_expand_seq = self.selection_expand_seq.wrapping_add(1);
-
                 self.controller
                     .start_simple_selection(hit.point, event.modifiers.alt);
             } else {
@@ -1946,7 +1818,6 @@ impl TerminalPane {
 
         if self.controller.drag.active {
             let prev_selection = self.controller.selection;
-
             let mut scrolled = false;
 
             let hit = self
@@ -2001,7 +1872,6 @@ impl TerminalPane {
 
                         if is_block_list {
                             let surface = LiveBlockSurface::new(&frame, frozen_lines);
-
                             self.controller.update_selection_drag(&surface, hit.point);
                         } else {
                             self.controller
@@ -2014,7 +1884,6 @@ impl TerminalPane {
             // Edge auto-scroll while dragging outside the viewport bounds.
             let auto_scroll_ctx = {
                 let state = self.render_state.borrow();
-
                 state
                     .hit_map
                     .pane_bounds
@@ -2078,7 +1947,6 @@ impl TerminalPane {
                 .borrow()
                 .hit_map
                 .hit_test(event.position, false);
-
             let probe = hit.map(|h| (h.point, h.block_id, frame.revision));
 
             if probe != self.controller.last_link_probe {
@@ -2104,7 +1972,6 @@ impl TerminalPane {
                     } else {
                         self.link_probe_seq = self.link_probe_seq.wrapping_add(1);
                         self.link_probe_task = None;
-
                         if self.controller.hovered_link.take().is_some() {
                             changed = true;
                         }
@@ -2115,7 +1982,6 @@ impl TerminalPane {
             self.controller.last_link_probe = None;
             self.link_probe_seq = self.link_probe_seq.wrapping_add(1);
             self.link_probe_task = None;
-
             if self.controller.hovered_link.take().is_some() {
                 changed = true;
             }
@@ -2150,7 +2016,6 @@ impl TerminalPane {
 
         if self.controller.drag.active {
             self.controller.finish_selection_drag();
-
             if self.controller.active_block_id.is_some() {
                 should_notify = true;
             }
@@ -2187,7 +2052,6 @@ impl TerminalPane {
 
         let (mode, cell) = {
             let state = self.render_state.borrow();
-
             (state.hit_map.mode, state.last_cell)
         };
 
@@ -2227,7 +2091,6 @@ impl TerminalPane {
                 for ev in events {
                     self.session.send_mouse(ev);
                 }
-
                 cx.stop_propagation();
             }
             WheelOutcome::AltScreenArrows(bytes) => {
@@ -2298,7 +2161,6 @@ impl TerminalPane {
             if stored_at.elapsed() <= LINK_PATH_CACHE_TTL {
                 return Some(resolved.clone());
             }
-
             self.link_path_cache.remove(&key);
         }
 
@@ -2313,7 +2175,6 @@ impl TerminalPane {
     ) {
         if self.link_path_cache.len() >= LINK_PATH_CACHE_CAPACITY {
             let now = Instant::now();
-
             self.link_path_cache.retain(|_, (stored_at, _)| {
                 now.saturating_duration_since(*stored_at) <= LINK_PATH_CACHE_TTL
             });
@@ -2356,7 +2217,6 @@ impl TerminalPane {
             .into_iter()
             .filter_map(|seg| {
                 let line = anchor_line.checked_add_signed(seg.delta as isize)?;
-
                 Some((line, seg.col as u16, seg.cols as u16))
             })
             .collect()
@@ -2402,7 +2262,6 @@ impl TerminalPane {
 
         let resolved = resolve_link(hit.point.col as usize, workspace_root, |delta| {
             let slot = usize::try_from(delta + LINK_WRAP_WINDOW).ok()?;
-
             window_rows.get(slot)?.clone()
         })?;
 
@@ -2422,7 +2281,6 @@ impl TerminalPane {
     ) -> bool {
         self.link_probe_seq = self.link_probe_seq.wrapping_add(1);
         self.link_probe_task = None;
-
         let seq = self.link_probe_seq;
         let workspace_root = self.config.workspace_root.clone();
 
@@ -2452,7 +2310,6 @@ impl TerminalPane {
 
                     if this.controller.hovered_link != next_link {
                         this.controller.hovered_link = next_link;
-
                         cx.notify();
                     }
                 });
@@ -2504,7 +2361,6 @@ impl TerminalPane {
                             }
 
                             this.link_probe_task = None;
-
                             let next_link = resolved.map(|path| HoveredLink {
                                 target: LinkTarget::WorkspaceFile { path, line, column },
                                 segments: mapped_segments,
@@ -2512,7 +2368,6 @@ impl TerminalPane {
 
                             if this.controller.hovered_link != next_link {
                                 this.controller.hovered_link = next_link;
-
                                 cx.notify();
                             }
                         });
@@ -2525,7 +2380,6 @@ impl TerminalPane {
 
         if self.controller.hovered_link != next_link {
             self.controller.hovered_link = next_link;
-
             true
         } else {
             false
@@ -2543,10 +2397,8 @@ impl TerminalPane {
         let Some(hit) = self.render_state.borrow().hit_map.hit_test(position, false) else {
             return false;
         };
-
         if let Some(link) = self.hovered_link_covers_hit(hit) {
             cx.emit(TerminalPaneEvent::OpenLink(link.target));
-
             return true;
         }
 
@@ -2584,7 +2436,6 @@ impl TerminalPane {
             None => false,
             Some(LinkCandidate::Url(resolved)) => {
                 cx.emit(TerminalPaneEvent::OpenLink(resolved.target));
-
                 true
             }
             Some(LinkCandidate::FilePath {
@@ -2602,7 +2453,6 @@ impl TerminalPane {
                             line,
                             column,
                         }));
-
                         return true;
                     }
 
@@ -2663,7 +2513,6 @@ impl TerminalPane {
         let payload = escaped.join(" ");
 
         let scrolled = self.scroll_to_bottom_if_needed();
-
         window.focus(&self.focus_handle, cx);
         self.session.paste_text(payload, false, true);
 
@@ -2681,7 +2530,6 @@ impl TerminalPane {
 
         let had_selection = self.controller.selection.is_some();
         let scrolled = self.scroll_to_bottom_if_needed();
-
         self.controller.clear_selection();
 
         self.session.send_key(
@@ -2762,7 +2610,6 @@ impl EntityInputHandler for TerminalPane {
 
         let had_selection = self.controller.selection.is_some();
         let scrolled = self.scroll_to_bottom_if_needed();
-
         self.controller.clear_selection();
         self.session.send_input(new_text.as_bytes().to_vec());
 
@@ -2804,16 +2651,13 @@ impl EntityInputHandler for TerminalPane {
 impl Render for TerminalPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.attach_window_hooks_once(window, cx);
-
         let now_focused = self.focus_handle.is_focused(window);
 
         if now_focused != self.focused {
             self.focused = now_focused;
-
             if !now_focused {
                 self.controller.clear_pressed_keys();
             }
-
             self.session.send_focus(now_focused);
         }
 
@@ -2822,7 +2666,6 @@ impl Render for TerminalPane {
         }
 
         let frame = self.session.latest_frame();
-
         let active_block_id = (!self.controller.drag.active && self.context_menu.is_none())
             .then_some(self.controller.active_block_id)
             .flatten();
@@ -2850,7 +2693,6 @@ impl Render for TerminalPane {
 
             let (catalog, live_rows, list_ops) = if mode == ViewportMode::BlockList {
                 let live_rows = live_rows_for_block_list(&frame);
-
                 let ops = self
                     .block_list_mirror
                     .sync(&blocks, frame.cols, cell_h, live_rows);
@@ -2859,9 +2701,7 @@ impl Render for TerminalPane {
                     Some(existing) if existing.matches(&blocks) => Rc::clone(existing),
                     _ => {
                         let fresh = Rc::new(BlockCatalogSnapshot::from_snapshot(&blocks));
-
                         self.cached_block_catalog = Some(Rc::clone(&fresh));
-
                         fresh
                     }
                 };
@@ -3001,7 +2841,6 @@ impl Render for TerminalPane {
         if let Some(active_id) = active_block_id {
             let chrome_and_top = {
                 let state = self.render_state.borrow();
-
                 let pane_top = state
                     .hit_map
                     .pane_bounds
@@ -3043,7 +2882,6 @@ impl Render for TerminalPane {
             ViewportMode::ClassicGrid => {
                 let session = self.session.clone();
                 let pane_bounds = self.render_state.borrow().hit_map.pane_bounds;
-
                 let following_tail = frame.scrollbar.offset.saturating_add(frame.scrollbar.len)
                     >= frame.scrollbar.total;
 
@@ -3117,15 +2955,12 @@ fn gpui_modifiers_to_terminal(mods: Modifiers) -> TerminalModifiers {
     if mods.shift {
         out.insert(TerminalModifiers::SHIFT);
     }
-
     if mods.control {
         out.insert(TerminalModifiers::CTRL);
     }
-
     if mods.alt {
         out.insert(TerminalModifiers::ALT);
     }
-
     if mods.platform {
         out.insert(TerminalModifiers::SUPER);
     }
@@ -3144,8 +2979,6 @@ fn gpui_button_to_terminal(button: GpuiMouseButton) -> Option<MouseButton> {
 
 fn unshifted_codepoint(key_name: &str) -> Option<char> {
     let mut chars = key_name.chars();
-
     let ch = chars.next()?;
-
     (chars.next().is_none()).then_some(ch)
 }

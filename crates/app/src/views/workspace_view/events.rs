@@ -19,16 +19,13 @@ impl WorkspaceView {
         match event {
             ChatViewEvent::CopyText(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
-
                 let msg = tr!(cx, "chat.copied");
-
                 self.overlays.toast_ok(msg, None, cx);
             }
             ChatViewEvent::QuoteSelection(text) => {
                 let text = text.clone();
                 let composer = self.composer.clone();
                 let overlays = self.overlays.clone();
-
                 let inserted = composer.update(cx, |composer, cx| {
                     composer.insert_quote(text.as_ref(), None, cx)
                 });
@@ -49,7 +46,6 @@ impl WorkspaceView {
                     });
 
                     let msg = tr!(cx, "chat.quoted_to_input");
-
                     overlays.toast_ok(msg, None, cx);
                 }
             }
@@ -59,9 +55,7 @@ impl WorkspaceView {
             ChatViewEvent::AddFileReference(raw_path) => {
                 let Some(workspace) = self.last_slice.active_workspace.clone() else {
                     let msg = tr!(cx, "chat.reference_not_found");
-
                     self.overlays.toast_warn(msg, None, cx);
-
                     return;
                 };
 
@@ -74,15 +68,12 @@ impl WorkspaceView {
                     let Some(file_ref) = resolved else {
                         cx.update(|cx| {
                             let msg = tr!(cx, "chat.reference_not_found");
-
                             overlays.toast_warn(msg, None, cx);
                         });
-
                         return;
                     };
 
                     let rel_path = file_ref.relative_path.clone();
-
                     let win_handle = cx.update(|cx| {
                         cx.active_window()
                             .or_else(|| cx.windows().into_iter().next())
@@ -105,11 +96,9 @@ impl WorkspaceView {
                     cx.update(|cx| {
                         if added {
                             let title = tr!(cx, "chat.added_reference", path = rel_path.as_str());
-
                             overlays.toast_ok(title, None, cx);
                         } else {
                             let msg = tr!(cx, "chat.reference_exists");
-
                             overlays.toast_info(msg, None, cx);
                         }
                     });
@@ -120,17 +109,14 @@ impl WorkspaceView {
             }
             ChatViewEvent::OpenFile(raw_path) => {
                 let resolved = self.resolve_diff_path(raw_path.as_ref());
-
                 cx.open_with_system(&resolved);
             }
             ChatViewEvent::RevealFile(raw_path) => {
                 let resolved = self.resolve_diff_path(raw_path.as_ref());
-
                 cx.reveal_path(&resolved);
             }
             ChatViewEvent::OpenImageLightbox(request) => {
                 let request = request.clone();
-
                 self.overlays.update(cx, |overlays, cx| {
                     overlays.open_image_lightbox(request, cx);
                 });
@@ -140,14 +126,12 @@ impl WorkspaceView {
             }
             ChatViewEvent::OpenMermaidLightbox(request) => {
                 let request = request.clone();
-
                 self.overlays.update(cx, |overlays, cx| {
                     overlays.open_mermaid_lightbox(request, cx);
                 });
             }
             ChatViewEvent::OpenParentChat(parent_chat_id) => {
                 let parent_chat_id = parent_chat_id.clone();
-
                 self.store.update(cx, |store, cx| {
                     store.select_chat(&parent_chat_id, cx);
                 });
@@ -204,7 +188,6 @@ impl WorkspaceView {
             ChatViewEvent::OpenArtifact { path, .. } => {
                 if let Some(raw_path) = path {
                     let resolved = self.resolve_diff_path(raw_path.as_ref());
-
                     cx.open_with_system(&resolved);
                 }
             }
@@ -252,7 +235,6 @@ impl WorkspaceView {
                 let turn = *turn;
                 let preview = preview.clone();
                 let is_latest_turn = *is_latest_turn;
-
                 self.overlays.update(cx, |overlays, cx| {
                     overlays.confirm_fork_turn(chat_id, turn, preview, is_latest_turn, cx);
                 });
@@ -267,7 +249,6 @@ impl WorkspaceView {
                 let turn = *turn;
                 let preview = preview.clone();
                 let capabilities = *capabilities;
-
                 self.overlays.update(cx, |overlays, cx| {
                     overlays.confirm_rewind_turn(chat_id, turn, preview, capabilities, cx);
                 });
@@ -279,7 +260,6 @@ impl WorkspaceView {
                 let bridge = self.store.read(cx).runtime().clone();
                 let target_chat = chat_id.clone();
                 let before = *before_index;
-
                 let pane_weak = self
                     .cached_views
                     .get(&target_chat)
@@ -341,11 +321,9 @@ impl WorkspaceView {
 
                 if query_owned.is_empty() || before == 0 {
                     self.earlier_find_task = None;
-
                     let _ = pane_weak.update(cx, |pane, cx| {
                         pane.set_earlier_find_match_count(&query_owned, case_sensitive, 0, cx);
                     });
-
                     return;
                 }
 
@@ -381,14 +359,11 @@ impl WorkspaceView {
                 before_index,
             } => {
                 self.earlier_find_task = None;
-
                 let reset_previous = self
                     .earlier_find_load_task
                     .as_ref()
                     .is_some_and(|(id, _)| id != chat_id);
-
                 self.cancel_earlier_find_load(reset_previous, cx);
-
                 let bridge = self.store.read(cx).runtime().clone();
                 let target_chat = chat_id.clone();
                 let query_owned = query.clone();
@@ -429,9 +404,7 @@ impl WorkspaceView {
                                 cx,
                             )
                         });
-
                         let prepared = load_fut.await?;
-
                         Ok::<_, anyhow::Error>(Some(prepared))
                     }
                     .await;
@@ -466,7 +439,6 @@ impl WorkspaceView {
                         }
                     });
                 });
-
                 self.earlier_find_load_task = Some((task_chat, task));
             }
             ChatViewEvent::SlotsChanged {
@@ -511,7 +483,6 @@ impl WorkspaceView {
                         if let Some(state) = self.chat_states.get_mut(chat_id) {
                             state.auth_override = None;
                         }
-
                         self.prune_chat_state_if_empty(chat_id);
                     }
 
@@ -548,7 +519,6 @@ impl WorkspaceView {
                         self.status_bar.update(cx, |bar, cx| {
                             bar.set_phase(phase, cx);
                         });
-
                         self.sync_git_branch_polling(cx);
                     }
 
@@ -587,10 +557,8 @@ impl WorkspaceView {
                     && let Some(chat) = self.last_slice.active_chat.as_ref()
                 {
                     let is_live = self.store.read(cx).runtime().is_chat_live(chat_id);
-
                     let next_state =
                         self.build_composer_session_state(chat, is_live, &slots, plan_docked, cx);
-
                     self.composer.update(cx, |composer, cx| {
                         composer.sync_session(next_state, cx);
                     });
@@ -626,7 +594,6 @@ impl WorkspaceView {
                         .cloned()
                     {
                         let sheet = sheet.clone();
-
                         sheet.update(cx, |sheet, cx| {
                             sheet.sync_task(updated_task, cx);
                         });
@@ -638,16 +605,13 @@ impl WorkspaceView {
                         .cached_views
                         .get(chat_id)
                         .is_some_and(|entry| entry.pane.read(cx).is_subagents_docked());
-
                     let chat_width = self.last_slice.chat_width;
-
                     self.sync_running_items_tray(chat_id, &slots, subagents_docked, chat_width, cx);
                 }
             }
             ChatViewEvent::MetricsChanged { chat_id, metrics } => {
                 if self.window_visible && self.active_chat_id.as_ref() == Some(chat_id) {
                     let next = metrics.clone();
-
                     self.status_bar.update(cx, |bar, cx| {
                         bar.set_metrics(next, cx);
                     });
@@ -656,7 +620,6 @@ impl WorkspaceView {
             ChatViewEvent::PlanDockedChanged { chat_id, docked } => {
                 if self.active_chat_id.as_ref() == Some(chat_id) {
                     let next_docked = *docked;
-
                     self.composer.update(cx, |composer, cx| {
                         composer.set_plan_docked(next_docked, cx);
                     });
@@ -668,19 +631,15 @@ impl WorkspaceView {
                 {
                     let (slots, subagents_docked) = {
                         let pane_ref = entry.pane.read(cx);
-
                         (pane_ref.slots().clone(), pane_ref.is_subagents_docked())
                     };
-
                     let chat_width = self.last_slice.chat_width;
-
                     self.sync_running_items_tray(chat_id, &slots, subagents_docked, chat_width, cx);
                 }
             }
             ChatViewEvent::MinimapChanged { chat_id, state } => {
                 if self.active_chat_id.as_ref() == Some(chat_id) {
                     let next_state = state.clone();
-
                     self.minimap.update(cx, |minimap, cx| {
                         minimap.sync_state(next_state, cx);
                     });
@@ -705,7 +664,6 @@ impl WorkspaceView {
                                 .pane
                                 .read(cx)
                                 .paste_command_without_executing(code.as_ref());
-
                             self.schedule_focus_terminal(summary.id, cx);
                         } else {
                             self.terminal_pending_mut(&summary.id).pending_paste =
@@ -714,7 +672,6 @@ impl WorkspaceView {
                     }
                     Err(err) => {
                         let msg = tr!(cx, "terminal.create_failed");
-
                         self.overlays
                             .toast_err(msg, Some(err.to_string().into()), cx);
                     }
@@ -727,7 +684,6 @@ impl WorkspaceView {
         let Some(active_chat_id) = self.active_chat_id.clone() else {
             return;
         };
-
         let Some(pane) = self
             .cached_views
             .get(&active_chat_id)
@@ -739,7 +695,6 @@ impl WorkspaceView {
         match event {
             MinimapEvent::ScrollWheel(delta) => {
                 let delta = *delta;
-
                 pane.update(cx, |pane, cx| {
                     pane.scroll_by_wheel(delta, cx);
                 });
@@ -754,11 +709,9 @@ impl WorkspaceView {
 
                 if let Some(ix) = *row_index {
                     self.minimap_jump_task = None;
-
                     pane.update(cx, |pane, cx| {
                         pane.jump_to_turn_row(*turn_index, ix, cx);
                     });
-
                     return;
                 }
 
@@ -771,7 +724,6 @@ impl WorkspaceView {
                 let target_chat = active_chat_id.clone();
                 let target_item_id = item_id.clone();
                 let pane_weak = pane.downgrade();
-
                 let load_fut =
                     bridge.load_history_through_seq(&target_chat, before_index, target_seq, cx);
 
@@ -811,7 +763,6 @@ impl WorkspaceView {
             ComposerEvent::HeightChanged(next_height) => {
                 if (f32::from(self.composer_height) - f32::from(*next_height)).abs() > 0.5 {
                     self.composer_height = *next_height;
-
                     cx.notify();
                 }
             }
@@ -842,7 +793,6 @@ impl WorkspaceView {
                 let Some(chat_id) = self.active_chat_id.clone() else {
                     return;
                 };
-
                 if self.overlays.read(cx).is_confirm_open() {
                     return;
                 }
@@ -870,7 +820,6 @@ impl WorkspaceView {
                 let Some(chat_id) = self.active_chat_id.clone() else {
                     return;
                 };
-
                 if self.cancel_pending_trust_check(&chat_id, cx) {
                     return;
                 }
@@ -893,9 +842,7 @@ impl WorkspaceView {
                         {
                             let had =
                                 state.auth_override.take().is_some() || state.reconnecting_auth;
-
                             state.reconnecting_auth = false;
-
                             had
                         } else {
                             false
@@ -907,7 +854,6 @@ impl WorkspaceView {
                             self.store.update(cx, |store, cx| {
                                 store.update_chat_phase(&chat_id, ChatPhase::Idle, cx);
                             });
-
                             self.sync_composer_for_active_chat(cx);
                         }
                     }
@@ -924,7 +870,6 @@ impl WorkspaceView {
                 let Some(chat) = self.last_slice.active_chat.clone() else {
                     return;
                 };
-
                 if config_id.eq_ignore_ascii_case("mode")
                     && self.active_chat_effective_phase(&chat, cx).is_working()
                 {
@@ -936,7 +881,6 @@ impl WorkspaceView {
                 if !bridge.is_chat_live(&chat.chat_id) && !self.composer.read(cx).is_live_session()
                 {
                     let current_options = self.composer.read(cx).session_config_options();
-
                     let is_thought_change = is_thought_level_option_id(config_id)
                         || current_options.iter().any(|opt| {
                             opt.id.eq_ignore_ascii_case(config_id) && opt.is_thought_level()
@@ -991,7 +935,6 @@ impl WorkspaceView {
                 let Some(chat) = self.last_slice.active_chat.clone() else {
                     return;
                 };
-
                 if self.active_chat_effective_phase(&chat, cx).is_working() {
                     return;
                 }
@@ -1003,7 +946,6 @@ impl WorkspaceView {
                     bridge.queue_pending_mode(&chat.chat_id, mode_id.clone());
 
                     self.sync_composer_for_active_chat(cx);
-
                     return;
                 }
 
@@ -1192,22 +1134,17 @@ impl WorkspaceView {
             }
             ComposerEvent::CopyAuthCommand(command) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
-
                 let msg = tr!(cx, "auth_required.command_copied");
-
                 self.overlays
                     .toast_ok(msg, Some(SharedString::from(command.clone())), cx);
             }
             ComposerEvent::CopySnippet(snippet) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(snippet.to_string()));
-
                 let msg = tr!(cx, "chat.copied");
-
                 self.overlays.toast_ok(msg, None, cx);
             }
             ComposerEvent::OpenImageLightbox(request) => {
                 let request = request.clone();
-
                 self.overlays.update(cx, |overlays, cx| {
                     overlays.open_image_lightbox(request, cx);
                 });
@@ -1251,14 +1188,11 @@ impl WorkspaceView {
                         self.composer.update(cx, |composer, cx| {
                             composer.clear_draft(window, cx);
                         });
-
                         let focus_handle = self.composer.read(cx).input_focus_handle(cx);
-
                         window.focus(&focus_handle, cx);
                     }
                     Err(err) => {
                         let msg = tr!(cx, "composer.reset_failed");
-
                         self.overlays
                             .toast_err(msg, Some(SharedString::from(err.to_string())), cx);
                     }
@@ -1272,7 +1206,6 @@ impl WorkspaceView {
                 let task = self
                     .store
                     .update(cx, |store, cx| store.fork_chat(&chat_id, cx));
-
                 let window_handle = window.window_handle();
 
                 cx.spawn(async move |this, cx| match task.await {
@@ -1282,9 +1215,7 @@ impl WorkspaceView {
                                 this.composer.update(cx, |composer, cx| {
                                     composer.clear_draft(window, cx);
                                 });
-
                                 let focus_handle = this.composer.read(cx).input_focus_handle(cx);
-
                                 window.focus(&focus_handle, cx);
                             });
                         });
@@ -1292,7 +1223,6 @@ impl WorkspaceView {
                     Err(err) => {
                         let _ = this.update(cx, |this, cx| {
                             let msg = tr!(cx, "composer.fork_failed");
-
                             this.overlays.toast_err(
                                 msg,
                                 Some(SharedString::from(err.to_string())),
@@ -1342,7 +1272,6 @@ impl WorkspaceView {
                 self.composer.update(cx, |composer, cx| {
                     composer.clear_draft(window, cx);
                 });
-
                 let trimmed_prompt = prompt.trim().to_string();
 
                 let reusable_side_id = if *ty == SideCommandType::Side {
@@ -1363,7 +1292,6 @@ impl WorkspaceView {
                     self.store.update(cx, |store, cx| {
                         store.set_right_panel_open(&parent_chat_id, true, cx);
                     });
-
                     self.right_sidebar.update(cx, |panel, cx| {
                         panel.queue_prompt_for_side_chat(side_chat_id, trimmed_prompt, window, cx);
                     });
@@ -1374,7 +1302,6 @@ impl WorkspaceView {
                 let task = self.store.update(cx, |store, cx| {
                     store.create_side_chat(&parent_chat_id, None, cx)
                 });
-
                 let window_handle = window.window_handle();
 
                 cx.spawn(async move |this, cx| match task.await {
@@ -1395,7 +1322,6 @@ impl WorkspaceView {
                     Err(err) => {
                         let _ = this.update(cx, |this, cx| {
                             let msg = tr!(cx, "side_chat.create_failed");
-
                             this.overlays.toast_err(
                                 msg,
                                 Some(SharedString::from(err.to_string())),

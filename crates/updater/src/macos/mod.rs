@@ -26,11 +26,8 @@ impl Updater {
         if testing {
             return Ok(None);
         }
-
         let updater = SparkleUpdater::start(to_sparkle_channel(channel))?;
-
         updater.set_automatic_checks(auto_check);
-
         Ok(Some(Self(updater)))
     }
 
@@ -44,9 +41,7 @@ impl Updater {
         if !self.can_check() {
             return false;
         }
-
         self.0.check_for_updates();
-
         true
     }
 

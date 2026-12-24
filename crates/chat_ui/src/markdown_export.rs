@@ -46,13 +46,11 @@ pub fn sanitize_export_filename(title: &str) -> String {
         if is_invalid || ch.is_whitespace() || ch == '-' {
             if !prev_sep && count < MAX_FILENAME_CHARS {
                 slug.push('-');
-
                 count += 1;
                 prev_sep = true;
             }
         } else if count < MAX_FILENAME_CHARS {
             slug.push(ch);
-
             count += 1;
             prev_sep = false;
         }
@@ -78,7 +76,6 @@ pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptIte
     };
 
     let _ = writeln!(out, "# {title}\n");
-
     let mut wrote_meta = false;
 
     if let Some(ws) = meta
@@ -88,13 +85,11 @@ pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptIte
         .filter(|s| !s.is_empty())
     {
         let _ = writeln!(out, "- **Workspace:** {ws}");
-
         wrote_meta = true;
     }
 
     if let Some(cwd) = meta.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let _ = writeln!(out, "- **Directory:** `{cwd}`");
-
         wrote_meta = true;
     }
 
@@ -105,7 +100,6 @@ pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptIte
         .filter(|s| !s.is_empty())
     {
         let _ = writeln!(out, "- **Provider:** {provider}");
-
         wrote_meta = true;
     }
 
@@ -113,7 +107,6 @@ pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptIte
         && let Some(formatted) = format_utc_timestamp(meta.exported_at_ms)
     {
         let _ = writeln!(out, "- **Exported:** {formatted}");
-
         wrote_meta = true;
     }
 
@@ -134,7 +127,6 @@ pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptIte
             && !matches!(item, TranscriptItem::TurnStatus(_))
         {
             out.push_str("---\n\n");
-
             emitted_assistant_heading_for_turn = None;
         }
 
@@ -143,7 +135,6 @@ pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptIte
                 current_turn = Some(user.turn);
                 emitted_assistant_heading_for_turn = None;
                 wrote_any_item = true;
-
                 out.push_str("## User\n\n");
 
                 if let Some(refs) = user.references.as_ref()
@@ -153,15 +144,12 @@ pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptIte
                         .iter()
                         .map(|entry| format!("`{}`", entry.relative_path))
                         .collect();
-
                     let _ = writeln!(out, "> References: {}\n", formatted_refs.join(", "));
                 }
 
                 if !user.attachments.is_empty() {
                     let count = user.attachments.len();
-
                     let noun = if count == 1 { "image" } else { "images" };
-
                     let _ = writeln!(out, "> Attachments: {count} {noun}\n");
                 }
 
@@ -186,7 +174,6 @@ pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptIte
 
                 current_turn = Some(thought.turn);
                 wrote_any_item = true;
-
                 out.push_str("<details>\n<summary>Thinking</summary>\n\n");
                 out.push_str(body);
                 out.push_str("\n\n</details>\n\n");
@@ -194,7 +181,6 @@ pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptIte
             TranscriptItem::ToolCall(tool) => {
                 current_turn = Some(tool.turn);
                 wrote_any_item = true;
-
                 append_tool_call_markdown(&mut out, tool);
             }
             TranscriptItem::QuestionAnswer(qa) => {
@@ -246,18 +232,14 @@ pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptIte
 
                 if emitted_assistant_heading_for_turn != Some(msg.turn) {
                     out.push_str("## Assistant\n\n");
-
                     emitted_assistant_heading_for_turn = Some(msg.turn);
                 }
-
                 if !body.is_empty() {
                     out.push_str(body);
                     out.push_str("\n\n");
                 }
-
                 if image_count > 0 {
                     let noun = if image_count == 1 { "image" } else { "images" };
-
                     let _ = writeln!(out, "> Generated {image_count} {noun}\n");
                 }
             }
@@ -265,9 +247,7 @@ pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptIte
                 if notice.notice_type == NoticeType::ContextCompacted {
                     current_turn = Some(notice.turn);
                     wrote_any_item = true;
-
                     let _ = writeln!(out, "---\n\n*Conversation compacted*\n\n---\n");
-
                     continue;
                 }
 
@@ -291,13 +271,11 @@ pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptIte
             TranscriptItem::Subagent(sub) => {
                 current_turn = Some(sub.summary.turn);
                 wrote_any_item = true;
-
                 append_subagent_markdown(&mut out, sub);
             }
             TranscriptItem::Artifact(artifact) => {
                 current_turn = Some(artifact.turn);
                 wrote_any_item = true;
-
                 let _ = writeln!(out, "> **Artifact:** {}", artifact.title);
 
                 if let Some(summary) = artifact
@@ -342,7 +320,6 @@ fn append_tool_call_markdown(out: &mut String, tool: &ToolCallItem) {
     };
 
     let escaped_label = escape_html_summary(label);
-
     let _ = writeln!(
         out,
         "<details>\n<summary>Tool: {escaped_label} ({status})</summary>\n"
@@ -357,7 +334,6 @@ fn append_tool_call_markdown(out: &mut String, tool: &ToolCallItem) {
                 None => format!("`{}`", loc.path),
             })
             .collect();
-
         let _ = writeln!(out, "Files: {}\n", paths.join(", "));
     }
 
@@ -389,7 +365,6 @@ fn append_tool_call_markdown(out: &mut String, tool: &ToolCallItem) {
         for diff in diffs {
             let summary = compute_tool_diff_summary(diff);
             let patch = summary.to_unified_patch();
-
             if !patch.trim().is_empty() {
                 append_fenced_block(out, "diff", patch.trim_end());
             }
@@ -403,7 +378,6 @@ fn append_fenced_block(out: &mut String, language: &str, body: &str) {
     let fence = safe_fence(body);
 
     let _ = writeln!(out, "{fence}{language}");
-
     out.push_str(body);
 
     if !body.ends_with('\n') {
@@ -442,11 +416,8 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
-
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
-
     let year = y + i64::from(m <= 2);
-
     (year, m as u32, d as u32)
 }
 
@@ -477,7 +448,6 @@ fn append_subagent_markdown(out: &mut String, sub: &SubagentItem) {
             .filter(|&ts| ts >= summary.started_at_ms)
     {
         let duration_ms = settled.saturating_sub(summary.started_at_ms);
-
         if duration_ms >= 100 {
             meta_parts.push(format_elapsed_duration_ms(duration_ms));
         }
@@ -509,7 +479,6 @@ fn append_subagent_markdown(out: &mut String, sub: &SubagentItem) {
     {
         for line in error.lines() {
             let trimmed = line.trim();
-
             if !trimmed.is_empty() {
                 let _ = writeln!(out, "> Error: {trimmed}");
             }
@@ -678,7 +647,6 @@ mod tests {
                 created_at_ms: 1_500,
             })),
         ];
-
         let md = format_chat_as_markdown(&meta, &items);
 
         assert!(md.starts_with("# Refactor Auth\n\n"));

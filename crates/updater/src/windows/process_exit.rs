@@ -20,7 +20,6 @@ pub(crate) fn wait_for_exit(pid: u32, timeout: Duration) -> bool {
 
     // SAFETY: `handle` came from `OpenProcess` above and is closed once immediately after waiting.
     let signalled = unsafe { WaitForSingleObject(handle, milliseconds) } == WAIT_OBJECT_0;
-
     unsafe { CloseHandle(handle) };
 
     signalled

@@ -116,7 +116,6 @@ pub async fn check_for_update(
         .send()
         .await
         .map_err(|err| UpdaterError::Network(err.to_string()))?;
-
     let status = response.status();
 
     if !status.is_success() {
@@ -141,7 +140,6 @@ pub async fn check_for_update(
 
     let manifest: UpdateManifest = serde_json::from_slice(&body)
         .map_err(|err| UpdaterError::InvalidManifest(err.to_string()))?;
-
     let available =
         resolve_available_update(&manifest, current_version, target_key, &feed_url, policy)
             .map_err(UpdaterError::InvalidManifest)?;
@@ -169,7 +167,6 @@ where
 {
     let feed_url =
         feed_url_for_channel(feed_base_url, channel).map_err(UpdaterError::InvalidConfig)?;
-
     let download_url = validate_download_url(&update.asset.url, &feed_url, policy)
         .map_err(UpdaterError::DisallowedUrl)?;
 
@@ -188,9 +185,7 @@ where
 
     spawn_blocking(move || {
         fs::create_dir_all(&prepare_dir).map_err(|err| UpdaterError::Io(err.to_string()))?;
-
         let _ = fs::remove_file(&prepare_part);
-
         Ok::<(), UpdaterError>(())
     })
     .await
@@ -209,7 +204,6 @@ where
         .send()
         .await
         .map_err(|err| UpdaterError::Network(err.to_string()))?;
-
     let status = response.status();
 
     if !status.is_success() {
@@ -229,23 +223,19 @@ where
     // Offload synchronous file I/O and SHA-256 hashing to a dedicated blocking task with bounded
     // backpressure so large package downloads never block Tokio workers.
     let (chunk_tx, mut chunk_rx) = mpsc::channel(16);
-
     let writer_part_path = part_path.clone();
 
     let writer_task = spawn_blocking(move || -> Result<String, UpdaterError> {
         let file =
             File::create(&writer_part_path).map_err(|err| UpdaterError::Io(err.to_string()))?;
-
         let mut writer = BufWriter::new(file);
         let mut hasher = Sha256::new();
 
         while let Some(chunk) = chunk_rx.blocking_recv() {
             let slice: &[u8] = AsRef::<[u8]>::as_ref(&chunk);
-
             writer
                 .write_all(slice)
                 .map_err(|err| UpdaterError::Io(err.to_string()))?;
-
             hasher.update(slice);
         }
 
@@ -257,9 +247,7 @@ where
     });
 
     let mut transferred: u64 = 0;
-
     let started = Instant::now();
-
     let mut last_emit = Instant::now() - PROGRESS_THROTTLE;
 
     let download_result: Result<(), UpdaterError> = async {
@@ -277,7 +265,6 @@ where
             if transferred > MAX_PACKAGE_BYTES {
                 return Err(UpdaterError::FileTooLarge);
             }
-
             if chunk_tx.send(chunk).await.is_err() {
                 break;
             }
@@ -286,7 +273,6 @@ where
 
             if now.duration_since(last_emit) >= PROGRESS_THROTTLE {
                 last_emit = now;
-
                 on_progress(build_progress(
                     transferred,
                     declared_total,
@@ -310,7 +296,6 @@ where
     if let Err(err) = download_result {
         let cleanup_path = part_path.clone();
         let _ = spawn_blocking(move || fs::remove_file(cleanup_path)).await;
-
         return Err(err);
     }
 
@@ -319,7 +304,6 @@ where
         Err(err) => {
             let cleanup_path = part_path.clone();
             let _ = spawn_blocking(move || fs::remove_file(cleanup_path)).await;
-
             return Err(err);
         }
     };
@@ -329,7 +313,6 @@ where
     {
         let cleanup_path = part_path.clone();
         let _ = spawn_blocking(move || fs::remove_file(cleanup_path)).await;
-
         return Err(UpdaterError::SizeMismatch {
             expected: expected_size,
             actual: transferred,
@@ -341,7 +324,6 @@ where
     if actual_sha256 != expected_sha256 {
         let cleanup_path = part_path.clone();
         let _ = spawn_blocking(move || fs::remove_file(cleanup_path)).await;
-
         return Err(UpdaterError::ChecksumMismatch {
             expected: expected_sha256,
             actual: actual_sha256,
@@ -364,7 +346,6 @@ where
 
         fs::rename(&part_for_rename, &final_for_rename).map_err(|err| {
             let _ = fs::remove_file(&part_for_rename);
-
             UpdaterError::Io(err.to_string())
         })
     })
@@ -545,7 +526,6 @@ mod tests {
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             manifest_body.len()
                         );
-
                         let _ = stream.write_all(header.as_bytes()).await;
                         let _ = stream.write_all(manifest_body.as_bytes()).await;
                     } else if path == "/download.zip" && redirect_to_evil {
@@ -556,7 +536,6 @@ mod tests {
                             "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             payload.len()
                         );
-
                         let _ = stream.write_all(header.as_bytes()).await;
                         let _ = stream.write_all(&payload).await;
                     } else {
@@ -579,13 +558,10 @@ mod tests {
             let dir = TempDir::new().unwrap();
             let path = dir.path().join("pkg.zip");
             let file = File::create(&path).unwrap();
-
             let mut writer = ZipWriter::new(file);
-
             writer
                 .start_file(TEST_LAYOUT.executable_name, SimpleFileOptions::default())
                 .unwrap();
-
             writer.write_all(exe_content).unwrap();
             writer.finish().unwrap();
 
@@ -619,7 +595,6 @@ mod tests {
             }}"#,
             zip_bytes.len()
         );
-
         let base_url = spawn_mock_update_server(manifest, zip_bytes, false).await;
 
         let outcome = check_for_update(
@@ -637,12 +612,9 @@ mod tests {
         };
 
         assert_eq!(update.release.version, "3.0.1");
-
         let temp = TempDir::new().unwrap();
         let updates_dir = temp.path().join("updates");
-
         let mut progress_events = Vec::new();
-
         let cancel = Arc::new(AtomicBool::new(false));
 
         let downloaded = download_and_verify(
@@ -667,7 +639,6 @@ mod tests {
         {
             let staging_dir = temp.path().join("staging");
             let install_dir = temp.path().join("install");
-
             fs::create_dir_all(&install_dir).unwrap();
             fs::write(install_dir.join(TEST_LAYOUT.executable_name), b"old-exe").unwrap();
 
@@ -704,7 +675,6 @@ mod tests {
             }}"#,
             zip_bytes.len()
         );
-
         let base_url = spawn_mock_update_server(manifest.clone(), zip_bytes.clone(), false).await;
 
         let CheckOutcome::Available(update) = check_for_update(
@@ -733,11 +703,9 @@ mod tests {
         )
         .await
         .unwrap_err();
-
         assert!(matches!(err, UpdaterError::ChecksumMismatch { .. }));
 
         let cancel = Arc::new(AtomicBool::new(true));
-
         cancel.store(true, Ordering::Release);
 
         let cancelled = download_and_verify(
@@ -752,9 +720,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-
         assert!(matches!(cancelled, UpdaterError::Cancelled));
-
         let redirect_base = spawn_mock_update_server(manifest, zip_bytes, true).await;
 
         let CheckOutcome::Available(redirect_update) = check_for_update(
@@ -781,7 +747,6 @@ mod tests {
         )
         .await
         .unwrap_err();
-
         assert!(matches!(redirect_err, UpdaterError::Network(_)));
     }
 }

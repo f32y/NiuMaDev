@@ -256,12 +256,9 @@ fn effective_env_merges_global_provider_secrets_unset_and_driver_dir() {
     assert_eq!(effective.unset_env, vec!["DROP_ME".to_string()]);
 
     let mut merged_env = BTreeMap::new();
-
     merged_env.insert("DROP_ME".to_string(), "from-shell".to_string());
-
     apply_resolved_env(&mut merged_env, &effective);
     apply_driver_dir_env(&mut merged_env, &provider.options);
-
     assert!(!merged_env.contains_key("DROP_ME"));
     assert_eq!(
         merged_env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
@@ -270,7 +267,6 @@ fn effective_env_merges_global_provider_secrets_unset_and_driver_dir() {
 
     let posix_preview =
         super::shell::build_command_preview_for_platform(&provider, &global_redacted, false);
-
     assert!(posix_preview.contains("env -u DROP_ME"));
     assert!(posix_preview.contains("ANTHROPIC_API_KEY=***"));
     assert!(posix_preview.contains("SHARED_TOKEN=***"));
@@ -280,7 +276,6 @@ fn effective_env_merges_global_provider_secrets_unset_and_driver_dir() {
 
     let windows_preview =
         super::shell::build_command_preview_for_platform(&provider, &global_redacted, true);
-
     assert!(windows_preview.contains("Remove-Item Env:DROP_ME"));
     assert!(!windows_preview.contains("env -u"));
     assert!(windows_preview.contains("$env:ANTHROPIC_API_KEY=***"));
@@ -288,7 +283,6 @@ fn effective_env_merges_global_provider_secrets_unset_and_driver_dir() {
     assert!(!windows_preview.contains("sk-ant-999"));
     assert!(windows_preview.contains("--allow-dangerously-skip-permissions"));
     assert!(windows_preview.contains("--verbose"));
-
     let host_preview = build_command_preview(&provider, &global_redacted);
 
     if cfg!(windows) {
@@ -303,18 +297,13 @@ fn runtime_equality_ignores_presentation_fields() {
     use nmd_storage::provider::PromptCacheTtl;
 
     let base = sample_claude_provider();
-
     let mut renamed = base.clone();
-
     renamed.name = "Work Claude".to_string();
     renamed.accent_color = Some("#10b981".to_string());
     renamed.sort_order = 9;
     renamed.prompt_cache_ttl = Some(PromptCacheTtl::Custom { minutes: 30 });
-
     assert!(is_provider_runtime_equal(&base, &renamed));
-
     renamed.enabled = false;
-
     assert!(!is_provider_runtime_equal(&base, &renamed));
 }
 
@@ -341,7 +330,6 @@ fn extract_discovered_models_attaches_thought_levels() {
             ],
         ),
     ];
-
     let discovered = extract_discovered_models_from_config_options(&options);
 
     assert_eq!(discovered.len(), 2);
@@ -354,15 +342,10 @@ fn extract_discovered_models_attaches_thought_levels() {
 #[tokio::test]
 async fn verify_provider_draft_handles_disabled_missing_and_real_script() {
     let empty_secrets = ResolvedProviderSecrets::default();
-
     let mut disabled = sample_claude_provider();
-
     disabled.enabled = false;
-
     let snap = verify_provider_draft(&disabled, &empty_secrets, &[], false).await;
-
     assert_eq!(snap.status, ProviderStatus::Disabled);
-
     let mut missing = sample_claude_provider();
 
     if let ProviderOptions::Claude(ref mut opts) = missing.options {
@@ -370,7 +353,6 @@ async fn verify_provider_draft_handles_disabled_missing_and_real_script() {
     }
 
     let snap = verify_provider_draft(&missing, &empty_secrets, &[], true).await;
-
     assert_eq!(snap.status, ProviderStatus::NotFound);
     assert!(!snap.installed);
 
@@ -381,10 +363,8 @@ async fn verify_provider_draft_handles_disabled_missing_and_real_script() {
 
         let dir = tempfile::tempdir().expect("tempdir");
         let script = dir.path().join("fake-claude");
-
         fs::write(&script, "#!/bin/sh\necho '2.4.1 (Fake Claude)'\n").expect("write script");
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
-
         let mut ready = sample_claude_provider();
 
         if let ProviderOptions::Claude(ref mut opts) = ready.options {
@@ -392,7 +372,6 @@ async fn verify_provider_draft_handles_disabled_missing_and_real_script() {
         }
 
         let snap = verify_provider_draft(&ready, &empty_secrets, &[], true).await;
-
         assert_eq!(snap.status, ProviderStatus::Ready);
         assert!(snap.installed);
         assert_eq!(snap.version.as_deref(), Some("2.4.1"));
@@ -485,7 +464,6 @@ fn prestart_config_options_apply_mode_bypass_model_curation_and_pending_overlay(
             options: None,
         },
     ];
-
     let opts = build_prestart_config_options(&claude, &discovered, None, None, None, None);
 
     let mode_opt = opts.iter().find(|opt| opt.id == "mode").expect("mode");
@@ -527,7 +505,6 @@ fn prestart_config_options_apply_mode_bypass_model_curation_and_pending_overlay(
     );
 
     let model_opt = opts.iter().find(|opt| opt.id == "model").expect("model");
-
     assert_eq!(model_opt.current_value, "claude-opus-4");
     assert_eq!(
         model_opt
@@ -542,21 +519,17 @@ fn prestart_config_options_apply_mode_bypass_model_curation_and_pending_overlay(
         .iter()
         .find(|opt| opt.id == "thought_level")
         .expect("thought_level");
-
     assert_eq!(effort_opt.current_value, "max");
 
     // Queue mode + effort, then switch model: stale effort must clear and choices refresh.
     let mut pending = PendingChatOptions::default();
-
     pending.set_mode("plan".to_string());
     pending.set_config_option("thought_level".to_string(), "max".to_string());
     pending.set_config_option("model".to_string(), "claude-sonnet-4".to_string());
-
     assert_eq!(
         pending.ordered_config_options(),
         vec![("model".to_string(), "claude-sonnet-4".to_string())]
     );
-
     pending.set_config_option("thought_level".to_string(), "low".to_string());
 
     assert_eq!(
@@ -568,13 +541,10 @@ fn prestart_config_options_apply_mode_bypass_model_curation_and_pending_overlay(
     );
 
     let mut sticky_called = false;
-
     let overlaid = apply_pending_option_overlay(&opts, &pending, &claude, &discovered, |_| {
         sticky_called = true;
-
         None
     });
-
     assert!(
         !sticky_called,
         "sticky memory lookup must be skipped when thought_level is already queued"
@@ -607,11 +577,8 @@ fn prestart_config_options_apply_mode_bypass_model_curation_and_pending_overlay(
 
     // Switching models pre-start without an explicit thought_level consults sticky memory.
     let mut sticky_memory = ModelThoughtLevelMemory::new();
-
     sticky_memory.set(&claude.id, "claude-sonnet-4", "low");
-
     let mut model_only_pending = PendingChatOptions::default();
-
     model_only_pending.set_config_option("model".to_string(), "claude-sonnet-4".to_string());
 
     let sticky_overlaid = apply_pending_option_overlay(
@@ -652,7 +619,6 @@ fn prestart_config_options_apply_mode_bypass_model_curation_and_pending_overlay(
         prompt_cache_ttl: None,
         sort_order: 2,
     };
-
     let codex_opts = build_prestart_config_options(&codex, &[], None, None, None, None);
 
     assert!(
@@ -685,7 +651,6 @@ fn prestart_config_options_apply_mode_bypass_model_curation_and_pending_overlay(
         prompt_cache_ttl: None,
         sort_order: 3,
     };
-
     let dsh_opts = build_prestart_config_options(&dsh, &[], None, None, None, None);
 
     assert_eq!(
@@ -715,9 +680,7 @@ fn resolve_effective_thought_option_supports_inherit_disabled_custom_and_native_
             ConfigSelectOption::new("medium", "Medium"),
         ],
     );
-
     native_acp_opt.category = Some("thought_level".to_string());
-
     let mut specs = BTreeMap::new();
 
     specs.insert(
@@ -800,13 +763,11 @@ fn resolve_effective_thought_option_supports_inherit_disabled_custom_and_native_
         None,
     )
     .expect("inherited option");
-
     assert_eq!(inherited.current_value, "low");
     assert_eq!(inherited.options.len(), 2);
 
     // Live curation removes thought option when active model is Disabled.
     let mut provider = sample_claude_provider();
-
     provider.models = Some(settings);
 
     let curated = apply_provider_model_curation(
@@ -875,7 +836,6 @@ fn antigravity_mode_defaults_template_override_and_saved_model_suffix_resolution
         prompt_cache_ttl: None,
         sort_order: 0,
     };
-
     let mode_opt = default_mode_option_for_provider(&antigravity);
 
     assert_eq!(mode_opt.current_value, "auto");
@@ -925,7 +885,6 @@ fn antigravity_mode_defaults_template_override_and_saved_model_suffix_resolution
         prompt_cache_ttl: None,
         sort_order: 5,
     };
-
     assert_eq!(resolve_provider_default_mode(&generic_acp), None);
 
     // A cached live template whose current mode was "default" must not override Antigravity's
@@ -1006,7 +965,6 @@ fn antigravity_mode_defaults_template_override_and_saved_model_suffix_resolution
 #[test]
 fn build_acp_preset_provider_config_validates_presets() {
     let gemini = build_acp_preset_provider_config("gemini-cli", 4).expect("gemini preset");
-
     assert_eq!(gemini.name, "Gemini CLI");
     assert_eq!(gemini.icon, "gemini-cli");
     assert!(gemini.enabled);
@@ -1031,7 +989,6 @@ fn write_stub_cli(dir: &Path, name: &str, version_output: &str) {
     {
         let path = dir.join(format!("{name}.cmd"));
         let body = format!("@echo off\r\necho {version_output}\r\n");
-
         fs::write(&path, body).expect("write windows stub cli");
     }
 
@@ -1041,7 +998,6 @@ fn write_stub_cli(dir: &Path, name: &str, version_output: &str) {
 
         let path = dir.join(name);
         let body = format!("#!/bin/sh\necho \"{version_output}\"\n");
-
         fs::write(&path, body).expect("write unix stub cli");
 
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod unix stub cli");
@@ -1050,7 +1006,6 @@ fn write_stub_cli(dir: &Path, name: &str, version_output: &str) {
 
 fn controlled_path_env(bin_dir: &Path) -> BTreeMap<String, String> {
     let mut env_map = BTreeMap::new();
-
     env_map.insert("PATH".to_string(), bin_dir.to_string_lossy().into_owned());
 
     #[cfg(windows)]
@@ -1068,12 +1023,10 @@ fn controlled_path_env(bin_dir: &Path) -> BTreeMap<String, String> {
 #[tokio::test]
 async fn detect_onboarding_harnesses_distinguishes_installed_npx_and_acp_presets() {
     let temp_dir = tempfile::tempdir().expect("temp dir");
-
     write_stub_cli(temp_dir.path(), "claude", "claude 1.4.2");
     write_stub_cli(temp_dir.path(), "npx", "10.9.0");
     write_stub_cli(temp_dir.path(), "gemini", "gemini 0.3.1");
     write_stub_cli(temp_dir.path(), "opencode", "opencode 0.8.0");
-
     let mut providers = default_builtin_providers();
 
     // Mark claude disabled to confirm onboarding detection ignores enabled = false.
@@ -1084,7 +1037,6 @@ async fn detect_onboarding_harnesses_distinguishes_installed_npx_and_acp_presets
     // Pre-configure opencode so the scanner deduplicates it from unconfigured ACP presets.
     let existing_opencode =
         build_acp_preset_provider_config("opencode", 4).expect("opencode preset");
-
     providers.push(existing_opencode.clone());
 
     let candidates = detect_onboarding_harnesses_with_env(
@@ -1099,7 +1051,6 @@ async fn detect_onboarding_harnesses_distinguishes_installed_npx_and_acp_presets
         .iter()
         .find(|c| c.existing_provider_id.as_ref().map(|id| id.as_str()) == Some("claude"))
         .expect("claude candidate");
-
     assert_eq!(claude.detect_state, OnboardingDetectState::Installed);
     assert_eq!(claude.version.as_deref(), Some("1.4.2"));
     assert_eq!(claude.currently_enabled, Some(false));
@@ -1108,9 +1059,7 @@ async fn detect_onboarding_harnesses_distinguishes_installed_npx_and_acp_presets
         .iter()
         .find(|c| c.existing_provider_id.as_ref().map(|id| id.as_str()) == Some("antigravity"))
         .expect("antigravity candidate");
-
     assert_eq!(agy.detect_state, OnboardingDetectState::NotFound);
-
     let dsh = candidates
         .iter()
         .find(|c| c.existing_provider_id.as_ref().map(|id| id.as_str()) == Some("dsh"))
@@ -1127,7 +1076,6 @@ async fn detect_onboarding_harnesses_distinguishes_installed_npx_and_acp_presets
         .iter()
         .filter(|c| c.acp_preset_id == Some("gemini-cli"))
         .collect();
-
     assert_eq!(gemini_candidates.len(), 1);
     assert!(gemini_candidates[0].existing_provider_id.is_none());
     assert_eq!(
@@ -1167,7 +1115,6 @@ async fn detect_onboarding_harnesses_distinguishes_installed_npx_and_acp_presets
         .iter()
         .find(|c| c.existing_provider_id.as_ref().map(|id| id.as_str()) == Some("dsh"))
         .expect("local dsh candidate");
-
     assert_eq!(local_dsh.detect_state, OnboardingDetectState::Installed);
     assert_eq!(local_dsh.version.as_deref(), Some("0.2.5"));
 }
@@ -1224,7 +1171,6 @@ fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
     };
 
     let mut codex_secrets = ResolvedProviderSecrets::from_unsaved_provider(&codex);
-
     codex_secrets.custom_api_key = Some("sk-codex-gw".to_string());
     codex_secrets.custom_api_secret_stored = true;
 
@@ -1303,7 +1249,6 @@ fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
         prompt_cache_ttl: None,
         sort_order: 3,
     };
-
     let dsh_secrets = ResolvedProviderSecrets::from_unsaved_provider(&dsh);
     let resolved_dsh = resolve_effective_provider_env(&dsh, &dsh_secrets, &[]);
 
@@ -1334,9 +1279,7 @@ fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
             "sk-agy",
         )),
     });
-
     let (_, agy_args) = resolve_provider_command(&agy_opts);
-
     assert_eq!(
         agy_args,
         vec!["acp", "--cloud_code_endpoint", "https://agy-gw.example"]
@@ -1360,28 +1303,23 @@ fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
     #[cfg(windows)]
     {
         let mut base = BTreeMap::new();
-
         base.insert(
             "openai_base_url".to_string(),
             "http://old.local".to_string(),
         );
-
         base.insert(
             "http_proxy".to_string(),
             "http://127.0.0.1:7890".to_string(),
         );
 
         let mut overrides = BTreeMap::new();
-
         overrides.insert(
             "OPENAI_BASE_URL".to_string(),
             "https://new.example/v1".to_string(),
         );
 
         let unset = vec!["HTTP_PROXY".to_string()];
-
         apply_env_overrides_and_unsets(&mut base, &overrides, &unset);
-
         assert!(!base.contains_key("openai_base_url"));
         assert!(!base.contains_key("http_proxy"));
         assert_eq!(
@@ -1394,9 +1332,7 @@ fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
 #[test]
 fn pending_options_startup_model_injection_preserves_queued_thought_level() {
     let mut pending = PendingChatOptions::default();
-
     pending.set_config_option("thought_level".to_string(), "xhigh".to_string());
-
     assert!(pending.set_startup_model_if_absent("gpt-5.4".to_string()));
     assert_eq!(
         pending.ordered_config_options(),
@@ -1422,7 +1358,6 @@ fn provider_has_custom_endpoint_checks_custom_api_env_and_antigravity_args() {
     use nmd_storage::provider::ProviderApiConfig;
 
     let mut claude = sample_claude_provider();
-
     assert!(!provider_has_custom_endpoint(&claude));
 
     // API key alone without an endpoint does not count as a custom endpoint.
@@ -1526,7 +1461,6 @@ fn provider_has_custom_endpoint_checks_custom_api_env_and_antigravity_args() {
         .into_iter()
         .find(|p| matches!(p.options, ProviderOptions::Codex(_)))
         .expect("codex builtin");
-
     assert!(!provider_has_custom_endpoint(&codex));
 
     codex.env.push(ProviderEnvVar {
@@ -1546,7 +1480,6 @@ fn provider_has_custom_endpoint_checks_custom_api_env_and_antigravity_args() {
         .into_iter()
         .find(|p| matches!(p.options, ProviderOptions::Antigravity(_)))
         .expect("antigravity builtin");
-
     assert!(!provider_has_custom_endpoint(&agy));
 
     if let ProviderOptions::Antigravity(ref mut opts) = agy.options {
@@ -1654,9 +1587,7 @@ fn custom_endpoint_live_curation_uses_discovered_models_and_strict_thought_level
             ],
         ),
     ];
-
     let curated_no_effort = apply_provider_model_curation(cli_slots, &codex_custom, &discovered);
-
     let model_opt = curated_no_effort
         .iter()
         .find(|opt| opt.id == "model")
@@ -1696,10 +1627,8 @@ fn custom_endpoint_live_curation_uses_discovered_models_and_strict_thought_level
             ],
         ),
     ];
-
     let curated_reasoner =
         apply_provider_model_curation(cli_slots_reasoner, &codex_custom, &discovered);
-
     let effort_opt = curated_reasoner
         .iter()
         .find(|opt| opt.is_thought_level())
@@ -1754,7 +1683,6 @@ fn custom_endpoint_live_curation_uses_discovered_models_and_strict_thought_level
         .iter()
         .find(|opt| opt.is_thought_level())
         .expect("manual effort option");
-
     assert_eq!(manual_effort.current_value, "high");
 
     // DSH custom endpoint strips `niumadev-custom/` prefix from current_value to match bare slug.
@@ -1799,12 +1727,10 @@ fn custom_endpoint_live_curation_uses_discovered_models_and_strict_thought_level
 
     // Changing `models` on custom-endpoint DSH invalidates runtime equality.
     let mut dsh_custom_edited = dsh_custom.clone();
-
     dsh_custom_edited.models = Some(ProviderModelSettings {
         default_model: Some("deepseek-reasoner".to_string()),
         ..Default::default()
     });
-
     assert!(!is_provider_runtime_equal(&dsh_custom, &dsh_custom_edited));
 
     // Claude per-model conversion preserves distinct effort lists per model.

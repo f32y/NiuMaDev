@@ -46,11 +46,9 @@ fn slug_token(value: &str) -> String {
     for ch in value.chars() {
         if ch.is_ascii_alphanumeric() {
             out.push(ch.to_ascii_lowercase());
-
             prev_sep = false;
         } else if !prev_sep {
             out.push('-');
-
             prev_sep = true;
         }
     }
@@ -86,7 +84,6 @@ fn parse_numeric_suffix_unit(normalized: &str, suffixes: &[&str]) -> Option<u32>
     for suffix in suffixes {
         if let Some(prefix) = normalized.strip_suffix(suffix) {
             let digits = prefix.trim();
-
             if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
                 return digits.parse::<u32>().ok().filter(|&v| v > 0);
             }
@@ -110,7 +107,6 @@ fn resolve_window_spec(
             label: "Session".to_string(),
         };
     }
-
     if let Some(hours) = parse_numeric_suffix_unit(&normalized, &["hours", "hour", "h"]) {
         return WindowSpec {
             ty: QuotaWindowType::Session,
@@ -122,7 +118,6 @@ fn resolve_window_spec(
             },
         };
     }
-
     if matches!(normalized.as_str(), "weekly" | "week" | "7d" | "seven_day") {
         return WindowSpec {
             ty: QuotaWindowType::Weekly,
@@ -130,7 +125,6 @@ fn resolve_window_spec(
             label: "Weekly".to_string(),
         };
     }
-
     if matches!(normalized.as_str(), "monthly" | "month" | "30d") {
         return WindowSpec {
             ty: QuotaWindowType::Monthly,
@@ -178,7 +172,6 @@ fn resolve_window_spec(
             label: "Session".to_string(),
         };
     }
-
     if id_lower.contains("weekly") || id_lower.contains("7d") || id_lower.contains("seven_day") {
         return WindowSpec {
             ty: QuotaWindowType::Weekly,
@@ -186,7 +179,6 @@ fn resolve_window_spec(
             label: "Weekly".to_string(),
         };
     }
-
     if id_lower.contains("monthly") || id_lower.contains("30d") {
         return WindowSpec {
             ty: QuotaWindowType::Monthly,
@@ -211,7 +203,6 @@ fn read_remaining_fraction(bucket: &Map<String, Value>) -> Option<f64> {
         .get("remaining_fraction")
         .or_else(|| bucket.get("remainingFraction"))
         .and_then(Value::as_f64)?;
-
     raw.is_finite().then(|| raw.clamp(0.0, 1.0))
 }
 
@@ -222,7 +213,6 @@ fn normalize_buckets(
     seen_ids: &mut HashSet<String>,
 ) -> Vec<QuotaWindow> {
     let mut windows = Vec::new();
-
     let group_prefix = group_name
         .map(slug_token)
         .filter(|s| !s.is_empty())
@@ -232,7 +222,6 @@ fn normalize_buckets(
         let Some(bucket) = item.as_object() else {
             continue;
         };
-
         let Some(remaining_fraction) = read_remaining_fraction(bucket) else {
             continue;
         };
@@ -259,10 +248,8 @@ fn normalize_buckets(
                 .map(slug_token)
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| index.to_string());
-
             format!("{group_prefix}-{suffix}")
         });
-
         let mut id = base_id.clone();
         let mut suffix = 2usize;
 
@@ -290,7 +277,6 @@ fn extract_failure_detail(payload: &Map<String, Value>, stderr: &str) -> String 
     if let Some(err) = extract_str_any(payload, &["error", "message", "response"]) {
         return err;
     }
-
     if let Some(err_obj) = payload.get("error").and_then(Value::as_object)
         && let Some(msg) = extract_str_any(err_obj, &["message"])
     {
@@ -364,7 +350,6 @@ pub fn normalize_antigravity_usage_response(
             let Some(group) = raw_group.as_object() else {
                 continue;
             };
-
             let Some(buckets) = group.get("buckets").and_then(Value::as_array) else {
                 continue;
             };
@@ -465,7 +450,6 @@ pub async fn probe_antigravity_quota(
             ProviderQuotaUnavailableReason::Disabled,
         ));
     }
-
     let ProviderOptions::Antigravity(opts) = &provider.options else {
         return Ok(ProviderQuotaSnapshot::unavailable(
             provider.id.clone(),
@@ -501,7 +485,6 @@ pub async fn probe_antigravity_quota(
     }
 
     apply_antigravity_usage_env(&mut env);
-
     let args = build_antigravity_usage_args(timeout_duration);
 
     let output = match run_bounded_command(BoundedCommandSpec {

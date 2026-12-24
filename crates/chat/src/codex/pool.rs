@@ -107,11 +107,9 @@ pub struct ProcessCodexConnector;
 
 fn is_model_provider_assignment(expr: &str) -> bool {
     let trimmed = expr.trim_start();
-
     let Some(after_key) = trimmed.strip_prefix("model_provider") else {
         return false;
     };
-
     after_key.trim_start().starts_with('=')
 }
 
@@ -161,10 +159,8 @@ pub(crate) fn build_codex_env_config_override_args(
 
     let has_override_base =
         get_env_value(env_overrides, "OPENAI_BASE_URL").is_some_and(|val| !val.trim().is_empty());
-
     let has_override_openai_key =
         get_env_value(env_overrides, "OPENAI_API_KEY").is_some_and(|val| !val.trim().is_empty());
-
     let has_override_codex_key =
         get_env_value(env_overrides, "CODEX_API_KEY").is_some_and(|val| !val.trim().is_empty());
 
@@ -209,7 +205,6 @@ pub(crate) fn build_codex_env_config_override_args(
 
     if let Some(key_name) = env_key {
         args.push("-c".to_string());
-
         args.push(format!(
             "model_providers.{CODEX_ENV_PROVIDER_ID}.env_key={}",
             toml_basic_string(key_name)
@@ -228,7 +223,6 @@ impl CodexServerConnector for ProcessCodexConnector {
 
         Box::pin(async move {
             let mut env = LoginShellEnv::resolve_async().await;
-
             apply_env_overrides_and_unsets(&mut env, &cfg.key.env_overrides, &cfg.key.unset_env);
 
             if !cfg.key.home_path.trim().is_empty() {
@@ -243,7 +237,6 @@ impl CodexServerConnector for ProcessCodexConnector {
 
             let resolved = LoginShellEnv::resolve_executable(binary, &env)
                 .unwrap_or_else(|| PathBuf::from(binary));
-
             let mut cli_args = Vec::new();
 
             if cfg.key.allow_bypass_permissions {
@@ -276,7 +269,6 @@ impl CodexServerConnector for ProcessCodexConnector {
                 unset_env: cfg.key.unset_env,
                 debug_log_path: cfg.debug_log_path,
             })?;
-
             let (transport, incoming_rx) =
                 StdioLineTransport::start(stdout, stdin, cfg.transport_config);
 
@@ -346,7 +338,6 @@ impl CodexSharedServer {
 
     pub fn is_running(&self) -> bool {
         let guard = self.inner.lock();
-
         guard.rpc.as_ref().is_some_and(|rpc| !rpc.is_closed())
     }
 
@@ -361,15 +352,12 @@ impl CodexSharedServer {
     pub fn attach_subscriber(&self) -> (u64, mpsc::UnboundedReceiver<CodexServerMessage>) {
         let id = self.next_subscriber_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::unbounded_channel();
-
         self.inner.lock().lifecycle.attach(id, tx);
-
         (id, rx)
     }
 
     pub fn register_thread(&self, thread_id: String, subscriber_id: u64) {
         let mut guard = self.inner.lock();
-
         if guard.lifecycle.contains(subscriber_id) {
             guard.child_to_parent.remove(&thread_id);
             guard.thread_routes.insert(thread_id, subscriber_id);
@@ -395,10 +383,8 @@ impl CodexSharedServer {
 
     pub fn unregister_thread(&self, thread_id: &str, subscriber_id: u64) {
         let mut guard = self.inner.lock();
-
         if guard.thread_routes.get(thread_id) == Some(&subscriber_id) {
             guard.thread_routes.remove(thread_id);
-
             prune_orphan_child_routes(&mut guard);
         }
     }
@@ -406,28 +392,21 @@ impl CodexSharedServer {
     pub fn detach_subscriber(self: &Arc<Self>, subscriber_id: u64) {
         let should_schedule_idle = {
             let mut guard = self.inner.lock();
-
             guard
                 .thread_routes
                 .retain(|_, &mut owner| owner != subscriber_id);
-
             prune_orphan_child_routes(&mut guard);
-
             let live = guard.rpc.is_some();
-
             guard.lifecycle.detach(subscriber_id, live)
         };
 
         if let Some(scheduled_gen) = should_schedule_idle {
             let server = Arc::clone(self);
             let delay = self.config.idle_shutdown;
-
             let handle = tokio::spawn(async move {
                 sleep(delay).await;
-
                 server.teardown_if_still_idle(scheduled_gen).await;
             });
-
             self.inner
                 .lock()
                 .lifecycle
@@ -446,7 +425,6 @@ impl CodexSharedServer {
                     "Codex shared server has been shut down",
                 ));
             }
-
             if let (Some(catalog), Some(rpc)) = (&guard.catalog, &guard.rpc)
                 && !rpc.is_closed()
             {
@@ -464,7 +442,6 @@ impl CodexSharedServer {
                     "Codex shared server has been shut down",
                 ));
             }
-
             if let (Some(catalog), Some(rpc)) = (&guard.catalog, &guard.rpc)
                 && !rpc.is_closed()
             {
@@ -498,17 +475,14 @@ impl CodexSharedServer {
             Err(error) => {
                 router_task.abort();
                 rpc.close().await;
-
                 if let Some(process) = connected.process {
                     process.terminate(DEFAULT_TERMINATE_GRACE).await;
                 }
-
                 return Err(error);
             }
         };
 
         let _ = rpc.notify("initialized", Value::Null).await;
-
         let agent_version = init_response
             .get("userAgent")
             .and_then(Value::as_str)
@@ -527,7 +501,6 @@ impl CodexSharedServer {
                 let needs_auth = resp.get("requiresOpenaiAuth").and_then(Value::as_bool)
                     == Some(true)
                     && resp.get("account").is_none_or(Value::is_null);
-
                 (needs_auth, Some(resp))
             }
             Err(error) if is_codex_auth_error(&error.user_message()) => (true, None),
@@ -574,10 +547,8 @@ impl CodexSharedServer {
                 let prev_rpc = guard.rpc.replace(rpc);
                 let prev_proc = guard.process.take();
                 let prev_router = guard.router_task.replace(router_task);
-
                 guard.process = connected.process;
                 guard.catalog = Some(catalog.clone());
-
                 Ok((prev_rpc, prev_proc, prev_router))
             }
         };
@@ -590,15 +561,12 @@ impl CodexSharedServer {
         if let Some(handle) = old_router {
             handle.abort();
         }
-
         if let Some(prev) = old_rpc {
             prev.close().await;
         }
-
         if let Some(prev_proc) = old_process {
             prev_proc.terminate(DEFAULT_TERMINATE_GRACE).await;
         }
-
         if disposed {
             return Err(ChatError::not_ready(
                 "Codex shared server has been shut down",
@@ -650,13 +618,10 @@ impl CodexSharedServer {
     ) -> Result<Option<(Option<Value>, Option<Value>)>, ChatError> {
         let (rpc, cached_account) = {
             let guard = self.inner.lock();
-
             let Some(rpc) = guard.rpc.clone().filter(|client| !client.is_closed()) else {
                 return Ok(None);
             };
-
             let account = guard.catalog.as_ref().and_then(|c| c.account.clone());
-
             (rpc, account)
         };
 
@@ -686,9 +651,7 @@ impl CodexSharedServer {
     pub async fn shutdown(&self) {
         let (rpc, process, idle_task, router_task) = {
             let mut guard = self.inner.lock();
-
             guard.catalog = None;
-
             guard.thread_routes.clear();
             guard.child_to_parent.clear();
 
@@ -710,15 +673,12 @@ impl CodexSharedServer {
         if let Some(handle) = idle_task {
             handle.abort();
         }
-
         if let Some(handle) = router_task {
             handle.abort();
         }
-
         if let Some(client) = rpc {
             client.close().await;
         }
-
         if let Some(proc_handle) = process {
             proc_handle.terminate(DEFAULT_TERMINATE_GRACE).await;
         }
@@ -733,7 +693,6 @@ impl CodexSharedServer {
             }
 
             guard.catalog = None;
-
             guard.thread_routes.clear();
             guard.child_to_parent.clear();
 
@@ -747,11 +706,9 @@ impl CodexSharedServer {
         if let Some(handle) = router_task {
             handle.abort();
         }
-
         if let Some(client) = rpc {
             client.close().await;
         }
-
         if let Some(proc_handle) = process {
             proc_handle.terminate(DEFAULT_TERMINATE_GRACE).await;
         }
@@ -872,7 +829,6 @@ impl CodexProcessPool {
             debug_log_path,
             client_identity: self.client_identity.clone(),
         };
-
         let connected = self.connector.connect(&config).await?;
         let (rpc, _rpc_events) = JsonRpcClient::start(connected.transport, connected.incoming_rx);
 
@@ -967,7 +923,6 @@ fn resolve_subscriber_for_thread(guard: &SharedServerInner, thread_id: &str) -> 
         if let Some(&sub_id) = guard.thread_routes.get(current) {
             return Some(sub_id);
         }
-
         let Some(parent) = guard.child_to_parent.get(current) else {
             break;
         };
@@ -1057,7 +1012,6 @@ fn spawn_event_router(
 
                     let target = {
                         let mut guard = inner.lock();
-
                         let direct = thread_id
                             .as_deref()
                             .and_then(|tid| resolve_subscriber_for_thread(&guard, tid));
@@ -1094,15 +1048,11 @@ fn spawn_event_router(
                 JsonRpcEvent::Closed { reason } => {
                     let (targets, old_process) = {
                         let mut guard = inner.lock();
-
                         guard.rpc = None;
                         guard.catalog = None;
-
                         guard.thread_routes.clear();
                         guard.child_to_parent.clear();
-
                         let subscribers = guard.lifecycle.senders_snapshot();
-
                         (subscribers, guard.process.take())
                     };
 
@@ -1131,23 +1081,17 @@ mod tests {
     fn codex_env_config_override_args_cover_all_custom_api_cases() {
         // 1. No OpenAI env overrides -> no injected -c args (preserves default ChatGPT OAuth / config.toml).
         let empty = BTreeMap::new();
-
         let mut host_only = BTreeMap::new();
-
         host_only.insert("OPENAI_API_KEY".to_string(), "sk-host".to_string());
-
         assert!(build_codex_env_config_override_args(&empty, &host_only, &[]).is_empty());
 
         // 2. Both OPENAI_BASE_URL and OPENAI_API_KEY in overrides -> synthetic provider with env_key.
         let mut overrides = BTreeMap::new();
-
         overrides.insert(
             "OPENAI_BASE_URL".to_string(),
             "https://gateway.example/v1".to_string(),
         );
-
         overrides.insert("OPENAI_API_KEY".to_string(), "sk-custom".to_string());
-
         let args = build_codex_env_config_override_args(&overrides, &overrides, &[]);
 
         assert_eq!(
@@ -1166,12 +1110,10 @@ mod tests {
 
         // 3. Endpoint-only (keyless local proxy) -> omits env_key so auth stays None.
         let mut endpoint_only = BTreeMap::new();
-
         endpoint_only.insert(
             "OPENAI_BASE_URL".to_string(),
             "http://127.0.0.1:11434/v1".to_string(),
         );
-
         let keyless_args =
             build_codex_env_config_override_args(&endpoint_only, &endpoint_only, &[]);
 
@@ -1184,9 +1126,7 @@ mod tests {
 
         // 4. CODEX_API_KEY without OPENAI_BASE_URL -> defaults to official OpenAI base_url + env_key="CODEX_API_KEY".
         let mut codex_key_only = BTreeMap::new();
-
         codex_key_only.insert("CODEX_API_KEY".to_string(), "sk-codex".to_string());
-
         let codex_key_args =
             build_codex_env_config_override_args(&codex_key_only, &codex_key_only, &[]);
 
@@ -1241,7 +1181,6 @@ mod tests {
                 Box::pin(async move {
                     let (client_io, server_io) = duplex(64 * 1024);
                     let (client_read, client_write) = split(client_io);
-
                     let (server_read, mut server_write) = split(server_io);
 
                     // Spawn fake Codex server replying to initialize, account/read, model/list.
@@ -1252,7 +1191,6 @@ mod tests {
                             let Ok(msg) = serde_json::from_str::<Value>(&line) else {
                                 continue;
                             };
-
                             let Some(id) = msg.get("id").cloned() else {
                                 continue;
                             };
@@ -1311,12 +1249,10 @@ mod tests {
 
         let entered = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
-
         let connector: Arc<dyn CodexServerConnector> = Arc::new(BlockingCodexConnector {
             entered: Arc::clone(&entered),
             release: Arc::clone(&release),
         });
-
         let pool = CodexProcessPool::new(connector);
 
         let server = pool.acquire(CodexPoolKey {
@@ -1329,26 +1265,20 @@ mod tests {
             unset_env: Vec::new(),
             debug_log: false,
         });
-
         let server_for_boot = Arc::clone(&server);
 
         let boot_task = tokio::spawn(async move { server_for_boot.ensure_ready().await });
-
         entered.notified().await;
 
         // Shutdown while ensure_ready is mid-connect, then release connect so handshake completes.
         server.shutdown().await;
         release.notify_one();
-
         let outcome = boot_task.await.expect("boot task joined");
-
         assert!(
             outcome.is_err(),
             "ensure_ready must fail if server was shut down during bootstrap"
         );
-
         let guard = server.inner.lock();
-
         assert!(guard.lifecycle.is_disposed());
         assert!(guard.rpc.is_none());
         assert!(guard.catalog.is_none());

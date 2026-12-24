@@ -105,7 +105,6 @@ pub(super) fn drain_matching_mcp_pending_permissions(
             let _ = pending
                 .responder
                 .send(PermissionDecision::Selected { option_id });
-
             approved_any = true;
         } else {
             remaining.push(pending);
@@ -183,21 +182,17 @@ impl ActiveChat {
                         .mcp_target
                         .as_ref()
                         .map(|target| target.server_name.clone());
-
                     let server_key = server_name.as_deref().and_then(normalize_mcp_server_key);
 
                     let persisted = if let Some(ref server) = server_name {
                         if let Some(ref store) = core.mcp_approvals {
                             let mut guard = store.lock();
-
                             guard.grant_always_allow(server, now);
-
                             Some(guard.to_persisted())
                         } else {
                             if let Some(ref key) = server_key {
                                 core.session_allowed_mcp_servers.insert(key.clone());
                             }
-
                             None
                         }
                     } else {
@@ -236,7 +231,6 @@ impl ActiveChat {
                     if let Err(error) = db.set_mcp_approvals(&persisted, now) {
                         tracing::warn!(%error, "failed to persist mcp_approvals update");
                     }
-
                     Ok(())
                 });
         }
@@ -252,7 +246,6 @@ impl ActiveChat {
         let Some(key) = normalize_mcp_server_key(server_name) else {
             return;
         };
-
         self.core.lock().session_allowed_mcp_servers.remove(&key);
     }
 
@@ -266,7 +259,6 @@ impl ActiveChat {
     pub fn set_auto_allow_mcp_in_auto_mode(self: &Arc<Self>, enabled: bool) {
         let reschedule = {
             let mut core = self.core.lock();
-
             core.auto_allow_mcp_in_auto_mode = enabled;
 
             if !core.should_auto_allow_all_mcp() {
@@ -303,7 +295,6 @@ impl ActiveChat {
 
             let approved_any = {
                 let guard = store.lock();
-
                 drain_matching_mcp_pending_permissions(&mut core, |key| {
                     guard.is_always_allowed(key)
                 })
@@ -359,7 +350,6 @@ impl ActiveChat {
             if core.closed {
                 return Err(ChatError::not_ready("Chat is closed"));
             }
-
             let Some(pos) = core
                 .pending_questions
                 .iter()
@@ -388,7 +378,6 @@ impl ActiveChat {
 
                     core.publisher
                         .push_item(TranscriptItem::QuestionAnswer(Box::new(receipt)));
-
                     core.sync_metrics_external_wait(now_ms());
                     core.sync_pending_slots();
                     core.publisher.flush();
@@ -416,7 +405,6 @@ impl ActiveChat {
 
                             core.sync_pending_slots();
                             core.publisher.flush();
-
                             QuestionDispatch::AsyncDismissed
                         }
                         QuestionDecision::Accepted { answers } => {
@@ -427,9 +415,7 @@ impl ActiveChat {
                                 &pending.prompt,
                                 &answers,
                             )?;
-
                             let reply_message = format_async_question_reply_message(&entries);
-
                             *submitting = true;
 
                             QuestionDispatch::AsyncSubmit {
@@ -449,7 +435,6 @@ impl ActiveChat {
                 if let Some((epoch, delay_ms)) = reschedule {
                     self.schedule_reactive_settle(epoch, delay_ms);
                 }
-
                 Ok(())
             }
             QuestionDispatch::AsyncDismissed => Ok(()),
@@ -466,7 +451,6 @@ impl ActiveChat {
 
                 if needs_resume {
                     resume.await?;
-
                     let core = self.core.lock();
 
                     if !core.pending_questions.iter().any(|entry| {
@@ -548,7 +532,6 @@ impl ActiveChat {
 
         let prompt =
             build_codex_async_question_prompt(&attachment.message_id, attachment.questions);
-
         let request_id = prompt.question_request_id.clone();
 
         if let Some(pos) = core
@@ -557,7 +540,6 @@ impl ActiveChat {
             .position(|entry| entry.prompt.question_request_id == request_id)
         {
             let existing = core.pending_questions.remove(pos);
-
             core.pending_questions.insert(0, existing);
         } else {
             core.pending_questions.insert(
@@ -616,10 +598,8 @@ impl ActiveChat {
                 };
 
                 let _ = pending.responder.send(decision);
-
                 core.publisher
                     .push_item(TranscriptItem::QuestionAnswer(Box::new(receipt)));
-
                 core.sync_metrics_external_wait(now_ms());
                 core.sync_pending_slots();
                 core.publisher.flush();
@@ -650,7 +630,6 @@ pub(super) fn build_question_receipt(
                 .map(|field| {
                     let (primary_answer, write_in_answer, has_primary) =
                         extract_field_answer_parts(field, answers);
-
                     let has_write_in = write_in_answer.is_some();
 
                     let answer_text = match (primary_answer.trim(), write_in_answer) {
@@ -697,7 +676,6 @@ pub(super) fn build_async_question_reply_entries(
     answers: &BTreeMap<String, Value>,
 ) -> Result<Vec<AsyncQuestionReplyEntry>, ChatError> {
     let incomplete = || ChatError::invalid_request("Complete every question before submitting");
-
     let mut entries = Vec::with_capacity(prompt.questions.len());
     let mut any_answered = false;
 
@@ -706,7 +684,6 @@ pub(super) fn build_async_question_reply_entries(
         if let Some(value) = answers.get(&field.id) {
             validate_async_field_value(field.input_type, value)?;
         }
-
         if let Some(other_value) = field.other_field_id.as_ref().and_then(|id| answers.get(id)) {
             validate_async_field_value(QuestionFieldType::Text, other_value)?;
         }
@@ -725,7 +702,6 @@ pub(super) fn build_async_question_reply_entries(
         if trimmed.is_empty() && field.required {
             return Err(incomplete());
         }
-
         if !trimmed.is_empty() {
             any_answered = true;
         }

@@ -71,7 +71,6 @@ impl OverlayHost {
             element: element.into_any_element(),
             wrap_deferred: false,
         });
-
         self
     }
 
@@ -82,7 +81,6 @@ impl OverlayHost {
             element: element.into_any_element(),
             wrap_deferred: true,
         });
-
         self
     }
 }

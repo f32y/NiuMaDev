@@ -190,7 +190,6 @@ pub fn render_terminal_context_menu(
     pane: Entity<TerminalPane>,
 ) -> AnyElement {
     let mut items = Vec::new();
-
     let copy_pane = pane.clone();
 
     items.push(
@@ -255,7 +254,6 @@ pub fn render_terminal_context_menu(
             items.push(
                 ContextMenuItem::action(label, move |window, cx| {
                     let action = action.clone();
-
                     action_pane.update(cx, |this, cx| {
                         this.handle_block_pill_action(bid, action, window, cx);
                     });
@@ -265,14 +263,12 @@ pub fn render_terminal_context_menu(
         }
     } else if has_selection && let Some(custom_action) = labels.custom_action.as_ref() {
         items.push(ContextMenuItem::Separator);
-
         let custom_sel_pane = pane.clone();
         let action_id = custom_action.id.clone();
 
         items.push(
             ContextMenuItem::action(custom_action.label.clone(), move |_window, cx| {
                 let action_id = action_id.clone();
-
                 custom_sel_pane.update(cx, |this, cx| {
                     this.trigger_custom_action_from_selection(action_id, cx);
                 });

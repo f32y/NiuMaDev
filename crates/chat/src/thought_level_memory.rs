@@ -35,10 +35,8 @@ impl ModelThoughtLevelMemory {
             .entries
             .iter()
             .position(|((pid, slug), _)| pid == provider_id && slug == clean_model)?;
-
         let entry = self.entries.remove(pos)?;
         let value = entry.1.clone();
-
         self.entries.push_back(entry);
 
         Some(value)
@@ -85,11 +83,9 @@ impl ModelThoughtLevelMemory {
 
     pub fn clear_for_model(&mut self, provider_id: &ProviderId, model_slug: &str) {
         let clean_model = model_slug.trim();
-
         if provider_id.as_str().is_empty() || clean_model.is_empty() {
             return;
         }
-
         self.entries
             .retain(|((pid, slug), _)| !(pid == provider_id && slug == clean_model));
     }
@@ -98,7 +94,6 @@ impl ModelThoughtLevelMemory {
         if provider_id.as_str().is_empty() {
             return;
         }
-
         self.entries.retain(|((pid, _), _)| pid != provider_id);
     }
 
@@ -136,11 +131,9 @@ impl SessionThoughtLevelTracker {
         let Some(clean_model) = model_slug.map(str::trim).filter(|val| !val.is_empty()) else {
             return;
         };
-
         let Some(clean_level) = thought_level.map(str::trim).filter(|val| !val.is_empty()) else {
             return;
         };
-
         if self
             .session_sticky
             .iter()
@@ -161,7 +154,6 @@ impl SessionThoughtLevelTracker {
         let Some(clean_model) = model_slug.map(str::trim).filter(|val| !val.is_empty()) else {
             return;
         };
-
         let Some(clean_level) = thought_level.map(str::trim).filter(|val| !val.is_empty()) else {
             return;
         };
@@ -187,9 +179,7 @@ impl SessionThoughtLevelTracker {
             && let Some(entry) = self.session_sticky.remove(pos)
         {
             let value = entry.1.clone();
-
             self.session_sticky.push_back(entry);
-
             return Some(value);
         }
 
@@ -200,11 +190,9 @@ impl SessionThoughtLevelTracker {
 
     pub fn clear_for_model(&mut self, model_slug: &str) {
         let clean_model = model_slug.trim();
-
         if clean_model.is_empty() {
             return;
         }
-
         self.session_sticky.retain(|(slug, _)| slug != clean_model);
     }
 
@@ -275,7 +263,6 @@ fn pick_first_valid_thought_level<const N: usize>(
         let Some(trimmed) = raw.map(str::trim).filter(|val| !val.is_empty()) else {
             continue;
         };
-
         if let Some(allowed) = supported_values
             && !allowed.iter().any(|choice| choice == trimmed)
         {
@@ -296,7 +283,6 @@ pub fn collect_changed_model_thought_level_slugs(
 ) -> Vec<String> {
     let prev_map = previous.map(|s| &s.model_thought_specs);
     let next_map = next.map(|s| &s.model_thought_specs);
-
     let mut changed = BTreeSet::new();
 
     if let Some(prev) = prev_map {
@@ -327,7 +313,6 @@ pub fn did_provider_default_thought_level_change(
         .and_then(|s| s.default_thought_level.as_deref())
         .map(str::trim)
         .filter(|val| !val.is_empty());
-
     let next_val = next
         .and_then(|s| s.default_thought_level.as_deref())
         .map(str::trim)
@@ -345,23 +330,16 @@ mod tests {
     #[test]
     fn runtime_memory_enforces_lru_eviction_and_scoping() {
         let mut memory = ModelThoughtLevelMemory::new();
-
         let p_a = ProviderId::from("claude");
         let p_b = ProviderId::from("codex");
-
         memory.set(&p_a, "claude-opus", "max");
         memory.set(&p_b, "gpt-5.4", "high");
-
         assert_eq!(memory.get(&p_a, "claude-opus").as_deref(), Some("max"));
         assert_eq!(memory.peek(&p_b, "gpt-5.4").as_deref(), Some("high"));
-
         memory.clear_for_model(&p_a, "claude-opus");
-
         assert_eq!(memory.get(&p_a, "claude-opus"), None);
         assert_eq!(memory.get(&p_b, "gpt-5.4").as_deref(), Some("high"));
-
         memory.clear_for_provider(&p_b);
-
         assert_eq!(memory.get(&p_b, "gpt-5.4"), None);
 
         // Fill beyond capacity and verify the oldest untouched entry is evicted.
@@ -371,9 +349,7 @@ mod tests {
 
         // Touch model-0 so model-1 becomes the LRU victim.
         assert_eq!(memory.get(&p_a, "model-0").as_deref(), Some("low"));
-
         memory.set(&p_a, "model-new", "high");
-
         assert_eq!(memory.peek(&p_a, "model-0").as_deref(), Some("low"));
         assert_eq!(memory.peek(&p_a, "model-1"), None);
         assert_eq!(memory.peek(&p_a, "model-new").as_deref(), Some("high"));
@@ -383,16 +359,13 @@ mod tests {
     fn session_tracker_isolates_seeded_defaults_from_cross_chat_memory() {
         let shared = Arc::new(Mutex::new(ModelThoughtLevelMemory::new()));
         let provider_id = ProviderId::from("claude");
-
         let mut session_a =
             SessionThoughtLevelTracker::new(provider_id.clone(), Some(Arc::clone(&shared)));
-
         let mut session_b =
             SessionThoughtLevelTracker::new(provider_id.clone(), Some(Arc::clone(&shared)));
 
         // Seeding in session A stays local to session A.
         session_a.seed_if_absent(Some("claude-sonnet"), Some("medium"));
-
         assert_eq!(
             session_a.get_sticky(Some("claude-sonnet")).as_deref(),
             Some("medium")
@@ -401,7 +374,6 @@ mod tests {
 
         // Manual choice in session A propagates to session B via shared runtime memory.
         session_a.record_manual_selection(Some("claude-opus"), Some("max"));
-
         assert_eq!(
             session_b.get_sticky(Some("claude-opus")).as_deref(),
             Some("max")
@@ -409,7 +381,6 @@ mod tests {
 
         // Session-local entry in session B overrides cross-chat runtime memory.
         session_b.seed_if_absent(Some("claude-opus"), Some("low"));
-
         assert_eq!(
             session_b.get_sticky(Some("claude-opus")).as_deref(),
             Some("low")
@@ -559,12 +530,10 @@ mod tests {
             model_thought_specs: prev_map,
             ..ProviderModelSettings::default()
         };
-
         let next = ProviderModelSettings {
             model_thought_specs: next_map,
             ..ProviderModelSettings::default()
         };
-
         assert_eq!(
             collect_changed_model_thought_level_slugs(Some(&prev), Some(&next)),
             vec!["b".to_string(), "c".to_string()]

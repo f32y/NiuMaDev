@@ -140,17 +140,12 @@ use crate::window::{
 async fn main_view_mounts_switches_surfaces_and_persists_theme_and_locale(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let tokio_ready = view.read_with(visual_cx, |main_view, cx| main_view.tokio_ready(cx));
-
     assert!(tokio_ready);
-
     let initial_surface = view.read_with(visual_cx, |main_view, cx| main_view.active_surface(cx));
-
     assert_eq!(initial_surface, ActiveSurface::Workspace);
 
     view.update(visual_cx, |main_view, cx| {
@@ -160,13 +155,9 @@ async fn main_view_mounts_switches_surfaces_and_persists_theme_and_locale(cx: &m
     });
 
     visual_cx.run_until_parked();
-
     let updated_surface = view.read_with(visual_cx, |main_view, cx| main_view.active_surface(cx));
-
     assert_eq!(updated_surface, ActiveSurface::Gallery);
-
     let (is_dark, locale) = visual_cx.update(|_window, cx| (cx.theme().is_dark(), cx.ui_locale()));
-
     assert!(is_dark);
     assert_eq!(locale, ResolvedLocale::ZhCn);
 
@@ -177,7 +168,6 @@ async fn main_view_mounts_switches_surfaces_and_persists_theme_and_locale(cx: &m
 
     let reopened = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
     let hydrated = reopened.hydrate_initial_state().expect("rehydrate");
-
     assert_eq!(
         hydrated.persisted_app_state.preferences.locale,
         LocalePreference::ZhCn
@@ -192,24 +182,19 @@ async fn main_view_mounts_switches_surfaces_and_persists_theme_and_locale(cx: &m
 async fn workspace_chat_lifecycle_persistence_and_nav_history(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
 
     let (ws_alpha, chat_1, chat_2, fork_task) = store.update(visual_cx, |store, cx| {
         assert!(!store.providers().is_empty(), "default providers seeded");
-
         let ws_a = store
             .add_workspace("/tmp/alpha-repo".to_string(), Some("Alpha".to_string()), cx)
             .expect("add alpha workspace");
-
         let ws_b = store
             .add_workspace("/tmp/beta-repo".to_string(), None, cx)
             .expect("add beta workspace");
-
         assert_eq!(ws_b.name, "beta-repo");
 
         let c1 = store
@@ -233,16 +218,11 @@ async fn workspace_chat_lifecycle_persistence_and_nav_history(cx: &mut TestAppCo
         store
             .rename_chat(&c1.chat_id, Some("Renamed Alpha Task"), cx)
             .expect("rename chat 1");
-
         store.ensure_chat_persisted(&c2.chat_id);
-
         let fork_task = store.fork_chat(&c1.chat_id, cx);
-
         (ws_a, c1, c2, fork_task)
     });
-
     let forked = fork_task.await.expect("fork chat 1");
-
     assert!(forked.title.contains("Renamed Alpha Task"));
 
     visual_cx.run_until_parked();
@@ -275,16 +255,11 @@ async fn workspace_chat_lifecycle_persistence_and_nav_history(cx: &mut TestAppCo
     // Hibernate and resume roundtrip updates state and LRU membership.
     store.update(visual_cx, |store, cx| {
         store.hibernate_chat(&chat_2.chat_id, cx);
-
         let active = store.active_chat().expect("active chat present");
-
         assert!(active.hibernated);
         assert!(!store.background_views().contains(&chat_2.chat_id));
-
         store.resume_chat(&chat_2.chat_id, cx);
-
         let resumed = store.active_chat().expect("resumed chat present");
-
         assert!(!resumed.hibernated);
         assert!(store.background_views().contains(&chat_2.chat_id));
     });
@@ -292,15 +267,10 @@ async fn workspace_chat_lifecycle_persistence_and_nav_history(cx: &mut TestAppCo
     // Sidebar width clamping and persistence.
     store.update(visual_cx, |store, cx| {
         store.set_sidebar_width_live(90.0, cx);
-
         assert_eq!(store.sidebar_width(), SIDEBAR_MIN_WIDTH);
-
         store.commit_sidebar_width(900.0, cx);
-
         assert_eq!(store.sidebar_width(), SIDEBAR_MAX_WIDTH);
-
         store.commit_sidebar_width(312.0, cx);
-
         assert_eq!(store.sidebar_width(), 312.0);
     });
 
@@ -317,7 +287,6 @@ async fn workspace_chat_lifecycle_persistence_and_nav_history(cx: &mut TestAppCo
     });
 
     visual_cx.run_until_parked();
-
     store
         .read_with(visual_cx, |s, _| s.runtime().clone())
         .flush_db()
@@ -325,7 +294,6 @@ async fn workspace_chat_lifecycle_persistence_and_nav_history(cx: &mut TestAppCo
 
     let reopened = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
     let hydrated = reopened.hydrate_initial_state().expect("rehydrate");
-
     assert_eq!(hydrated.workspaces.len(), 2);
     assert_eq!(hydrated.workspaces[0].id, ws_alpha.id);
     assert_eq!(hydrated.chats.len(), 2);
@@ -341,9 +309,7 @@ async fn background_chat_phase_update_isolates_topbar_and_active_workspace_view(
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
@@ -370,7 +336,6 @@ async fn background_chat_phase_update_isolates_topbar_and_active_workspace_view(
     });
 
     visual_cx.run_until_parked();
-
     assert_eq!(
         store.read_with(visual_cx, |store, _| store.active_chat_id().cloned()),
         Some(active_chat.chat_id)
@@ -379,7 +344,6 @@ async fn background_chat_phase_update_isolates_topbar_and_active_workspace_view(
     let (topbar_before, chat_before, composer_before, status_before, sidebar_before) = view
         .read_with(visual_cx, |v, cx| {
             let ws_view = v.workspace_view().read(cx);
-
             let chat_view = ws_view
                 .active_chat_view()
                 .expect("active chat pane mounted");
@@ -397,19 +361,15 @@ async fn background_chat_phase_update_isolates_topbar_and_active_workspace_view(
     store.update(visual_cx, |store, cx| {
         store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Prompting, cx);
     });
-
     visual_cx.run_until_parked();
-
     store.update(visual_cx, |store, cx| {
         store.update_chat_phase(&bg_chat.chat_id, ChatPhase::AwaitingPermission, cx);
     });
-
     visual_cx.run_until_parked();
 
     let (topbar_after, chat_after, composer_after, status_after, sidebar_after) =
         view.read_with(visual_cx, |v, cx| {
             let ws_view = v.workspace_view().read(cx);
-
             let chat_view = ws_view
                 .active_chat_view()
                 .expect("active chat pane mounted");
@@ -452,7 +412,6 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
     use crate::notifications::{DesktopNotification, DesktopNotificationType};
 
     init_test_app(cx);
-
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open bridge");
 
@@ -467,7 +426,6 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
         store.set_notification_sink_for_test(Some(Rc::new(move |note| {
             sink.lock().push(note);
         })));
-
         store.set_window_visible(true, cx);
         store.set_window_active(true, cx);
         store.set_notify_on_approval(true, cx);
@@ -504,7 +462,6 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
         store.update_chat_phase(&active_chat.chat_id, ChatPhase::Prompting, cx);
         store.update_chat_phase(&active_chat.chat_id, ChatPhase::Ready, cx);
     });
-
     assert!(captured.lock().is_empty());
 
     // Background chat waiting for approval must emit ApprovalNeeded.
@@ -515,7 +472,6 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
 
     {
         let notes = captured.lock();
-
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].ty, DesktopNotificationType::ApprovalNeeded);
         assert!(notes[0].body.contains("Background Job"));
@@ -532,7 +488,6 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
 
     {
         let notes = captured.lock();
-
         assert_eq!(notes.len(), 3);
         assert_eq!(notes[1].ty, DesktopNotificationType::TurnComplete);
         assert!(notes[1].body.contains("Foreground Chat"));
@@ -551,7 +506,6 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
             })
             .expect("chat exists")
     };
-
     assert!(unread_of(&active_chat.chat_id, visual_cx));
     assert!(unread_of(&bg_chat.chat_id, visual_cx));
 
@@ -569,9 +523,7 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
     store.update(visual_cx, |store, cx| {
         store.set_window_active(true, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(!unread_of(&active_chat.chat_id, visual_cx));
     assert!(unread_of(&bg_chat.chat_id, visual_cx));
     assert!(notify_count.load(Ordering::SeqCst) >= 1);
@@ -587,11 +539,9 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
     });
 
     assert!(unread_of(&active_chat.chat_id, visual_cx));
-
     store.update(visual_cx, |store, cx| {
         store.set_surface(ActiveSurface::Workspace, cx);
     });
-
     assert!(!unread_of(&active_chat.chat_id, visual_cx));
 
     // Restoring from minimized must clear unread even if activation precedes visibility.
@@ -604,11 +554,9 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
     });
 
     assert!(unread_of(&active_chat.chat_id, visual_cx));
-
     store.update(visual_cx, |store, cx| {
         store.set_window_visible(true, cx);
     });
-
     assert!(!unread_of(&active_chat.chat_id, visual_cx));
 }
 
@@ -618,7 +566,6 @@ async fn desktop_notifications_toggle_harness_output_preview_detail(cx: &mut Tes
     use crate::notifications::{DesktopNotification, DesktopNotificationType};
 
     init_test_app(cx);
-
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open bridge");
 
@@ -634,11 +581,9 @@ async fn desktop_notifications_toggle_harness_output_preview_detail(cx: &mut Tes
             store.preferences().notify_show_output_preview,
             "notify_show_output_preview must default to true"
         );
-
         store.set_notification_sink_for_test(Some(Rc::new(move |note| {
             sink.lock().push(note);
         })));
-
         store.set_window_visible(true, cx);
         store.set_window_active(true, cx);
         store.set_notify_on_approval(true, cx);
@@ -687,7 +632,6 @@ async fn desktop_notifications_toggle_harness_output_preview_detail(cx: &mut Tes
 
     {
         let notes = captured.lock();
-
         assert_eq!(notes.len(), 2);
         assert_eq!(notes[0].ty, DesktopNotificationType::ApprovalNeeded);
         assert!(notes[0].title.contains("Refactor Task"));
@@ -709,7 +653,6 @@ async fn desktop_notifications_toggle_harness_output_preview_detail(cx: &mut Tes
 
     {
         let notes = captured.lock();
-
         assert_eq!(notes.len(), 2);
         assert_eq!(notes[0].ty, DesktopNotificationType::ApprovalNeeded);
         assert!(!notes[0].body.contains("Run cargo test"));
@@ -723,7 +666,6 @@ async fn desktop_notifications_toggle_harness_output_preview_detail(cx: &mut Tes
 #[test]
 fn background_view_lru_evicts_oldest_beyond_capacity() {
     let mut lru = BackgroundViewLru::new(MAX_CACHED_BACKGROUND_VIEWS);
-
     let ids: Vec<_> = (0..7).map(|i| ChatId::from(format!("chat-{i}"))).collect();
 
     for id in &ids[..5] {
@@ -747,7 +689,6 @@ fn main_window_options_use_expected_geometry(cx: &mut TestAppContext) {
     let options = cx.read(|cx| main_window_options_with_saved_bounds(None, cx));
     let min_size = options.window_min_size.expect("min size configured");
     let titlebar = options.titlebar.expect("titlebar configured");
-
     let bounds = options
         .window_bounds
         .expect("window bounds configured")
@@ -766,7 +707,6 @@ fn main_window_options_use_expected_geometry(cx: &mut TestAppContext) {
         let traffic_light = titlebar
             .traffic_light_position
             .expect("traffic light position configured on macOS");
-
         assert_eq!(f32::from(traffic_light.x), MACOS_TRAFFIC_LIGHT_X);
         assert_eq!(f32::from(traffic_light.y), MACOS_TRAFFIC_LIGHT_Y);
     } else {
@@ -778,9 +718,7 @@ fn main_window_options_use_expected_geometry(cx: &mut TestAppContext) {
 async fn quick_search_dialog_renders_centered_filters_and_selects_match(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays, quick_search) = view.read_with(visual_cx, |main_view, _| {
@@ -812,7 +750,6 @@ async fn quick_search_dialog_renders_centered_filters_and_selects_match(cx: &mut
         let c2 = store
             .create_chat(Some(ws.id), None, Some("Audit Storage".to_string()), cx)
             .expect("create beta chat");
-
         store.ensure_chat_persisted(&c1.chat_id);
         store.ensure_chat_persisted(&c2.chat_id);
 
@@ -822,13 +759,11 @@ async fn quick_search_dialog_renders_centered_filters_and_selects_match(cx: &mut
     overlays.update(visual_cx, |overlays, cx| {
         overlays.open_quick_search(cx);
     });
-
     visual_cx.run_until_parked();
 
     let modal_bounds = visual_cx
         .debug_bounds("modal-card:quick-search-modal")
         .expect("quick search modal should render");
-
     assert!(
         f32::from(modal_bounds.size.width) >= 500.0,
         "quick search modal must render at full width, got {modal_bounds:?}"
@@ -841,15 +776,11 @@ async fn quick_search_dialog_renders_centered_filters_and_selects_match(cx: &mut
     let search_task = quick_search.update_in(visual_cx, |dialog, window, cx| {
         dialog.set_query_for_test("Renderer", window, cx)
     });
-
     search_task.await;
-
     quick_search.update_in(visual_cx, |dialog, _window, cx| {
         assert_eq!(dialog.match_count(cx), 1);
-
         dialog.activate_selected(cx);
     });
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -862,9 +793,7 @@ async fn quick_search_dialog_renders_centered_filters_and_selects_match(cx: &mut
     visual_cx
         .background_executor
         .advance_clock(OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(50));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -886,9 +815,7 @@ async fn quick_search_dialog_searches_transcript_content_filters_and_reopens_arc
 
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     let (store, overlays, quick_search) = view.read_with(visual_cx, |main_view, _| {
@@ -920,7 +847,6 @@ async fn quick_search_dialog_searches_transcript_content_filters_and_reopens_arc
         let c_archived = store
             .create_chat(Some(ws.id), None, Some("iOS App 检查".to_string()), cx)
             .expect("create archived chat");
-
         store
             .archive_chat(&c_archived.chat_id, cx)
             .expect("archive second chat");
@@ -964,30 +890,24 @@ async fn quick_search_dialog_searches_transcript_content_filters_and_reopens_arc
     overlays.update(visual_cx, |overlays, cx| {
         overlays.open_quick_search(cx);
     });
-
     visual_cx.run_until_parked();
 
     // 1. Substring content match ("test" hits "TestFlight" inside archived chat) with highlight ranges
     let search_task = quick_search.update_in(visual_cx, |dialog, window, cx| {
         dialog.set_query_for_test("test", window, cx)
     });
-
     search_task.await;
 
     quick_search.update_in(visual_cx, |dialog, _window, cx| {
         assert_eq!(dialog.match_count(cx), 1);
-
         let hit = &dialog.response_for_test().conversations[0];
-
         assert_eq!(hit.chat_id, chat_archived.chat_id);
         assert_eq!(hit.lifecycle, ChatLifecycle::Archived);
         assert_eq!(
             hit.matched_item_id,
             Some(TranscriptItemId::from("a-arch-1"))
         );
-
         let snippet = hit.snippet.as_ref().expect("content snippet");
-
         assert!(!snippet.match_ranges.is_empty());
         assert_eq!(&snippet.text[snippet.match_ranges[0].clone()], "Test");
     });
@@ -996,7 +916,6 @@ async fn quick_search_dialog_searches_transcript_content_filters_and_reopens_arc
     let search_task = quick_search.update_in(visual_cx, |dialog, window, cx| {
         dialog.set_query_for_test("修复", window, cx)
     });
-
     search_task.await;
 
     quick_search.update_in(visual_cx, |dialog, _window, cx| {
@@ -1011,9 +930,7 @@ async fn quick_search_dialog_searches_transcript_content_filters_and_reopens_arc
     let search_task = quick_search.update_in(visual_cx, |dialog, _window, cx| {
         dialog.set_filters_for_test(true, false, false, false, cx)
     });
-
     search_task.await;
-
     assert_eq!(
         quick_search.read_with(visual_cx, |dialog, cx| dialog.match_count(cx)),
         0
@@ -1022,9 +939,7 @@ async fn quick_search_dialog_searches_transcript_content_filters_and_reopens_arc
     let search_task = quick_search.update_in(visual_cx, |dialog, _window, cx| {
         dialog.set_filters_for_test(true, true, true, false, cx)
     });
-
     search_task.await;
-
     assert_eq!(
         quick_search.read_with(visual_cx, |dialog, cx| dialog.match_count(cx)),
         0
@@ -1033,9 +948,7 @@ async fn quick_search_dialog_searches_transcript_content_filters_and_reopens_arc
     let search_task = quick_search.update_in(visual_cx, |dialog, _window, cx| {
         dialog.set_filters_for_test(true, true, false, false, cx)
     });
-
     search_task.await;
-
     assert_eq!(
         quick_search.read_with(visual_cx, |dialog, cx| dialog.match_count(cx)),
         1
@@ -1051,9 +964,7 @@ async fn quick_search_dialog_searches_transcript_content_filters_and_reopens_arc
     let search_task = quick_search.update_in(visual_cx, |dialog, window, cx| {
         dialog.set_query_for_test("NiuMaDev", window, cx)
     });
-
     search_task.await;
-
     quick_search.read_with(visual_cx, |dialog, _| {
         assert_eq!(dialog.response_for_test().workspaces.len(), 1);
         assert!(dialog.response_for_test().conversations.is_empty());
@@ -1068,7 +979,6 @@ async fn quick_search_dialog_searches_transcript_content_filters_and_reopens_arc
     let search_task = quick_search.update_in(visual_cx, |dialog, window, cx| {
         dialog.set_query_for_test("TestFlight", window, cx)
     });
-
     search_task.await;
 
     quick_search.update_in(visual_cx, |dialog, _window, cx| {
@@ -1106,7 +1016,6 @@ async fn find_in_chat_shortcut_opens_find_bar_and_loads_earlier_history_matches(
 
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
 
     // Seed workspace, chat, and 120 transcript items before mounting MainView so the initial
@@ -1216,7 +1125,6 @@ async fn find_in_chat_shortcut_opens_find_bar_and_loads_earlier_history_matches(
         .refresh_initial_hydration_for_test()
         .await
         .expect("refresh initial hydration");
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
     let workspace_view = view.read_with(visual_cx, |mv, _| mv.workspace_view().clone());
 
@@ -1233,19 +1141,15 @@ async fn find_in_chat_shortcut_opens_find_bar_and_loads_earlier_history_matches(
     visual_cx.update(|window, cx| {
         window.dispatch_action(Box::new(FindInChat), cx);
     });
-
     visual_cx.run_until_parked();
-
     let pane = workspace_view
         .read_with(visual_cx, |ws, _| ws.active_chat_view_for_test())
         .expect("active chat view");
-
     assert!(pane.read_with(visual_cx, |pane, _| pane.is_find_open()));
 
     pane.update(visual_cx, |pane, cx| {
         pane.set_find_query("needle_marker_alpha", cx);
     });
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(100));
@@ -1301,9 +1205,7 @@ async fn sidebar_toggle_animates_width_smoothly_and_respects_reduce_motion(
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
@@ -1315,23 +1217,18 @@ async fn sidebar_toggle_animates_width_smoothly_and_respects_reduce_motion(
             .size
             .width,
     );
-
     assert!(open_width >= SIDEBAR_MIN_WIDTH);
 
     store.update(visual_cx, |store, cx| {
         store.toggle_sidebar(cx);
     });
-
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(50));
 
     let frame_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(
         frame_callbacks > 0,
         "sidebar toggle spring should schedule animation frames"
@@ -1353,13 +1250,9 @@ async fn sidebar_toggle_animates_width_smoothly_and_respects_reduce_motion(
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(600));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     let settled_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     assert_eq!(
         settled_callbacks, 0,
         "settled sidebar spring must not schedule idle frames"
@@ -1383,11 +1276,8 @@ async fn sidebar_toggle_animates_width_smoothly_and_respects_reduce_motion(
         store.set_reduce_motion(true, cx);
         store.toggle_sidebar(cx);
     });
-
     visual_cx.run_until_parked();
-
     let reduced_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     assert_eq!(
         reduced_callbacks, 0,
         "reduce_motion must skip sidebar animation frames"
@@ -1411,9 +1301,7 @@ async fn sidebar_toggle_animates_width_smoothly_and_respects_reduce_motion(
 async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
@@ -1427,7 +1315,6 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
     overlays.update(visual_cx, |overlays, cx| {
         overlays.open_settings(cx);
     });
-
     visual_cx.run_until_parked();
 
     // Opening Settings as a modal must not replace the workspace surface or pollute nav history.
@@ -1459,13 +1346,10 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
     settings_dialog.update(visual_cx, |dialog, cx| {
         dialog.set_section_for_test(SettingsSection::Appearance, cx);
     });
-
     visual_cx.run_until_parked();
-
     let accent_row_bounds = visual_cx
         .debug_bounds("settings-accent-row")
         .expect("accent row should render in Appearance");
-
     let accent_select_bounds = visual_cx
         .debug_bounds("settings-accent-select")
         .expect("accent color dropdown should render in Appearance");
@@ -1482,11 +1366,9 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
     );
 
     let select_y_before = f32::from(accent_select_bounds.origin.y);
-
     store.update(visual_cx, |store, cx| {
         store.set_accent_color(Some("#8B5CF6"), cx);
     });
-
     visual_cx.run_until_parked();
 
     let select_y_after = f32::from(
@@ -1521,12 +1403,9 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
     overlays.update(visual_cx, |overlays, cx| {
         overlays.dismiss_dialogs(cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(!overlays.read_with(visual_cx, |overlays, _| overlays.is_settings_open()));
     assert!(!overlays.read_with(visual_cx, |overlays, _| overlays.is_settings_mounted()));
-
     view.read_with(visual_cx, |mv, cx| mv.state().read(cx).runtime().clone())
         .flush_db()
         .await;
@@ -1534,7 +1413,6 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
     let reopened = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
     let hydrated = reopened.hydrate_initial_state().expect("rehydrate");
     let prefs = hydrated.persisted_app_state.preferences;
-
     assert!(!prefs.auto_pre_trust_workspaces);
     assert!(prefs.merge_provider_skills_in_slash);
     assert!(prefs.monitor_external_session_changes);
@@ -1546,7 +1424,6 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
 #[gpui::test]
 async fn settings_dialog_preserves_zoom_when_leaving_non_appearance_pages(cx: &mut TestAppContext) {
     init_test_app(cx);
-
     let dir = TempDir::new().expect("temp dir");
     let runtime = AppRuntime::open_in_memory(dir.path()).expect("in-memory runtime");
     let (view, visual_cx) = mount_main_view(runtime, cx);
@@ -1561,7 +1438,6 @@ async fn settings_dialog_preserves_zoom_when_leaving_non_appearance_pages(cx: &m
 
     let zoom = store.update(visual_cx, |store, cx| {
         assert!(store.step_font_sizes(1.0, cx));
-
         (
             store.preferences().font_size,
             store.preferences().transcript_font_size,
@@ -1570,17 +1446,13 @@ async fn settings_dialog_preserves_zoom_when_leaving_non_appearance_pages(cx: &m
 
     overlays.update(visual_cx, |o, cx| o.open_settings(cx));
     visual_cx.run_until_parked();
-
     dialog.update(visual_cx, |d, cx| {
         d.set_section_for_test(SettingsSection::Shortcuts, cx)
     });
-
     overlays.update(visual_cx, |o, cx| o.dismiss_dialogs(cx));
     visual_cx.run_until_parked();
-
     store.read_with(visual_cx, |store, _| {
         let prefs = store.preferences();
-
         assert_eq!((prefs.font_size, prefs.transcript_font_size), zoom);
     });
 }
@@ -1589,29 +1461,22 @@ async fn settings_dialog_preserves_zoom_when_leaving_non_appearance_pages(cx: &m
 async fn settings_dialog_exit_transition_respects_reduce_motion(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
-
     let (store, overlays) = view.read_with(visual_cx, |main_view, _| {
         (main_view.state().clone(), main_view.overlays().clone())
     });
-
     overlays.update(visual_cx, |overlays, cx| {
         overlays.open_settings(cx);
     });
-
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(32));
 
     let enter_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(
         enter_frames > 0,
         "opening SettingsDialog should animate entrance frames"
@@ -1620,15 +1485,11 @@ async fn settings_dialog_exit_transition_respects_reduce_motion(cx: &mut TestApp
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(450));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     overlays.update(visual_cx, |overlays, cx| {
         overlays.dismiss_dialogs(cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(!overlays.read_with(visual_cx, |overlays, _| overlays.is_settings_open()));
@@ -1640,11 +1501,8 @@ async fn settings_dialog_exit_transition_respects_reduce_motion(cx: &mut TestApp
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(32));
-
     let exit_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(
         exit_frames > 0,
         "dismissing SettingsDialog should animate exit frames"
@@ -1653,9 +1511,7 @@ async fn settings_dialog_exit_transition_respects_reduce_motion(cx: &mut TestApp
     visual_cx
         .background_executor
         .advance_clock(OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(50));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -1677,11 +1533,9 @@ async fn settings_dialog_exit_transition_respects_reduce_motion(cx: &mut TestApp
     store.update(visual_cx, |store, cx| {
         store.set_reduce_motion(true, cx);
     });
-
     overlays.update(visual_cx, |overlays, cx| {
         overlays.open_settings(cx);
     });
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -1693,9 +1547,7 @@ async fn settings_dialog_exit_transition_respects_reduce_motion(cx: &mut TestApp
     overlays.update(visual_cx, |overlays, cx| {
         overlays.dismiss_dialogs(cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(
         !overlays.read_with(visual_cx, |overlays, _| overlays.is_settings_mounted()),
         "reduce_motion must unmount SettingsDialog immediately on dismiss"
@@ -1762,12 +1614,10 @@ fn shortcut_registry_normalizes_resolves_and_formats_across_platforms() {
     );
 
     let mut overrides = BTreeMap::new();
-
     overrides.insert(
         ACTION_NAV_QUICK_SEARCH.to_string(),
         Some("mod+p".to_string()),
     );
-
     overrides.insert(ACTION_NAV_OPEN_SETTINGS.to_string(), None);
 
     assert_eq!(
@@ -1789,11 +1639,8 @@ fn shortcut_registry_normalizes_resolves_and_formats_across_platforms() {
 async fn keyboard_shortcuts_and_localized_menus_drive_main_view_actions(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
-
     let (store, overlays) = view.read_with(visual_cx, |main_view, _| {
         (main_view.state().clone(), main_view.overlays().clone())
     });
@@ -1814,7 +1661,6 @@ async fn keyboard_shortcuts_and_localized_menus_drive_main_view_actions(cx: &mut
         let handled = visual_cx.update(|window, cx| {
             let keystroke =
                 Keystroke::parse_with_os(spec, cx.platform_info().os).expect("parse keystroke");
-
             window.dispatch_keystroke(keystroke, cx)
         });
 
@@ -1822,7 +1668,6 @@ async fn keyboard_shortcuts_and_localized_menus_drive_main_view_actions(cx: &mut
 
         handled
     };
-
     assert!(dispatch(visual_cx, "secondary-k"));
     assert!(overlays.read_with(visual_cx, |o, _| o.is_quick_search_open()));
 
@@ -1844,7 +1689,6 @@ async fn keyboard_shortcuts_and_localized_menus_drive_main_view_actions(cx: &mut
     // With no workspace added yet, New Chat opens Add Workspace modal.
     assert!(dispatch(visual_cx, "secondary-n"));
     assert!(overlays.read_with(visual_cx, |o, _| o.is_add_workspace_open()));
-
     overlays.update(visual_cx, |o, cx| o.dismiss_dialogs(cx));
 
     visual_cx.run_until_parked();
@@ -1868,18 +1712,15 @@ async fn keyboard_shortcuts_and_localized_menus_drive_main_view_actions(cx: &mut
 
     // Applying a user override updates both live keymap dispatch and formatted UI labels.
     let mut overrides = BTreeMap::new();
-
     overrides.insert(
         ACTION_NAV_QUICK_SEARCH.to_string(),
         Some("mod+p".to_string()),
     );
-
     visual_cx.update(|_window, cx| {
         apply_keybindings(&overrides, cx);
     });
 
     let label = visual_cx.update(|_window, cx| shortcut_display_label(ACTION_NAV_QUICK_SEARCH, cx));
-
     assert!(
         matches!(label.as_deref(), Some("⌘P" | "Ctrl+P")),
         "expected formatted shortcut label for override, got {label:?}"
@@ -1895,9 +1736,7 @@ async fn streaming_append_text_isolates_topbar_sidebar_composer_and_status_bar(
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
@@ -2050,7 +1889,6 @@ impl TestAgentClient for MockStreamingClient {
             let _ = tx.send(ClientEvent::ThoughtTextDelta {
                 delta: "Analyzing repository layout".to_string(),
             });
-
             let tool_id = ToolCallId::from("tc-edit-1");
 
             let _ = tx.send(ClientEvent::ToolCallStarted {
@@ -2085,7 +1923,6 @@ impl TestAgentClient for MockStreamingClient {
             let _ = tx.send(ClientEvent::AssistantTextDelta {
                 delta: "Done updating `src/lib.rs`.".to_string(),
             });
-
             sleep(Duration::from_millis(15)).await;
 
             Ok(PromptOutcome {
@@ -2103,13 +1940,10 @@ fn mock_streaming_factory() -> Arc<dyn AgentClientFactory> {
 #[gpui::test]
 async fn live_runtime_streaming_turn_and_lru_view_eviction(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
-
     let bridge =
         AppRuntime::open_in_memory_with_factory(temp_dir.path(), Some(mock_streaming_factory()))
             .expect("open mock runtime bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view_raw(bridge, cx);
 
     // Wait for Tokio ChatRuntime boot to settle on real wall time.
@@ -2117,16 +1951,13 @@ async fn live_runtime_streaming_turn_and_lru_view_eviction(cx: &mut TestAppConte
         view.read_with(visual_cx, |v, cx| v.state().read(cx).runtime_ready())
     })
     .await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
-
     assert!(store.read_with(visual_cx, |s, _| s.runtime_ready()));
 
     let ws_id = store.update(visual_cx, |store, cx| {
         let ws = store
             .add_workspace("/tmp/e2e-repo".to_string(), Some("E2E".to_string()), cx)
             .expect("add workspace");
-
         store
             .create_chat(Some(ws.id.clone()), None, Some("Live Turn".to_string()), cx)
             .expect("create chat");
@@ -2135,7 +1966,6 @@ async fn live_runtime_streaming_turn_and_lru_view_eviction(cx: &mut TestAppConte
     });
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
@@ -2171,7 +2001,6 @@ async fn live_runtime_streaming_turn_and_lru_view_eviction(cx: &mut TestAppConte
                 sleep(Duration::from_millis(15)).await;
             })
         });
-
         let _ = wait.await;
     }
 
@@ -2181,9 +2010,7 @@ async fn live_runtime_streaming_turn_and_lru_view_eviction(cx: &mut TestAppConte
             .read(cx)
             .active_chat_view()
             .expect("chat pane");
-
         let rows = pane.read(cx).rows();
-
         let has_user = rows
             .iter()
             .any(|row| matches!(row.as_ref(), PreparedRow::UserMessage(_)));
@@ -2191,7 +2018,6 @@ async fn live_runtime_streaming_turn_and_lru_view_eviction(cx: &mut TestAppConte
         let has_work = rows
             .iter()
             .any(|row| matches!(row.as_ref(), PreparedRow::WorkGroup(_)));
-
         let has_assistant = rows
             .iter()
             .any(|row| matches!(row.as_ref(), PreparedRow::AssistantMarkdown(_)));
@@ -2221,7 +2047,6 @@ async fn live_runtime_streaming_turn_and_lru_view_eviction(cx: &mut TestAppConte
             .iter()
             .find(|item| item.id == StatusBarItemId::Ttft)
             .is_some_and(|item| item.visible);
-
         assert!(!ttft_visible);
     });
 
@@ -2244,7 +2069,6 @@ async fn live_runtime_streaming_turn_and_lru_view_eviction(cx: &mut TestAppConte
     let cached_count = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).cached_chat_count()
     });
-
     assert!(
         cached_count <= MAX_CACHED_BACKGROUND_VIEWS,
         "cached chat panes ({cached_count}) must not exceed MAX_CACHED_BACKGROUND_VIEWS"
@@ -2256,7 +2080,6 @@ async fn sidebar_workspace_plus_button_creates_chat_without_collapsing_list(
     cx: &mut TestAppContext,
 ) {
     init_test_app(cx);
-
     let dir = TempDir::new().expect("temp dir");
     let bridge = AppRuntime::open_in_memory(dir.path()).expect("open in-memory runtime");
 
@@ -2275,19 +2098,14 @@ async fn sidebar_workspace_plus_button_creates_chat_without_collapsing_list(
     });
 
     visual_cx.run_until_parked();
-
     let chats_before = store.read_with(visual_cx, |store, _| store.chats().len());
-
     assert!(
         !store.read_with(visual_cx, |store, _| store.is_workspace_collapsed(&ws.id)),
         "workspace should start expanded"
     );
-
     let plus_selector: &'static str =
         Box::leak(format!("ws-add-chat:{}", ws.id.as_str()).into_boxed_str());
-
     click_debug(visual_cx, plus_selector);
-
     let sidebar = view.read_with(visual_cx, |v, _| v.sidebar().clone());
 
     assert_eq!(
@@ -2299,7 +2117,6 @@ async fn sidebar_workspace_plus_button_creates_chat_without_collapsing_list(
         !store.read_with(visual_cx, |store, _| store.is_workspace_collapsed(&ws.id)),
         "clicking workspace plus button must not collapse the workspace list"
     );
-
     click_debug(visual_cx, "sidebar-new-tab-chat");
 
     store.read_with(visual_cx, |store, _| {
@@ -2316,9 +2133,7 @@ async fn sidebar_workspace_plus_button_creates_chat_without_collapsing_list(
 
     let toggle_selector: &'static str =
         Box::leak(format!("ws-toggle:{}", ws.id.as_str()).into_boxed_str());
-
     click_debug(visual_cx, toggle_selector);
-
     assert!(
         store.read_with(visual_cx, |store, _| store.is_workspace_collapsed(&ws.id)),
         "clicking workspace header label should still collapse the workspace list"
@@ -2408,7 +2223,6 @@ impl TestAgentClient for MockInteractiveClient {
             });
 
             let perm_decision = perm_rx.await.unwrap_or(PermissionDecision::Cancelled);
-
             outcomes.lock().permission = Some(perm_decision);
 
             // 2. Question form roundtrip.
@@ -2457,7 +2271,6 @@ impl TestAgentClient for MockInteractiveClient {
             });
 
             let q_decision = q_rx.await.unwrap_or(QuestionDecision::Cancelled);
-
             outcomes.lock().question = Some(q_decision);
 
             // 3. URL elicitation roundtrip.
@@ -2478,7 +2291,6 @@ impl TestAgentClient for MockInteractiveClient {
             });
 
             let url_decision = url_rx.await.unwrap_or(UrlDecision::Cancelled);
-
             outcomes.lock().url = Some(url_decision);
 
             let _ = tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
@@ -2496,7 +2308,6 @@ impl TestAgentClient for MockInteractiveClient {
                     )
                 })
                 .collect::<String>();
-
             let _ = tx.send(ClientEvent::AssistantTextDelta { delta: long_reply });
 
             let signal_rx = finish_signal.lock().take();
@@ -2529,7 +2340,6 @@ impl TestAgentClient for MockInteractiveClient {
 #[gpui::test]
 async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &mut TestAppContext) {
     init_test_app(cx);
-
     let dir = TempDir::new().expect("temp dir");
     let outcomes = Arc::new(Mutex::new(InteractiveOutcomes::default()));
     let (finish_tx, finish_rx) = oneshot::channel();
@@ -2547,9 +2357,7 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
         })),
     )
     .expect("open interactive runtime");
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
@@ -2571,11 +2379,9 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     });
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("Run interactive flow", window, cx);
         composer.submit_current(window, cx);
@@ -2586,7 +2392,6 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
         visual_cx.debug_bounds("permission-prompt-card").is_some()
     })
     .await;
-
     assert!(
         visual_cx.debug_bounds("permission-prompt-card").is_some(),
         "PermissionPromptCard must appear when AwaitingPermission"
@@ -2595,11 +2400,9 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     let inline_card_bounds = visual_cx
         .debug_bounds("inline-plan-card")
         .expect("inline PlanCard must appear directly in ChatView once PlanUpdated arrives");
-
     let inline_step0_bounds = visual_cx
         .debug_bounds("inline-plan-step:0")
         .expect("inline PlanCard step 0 bounds");
-
     let inline_step1_bounds = visual_cx
         .debug_bounds("inline-plan-step:1")
         .expect("inline PlanCard step 1 bounds");
@@ -2636,7 +2439,6 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
         visual_cx.debug_bounds("question-prompt-card").is_some()
     })
     .await;
-
     assert!(visual_cx.debug_bounds("question-prompt-card").is_some());
 
     assert_eq!(
@@ -2656,11 +2458,8 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
         visual_cx.debug_bounds("url-prompt-card").is_some()
     })
     .await;
-
     assert!(visual_cx.debug_bounds("url-prompt-card").is_some());
-
     let mut expected_answers = BTreeMap::new();
-
     expected_answers.insert("target".to_string(), Value::String("prod".to_string()));
 
     assert_eq!(
@@ -2672,12 +2471,10 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
 
     // Decline URL prompt; mock streams a long reply while the turn remains active so PlanBar docks.
     click_debug_no_park(visual_cx, "url-decline-btn");
-
     wait_until(visual_cx, 100, 15, |visual_cx| {
         outcomes.lock().url.is_some() && visual_cx.debug_bounds("composer-plan-bar").is_some()
     })
     .await;
-
     assert_eq!(outcomes.lock().url, Some(UrlDecision::Declined));
 
     assert!(
@@ -2696,9 +2493,7 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(45));
-
         let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
     }
 
@@ -2707,7 +2502,6 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     let docked_bar_bounds = visual_cx
         .debug_bounds("composer-plan-bar")
         .expect("docked PlanBar bounds");
-
     let docked_step0_bounds = visual_cx
         .debug_bounds("composer-plan-step:0")
         .expect("docked PlanBar step 0 bounds");
@@ -2715,7 +2509,6 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     let docked_step1_bounds = visual_cx
         .debug_bounds("composer-plan-step:1")
         .expect("docked PlanBar step 1 bounds");
-
     let inline_step_pitch = f32::from(inline_step1_bounds.origin.y - inline_step0_bounds.origin.y);
     let docked_step_pitch = f32::from(docked_step1_bounds.origin.y - docked_step0_bounds.origin.y);
     let inline_step_inset_x = f32::from(inline_step0_bounds.origin.x - inline_card_bounds.origin.x);
@@ -2739,20 +2532,15 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     );
 
     click_debug(visual_cx, "composer-plan-toggle");
-
     assert!(
         visual_cx.debug_bounds("composer-plan-reveal").is_some(),
         "PlanBar step list should remain mounted while its collapse transition plays"
     );
-
     visual_cx
         .background_executor
         .advance_clock(CollapsibleMotion::EXIT_DURATION + Duration::from_millis(60));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("composer-plan-steps").is_none());
 
     // Scrolling back to the inline PlanCard must undock PlanBar.
@@ -2766,7 +2554,6 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     active_chat.update(visual_cx, |chat, cx| {
         chat.scroll_to_top(cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -2795,9 +2582,7 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     active_chat.update(visual_cx, |chat, cx| {
         chat.scroll_to_top(cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds("inline-plan-card").is_none(),
         "inline PlanCard must collapse once the turn settles"
@@ -2818,17 +2603,13 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     });
 
     let chip_selector: &'static str = Box::leak(format!("plan-chip:{work_key}").into_boxed_str());
-
     let work_header_selector: &'static str =
         Box::leak(format!("work-group-header:{work_key}").into_boxed_str());
-
     let chip_reveal_selector: &'static str =
         Box::leak(format!("plan-chip-reveal:{work_key}").into_boxed_str());
-
     let chip_bounds = visual_cx
         .debug_bounds(chip_selector)
         .expect("Worked for inline plan chip must render");
-
     let header_bounds = visual_cx
         .debug_bounds(work_header_selector)
         .expect("Worked for header must render");
@@ -2844,7 +2625,6 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
 
     visual_cx.simulate_click(chip_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds(chip_reveal_selector).is_some(),
         "clicking the Worked for plan chip must reveal the checklist below it"
@@ -2856,7 +2636,6 @@ async fn workspace_trust_modal_prompts_for_repo_scripts_and_persists_approval(
     cx: &mut TestAppContext,
 ) {
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
 
@@ -2869,11 +2648,8 @@ async fn workspace_trust_modal_prompts_for_repo_scripts_and_persists_approval(
     let bridge =
         AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(mock_streaming_factory()))
             .expect("open runtime");
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
@@ -2898,11 +2674,9 @@ async fn workspace_trust_modal_prompts_for_repo_scripts_and_persists_approval(
     });
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("Hello scripted repo", window, cx);
         composer.submit_current(window, cx);
@@ -2951,11 +2725,9 @@ async fn workspace_trust_modal_prompts_for_repo_scripts_and_persists_approval(
         completed,
         "approving WorkspaceTrust modal must dispatch the deferred prompt and complete the turn"
     );
-
     let cached_trust = store.read_with(visual_cx, |store, _| {
         store.repo_script_trust_for(&ws.id).cloned()
     });
-
     assert!(
         cached_trust.is_some(),
         "approving WorkspaceTrust modal must refresh in-memory repo script trust cache"
@@ -2977,21 +2749,17 @@ async fn workspace_trust_modal_prompts_for_repo_scripts_and_persists_approval(
     let prepared = bridge
         .prepare_workspace_trust(&ws, &codex_provider, true)
         .await;
-
     assert!(matches!(
         prepared,
         WorkspaceTrustPrepareResult::Trusted { .. }
     ));
 
     let written_codex_cfg = custom_codex_home.join("config.toml");
-
     assert!(
         written_codex_cfg.is_file(),
         "Codex trust config must be written inside custom provider CODEX_HOME"
     );
-
     let codex_cfg_raw = fs::read_to_string(&written_codex_cfg).expect("read custom codex config");
-
     assert!(!codex_cfg_raw.contains(r"\\?\"));
     assert!(codex_cfg_raw.contains("trust_level = \"trusted\""));
 }
@@ -3040,7 +2808,6 @@ fn completion_trigger_detection_and_slash_filtering_handle_boundaries() {
             is_builtin: false,
         },
     ];
-
     let filtered = filter_merged_slash_commands(&commands, "rev", 8);
 
     assert_eq!(filtered.len(), 2);
@@ -3095,11 +2862,8 @@ impl TestAgentClient for MockCaptureClient {
 
         Box::pin(async move {
             let reply = format!("Reply to: {}", submission.text);
-
             captured.lock().push(submission);
-
             let _ = tx.send(ClientEvent::AssistantTextDelta { delta: reply });
-
             sleep(Duration::from_millis(15)).await;
 
             Ok(PromptOutcome {
@@ -3132,10 +2896,8 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
     cx: &mut TestAppContext,
 ) {
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
-
     fs::create_dir_all(project_dir.path().join("src")).expect("create src");
 
     fs::write(
@@ -3146,7 +2908,6 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
 
     fs::write(project_dir.path().join("src/beta.rs"), "pub fn beta() {}\n").expect("beta.rs");
     fs::write(project_dir.path().join("shot.png"), TINY_PNG).expect("shot.png");
-
     let captured = Arc::new(Mutex::new(Vec::new()));
 
     let bridge = AppRuntime::open_in_memory_with_factory(
@@ -3154,11 +2915,8 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
         Some(mock_capture_factory(Arc::clone(&captured))),
     )
     .expect("open runtime");
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
@@ -3186,7 +2944,6 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
 
     let (chat_view, composer) = view.read_with(visual_cx, |v, cx| {
         let ws_view = v.workspace_view().read(cx);
-
         (
             ws_view.active_chat_view().expect("chat view"),
             ws_view.composer_view().clone(),
@@ -3217,7 +2974,6 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("/", window, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -3238,9 +2994,7 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("/com", window, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert_eq!(
         composer.read_with(visual_cx, |c, _| c.completion_item_count()),
         1
@@ -3249,7 +3003,6 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.confirm_completion_for_test(window, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -3266,7 +3019,6 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("inspect @alp", window, cx);
     });
-
     wait_until(visual_cx, 80, 15, |visual_cx| {
         composer.read_with(visual_cx, |c, _| c.completion_item_count()) > 0
     })
@@ -3281,7 +3033,6 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.confirm_completion_for_test(window, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -3297,7 +3048,6 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
     assert!(visual_cx.debug_bounds("composer-ref-chip:0").is_some());
 
     let refs = composer.read_with(visual_cx, |c, _| c.references().to_vec());
-
     assert_eq!(refs.len(), 1);
     assert_eq!(refs[0].relative_path, "src/alpha.rs");
 
@@ -3305,39 +3055,31 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
     composer.update(visual_cx, |composer, cx| {
         composer.attach_paths_for_test(vec![project_dir.path().join("shot.png")], cx);
     });
-
     wait_until(visual_cx, 80, 15, |visual_cx| {
         composer.read_with(visual_cx, |c, _| c.attachments_len()) == 1
     })
     .await;
-
     assert_eq!(composer.read_with(visual_cx, |c, _| c.attachments_len()), 1);
-
     let thumb_bounds = visual_cx
         .debug_bounds("composer-att-thumb:0")
         .expect("composer attachment thumbnail");
 
     // Clicking the draft thumbnail must open the image lightbox preview.
     visual_cx.simulate_click(thumb_bounds.center(), Modifiers::none());
-
     let lightbox = view.read_with(visual_cx, |v, _| v.image_lightbox().clone());
-
     wait_until(visual_cx, 60, 10, |visual_cx| {
         lightbox.read_with(visual_cx, |lb, _| lb.is_ready())
     })
     .await;
-
     assert!(
         visual_cx.debug_bounds("image-lightbox-dialog").is_some(),
         "clicking composer attachment thumbnail must open lightbox"
     );
     assert_eq!(lightbox.read_with(visual_cx, |lb, _| lb.image_count()), 1);
-
     visual_cx.simulate_keystrokes("escape");
 
     for _ in 0..30 {
         visual_cx.run_until_parked();
-
         let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
 
         if !overlays.read_with(visual_cx, |o, _| o.is_image_lightbox_mounted()) {
@@ -3351,7 +3093,6 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
     }
 
     click_debug(visual_cx, "composer-remove-att:0");
-
     assert_eq!(composer.read_with(visual_cx, |c, _| c.attachments_len()), 0);
     assert!(
         !view
@@ -3365,11 +3106,9 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
         composer.attach_image_for_test(TINY_PNG.to_vec(), "image/png", cx);
         composer.submit_current(window, cx);
     });
-
     wait_until(visual_cx, 120, 15, |_visual_cx| !captured.lock().is_empty()).await;
 
     let submissions = captured.lock().clone();
-
     assert_eq!(submissions.len(), 1);
     assert_eq!(submissions[0].text, "inspect @src/alpha.rs");
     assert_eq!(submissions[0].images.len(), 1);
@@ -3388,14 +3127,11 @@ async fn composer_toolbar_positions_mode_left_and_model_with_effort_radio_group_
     cx: &mut TestAppContext,
 ) {
     init_test_app(cx);
-
     let dir = TempDir::new().expect("temp dir");
     let bridge = AppRuntime::open_in_memory(dir.path()).expect("open bridge");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
@@ -3415,11 +3151,9 @@ async fn composer_toolbar_positions_mode_left_and_model_with_effort_radio_group_
     });
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     let config_events = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
     let events_sink = Arc::clone(&config_events);
 
@@ -3495,11 +3229,9 @@ async fn composer_toolbar_positions_mode_left_and_model_with_effort_radio_group_
     let mode_bounds = visual_cx
         .debug_bounds("composer-cfg-mode")
         .expect("mode selector bounds");
-
     let model_bounds = visual_cx
         .debug_bounds("composer-model-select")
         .expect("model selector bounds");
-
     let usage_bounds = visual_cx
         .debug_bounds("composer-context-usage")
         .expect("context usage bounds");
@@ -3543,11 +3275,9 @@ async fn composer_toolbar_positions_mode_left_and_model_with_effort_radio_group_
     let low_bounds = visual_cx
         .debug_bounds("segmented-item:composer-extra-thought_level:0")
         .expect("low effort segment bounds");
-
     let med_bounds = visual_cx
         .debug_bounds("segmented-item:composer-extra-thought_level:1")
         .expect("medium effort segment bounds");
-
     let high_bounds = visual_cx
         .debug_bounds("segmented-item:composer-extra-thought_level:2")
         .expect("high effort segment bounds");
@@ -3564,7 +3294,6 @@ async fn composer_toolbar_positions_mode_left_and_model_with_effort_radio_group_
     // Clicking an effort radio emits SetConfigOption and keeps the popover open.
     visual_cx.simulate_click(high_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert_eq!(
         config_events.lock().as_slice(),
         &[("thought_level".to_string(), "high".to_string())]
@@ -3680,9 +3409,7 @@ fn build_multi_turn_snapshot(chat_id: &ChatId, turn_count: usize) -> ChatSnapsho
 async fn minimap_caps_resting_bars_expands_on_hover_and_stretches_fisheye(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
@@ -3705,7 +3432,6 @@ async fn minimap_caps_resting_bars_expands_on_hover_and_stretches_fisheye(cx: &m
 
     let (chat_view, minimap_view) = view.read_with(visual_cx, |v, cx| {
         let ws = v.workspace_view().read(cx);
-
         (
             ws.active_chat_view().expect("active chat view"),
             ws.minimap_view().clone(),
@@ -3715,13 +3441,11 @@ async fn minimap_caps_resting_bars_expands_on_hover_and_stretches_fisheye(cx: &m
     chat_view.update(visual_cx, |pane, cx| {
         pane.apply_snapshot(build_multi_turn_snapshot(&chat.chat_id, 24), cx);
     });
-
     visual_cx.run_until_parked();
 
     let minimap_bounds = visual_cx
         .debug_bounds("transcript-minimap")
         .expect("minimap rail bounds must render for >= 2 turns");
-
     let resting = minimap_view.read_with(visual_cx, |minimap, _| minimap.debug_snapshot());
 
     assert_eq!(resting.turn_count, 24);
@@ -3752,13 +3476,9 @@ async fn minimap_caps_resting_bars_expands_on_hover_and_stretches_fisheye(cx: &m
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(24));
-
     let scheduled = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     assert!(scheduled > 0, "hover expansion must schedule spring frames");
-
     visual_cx.run_until_parked();
-
     let mid = minimap_view.read_with(visual_cx, |minimap, _| minimap.debug_snapshot());
 
     assert!(
@@ -3776,9 +3496,7 @@ async fn minimap_caps_resting_bars_expands_on_hover_and_stretches_fisheye(cx: &m
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(16));
-
         let ran = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
 
         if ran == 0 {
@@ -3787,7 +3505,6 @@ async fn minimap_caps_resting_bars_expands_on_hover_and_stretches_fisheye(cx: &m
     }
 
     let expanded = minimap_view.read_with(visual_cx, |minimap, _| minimap.debug_snapshot());
-
     assert_eq!(
         expanded.visible_bar_count, 24,
         "hovering must fade in additional bars beyond 15"
@@ -3796,6 +3513,7 @@ async fn minimap_caps_resting_bars_expands_on_hover_and_stretches_fisheye(cx: &m
         expanded.active_bar_count, 1,
         "strictly one bar must be highlighted when expanded"
     );
+
     assert!(
         visual_cx
             .debug_bounds("transcript-minimap-preview")
@@ -3821,7 +3539,6 @@ async fn minimap_caps_resting_bars_expands_on_hover_and_stretches_fisheye(cx: &m
 
     // Hovering and animating MinimapView must cause 0 re-renders of ChatView.
     let chat_renders_during_hover = chat_view.read_with(visual_cx, |pane, _| pane.render_count());
-
     assert_eq!(
         chat_renders_during_hover, 0,
         "MinimapView hover/spring frames must not re-render ChatView"
@@ -3835,9 +3552,7 @@ async fn minimap_caps_resting_bars_expands_on_hover_and_stretches_fisheye(cx: &m
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(16));
-
         let ran = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
 
         if ran == 0 {
@@ -3846,7 +3561,6 @@ async fn minimap_caps_resting_bars_expands_on_hover_and_stretches_fisheye(cx: &m
     }
 
     let collapsed = minimap_view.read_with(visual_cx, |minimap, _| minimap.debug_snapshot());
-
     assert_eq!(collapsed.visible_bar_count, MINIMAP_RESTING_MAX_BARS);
     assert_eq!(collapsed.active_bar_count, 1);
     assert!(
@@ -3857,21 +3571,15 @@ async fn minimap_caps_resting_bars_expands_on_hover_and_stretches_fisheye(cx: &m
 
     // Under reduce_motion, hovering snaps immediately to expanded bars with 0 scheduled frames.
     visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
-
     let minimap_bounds = visual_cx
         .debug_bounds("transcript-minimap")
         .expect("minimap bounds");
-
     visual_cx.simulate_mouse_move(minimap_bounds.center(), None, Modifiers::none());
     visual_cx.run_until_parked();
-
     let snapped = minimap_view.read_with(visual_cx, |minimap, _| minimap.debug_snapshot());
-
     assert_eq!(snapped.visible_bar_count, 24);
     assert!((snapped.expand_progress - 1.0).abs() < 0.001);
-
     let frames_under_reduce_motion = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     assert_eq!(frames_under_reduce_motion, 0);
 }
 
@@ -3881,9 +3589,7 @@ async fn minimap_tracks_exact_scroll_position_jumps_and_isolates_streaming(
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
@@ -3906,7 +3612,6 @@ async fn minimap_tracks_exact_scroll_position_jumps_and_isolates_streaming(
 
     let (chat_view, minimap_view) = view.read_with(visual_cx, |v, cx| {
         let ws = v.workspace_view().read(cx);
-
         (
             ws.active_chat_view().expect("active chat view"),
             ws.minimap_view().clone(),
@@ -3916,12 +3621,10 @@ async fn minimap_tracks_exact_scroll_position_jumps_and_isolates_streaming(
     chat_view.update(visual_cx, |pane, cx| {
         pane.apply_snapshot(build_multi_turn_snapshot(&chat.chat_id, 16), cx);
     });
-
     visual_cx.run_until_parked();
 
     // Initially at bottom: turn 15 active, strictly 1 bar highlighted.
     let at_bottom = minimap_view.read_with(visual_cx, |minimap, _| minimap.debug_snapshot());
-
     assert_eq!(at_bottom.active_turn_index, Some(15));
     assert_eq!(at_bottom.active_bar_count, 1);
 
@@ -3929,11 +3632,8 @@ async fn minimap_tracks_exact_scroll_position_jumps_and_isolates_streaming(
     chat_view.update(visual_cx, |pane, cx| {
         pane.scroll_to_top(cx);
     });
-
     visual_cx.run_until_parked();
-
     let at_top = minimap_view.read_with(visual_cx, |minimap, _| minimap.debug_snapshot());
-
     assert_eq!(at_top.active_turn_index, Some(0));
     assert_eq!(at_top.active_bar_count, 1);
 
@@ -3944,9 +3644,7 @@ async fn minimap_tracks_exact_scroll_position_jumps_and_isolates_streaming(
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(16));
-
         let ran = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
 
         if ran == 0 {
@@ -3955,11 +3653,9 @@ async fn minimap_tracks_exact_scroll_position_jumps_and_isolates_streaming(
     }
 
     let at_mid = minimap_view.read_with(visual_cx, |minimap, _| minimap.debug_snapshot());
-
     let mid_active = at_mid
         .active_turn_index
         .expect("middle jump must highlight an active turn");
-
     assert!(
         (6..=9).contains(&mid_active),
         "clicking center of 16-turn minimap must jump to middle turn, got {mid_active}"
@@ -3969,20 +3665,16 @@ async fn minimap_tracks_exact_scroll_position_jumps_and_isolates_streaming(
     // Move cursor off minimap, scroll back to bottom, and verify streaming append_text causes
     // 0 MinimapView re-renders.
     visual_cx.simulate_mouse_move(point(px(640.0), px(280.0)), None, Modifiers::none());
-
     chat_view.update(visual_cx, |pane, cx| {
         pane.scroll_to_bottom(cx);
     });
-
     visual_cx.run_until_parked();
 
     for _ in 0..40 {
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(16));
-
         let ran = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
 
         if ran == 0 {
@@ -4018,7 +3710,6 @@ async fn minimap_tracks_exact_scroll_position_jumps_and_isolates_streaming(
     }
 
     let minimap_renders = minimap_view.read_with(visual_cx, |minimap, _| minimap.render_count());
-
     assert_eq!(
         minimap_renders, 0,
         "streaming append_text frames must not re-render MinimapView"
@@ -4031,14 +3722,10 @@ async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let workspace_dir = temp_dir.path().join("sel-repo");
-
     fs::create_dir_all(workspace_dir.join("src")).expect("create workspace src dir");
     fs::write(workspace_dir.join("src/main.rs"), "fn main() {}\n").expect("write main.rs");
-
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
@@ -4061,7 +3748,6 @@ async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
 
     let (chat_view, composer_view) = view.read_with(visual_cx, |v, cx| {
         let ws = v.workspace_view().read(cx);
-
         (
             ws.active_chat_view().expect("active chat view"),
             ws.composer_view().clone(),
@@ -4121,14 +3807,11 @@ async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
     let p0_bounds = chat_view
         .read_with(visual_cx, |pane, _| pane.segment_bounds(1, 0))
         .expect("paragraph 0 bounds");
-
     let p2_bounds = chat_view
         .read_with(visual_cx, |pane, _| pane.segment_bounds(1, 2))
         .expect("paragraph 2 bounds");
-
     let drag_start = point(p0_bounds.left() + px(4.0), p0_bounds.center().y);
     let drag_end = point(p2_bounds.right() - px(4.0), p2_bounds.center().y);
-
     visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
     visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
@@ -4161,12 +3844,10 @@ async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
 
     visual_cx.simulate_keystrokes(copy_stroke);
     visual_cx.run_until_parked();
-
     let clip_text = visual_cx
         .read_from_clipboard()
         .and_then(|item| item.text())
         .expect("clipboard must contain copied selection");
-
     assert_eq!(clip_text, cross_text);
 
     // Drag again and click Quote -> inserts formatted blockquote into Composer.
@@ -4174,11 +3855,9 @@ async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
     visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
     visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "selection-menu-quote");
 
     let draft_after_quote = composer_view.read_with(visual_cx, |c, cx| c.draft_text_for_test(cx));
-
     assert!(
         draft_after_quote.starts_with("> ") && draft_after_quote.contains("fn main()"),
         "Quote must insert Markdown blockquote into Composer: got {draft_after_quote:?}"
@@ -4194,10 +3873,8 @@ async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
     let path_bounds = chat_view
         .read_with(visual_cx, |pane, _| pane.segment_bounds(1, 3))
         .expect("local path paragraph bounds");
-
     let path_start = point(path_bounds.left() + px(1.0), path_bounds.center().y);
     let path_end = point(path_bounds.right() - px(1.0), path_bounds.center().y);
-
     visual_cx.simulate_mouse_down(path_start, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_move(path_end, Some(MouseButton::Left), Modifiers::none());
     visual_cx.simulate_mouse_up(path_end, MouseButton::Left, Modifiers::none());
@@ -4207,7 +3884,6 @@ async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
         visual_cx.debug_bounds("selection-menu-open-file").is_some(),
         "local file selection must expose Open File"
     );
-
     click_debug(visual_cx, "selection-menu-add-ref");
 
     // Poll briefly for background Tokio file resolution to deliver the @Ref chip.
@@ -4215,9 +3891,7 @@ async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
         composer_view.read_with(vcx, |c, _| !c.references_for_test().is_empty())
     })
     .await;
-
     let refs = composer_view.read_with(visual_cx, |c, _| c.references_for_test().to_vec());
-
     assert_eq!(refs.len(), 1);
     assert_eq!(refs[0].relative_path, "src/main.rs");
 
@@ -4225,10 +3899,8 @@ async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
     let url_bounds = chat_view
         .read_with(visual_cx, |pane, _| pane.segment_bounds(1, 4))
         .expect("url paragraph bounds");
-
     let url_start = point(url_bounds.left() + px(1.0), url_bounds.center().y);
     let url_end = point(url_bounds.right() - px(1.0), url_bounds.center().y);
-
     visual_cx.simulate_mouse_down(url_start, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_move(url_end, Some(MouseButton::Left), Modifiers::none());
     visual_cx.simulate_mouse_up(url_end, MouseButton::Left, Modifiers::none());
@@ -4243,10 +3915,8 @@ async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
     let local_link_bounds = chat_view
         .read_with(visual_cx, |pane, _| pane.link_bounds("src/main.rs"))
         .expect("local link bounds");
-
     visual_cx.simulate_click(local_link_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("transcript-link-menu").is_some());
     assert!(visual_cx.debug_bounds("link-menu-open-file").is_some());
     assert!(visual_cx.debug_bounds("link-menu-reveal").is_some());
@@ -4254,31 +3924,25 @@ async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
     assert!(visual_cx.debug_bounds("link-menu-copy-path").is_some());
 
     click_debug(visual_cx, "link-menu-copy-relative");
-
     assert!(visual_cx.debug_bounds("transcript-link-menu").is_none());
-
     let copied_rel = visual_cx
         .read_from_clipboard()
         .and_then(|item| item.text())
         .expect("clipboard must contain relative path");
-
     assert_eq!(copied_rel, "src/main.rs");
 
     // 5. Left-clicking an inline external Markdown link opens external LinkMenu; Escape dismisses.
     let ext_link_bounds = chat_view
         .read_with(visual_cx, |pane, _| pane.link_bounds("https://zed.dev"))
         .expect("external link bounds");
-
     visual_cx.simulate_click(ext_link_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("transcript-link-menu").is_some());
     assert!(visual_cx.debug_bounds("link-menu-open-external").is_some());
     assert!(visual_cx.debug_bounds("link-menu-copy-url").is_some());
 
     visual_cx.simulate_keystrokes("escape");
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds("transcript-link-menu").is_none(),
         "Escape must dismiss LinkMenu"
@@ -4289,9 +3953,7 @@ async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
 async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
@@ -4304,7 +3966,6 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
     overlays.update(visual_cx, |overlays, cx| {
         overlays.open_settings(cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -4321,7 +3982,6 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
     settings_dialog.update(visual_cx, |dialog, cx| {
         dialog.set_section_for_test(SettingsSection::Providers, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -4341,13 +4001,10 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
     // Select Claude Code (two-word name) and verify the detail title stays strictly single-line.
     let panel =
         settings_dialog.read_with(visual_cx, |dlg, _| dlg.providers_panel_for_test().clone());
-
     panel.update(visual_cx, |panel, cx| {
         panel.select_provider_for_test(ProviderId::from("claude"), cx);
     });
-
     visual_cx.run_until_parked();
-
     let title_bounds = visual_cx
         .debug_bounds("provider-detail-title")
         .expect("provider detail title must render");
@@ -4386,15 +4043,12 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
     });
 
     visual_cx.run_until_parked();
-
     let model_sel_bounds = visual_cx
         .debug_bounds("provider-default-model")
         .expect("default model select");
-
     let effort_sel_bounds = visual_cx
         .debug_bounds("provider-default-effort")
         .expect("default effort select");
-
     assert!(
         (model_sel_bounds.center().y - effort_sel_bounds.center().y).abs() <= px(4.0),
         "default model and default effort selectors must be on the same horizontal row"
@@ -4403,7 +4057,6 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
     let sonnet_initial = visual_cx
         .debug_bounds("provider-model-row:claude-sonnet-4")
         .expect("sonnet model row");
-
     let opus_initial = visual_cx
         .debug_bounds("provider-model-row:claude-opus-4")
         .expect("opus model row");
@@ -4418,17 +4071,13 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
     // Scroll the detail pane so the model list rows sit inside the visible scroll viewport
     // before simulating drag-and-drop and click interactions.
     let scroll_shift = (sonnet_initial.origin.y - px(260.0)).max(px(0.0));
-
     panel.update(visual_cx, |panel, cx| {
         panel.scroll_detail_to_offset_for_test(-scroll_shift, cx);
     });
-
     visual_cx.run_until_parked();
-
     let sonnet_row = visual_cx
         .debug_bounds("provider-model-row:claude-sonnet-4")
         .expect("visible sonnet model row");
-
     let opus_row = visual_cx
         .debug_bounds("provider-model-row:claude-opus-4")
         .expect("visible opus model row");
@@ -4437,11 +4086,9 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
     let sonnet_edit_btn = visual_cx
         .debug_bounds("model-edit-claude-sonnet-4")
         .expect("sonnet edit button");
-
     let sonnet_hide_btn = visual_cx
         .debug_bounds("model-hide-claude-sonnet-4")
         .expect("sonnet hide button");
-
     assert!(
         sonnet_hide_btn.origin.x > sonnet_edit_btn.origin.x,
         "hide button must be placed after the edit button"
@@ -4464,15 +4111,12 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
 
     visual_cx.simulate_mouse_up(opus_row.center(), MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
-
     let sonnet_after = visual_cx
         .debug_bounds("provider-model-row:claude-sonnet-4")
         .expect("sonnet row after drag");
-
     let opus_after = visual_cx
         .debug_bounds("provider-model-row:claude-opus-4")
         .expect("opus row after drag");
-
     assert!(
         opus_after.center().y < sonnet_after.center().y,
         "dragging claude-sonnet-4 onto claude-opus-4 must move claude-opus-4 above"
@@ -4481,15 +4125,12 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
     // Click Hide on claude-opus-4 and confirm it stays in-place (above claude-sonnet-4)
     // instead of jumping into a separate Hidden section below.
     click_debug(visual_cx, "model-hide-claude-opus-4");
-
     let opus_hidden_bounds = visual_cx
         .debug_bounds("provider-model-row:claude-opus-4")
         .expect("hidden opus row stays rendered");
-
     let sonnet_after_hide = visual_cx
         .debug_bounds("provider-model-row:claude-sonnet-4")
         .expect("sonnet row after hiding opus");
-
     assert!(
         opus_hidden_bounds.center().y < sonnet_after_hide.center().y,
         "hiding claude-opus-4 must keep it in-place instead of moving it to a separate Hidden section"
@@ -4578,9 +4219,7 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
@@ -4593,13 +4232,10 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     overlays.update(visual_cx, |overlays, cx| {
         overlays.open_settings(cx);
     });
-
     let panel = settings_dialog.update(visual_cx, |dlg, cx| {
         dlg.set_section_for_test(SettingsSection::Providers, cx);
-
         dlg.providers_panel_for_test().clone()
     });
-
     visual_cx.run_until_parked();
 
     // 1. Create a custom ACP provider via wizard.
@@ -4631,13 +4267,11 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
             .find(|p| p.name == "My Gemini")
             .map(|p| p.id.clone())
     });
-
     let created_id = created_id.expect("custom ACP provider must be persisted");
 
     // 2. Import .env variables (discrete modal action) and verify immediate persistence + redaction.
     panel.update(visual_cx, |panel, cx| {
         panel.select_provider_for_test(created_id.clone(), cx);
-
         panel.import_dotenv_for_test(
             "export GEMINI_API_KEY=\"sk-gem-secret\"\nHTTP_PROXY=http://127.0.0.1:7890",
             cx,
@@ -4673,7 +4307,6 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
         .iter()
         .find(|entry| entry.name == "GEMINI_API_KEY")
         .expect("GEMINI_API_KEY saved immediately");
-
     assert!(api_key_var.sensitive);
     assert_eq!(api_key_var.redacted, Some(true));
     assert!(api_key_var.value.is_empty());
@@ -4705,7 +4338,6 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
         before_switch_cmd, "gemini-custom-cmd",
         "text input edits must stay deferred while typing"
     );
-
     panel.update(visual_cx, |panel, cx| {
         panel.select_provider_for_test(ProviderId::from("claude"), cx);
     });
@@ -4753,7 +4385,6 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     });
 
     visual_cx.run_until_parked();
-
     settings_dialog.update(visual_cx, |dlg, cx| {
         dlg.set_section_for_test(SettingsSection::General, cx);
     });
@@ -4799,7 +4430,6 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     });
 
     visual_cx.run_until_parked();
-
     overlays.update(visual_cx, |overlays, cx| {
         overlays.dismiss_dialogs(cx);
     });
@@ -4844,7 +4474,6 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     overlays.update(visual_cx, |overlays, cx| {
         overlays.open_settings(cx);
     });
-
     panel.update(visual_cx, |panel, cx| {
         panel.select_global_env_for_test(cx);
         panel.import_dotenv_for_test("SHARED_API_TOKEN=global-tok-99\nNO_PROXY=localhost", cx);
@@ -4893,16 +4522,12 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     visual_cx.update(|window, _| {
         window.remove_window();
     });
-
     drop(panel);
-
     let bridge_for_flush =
         view.read_with(visual_cx, |mv, cx| mv.state().read(cx).runtime().clone());
-
     drop(settings_dialog);
     drop(overlays);
     drop(view);
-
     cx.run_until_parked();
 
     bridge_for_flush.flush_db().await;
@@ -4916,7 +4541,6 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
         .iter()
         .find(|p| p.id == created_id)
         .expect("custom provider survived restart");
-
     assert_eq!(persisted_gemini.name, "My Gemini");
     assert_eq!(persisted_gemini.ty(), ProviderType::Acp);
 
@@ -4925,7 +4549,6 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
         .iter()
         .find(|entry| entry.name == "GEMINI_API_KEY")
         .expect("secret metadata survived");
-
     assert_eq!(persisted_key.redacted, Some(true));
     assert!(persisted_key.value.is_empty());
 
@@ -4934,7 +4557,6 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
         .iter()
         .find(|p| p.id == ProviderId::from("claude"))
         .expect("claude survived restart");
-
     assert_eq!(persisted_claude.name, "Claude Renamed");
 
     let persisted_global_token = hydrated
@@ -4942,7 +4564,6 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
         .iter()
         .find(|entry| entry.name == "SHARED_API_TOKEN")
         .expect("global secret survived");
-
     assert_eq!(persisted_global_token.redacted, Some(true));
     assert!(persisted_global_token.value.is_empty());
 
@@ -4964,43 +4585,34 @@ async fn settings_providers_enable_guard_default_reassignment_reset_and_delete(
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
 
     // Disabling the current default provider automatically reassigns default_provider_id.
     let initial_default = store.read_with(visual_cx, |s, _| s.default_provider_id().clone());
-
     let disable_task = store.update(visual_cx, |s, cx| {
         s.set_provider_enabled(&initial_default, false, cx)
     });
-
     disable_task
         .await
         .expect("disable default when others are enabled");
-
     let reassigned = store.read_with(visual_cx, |s, _| s.default_provider_id().clone());
-
     assert_ne!(reassigned, initial_default);
 
     // Disable two more built-ins so only one remains enabled.
     let all_ids: Vec<ProviderId> = store.read_with(visual_cx, |s, _| {
         s.providers().iter().map(|p| p.id.clone()).collect()
     });
-
     let mut enabled_remaining: Vec<ProviderId> = all_ids
         .into_iter()
         .filter(|id| id != &initial_default)
         .collect();
-
     let last_enabled = enabled_remaining.pop().expect("at least one remaining");
 
     for id in enabled_remaining {
         let disable_task = store.update(visual_cx, |s, cx| s.set_provider_enabled(&id, false, cx));
-
         disable_task.await.expect("disable secondary provider");
     }
 
@@ -5020,7 +4632,6 @@ async fn settings_providers_enable_guard_default_reassignment_reset_and_delete(
     let delete_builtin_err = store.update(visual_cx, |s, cx| {
         s.delete_provider(&ProviderId::from("claude"), cx)
     });
-
     assert!(delete_builtin_err.is_err());
 
     let mut modified_claude = store.read_with(visual_cx, |s, _| {
@@ -5028,10 +4639,8 @@ async fn settings_providers_enable_guard_default_reassignment_reset_and_delete(
             .cloned()
             .expect("claude")
     });
-
     modified_claude.name = "Custom Claude".to_string();
     modified_claude.enabled = true;
-
     store
         .update(visual_cx, |s, cx| s.save_provider(modified_claude, cx))
         .await
@@ -5041,7 +4650,6 @@ async fn settings_providers_enable_guard_default_reassignment_reset_and_delete(
         s.reset_builtin_provider(&ProviderId::from("claude"), cx)
             .expect("reset built-in")
     });
-
     assert_eq!(restored.name, "Claude Code");
     assert!(restored.enabled);
 }
@@ -5127,7 +4735,6 @@ impl TestAgentClient for RecordingPrestartClient {
             call_log
                 .lock()
                 .push(format!("send_prompt:{}", submission.text));
-
             let _ = tx.send(ClientEvent::AssistantTextDelta {
                 delta: "Working on request...".to_string(),
             });
@@ -5180,7 +4787,6 @@ impl TestAgentClient for RecordingPrestartClient {
             call_log
                 .lock()
                 .push(format!("set_config:{config_id}={value}"));
-
             let mut guard = options.lock();
 
             for opt in guard.iter_mut() {
@@ -5200,9 +4806,7 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let workspace_dir = temp_dir.path().join("prestart-repo");
-
     fs::create_dir_all(&workspace_dir).expect("create workspace dir");
-
     let call_log = Arc::new(Mutex::new(Vec::new()));
     let (release_tx, release_rx) = oneshot::channel::<()>();
 
@@ -5245,14 +4849,10 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
         turn_release: Arc::clone(&turn_release_for_factory),
         options: Arc::new(Mutex::new(live_initial_options.clone())),
     });
-
     let bridge = AppRuntime::open_in_memory_with_factory(temp_dir.path(), Some(factory))
         .expect("open bridge with recording factory");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
 
     let (store, composer) = view.read_with(visual_cx, |main_view, cx| {
@@ -5338,15 +4938,12 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
 
     // Before the provider launches, both Mode (with Full access) and Model selectors render immediately.
     assert!(!bridge.is_chat_live(&chat_id));
-
     let mode_bounds = visual_cx
         .debug_bounds("composer-cfg-mode")
         .expect("permission mode selector must render immediately on new chat");
-
     let model_bounds = visual_cx
         .debug_bounds("composer-model-select")
         .expect("model selector must render immediately on new chat");
-
     assert!(mode_bounds.origin.x < model_bounds.origin.x);
 
     let has_full_access = composer.read_with(visual_cx, |c, _| {
@@ -5368,12 +4965,10 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
     // Pre-start Mode, Model, and Effort selections update composer state without launching the provider.
     composer.update(visual_cx, |_composer, cx| {
         cx.emit(ComposerEvent::SetMode("plan".to_string()));
-
         cx.emit(ComposerEvent::SetConfigOption {
             config_id: "model".to_string(),
             value: "claude-opus-4".to_string(),
         });
-
         cx.emit(ComposerEvent::SetConfigOption {
             config_id: "thought_level".to_string(),
             value: "max".to_string(),
@@ -5381,7 +4976,6 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
     });
 
     visual_cx.run_until_parked();
-
     assert!(
         call_log.lock().is_empty(),
         "provider must not be started just from queuing pre-start options"
@@ -5393,7 +4987,6 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
             .map(|opt| (opt.id.clone(), opt.current_value.clone()))
             .collect()
     });
-
     assert!(queued_snapshot.contains(&("mode".to_string(), "plan".to_string())));
     assert!(queued_snapshot.contains(&("model".to_string(), "claude-opus-4".to_string())));
     assert!(queued_snapshot.contains(&("thought_level".to_string(), "max".to_string())));
@@ -5430,7 +5023,6 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
     // While a turn is active, Mode dropdown clicks and runtime set_mode calls are blocked.
     for _ in 0..40 {
         visual_cx.run_until_parked();
-
         let phase = store.read_with(visual_cx, |s, _| s.active_chat().map(|chat| chat.phase));
 
         if phase == Some(ChatPhase::Prompting) {
@@ -5460,19 +5052,16 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
     );
 
     visual_cx.run_until_parked();
-
     assert!(
         !composer.read_with(visual_cx, |c, _| c.is_mode_dropdown_open_for_test()),
         "permission mode dropdown must stay closed while agent is working"
     );
-
     let live_runtime = bridge.chat_runtime().expect("live runtime");
 
     let busy_set_mode_result = visual_cx
         .update(|_window, cx| {
             let rt = live_runtime.clone();
             let id = chat_id.clone();
-
             Tokio::spawn(
                 cx,
                 async move { rt.set_mode(&id, "auto".to_string()).await },
@@ -5491,7 +5080,6 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
 
     for _ in 0..80 {
         visual_cx.run_until_parked();
-
         let phase = store.read_with(visual_cx, |s, _| s.active_chat().map(|chat| chat.phase));
 
         if phase == Some(ChatPhase::Ready) {
@@ -5521,7 +5109,6 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
     );
 
     visual_cx.run_until_parked();
-
     assert!(
         composer.read_with(visual_cx, |c, _| c.is_mode_dropdown_open_for_test()),
         "permission mode dropdown must unlock after turn completes"
@@ -5572,14 +5159,10 @@ async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
     use nmd_protocol::chat::{AssistantMessageItem, ToolCallItem, ToolCallStatus, ToolCallType};
 
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
-
     fs::write(project_dir.path().join("diagram.png"), TINY_PNG).expect("write diagram.png");
-
     let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
-
     let blob_user_1 = bridge
         .store_image_blob(TINY_PNG, "image/png")
         .expect("store user blob 1");
@@ -5597,7 +5180,6 @@ async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
         }
 
         let mut cursor = Cursor::new(&mut second_png);
-
         image::DynamicImage::ImageRgba8(img_buf)
             .write_to(&mut cursor, image::ImageFormat::Png)
             .expect("encode second png");
@@ -5606,19 +5188,14 @@ async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
     let blob_user_2 = bridge
         .store_image_blob(&second_png, "image/png")
         .expect("store user blob 2");
-
     let blob_assistant = bridge
         .store_image_blob(&second_png, "image/png")
         .expect("store assistant blob");
-
     let blob_tool = bridge
         .store_image_blob(TINY_PNG, "image/png")
         .expect("store tool blob");
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     visual_cx.update(|_window, cx| clear_image_cache(cx));
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws_id = store.update(visual_cx, |s, cx| {
@@ -5635,7 +5212,6 @@ async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
         s.create_chat(Some(ws_id), Some(ProviderId::from("claude")), None, cx)
             .expect("create chat")
     });
-
     visual_cx.run_until_parked();
 
     let chat_view = view.read_with(visual_cx, |v, cx| {
@@ -5701,7 +5277,6 @@ async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
 
     for _ in 0..40 {
         visual_cx.run_until_parked();
-
         visual_cx
             .background_executor
             .timer(Duration::from_millis(10))
@@ -5757,7 +5332,6 @@ async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
     );
 
     let lightbox = view.read_with(visual_cx, |v, _| v.image_lightbox().clone());
-
     wait_until(visual_cx, 60, 10, |visual_cx| {
         lightbox.read_with(visual_cx, |lb, _| lb.is_ready())
     })
@@ -5793,14 +5367,10 @@ async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
         lb.select_next(cx);
         lb.zoom_in(cx);
     });
-
     visual_cx.run_until_parked();
-
     assert_eq!(lightbox.read_with(visual_cx, |lb, _| lb.current_index()), 1);
     assert!(lightbox.read_with(visual_cx, |lb, _| lb.scale() > 1.1));
-
     lightbox.update(visual_cx, |lb, cx| lb.reset_zoom(cx));
-
     assert!((lightbox.read_with(visual_cx, |lb, _| lb.scale()) - 1.0).abs() < 0.01);
 
     // Dismiss via Escape key and verify cleanup.
@@ -5808,7 +5378,6 @@ async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
 
     for _ in 0..30 {
         visual_cx.run_until_parked();
-
         let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
 
         if !overlays.read_with(visual_cx, |o, _| o.is_image_lightbox_mounted()) {
@@ -5822,7 +5391,6 @@ async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
     }
 
     let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
-
     assert!(!overlays.read_with(visual_cx, |o, _| o.is_image_lightbox_open()));
     assert!(!overlays.read_with(visual_cx, |o, _| o.is_image_lightbox_mounted()));
     assert_eq!(lightbox.read_with(visual_cx, |lb, _| lb.image_count()), 0);
@@ -5836,22 +5404,15 @@ async fn dismissing_image_lightbox_via_blank_backdrop_never_selects_transcript_t
     use nmd_protocol::chat::AssistantMessageItem;
 
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
-
     fs::write(project_dir.path().join("diagram.png"), TINY_PNG).expect("write diagram.png");
-
     let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
-
     let blob_user = bridge
         .store_image_blob(TINY_PNG, "image/png")
         .expect("store user blob");
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     visual_cx.update(|_window, cx| clear_image_cache(cx));
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws_id = store.update(visual_cx, |s, cx| {
@@ -5868,7 +5429,6 @@ async fn dismissing_image_lightbox_via_blank_backdrop_never_selects_transcript_t
         s.create_chat(Some(ws_id), Some(ProviderId::from("claude")), None, cx)
             .expect("create chat")
     });
-
     visual_cx.run_until_parked();
 
     let chat_view = view.read_with(visual_cx, |v, cx| {
@@ -5932,11 +5492,9 @@ async fn dismissing_image_lightbox_via_blank_backdrop_never_selects_transcript_t
     let inline_img_bounds = visual_cx
         .debug_bounds("assistant-a-lb-sel-md-img-1-inline-img-0")
         .expect("inline markdown image bounds");
-
     let user_thumb_bounds = visual_cx
         .debug_bounds("user-u-lb-sel-att-img-0")
         .expect("user attachment thumbnail bounds");
-
     let lightbox = view.read_with(visual_cx, |v, _| v.image_lightbox().clone());
     let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
 
@@ -5969,7 +5527,6 @@ async fn dismissing_image_lightbox_via_blank_backdrop_never_selects_transcript_t
 
         // Click the blank backdrop margin below the lightbox dialog.
         let backdrop_blank_pos = point(dialog_bounds.center().x, dialog_bounds.bottom() + px(12.0));
-
         visual_cx.simulate_mouse_down(backdrop_blank_pos, MouseButton::Left, Modifiers::none());
 
         if flush_between_backdrop_down_and_up {
@@ -5978,7 +5535,6 @@ async fn dismissing_image_lightbox_via_blank_backdrop_never_selects_transcript_t
 
         visual_cx.simulate_mouse_up(backdrop_blank_pos, MouseButton::Left, Modifiers::none());
         visual_cx.run_until_parked();
-
         assert!(
             !overlays.read_with(visual_cx, |o, _| o.is_image_lightbox_open()),
             "{label}: clicking blank backdrop must close lightbox"
@@ -6009,15 +5565,12 @@ async fn dismissing_image_lightbox_via_blank_backdrop_never_selects_transcript_t
 #[gpui::test]
 async fn mermaid_diagrams_render_toggle_fallback_and_open_lightbox(cx: &mut TestAppContext) {
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
     let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     visual_cx.update(|_window, cx| clear_mermaid_cache(cx));
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws_id = store.update(visual_cx, |s, cx| {
@@ -6034,7 +5587,6 @@ async fn mermaid_diagrams_render_toggle_fallback_and_open_lightbox(cx: &mut Test
         s.create_chat(Some(ws_id), Some(ProviderId::from("claude")), None, cx)
             .expect("create chat")
     });
-
     visual_cx.run_until_parked();
 
     let chat_view = view.read_with(visual_cx, |v, cx| {
@@ -6073,7 +5625,6 @@ async fn mermaid_diagrams_render_toggle_fallback_and_open_lightbox(cx: &mut Test
     chat_view.update(visual_cx, |pane, cx| {
         pane.apply_snapshot(streaming_snapshot, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -6158,7 +5709,6 @@ async fn mermaid_diagrams_render_toggle_fallback_and_open_lightbox(cx: &mut Test
 
     // Toggle back to Diagram mode and verify immediate cache hit.
     click_debug(visual_cx, "assistant-a-mmd-mermaid-diagram-tab-0");
-
     let stage_bounds = visual_cx
         .debug_bounds("assistant-a-mmd-mermaid-img-0")
         .expect("mermaid diagram image must reappear from cache");
@@ -6166,7 +5716,6 @@ async fn mermaid_diagrams_render_toggle_fallback_and_open_lightbox(cx: &mut Test
     // Click diagram to open unified Lightbox in Mermaid mode.
     visual_cx.simulate_click(stage_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     let lightbox = view.read_with(visual_cx, |v, _| v.image_lightbox().clone());
 
     assert!(
@@ -6188,7 +5737,6 @@ async fn mermaid_diagrams_render_toggle_fallback_and_open_lightbox(cx: &mut Test
         lb.zoom_in(cx);
         lb.zoom_in(cx);
     });
-
     wait_until(visual_cx, 40, 25, |visual_cx| {
         lightbox.read_with(visual_cx, |lb, _| lb.mermaid_raster_tier()) == Some(2.0)
     })
@@ -6205,7 +5753,6 @@ async fn mermaid_diagrams_render_toggle_fallback_and_open_lightbox(cx: &mut Test
 
     for _ in 0..30 {
         visual_cx.run_until_parked();
-
         let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
 
         if !overlays.read_with(visual_cx, |o, _| o.is_image_lightbox_mounted()) {
@@ -6219,11 +5766,9 @@ async fn mermaid_diagrams_render_toggle_fallback_and_open_lightbox(cx: &mut Test
     }
 
     let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
-
     assert!(!overlays.read_with(visual_cx, |o, _| o.is_image_lightbox_open()));
     assert!(!overlays.read_with(visual_cx, |o, _| o.is_image_lightbox_mounted()));
     assert!(!lightbox.read_with(visual_cx, |lb, _| lb.is_mermaid()));
-
     visual_cx.update(|_window, cx| clear_mermaid_cache(cx));
 }
 
@@ -6232,7 +5777,6 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
     cx: &mut TestAppContext,
 ) {
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
     let captured = Arc::new(Mutex::new(Vec::new()));
@@ -6242,11 +5786,8 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
         Some(mock_capture_factory(Arc::clone(&captured))),
     )
     .expect("open runtime");
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |s, cx| {
@@ -6272,7 +5813,6 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
 
     let (chat_view, composer) = view.read_with(visual_cx, |v, cx| {
         let ws_view = v.workspace_view().read(cx);
-
         (
             ws_view.active_chat_view().expect("active chat view"),
             ws_view.composer_view().clone(),
@@ -6338,11 +5878,8 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
         visual_cx.debug_bounds("turn-fork:turn-footer-1").is_some()
     })
     .await;
-
     click_debug_no_park(visual_cx, "turn-fork:turn-footer-1");
-
     visual_cx.run_until_parked();
-
     let cancel_bounds = visual_cx
         .debug_bounds("confirm-cancel:confirm-fork-turn")
         .expect("fork confirm cancel button");
@@ -6380,7 +5917,6 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
         visual_cx.debug_bounds("turn-fork:turn-footer-1").is_some()
     })
     .await;
-
     click_debug(visual_cx, "turn-fork:turn-footer-1");
 
     click_debug(visual_cx, "confirm-ok:confirm-fork-turn");
@@ -6399,7 +5935,6 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
     let forked_chat_id = store
         .read_with(visual_cx, |s, _| s.active_chat_id().cloned())
         .expect("active forked chat id");
-
     assert_ne!(forked_chat_id, source_chat.chat_id);
     assert_eq!(store.read_with(visual_cx, |s, _| s.chats().len()), 2);
 
@@ -6461,16 +5996,13 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
 
     // Submit a prompt in the forked chat and verify handoff context reaches the provider.
     captured.lock().clear();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("Try Option B instead", window, cx);
         composer.submit_current(window, cx);
     });
-
     wait_until(visual_cx, 120, 15, |_visual_cx| !captured.lock().is_empty()).await;
 
     let submissions = captured.lock().clone();
@@ -6514,7 +6046,6 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
 
     forked_view.read_with(visual_cx, |pane, _| {
         let rows = pane.rows();
-
         let footer_1_idx = rows
             .iter()
             .position(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(f) if f.turn == 1))
@@ -6524,7 +6055,6 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
             .iter()
             .position(|row| matches!(row.as_ref(), PreparedRow::ForkBoundary(_)))
             .expect("fork boundary divider");
-
         let user_2_idx = rows
             .iter()
             .position(|row| matches!(row.as_ref(), PreparedRow::UserMessage(u) if u.turn == 2))
@@ -6536,7 +6066,6 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
 
     // Clicking Open parent navigates back to the parent chat.
     click_debug(visual_cx, "fork-open-parent-btn");
-
     assert_eq!(
         store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
         Some(source_chat.chat_id.clone())
@@ -6546,7 +6075,6 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
     store.update(visual_cx, |store, cx| {
         store.select_chat(&forked_chat_id, cx);
     });
-
     visual_cx.run_until_parked();
 
     store.update(visual_cx, |store, cx| {
@@ -6556,7 +6084,6 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
     });
 
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("fork-context-banner").is_some());
     assert!(visual_cx.debug_bounds("fork-open-parent-btn").is_none());
 }
@@ -6605,7 +6132,6 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
                 let _ = tx.send(ClientEvent::AssistantTextDelta {
                     delta: format!("ok: {}", submission.text),
                 });
-
                 sleep(Duration::from_millis(15)).await;
 
                 Ok(PromptOutcome {
@@ -6620,13 +6146,11 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
             request: RewindChatRequest,
         ) -> BoxFuture<'_, Result<RewindChatOutcome, ChatError>> {
             self.rewinds.lock().push(request);
-
             Box::pin(async { Ok(RewindChatOutcome::default()) })
         }
     }
 
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
     let rewinds = Arc::new(Mutex::new(Vec::new()));
@@ -6646,9 +6170,7 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
 
     let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
@@ -6690,7 +6212,6 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
 
     let (acp_view, composer) = view.read_with(visual_cx, |v, cx| {
         let ws_view = v.workspace_view().read(cx);
-
         (
             ws_view.active_chat_view().expect("acp active chat view"),
             ws_view.composer_view().clone(),
@@ -6744,7 +6265,6 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
 
     for _ in 0..20 {
         visual_cx.run_until_parked();
-
         visual_cx
             .background_executor
             .timer(Duration::from_millis(16))
@@ -6755,7 +6275,6 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
         visual_cx.debug_bounds("user-rewind:turn-1").is_none(),
         "ACP chat must hide Rewind button"
     );
-
     let _ = acp_chat;
 
     // 2. Create Claude chat, run 2 real turns, hover Turn 2 user bubble, pick scope, and rewind.
@@ -6831,7 +6350,6 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
         visual_cx.debug_bounds("user-rewind:turn-2").is_some()
     })
     .await;
-
     click_debug(visual_cx, "user-rewind:turn-2");
 
     click_debug(visual_cx, "rewind-scope:conversation");
@@ -6857,7 +6375,6 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
 
     let _ = chat;
     let captured_rewinds = rewinds.lock().clone();
-
     assert_eq!(captured_rewinds.len(), 1);
     assert_eq!(captured_rewinds[0].target_turn, 2);
     assert_eq!(captured_rewinds[0].scope, RewindScope::ConversationOnly);
@@ -6926,13 +6443,10 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
 
                 if submission.text == "hold_turn" {
                     let (cancel_tx, cancel_rx) = oneshot::channel();
-
                     *cancel_signal.lock() = Some(cancel_tx);
-
                     let _ = tx.send(ClientEvent::AssistantTextDelta {
                         delta: "holding...".to_string(),
                     });
-
                     let _ = cancel_rx.await;
 
                     return Ok(PromptOutcome {
@@ -6962,14 +6476,12 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
                 if let Some(tx) = cancel_signal.lock().take() {
                     let _ = tx.send(());
                 }
-
                 Ok(())
             })
         }
     }
 
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
     let sent_prompts = Arc::new(Mutex::new(Vec::new()));
@@ -6980,14 +6492,10 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
         cancel_signal: Arc::new(Mutex::new(None)),
         sent_prompts: Arc::clone(&sent_prompts_for_factory),
     });
-
     let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let workspace = store.update(visual_cx, |s, cx| {
@@ -7014,7 +6522,6 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
     });
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
@@ -7055,7 +6562,6 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
     // 2. Queue 5 prompts sequentially so concurrent Tokio tasks cannot reorder enqueue order.
     for (idx, text) in ["q1", "q2", "q3", "q4", "q5"].into_iter().enumerate() {
         let expected_len = idx + 1;
-
         composer.update_in(visual_cx, |composer, window, cx| {
             composer.set_draft_text(text, window, cx);
             composer.submit_current(window, cx);
@@ -7091,7 +6597,6 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
             .map(|item| item.text.clone())
             .collect()
     });
-
     assert_eq!(queued_texts, vec!["q1", "q2", "q3", "q4", "q5"]);
 
     assert!(visual_cx.debug_bounds("queued-row:3").is_some());
@@ -7099,9 +6604,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
         visual_cx.debug_bounds("queued-row:4").is_none(),
         "5th queued row must stay collapsed until expanded"
     );
-
     click_debug(visual_cx, "queued-show-more");
-
     assert!(
         visual_cx.debug_bounds("queued-row:4").is_some(),
         "5th queued row must appear after expanding"
@@ -7171,9 +6674,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("unsent draft", window, cx);
     });
-
     visual_cx.run_until_parked();
-
     click_debug_no_park(visual_cx, "queued-edit:0");
 
     for _ in 0..40 {
@@ -7202,13 +6703,10 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
         composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
         "q2"
     );
-
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("q2 updated", window, cx);
     });
-
     visual_cx.run_until_parked();
-
     click_debug_no_park(visual_cx, "queued-editing-save");
 
     for _ in 0..40 {
@@ -7244,12 +6742,10 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
 
     // 6. Edit row 1 ("q1") then cancel -> stashed draft restored and item unlocked.
     click_debug(visual_cx, "queued-edit:1");
-
     assert_eq!(
         composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
         "q1"
     );
-
     click_debug_no_park(visual_cx, "queued-editing-cancel");
 
     for _ in 0..40 {
@@ -7305,7 +6801,6 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
     }
 
     let captured = sent_prompts.lock().clone();
-
     assert_eq!(captured, vec!["hold_turn", "q2 updated"]);
 
     let turn1_cancelled = chat_view.read_with(visual_cx, |pane, _| {
@@ -7317,7 +6812,6 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
             )
         })
     });
-
     assert!(turn1_cancelled, "steered turn must cancel Turn 1 cleanly");
 
     // 4 remaining items stay manually paused; clicking Clear removes them all.
@@ -7387,18 +6881,13 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
     }
 
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let ws1_dir = TempDir::new().expect("ws1 dir");
     let factory = simple_client_factory(|events_tx| SimpleEchoClient { events_tx });
-
     let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws1 = store.update(visual_cx, |s, cx| {
@@ -7428,7 +6917,6 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
 
     let (chat_view, composer) = view.read_with(visual_cx, |v, cx| {
         let ws = v.workspace_view().read(cx);
-
         (
             ws.active_chat_view().expect("active chat view"),
             ws.composer_view().clone(),
@@ -7462,11 +6950,8 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
 
     // 1. Open Topbar More Menu -> Copy as Markdown -> verify clipboard content.
     click_debug_no_park(visual_cx, "topbar-more-menu-trigger");
-
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("topbar-rename-chat").is_some());
-
     click_debug(visual_cx, "topbar-copy-md");
 
     wait_until(visual_cx, 40, 15, |vcx| {
@@ -7480,7 +6965,6 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
         .read_from_clipboard()
         .and_then(|item| item.text())
         .expect("copied markdown in clipboard");
-
     assert!(clipboard_text.contains("# Export Architecture"));
     assert!(clipboard_text.contains("- **Workspace:** Alpha Project"));
     assert!(clipboard_text.contains("## User\n\nExplain architecture"));
@@ -7494,15 +6978,11 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(4_500));
-
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "topbar-more-menu-trigger");
 
     click_debug(visual_cx, "topbar-export-md");
-
     let prompted = wait_until(visual_cx, 40, 15, |vcx| vcx.did_prompt_for_new_path()).await;
-
     assert!(
         prompted,
         "export action must invoke native save path prompt"
@@ -7510,13 +6990,9 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
 
     let exported_path = ws1_dir.path().join("exported-chat.md");
     let target_for_prompt = exported_path.clone();
-
     visual_cx.simulate_new_path_selection(move |_dir| Some(target_for_prompt));
-
     wait_until(visual_cx, 40, 15, |_visual_cx| exported_path.is_file()).await;
-
     let written = fs::read_to_string(&exported_path).expect("read exported markdown file");
-
     assert!(written.contains("# Export Architecture"));
     assert!(written.contains("Here is the architecture for: Explain architecture"));
 }
@@ -7543,7 +7019,6 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         prompt_cache_ttl: None,
         sort_order: 0,
     };
-
     let claude_guidance = resolve_auth_guidance(Some(&claude), Some(ProviderType::Claude));
 
     assert_eq!(claude_guidance.provider_name, "Claude Code");
@@ -7565,7 +7040,6 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
     });
 
     let custom_guidance = resolve_auth_guidance(Some(&custom_claude), Some(ProviderType::Claude));
-
     assert_eq!(
         custom_guidance.login_command.as_deref(),
         Some("\"/Applications/Claude CLI/claude\" auth login")
@@ -7591,7 +7065,6 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         prompt_cache_ttl: None,
         sort_order: 1,
     };
-
     let codex_guidance = resolve_auth_guidance(Some(&codex), Some(ProviderType::Codex));
 
     assert_eq!(codex_guidance.login_command.as_deref(), Some("codex login"));
@@ -7617,7 +7090,6 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         prompt_cache_ttl: None,
         sort_order: 2,
     };
-
     let dsh_guidance = resolve_auth_guidance(Some(&dsh), Some(ProviderType::Dsh));
 
     assert_eq!(dsh_guidance.login_command, None);
@@ -7643,7 +7115,6 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         prompt_cache_ttl: None,
         sort_order: 3,
     };
-
     let agy_guidance = resolve_auth_guidance(Some(&antigravity), Some(ProviderType::Antigravity));
 
     assert_eq!(agy_guidance.provider_name, "Antigravity");
@@ -7673,7 +7144,6 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         prompt_cache_ttl: None,
         sort_order: 4,
     };
-
     let acp_guidance = resolve_auth_guidance(Some(&acp), Some(ProviderType::Acp));
 
     assert_eq!(acp_guidance.provider_name, "Gemini CLI");
@@ -7692,7 +7162,6 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         phase: ChatPhase::AuthRequired,
         ..error_session.clone()
     };
-
     let empty_expanded = HashSet::new();
 
     let error_height = compute_composer_height_with_prompt_state(
@@ -7775,7 +7244,6 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
                     let _ = events_tx.send(ClientEvent::AssistantTextDelta {
                         delta: message.to_string(),
                     });
-
                     return Err(ChatError::auth_required(message));
                 }
 
@@ -7792,7 +7260,6 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
     }
 
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let ws_dir = TempDir::new().expect("ws dir");
     let spawn_count = Arc::new(AtomicUsize::new(0));
@@ -7802,20 +7269,15 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
 
     let factory = simple_client_factory(move |events_tx| {
         spawn_count_for_factory.fetch_add(1, Ordering::SeqCst);
-
         AuthRecoveryClient {
             events_tx,
             fail_prompt: Arc::clone(&fail_prompt_for_factory),
         }
     });
-
     let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |s, cx| {
@@ -7843,7 +7305,6 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
 
     let (chat_view, composer) = view.read_with(visual_cx, |v, cx| {
         let ws_view = v.workspace_view().read(cx);
-
         (
             ws_view.active_chat_view().expect("active chat view"),
             ws_view.composer_view().clone(),
@@ -7854,7 +7315,6 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
         composer.set_draft_text("Say hello", window, cx);
         composer.submit_current(window, cx);
     });
-
     wait_until(visual_cx, 120, 15, |visual_cx| {
         visual_cx.debug_bounds("auth-required-card").is_some()
     })
@@ -7911,17 +7371,14 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
             .find(|entry| entry.chat_id == chat.chat_id)
             .map(|entry| entry.phase)
     });
-
     assert_eq!(phase, Some(ChatPhase::AuthRequired));
 
     // 1. Copy login command -> clipboard holds `claude auth login`.
     click_debug(visual_cx, "auth-copy-command-btn");
-
     let copied = visual_cx
         .read_from_clipboard()
         .and_then(|item| item.text())
         .expect("copied login command");
-
     assert_eq!(copied, "claude auth login");
 
     // 2. Open Provider Settings -> Settings opens on Providers with Claude selected.
@@ -7950,20 +7407,15 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
 
     // Close settings, resolve credentials, then click Reconnect.
     let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
-
     overlays.update(visual_cx, |ov, cx| ov.dismiss_dialogs(cx));
-
     visual_cx
         .background_executor
         .timer(Duration::from_millis(250))
         .await;
-
     visual_cx.run_until_parked();
 
     fail_prompt.store(false, Ordering::SeqCst);
-
     assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
-
     click_debug_no_park(visual_cx, "auth-reconnect-btn");
 
     for _ in 0..120 {
@@ -8004,7 +7456,6 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
             .find(|entry| entry.chat_id == chat.chat_id)
             .map(|entry| entry.phase)
     });
-
     assert_eq!(recovered_phase, Some(ChatPhase::Ready));
 }
 
@@ -8057,7 +7508,6 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
     }
 
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let ws_dir = TempDir::new().expect("ws dir");
     let spawn_count = Arc::new(AtomicUsize::new(0));
@@ -8067,20 +7517,15 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
 
     let factory = simple_client_factory(move |events_tx| {
         spawn_count_for_factory.fetch_add(1, Ordering::SeqCst);
-
         StartupAuthClient {
             events_tx,
             fail_initialize: Arc::clone(&fail_initialize_for_factory),
         }
     });
-
     let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |s, cx| {
@@ -8106,7 +7551,6 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
 
     let (chat_view, composer) = view.read_with(visual_cx, |v, cx| {
         let ws_view = v.workspace_view().read(cx);
-
         (
             ws_view.active_chat_view().expect("active chat view"),
             ws_view.composer_view().clone(),
@@ -8117,7 +7561,6 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
         composer.set_draft_text("Check auth recovery", window, cx);
         composer.submit_current(window, cx);
     });
-
     wait_until(visual_cx, 120, 15, |visual_cx| {
         visual_cx.debug_bounds("auth-required-card").is_some()
     })
@@ -8137,7 +7580,6 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
     let toasts_empty = view.read_with(visual_cx, |v, cx| {
         v.overlays().read(cx).toasts.read(cx).is_empty()
     });
-
     assert!(
         toasts_empty,
         "AuthRequired card must not also pop a bottom-right toast"
@@ -8158,7 +7600,6 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
 
     // Fix credentials and click Reconnect & Retry.
     fail_initialize.store(false, Ordering::SeqCst);
-
     click_debug_no_park(visual_cx, "auth-reconnect-btn");
 
     for _ in 0..120 {
@@ -8209,13 +7650,9 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
 async fn window_visibility_throttles_streaming_and_flushes_on_restore(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let workspace_dir = temp_dir.path().join("visibility-repo");
-
     fs::create_dir_all(&workspace_dir).expect("create workspace dir");
-
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
@@ -8224,7 +7661,6 @@ async fn window_visibility_throttles_streaming_and_flushes_on_restore(cx: &mut T
         store
             .add_workspace(workspace_dir.display().to_string(), None, cx)
             .expect("add workspace");
-
         store
             .create_chat(None, None, Some("Visibility throttle".to_string()), cx)
             .expect("create chat")
@@ -8280,7 +7716,6 @@ async fn window_visibility_throttles_streaming_and_flushes_on_restore(cx: &mut T
     });
 
     visual_cx.run_until_parked();
-
     assert!(store.read_with(visual_cx, |s, _| s.is_window_visible()));
     assert_eq!(bridge.desired_stream_coalesce_ms(), 16);
     assert!(chat_view.read_with(visual_cx, |pane, _| pane.is_window_visible()));
@@ -8289,7 +7724,6 @@ async fn window_visibility_throttles_streaming_and_flushes_on_restore(cx: &mut T
     // Hide the window (minimized, Cmd+H, or occluded).
     visual_cx.simulate_visibility_change(WindowVisibility::Hidden);
     visual_cx.run_until_parked();
-
     assert!(!store.read_with(visual_cx, |s, _| s.is_window_visible()));
     assert_eq!(
         bridge.desired_stream_coalesce_ms(),
@@ -8297,7 +7731,6 @@ async fn window_visibility_throttles_streaming_and_flushes_on_restore(cx: &mut T
     );
     assert!(!chat_view.read_with(visual_cx, |pane, _| pane.is_window_visible()));
     assert!(!chat_view.read_with(visual_cx, |pane, _| pane.is_elapsed_ticker_active()));
-
     let (reconciles_before, renders_before) = chat_view.read_with(visual_cx, |pane, _| {
         (pane.reconcile_count(), pane.render_count())
     });
@@ -8353,7 +7786,6 @@ async fn window_visibility_throttles_streaming_and_flushes_on_restore(cx: &mut T
     // Restore visibility and confirm a single flush reconciles all buffered text.
     visual_cx.simulate_visibility_change(WindowVisibility::Visible);
     visual_cx.run_until_parked();
-
     assert!(store.read_with(visual_cx, |s, _| s.is_window_visible()));
     assert_eq!(bridge.desired_stream_coalesce_ms(), 16);
     assert!(chat_view.read_with(visual_cx, |pane, _| pane.is_window_visible()));
@@ -8387,13 +7819,9 @@ async fn window_visibility_throttles_streaming_and_flushes_on_restore(cx: &mut T
 async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let workspace_dir = temp_dir.path().join("fps-repo");
-
     fs::create_dir_all(&workspace_dir).expect("create workspace dir");
-
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     let (store, overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
@@ -8408,7 +7836,6 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
         store
             .add_workspace(workspace_dir.display().to_string(), None, cx)
             .expect("add workspace");
-
         store
             .create_chat(None, None, Some("Frame pacing".to_string()), cx)
             .expect("create chat")
@@ -8428,32 +7855,24 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
         DisplayId::new(1),
         Some(Duration::from_secs(1) / 144),
     );
-
     visual_cx.run_until_parked();
-
     assert_eq!(bridge.desired_stream_coalesce_ms(), 6);
 
     // Open Settings -> General and verify the frame rate dropdown renders and toggles.
     overlays.update(visual_cx, |o, cx| {
         o.open_settings(cx);
     });
-
     visual_cx.run_until_parked();
-
     settings_dialog.update(visual_cx, |dialog, cx| {
         dialog.scroll_to_bottom_for_test(cx);
     });
-
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "settings-frame-rate-select");
-
     assert!(settings_dialog.read_with(visual_cx, |d, _| d.is_frame_rate_select_open_for_test()));
 
     // Escape closes the dropdown without dismissing the Settings modal.
     visual_cx.simulate_keystrokes("escape");
     visual_cx.run_until_parked();
-
     assert!(!settings_dialog.read_with(visual_cx, |d, _| d.is_frame_rate_select_open_for_test()));
     assert!(overlays.read_with(visual_cx, |o, _| o.is_settings_open()));
 
@@ -8470,16 +7889,13 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
         store.update(visual_cx, |store, cx| {
             store.set_frame_rate_limit(limit, cx);
         });
-
         visual_cx.run_until_parked();
-
         assert_eq!(bridge.desired_stream_coalesce_ms(), expected_ms);
 
         let hydrated = bridge
             .rehydrate_state_for_test()
             .await
             .expect("rehydrate saved preferences");
-
         assert_eq!(
             hydrated.persisted_app_state.preferences.frame_rate_limit,
             limit
@@ -8490,11 +7906,9 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
     store.update(visual_cx, |store, cx| {
         store.set_frame_rate_limit(FrameRateLimit::Fps30, cx);
     });
-
     overlays.update(visual_cx, |o, cx| {
         o.dismiss_dialogs(cx);
     });
-
     visual_cx.run_until_parked();
 
     let chat_view = view.read_with(visual_cx, |v, cx| {
@@ -8536,7 +7950,6 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
     });
 
     visual_cx.run_until_parked();
-
     let reconciles_before = chat_view.read_with(visual_cx, |pane, _| pane.reconcile_count());
 
     for rev in 2..=4 {
@@ -8568,9 +7981,7 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(35));
-
     visual_cx.run_until_parked();
-
     assert_eq!(
         chat_view.read_with(visual_cx, |pane, _| pane.reconcile_count()),
         reconciles_before + 2
@@ -8585,7 +7996,6 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
             _ => None,
         })
     });
-
     assert_eq!(final_text.as_deref(), Some("Start p2 p3 p4"));
 }
 
@@ -8595,9 +8005,7 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     let (store, overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
@@ -8607,13 +8015,10 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
             v.settings_dialog().clone(),
         )
     });
-
     overlays.update(visual_cx, |o, cx| o.open_settings(cx));
-
     settings_dialog.update(visual_cx, |d, cx| {
         d.set_section_for_test(SettingsSection::Appearance, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -8654,11 +8059,9 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     let dec_bounds_before = visual_cx
         .debug_bounds("settings-font-size-dec")
         .expect("Appearance section should render font size decrement button");
-
     let input_bounds_before = visual_cx
         .debug_bounds("settings-font-size-input")
         .expect("Appearance section should render manual font size input");
-
     let inc_bounds_before = visual_cx
         .debug_bounds("settings-font-size-inc")
         .expect("Appearance section should render font size increment button");
@@ -8679,15 +8082,12 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
 
     font_size_input.update_in(visual_cx, |input, window, cx| {
         input.clear(window, cx);
-
         let handle = input.focus_handle(cx);
-
         window.focus(&handle, cx);
     });
 
     visual_cx.simulate_input("20.5");
     visual_cx.run_until_parked();
-
     visual_cx.update(|_window, cx| {
         assert!((cx.theme().typography.body_font_size - 20.5).abs() < 0.01);
     });
@@ -8695,15 +8095,12 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     let reset_bounds = visual_cx
         .debug_bounds("settings-font-size-reset")
         .expect("Reset button should appear when font size differs from default");
-
     let dec_bounds_after = visual_cx
         .debug_bounds("settings-font-size-dec")
         .expect("Font size decrement button should remain rendered");
-
     let input_bounds_after = visual_cx
         .debug_bounds("settings-font-size-input")
         .expect("Font size input should remain rendered");
-
     let inc_bounds_after = visual_cx
         .debug_bounds("settings-font-size-inc")
         .expect("Font size increment button should remain rendered");
@@ -8723,11 +8120,9 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     font_size_input.update_in(visual_cx, |input, window, cx| {
         input.clear(window, cx);
     });
-
     visual_cx.simulate_input("99");
     visual_cx.simulate_keystrokes("enter");
     visual_cx.run_until_parked();
-
     visual_cx.update(|_window, cx| {
         assert!((cx.theme().typography.body_font_size - 24.0).abs() < 0.01);
     });
@@ -8740,11 +8135,9 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     // Arrow down steps font size by 0.5 while input is focused.
     visual_cx.simulate_keystrokes("down");
     visual_cx.run_until_parked();
-
     visual_cx.update(|_window, cx| {
         assert!((cx.theme().typography.body_font_size - 23.5).abs() < 0.01);
     });
-
     assert_eq!(
         font_size_input.read_with(visual_cx, |input, _| input.text().to_string()),
         "23.5"
@@ -8754,11 +8147,9 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     font_size_input.update_in(visual_cx, |input, window, cx| {
         input.clear(window, cx);
     });
-
     visual_cx.simulate_input("14.3");
     visual_cx.simulate_keystrokes("enter");
     visual_cx.run_until_parked();
-
     assert_eq!(
         font_size_input.read_with(visual_cx, |input, _| input.text().to_string()),
         "14.5"
@@ -8768,11 +8159,9 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     font_size_input.update_in(visual_cx, |input, window, cx| {
         input.clear(window, cx);
     });
-
     visual_cx.simulate_input("abc");
     visual_cx.simulate_keystrokes("enter");
     visual_cx.run_until_parked();
-
     assert_eq!(
         font_size_input.read_with(visual_cx, |input, _| input.text().to_string()),
         "14.5"
@@ -8781,7 +8170,6 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     font_size_input.update_in(visual_cx, |input, window, cx| {
         input.clear(window, cx);
     });
-
     visual_cx.simulate_input("5");
     visual_cx.simulate_keystrokes("escape");
     visual_cx.run_until_parked();
@@ -8818,15 +8206,12 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
 
     transcript_font_size_input.update_in(visual_cx, |input, window, cx| {
         input.clear(window, cx);
-
         let handle = input.focus_handle(cx);
-
         window.focus(&handle, cx);
     });
 
     visual_cx.simulate_input("16.5");
     visual_cx.run_until_parked();
-
     visual_cx.update(|_window, cx| {
         assert!((cx.theme().typography.compact_font_size - 16.5).abs() < 0.01);
     });
@@ -8834,11 +8219,9 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     let transcript_reset_bounds = visual_cx
         .debug_bounds("settings-transcript-font-size-reset")
         .expect("Transcript reset button should appear when size differs from default");
-
     let transcript_dec_bounds = visual_cx
         .debug_bounds("settings-transcript-font-size-dec")
         .expect("Transcript decrement button should remain rendered");
-
     assert!(
         transcript_reset_bounds.right() < transcript_dec_bounds.left(),
         "Transcript reset button should appear to the left of the minus button"
@@ -8846,11 +8229,9 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
 
     visual_cx.simulate_keystrokes("up");
     visual_cx.run_until_parked();
-
     visual_cx.update(|_window, cx| {
         assert!((cx.theme().typography.compact_font_size - 17.0).abs() < 0.01);
     });
-
     assert_eq!(
         transcript_font_size_input.read_with(visual_cx, |input, _| input.text().to_string()),
         "17"
@@ -8876,7 +8257,6 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     let (ui_font_select, mono_font_select, font_select) =
         settings_dialog.read_with(visual_cx, |dialog, cx| {
             let panel = dialog.appearance_panel_for_test().read(cx);
-
             (
                 panel.ui_font_select_for_test().clone(),
                 panel.mono_font_select_for_test().clone(),
@@ -8889,11 +8269,9 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
         picker.open(window, cx);
         picker.set_search_query_for_test("inter", cx);
     });
-
     visual_cx.run_until_parked();
     visual_cx.simulate_keystrokes("enter");
     visual_cx.run_until_parked();
-
     visual_cx.update(|_window, cx| {
         assert_eq!(cx.theme().ui_font_family.as_ref(), "Inter");
     });
@@ -8906,15 +8284,12 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     visual_cx.run_until_parked();
     visual_cx.simulate_keystrokes("enter");
     visual_cx.run_until_parked();
-
     visual_cx.update(|_window, cx| {
         assert_eq!(cx.theme().mono_font_family.as_ref(), "Cascadia Mono");
     });
-
     font_select.update_in(visual_cx, |picker, window, cx| {
         picker.open(window, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -8925,7 +8300,6 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     // Pressing Escape closes the font popover while keeping the Settings modal open.
     visual_cx.simulate_keystrokes("escape");
     visual_cx.run_until_parked();
-
     assert!(
         !font_select.read_with(visual_cx, |picker, _| picker.is_open()),
         "Escape should close the open font selector"
@@ -8940,7 +8314,6 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
         picker.open(window, cx);
         picker.set_search_query_for_test("jet", cx);
     });
-
     visual_cx.run_until_parked();
 
     visual_cx.simulate_keystrokes("enter");
@@ -8984,7 +8357,6 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
             .import_custom_theme(custom_json, cx)
             .expect("import custom theme")
     });
-
     assert_eq!(imported.id, ThemeId::from("amber-lab"));
 
     store.update(visual_cx, |store, cx| {
@@ -9006,7 +8378,6 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
 
     visual_cx.update(|_window, cx| {
         let theme = cx.theme();
-
         assert_eq!(theme.id.as_ref(), "amber-lab");
         assert!((theme.typography.body_font_size - 18.5).abs() < 0.01);
         assert!((theme.typography.compact_font_size - 15.5).abs() < 0.01);
@@ -9020,9 +8391,7 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     store.update(visual_cx, |store, cx| {
         store.set_font_antialiasing(FontAntialiasing::Grayscale, cx);
     });
-
     visual_cx.run_until_parked();
-
     visual_cx.update(|_window, cx| {
         assert_eq!(cx.text_rendering_mode(), TextRenderingMode::Grayscale);
     });
@@ -9031,9 +8400,7 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     store.update(visual_cx, |store, cx| {
         store.set_theme_preference(ThemePreference::Dark, cx);
     });
-
     visual_cx.run_until_parked();
-
     visual_cx.update(|_window, cx| {
         assert_eq!(cx.theme().id.as_ref(), "ocean");
     });
@@ -9043,12 +8410,10 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
         let deleted = store
             .delete_custom_theme(&ThemeId::from("amber-lab"), cx)
             .expect("delete custom theme");
-
         assert!(deleted);
     });
 
     visual_cx.run_until_parked();
-
     let rehydrated = bridge
         .rehydrate_state_for_test()
         .await
@@ -9133,11 +8498,9 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
         store.read_with(visual_cx, |s, _| s.preferences().status_bar_items[0].id),
         StatusBarItemId::TokensPerSec
     );
-
     store.update(visual_cx, |store, cx| {
         store.set_status_bar_items(DEFAULT_STATUS_BAR_ITEMS.to_vec(), cx);
     });
-
     assert_eq!(
         store.read_with(visual_cx, |s, _| s.preferences().status_bar_items[0].id),
         StatusBarItemId::GitBranch
@@ -9148,9 +8511,7 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
 async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     let (store, overlays, settings_dialog, status_bar) = view.read_with(visual_cx, |v, cx| {
@@ -9161,25 +8522,20 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
             v.workspace_view().read(cx).status_bar().clone(),
         )
     });
-
     overlays.update(visual_cx, |o, cx| o.open_settings(cx));
-
     settings_dialog.update(visual_cx, |d, cx| {
         d.set_section_for_test(SettingsSection::Appearance, cx);
     });
 
     visual_cx.run_until_parked();
-
     settings_dialog.update(visual_cx, |d, cx| {
         d.scroll_to_bottom_for_test(cx);
     });
-
     visual_cx.run_until_parked();
 
     let available_lane = visual_cx
         .debug_bounds("status-bar-lane:available")
         .expect("available status bar lane");
-
     let active_lane = visual_cx
         .debug_bounds("status-bar-lane:active")
         .expect("active status bar lane");
@@ -9239,7 +8595,6 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
     let ttft_chip = visual_cx
         .debug_bounds("status-bar-chip:ttft")
         .expect("ttft chip in active lane");
-
     assert!(
         active_lane.contains(&ttft_chip.center()),
         "ttft chip should start inside active lane"
@@ -9264,11 +8619,9 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
     let ttft_in_available = visual_cx
         .debug_bounds("status-bar-chip:ttft")
         .expect("ttft chip after moving to available lane");
-
     let available_lane_after = visual_cx
         .debug_bounds("status-bar-lane:available")
         .expect("available lane after drop");
-
     assert!(
         available_lane_after.contains(&ttft_in_available.center()),
         "ttft chip must now render inside the available lane"
@@ -9278,7 +8631,6 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
     let tps_chip = visual_cx
         .debug_bounds("status-bar-chip:tokens-per-sec")
         .expect("tokens-per-sec chip");
-
     let git_chip = visual_cx
         .debug_bounds("status-bar-chip:git-branch")
         .expect("git-branch chip");
@@ -9302,7 +8654,6 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
     let tps_chip = visual_cx
         .debug_bounds("status-bar-chip:tokens-per-sec")
         .expect("tokens-per-sec chip at index 0");
-
     let cache_chip = visual_cx
         .debug_bounds("status-bar-chip:cache-hit-rate")
         .expect("cache-hit-rate chip at index 2");
@@ -9326,7 +8677,6 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
     let ttft_chip = visual_cx
         .debug_bounds("status-bar-chip:ttft")
         .expect("ttft chip in available lane");
-
     let cache_chip = visual_cx
         .debug_bounds("status-bar-chip:cache-hit-rate")
         .expect("cache-hit-rate chip in active lane");
@@ -9354,12 +8704,10 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
         .into_iter()
         .map(|(id, _)| id)
         .collect();
-
     assert_eq!(live_ids, active_ids(visual_cx));
 
     // 5. Quick-click x removes GitBranch to Available, and clicking + appends it back to Active.
     click_debug(visual_cx, "status-bar-chip-action:git-branch");
-
     assert_eq!(available_ids(visual_cx), vec![StatusBarItemId::GitBranch]);
     assert_eq!(
         active_ids(visual_cx),
@@ -9371,7 +8719,6 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
     );
 
     click_debug(visual_cx, "status-bar-chip-action:git-branch");
-
     assert!(available_ids(visual_cx).is_empty());
     assert_eq!(
         active_ids(visual_cx),
@@ -9389,14 +8736,10 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
     let temp_dir = TempDir::new().expect("temp data dir");
     let workspace_dir = temp_dir.path().join("settings-ws");
     let extra_dir = temp_dir.path().join("extra-lib");
-
     fs::create_dir_all(&workspace_dir).expect("create workspace dir");
     fs::create_dir_all(&extra_dir).expect("create extra dir");
-
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     let (store, overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
@@ -9415,7 +8758,6 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
     });
 
     let first_provider_id = store.read_with(visual_cx, |s, _| s.providers()[0].id.clone());
-
     ws.name = "Renamed Project".to_string();
     ws.default_provider_id = Some(first_provider_id.clone());
     ws.trust_policy = Some(WorkspaceTrustPolicy::AgentAsks);
@@ -9429,7 +8771,6 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
     let updated_ws = store.update(visual_cx, |store, cx| {
         store.update_workspace(ws.clone(), cx).expect("update ws")
     });
-
     assert_eq!(updated_ws.name, "Renamed Project");
     assert_eq!(
         updated_ws.additional_dirs,
@@ -9448,19 +8789,15 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
         .into_iter()
         .find(|entry| entry.id == ws.id)
         .expect("persisted workspace");
-
     assert_eq!(rehydrated_ws.name, "Renamed Project");
     assert_eq!(rehydrated_ws.default_provider_id, Some(first_provider_id));
 
     // Verify Workspaces renders as a full-bleed master-detail split layout and switches cleanly.
     overlays.update(visual_cx, |o, cx| o.open_settings(cx));
-
     settings_dialog.update(visual_cx, |d, cx| {
         d.set_section_for_test(SettingsSection::Workspaces, cx);
     });
-
     visual_cx.run_until_parked();
-
     let ws_rail_selector: &'static str =
         Box::leak(format!("workspace-rail-row:{}", ws.id.as_str()).into_boxed_str());
 
@@ -9489,24 +8826,19 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
 
     let workspaces_panel =
         settings_dialog.read_with(visual_cx, |d, _| d.workspaces_panel_for_test().clone());
-
     workspaces_panel.update(visual_cx, |panel, cx| {
         panel.select_global_defaults_for_test(cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
         visual_cx.debug_bounds("settings-ws-provider").is_none(),
         "Switching to Global defaults should replace workspace detail controls"
     );
-
     workspaces_panel.update(visual_cx, |panel, cx| {
         panel.select_workspace(ws.id.clone(), cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds("settings-ws-provider").is_some(),
         "Switching back to workspace rail row should restore workspace detail controls"
@@ -9517,20 +8849,15 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
     settings_dialog.update(visual_cx, |d, cx| {
         d.set_section_for_test(SettingsSection::Shortcuts, cx);
     });
-
     visual_cx.run_until_parked();
-
     settings_dialog.update(visual_cx, |d, cx| {
         d.scroll_to_offset_y_for_test(px(260.0), cx);
     });
-
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "shortcut-record:nav.quickSearch");
 
     let shortcuts_panel =
         settings_dialog.read_with(visual_cx, |d, _| d.shortcuts_panel_for_test().clone());
-
     assert_eq!(
         shortcuts_panel.read_with(visual_cx, |p, _| p.recording_action_for_test()),
         Some(ACTION_NAV_QUICK_SEARCH)
@@ -9538,22 +8865,18 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
 
     visual_cx.simulate_keystrokes("cmd-shift-p");
     visual_cx.run_until_parked();
-
     assert_eq!(
         shortcuts_panel.read_with(visual_cx, |p, _| p.recording_action_for_test()),
         None
     );
-
     let recorded_spec = keystroke_to_shortcut_spec(
         &Keystroke::parse_with_os("cmd-shift-p", OperatingSystem::Mac).expect("keystroke"),
         OperatingSystem::Mac,
     );
-
     assert_eq!(recorded_spec.as_deref(), Some("secondary-shift-p"));
 
     visual_cx.update(|_window, cx| {
         let overrides = cx.global::<ActiveShortcuts>().overrides();
-
         assert!(overrides.contains_key(ACTION_NAV_QUICK_SEARCH));
     });
 
@@ -9561,35 +8884,25 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
     store.update(visual_cx, |store, cx| {
         store.set_keybinding(ACTION_NAV_QUICK_SEARCH, Some("secondary-n".to_string()), cx);
     });
-
     let overrides = store.read_with(visual_cx, |s, _| s.preferences().keybindings.clone());
     let conflicts = find_shortcut_conflicts(&overrides, OperatingSystem::Mac);
-
     assert!(conflicts.contains_key(ACTION_NAV_QUICK_SEARCH));
     assert!(conflicts.contains_key(ACTION_CHAT_NEW));
-
     store.update(visual_cx, |store, cx| {
         store.reset_all_keybindings(cx);
     });
-
     assert!(store.read_with(visual_cx, |s, _| s.preferences().keybindings.is_empty()));
 
     // 3. Agent -> MCP section: CRUD, JSON import (Skip vs Overwrite), Escape closes inline editor.
     settings_dialog.update(visual_cx, |d, cx| {
         d.set_section_for_test(SettingsSection::Mcp, cx);
     });
-
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "mcp-add-server");
-
     let mcp_panel = settings_dialog.read_with(visual_cx, |d, _| d.mcp_panel_for_test().clone());
-
     assert!(mcp_panel.read_with(visual_cx, |p, _| p.is_editor_open_for_test()));
-
     visual_cx.simulate_keystrokes("escape");
     visual_cx.run_until_parked();
-
     assert!(!mcp_panel.read_with(visual_cx, |p, _| p.is_editor_open_for_test()));
     assert!(overlays.read_with(visual_cx, |o, _| o.is_settings_open()));
 
@@ -9623,7 +8936,6 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
             "docs": { "url": "https://mcp.example.com/sse", "transport": "sse" }
         }
     }"#;
-
     let parsed_skip = parse_mcp_config_json(import_json, McpServerScope::Global, None, now_ms())
         .expect("parse mcp json");
 
@@ -9633,11 +8945,9 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
         })
         .await
         .expect("import with skip");
-
     assert_eq!(skip_report.imported_count, 1);
     assert_eq!(skip_report.skipped_count, 1);
     assert_eq!(store.read_with(visual_cx, |s, _| s.mcp_servers().len()), 2);
-
     let parsed_overwrite =
         parse_mcp_config_json(import_json, McpServerScope::Global, None, now_ms())
             .expect("parse mcp json overwrite");
@@ -9648,7 +8958,6 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
         })
         .await
         .expect("import with overwrite");
-
     assert_eq!(overwrite_report.updated_count, 2);
 
     store.update(visual_cx, |store, cx| {
@@ -9662,7 +8971,6 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
         .await
         .expect("rehydrate mcp")
         .mcp_servers;
-
     assert_eq!(hydrated_mcp.len(), 2);
     assert!(
         hydrated_mcp
@@ -9674,7 +8982,6 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
         let deleted = store
             .delete_mcp_server(&saved_stdio.id, cx)
             .expect("delete mcp");
-
         assert!(deleted);
     });
 
@@ -9751,16 +9058,12 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
     settings_dialog.update(visual_cx, |d, cx| {
         d.set_section_for_test(SettingsSection::Diagnostics, cx);
     });
-
     visual_cx.run_until_parked();
-
     let bg = visual_cx.read(|cx| cx.background_executor().clone());
-
     let diag_before = bridge
         .storage_diagnostics_snapshot(&bg)
         .await
         .expect("diagnostics snapshot before prune");
-
     assert!(diag_before.blobs.count >= 1);
     assert!(diag_before.db.workspace_count >= 1);
 
@@ -9768,14 +9071,11 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
         .prune_orphan_blobs_on(&bg)
         .await
         .expect("prune orphan blobs");
-
     assert!(prune_result.pruned_count >= 1);
-
     let diag_after = bridge
         .storage_diagnostics_snapshot(&bg)
         .await
         .expect("diagnostics snapshot after prune");
-
     assert_eq!(diag_after.blobs.count, 0);
 }
 
@@ -9806,7 +9106,6 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
                 created_at_ms: now,
                 updated_at_ms: now,
             };
-
             db.upsert_workspace(&ws, None)?;
 
             let untitled_chat = ChatRecord {
@@ -9842,14 +9141,11 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
             db.upsert_chat(&untitled_chat)
         })
         .expect("open sqlite");
-
         drop(db);
     }
 
     let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (en_empty, en_blank, en_trimmed) = visual_cx.update(|_window, cx| {
@@ -9859,7 +9155,6 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
             display_chat_title("  Release Fix  ", cx).to_string(),
         )
     });
-
     assert_eq!(en_empty, "New Chat");
     assert_eq!(en_blank, "New Chat");
     assert_eq!(en_trimmed, "Release Fix");
@@ -9867,7 +9162,6 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
     let sidebar_title_bounds = visual_cx
         .debug_bounds("chat-row-title:chat-legacy-untitled")
         .expect("sidebar chat title bounds");
-
     assert!(
         sidebar_title_bounds.size.width > px(0.0) && sidebar_title_bounds.size.height > px(0.0),
         "untitled sidebar chat row must render fallback label instead of collapsing to zero height"
@@ -9876,12 +9170,10 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
     let topbar_title_bounds = visual_cx
         .debug_bounds("breadcrumb-chat-title")
         .expect("topbar breadcrumb chat title bounds");
-
     assert!(
         topbar_title_bounds.size.width > px(20.0) && topbar_title_bounds.size.height > px(0.0),
         "topbar breadcrumb must render fallback title for empty chat title"
     );
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let forked = store
@@ -9890,17 +9182,13 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
         })
         .await
         .expect("fork untitled chat");
-
     assert_eq!(forked.title, "New Chat (Fork)");
 
     store.update(visual_cx, |store, cx| {
         store.toggle_locale(cx);
     });
-
     visual_cx.run_until_parked();
-
     let zh_empty = visual_cx.update(|_window, cx| display_chat_title("", cx).to_string());
-
     assert_eq!(zh_empty, "新建对话");
 }
 
@@ -9909,21 +9197,16 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
 async fn windows_topbar_renders_flush_right_window_control_buttons(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (_view, visual_cx) = cx.add_window_view(|window, cx| {
         MainView::new_with_bridge(Instant::now(), bridge, window, cx)
     });
-
     visual_cx.run_until_parked();
 
     let viewport = visual_cx.update(|window, _cx| window.viewport_size());
-
     let strip = visual_cx
         .debug_bounds("topbar-window-controls")
         .expect("Windows caption strip bounds");
-
     let min_bounds = visual_cx
         .debug_bounds("window-control-minimize")
         .expect("Windows minimize button bounds");
@@ -9931,7 +9214,6 @@ async fn windows_topbar_renders_flush_right_window_control_buttons(cx: &mut Test
     let max_bounds = visual_cx
         .debug_bounds("window-control-maximize")
         .expect("Windows maximize button bounds");
-
     let close_bounds = visual_cx
         .debug_bounds("window-control-close")
         .expect("Windows close button bounds");
@@ -9957,9 +9239,7 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, topbar) = view.read_with(visual_cx, |v, _| (v.state().clone(), v.topbar().clone()));
@@ -9984,11 +9264,9 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
     });
 
     visual_cx.run_until_parked();
-
     let title_bounds = visual_cx
         .debug_bounds("breadcrumb-chat-title")
         .expect("breadcrumb chat title bounds");
-
     let title_text_bounds = visual_cx
         .debug_bounds("breadcrumb-chat-title-text")
         .expect("breadcrumb chat title text bounds");
@@ -10009,19 +9287,15 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
     });
 
     visual_cx.run_until_parked();
-
     let rename_input = topbar.read_with(visual_cx, |bar, _| {
         assert!(bar.is_renaming(), "double-click should enter inline rename");
-
         bar.rename_input().clone()
     });
 
     assert!(visual_cx.debug_bounds("breadcrumb-chat-title").is_none());
-
     let rename_bounds = visual_cx
         .debug_bounds("breadcrumb-chat-rename")
         .expect("inline rename container bounds");
-
     let rename_text_bounds = visual_cx
         .debug_bounds("text-input-inline-slot")
         .expect("inline rename text slot bounds");
@@ -10050,9 +9324,7 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
         assert_eq!(input.text(), "Windows UI Display Issues");
         assert_eq!(input.selected_text(), Some("Windows UI Display Issues"));
         assert!(input.focus_handle(cx).is_focused(window));
-
         input.replace_text_in_range(None, "Unsaved Draft Title", window, cx);
-
         assert_eq!(input.text(), "Unsaved Draft Title");
     });
 
@@ -10062,10 +9334,8 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
     let updated_rename_bounds = visual_cx
         .debug_bounds("breadcrumb-chat-rename")
         .expect("rename bounds after typing");
-
     visual_cx.simulate_click(updated_rename_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         topbar.read_with(visual_cx, |bar, _| bar.is_renaming()),
         "clicking inside the inline rename input must keep rename mode active"
@@ -10076,7 +9346,6 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
         updated_rename_bounds.center().x,
         updated_rename_bounds.bottom() + px(120.0),
     );
-
     visual_cx.simulate_click(outside_point, Modifiers::none());
     visual_cx.run_until_parked();
 
@@ -10098,19 +9367,16 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
     click_debug(visual_cx, "topbar-more-menu-trigger");
 
     click_debug(visual_cx, "topbar-rename-chat");
-
     assert!(topbar.read_with(visual_cx, |bar, _| bar.is_renaming()));
 
     rename_input.update_in(visual_cx, |input, window, cx| {
         assert_eq!(input.text(), "Windows UI Display Issues");
         assert_eq!(input.selected_text(), Some("Windows UI Display Issues"));
-
         input.replace_text_in_range(None, "Committed Breadcrumb Title", window, cx);
     });
 
     visual_cx.simulate_keystrokes("enter");
     visual_cx.run_until_parked();
-
     assert!(!topbar.read_with(visual_cx, |bar, _| bar.is_renaming()));
     assert_eq!(
         store.read_with(visual_cx, |s, _| {
@@ -10144,10 +9410,8 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
         active_chat_after_commit.read_with(visual_cx, |p, _| p.is_find_open()),
         "FindInChat shortcut must still work immediately after committing topbar inline rename"
     );
-
     visual_cx.simulate_keystrokes("escape");
     visual_cx.run_until_parked();
-
     assert!(!active_chat_after_commit.read_with(visual_cx, |p, _| p.is_find_open()));
 
     // Default-titled chats must also keep and select the displayed fallback title on rename.
@@ -10160,7 +9424,6 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
     });
 
     visual_cx.run_until_parked();
-
     let default_title_bounds = visual_cx
         .debug_bounds("breadcrumb-chat-title")
         .expect("default breadcrumb chat title bounds");
@@ -10181,15 +9444,12 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
     });
 
     visual_cx.run_until_parked();
-
     rename_input.read_with(visual_cx, |input, _| {
         assert_eq!(input.text(), "New Chat");
         assert_eq!(input.selected_text(), Some("New Chat"));
     });
-
     visual_cx.simulate_keystrokes("escape");
     visual_cx.run_until_parked();
-
     assert!(!topbar.read_with(visual_cx, |bar, _| bar.is_renaming()));
 
     // Canceling topbar inline rename with Escape must also preserve workspace shortcut focus.
@@ -10206,7 +9466,6 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
         active_chat_after_cancel.read_with(visual_cx, |p, _| p.is_find_open()),
         "FindInChat shortcut must still work immediately after canceling topbar inline rename"
     );
-
     visual_cx.simulate_keystrokes("escape");
     visual_cx.run_until_parked();
 }
@@ -10217,11 +9476,8 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
-
     let (store, overlays, sidebar) = view.read_with(visual_cx, |v, _| {
         (v.state().clone(), v.overlays().clone(), v.sidebar().clone())
     });
@@ -10262,7 +9518,6 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
     let section_header = visual_cx
         .debug_bounds("sidebar-workspaces-header")
         .expect("workspaces section header bounds");
-
     assert!(
         visual_cx.debug_bounds("sidebar-add-workspace").is_none(),
         "add workspace button must stay hidden until hovering the Workspaces header"
@@ -10270,9 +9525,7 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
 
     visual_cx.simulate_mouse_move(section_header.center(), None, Modifiers::none());
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "sidebar-add-workspace");
-
     assert!(
         overlays.read_with(visual_cx, |o, _| o.is_add_workspace_open()),
         "clicking section header plus button must open Add Workspace dialog"
@@ -10284,19 +9537,15 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
     // 2. Indented chat titles align vertically with the workspace name and use 1px row spacing.
     let ws_header_sel: &'static str =
         Box::leak(format!("ws-header:{}", ws.id.as_str()).into_boxed_str());
-
     let ws_name_sel: &'static str =
         Box::leak(format!("ws-name:{}", ws.id.as_str()).into_boxed_str());
-
     let row_a_sel: &'static str =
         Box::leak(format!("chat-row:{}", chat_a.chat_id.as_str()).into_boxed_str());
 
     let row_b_sel: &'static str =
         Box::leak(format!("chat-row:{}", chat_b.chat_id.as_str()).into_boxed_str());
-
     let title_a_sel: &'static str =
         Box::leak(format!("chat-row-title:{}", chat_a.chat_id.as_str()).into_boxed_str());
-
     let ws_header_bounds = visual_cx
         .debug_bounds(ws_header_sel)
         .expect("workspace header bounds");
@@ -10304,15 +9553,12 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
     let ws_name_bounds = visual_cx
         .debug_bounds(ws_name_sel)
         .expect("workspace name bounds");
-
     let row_a_bounds = visual_cx
         .debug_bounds(row_a_sel)
         .expect("chat a row bounds");
-
     let row_b_bounds = visual_cx
         .debug_bounds(row_b_sel)
         .expect("chat b row bounds");
-
     let title_a_bounds = visual_cx
         .debug_bounds(title_a_sel)
         .expect("chat a title bounds");
@@ -10354,10 +9600,8 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
         store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
         Some(chat_b.chat_id.clone())
     );
-
     let ws_more_sel: &'static str =
         Box::leak(format!("ws-more:{}", ws.id.as_str()).into_boxed_str());
-
     click_debug(visual_cx, ws_more_sel);
 
     assert!(
@@ -10371,20 +9615,14 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
 
     // Dismiss the workspace menu before interacting with chat rows underneath the popup.
     visual_cx.simulate_click(point(px(640.0), px(260.0)), Modifiers::none());
-
     visual_cx
         .background_executor
         .advance_clock(OverlayMotion::POPOVER_EXIT_DURATION + Duration::from_millis(20));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("sidebar-ws-menu-new-chat").is_none());
-
     let chat_a_row_sel: &'static str =
         Box::leak(format!("chat-row:{}", chat_a.chat_id.as_str()).into_boxed_str());
-
     let chat_a_row_bounds = visual_cx
         .debug_bounds(chat_a_row_sel)
         .expect("chat row bounds");
@@ -10416,19 +9654,16 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
             s.is_renaming(),
             "rename menu action must start inline rename"
         );
-
         s.rename_input().clone()
     });
 
     let rename_slot_bounds = visual_cx
         .debug_bounds("text-input-inline-slot")
         .expect("sidebar inline rename text slot bounds");
-
     assert_eq!(
         rename_slot_bounds.origin.x, title_a_bounds.origin.x,
         "sidebar inline rename text must align horizontally with display title"
     );
-
     rename_input.read_with(visual_cx, |input, _| {
         assert_eq!(input.text(), "Sidebar Polish");
         assert_eq!(input.selected_text(), Some("Sidebar Polish"));
@@ -10437,20 +9672,15 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
     // Clicking outside cancels sidebar inline rename.
     visual_cx.simulate_click(point(px(640.0), px(260.0)), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(!sidebar.read_with(visual_cx, |s, _| s.is_renaming()));
 
     // Collapsing the Workspaces section flips logical state immediately and unmounts rows after exit.
     click_debug(visual_cx, "sidebar-workspaces-toggle");
-
     assert!(sidebar.read_with(visual_cx, |s, _| s.is_workspaces_section_collapsed()));
-
     visual_cx
         .background_executor
         .advance_clock(CollapsibleMotion::EXIT_DURATION + Duration::from_millis(60));
-
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds(ws_header_sel).is_none());
 }
 
@@ -10458,11 +9688,8 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
 async fn popup_menu_buttons_toggle_switch_and_reopen_cleanly(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
-
     let (store, sidebar) =
         view.read_with(visual_cx, |v, _| (v.state().clone(), v.sidebar().clone()));
 
@@ -10502,9 +9729,7 @@ async fn popup_menu_buttons_toggle_switch_and_reopen_cleanly(cx: &mut TestAppCon
         visual_cx
             .background_executor
             .advance_clock(OverlayMotion::POPOVER_EXIT_DURATION + Duration::from_millis(20));
-
         let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
     };
 
@@ -10512,31 +9737,24 @@ async fn popup_menu_buttons_toggle_switch_and_reopen_cleanly(cx: &mut TestAppCon
     let more_trigger = visual_cx
         .debug_bounds("topbar-more-menu-trigger")
         .expect("topbar more menu trigger");
-
     visual_cx.simulate_click(more_trigger.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     let rename_item = visual_cx
         .debug_bounds("topbar-rename-chat")
         .expect("topbar menu must open on 1st click");
-
     assert!(
         rename_item.top() >= more_trigger.bottom(),
         "topbar menu must open below its trigger without overlapping it"
     );
 
     visual_cx.simulate_click(more_trigger.center(), Modifiers::none());
-
     flush_popover_exit(visual_cx);
-
     assert!(
         visual_cx.debug_bounds("topbar-rename-chat").is_none(),
         "2nd click on topbar more button must dismiss the open menu"
     );
-
     visual_cx.simulate_click(more_trigger.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds("topbar-rename-chat").is_some(),
         "3rd click on topbar more button must re-open the menu"
@@ -10545,13 +9763,10 @@ async fn popup_menu_buttons_toggle_switch_and_reopen_cleanly(cx: &mut TestAppCon
     // 2. Clicking a sidebar menu button while topbar menu is open switches directly to the new menu.
     let ws_more_sel: &'static str =
         Box::leak(format!("ws-more:{}", ws.id.as_str()).into_boxed_str());
-
     let ws_more_bounds = visual_cx
         .debug_bounds(ws_more_sel)
         .expect("workspace more button bounds");
-
     visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
-
     flush_popover_exit(visual_cx);
 
     assert!(
@@ -10567,38 +9782,30 @@ async fn popup_menu_buttons_toggle_switch_and_reopen_cleanly(cx: &mut TestAppCon
     // 3. Clicking the same workspace more button a 2nd time closes it without collapsing the workspace.
     visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(!sidebar.read_with(visual_cx, |s, _| s.is_context_menu_open()));
     assert!(!store.read_with(visual_cx, |s, _| s.is_workspace_collapsed(&ws.id)));
 
     // 4. Switching directly between two sidebar menu trigger buttons advances open_epoch cleanly.
     let ws_add_sel: &'static str =
         Box::leak(format!("ws-add-chat:{}", ws.id.as_str()).into_boxed_str());
-
     let ws_add_bounds = visual_cx
         .debug_bounds(ws_add_sel)
         .expect("workspace add-chat button bounds");
-
     visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert_eq!(
         sidebar.read_with(visual_cx, |s, _| s.test_open_workspace_menu_id()),
         Some(ws.id.clone())
     );
 
     let sidebar_epoch_a = sidebar.read_with(visual_cx, |s, _| s.context_menu_open_epoch());
-
     visual_cx.simulate_click(ws_add_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert_eq!(
         sidebar.read_with(visual_cx, |s, _| s.test_open_new_tab_menu_id()),
         Some(ws.id.clone())
     );
-
     let sidebar_epoch_b = sidebar.read_with(visual_cx, |s, _| s.context_menu_open_epoch());
-
     assert!(
         sidebar_epoch_b > sidebar_epoch_a,
         "switching between sidebar menus must advance open_epoch for a fresh enter transition"
@@ -10607,21 +9814,17 @@ async fn popup_menu_buttons_toggle_switch_and_reopen_cleanly(cx: &mut TestAppCon
     // Clicking the same workspace add-chat button a 2nd time closes its menu.
     visual_cx.simulate_click(ws_add_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(!sidebar.read_with(visual_cx, |s, _| s.is_context_menu_open()));
 
     // 5. Right-clicking re-pops a fresh menu with a new open_epoch even on the exact same pixel,
     //    and right-clicking another chat switches the chat context menu cleanly.
     let chat_a_row_sel: &'static str =
         Box::leak(format!("chat-row:{}", chat_a.chat_id.as_str()).into_boxed_str());
-
     let chat_b_row_sel: &'static str =
         Box::leak(format!("chat-row:{}", chat_b.chat_id.as_str()).into_boxed_str());
-
     let chat_a_row = visual_cx
         .debug_bounds(chat_a_row_sel)
         .expect("chat A row bounds");
-
     let chat_b_row = visual_cx
         .debug_bounds(chat_b_row_sel)
         .expect("chat B row bounds");
@@ -10629,29 +9832,23 @@ async fn popup_menu_buttons_toggle_switch_and_reopen_cleanly(cx: &mut TestAppCon
     visual_cx.simulate_mouse_down(chat_a_row.center(), MouseButton::Right, Modifiers::none());
     visual_cx.simulate_mouse_up(chat_a_row.center(), MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
-
     let rc_epoch_1 = sidebar.read_with(visual_cx, |s, _| s.context_menu_open_epoch());
 
     assert_eq!(
         sidebar.read_with(visual_cx, |s, _| s.test_open_chat_menu_id()),
         Some(chat_a.chat_id.clone())
     );
-
     visual_cx.simulate_mouse_down(chat_a_row.center(), MouseButton::Right, Modifiers::none());
     visual_cx.simulate_mouse_up(chat_a_row.center(), MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
-
     let rc_epoch_2 = sidebar.read_with(visual_cx, |s, _| s.context_menu_open_epoch());
-
     assert!(sidebar.read_with(visual_cx, |s, _| s.is_context_menu_open()));
     assert!(rc_epoch_2 > rc_epoch_1);
 
     visual_cx.simulate_mouse_down(chat_b_row.center(), MouseButton::Right, Modifiers::none());
     visual_cx.simulate_mouse_up(chat_b_row.center(), MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
-
     let rc_epoch_3 = sidebar.read_with(visual_cx, |s, _| s.context_menu_open_epoch());
-
     assert_eq!(
         sidebar.read_with(visual_cx, |s, _| s.test_open_chat_menu_id()),
         Some(chat_b.chat_id.clone())
@@ -10662,31 +9859,24 @@ async fn popup_menu_buttons_toggle_switch_and_reopen_cleanly(cx: &mut TestAppCon
     let gear = visual_cx
         .debug_bounds("status-bar-settings-trigger")
         .expect("status bar gear trigger bounds");
-
     visual_cx.simulate_click(gear.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     let popover_bounds = visual_cx
         .debug_bounds("status-bar-popover")
         .expect("status bar popover must open on 1st click");
-
     assert!(
         popover_bounds.bottom() <= gear.top(),
         "status bar popover must attach above the gear trigger"
     );
 
     visual_cx.simulate_click(gear.center(), Modifiers::none());
-
     flush_popover_exit(visual_cx);
-
     assert!(
         visual_cx.debug_bounds("status-bar-popover").is_none(),
         "2nd click on status bar gear button must dismiss the popover"
     );
-
     visual_cx.simulate_click(gear.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds("status-bar-popover").is_some(),
         "3rd click on status bar gear button must re-open the popover"
@@ -10827,7 +10017,6 @@ impl TestAgentClient for MockWizardAndStackClient {
             });
 
             let q_decision = q_rx.await.unwrap_or(QuestionDecision::Cancelled);
-
             outcomes.lock().question = Some(q_decision);
 
             // 2. Concurrent stacked PermissionPrompts (one normal + one is_question) and UrlPrompts.
@@ -10913,7 +10102,6 @@ impl TestAgentClient for MockWizardAndStackClient {
 
             {
                 let mut guard = outcomes.lock();
-
                 guard.permissions.push(("perm-stack-1".to_string(), p1));
                 guard.permissions.push(("perm-stack-2".to_string(), p2));
                 guard.urls.push(("url-stack-1".to_string(), u1));
@@ -10935,7 +10123,6 @@ impl TestAgentClient for MockWizardAndStackClient {
 #[gpui::test]
 async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mut TestAppContext) {
     init_test_app(cx);
-
     let dir = TempDir::new().expect("temp dir");
     let outcomes = Arc::new(Mutex::new(MultiStepCardOutcomes::default()));
     let outcomes_for_factory = Arc::clone(&outcomes);
@@ -10950,9 +10137,7 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
         })),
     )
     .expect("open wizard runtime");
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
@@ -10979,16 +10164,13 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
     });
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("Run wizard", window, cx);
         composer.submit_current(window, cx);
     });
-
     wait_until(visual_cx, 100, 15, |visual_cx| {
         visual_cx.debug_bounds("question-prompt-card").is_some()
     })
@@ -11009,7 +10191,6 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
     // Esc collapses the card with a spring transition and unmounts the body once settled.
     visual_cx.simulate_keystrokes("escape");
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("question-card-collapsed").is_some());
     assert!(visual_cx.debug_bounds("question-prompt-card").is_none());
     assert!(
@@ -11020,39 +10201,30 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
     visual_cx
         .background_executor
         .advance_clock(CollapsibleMotion::EXIT_DURATION + Duration::from_millis(60));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds("question-body-reveal").is_none(),
         "question body must unmount once collapse transition finishes"
     );
-
     let collapsed_height = composer.read_with(visual_cx, |c, cx| c.desired_height(cx));
-
     assert!(collapsed_height < expanded_height);
 
     // Click collapsed bar to expand back with spring reveal.
     let collapsed_bar = visual_cx
         .debug_bounds("question-card-collapsed")
         .expect("collapsed bar bounds");
-
     visual_cx.simulate_click(
         point(collapsed_bar.origin.x + px(40.0), collapsed_bar.center().y),
         Modifiers::none(),
     );
-
     visual_cx.run_until_parked();
 
     for _ in 0..8 {
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(45));
-
         let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
     }
 
@@ -11073,18 +10245,14 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
     );
 
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("question-card-collapsed").is_some());
-
     click_debug(visual_cx, "question-header-toggle");
 
     for _ in 0..6 {
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(45));
-
         let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
     }
 
@@ -11093,11 +10261,9 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
     // Step 1: press "2" to pick Production and auto-advance to step 2 (Boolean).
     visual_cx.simulate_keystrokes("2");
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(220));
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -11110,13 +10276,10 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
     // Step 2: press "1" to pick Yes (true) and auto-advance to step 3 (Optional Integer).
     visual_cx.simulate_keystrokes("1");
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(220));
-
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds("question-skip-btn").is_some(),
         "optional unanswered step 3 must expose Skip button"
@@ -11144,13 +10307,9 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
 
     // Skip step 3 -> step 4 (MultiSelect min 2, max 2), test Back and forward again.
     click_debug(visual_cx, "question-skip-btn");
-
     assert!(visual_cx.debug_bounds("question-opt:checks:lint").is_some());
-
     click_debug(visual_cx, "question-back-btn");
-
     assert!(visual_cx.debug_bounds("question-skip-btn").is_some());
-
     click_debug(visual_cx, "question-skip-btn");
 
     // Step 4: test min_items (1 selected -> error), valid (2 selected), max_items (3 selected -> error), then submit via Enter.
@@ -11206,7 +10365,6 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
     .await;
 
     let mut expected = BTreeMap::new();
-
     expected.insert("env".to_string(), Value::String("prod".to_string()));
     expected.insert("confirm".to_string(), Value::Bool(true));
 
@@ -11248,16 +10406,13 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
         visual_cx.debug_bounds("url-cancel:url-stack-1").is_some()
     })
     .await;
-
     click_debug(visual_cx, "url-cancel:url-stack-1");
 
     click_debug_no_park(visual_cx, "url-decline:url-stack-2");
-
     wait_until(visual_cx, 100, 15, |_visual_cx| {
         outcomes.lock().urls.len() == 2
     })
     .await;
-
     let final_outcomes = outcomes.lock();
 
     assert_eq!(
@@ -11299,7 +10454,6 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
 
             Box::pin(async move {
                 sent_prompts.lock().push(submission.text.clone());
-
                 let _ = events_tx.send(ClientEvent::AssistantTextDelta {
                     delta: format!("Echo: {}", submission.text),
                 });
@@ -11318,17 +10472,13 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
     let ws_dir = TempDir::new().expect("ws dir");
     let sent_prompts = Arc::new(Mutex::new(Vec::new()));
     let sent_prompts_for_factory = Arc::clone(&sent_prompts);
-
     let factory = simple_client_factory(move |events_tx| CacheConfirmClient {
         events_tx,
         sent_prompts: Arc::clone(&sent_prompts_for_factory),
     });
-
     let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
@@ -11352,9 +10502,7 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
                 .provider_by_id(&claude_id)
                 .expect("claude provider")
                 .clone();
-
             provider.prompt_cache_ttl = Some(PromptCacheTtl::FiveMinutes);
-
             s.save_provider(provider, cx)
         })
         .await
@@ -11374,7 +10522,6 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
 
     let (chat_view, composer) = view.read_with(visual_cx, |v, cx| {
         let ws_view = v.workspace_view().read(cx);
-
         (
             ws_view.active_chat_view().expect("active chat view"),
             ws_view.composer_view().clone(),
@@ -11398,7 +10545,6 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
 
     chat_view.update(visual_cx, |pane, cx| {
         let mut slots = pane.slots().clone();
-
         slots.last_model_activity_at_ms = Some(recent_ts);
 
         pane.apply_snapshot(
@@ -11427,7 +10573,6 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
 
     chat_view.update(visual_cx, |pane, cx| {
         let mut slots = pane.slots().clone();
-
         slots.last_model_activity_at_ms = Some(stale_ts);
 
         pane.apply_snapshot(
@@ -11456,7 +10601,6 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
     );
 
     let expired_height = composer.read_with(visual_cx, |c, cx| c.desired_height(cx));
-
     assert!(
         expired_height > baseline_height,
         "expired banner must reserve additional vertical composer height"
@@ -11467,7 +10611,6 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
         c.set_draft_text("Continue refactor", window, cx);
         c.submit_current(window, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -11486,13 +10629,10 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
 
     // 5. Cancelling confirmation dismisses dialog while preserving the draft.
     click_debug_no_park(visual_cx, "confirm-cancel:confirm-cache-expired-send");
-
     visual_cx
         .background_executor
         .advance_clock(OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(50));
-
     visual_cx.run_until_parked();
-
     assert!(!overlays.read_with(visual_cx, |o, _| o.is_confirm_open()));
     assert_eq!(
         composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
@@ -11504,9 +10644,7 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
     composer.update_in(visual_cx, |c, window, cx| {
         c.submit_current(window, cx);
     });
-
     visual_cx.run_until_parked();
-
     click_debug_no_park(visual_cx, "confirm-ok:confirm-cache-expired-send");
 
     for _ in 0..80 {
@@ -11583,9 +10721,7 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
                 let _ = events_tx.send(ClientEvent::AssistantTextDelta {
                     delta: "Streaming first token ".to_string(),
                 });
-
                 sleep(Duration::from_millis(60)).await;
-
                 let _ = events_tx.send(ClientEvent::AssistantTextDelta {
                     delta: "and remaining response content.".to_string(),
                 });
@@ -11617,17 +10753,13 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
     let ws_dir = TempDir::new().expect("ws dir");
     let (release_tx, release_rx) = oneshot::channel();
     let release_slot = Mutex::new(Some(release_rx));
-
     let factory = simple_client_factory(move |events_tx| MetricsStreamClient {
         events_tx,
         release_rx: Mutex::new(release_slot.lock().take()),
     });
-
     let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
@@ -11655,7 +10787,6 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
 
     let (chat_view, composer, status_bar) = view.read_with(visual_cx, |v, cx| {
         let ws_view = v.workspace_view().read(cx);
-
         (
             ws_view.active_chat_view().expect("active chat view"),
             ws_view.composer_view().clone(),
@@ -11717,7 +10848,6 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
                 .map(|(_, d)| d)
         })
         .expect("waiting ttft");
-
     assert_eq!(waiting_ttft.label.as_ref(), "TTFT --");
     assert!(waiting_ttft.pulse);
 
@@ -11769,11 +10899,9 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
     assert!(!settled_tps.is_placeholder);
     assert!(!settled_tps.label.starts_with('~'));
     assert!(settled_tps.tooltip.contains("120 tokens"));
-
     let settled_metrics = status_bar
         .read_with(visual_cx, |bar, _| bar.metrics_for_test().cloned())
         .expect("settled status bar metrics");
-
     assert!(!settled_metrics.streaming);
     assert_eq!(settled_metrics.api_ttft_ms, Some(340));
     assert_eq!(settled_metrics.cache_hit_rate, Some(0.85));
@@ -11789,7 +10917,6 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
         .into_iter()
         .find(|record| record.chat_id == chat.chat_id)
         .expect("persisted chat record");
-
     let cached_metrics = parse_cached_turn_metrics(&reloaded.backend_meta)
         .expect("persisted lastTurnMetrics in backend_meta");
 
@@ -11804,19 +10931,14 @@ async fn composer_supports_images_false_blocks_images_but_allows_file_references
     cx: &mut TestAppContext,
 ) {
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
-
     fs::write(project_dir.path().join("shot.png"), TINY_PNG).expect("write png");
     fs::write(project_dir.path().join("notes.rs"), "pub fn note() {}\n").expect("write rs");
-
     let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
@@ -11841,15 +10963,12 @@ async fn composer_supports_images_false_blocks_images_but_allows_file_references
     });
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     let provider_id = store.read_with(visual_cx, |s, _| {
         s.providers().first().expect("provider").id.clone()
     });
-
     let errors: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let errors_clone = Arc::clone(&errors);
 
@@ -11887,9 +11006,7 @@ async fn composer_supports_images_false_blocks_images_but_allows_file_references
     composer.update(visual_cx, |composer, cx| {
         composer.attach_image_for_test(TINY_PNG.to_vec(), "image/png", cx);
     });
-
     visual_cx.run_until_parked();
-
     assert_eq!(composer.read_with(visual_cx, |c, _| c.attachments_len()), 0);
     assert_eq!(errors.lock().len(), 1);
 
@@ -11908,12 +11025,9 @@ async fn composer_supports_images_false_blocks_images_but_allows_file_references
         composer.read_with(visual_cx, |c, _| !c.references().is_empty()) && errors.lock().len() >= 2
     })
     .await;
-
     assert_eq!(composer.read_with(visual_cx, |c, _| c.attachments_len()), 0);
     assert_eq!(errors.lock().len(), 2);
-
     let refs = composer.read_with(visual_cx, |c, _| c.references().to_vec());
-
     assert_eq!(refs.len(), 1);
     assert_eq!(refs[0].relative_path, "notes.rs");
 }
@@ -11921,15 +11035,12 @@ async fn composer_supports_images_false_blocks_images_but_allows_file_references
 #[gpui::test]
 async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut TestAppContext) {
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
     let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
@@ -11954,15 +11065,12 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
     });
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     let provider_id = store.read_with(visual_cx, |s, _| {
         s.providers().first().expect("provider").id.clone()
     });
-
     let config_events: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let config_events_clone = Arc::clone(&config_events);
 
@@ -12069,11 +11177,8 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
     });
 
     visual_cx.run_until_parked();
-
     click_debug_no_park(visual_cx, "composer-model-select");
-
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("composer-model-popover").is_some());
     assert!(visual_cx.debug_bounds("composer-model-search").is_some());
     assert!(
@@ -12087,7 +11192,6 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
     composer.update(visual_cx, |composer, cx| {
         composer.set_model_search_query_for_test("gemini flash", cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -12105,7 +11209,6 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
     composer.update(visual_cx, |composer, cx| {
         composer.set_model_search_query_for_test("nonexistent-xyz", cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -12118,11 +11221,9 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
     composer.update(visual_cx, |composer, cx| {
         composer.set_model_search_query_for_test("", cx);
     });
-
     visual_cx.run_until_parked();
     visual_cx.simulate_keystrokes("down");
     visual_cx.run_until_parked();
-
     assert_eq!(
         composer.read_with(visual_cx, |c, cx| c.model_highlight_index_for_test(cx)),
         1
@@ -12130,7 +11231,6 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
 
     visual_cx.simulate_keystrokes("enter");
     visual_cx.run_until_parked();
-
     assert_eq!(
         config_events.lock().as_slice(),
         &[("model".to_string(), "claude-sonnet-4".to_string())]
@@ -12164,12 +11264,9 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
     });
 
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "composer-model-select");
-
     assert!(visual_cx.debug_bounds("composer-model-popover").is_some());
     assert!(visual_cx.debug_bounds("composer-model-search").is_none());
-
     visual_cx.simulate_keystrokes("down down enter");
     visual_cx.run_until_parked();
 
@@ -12186,15 +11283,12 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
 #[gpui::test]
 async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mut TestAppContext) {
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
     let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
@@ -12219,11 +11313,9 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
     });
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     let captured_moves: Arc<Mutex<Vec<(String, isize)>>> = Arc::new(Mutex::new(Vec::new()));
     let captured_submits: Arc<Mutex<Vec<(String, bool)>>> = Arc::new(Mutex::new(Vec::new()));
     let captured_steers: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -12248,10 +11340,8 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
     });
 
     let long_multiline = "Line 1: review the parser edge cases carefully\nLine 2: also inspect the error recovery table and add regression tests for empty blocks";
-
     assert!(is_queued_item_expandable(long_multiline));
     assert!(!is_queued_item_expandable("short queued prompt"));
-
     let provider_id = store.read_with(visual_cx, |s, _| {
         s.providers().first().expect("provider").id.clone()
     });
@@ -12312,23 +11402,18 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
     assert!(visual_cx.debug_bounds("queued-expand:0").is_some());
     assert!(visual_cx.debug_bounds("queued-expand:1").is_none());
     assert!(visual_cx.debug_bounds("queued-expanded-body:0").is_none());
-
     let collapsed_height = composer.read_with(visual_cx, |c, cx| c.desired_height(cx));
-
     click_debug(visual_cx, "queued-expand:0");
-
     assert!(composer.read_with(visual_cx, |c, cx| c.is_queued_expanded_for_test("q1", cx)));
     assert!(visual_cx.debug_bounds("queued-expanded-body:0").is_some());
 
     let expanded_height = composer.read_with(visual_cx, |c, cx| c.desired_height(cx));
-
     assert!(
         expanded_height > collapsed_height,
         "expanding a multiline queued row must grow composer height"
     );
 
     click_debug(visual_cx, "queued-expand:0");
-
     assert!(!composer.read_with(visual_cx, |c, cx| c.is_queued_expanded_for_test("q1", cx)));
     assert!(visual_cx.debug_bounds("queued-expanded-body:0").is_none());
     assert_eq!(
@@ -12341,9 +11426,7 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
         composer.handle_drop_queued_prompt_for_test("q1", 2, cx);
         composer.handle_drop_queued_prompt_for_test("q3", 0, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert_eq!(
         captured_moves.lock().as_slice(),
         &[("q1".to_string(), 2), ("q3".to_string(), -2)]
@@ -12354,7 +11437,6 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
         composer.set_draft_text("", window, cx);
         window.focus(&composer.input_focus_handle(cx), cx);
     });
-
     visual_cx.run_until_parked();
     visual_cx.simulate_keystrokes("up");
     visual_cx.run_until_parked();
@@ -12373,7 +11455,6 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
     // Escape cancels queued edit and restores empty draft.
     visual_cx.simulate_keystrokes("escape");
     visual_cx.run_until_parked();
-
     assert!(composer.read_with(visual_cx, |c, _| c.editing_queued_id_for_test().is_none()));
     assert_eq!(composer.read_with(visual_cx, |c, cx| c.draft_text(cx)), "");
 
@@ -12387,7 +11468,6 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
     store.update(visual_cx, |store, cx| {
         store.set_busy_submit_behavior(BusySubmitBehavior::Queue, cx);
     });
-
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("urgent interrupt", window, cx);
         window.focus(&composer.input_focus_handle(cx), cx);
@@ -12396,7 +11476,6 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
     visual_cx.run_until_parked();
     visual_cx.simulate_keystrokes(alt_submit_keystroke);
     visual_cx.run_until_parked();
-
     store.update(visual_cx, |store, cx| {
         store.set_busy_submit_behavior(BusySubmitBehavior::Steer, cx);
     });
@@ -12405,7 +11484,6 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
         composer.set_draft_text("queue instead of steer", window, cx);
         window.focus(&composer.input_focus_handle(cx), cx);
     });
-
     visual_cx.run_until_parked();
     visual_cx.simulate_keystrokes(alt_submit_keystroke);
     visual_cx.run_until_parked();
@@ -12439,7 +11517,6 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
     visual_cx.run_until_parked();
     visual_cx.simulate_keystrokes(alt_submit_keystroke);
     visual_cx.run_until_parked();
-
     assert_eq!(captured_steers.lock().as_slice(), &["q1".to_string()]);
 }
 
@@ -12448,15 +11525,12 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
     cx: &mut TestAppContext,
 ) {
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
     let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
@@ -12495,9 +11569,7 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
     store.update(visual_cx, |store, cx| {
         store.select_chat(&first_chat.chat_id, cx);
     });
-
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
@@ -12507,7 +11579,6 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("/", window, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -12560,7 +11631,6 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
         composer.move_completion_for_test(1, cx);
         composer.complete_completion_for_test(window, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -12577,15 +11647,11 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
         composer.set_draft_text("/new", window, cx);
         composer.submit_current(window, cx);
     });
-
     visual_cx.run_until_parked();
-
     let after_empty_reset_id = store
         .read_with(visual_cx, |s, _| s.active_chat_id().cloned())
         .expect("active chat after empty /new");
-
     assert_ne!(after_empty_reset_id, first_chat.chat_id);
-
     let chat_ids_after_empty: Vec<ChatId> = store.read_with(visual_cx, |s, _| {
         s.chats().iter().map(|c| c.chat_id.clone()).collect()
     });
@@ -12624,18 +11690,14 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
             .provider_by_id(&provider_id)
             .expect("provider")
             .clone();
-
         provider.prompt_cache_ttl = Some(PromptCacheTtl::FiveMinutes);
-
         let task = store.save_provider(provider, cx);
-
         store
             .rename_chat(&after_empty_reset_id, Some("Important History"), cx)
             .expect("rename chat");
 
         task
     });
-
     save_ttl_task.await.expect("update ttl");
 
     bridge.queue_pending_mode(&after_empty_reset_id, "plan".to_string());
@@ -12693,7 +11755,6 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
     });
 
     visual_cx.run_until_parked();
-
     assert!(composer.read_with(visual_cx, |c, _| {
         c.is_cache_expired_banner_visible_for_test()
     }));
@@ -12702,9 +11763,7 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
         composer.set_draft_text("/clear", window, cx);
         composer.submit_current(window, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(
         !view.read_with(visual_cx, |v, cx| v.overlays().read(cx).is_confirm_open()),
         "/clear must bypass prompt cache expiry confirmation modal"
@@ -12713,7 +11772,6 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
     let after_clear_id = store
         .read_with(visual_cx, |s, _| s.active_chat_id().cloned())
         .expect("active chat after /clear");
-
     assert_ne!(after_clear_id, after_empty_reset_id);
     assert_eq!(composer.read_with(visual_cx, |c, cx| c.draft_text(cx)), "");
 
@@ -12739,12 +11797,10 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
         .list_workspace_chat_history(&ws.id)
         .await
         .expect("workspace history after /clear");
-
     let closed_entry = history
         .iter()
         .find(|record| record.chat_id == after_empty_reset_id)
         .expect("non-empty cleared chat must be saved as Closed");
-
     assert_eq!(closed_entry.lifecycle, ChatLifecycle::Closed);
 
     // 5. `/resume` opens ResumeSessionDialog showing the closed conversation and restores it.
@@ -12752,16 +11808,13 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
         composer.set_draft_text("/resume", window, cx);
         composer.submit_current(window, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(view.read_with(visual_cx, |v, cx| {
         v.overlays().read(cx).is_resume_session_open()
     }));
     assert!(visual_cx.debug_bounds("resume-session-modal").is_some());
 
     let resume_dialog = view.read_with(visual_cx, |v, _| v.resume_session_dialog().clone());
-
     resume_dialog.update_in(visual_cx, |dialog, window, cx| {
         dialog.set_query_for_test("Important History", window, cx);
     });
@@ -12778,7 +11831,6 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
         resume_dialog.read_with(visual_cx, |d, cx| d.match_count(cx)),
         1
     );
-
     resume_dialog.update(visual_cx, |dialog, cx| {
         dialog.activate_selected(cx);
     });
@@ -12812,7 +11864,6 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
 
     // 6. `/fork` branches the active conversation into a new tab.
     let count_before_fork = store.read_with(visual_cx, |s, _| s.chats().len());
-
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("/fork", window, cx);
         composer.submit_current(window, cx);
@@ -12829,7 +11880,6 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
     let forked_id = store
         .read_with(visual_cx, |s, _| s.active_chat_id().cloned())
         .expect("forked active chat");
-
     assert_ne!(forked_id, after_empty_reset_id);
     assert_eq!(
         store.read_with(visual_cx, |s, _| s.chats().len()),
@@ -12842,15 +11892,12 @@ async fn resume_command_replaces_empty_tab_in_place_and_keeps_non_empty_tab(
     cx: &mut TestAppContext,
 ) {
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
     let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
@@ -12888,7 +11935,6 @@ async fn resume_command_replaces_empty_tab_in_place_and_keeps_non_empty_tab(
 
     for (idx, chat) in [&closed_first, &closed_second].iter().enumerate() {
         let chat_id = chat.chat_id.clone();
-
         store.update(visual_cx, |store, _| {
             store.ensure_chat_persisted(&chat_id);
         });
@@ -12951,7 +11997,6 @@ async fn resume_command_replaces_empty_tab_in_place_and_keeps_non_empty_tab(
     store.update(visual_cx, |store, cx| {
         store.select_chat(&empty_mid.chat_id, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -12971,7 +12016,6 @@ async fn resume_command_replaces_empty_tab_in_place_and_keeps_non_empty_tab(
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     let resume_dialog = view.read_with(visual_cx, |v, _| v.resume_session_dialog().clone());
 
     // 1. `/resume` in empty middle tab replaces `empty_mid` at exact index 1 and deletes it from DB.
@@ -12979,9 +12023,7 @@ async fn resume_command_replaces_empty_tab_in_place_and_keeps_non_empty_tab(
         composer.set_draft_text("/resume", window, cx);
         composer.submit_current(window, cx);
     });
-
     visual_cx.run_until_parked();
-
     resume_dialog.update_in(visual_cx, |dialog, window, cx| {
         dialog.set_query_for_test("Saved Middle Target", window, cx);
     });
@@ -13040,9 +12082,7 @@ async fn resume_command_replaces_empty_tab_in_place_and_keeps_non_empty_tab(
         composer.set_draft_text("/resume", window, cx);
         composer.submit_current(window, cx);
     });
-
     visual_cx.run_until_parked();
-
     resume_dialog.update_in(visual_cx, |dialog, window, cx| {
         dialog.set_query_for_test("Second Saved History", window, cx);
     });
@@ -13087,16 +12127,12 @@ async fn resume_command_replaces_empty_tab_in_place_and_keeps_non_empty_tab(
     });
 
     visual_cx.run_until_parked();
-
     assert_eq!(store.read_with(visual_cx, |s, _| s.chats().len()), 5);
-
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("/resume", window, cx);
         composer.submit_current(window, cx);
     });
-
     visual_cx.run_until_parked();
-
     resume_dialog.update_in(visual_cx, |dialog, window, cx| {
         dialog.set_query_for_test("Bottom Open Chat", window, cx);
     });
@@ -13140,7 +12176,6 @@ async fn resume_command_replaces_empty_tab_in_place_and_keeps_non_empty_tab(
             cx,
         )
     });
-
     self_task.await.expect("self resume succeeds");
 
     assert_eq!(
@@ -13153,15 +12188,12 @@ async fn resume_command_replaces_empty_tab_in_place_and_keeps_non_empty_tab(
 #[gpui::test]
 async fn codex_skill_completion_slash_merge_toggle_and_prestart_cache(cx: &mut TestAppContext) {
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("temp data dir");
     let project_dir = TempDir::new().expect("temp project dir");
     let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
@@ -13189,7 +12221,6 @@ async fn codex_skill_completion_slash_merge_toggle_and_prestart_cache(cx: &mut T
 
     let (chat_view, composer) = view.read_with(visual_cx, |v, cx| {
         let ws_view = v.workspace_view().read(cx);
-
         (
             ws_view.active_chat_view().expect("chat view"),
             ws_view.composer_view().clone(),
@@ -13225,7 +12256,6 @@ async fn codex_skill_completion_slash_merge_toggle_and_prestart_cache(cx: &mut T
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("/", window, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -13245,7 +12275,6 @@ async fn codex_skill_completion_slash_merge_toggle_and_prestart_cache(cx: &mut T
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("Please run $rev", window, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -13258,7 +12287,6 @@ async fn codex_skill_completion_slash_merge_toggle_and_prestart_cache(cx: &mut T
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.confirm_completion_for_test(window, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -13275,7 +12303,6 @@ async fn codex_skill_completion_slash_merge_toggle_and_prestart_cache(cx: &mut T
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("Budget is $100", window, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -13287,7 +12314,6 @@ async fn codex_skill_completion_slash_merge_toggle_and_prestart_cache(cx: &mut T
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("Check $UNKNOWN_VAR", window, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -13300,7 +12326,6 @@ async fn codex_skill_completion_slash_merge_toggle_and_prestart_cache(cx: &mut T
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("/", window, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -13312,7 +12337,6 @@ async fn codex_skill_completion_slash_merge_toggle_and_prestart_cache(cx: &mut T
     store.update(visual_cx, |store, cx| {
         store.set_merge_provider_skills_in_slash(true, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -13325,18 +12349,14 @@ async fn codex_skill_completion_slash_merge_toggle_and_prestart_cache(cx: &mut T
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("/review-p", window, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert_eq!(
         composer.read_with(visual_cx, |c, _| c.completion_item_count()),
         1
     );
-
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.confirm_completion_for_test(window, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -13358,11 +12378,9 @@ async fn codex_skill_completion_slash_merge_toggle_and_prestart_cache(cx: &mut T
     });
 
     visual_cx.run_until_parked();
-
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("$", window, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -13378,7 +12396,6 @@ async fn theme_contrast_non_active_workspace_provider_and_shortcut_recording_pau
     cx: &mut TestAppContext,
 ) {
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let ws_a_dir = TempDir::new().expect("ws a dir");
     let ws_b_dir = TempDir::new().expect("ws b dir");
@@ -13393,7 +12410,6 @@ async fn theme_contrast_non_active_workspace_provider_and_shortcut_recording_pau
     store.update(visual_cx, |store, cx| {
         store.set_contrast(ThemeContrast::Strong, cx);
     });
-
     assert_eq!(
         store.read_with(visual_cx, |s, _| s.contrast()),
         ThemeContrast::Strong
@@ -13403,7 +12419,6 @@ async fn theme_contrast_non_active_workspace_provider_and_shortcut_recording_pau
         .rehydrate_state_for_test()
         .await
         .expect("hydrate state");
-
     let rehydrated_store = visual_cx.update(|window, cx| {
         cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, window.appearance(), cx))
     });
@@ -13427,7 +12442,6 @@ async fn theme_contrast_non_active_workspace_provider_and_shortcut_recording_pau
         provider_ids.len() >= 2,
         "need at least two enabled providers"
     );
-
     let provider_a = provider_ids[0].clone();
     let provider_b = provider_ids[1].clone();
 
@@ -13480,25 +12494,18 @@ async fn theme_contrast_non_active_workspace_provider_and_shortcut_recording_pau
     let initial_sidebar_open = store.read_with(visual_cx, |s, _| s.sidebar_open());
 
     let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
-
     overlays.update(visual_cx, |o, cx| o.open_settings(cx));
 
     visual_cx.run_until_parked();
-
     let settings_dialog = view.read_with(visual_cx, |v, _| v.settings_dialog().clone());
-
     settings_dialog.update(visual_cx, |d, cx| {
         d.set_section_for_test(SettingsSection::Shortcuts, cx);
     });
-
     visual_cx.run_until_parked();
-
     settings_dialog.update(visual_cx, |d, cx| {
         d.scroll_to_offset_y_for_test(px(260.0), cx);
     });
-
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "shortcut-record:nav.quickSearch");
 
     let toggle_sidebar_keystroke = visual_cx.update(|_window, cx| {
@@ -13508,7 +12515,6 @@ async fn theme_contrast_non_active_workspace_provider_and_shortcut_recording_pau
             "ctrl-b"
         }
     });
-
     visual_cx.simulate_keystrokes(toggle_sidebar_keystroke);
     visual_cx.run_until_parked();
 
@@ -13537,11 +12543,8 @@ async fn theme_contrast_non_active_workspace_provider_and_shortcut_recording_pau
 async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
-
     let (store, sidebar, overlays) = view.read_with(visual_cx, |v, _| {
         (v.state().clone(), v.sidebar().clone(), v.overlays().clone())
     });
@@ -13557,9 +12560,7 @@ async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut
                 cx,
             )
             .expect("add ws_a");
-
         ws_a.default_provider_id = Some(claude_id.clone());
-
         let ws_a = store.update_workspace(ws_a, cx).expect("update ws_a");
 
         let mut ws_b = store
@@ -13569,9 +12570,7 @@ async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut
                 cx,
             )
             .expect("add ws_b");
-
         ws_b.default_provider_id = Some(codex_id.clone());
-
         let ws_b = store.update_workspace(ws_b, cx).expect("update ws_b");
 
         // Keep ws_b active, then create a chat in non-active ws_a with provider_id = None.
@@ -13628,7 +12627,6 @@ async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut
                 color_scheme_id: None,
             },
         ];
-
         store.set_detected_terminal_profiles(profiles, cx);
 
         store.patch_terminal_preferences(
@@ -13648,14 +12646,11 @@ async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut
     // New Chat Tab, the default terminal profile, and Manage Terminal Profiles.
     let plus_b_sel: &'static str =
         Box::leak(format!("ws-add-chat:{}", ws_b.id.as_str()).into_boxed_str());
-
     let plus_b_bounds = visual_cx
         .debug_bounds(plus_b_sel)
         .expect("ws_b plus button bounds");
-
     visual_cx.simulate_click(plus_b_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert_eq!(
         sidebar.read_with(visual_cx, |s, _| s.test_open_new_tab_menu_id()),
         Some(ws_b.id.clone())
@@ -13714,7 +12709,6 @@ async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut
 
     store.read_with(visual_cx, |store, _| {
         let active = store.active_chat().expect("newly created chat active");
-
         assert_eq!(active.workspace_id, ws_b.id);
         assert_eq!(active.provider_id, codex_id);
         assert_ne!(active.provider_id, claude_id);
@@ -13724,25 +12718,19 @@ async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut
     visual_cx
         .background_executor
         .advance_clock(OverlayMotion::POPOVER_EXIT_DURATION + Duration::from_millis(20));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     let plus_b_bounds = visual_cx
         .debug_bounds(plus_b_sel)
         .expect("ws_b plus button bounds");
-
     visual_cx.simulate_click(plus_b_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "sidebar-new-tab-terminal:git-bash");
 
     store.read_with(visual_cx, |store, _| {
         let active_term = store
             .active_terminal()
             .expect("newly created terminal tab active");
-
         assert_eq!(active_term.workspace_id, ws_b.id);
         assert_eq!(
             active_term.profile_id,
@@ -13754,39 +12742,28 @@ async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut
     visual_cx
         .background_executor
         .advance_clock(OverlayMotion::POPOVER_EXIT_DURATION + Duration::from_millis(20));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     click_debug_no_park(visual_cx, plus_b_sel);
-
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "sidebar-new-tab-manage-terminals");
-
     assert!(
         overlays.read_with(visual_cx, |o, _| o.is_settings_open()),
         "clicking Manage Terminal Profiles must open settings"
     );
 
     overlays.update(visual_cx, |o, cx| o.dismiss_dialogs(cx));
-
     visual_cx
         .background_executor
         .advance_clock(OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(50));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     // 4. When no terminal profiles exist, NewTabMenu falls back to the generic Terminal item.
     store.update(visual_cx, |store, cx| {
         store.set_detected_terminal_profiles(Vec::new(), cx);
     });
-
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, plus_b_sel);
 
     assert!(visual_cx.debug_bounds("sidebar-new-tab-chat").is_some());
@@ -13809,9 +12786,7 @@ async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut
 async fn sidebar_workspace_and_chat_reorder_persists_across_rehydration(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
@@ -13836,15 +12811,12 @@ async fn sidebar_workspace_and_chat_reorder_persists_across_rehydration(cx: &mut
         let chat_1 = store
             .create_chat(Some(ws_1.id.clone()), None, Some("First".to_string()), cx)
             .expect("chat_1");
-
         let chat_2 = store
             .create_chat(Some(ws_1.id.clone()), None, Some("Second".to_string()), cx)
             .expect("chat_2");
-
         let chat_3 = store
             .create_chat(Some(ws_1.id.clone()), None, Some("Third".to_string()), cx)
             .expect("chat_3");
-
         store.ensure_chat_persisted(&chat_1.chat_id);
         store.ensure_chat_persisted(&chat_2.chat_id);
         store.ensure_chat_persisted(&chat_3.chat_id);
@@ -13853,7 +12825,6 @@ async fn sidebar_workspace_and_chat_reorder_persists_across_rehydration(cx: &mut
         store
             .reorder_workspace(&ws_2.id, &ws_1.id, cx)
             .expect("reorder workspaces");
-
         store.reorder_chat_in_workspace(&ws_1.id, &chat_1.chat_id, &chat_3.chat_id, cx);
 
         (ws_1, ws_2, chat_1, chat_2, chat_3)
@@ -13892,7 +12863,6 @@ async fn sidebar_workspace_and_chat_reorder_persists_across_rehydration(cx: &mut
         use gpui::AppContext as _;
 
         let appearance = window.appearance();
-
         cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, appearance, cx))
     });
 
@@ -13924,9 +12894,7 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays, sidebar, settings_dialog, project_history) =
@@ -13952,11 +12920,9 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
         let chat_a = store
             .create_chat(Some(ws.id.clone()), None, Some("Task One".to_string()), cx)
             .expect("chat_a");
-
         let chat_b = store
             .create_chat(Some(ws.id.clone()), None, Some("Task Two".to_string()), cx)
             .expect("chat_b");
-
         store.ensure_chat_persisted(&chat_a.chat_id);
         store.ensure_chat_persisted(&chat_b.chat_id);
 
@@ -13964,7 +12930,6 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
     });
 
     visual_cx.run_until_parked();
-
     let ws_more_sel: &'static str =
         Box::leak(format!("ws-more:{}", ws.id.as_str()).into_boxed_str());
 
@@ -13972,14 +12937,10 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
     let ws_more_bounds = visual_cx
         .debug_bounds(ws_more_sel)
         .expect("workspace more button");
-
     visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "sidebar-ws-menu-rename");
-
     assert!(sidebar.read_with(visual_cx, |s, _| s.is_renaming_workspace()));
-
     let rename_input = sidebar.read_with(visual_cx, |s, _| s.rename_input().clone());
 
     visual_cx.update(|window, cx| {
@@ -13990,7 +12951,6 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
 
     visual_cx.simulate_keystrokes("enter");
     visual_cx.run_until_parked();
-
     assert_eq!(
         store.read_with(visual_cx, |s, _| s.workspaces()[0].name.clone()),
         "Renamed Project"
@@ -14018,66 +12978,49 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
         active_chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
         "FindInChat shortcut must still work immediately after committing sidebar inline rename"
     );
-
     visual_cx.simulate_keystrokes("escape");
     visual_cx.run_until_parked();
-
     assert!(!active_chat_view.read_with(visual_cx, |p, _| p.is_find_open()));
 
     // 2. Project Settings deep-link opens Settings directly on Workspaces section.
     let ws_more_bounds = visual_cx
         .debug_bounds(ws_more_sel)
         .expect("workspace more button after rename");
-
     visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "sidebar-ws-menu-settings");
-
     assert!(overlays.read_with(visual_cx, |o, _| o.is_settings_open()));
     assert!(settings_dialog.read_with(visual_cx, |d, _| d.is_workspaces_section_for_test()));
 
     overlays.update(visual_cx, |o, cx| o.dismiss_dialogs(cx));
-
     visual_cx
         .background_executor
         .advance_clock(OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(20));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     // 3. Hibernate All Tabs prompts confirmation when a workspace chat is busy.
     store.update(visual_cx, |store, cx| {
         store.update_chat_phase(&chat_a.chat_id, ChatPhase::Prompting, cx);
     });
-
     visual_cx.run_until_parked();
-
     let ws_more_bounds = visual_cx
         .debug_bounds(ws_more_sel)
         .expect("workspace more button for hibernate all");
-
     visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "sidebar-ws-menu-hibernate-all");
 
     click_debug(visual_cx, "confirm-ok:confirm-hibernate-workspace-chats");
-
     store.read_with(visual_cx, |store, _| {
         assert!(store.chats().iter().all(|c| c.hibernated));
     });
 
     // 4. Close All Tabs moves open chats out of the sidebar; Project History can reopen them.
     click_debug_no_park(visual_cx, ws_more_sel);
-
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "sidebar-ws-menu-close-all");
-
     assert!(store.read_with(visual_cx, |s, _| s.chats().is_empty()));
-
     click_debug(visual_cx, ws_more_sel);
 
     click_debug(visual_cx, "sidebar-ws-menu-history");
@@ -14102,15 +13045,12 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
     });
 
     visual_cx.run_until_parked();
-
     assert_eq!(
         project_history.read_with(visual_cx, |h, cx| h.visible_record_count(cx)),
         1
     );
-
     let reopen_sel: &'static str =
         Box::leak(format!("project-history-open:{}", chat_b.chat_id.as_str()).into_boxed_str());
-
     click_debug(visual_cx, reopen_sel);
 
     assert!(
@@ -14133,11 +13073,8 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
 async fn sidebar_chat_row_indicators_and_lifecycle_menus(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
-
     let (store, overlays) =
         view.read_with(visual_cx, |v, _| (v.state().clone(), v.overlays().clone()));
 
@@ -14153,16 +13090,12 @@ async fn sidebar_chat_row_indicators_and_lifecycle_menus(cx: &mut TestAppContext
         let parent = store
             .create_chat(Some(ws.id.clone()), None, Some("Parent".to_string()), cx)
             .expect("parent chat");
-
         let fork_task = store.fork_chat(&parent.chat_id, cx);
-
         store.set_chat_external_update(&parent.chat_id, true, cx);
 
         (ws, parent, fork_task)
     });
-
     let forked_chat = fork_task.await.expect("forked chat");
-
     store.update(visual_cx, |store, cx| {
         store.sync_chat_updated_at(&forked_chat.chat_id, now_ms(), cx);
     });
@@ -14174,17 +13107,13 @@ async fn sidebar_chat_row_indicators_and_lifecycle_menus(cx: &mut TestAppContext
     let provider_icon_sel: &'static str = Box::leak(
         format!("chat-row-provider-icon:{}", parent_chat.chat_id.as_str()).into_boxed_str(),
     );
-
     let more_btn_sel: &'static str =
         Box::leak(format!("chat-row-more:{}", parent_chat.chat_id.as_str()).into_boxed_str());
-
     let fork_icon_sel: &'static str =
         Box::leak(format!("chat-row-fork:{}", forked_chat.chat_id.as_str()).into_boxed_str());
-
     let ext_dot_sel: &'static str = Box::leak(
         format!("chat-row-external-dot:{}", parent_chat.chat_id.as_str()).into_boxed_str(),
     );
-
     let archive_btn_sel: &'static str =
         Box::leak(format!("chat-row-archive:{}", forked_chat.chat_id.as_str()).into_boxed_str());
 
@@ -14198,20 +13127,16 @@ async fn sidebar_chat_row_indicators_and_lifecycle_menus(cx: &mut TestAppContext
     store.update(visual_cx, |store, cx| {
         store.update_chat_phase(&parent_chat.chat_id, ChatPhase::Prompting, cx);
     });
-
     visual_cx.run_until_parked();
 
     let parent_row_sel: &'static str =
         Box::leak(format!("chat-row:{}", parent_chat.chat_id.as_str()).into_boxed_str());
-
     let parent_row = visual_cx
         .debug_bounds(parent_row_sel)
         .expect("parent chat row");
-
     visual_cx.simulate_mouse_down(parent_row.center(), MouseButton::Right, Modifiers::none());
     visual_cx.simulate_mouse_up(parent_row.center(), MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "sidebar-chat-menu-hibernate");
 
     click_debug(visual_cx, "confirm-ok:confirm-hibernate-chat");
@@ -14242,35 +13167,27 @@ async fn sidebar_chat_row_indicators_and_lifecycle_menus(cx: &mut TestAppContext
         .list_workspace_chat_history(&ws.id)
         .await
         .expect("history records");
-
     let archived = history
         .iter()
         .find(|r| r.chat_id == forked_chat.chat_id)
         .expect("archived record still persisted");
-
     assert_eq!(archived.lifecycle, ChatLifecycle::Archived);
 
     // 4. Right-click Close Tab respects confirm_before_close_tab preference when enabled.
     store.update(visual_cx, |store, cx| {
         store.set_confirm_before_close_tab(true, cx);
     });
-
     visual_cx.run_until_parked();
-
     let parent_row = visual_cx
         .debug_bounds(parent_row_sel)
         .expect("parent chat row for close tab");
-
     visual_cx.simulate_mouse_down(parent_row.center(), MouseButton::Right, Modifiers::none());
     visual_cx.simulate_mouse_up(parent_row.center(), MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "sidebar-chat-menu-close");
-
     assert!(overlays.read_with(visual_cx, |o, _| o.is_confirm_open()));
 
     click_debug(visual_cx, "confirm-ok:confirm-close-chat");
-
     assert!(store.read_with(visual_cx, |s, _| s.chats().is_empty()));
 }
 
@@ -14289,7 +13206,6 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
     let (ws_id, chat_a_id) = {
         let bridge =
             AppRuntime::open_at(persist_dir.path().to_path_buf()).expect("open persistent db");
-
         let (view, visual_cx) = mount_main_view(bridge, cx);
 
         let store = view.read_with(visual_cx, |v, _| v.state().clone());
@@ -14306,11 +13222,9 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
             let chat_a = s
                 .create_chat(Some(ws.id.clone()), None, Some("Sleeping".to_string()), cx)
                 .expect("create chat a");
-
             let chat_b = s
                 .create_chat(Some(ws.id.clone()), None, Some("Awake".to_string()), cx)
                 .expect("create chat b");
-
             s.ensure_chat_persisted(&chat_a.chat_id);
             s.ensure_chat_persisted(&chat_b.chat_id);
 
@@ -14321,11 +13235,9 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
         });
 
         visual_cx.run_until_parked();
-
         assert!(visual_cx.debug_bounds("hibernated-chat-card").is_some());
         assert!(visual_cx.debug_bounds("hibernated-resume-btn").is_some());
         assert!(visual_cx.debug_bounds("hibernated-close-btn").is_some());
-
         store
             .read_with(visual_cx, |s, _| s.runtime().clone())
             .flush_db()
@@ -14338,15 +13250,12 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
     {
         let reopened =
             AppRuntime::open_at(persist_dir.path().to_path_buf()).expect("reopen persistent db");
-
         let (view, visual_cx) = mount_main_view(reopened, cx);
-
         let (store, overlays) =
             view.read_with(visual_cx, |v, _| (v.state().clone(), v.overlays().clone()));
 
         store.read_with(visual_cx, |s, _| {
             let active = s.active_chat().expect("restored active chat");
-
             assert_eq!(active.chat_id, chat_a_id);
             assert!(
                 active.hibernated,
@@ -14364,26 +13273,20 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
         store.update(visual_cx, |s, cx| {
             s.set_confirm_before_close_tab(true, cx);
         });
-
         visual_cx.run_until_parked();
-
         click_debug(visual_cx, "hibernated-close-btn");
-
         assert!(overlays.read_with(visual_cx, |o, _| o.is_confirm_open()));
 
         click_debug(visual_cx, "confirm-ok:confirm-close-chat");
 
         let close_bridge = store.read_with(visual_cx, |s, _| {
             assert!(!s.chats().iter().any(|c| c.chat_id == chat_a_id));
-
             s.runtime().clone()
         });
-
         let history = close_bridge
             .list_workspace_chat_history(&ws_id)
             .await
             .expect("history records");
-
         let closed = history
             .iter()
             .find(|r| r.chat_id == chat_a_id)
@@ -14411,7 +13314,6 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
                 if let Some(entered) = paused_in_init {
                     entered.store(true, Ordering::SeqCst);
                 }
-
                 if let Some(notify) = startup_barrier {
                     notify.notified().await;
                 }
@@ -14460,7 +13362,6 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
 
     let factory = simple_client_factory(move |events_tx| {
         spawn_count_for_factory.fetch_add(1, Ordering::SeqCst);
-
         let should_pause = pause_next_for_factory.load(Ordering::SeqCst);
 
         PausedWarmClient {
@@ -14472,9 +13373,7 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
 
     let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("warm bridge");
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
 
     let runtime = bridge.chat_runtime().expect("runtime started");
@@ -14505,7 +13404,6 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("First turn before sleep", window, cx);
         composer.submit_current(window, cx);
@@ -14527,12 +13425,10 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
     store.update(visual_cx, |s, cx| {
         s.hibernate_chat(&chat.chat_id, cx);
     });
-
     wait_until(visual_cx, 80, 10, |_visual_cx| {
         runtime.get_active_chat(&chat.chat_id).is_none()
     })
     .await;
-
     assert!(
         runtime.get_active_chat(&chat.chat_id).is_none(),
         "hibernating must evict ActiveChat from ChatRuntime"
@@ -14542,7 +13438,6 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
     // Pause the next harness spawn so we can observe immediate message hydration and
     // concurrent prompt submission while background warm-up is still in flight.
     pause_next.store(true, Ordering::SeqCst);
-
     click_debug(visual_cx, "hibernated-resume-btn");
 
     // Immediately after clicking Resume (while harness initialize is still blocked):
@@ -14583,7 +13478,6 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
         paused_in_init.load(Ordering::SeqCst)
     })
     .await;
-
     assert!(
         paused_in_init.load(Ordering::SeqCst),
         "resuming must start the harness in the background"
@@ -14595,9 +13489,7 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
         composer.set_draft_text("Second turn while warming", window, cx);
         composer.submit_current(window, cx);
     });
-
     visual_cx.run_until_parked();
-
     let phase_while_starting =
         store.read_with(visual_cx, |s, _| s.active_chat().map(|entry| entry.phase));
 
@@ -14647,15 +13539,12 @@ async fn workspace_trust_modal_switches_file_tabs_copies_full_preview_and_shows_
     cx: &mut TestAppContext,
 ) {
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("trust tabs data dir");
     let project_dir = TempDir::new().expect("trust tabs project dir");
-
     let long_hook_body = format!(
         "{{\n  \"hooks\": {{\n    \"PreToolUse\": [\n      \"{}\"\n    ]\n  }}\n}}",
         "echo-verify-full-16kb-preview-".repeat(20)
     );
-
     assert!(long_hook_body.len() > 500);
 
     fs::write(
@@ -14691,13 +13580,10 @@ async fn workspace_trust_modal_switches_file_tabs_copies_full_preview_and_shows_
         s.create_chat(Some(ws.id), None, Some("Trust Tabs".to_string()), cx)
             .expect("create chat");
     });
-
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("Inspect scripts", window, cx);
         composer.submit_current(window, cx);
@@ -14714,11 +13600,9 @@ async fn workspace_trust_modal_switches_file_tabs_copies_full_preview_and_shows_
     let tab_0 = visual_cx
         .debug_bounds("trust-file-tab:0")
         .expect("first script file tab");
-
     let tab_1 = visual_cx
         .debug_bounds("trust-file-tab:1")
         .expect("second script file tab");
-
     assert!(tab_0.origin.x < tab_1.origin.x);
     assert!(visual_cx.debug_bounds("trust-file-sha256").is_some());
     assert!(visual_cx.debug_bounds("trust-bundle-hash").is_some());
@@ -14726,7 +13610,6 @@ async fn workspace_trust_modal_switches_file_tabs_copies_full_preview_and_shows_
 
     // Copy both tabs and confirm neither file is truncated to 320 chars.
     click_debug(visual_cx, "trust-copy-file-btn");
-
     let copied_first = visual_cx
         .read_from_clipboard()
         .and_then(|item| item.text())
@@ -14734,14 +13617,11 @@ async fn workspace_trust_modal_switches_file_tabs_copies_full_preview_and_shows_
 
     visual_cx.simulate_click(tab_1.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "trust-copy-file-btn");
-
     let copied_second = visual_cx
         .read_from_clipboard()
         .and_then(|item| item.text())
         .unwrap_or_default();
-
     assert!(
         copied_first == long_hook_body || copied_second == long_hook_body,
         "full script content over 320 chars must be preserved and copyable"
@@ -14808,7 +13688,6 @@ async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestApp
         &[display],
         fallback,
     );
-
     assert_eq!(offscreen, WindowBounds::Windowed(fallback));
 
     // 2. Persistent window bounds, "Don't ask again", and window close guard.
@@ -14816,7 +13695,6 @@ async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestApp
     let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
-
     let (store, overlays) =
         view.read_with(visual_cx, |v, _| (v.state().clone(), v.overlays().clone()));
 
@@ -14831,14 +13709,11 @@ async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestApp
     store.update(visual_cx, |s, _| {
         s.set_window_bounds(saved);
     });
-
     store
         .read_with(visual_cx, |s, _| s.runtime().clone())
         .flush_db()
         .await;
-
     let reopened = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
-
     assert_eq!(reopened.load_saved_window_bounds(), Some(saved));
 
     let chat = store.update(visual_cx, |s, cx| {
@@ -14860,13 +13735,10 @@ async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestApp
     store.update(visual_cx, |s, cx| {
         s.update_chat_phase(&chat.chat_id, ChatPhase::Prompting, cx);
     });
-
     visual_cx.run_until_parked();
-
     view.update_in(visual_cx, |main_view, window, cx| {
         main_view.request_window_close(true, window, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(overlays.read_with(visual_cx, |o, _| o.is_confirm_open()));
@@ -14889,13 +13761,10 @@ async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestApp
         s.update_chat_phase(&chat.chat_id, ChatPhase::Ready, cx);
         s.set_confirm_before_close_window(true, cx);
     });
-
     visual_cx.run_until_parked();
-
     view.update_in(visual_cx, |main_view, window, cx| {
         main_view.request_window_close(false, window, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -14911,15 +13780,11 @@ async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestApp
     store.update(visual_cx, |s, cx| {
         s.set_confirm_before_close_tab(true, cx);
     });
-
     visual_cx.run_until_parked();
-
     overlays.update(visual_cx, |o, cx| {
         o.confirm_close_chat(chat.chat_id.clone(), "Guarded".to_string(), false, cx);
     });
-
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "confirm-checkbox:confirm-close-chat");
 
     click_debug(visual_cx, "confirm-ok:confirm-close-chat");
@@ -14936,7 +13801,6 @@ async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestApp
 #[gpui::test]
 async fn system_locale_detection_and_three_way_selector_roundtrip(cx: &mut TestAppContext) {
     init_test_app(cx);
-
     assert_eq!(parse_locale_tag("zh-CN"), ResolvedLocale::ZhCn);
     assert_eq!(parse_locale_tag("zh_Hans_CN.UTF-8"), ResolvedLocale::ZhCn);
     assert_eq!(parse_locale_tag("zh-TW"), ResolvedLocale::ZhCn);
@@ -14945,7 +13809,6 @@ async fn system_locale_detection_and_three_way_selector_roundtrip(cx: &mut TestA
     assert_eq!(parse_locale_tag("en_GB.UTF-8"), ResolvedLocale::En);
     assert_eq!(parse_locale_tag("ja-JP"), ResolvedLocale::En);
     assert_eq!(parse_locale_tag(""), ResolvedLocale::En);
-
     let _os_locale = detect_os_system_locale();
 
     let temp_dir = TempDir::new().expect("system locale data dir");
@@ -14954,13 +13817,10 @@ async fn system_locale_detection_and_three_way_selector_roundtrip(cx: &mut TestA
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
-
     store.update(visual_cx, |s, cx| {
         s.set_system_locale_for_test(ResolvedLocale::ZhCn, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert_eq!(
         visual_cx.update(|_window, cx| cx.ui_locale()),
         ResolvedLocale::ZhCn
@@ -14969,9 +13829,7 @@ async fn system_locale_detection_and_three_way_selector_roundtrip(cx: &mut TestA
     store.update(visual_cx, |s, cx| {
         s.set_locale_preference(LocalePreference::En, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert_eq!(
         visual_cx.update(|_window, cx| cx.ui_locale()),
         ResolvedLocale::En
@@ -14980,9 +13838,7 @@ async fn system_locale_detection_and_three_way_selector_roundtrip(cx: &mut TestA
     store.update(visual_cx, |s, cx| {
         s.set_locale_preference(LocalePreference::System, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert_eq!(
         visual_cx.update(|_window, cx| cx.ui_locale()),
         ResolvedLocale::ZhCn
@@ -14994,7 +13850,6 @@ async fn shortcut_recording_pauses_global_hotkeys_and_captures_existing_chords(
     cx: &mut TestAppContext,
 ) {
     init_test_app(cx);
-
     let temp_dir = TempDir::new().expect("shortcut recording data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open bridge");
 
@@ -15011,13 +13866,10 @@ async fn shortcut_recording_pauses_global_hotkeys_and_captures_existing_chords(
     overlays.update(visual_cx, |o, cx| {
         o.open_settings(cx);
     });
-
     settings_dialog.update(visual_cx, |d, cx| {
         d.set_section_for_test(SettingsSection::Shortcuts, cx);
     });
-
     visual_cx.run_until_parked();
-
     let shortcuts_panel =
         settings_dialog.read_with(visual_cx, |d, _| d.shortcuts_panel_for_test().clone());
 
@@ -15025,10 +13877,8 @@ async fn shortcut_recording_pauses_global_hotkeys_and_captures_existing_chords(
         visual_cx.update(|window, cx| {
             let keystroke =
                 Keystroke::parse_with_os(spec, cx.platform_info().os).expect("parse keystroke");
-
             window.dispatch_keystroke(keystroke, cx);
         });
-
         visual_cx.run_until_parked();
     };
 
@@ -15040,11 +13890,8 @@ async fn shortcut_recording_pauses_global_hotkeys_and_captures_existing_chords(
     settings_dialog.update(visual_cx, |d, cx| {
         d.scroll_to_offset_y_for_test(px(260.0), cx);
     });
-
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "shortcut-record:nav.quickSearch");
-
     assert_eq!(
         shortcuts_panel.read_with(visual_cx, |p, _| p.recording_action_for_test()),
         Some(ACTION_NAV_QUICK_SEARCH)
@@ -15076,7 +13923,6 @@ async fn shortcut_recording_pauses_global_hotkeys_and_captures_existing_chords(
     // 2. Pressing OpenSettings chord (secondary-,) while recording workspace.add
     // records the chord without dismissing the Settings dialog.
     click_debug(visual_cx, "shortcut-record:workspace.add");
-
     assert_eq!(
         shortcuts_panel.read_with(visual_cx, |p, _| p.recording_action_for_test()),
         Some(ACTION_WORKSPACE_ADD)
@@ -15105,16 +13951,12 @@ async fn shortcut_recording_pauses_global_hotkeys_and_captures_existing_chords(
     settings_dialog.update(visual_cx, |d, cx| {
         d.scroll_to_offset_y_for_test(px(0.0), cx);
     });
-
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "shortcut-record:chat.new");
-
     assert!(visual_cx.update(|_w, cx| cx.global::<ActiveShortcuts>().is_paused()));
 
     visual_cx.simulate_keystrokes("escape");
     visual_cx.run_until_parked();
-
     assert!(overlays.read_with(visual_cx, |o, _| o.is_settings_open()));
     assert_eq!(
         shortcuts_panel.read_with(visual_cx, |p, _| p.recording_action_for_test()),
@@ -15124,11 +13966,8 @@ async fn shortcut_recording_pauses_global_hotkeys_and_captures_existing_chords(
 
     // 4. Switching away from Shortcuts while recording stops recording and restores global hotkeys.
     click_debug(visual_cx, "shortcut-record:chat.new");
-
     assert!(visual_cx.update(|_w, cx| cx.global::<ActiveShortcuts>().is_paused()));
-
     click_debug(visual_cx, "settings-nav-item:General");
-
     assert_eq!(
         shortcuts_panel.read_with(visual_cx, |p, _| p.recording_action_for_test()),
         None
@@ -15139,11 +13978,8 @@ async fn shortcut_recording_pauses_global_hotkeys_and_captures_existing_chords(
     store.update(visual_cx, |s, cx| {
         s.reset_all_keybindings(cx);
     });
-
     visual_cx.run_until_parked();
-
     dispatch_chord(visual_cx, "secondary-b");
-
     assert!(
         !store.read_with(visual_cx, |s, _| s.sidebar_open()),
         "global ToggleSidebar shortcut must resume working after recording stops"
@@ -15156,13 +13992,10 @@ fn build_mock_update_zip(exe_bytes: &[u8]) -> Vec<u8> {
         let dir = TempDir::new().expect("temp zip dir");
         let zip_path = dir.path().join("mock-release.zip");
         let file = File::create(&zip_path).expect("create zip");
-
         let mut writer = ZipWriter::new(file);
-
         writer
             .start_file(WINDOWS_EXECUTABLE_NAME, SimpleFileOptions::default())
             .expect("start zip entry");
-
         writer.write_all(exe_bytes).expect("write exe bytes");
         writer.finish().expect("finish zip");
 
@@ -15190,7 +14023,6 @@ fn spawn_mock_update_feed_server(
             let listener = TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("bind mock update server");
-
             let addr = listener.local_addr().expect("local addr");
             let base_url = format!("http://{addr}");
 
@@ -15242,7 +14074,6 @@ fn spawn_mock_update_feed_server(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             manifest_body.len()
                         );
-
                         let _ = stream.write_all(header.as_bytes()).await;
                         let _ = stream.write_all(manifest_body.as_bytes()).await;
                     } else if path == zip_route {
@@ -15250,7 +14081,6 @@ fn spawn_mock_update_feed_server(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             payload.len()
                         );
-
                         let _ = stream.write_all(header.as_bytes()).await;
                         let _ = stream.write_all(&payload).await;
                     } else {
@@ -15293,7 +14123,6 @@ fn spawn_dynamic_mock_update_feed_server(
         manifest_requests: 0,
         download_requests: Vec::new(),
     }));
-
     let server_state = Arc::clone(&state);
     let (tx, rx) = std_mpsc::channel::<String>();
 
@@ -15302,7 +14131,6 @@ fn spawn_dynamic_mock_update_feed_server(
             let listener = TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("bind dynamic mock update server");
-
             let addr = listener.local_addr().expect("local addr");
             let base_url = format!("http://{addr}");
 
@@ -15334,7 +14162,6 @@ fn spawn_dynamic_mock_update_feed_server(
                     if path == "/v3/stable.json" || path == "/v3/nightly.json" {
                         let manifest_body = {
                             let mut guard = server_state.lock();
-
                             guard.manifest_requests += 1;
 
                             guard.manifest_version.clone().map(|version| {
@@ -15343,7 +14170,6 @@ fn spawn_dynamic_mock_update_feed_server(
                                     .get(&version)
                                     .cloned()
                                     .unwrap_or_else(|| build_mock_update_zip(b"placeholder"));
-
                                 let sha256 = hex::encode(Sha256::digest(&payload));
 
                                 format!(
@@ -15370,7 +14196,6 @@ fn spawn_dynamic_mock_update_feed_server(
                                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                                 body.len()
                             );
-
                             let _ = stream.write_all(header.as_bytes()).await;
                             let _ = stream.write_all(body.as_bytes()).await;
                         } else {
@@ -15384,9 +14209,7 @@ fn spawn_dynamic_mock_update_feed_server(
                     {
                         let payload = {
                             let mut guard = server_state.lock();
-
                             guard.download_requests.push(path.to_string());
-
                             guard.releases.get(version).cloned()
                         };
 
@@ -15395,7 +14218,6 @@ fn spawn_dynamic_mock_update_feed_server(
                                 "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                                 payload.len()
                             );
-
                             let _ = stream.write_all(header.as_bytes()).await;
                             let _ = stream.write_all(&payload).await;
                         } else {
@@ -15428,21 +14250,16 @@ async fn settings_about_renders_actions_and_persists_update_preferences(cx: &mut
     let temp_dir = TempDir::new().expect("temp data dir");
     let data_path = temp_dir.path().to_path_buf();
     let bridge = AppRuntime::open_at(data_path.clone()).expect("open bridge");
-
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
-
     let (store, overlays) = view.read_with(visual_cx, |main_view, _| {
         (main_view.state().clone(), main_view.overlays().clone())
     });
-
     overlays.update(visual_cx, |overlays, cx| {
         overlays.open_settings(cx);
     });
-
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "settings-nav-item:About");
 
     assert!(visual_cx.debug_bounds("settings-about-panel").is_some());
@@ -15453,13 +14270,11 @@ async fn settings_about_renders_actions_and_persists_update_preferences(cx: &mut
     overlays.update(visual_cx, |overlays, cx| {
         overlays.push_toast(nmd_ui::ToastTone::Success, "Saved", None, cx);
     });
-
     visual_cx.run_until_parked();
 
     let toast_bounds = visual_cx
         .debug_bounds("toast-viewport")
         .expect("pushing a toast should display the toast viewport");
-
     assert!(
         f32::from(toast_bounds.origin.x) > 500.0,
         "toast viewport should anchor on the right side, got {toast_bounds:?}"
@@ -15474,9 +14289,7 @@ async fn settings_about_renders_actions_and_persists_update_preferences(cx: &mut
         store.set_auto_check_updates(false, cx);
         store.set_update_channel(UpdateChannel::Nightly, cx);
     });
-
     visual_cx.run_until_parked();
-
     store
         .read_with(visual_cx, |s, _| s.runtime().clone())
         .flush_db()
@@ -15484,7 +14297,6 @@ async fn settings_about_renders_actions_and_persists_update_preferences(cx: &mut
 
     let reopened = AppRuntime::open_at(data_path).expect("reopen bridge");
     let hydrated = reopened.hydrate_initial_state().expect("hydrate state");
-
     assert!(!hydrated.persisted_app_state.preferences.auto_check_updates);
     assert_eq!(
         hydrated.persisted_app_state.preferences.update_channel,
@@ -15500,19 +14312,15 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
     let install_dir = temp_dir.path().join("install");
     let updates_dir = temp_dir.path().join("updates");
     let workspace_dir = temp_dir.path().join("workspace");
-
     #[cfg(windows)]
     let mock_binary_name = WINDOWS_EXECUTABLE_NAME;
-
     #[cfg(not(windows))]
     let mock_binary_name = "NiuMaDev";
 
     fs::create_dir_all(&install_dir).expect("create install dir");
     fs::create_dir_all(&workspace_dir).expect("create workspace dir");
     fs::write(install_dir.join(mock_binary_name), b"old-v3-exe").expect("seed old exe");
-
     let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
-
     init_test_app(cx);
 
     let installed_archive = Arc::new(Mutex::new(None::<PathBuf>));
@@ -15540,12 +14348,10 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
             cx,
         )
     });
-
     visual_cx.run_until_parked();
 
     let zip_bytes = build_mock_update_zip(b"updated-v3-0-1-exe");
     let feed_base_url = spawn_mock_update_feed_server("3.0.1", zip_bytes, visual_cx);
-
     let (store, updater) = view.read_with(visual_cx, |main_view, _| {
         (main_view.state().clone(), main_view.updater().clone())
     });
@@ -15571,7 +14377,6 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
             #[cfg(not(windows))]
             {
                 let _ = &staging_dir;
-
                 fs::copy(archive, target_install.join(mock_binary_name))
                     .map_err(|err| InstallError::Install(err.to_string()))?;
             }
@@ -15584,10 +14389,8 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
 
     updater.update(visual_cx, |controller, cx| {
         *controller = UpdaterController::new_with_config(store.clone(), real_config, cx);
-
         controller.check_for_updates(true, cx);
     });
-
     pump_until(visual_cx, |visual_cx| {
         updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
     })
@@ -15604,32 +14407,26 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
         let ws = store
             .add_workspace(workspace_dir.display().to_string(), Some("Demo".into()), cx)
             .expect("add workspace");
-
         let chat = store
             .create_chat(Some(ws.id), None, None, cx)
             .expect("create chat");
-
         store.update_chat_phase(&chat.chat_id, ChatPhase::Prompting, cx);
 
         chat.chat_id
     });
 
     visual_cx.run_until_parked();
-
     click_debug_no_park(visual_cx, "update-card-download");
-
     pump_until(visual_cx, |visual_cx| {
         updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Downloaded
     })
     .await;
-
     assert_eq!(
         updater.read_with(visual_cx, |c, _| c.state().status),
         AppUpdateStatus::Downloaded
     );
 
     click_debug(visual_cx, "update-card-restart-after-turn");
-
     assert!(updater.read_with(visual_cx, |c, _| c.waiting_for_idle()));
     assert!(visual_cx.debug_bounds("update-card-cancel-wait").is_some());
     assert!(installed_archive.lock().is_none());
@@ -15638,9 +14435,7 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
     store.update(visual_cx, |store, cx| {
         store.update_chat_phase(&chat_id, ChatPhase::Idle, cx);
     });
-
     pump_until(visual_cx, |_visual_cx| installed_archive.lock().is_some()).await;
-
     assert!(installed_archive.lock().is_some());
     assert_eq!(
         fs::read(install_dir.join(mock_binary_name)).expect("read updated exe"),
@@ -15656,7 +14451,6 @@ async fn updater_non_writable_install_dir_prompts_manual_download_and_can_dismis
     let updates_dir = temp_dir.path().join("updates");
     let unwritable_install_dir = temp_dir.path().join("missing-readonly-install");
     let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
-
     init_test_app(cx);
 
     let (view, visual_cx) = cx.add_window_view(|window, cx| {
@@ -15680,7 +14474,6 @@ async fn updater_non_writable_install_dir_prompts_manual_download_and_can_dismis
             cx,
         )
     });
-
     visual_cx.run_until_parked();
 
     let zip_bytes = build_mock_update_zip(b"updated-exe");
@@ -15708,15 +14501,12 @@ async fn updater_non_writable_install_dir_prompts_manual_download_and_can_dismis
 
     updater.update(visual_cx, |controller, cx| {
         *controller = UpdaterController::new_with_config(store.clone(), config, cx);
-
         controller.check_for_updates(true, cx);
     });
-
     pump_until(visual_cx, |visual_cx| {
         updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
     })
     .await;
-
     click_debug(visual_cx, "update-card-download");
 
     assert_eq!(
@@ -15736,15 +14526,11 @@ async fn updater_non_writable_install_dir_prompts_manual_download_and_can_dismis
 
     // Dismissing the floating card hides the overlay while About still displays the manual-update banner.
     click_debug(visual_cx, "update-card-dismiss");
-
     assert!(visual_cx.debug_bounds("update-notification-card").is_none());
-
     overlays.update(visual_cx, |overlays, cx| {
         overlays.open_settings(cx);
     });
-
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "settings-nav-item:About");
 
     assert!(
@@ -15769,12 +14555,9 @@ async fn settings_about_always_shows_check_updates_button_across_states(cx: &mut
     let install_dir = temp_dir.path().join("install");
     let updates_dir = temp_dir.path().join("updates");
     let workspace_dir = temp_dir.path().join("workspace");
-
     fs::create_dir_all(&install_dir).expect("create install dir");
     fs::create_dir_all(&workspace_dir).expect("create workspace dir");
-
     let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
-
     init_test_app(cx);
 
     let (view, visual_cx) = cx.add_window_view(|window, cx| {
@@ -15798,7 +14581,6 @@ async fn settings_about_always_shows_check_updates_button_across_states(cx: &mut
             cx,
         )
     });
-
     visual_cx.run_until_parked();
 
     let zip_bytes = build_mock_update_zip(b"updated-v3-0-3-exe");
@@ -15827,13 +14609,10 @@ async fn settings_about_always_shows_check_updates_button_across_states(cx: &mut
     updater.update(visual_cx, |controller, cx| {
         *controller = UpdaterController::new_with_config(store.clone(), config, cx);
     });
-
     overlays.update(visual_cx, |overlays, cx| {
         overlays.open_settings(cx);
     });
-
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "settings-nav-item:About");
 
     // Idle state shows Check for Updates.
@@ -15845,37 +14624,29 @@ async fn settings_about_always_shows_check_updates_button_across_states(cx: &mut
 
     // Trigger check from Settings -> Available keeps Check for Updates visible alongside Download.
     click_debug_no_park(visual_cx, "about-check-updates");
-
     pump_until(visual_cx, |visual_cx| {
         updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
     })
     .await;
-
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("about-check-updates").is_some());
     assert!(visual_cx.debug_bounds("about-download-update").is_some());
 
     // Clicking Check for Updates while Available re-runs a check and settles cleanly.
     click_debug_no_park(visual_cx, "about-check-updates");
-
     pump_until(visual_cx, |visual_cx| {
         updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
     })
     .await;
-
     visual_cx.run_until_parked();
 
     // Download update -> Downloaded (idle) keeps Check for Updates visible alongside Restart to Update.
     click_debug_no_park(visual_cx, "about-download-update");
-
     pump_until(visual_cx, |visual_cx| {
         updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Downloaded
     })
     .await;
-
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("about-check-updates").is_some());
     assert!(visual_cx.debug_bounds("about-restart-update").is_some());
 
@@ -15884,11 +14655,9 @@ async fn settings_about_always_shows_check_updates_button_across_states(cx: &mut
         let ws = store
             .add_workspace(workspace_dir.display().to_string(), Some("Demo".into()), cx)
             .expect("add workspace");
-
         let chat = store
             .create_chat(Some(ws.id), None, None, cx)
             .expect("create chat");
-
         store.update_chat_phase(&chat.chat_id, ChatPhase::Prompting, cx);
 
         chat.chat_id
@@ -15898,14 +14667,10 @@ async fn settings_about_always_shows_check_updates_button_across_states(cx: &mut
     updater.update(visual_cx, |_controller, cx| {
         cx.notify();
     });
-
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("about-check-updates").is_some());
     assert!(visual_cx.debug_bounds("about-restart-after-turn").is_some());
-
     click_debug(visual_cx, "about-restart-after-turn");
-
     assert!(updater.read_with(visual_cx, |c, _| c.waiting_for_idle()));
     assert!(visual_cx.debug_bounds("about-check-updates").is_some());
 
@@ -15913,7 +14678,6 @@ async fn settings_about_always_shows_check_updates_button_across_states(cx: &mut
     updater.update(visual_cx, |controller, cx| {
         controller.cancel_waiting_for_idle(cx);
     });
-
     store.update(visual_cx, |store, cx| {
         store.update_chat_phase(&chat_id, ChatPhase::Idle, cx);
     });
@@ -15933,17 +14697,13 @@ async fn settings_about_always_shows_check_updates_button_across_states(cx: &mut
 
     updater.update(visual_cx, |controller, cx| {
         *controller = UpdaterController::new_with_config(store.clone(), failing_config, cx);
-
         controller.check_for_updates(true, cx);
     });
-
     pump_until(visual_cx, |visual_cx| {
         updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Error
     })
     .await;
-
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("about-check-updates").is_some());
 }
 
@@ -15955,12 +14715,9 @@ async fn updater_silent_background_refresh_updates_available_and_downloaded_stat
     let install_dir = temp_dir.path().join("install");
     let updates_dir = temp_dir.path().join("updates");
     let workspace_dir = temp_dir.path().join("workspace");
-
     fs::create_dir_all(&install_dir).expect("create install dir");
     fs::create_dir_all(&workspace_dir).expect("create workspace dir");
-
     let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
-
     init_test_app(cx);
 
     let (view, visual_cx) = cx.add_window_view(|window, cx| {
@@ -15984,7 +14741,6 @@ async fn updater_silent_background_refresh_updates_available_and_downloaded_stat
             cx,
         )
     });
-
     visual_cx.run_until_parked();
 
     let (feed_base_url, server_state) = spawn_dynamic_mock_update_feed_server(
@@ -16015,10 +14771,8 @@ async fn updater_silent_background_refresh_updates_available_and_downloaded_stat
 
     updater.update(visual_cx, |controller, cx| {
         *controller = UpdaterController::new_with_config(store.clone(), config, cx);
-
         controller.check_for_updates(true, cx);
     });
-
     pump_until(visual_cx, |visual_cx| {
         updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
     })
@@ -16036,9 +14790,7 @@ async fn updater_silent_background_refresh_updates_available_and_downloaded_stat
     updater.update(visual_cx, |controller, cx| {
         controller.dismiss_floating_card(cx);
     });
-
     assert!(!updater.read_with(visual_cx, |c, _| c.should_show_floating_card()));
-
     let checked_before_error = updater.read_with(visual_cx, |c, _| c.state().checked_at_ms);
     let notify_count = Arc::new(AtomicUsize::new(0));
     let notify_counter = Arc::clone(&notify_count);
@@ -16050,18 +14802,15 @@ async fn updater_silent_background_refresh_updates_available_and_downloaded_stat
     });
 
     server_state.lock().manifest_version = None;
-
     assert!(updater.read_with(visual_cx, |c, _| c.can_run_background_check_for_test()));
 
     updater.update(visual_cx, |controller, cx| {
         controller.trigger_background_check_for_test(cx);
     });
-
     pump_until(visual_cx, |_visual_cx| {
         server_state.lock().manifest_requests >= 2
     })
     .await;
-
     pump_until(visual_cx, |visual_cx| {
         updater.read_with(visual_cx, |c, _| c.can_run_background_check_for_test())
     })
@@ -16085,7 +14834,6 @@ async fn updater_silent_background_refresh_updates_available_and_downloaded_stat
 
     // Publishing 3.0.2 updates the cached release in-place and re-shows the floating card.
     server_state.lock().manifest_version = Some("3.0.2".to_string());
-
     updater.update(visual_cx, |controller, cx| {
         controller.trigger_background_check_for_test(cx);
     });
@@ -16119,33 +14867,27 @@ async fn updater_silent_background_refresh_updates_available_and_downloaded_stat
     updater.update(visual_cx, |controller, cx| {
         controller.trigger_background_check_for_test(cx);
     });
-
     pump_until(visual_cx, |_visual_cx| {
         server_state.lock().manifest_requests > requests_before_noop
     })
     .await;
-
     pump_until(visual_cx, |visual_cx| {
         updater.read_with(visual_cx, |c, _| c.can_run_background_check_for_test())
     })
     .await;
-
     assert_eq!(notify_count.load(Ordering::SeqCst), notifies_before_noop);
 
     // Download 3.0.2 to reach Downloaded state.
     updater.update(visual_cx, |controller, cx| {
         controller.download_update(cx);
     });
-
     pump_until(visual_cx, |visual_cx| {
         updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Downloaded
     })
     .await;
-
     let archive_302 = updater
         .read_with(visual_cx, |c, _| c.downloaded_archive_path_for_test())
         .expect("downloaded 3.0.2 archive path");
-
     assert!(archive_302.is_file());
 
     // While waiting_for_idle is armed for a busy chat, background refresh must be suppressed.
@@ -16153,11 +14895,9 @@ async fn updater_silent_background_refresh_updates_available_and_downloaded_stat
         let ws = store
             .add_workspace(workspace_dir.display().to_string(), Some("Demo".into()), cx)
             .expect("add workspace");
-
         let chat = store
             .create_chat(Some(ws.id), None, None, cx)
             .expect("create chat");
-
         store.update_chat_phase(&chat.chat_id, ChatPhase::Prompting, cx);
 
         chat.chat_id
@@ -16166,7 +14906,6 @@ async fn updater_silent_background_refresh_updates_available_and_downloaded_stat
     updater.update(visual_cx, |controller, cx| {
         controller.schedule_install_when_idle(cx);
     });
-
     assert!(updater.read_with(visual_cx, |c, _| c.waiting_for_idle()));
     assert!(!updater.read_with(visual_cx, |c, _| c.can_run_background_check_for_test()));
 
@@ -16175,15 +14914,11 @@ async fn updater_silent_background_refresh_updates_available_and_downloaded_stat
     updater.update(visual_cx, |controller, cx| {
         controller.cancel_waiting_for_idle(cx);
     });
-
     store.update(visual_cx, |store, cx| {
         store.update_chat_phase(&chat_id, ChatPhase::Idle, cx);
     });
-
     assert!(updater.read_with(visual_cx, |c, _| c.can_run_background_check_for_test()));
-
     server_state.lock().manifest_version = Some("3.0.3".to_string());
-
     updater.update(visual_cx, |controller, cx| {
         controller.trigger_background_check_for_test(cx);
     });
@@ -16206,7 +14941,6 @@ async fn updater_silent_background_refresh_updates_available_and_downloaded_stat
     );
 
     pump_until(visual_cx, |_visual_cx| !archive_302.exists()).await;
-
     assert!(!archive_302.exists());
 }
 
@@ -16215,11 +14949,8 @@ async fn updater_download_refreshes_stale_manifest_and_skips_when_fresh(cx: &mut
     let temp_dir = TempDir::new().expect("temp data dir");
     let install_dir = temp_dir.path().join("install");
     let updates_dir = temp_dir.path().join("updates");
-
     fs::create_dir_all(&install_dir).expect("create install dir");
-
     let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
-
     init_test_app(cx);
 
     let (view, visual_cx) = cx.add_window_view(|window, cx| {
@@ -16243,7 +14974,6 @@ async fn updater_download_refreshes_stale_manifest_and_skips_when_fresh(cx: &mut
             cx,
         )
     });
-
     visual_cx.run_until_parked();
 
     let (feed_base_url, server_state) = spawn_dynamic_mock_update_feed_server(
@@ -16274,23 +15004,18 @@ async fn updater_download_refreshes_stale_manifest_and_skips_when_fresh(cx: &mut
     // Case 1: Fresh manifest (< 5 min) skips redundant manifest re-fetch before download.
     updater.update(visual_cx, |controller, cx| {
         *controller = UpdaterController::new_with_config(store.clone(), config.clone(), cx);
-
         controller.check_for_updates(true, cx);
     });
-
     pump_until(visual_cx, |visual_cx| {
         updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
     })
     .await;
 
     assert_eq!(server_state.lock().manifest_requests, 1);
-
     server_state.lock().manifest_version = Some("3.0.2".to_string());
-
     updater.update(visual_cx, |controller, cx| {
         controller.download_update(cx);
     });
-
     pump_until(visual_cx, |visual_cx| {
         updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Downloaded
     })
@@ -16311,29 +15036,23 @@ async fn updater_download_refreshes_stale_manifest_and_skips_when_fresh(cx: &mut
     // Case 2: Stale manifest (>= 5 min) refreshes first and downloads the newer 3.0.2 directly.
     {
         let mut guard = server_state.lock();
-
         guard.manifest_version = Some("3.0.1".to_string());
-
         guard.download_requests.clear();
     }
 
     updater.update(visual_cx, |controller, cx| {
         *controller = UpdaterController::new_with_config(store.clone(), config, cx);
-
         controller.check_for_updates(true, cx);
     });
-
     pump_until(visual_cx, |visual_cx| {
         updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
     })
     .await;
-
     server_state.lock().manifest_version = Some("3.0.2".to_string());
 
     let stale_ms = now_ms()
         .saturating_sub(u64::try_from(PRE_DOWNLOAD_REFRESH_MAX_AGE.as_millis()).unwrap_or(0))
         .saturating_sub(1_000);
-
     updater.update(visual_cx, |controller, cx| {
         controller.set_checked_at_ms_for_test(Some(stale_ms));
         controller.download_update(cx);
@@ -16364,11 +15083,8 @@ async fn updater_download_precheck_falls_back_on_error_and_stops_on_retracted_re
     let temp_dir = TempDir::new().expect("temp data dir");
     let install_dir = temp_dir.path().join("install");
     let updates_dir = temp_dir.path().join("updates");
-
     fs::create_dir_all(&install_dir).expect("create install dir");
-
     let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
-
     init_test_app(cx);
 
     let (view, visual_cx) = cx.add_window_view(|window, cx| {
@@ -16392,7 +15108,6 @@ async fn updater_download_precheck_falls_back_on_error_and_stops_on_retracted_re
             cx,
         )
     });
-
     visual_cx.run_until_parked();
 
     let (feed_base_url, server_state) = spawn_dynamic_mock_update_feed_server(
@@ -16424,22 +15139,18 @@ async fn updater_download_precheck_falls_back_on_error_and_stops_on_retracted_re
     // Case 1: Pre-download manifest check fails with HTTP 500 -> falls back to cached 3.0.1.
     updater.update(visual_cx, |controller, cx| {
         *controller = UpdaterController::new_with_config(store.clone(), config.clone(), cx);
-
         controller.check_for_updates(true, cx);
     });
-
     pump_until(visual_cx, |visual_cx| {
         updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
     })
     .await;
 
     server_state.lock().manifest_version = None;
-
     updater.update(visual_cx, |controller, cx| {
         controller.set_checked_at_ms_for_test(Some(stale_ms));
         controller.download_update(cx);
     });
-
     pump_until(visual_cx, |visual_cx| {
         updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Downloaded
     })
@@ -16460,30 +15171,24 @@ async fn updater_download_precheck_falls_back_on_error_and_stops_on_retracted_re
     // aborts download and transitions cleanly to UpToDate.
     {
         let mut guard = server_state.lock();
-
         guard.manifest_version = Some("3.0.1".to_string());
-
         guard.download_requests.clear();
     }
 
     updater.update(visual_cx, |controller, cx| {
         *controller = UpdaterController::new_with_config(store.clone(), config, cx);
-
         controller.check_for_updates(true, cx);
     });
-
     pump_until(visual_cx, |visual_cx| {
         updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
     })
     .await;
 
     server_state.lock().manifest_version = Some("3.0.0-alpha.0".to_string());
-
     updater.update(visual_cx, |controller, cx| {
         controller.set_checked_at_ms_for_test(Some(stale_ms));
         controller.download_update(cx);
     });
-
     pump_until(visual_cx, |visual_cx| {
         updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::UpToDate
     })
@@ -16503,9 +15208,7 @@ async fn composer_isolates_draft_state_per_chat_tab_and_prunes_closed_tabs(
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
@@ -16522,18 +15225,15 @@ async fn composer_isolates_draft_state_per_chat_tab_and_prunes_closed_tabs(
         let a = store
             .create_chat(Some(ws.id.clone()), None, Some("Tab A".to_string()), cx)
             .expect("create chat A");
-
         let b = store
             .create_chat(Some(ws.id.clone()), None, Some("Tab B".to_string()), cx)
             .expect("create chat B");
-
         store.select_chat(&a.chat_id, cx);
 
         (ws.id, a, b)
     });
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
@@ -16555,7 +15255,6 @@ async fn composer_isolates_draft_state_per_chat_tab_and_prunes_closed_tabs(
     });
 
     visual_cx.run_until_parked();
-
     assert_eq!(
         composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
         "Unsent draft for Tab A"
@@ -16570,9 +15269,7 @@ async fn composer_isolates_draft_state_per_chat_tab_and_prunes_closed_tabs(
     store.update(visual_cx, |store, cx| {
         store.select_chat(&chat_b.chat_id, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert_eq!(composer.read_with(visual_cx, |c, cx| c.draft_text(cx)), "");
     assert_eq!(composer.read_with(visual_cx, |c, _| c.attachments_len()), 0);
     assert_eq!(
@@ -16584,13 +15281,10 @@ async fn composer_isolates_draft_state_per_chat_tab_and_prunes_closed_tabs(
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("Tab B work in progress", window, cx);
     });
-
     visual_cx.run_until_parked();
-
     store.update(visual_cx, |store, cx| {
         store.select_chat(&chat_a.chat_id, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -16607,7 +15301,6 @@ async fn composer_isolates_draft_state_per_chat_tab_and_prunes_closed_tabs(
     store.update(visual_cx, |store, cx| {
         store.select_chat(&chat_b.chat_id, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -16624,17 +15317,13 @@ async fn composer_isolates_draft_state_per_chat_tab_and_prunes_closed_tabs(
     store.update(visual_cx, |store, cx| {
         store.hibernate_chat(&chat_b.chat_id, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert_eq!(composer.read_with(visual_cx, |c, cx| c.draft_text(cx)), "");
 
     store.update(visual_cx, |store, cx| {
         store.resume_chat(&chat_b.chat_id, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert_eq!(
         composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
         "Tab B work in progress"
@@ -16648,7 +15337,6 @@ async fn composer_isolates_draft_state_per_chat_tab_and_prunes_closed_tabs(
     });
 
     visual_cx.run_until_parked();
-
     assert_eq!(
         store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
         Some(chat_c.chat_id)
@@ -16668,7 +15356,6 @@ async fn composer_isolates_draft_state_per_chat_tab_and_prunes_closed_tabs(
     });
 
     visual_cx.run_until_parked();
-
     assert_eq!(
         composer.read_with(visual_cx, |c, _| c.saved_draft_count()),
         1
@@ -16682,7 +15369,6 @@ async fn composer_isolates_draft_state_per_chat_tab_and_prunes_closed_tabs(
     });
 
     visual_cx.run_until_parked();
-
     assert_eq!(
         composer.read_with(visual_cx, |c, _| c.saved_draft_count()),
         0
@@ -16693,9 +15379,7 @@ async fn composer_isolates_draft_state_per_chat_tab_and_prunes_closed_tabs(
 async fn composer_focuses_on_chat_click_and_tab_switch(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
@@ -16712,7 +15396,6 @@ async fn composer_focuses_on_chat_click_and_tab_switch(cx: &mut TestAppContext) 
         let a = store
             .create_chat(Some(ws.id.clone()), None, Some("Tab A".to_string()), cx)
             .expect("create chat A");
-
         let b = store
             .create_chat(Some(ws.id), None, Some("Tab B".to_string()), cx)
             .expect("create chat B");
@@ -16721,11 +15404,9 @@ async fn composer_focuses_on_chat_click_and_tab_switch(cx: &mut TestAppContext) 
     });
 
     visual_cx.run_until_parked();
-
     let composer_handle = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_focus_handle(cx)
     });
-
     let root_handle = view.read_with(visual_cx, |v, cx| v.focus_handle(cx));
 
     // 1. Creating and activating Tab B must focus the composer input.
@@ -16738,14 +15419,10 @@ async fn composer_focuses_on_chat_click_and_tab_switch(cx: &mut TestAppContext) 
     visual_cx.update(|window, cx| {
         window.focus(&root_handle, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(!visual_cx.update(|window, _| composer_handle.is_focused(window)));
-
     let viewport = visual_cx.update(|window, _| window.viewport_size());
     let chat_center = point(viewport.width * 0.65, viewport.height * 0.35);
-
     visual_cx.simulate_click(chat_center, Modifiers::none());
     visual_cx.run_until_parked();
 
@@ -16758,17 +15435,13 @@ async fn composer_focuses_on_chat_click_and_tab_switch(cx: &mut TestAppContext) 
     visual_cx.update(|window, cx| {
         window.focus(&root_handle, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(!visual_cx.update(|window, _| composer_handle.is_focused(window)));
 
     store.update(visual_cx, |store, cx| {
         store.select_chat(&chat_a.chat_id, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.update(|window, _| composer_handle.is_focused(window)),
         "switching to another chat tab must focus the composer input"
@@ -16822,21 +15495,17 @@ async fn composer_focuses_on_chat_click_and_tab_switch(cx: &mut TestAppContext) 
     });
 
     visual_cx.run_until_parked();
-
     let reply_bounds = chat_view
         .read_with(visual_cx, |pane, _| pane.segment_bounds(1, 0))
         .expect("reply segment bounds");
-
     let drag_start = point(reply_bounds.left() + px(2.0), reply_bounds.center().y);
     let drag_end = point(reply_bounds.right() - px(2.0), reply_bounds.center().y);
-
     visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
     visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
 
     let chat_focus_handle = chat_view.read_with(visual_cx, |pane, cx| pane.focus_handle(cx));
-
     assert!(
         visual_cx.update(|window, _| chat_focus_handle.is_focused(window)),
         "drag-selecting text must keep ChatView focused so copy shortcuts work"
@@ -16845,7 +15514,6 @@ async fn composer_focuses_on_chat_click_and_tab_switch(cx: &mut TestAppContext) 
     // Single-clicking on the message clears selection and returns focus to composer.
     visual_cx.simulate_click(reply_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.update(|window, _| composer_handle.is_focused(window)),
         "single-clicking in the transcript area must return focus to composer input"
@@ -16856,17 +15524,13 @@ async fn composer_focuses_on_chat_click_and_tab_switch(cx: &mut TestAppContext) 
         store.hibernate_chat(&chat_b.chat_id, cx);
         store.select_chat(&chat_b.chat_id, cx);
     });
-
     visual_cx.run_until_parked();
-
     visual_cx.update(|window, cx| {
         window.focus(&root_handle, cx);
     });
-
     store.update(visual_cx, |store, cx| {
         store.resume_chat(&chat_b.chat_id, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -16880,7 +15544,6 @@ async fn submitting_prompt_shows_optimistic_bubble_before_background_trust_and_d
     cx: &mut TestAppContext,
 ) {
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
 
@@ -16893,11 +15556,8 @@ async fn submitting_prompt_shows_optimistic_bubble_before_background_trust_and_d
     let bridge =
         AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(mock_streaming_factory()))
             .expect("open runtime");
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
@@ -16922,11 +15582,9 @@ async fn submitting_prompt_shows_optimistic_bubble_before_background_trust_and_d
     });
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("Instant first message", window, cx);
         composer.submit_current(window, cx);
@@ -16977,7 +15635,6 @@ async fn submitting_prompt_shows_optimistic_bubble_before_background_trust_and_d
     );
 
     click_debug_no_park(visual_cx, "trust-approve-btn");
-
     let mut turn_1_done = false;
 
     for _ in 0..120 {
@@ -17061,9 +15718,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
 
     // Seed Claude session matching workspace + one from another folder.
     let claude_proj_dir = claude_root.path().join("projects").join("demo-ws");
-
     fs::create_dir_all(&claude_proj_dir).expect("create claude projects dir");
-
     let claude_file = claude_proj_dir.join("claude-ext-1.jsonl");
 
     let claude_lines = [
@@ -17090,9 +15745,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         })
         .to_string(),
     ];
-
     fs::write(&claude_file, format!("{}\n", claude_lines.join("\n"))).expect("write claude jsonl");
-
     let claude_other_file = claude_proj_dir.join("claude-other-1.jsonl");
 
     let claude_other_line = serde_json::json!({
@@ -17113,9 +15766,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         .join("2026")
         .join("04")
         .join("11");
-
     fs::create_dir_all(&codex_day_dir).expect("create codex sessions dir");
-
     let codex_file = codex_day_dir.join("rollout-2026-04-11T12-00-00-codex-ext-1.jsonl");
 
     let codex_lines = [
@@ -17150,9 +15801,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         })
         .to_string(),
     ];
-
     fs::write(&codex_file, format!("{}\n", codex_lines.join("\n"))).expect("write codex jsonl");
-
     let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
     bridge.set_external_scan_roots_override(Some(ExternalScanRootsOverride {
@@ -17162,7 +15811,6 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     }));
 
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     // Add workspace + an initial blank chat so composer `/import` is active.
@@ -17189,12 +15837,10 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("/import", window, cx);
         composer.submit_current(window, cx);
     });
-
     let mut scanned = false;
 
     for _ in 0..80 {
@@ -17208,7 +15854,6 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
                 .is_some()
         {
             scanned = true;
-
             break;
         }
 
@@ -17237,7 +15882,6 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
 
     // 2. Toggle All folders -> unrelated session appears; toggle back off.
     click_debug_no_park(visual_cx, "external-sessions-all-folders-toggle");
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -17266,7 +15910,6 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     .await;
 
     click_debug_no_park(visual_cx, "external-sessions-primary-action-btn");
-
     let mut imported_claude_id: Option<ChatId> = None;
 
     for _ in 0..80 {
@@ -17284,7 +15927,6 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
                     ChatLifecycle::Closed,
                     "newly imported external session must be saved as Closed"
                 );
-
                 c.chat_id
             });
 
@@ -17326,7 +15968,6 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
             .is_some()
         {
             batch_ready = true;
-
             break;
         }
 
@@ -17340,9 +15981,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         batch_ready,
         "Import All button must be visible for remaining codex session"
     );
-
     click_debug_no_park(visual_cx, "external-sessions-import-all-btn");
-
     let mut imported_codex_id: Option<ChatId> = None;
 
     for _ in 0..80 {
@@ -17360,7 +15999,6 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
                     ChatLifecycle::Closed,
                     "batch-imported external session must be saved as Closed"
                 );
-
                 c.chat_id
             });
 
@@ -17399,9 +16037,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     store
         .update(visual_cx, |s, cx| s.delete_chat(&codex_chat_id, cx))
         .expect("delete imported codex chat");
-
     click_debug_no_park(visual_cx, "external-sessions-refresh-btn");
-
     let mut tombstone_visible = false;
 
     for _ in 0..80 {
@@ -17415,7 +16051,6 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
                 .is_none()
         {
             tombstone_visible = true;
-
             break;
         }
 
@@ -17429,9 +16064,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         tombstone_visible,
         "deleted imported session must be tombstoned (excluded from Import All) and show Clear Deleted button"
     );
-
     click_debug_no_park(visual_cx, "external-sessions-clear-deleted-btn");
-
     let mut codex_restored = false;
 
     for _ in 0..80 {
@@ -17445,7 +16078,6 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
                 .is_some()
         {
             codex_restored = true;
-
             break;
         }
 
@@ -17568,14 +16200,12 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     assert!(!store.read_with(visual_cx, |s, _| {
         s.preferences().monitor_external_session_changes
     }));
-
     ws_view.update(visual_cx, |ws, cx| {
         ws.trigger_external_sync_check_for_test(cx);
     });
 
     for _ in 0..20 {
         visual_cx.run_until_parked();
-
         visual_cx
             .background_executor
             .timer(Duration::from_millis(10))
@@ -17600,7 +16230,6 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     store.update(visual_cx, |store, cx| {
         store.set_monitor_external_session_changes(true, cx);
     });
-
     let mut banner_appeared = false;
 
     for _ in 0..80 {
@@ -17608,7 +16237,6 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
 
         if visual_cx.debug_bounds("external-sync-banner").is_some() {
             banner_appeared = true;
-
             break;
         }
 
@@ -17639,7 +16267,6 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     store.update(visual_cx, |store, cx| {
         store.set_monitor_external_session_changes(false, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -17674,11 +16301,8 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(4_500));
-
     visual_cx.run_until_parked();
-
     click_debug_no_park(visual_cx, "external-sync-dismiss-btn");
-
     wait_until(visual_cx, 60, 10, |visual_cx| {
         visual_cx.debug_bounds("external-sync-banner").is_none()
     })
@@ -17722,7 +16346,6 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     ws_view.update(visual_cx, |ws, cx| {
         ws.trigger_external_sync_check_for_test(cx);
     });
-
     let mut banner_reappeared = false;
 
     for _ in 0..80 {
@@ -17730,7 +16353,6 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
 
         if visual_cx.debug_bounds("external-sync-banner").is_some() {
             banner_reappeared = true;
-
             break;
         }
 
@@ -17744,9 +16366,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         banner_reappeared,
         "newer external write must supersede dismissed watermark and show banner again"
     );
-
     click_debug_no_park(visual_cx, "external-sync-reload-btn");
-
     let mut reloaded_rendered = false;
 
     for _ in 0..80 {
@@ -17778,7 +16398,6 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
             && visual_cx.debug_bounds("external-sync-banner").is_none()
         {
             reloaded_rendered = true;
-
             break;
         }
 
@@ -17814,9 +16433,7 @@ impl TestAgentClient for ScriptedSubagentClient {
 
         Box::pin(async move {
             let (release_tx, release_rx) = oneshot::channel();
-
             *state.turn_release.lock() = Some(release_tx);
-
             let _ = release_rx.await;
 
             Ok(PromptOutcome {
@@ -17836,7 +16453,6 @@ impl TestAgentClient for ScriptedSubagentClient {
             if let Some(tx) = state.turn_release.lock().take() {
                 let _ = tx.send(());
             }
-
             Ok(())
         })
     }
@@ -17847,10 +16463,8 @@ impl TestAgentClient for ScriptedSubagentClient {
         subagent_id: SubagentId,
     ) -> BoxFuture<'_, Result<SubagentStopOutcome, ChatError>> {
         let state = Arc::clone(&self.state);
-
         Box::pin(async move {
             state.stopped_subagents.lock().push(subagent_id);
-
             Ok(SubagentStopOutcome::Stopped)
         })
     }
@@ -17861,7 +16475,6 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
     cx: &mut TestAppContext,
 ) {
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
 
@@ -17870,21 +16483,18 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
         turn_release: Mutex::new(None),
         stopped_subagents: Mutex::new(Vec::new()),
     });
-
     let state_for_factory = Arc::clone(&state);
 
     let bridge = AppRuntime::open_in_memory_with_factory(
         data_dir.path(),
         Some(simple_client_factory(move |tx| {
             *state_for_factory.events_tx.lock() = Some(tx);
-
             ScriptedSubagentClient {
                 state: Arc::clone(&state_for_factory),
             }
         })),
     )
     .expect("open runtime bridge");
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     assert!(
@@ -17917,15 +16527,12 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
 
         (ws.id, chat.chat_id)
     });
-
     let _ = ws_id;
-
     visual_cx.run_until_parked();
 
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("Investigate auth across modules", window, cx);
         composer.submit_current(window, cx);
@@ -17935,24 +16542,20 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
         pump_until(visual_cx, |_| state.events_tx.lock().is_some()).await,
         "mock client must start and expose events channel"
     );
-
     let tx = state.events_tx.lock().as_ref().expect("events tx").clone();
 
     // 1. Spawn a provisional subagent and verify standalone card renders; ActiveSubagentsBar
     // stays hidden while the inline card is still visible in the viewport.
     let mut provisional_delta = SubagentDelta::new(SubagentId::from("provisional:t1"));
-
     provisional_delta.label = Some("Auth Explorer".to_string());
     provisional_delta.agent_type = Some("Explore".to_string());
     provisional_delta.model = Some("claude-sonnet".to_string());
     provisional_delta.status = Some(SubagentStatus::Running);
     provisional_delta.started_at_ms = Some(now_ms().saturating_sub(2_000));
-
     provisional_delta.current_operation = FieldPatch::Set(SubagentOperation {
         tool_name: "Read".to_string(),
         summary: Some("src/auth.rs".to_string()),
     });
-
     provisional_delta.can_stop = Some(true);
     provisional_delta.has_transcript = Some(true);
 
@@ -17974,7 +16577,6 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
 
     // 2. Click inline card header to toggle inline preview without opening SubagentSheet.
     click_debug(visual_cx, "subagent-card-header:provisional:t1");
-
     assert!(
         visual_cx.debug_bounds("subagent-sheet-drawer").is_none(),
         "clicking card header must toggle inline preview, not open sheet"
@@ -18072,13 +16674,11 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
 
     // 5. Spawn nested grandchild subagent, drill down from inside sheet, then return via breadcrumb.
     let mut grand_delta = SubagentDelta::new(SubagentId::from("grand-1"));
-
     grand_delta.parent_subagent_id = Some(SubagentId::from("agent-canon-1"));
     grand_delta.label = Some("Token Verifier".to_string());
     grand_delta.status = Some(SubagentStatus::Running);
     grand_delta.can_stop = Some(true);
     grand_delta.has_transcript = Some(true);
-
     tx.send(ClientEvent::SubagentUpserted(grand_delta))
         .expect("send grandchild subagent");
 
@@ -18236,11 +16836,9 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
     // 8b. Stream tall main-chat output so the active subagent card scrolls out of view above
     // the viewport; ActiveSubagentsBar must dock above the composer, then dismiss on settle.
     click_debug_no_park(visual_cx, "subagent-sheet-close-btn");
-
     let tall_body: String = (0..60)
         .map(|i| format!("Long streaming status update paragraph #{i}\n\n"))
         .collect();
-
     tx.send(ClientEvent::AssistantTextDelta { delta: tall_body })
         .expect("send tall assistant text");
 
@@ -18254,17 +16852,12 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
 
     // Settle both subagents and release the turn; ActiveSubagentsBar must disappear.
     let mut done_grand = SubagentDelta::new(SubagentId::from("grand-1"));
-
     done_grand.status = Some(SubagentStatus::Stopped);
-
     let mut done_parent = SubagentDelta::new(SubagentId::from("agent-canon-1"));
-
     done_parent.status = Some(SubagentStatus::Completed);
     done_parent.last_message = Some("Auth review complete.".to_string());
-
     tx.send(ClientEvent::SubagentUpserted(done_grand))
         .expect("settle grand");
-
     tx.send(ClientEvent::SubagentUpserted(done_parent))
         .expect("settle parent");
 
@@ -18303,7 +16896,6 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
                             _ => false,
                         })
                 });
-
                 let _ = dormant_tx.send(has_text);
             },
         );
@@ -18322,7 +16914,6 @@ async fn background_subagent_approval_notification_includes_subagent_label_prefi
     use crate::notifications::{DesktopNotification, DesktopNotificationType};
 
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open bridge");
 
@@ -18373,7 +16964,6 @@ async fn background_subagent_approval_notification_includes_subagent_label_prefi
     });
 
     let notes = captured.lock().clone();
-
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].ty, DesktopNotificationType::ApprovalNeeded);
     assert!(
@@ -18463,7 +17053,6 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
                 call_log
                     .lock()
                     .push(format!("send_prompt:{}", submission.text));
-
                 let _ = tx.send(ClientEvent::AssistantTextDelta {
                     delta: "ok".to_string(),
                 });
@@ -18542,9 +17131,7 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
 
     let temp_dir = TempDir::new().expect("temp dir");
     let workspace_dir = temp_dir.path().join("agy-defaults-repo");
-
     fs::create_dir_all(&workspace_dir).expect("create workspace dir");
-
     let call_log = Arc::new(Mutex::new(Vec::new()));
 
     let harness_defaults = vec![
@@ -18587,14 +17174,10 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
         call_log: Arc::clone(&call_log_for_factory),
         options: Arc::new(Mutex::new(harness_defaults.clone())),
     });
-
     let bridge = AppRuntime::open_in_memory_with_factory(temp_dir.path(), Some(factory))
         .expect("open bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
 
     let (store, composer) = view.read_with(visual_cx, |main_view, cx| {
@@ -18610,7 +17193,6 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
             .provider_by_id(&ProviderId::from("antigravity"))
             .cloned()
             .expect("builtin antigravity");
-
         let mut specs = BTreeMap::new();
 
         specs.insert(
@@ -18672,7 +17254,6 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
 
         (save_task, ws_id)
     });
-
     save_antigravity_task.await.expect("save antigravity");
 
     // 1. Fresh Antigravity tab must show Auto + Extra before start and preserve them after start.
@@ -18698,7 +17279,6 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
                 .map(|opt| opt.current_value.clone())
         })
     };
-
     assert_eq!(option_value(visual_cx, "mode").as_deref(), Some("auto"));
     assert_eq!(
         option_value(visual_cx, "thought_level").as_deref(),
@@ -18748,7 +17328,6 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
     //    must restore saved selections instead of resetting to harness defaults (default/high).
     composer.update(visual_cx, |_c, cx| {
         cx.emit(ComposerEvent::SetMode("accept-edits".to_string()));
-
         cx.emit(ComposerEvent::SetConfigOption {
             config_id: "thought_level".to_string(),
             value: "low".to_string(),
@@ -18765,16 +17344,13 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
     );
 
     call_log.lock().clear();
-
     store.update(visual_cx, |s, cx| {
         s.hibernate_chat(&fresh_chat_id, cx);
     });
-
     assert!(
         pump_until(visual_cx, |_| !bridge.is_chat_live(&fresh_chat_id)).await,
         "hibernated chat must detach live client"
     );
-
     store.update(visual_cx, |s, cx| {
         s.resume_chat(&fresh_chat_id, cx);
     });
@@ -18809,19 +17385,15 @@ fn make_solid_image_bytes(
     format: RasterImageFormat,
 ) -> Vec<u8> {
     let img = ImageBuffer::from_pixel(width, height, Rgba(rgba));
-
     let mut bytes = Vec::new();
-
     img.write_to(&mut Cursor::new(&mut bytes), format)
         .expect("encode test image");
-
     bytes
 }
 
 #[gpui::test]
 async fn composer_clipboard_paste_images_files_limit_and_generation_guard(cx: &mut TestAppContext) {
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
 
@@ -18851,13 +17423,10 @@ async fn composer_clipboard_paste_images_files_limit_and_generation_guard(cx: &m
 
     fs::write(&rust_file, "fn main() {}\n").unwrap();
     fs::create_dir(&sub_dir).unwrap();
-
     let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
@@ -18882,11 +17451,9 @@ async fn composer_clipboard_paste_images_files_limit_and_generation_guard(cx: &m
     });
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     let errors: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let errors_clone = Arc::clone(&errors);
 
@@ -18901,7 +17468,6 @@ async fn composer_clipboard_paste_images_files_limit_and_generation_guard(cx: &m
     composer.update_in(visual_cx, |composer, window, cx| {
         window.focus(&composer.input_focus_handle(cx), cx);
     });
-
     visual_cx.run_until_parked();
 
     // 1. Pasting raw BMP screenshot bytes (Windows CF_DIB fallback) transcodes to PNG without error.
@@ -18961,7 +17527,6 @@ async fn composer_clipboard_paste_images_files_limit_and_generation_guard(cx: &m
     assert!(errors.lock().is_empty(), "mixed file paste must not error");
     assert_eq!(composer.read_with(visual_cx, |c, cx| c.draft_text(cx)), "");
     assert!(visual_cx.debug_bounds("composer-ref-chip:0").is_some());
-
     let refs = composer.read_with(visual_cx, |c, _| c.references().to_vec());
 
     assert!(
@@ -18983,10 +17548,8 @@ async fn composer_clipboard_paste_images_files_limit_and_generation_guard(cx: &m
     visual_cx.write_to_clipboard(ClipboardItem::new_string(
         "inspect pasted files".to_string(),
     ));
-
     visual_cx.dispatch_action(EditPaste);
     visual_cx.run_until_parked();
-
     assert_eq!(
         composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
         "inspect pasted files"
@@ -18994,9 +17557,7 @@ async fn composer_clipboard_paste_images_files_limit_and_generation_guard(cx: &m
 
     // 4. Exceeding the 5-image limit reports once while still attaching non-image files in the batch.
     let extra_file = project_dir.path().join("extra.rs");
-
     fs::write(&extra_file, "pub fn extra() {}\n").unwrap();
-
     let mut overflow_paths = Vec::new();
 
     for i in 0..4u8 {
@@ -19055,7 +17616,6 @@ async fn composer_clipboard_paste_images_files_limit_and_generation_guard(cx: &m
 
     for _ in 0..20 {
         visual_cx.run_until_parked();
-
         visual_cx
             .background_executor
             .timer(Duration::from_millis(10))
@@ -19122,7 +17682,6 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
             Box::pin(async move {
                 let count = resume_writes.fetch_add(1, Ordering::SeqCst) + 1;
                 let pad = "r".repeat(2048);
-
                 let mut file = fs::OpenOptions::new()
                     .append(true)
                     .open(&log_path)
@@ -19154,11 +17713,8 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
 
             Box::pin(async move {
                 let (release_tx, release_rx) = oneshot::channel();
-
                 *turn_release.lock() = Some(release_tx);
-
                 let pad = "w".repeat(2200);
-
                 let mut file = fs::OpenOptions::new()
                     .append(true)
                     .open(&log_path)
@@ -19173,7 +17729,6 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
                 let _ = tx.send(ClientEvent::AssistantTextDelta {
                     delta: "Working on task...".to_string(),
                 });
-
                 let _ = release_rx.await;
 
                 Ok(PromptOutcome {
@@ -19196,7 +17751,6 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
 
     fs::create_dir_all(&workspace_dir).expect("workspace dir");
     fs::create_dir_all(&logs_dir).expect("logs dir");
-
     let log_path = logs_dir.join("transcript_full.jsonl");
 
     fs::write(
@@ -19224,7 +17778,6 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
         })),
     )
     .expect("open runtime bridge");
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     assert!(
@@ -19266,9 +17819,7 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
             )
             .expect("create chat")
     });
-
     let chat_id = imported_chat.chat_id.clone();
-
     store.update(visual_cx, |store, _| {
         store.ensure_chat_persisted(&chat_id);
     });
@@ -19282,7 +17833,6 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
 
         db.write(move |db| {
             let mut record = db.read().get_chat(&seed_chat_id)?.expect("chat record");
-
             record.external_chat_id = ExternalChatId::from("ag-live-sync-1");
 
             record.backend_meta.external_import = Some(ExternalImportMeta {
@@ -19311,12 +17861,10 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
     store.update(visual_cx, |store, cx| {
         store.hibernate_chat(&chat_id, cx);
     });
-
     assert!(
         pump_until(visual_cx, |_| !bridge.is_chat_live(&chat_id)).await,
         "chat must hibernate before off-mode resume"
     );
-
     store.update(visual_cx, |store, cx| {
         store.resume_chat(&chat_id, cx);
     });
@@ -19355,7 +17903,6 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
 
     for _ in 0..20 {
         visual_cx.run_until_parked();
-
         visual_cx
             .background_executor
             .timer(Duration::from_millis(10))
@@ -19371,16 +17918,13 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
     //    +2 KB to disk. Switching windows back must NOT trigger the external changes banner, and
     //    the synced watermark in SQLite must match disk even well past the suppression window.
     let resumes_before_monitored = resume_writes.load(Ordering::SeqCst);
-
     store.update(visual_cx, |store, cx| {
         store.hibernate_chat(&chat_id, cx);
     });
-
     assert!(
         pump_until(visual_cx, |_| !bridge.is_chat_live(&chat_id)).await,
         "chat must hibernate before resume"
     );
-
     store.update(visual_cx, |store, cx| {
         store.resume_chat(&chat_id, cx);
     });
@@ -19404,7 +17948,6 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
 
     for _ in 0..20 {
         visual_cx.run_until_parked();
-
         visual_cx
             .background_executor
             .timer(Duration::from_millis(10))
@@ -19415,7 +17958,6 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
         visual_cx.debug_bounds("external-sync-banner").is_none(),
         "resume-induced disk write must not surface external-sync-banner on window focus"
     );
-
     let read_id = chat_id.clone();
 
     let post_resume_record = bridge
@@ -19441,12 +17983,10 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("Run long check", window, cx);
         composer.submit_current(window, cx);
     });
-
     assert!(
         pump_until(visual_cx, |_| turn_release.lock().is_some()).await,
         "working turn must be in flight after writing to transcript_full.jsonl"
@@ -19484,7 +18024,6 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
 
     for _ in 0..20 {
         visual_cx.run_until_parked();
-
         visual_cx
             .background_executor
             .timer(Duration::from_millis(10))
@@ -19517,7 +18056,6 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
     store.update(visual_cx, |store, cx| {
         store.hibernate_chat(&chat_id, cx);
     });
-
     assert!(
         pump_until(visual_cx, |_| !bridge.is_chat_live(&chat_id)).await,
         "chat must hibernate before offline external edit"
@@ -19562,7 +18100,6 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
     }
 
     let resumes_before = resume_writes.load(Ordering::SeqCst);
-
     store.update(visual_cx, |store, cx| {
         store.resume_chat(&chat_id, cx);
     });
@@ -19643,7 +18180,6 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
             title: String,
         ) -> BoxFuture<'_, ()> {
             let renamed = Arc::clone(&self.renamed_titles);
-
             Box::pin(async move {
                 renamed.lock().push(title);
             })
@@ -19652,9 +18188,7 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
 
     let data_dir = TempDir::new().expect("temp data dir");
     let workspace_dir = data_dir.path().join("title-sync-repo");
-
     fs::create_dir_all(&workspace_dir).expect("workspace dir");
-
     let renamed_titles = Arc::new(Mutex::new(Vec::new()));
     let renamed_for_factory = Arc::clone(&renamed_titles);
 
@@ -19669,11 +18203,8 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
     .expect("open bridge");
 
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
@@ -19691,16 +18222,13 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
             .create_chat(Some(ws.id.clone()), None, None, cx)
             .expect("create new chat")
     });
-
     let chat_id = chat.chat_id.clone();
-
     assert_eq!(
         store.read_with(visual_cx, |s, _| s.topbar_slice().chat_title),
         Some(String::new())
     );
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
@@ -19727,7 +18255,6 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
             .find(|c| c.chat_id == chat_id)
             .map(|c| c.title.clone())
     });
-
     assert_eq!(sidebar_title.as_deref(), Some("Refactor Auth Middleware"));
 
     // Manual rename sets custom_title and syncs rename_session to the live client.
@@ -19750,12 +18277,10 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
         composer.set_draft_text("Follow-up question", window, cx);
         composer.submit_current(window, cx);
     });
-
     let mut title_updated = false;
 
     for _ in 0..80 {
         visual_cx.run_until_parked();
-
         let check_id = chat_id.clone();
 
         if bridge
@@ -19770,7 +18295,6 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
             })
         {
             title_updated = true;
-
             break;
         }
 
@@ -19779,7 +18303,6 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
                 sleep(Duration::from_millis(12)).await;
             })
         });
-
         let _ = real_yield.await;
     }
 
@@ -19817,21 +18340,15 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
 #[test]
 fn relative_time_refresh_delay_tracks_bucket_rollovers() {
     let base = 1_700_000_000_000;
-
     assert_eq!(format_relative_time(base, base), "now");
     assert_eq!(next_relative_time_refresh_delay_ms(base, base), 60_250);
-
     let after_first_rollover = base + next_relative_time_refresh_delay_ms(base, base);
-
     assert_eq!(format_relative_time(base, after_first_rollover), "1m");
 
     let after_second_rollover =
         after_first_rollover + next_relative_time_refresh_delay_ms(base, after_first_rollover);
-
     assert_eq!(format_relative_time(base, after_second_rollover), "2m");
-
     let one_hour_in = base + 3_600_250;
-
     assert_eq!(format_relative_time(base, one_hour_in), "1h");
     assert_eq!(
         next_relative_time_refresh_delay_ms(base, one_hour_in),
@@ -19844,14 +18361,11 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
     cx: &mut TestAppContext,
 ) {
     init_test_app(cx);
-
     let dir = TempDir::new().expect("temp dir");
     let bridge = AppRuntime::open_in_memory(dir.path()).expect("open in-memory db");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
@@ -19936,7 +18450,6 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
     });
 
     visual_cx.run_until_parked();
-
     assert_eq!(read_sidebar_updated_at(visual_cx), t_user_1);
 
     chat_view.update(visual_cx, |pane, cx| {
@@ -19984,7 +18497,6 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
     });
 
     visual_cx.run_until_parked();
-
     assert_eq!(read_sidebar_updated_at(visual_cx), t_turn_1);
 
     // Turn 2: user follow-up -> streaming assistant reply -> settled turn.
@@ -20020,7 +18532,6 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
     });
 
     visual_cx.run_until_parked();
-
     assert_eq!(read_sidebar_updated_at(visual_cx), t_user_2);
 
     chat_view.update(visual_cx, |pane, cx| {
@@ -20050,9 +18561,7 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
     });
 
     visual_cx.run_until_parked();
-
     assert_eq!(read_sidebar_updated_at(visual_cx), t_reply_2);
-
     let sidebar_before_stream = view.read_with(visual_cx, |v, cx| v.sidebar_render_count(cx));
 
     chat_view.update(visual_cx, |pane, cx| {
@@ -20071,9 +18580,7 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
     });
 
     visual_cx.run_until_parked();
-
     let sidebar_after_stream = view.read_with(visual_cx, |v, cx| v.sidebar_render_count(cx));
-
     assert_eq!(
         sidebar_after_stream, sidebar_before_stream,
         "streaming AppendText chunks must not redraw SidebarView"
@@ -20117,20 +18624,15 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
     });
 
     visual_cx.run_until_parked();
-
     assert_eq!(read_sidebar_updated_at(visual_cx), t_turn_2);
 
     // Relative-time timer refreshes SidebarView when the bucket boundary arrives.
     let sidebar_before_tick = view.read_with(visual_cx, |v, cx| v.sidebar_render_count(cx));
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_secs(65));
-
     visual_cx.run_until_parked();
-
     let sidebar_after_tick = view.read_with(visual_cx, |v, cx| v.sidebar_render_count(cx));
-
     assert!(
         sidebar_after_tick > sidebar_before_tick,
         "SidebarView must redraw when the relative-time bucket rollover timer fires"
@@ -20146,14 +18648,11 @@ async fn sidebar_tabs_omit_active_time_for_terminals_empty_chats_and_resets(
     use crate::app_state::TerminalRuntimeState;
 
     init_test_app(cx);
-
     let dir = TempDir::new().expect("temp dir");
     let bridge = AppRuntime::open_in_memory(dir.path()).expect("open in-memory db");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
@@ -20197,12 +18696,9 @@ async fn sidebar_tabs_omit_active_time_for_terminals_empty_chats_and_resets(
     store.update(visual_cx, |store, cx| {
         store.select_chat(&empty_chat.chat_id, cx);
     });
-
     visual_cx.run_until_parked();
-
     let empty_time_selector: &'static str =
         Box::leak(format!("chat-row-time:{}", empty_chat.chat_id.as_str()).into_boxed_str());
-
     let term_status_selector: &'static str =
         Box::leak(format!("terminal-row-status:{}", term.id.as_str()).into_boxed_str());
 
@@ -20224,14 +18720,12 @@ async fn sidebar_tabs_omit_active_time_for_terminals_empty_chats_and_resets(
         store
             .rename_chat(&empty_chat.chat_id, Some("Renamed Empty"), cx)
             .expect("rename empty chat");
-
         store
             .set_chat_pinned(&empty_chat.chat_id, true, cx)
             .expect("pin empty chat");
     });
 
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds(empty_time_selector).is_none(),
         "renaming or pinning an empty chat must keep active timestamp hidden"
@@ -20239,11 +18733,9 @@ async fn sidebar_tabs_omit_active_time_for_terminals_empty_chats_and_resets(
 
     // Without any active chat timestamp, advancing the clock must not wake SidebarView.
     let sidebar_before_idle_tick = view.read_with(visual_cx, |v, cx| v.sidebar_render_count(cx));
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_secs(65));
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -20254,7 +18746,6 @@ async fn sidebar_tabs_omit_active_time_for_terminals_empty_chats_and_resets(
 
     // Once user input is recorded and persisted, the chat tab displays its active timestamp.
     let active_ts = empty_chat.updated_at_ms + 1_000;
-
     store.update(visual_cx, |store, _| {
         store.ensure_chat_persisted(&empty_chat.chat_id);
     });
@@ -20283,9 +18774,7 @@ async fn sidebar_tabs_omit_active_time_for_terminals_empty_chats_and_resets(
     store.update(visual_cx, |store, cx| {
         store.sync_chat_updated_at(&empty_chat.chat_id, active_ts, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds(empty_time_selector).is_some(),
         "chat tab with user input must render its relative active timestamp"
@@ -20304,7 +18793,6 @@ async fn sidebar_tabs_omit_active_time_for_terminals_empty_chats_and_resets(
     });
 
     visual_cx.run_until_parked();
-
     let rehydrated = bridge
         .rehydrate_state_for_test()
         .await
@@ -20333,24 +18821,19 @@ async fn sidebar_tabs_omit_active_time_for_terminals_empty_chats_and_resets(
     store.update(visual_cx, |store, cx| {
         store.select_chat(&empty_chat.chat_id, cx);
     });
-
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("/clear", window, cx);
         composer.submit_current(window, cx);
     });
-
     visual_cx.run_until_parked();
 
     let after_clear_id = store
         .read_with(visual_cx, |s, _| s.active_chat_id().cloned())
         .expect("active chat after /clear");
-
     assert_ne!(after_clear_id, empty_chat.chat_id);
     assert_eq!(
         store.read_with(visual_cx, |s, _| {
@@ -20365,7 +18848,6 @@ async fn sidebar_tabs_omit_active_time_for_terminals_empty_chats_and_resets(
 
     let after_clear_time_selector: &'static str =
         Box::leak(format!("chat-row-time:{}", after_clear_id.as_str()).into_boxed_str());
-
     assert!(
         visual_cx.debug_bounds(after_clear_time_selector).is_none(),
         "/clear must hide the active timestamp on the reset chat tab"
@@ -20375,9 +18857,7 @@ async fn sidebar_tabs_omit_active_time_for_terminals_empty_chats_and_resets(
     store.update(visual_cx, |store, cx| {
         store.sync_chat_updated_at(&after_clear_id, active_ts + 5_000, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds(after_clear_time_selector).is_some(),
         "reset chat must show active timestamp again once new input arrives"
@@ -20387,13 +18867,11 @@ async fn sidebar_tabs_omit_active_time_for_terminals_empty_chats_and_resets(
         composer.set_draft_text("/new", window, cx);
         composer.submit_current(window, cx);
     });
-
     visual_cx.run_until_parked();
 
     let after_new_id = store
         .read_with(visual_cx, |s, _| s.active_chat_id().cloned())
         .expect("active chat after /new");
-
     assert_ne!(after_new_id, after_clear_id);
     assert_eq!(
         store.read_with(visual_cx, |s, _| {
@@ -20408,7 +18886,6 @@ async fn sidebar_tabs_omit_active_time_for_terminals_empty_chats_and_resets(
 
     let after_new_time_selector: &'static str =
         Box::leak(format!("chat-row-time:{}", after_new_id.as_str()).into_boxed_str());
-
     assert!(
         visual_cx.debug_bounds(after_new_time_selector).is_none(),
         "/new must hide the active timestamp on the reset chat tab"
@@ -20421,9 +18898,7 @@ async fn clicking_composer_send_and_stop_buttons_preserve_focus_and_sibling_cach
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
@@ -20432,44 +18907,36 @@ async fn clicking_composer_send_and_stop_buttons_preserve_focus_and_sibling_cach
         let ws = store
             .add_workspace("/tmp/click-repo".to_string(), Some("Click".to_string()), cx)
             .expect("add workspace");
-
         store
             .create_chat(Some(ws.id), None, Some("Click Chat".to_string()), cx)
             .expect("create chat")
     });
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     let input_focus = composer.read_with(visual_cx, |c, cx| c.input_focus_handle(cx));
 
     visual_cx.update(|window, cx| {
         window.focus(&input_focus, cx);
-
         composer.update(cx, |composer, cx| {
             composer.set_draft_text("Hello click", window, cx);
         });
     });
 
     visual_cx.run_until_parked();
-
     let send_bounds = visual_cx
         .debug_bounds("composer-send-btn")
         .expect("composer-send-btn rendered");
-
     visual_cx.simulate_mouse_move(send_bounds.center(), None, Modifiers::none());
     visual_cx.run_until_parked();
-
     let is_input_focused =
         |vcx: &mut VisualTestContext| vcx.update(|window, _| input_focus.is_focused(window));
 
     let read_counts = |vcx: &mut VisualTestContext| {
         view.read_with(vcx, |v, cx| {
             let ws_view = v.workspace_view().read(cx);
-
             let chat_view = ws_view
                 .active_chat_view()
                 .expect("active chat pane mounted");
@@ -20485,9 +18952,7 @@ async fn clicking_composer_send_and_stop_buttons_preserve_focus_and_sibling_cach
     };
 
     assert!(is_input_focused(visual_cx));
-
     let (topbar_0, sidebar_0, chat_0, composer_0, status_0) = read_counts(visual_cx);
-
     visual_cx.simulate_mouse_down(send_bounds.center(), MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
 
@@ -20579,16 +19044,12 @@ async fn clicking_composer_send_and_stop_buttons_preserve_focus_and_sibling_cach
     });
 
     visual_cx.run_until_parked();
-
     let stop_bounds = visual_cx
         .debug_bounds("composer-stop-btn")
         .expect("composer-stop-btn rendered");
-
     visual_cx.simulate_mouse_move(stop_bounds.center(), None, Modifiers::none());
     visual_cx.run_until_parked();
-
     let (topbar_s0, sidebar_s0, chat_s0, composer_s0, status_s0) = read_counts(visual_cx);
-
     visual_cx.simulate_mouse_down(stop_bounds.center(), MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
 
@@ -20654,9 +19115,7 @@ async fn sidebar_workspace_collapse_animates_smoothly_and_isolates_sibling_panes
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
@@ -20692,25 +19151,19 @@ async fn sidebar_workspace_collapse_animates_smoothly_and_isolates_sibling_panes
     });
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     let input_focus = composer.read_with(visual_cx, |c, cx| c.input_focus_handle(cx));
-
     visual_cx.update(|window, cx| {
         window.focus(&input_focus, cx);
     });
-
     visual_cx.run_until_parked();
 
     let header_sel: &'static str =
         Box::leak(format!("ws-header:{}", ws.id.as_str()).into_boxed_str());
-
     let reveal_sel: &'static str =
         Box::leak(format!("ws-body-reveal:{}", ws.id.as_str()).into_boxed_str());
-
     let header_bounds = visual_cx
         .debug_bounds(header_sel)
         .expect("workspace header rendered");
@@ -20727,14 +19180,12 @@ async fn sidebar_workspace_collapse_animates_smoothly_and_isolates_sibling_panes
         open_height > 50.0,
         "expanded workspace body should hold two chat rows, got {open_height}"
     );
-
     visual_cx.simulate_mouse_move(header_bounds.center(), None, Modifiers::none());
     visual_cx.run_until_parked();
 
     let read_sibling_counts = |vcx: &mut VisualTestContext| {
         view.read_with(vcx, |v, cx| {
             let ws_view = v.workspace_view().read(cx);
-
             let chat_view = ws_view
                 .active_chat_view()
                 .expect("active chat pane mounted");
@@ -20747,7 +19198,6 @@ async fn sidebar_workspace_collapse_animates_smoothly_and_isolates_sibling_panes
             )
         })
     };
-
     let siblings_before = read_sibling_counts(visual_cx);
 
     visual_cx.simulate_click(header_bounds.center(), Modifiers::none());
@@ -20765,9 +19215,7 @@ async fn sidebar_workspace_collapse_animates_smoothly_and_isolates_sibling_panes
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(45));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     let mid_collapse_height = f32::from(
@@ -20787,9 +19235,7 @@ async fn sidebar_workspace_collapse_animates_smoothly_and_isolates_sibling_panes
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(35));
-
         let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
     }
 
@@ -20807,15 +19253,11 @@ async fn sidebar_workspace_collapse_animates_smoothly_and_isolates_sibling_panes
     store.update(visual_cx, |store, cx| {
         store.toggle_workspace_collapsed(&ws.id, cx);
     });
-
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(45));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     let mid_expand_height = f32::from(
@@ -20835,9 +19277,7 @@ async fn sidebar_workspace_collapse_animates_smoothly_and_isolates_sibling_panes
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(35));
-
         let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
     }
 
@@ -20856,13 +19296,10 @@ async fn sidebar_workspace_collapse_animates_smoothly_and_isolates_sibling_panes
 
     // Under reduce_motion, collapse unmounts immediately without waiting for exit timers.
     visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
-
     store.update(visual_cx, |store, cx| {
         store.toggle_workspace_collapsed(&ws.id, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds(reveal_sel).is_none(),
         "reduce_motion collapse must unmount immediately"
@@ -20873,9 +19310,7 @@ async fn sidebar_workspace_collapse_animates_smoothly_and_isolates_sibling_panes
 async fn terminal_settings_profiles_scroll_does_not_scroll_outer_dialog(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
@@ -20904,28 +19339,21 @@ async fn terminal_settings_profiles_scroll_does_not_scroll_outer_dialog(cx: &mut
     store.update(visual_cx, |store, cx| {
         store.set_detected_terminal_profiles(profiles, cx);
     });
-
     overlays.update(visual_cx, |o, cx| o.open_settings(cx));
-
     settings_dialog.update(visual_cx, |dialog, cx| {
         dialog.set_section_for_test(SettingsSection::Terminal, cx);
     });
-
     visual_cx.run_until_parked();
 
     let terminal_panel =
         settings_dialog.read_with(visual_cx, |d, _| d.terminal_panel_for_test().clone());
-
     let rail_bounds = visual_cx
         .debug_bounds("terminal-profiles-rail-scroll")
         .expect("terminal-profiles-rail-scroll rendered");
-
     let outer_max = settings_dialog.read_with(visual_cx, |d, _| d.scroll_max_y_for_test());
     let rail_max = terminal_panel.read_with(visual_cx, |p, _| p.rail_scroll_max_y_for_test());
-
     assert!(outer_max > 0.0, "outer settings scroll must overflow");
     assert!(rail_max > 0.0, "profiles rail must overflow");
-
     let scroll_point = point(rail_bounds.center().x, rail_bounds.top() + px(24.0));
 
     let wheel_down = |vcx: &mut VisualTestContext, dy: f32| {
@@ -20942,12 +19370,9 @@ async fn terminal_settings_profiles_scroll_does_not_scroll_outer_dialog(cx: &mut
 
     // Scrolling inside the Profiles rail must scroll only the inner rail, not the outer dialog.
     wheel_down(visual_cx, -40.0);
-
     let rail_offset_1 =
         terminal_panel.read_with(visual_cx, |p, _| p.rail_scroll_offset_y_for_test());
-
     let outer_offset_1 = settings_dialog.read_with(visual_cx, |d, _| d.scroll_offset_y_for_test());
-
     assert!(
         rail_offset_1 < -1.0,
         "profiles rail should scroll down, got {rail_offset_1}"
@@ -20959,20 +19384,16 @@ async fn terminal_settings_profiles_scroll_does_not_scroll_outer_dialog(cx: &mut
 
     // Reaching the bottom of the Profiles rail still consumes that delta; the next scroll chains.
     wheel_down(visual_cx, -(rail_max + 200.0));
-
     let outer_offset_at_edge =
         settings_dialog.read_with(visual_cx, |d, _| d.scroll_offset_y_for_test());
-
     assert!(
         outer_offset_at_edge.abs() < 0.5,
         "outer dialog must remain still on the wheel event that reaches the rail boundary"
     );
 
     wheel_down(visual_cx, -40.0);
-
     let outer_offset_after_chain =
         settings_dialog.read_with(visual_cx, |d, _| d.scroll_offset_y_for_test());
-
     assert!(
         outer_offset_after_chain < -1.0,
         "outer settings dialog should scroll once profiles rail is already at bottom, got {outer_offset_after_chain}"
@@ -20983,14 +19404,11 @@ async fn terminal_settings_profiles_scroll_does_not_scroll_outer_dialog(cx: &mut
 async fn sidebar_add_workspace_button_fades_in_and_out_on_header_hover(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
     let sidebar = view.read_with(visual_cx, |v, _| v.sidebar().clone());
-
     let header_bounds = visual_cx
         .debug_bounds("sidebar-workspaces-header")
         .expect("workspaces section header rendered");
@@ -21009,7 +19427,6 @@ async fn sidebar_add_workspace_button_fades_in_and_out_on_header_hover(cx: &mut 
     // Hovering the header mounts the button and drives a fade-in spring animation.
     visual_cx.simulate_mouse_move(header_bounds.center(), None, Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds("sidebar-add-workspace").is_some(),
         "hovering Workspaces header must reveal the add workspace button"
@@ -21018,11 +19435,8 @@ async fn sidebar_add_workspace_button_fades_in_and_out_on_header_hover(cx: &mut 
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(32));
-
     let fade_in_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(
         fade_in_frames > 0,
         "hovering Workspaces header must animate the add workspace button fade-in"
@@ -21031,9 +19445,7 @@ async fn sidebar_add_workspace_button_fades_in_and_out_on_header_hover(cx: &mut 
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(500));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -21045,15 +19457,12 @@ async fn sidebar_add_workspace_button_fades_in_and_out_on_header_hover(cx: &mut 
     // Leaving the header keeps the button mounted while fading out, then unmounts cleanly.
     visual_cx.simulate_mouse_move(point(px(640.0), px(280.0)), None, Modifiers::none());
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(32));
 
     let fade_out_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(
         fade_out_frames > 0,
         "leaving Workspaces header must animate the add workspace button fade-out"
@@ -21066,9 +19475,7 @@ async fn sidebar_add_workspace_button_fades_in_and_out_on_header_hover(cx: &mut 
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(500));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -21084,15 +19491,11 @@ async fn sidebar_add_workspace_button_fades_in_and_out_on_header_hover(cx: &mut 
     // MouseExitEvent while hovering the header also fades the button out cleanly.
     visual_cx.simulate_mouse_move(header_bounds.center(), None, Modifiers::none());
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(500));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     let add_btn_bounds = visual_cx
         .debug_bounds("sidebar-add-workspace")
         .expect("add workspace button visible while hovered");
@@ -21100,7 +19503,6 @@ async fn sidebar_add_workspace_button_fades_in_and_out_on_header_hover(cx: &mut 
     // Moving directly onto the `+` button keeps it visible and clickable.
     visual_cx.simulate_mouse_move(add_btn_bounds.center(), None, Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds("sidebar-add-workspace").is_some(),
         "hovering directly over add workspace button must keep it visible"
@@ -21108,33 +19510,24 @@ async fn sidebar_add_workspace_button_fades_in_and_out_on_header_hover(cx: &mut 
 
     visual_cx.simulate_click(add_btn_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         overlays.read_with(visual_cx, |o, _| o.is_add_workspace_open()),
         "clicking hovered add workspace button must open Add Workspace dialog"
     );
-
     overlays.update(visual_cx, |o, cx| o.dismiss_dialogs(cx));
-
     visual_cx
         .background_executor
         .advance_clock(OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(50));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     visual_cx.simulate_mouse_move(header_bounds.center(), None, Modifiers::none());
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(500));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("sidebar-add-workspace").is_some());
 
     visual_cx.simulate_event(MouseExitEvent {
@@ -21144,7 +19537,6 @@ async fn sidebar_add_workspace_button_fades_in_and_out_on_header_hover(cx: &mut 
     });
 
     visual_cx.run_until_parked();
-
     assert!(
         !sidebar.read_with(visual_cx, |s, cx| s.is_workspaces_header_hovered(cx)),
         "MouseExitEvent must clear workspaces_header_hovered"
@@ -21153,11 +19545,8 @@ async fn sidebar_add_workspace_button_fades_in_and_out_on_header_hover(cx: &mut 
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(500));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds("sidebar-add-workspace").is_none(),
         "window mouse exit must clear Workspaces header hover and hide add workspace button"
@@ -21166,7 +19555,6 @@ async fn sidebar_add_workspace_button_fades_in_and_out_on_header_hover(cx: &mut 
     // Re-entering directly onto the header after MouseExitEvent reveals the button again.
     visual_cx.simulate_mouse_move(header_bounds.center(), None, Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds("sidebar-add-workspace").is_some(),
         "re-entering directly onto Workspaces header after MouseExitEvent must reveal add workspace button"
@@ -21174,15 +19562,11 @@ async fn sidebar_add_workspace_button_fades_in_and_out_on_header_hover(cx: &mut 
 
     visual_cx.simulate_mouse_move(point(px(640.0), px(280.0)), None, Modifiers::none());
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(500));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("sidebar-add-workspace").is_none());
 
     // Under reduce_motion, hovering and unhovering snap immediately with zero animation frames.
@@ -21190,7 +19574,6 @@ async fn sidebar_add_workspace_button_fades_in_and_out_on_header_hover(cx: &mut 
 
     visual_cx.simulate_mouse_move(header_bounds.center(), None, Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("sidebar-add-workspace").is_some());
     assert_eq!(
         visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
@@ -21200,7 +19583,6 @@ async fn sidebar_add_workspace_button_fades_in_and_out_on_header_hover(cx: &mut 
 
     visual_cx.simulate_mouse_move(point(px(640.0), px(280.0)), None, Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds("sidebar-add-workspace").is_none(),
         "reduce_motion must snap add workspace button fade-out immediately"
@@ -21221,20 +19603,14 @@ async fn remote_settings_pair_ios_button_stays_within_card_bounds(cx: &mut TestA
 
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
-
     let (overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
         (v.overlays().clone(), v.settings_dialog().clone())
     });
-
     overlays.update(visual_cx, |o, cx| o.open_settings(cx));
-
     let remote_panel = settings_dialog.update(visual_cx, |dialog, cx| {
         dialog.set_section_for_test(SettingsSection::Remote, cx);
-
         dialog.remote_panel_for_test().clone()
     });
 
@@ -21269,15 +19645,12 @@ async fn remote_settings_pair_ios_button_stays_within_card_bounds(cx: &mut TestA
     });
 
     visual_cx.run_until_parked();
-
     let modal_bounds = visual_cx
         .debug_bounds("modal-card:settings-modal")
         .expect("settings modal card bounds");
-
     let row_bounds = visual_cx
         .debug_bounds("remote-pair-idle-row")
         .expect("remote-pair-idle-row bounds");
-
     let button_bounds = visual_cx
         .debug_bounds("remote-show-qr-slot")
         .expect("remote-show-qr-slot bounds");
@@ -21305,20 +19678,15 @@ async fn remote_settings_pair_ios_button_stays_within_card_bounds(cx: &mut TestA
 #[gpui::test]
 async fn onboarding_fresh_vs_existing_user_hydration(cx: &mut TestAppContext) {
     let fresh_dir = TempDir::new().expect("fresh temp dir");
-
     let fresh_bridge =
         AppRuntime::open_in_memory(fresh_dir.path()).expect("open fresh in-memory bridge");
-
     init_test_app(cx);
-
     let (fresh_view, fresh_visual_cx) = cx.add_window_view(|window, cx| {
         MainView::new_with_bridge(Instant::now(), fresh_bridge, window, cx)
     });
-
     fresh_visual_cx.run_until_parked();
 
     let fresh_store = fresh_view.read_with(fresh_visual_cx, |v, _| v.state().clone());
-
     assert!(!fresh_store.read_with(fresh_visual_cx, |s, _| s.onboarding_completed()));
     assert!(fresh_store.read_with(fresh_visual_cx, |s, _| {
         s.should_show_onboarding_on_startup()
@@ -21326,10 +19694,8 @@ async fn onboarding_fresh_vs_existing_user_hydration(cx: &mut TestAppContext) {
 
     // Pre-populate a workspace before hydrating to simulate an existing user upgrading.
     let existing_dir = TempDir::new().expect("existing temp dir");
-
     let existing_bridge =
         AppRuntime::open_at(existing_dir.path().to_path_buf()).expect("open existing bridge");
-
     let ws_root = TempDir::new().expect("ws root");
 
     existing_bridge.upsert_workspace(&WorkspaceConfig {
@@ -21348,18 +19714,13 @@ async fn onboarding_fresh_vs_existing_user_hydration(cx: &mut TestAppContext) {
     });
 
     existing_bridge.flush_db().await;
-
     let existing_bridge =
         AppRuntime::open_at(existing_dir.path().to_path_buf()).expect("reopen seeded bridge");
-
     let (existing_view, existing_visual_cx) = cx.add_window_view(|window, cx| {
         MainView::new_with_bridge(Instant::now(), existing_bridge.clone(), window, cx)
     });
-
     existing_visual_cx.run_until_parked();
-
     let existing_store = existing_view.read_with(existing_visual_cx, |v, _| v.state().clone());
-
     assert!(existing_store.read_with(existing_visual_cx, |s, _| s.onboarding_completed()));
     assert!(!existing_store.read_with(existing_visual_cx, |s, _| {
         s.should_show_onboarding_on_startup()
@@ -21441,7 +19802,6 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
 
     let temp_dir = TempDir::new().expect("temp data dir");
     let factory: Arc<dyn AgentClientFactory> = Arc::new(OnboardingDiscoveryFactory);
-
     let bridge = AppRuntime::open_in_memory_with_factory(temp_dir.path(), Some(factory))
         .expect("open in-memory bridge with onboarding factory");
 
@@ -21511,7 +19871,6 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
     ]));
 
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     let (store, overlays, onboarding) = view.read_with(visual_cx, |v, _| {
@@ -21527,13 +19886,10 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
         store.read_with(visual_cx, |s, _| s.runtime_ready())
     })
     .await;
-
     assert!(store.read_with(visual_cx, |s, _| s.runtime_ready()));
-
     overlays.update(visual_cx, |o, cx| {
         o.open_onboarding(super::onboarding_dialog::OnboardingMode::FirstLaunch, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -21587,7 +19943,6 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
     let step2_scroll = visual_cx
         .debug_bounds("onboarding-scroll-viewport")
         .expect("step 2 scroll viewport bounds");
-
     let step2_footer = visual_cx
         .debug_bounds("onboarding-footer")
         .expect("step 2 footer bounds");
@@ -21605,7 +19960,6 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
 
     for _ in 0..80 {
         visual_cx.run_until_parked();
-
         let claude_ready = store.read_with(visual_cx, |s, _| {
             !s.provider_models(&ProviderId::from("claude")).is_empty()
                 && !s.is_provider_models_refreshing(&ProviderId::from("claude"))
@@ -21638,7 +19992,6 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
                 sleep(Duration::from_millis(10)).await;
             })
         });
-
         let _ = wait.await;
     }
 
@@ -21647,7 +20000,6 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
         d.advance_to_harnesses_for_test(cx);
         d.commit_harnesses_and_advance_for_test(cx);
     });
-
     visual_cx.run_until_parked();
 
     // Verify Step 3 shows no model pre-warming UI, keeps the Add Workspace card fully visible,
@@ -21668,15 +20020,12 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
     });
 
     visual_cx.run_until_parked();
-
     let step3_scroll = visual_cx
         .debug_bounds("onboarding-scroll-viewport")
         .expect("step 3 scroll viewport bounds");
-
     let step3_footer = visual_cx
         .debug_bounds("onboarding-footer")
         .expect("step 3 footer bounds");
-
     let step3_ws_card = visual_cx
         .debug_bounds("onboarding-workspace-card")
         .expect("step 3 workspace card bounds");
@@ -21695,7 +20044,6 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
     );
 
     let _ = store.update(visual_cx, |s, cx| s.delete_workspace(&step3_ws_id, cx));
-
     visual_cx.run_until_parked();
 
     let (claude_enabled, antigravity_enabled, dsh_enabled, default_id, gemini_ids, claude_models) =
@@ -21734,7 +20082,6 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
 
     let gemini_models =
         store.read_with(visual_cx, |s, _| s.provider_models(&gemini_ids[0]).to_vec());
-
     assert_eq!(gemini_models.len(), 1);
     assert_eq!(gemini_models[0].slug, "gemini-2.5-pro");
 
@@ -21742,9 +20089,7 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
     let persisted_claude = bridge
         .provider_discovered_models(&ProviderId::from("claude"))
         .await;
-
     let persisted_gemini = bridge.provider_discovered_models(&gemini_ids[0]).await;
-
     assert_eq!(persisted_claude.len(), 2);
     assert_eq!(persisted_gemini.len(), 1);
 
@@ -21752,12 +20097,9 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
     onboarding.update(visual_cx, |d, cx| {
         d.finish_for_test(cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(store.read_with(visual_cx, |s, _| s.onboarding_completed()));
     assert!(!overlays.read_with(visual_cx, |o, _| o.is_onboarding_open()));
-
     let ws_dir = TempDir::new().expect("ws dir");
 
     let ws_id = store.update(visual_cx, |s, cx| {
@@ -21779,9 +20121,7 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
     assert!(store.read_with(visual_cx, |s, _| {
         s.workspaces().iter().any(|w| w.id == ws_id)
     }));
-
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
@@ -21804,11 +20144,8 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
 async fn onboarding_skip_marks_completed_and_composer_tracks_refreshing(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     bridge.set_onboarding_candidates_override(Some(Vec::new()));
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays, onboarding) = view.read_with(visual_cx, |v, _| {
@@ -21822,15 +20159,11 @@ async fn onboarding_skip_marks_completed_and_composer_tracks_refreshing(cx: &mut
     overlays.update(visual_cx, |o, cx| {
         o.open_onboarding(super::onboarding_dialog::OnboardingMode::FirstLaunch, cx);
     });
-
     visual_cx.run_until_parked();
-
     onboarding.update(visual_cx, |d, cx| {
         d.skip_for_test(cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(store.read_with(visual_cx, |s, _| s.onboarding_completed()));
     assert!(!overlays.read_with(visual_cx, |o, _| o.is_onboarding_open()));
 
@@ -21841,27 +20174,20 @@ async fn onboarding_skip_marks_completed_and_composer_tracks_refreshing(cx: &mut
         let ws = s
             .add_workspace(ws_dir.path().to_string_lossy().into_owned(), None, cx)
             .expect("add workspace");
-
         s.create_chat(Some(ws.id), Some(ProviderId::from("claude")), None, cx)
             .expect("create claude chat");
-
         s.set_provider_models_refreshing(ProviderId::from("claude"), true, cx);
     });
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     assert!(composer.read_with(visual_cx, |c, _| c.is_models_refreshing_for_test()));
-
     store.update(visual_cx, |s, cx| {
         s.set_provider_models_refreshing(ProviderId::from("claude"), false, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(!composer.read_with(visual_cx, |c, _| c.is_models_refreshing_for_test()));
 }
 
@@ -21870,7 +20196,6 @@ async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_cle
     cx: &mut TestAppContext,
 ) {
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
 
@@ -21886,22 +20211,17 @@ async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_cle
     overlays.update(visual_cx, |overlays, cx| {
         overlays.open_settings(cx);
     });
-
     let panel = settings_dialog.update(visual_cx, |dlg, cx| {
         dlg.set_section_for_test(SettingsSection::Providers, cx);
-
         dlg.providers_panel_for_test().clone()
     });
-
     visual_cx.run_until_parked();
 
     // Select Codex provider and configure Custom API endpoint + Custom API key.
     let codex_id = ProviderId::from("codex");
-
     panel.update(visual_cx, |panel, cx| {
         panel.select_provider_for_test(codex_id.clone(), cx);
     });
-
     visual_cx.run_until_parked();
 
     visual_cx.update(|window, cx| {
@@ -21952,7 +20272,6 @@ async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_cle
         .options
         .custom_api()
         .expect("custom_api persisted");
-
     assert!(
         saved_api.plaintext_key().is_none(),
         "plaintext custom API key must be redacted in client store"
@@ -21963,7 +20282,6 @@ async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_cle
     panel.update(visual_cx, |panel, cx| {
         panel.select_provider_for_test(codex_id.clone(), cx);
     });
-
     visual_cx.run_until_parked();
 
     visual_cx.update(|window, cx| {
@@ -21973,7 +20291,6 @@ async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_cle
     });
 
     visual_cx.run_until_parked();
-
     overlays.update(visual_cx, |overlays, cx| {
         overlays.dismiss_dialogs(cx);
     });
@@ -22026,7 +20343,6 @@ async fn provider_settings_protocol_override_persists_and_shows_fallback_warning
     use crate::app_state::ProviderModelNotice;
 
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
 
@@ -22043,21 +20359,16 @@ async fn provider_settings_protocol_override_persists_and_shows_fallback_warning
     overlays.update(visual_cx, |overlays, cx| {
         overlays.open_settings(cx);
     });
-
     let panel = settings_dialog.update(visual_cx, |dlg, cx| {
         dlg.set_section_for_test(SettingsSection::Providers, cx);
-
         dlg.providers_panel_for_test().clone()
     });
 
     visual_cx.run_until_parked();
-
     let codex_id = ProviderId::from("codex");
-
     panel.update(visual_cx, |panel, cx| {
         panel.select_provider_for_test(codex_id.clone(), cx);
     });
-
     visual_cx.run_until_parked();
 
     visual_cx.update(|window, cx| {
@@ -22122,7 +20433,6 @@ async fn provider_settings_protocol_override_persists_and_shows_fallback_warning
     store.update(visual_cx, |store, cx| {
         store.set_provider_model_notice(codex_id.clone(), None, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -22217,7 +20527,6 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
             _submission: PromptSubmission,
         ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
             let active_model = self.current_model.lock().clone();
-
             self.prompt_models.lock().push(active_model);
 
             Box::pin(async {
@@ -22245,13 +20554,11 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
             }
 
             let options = self.build_options();
-
             Box::pin(async move { Ok(options) })
         }
     }
 
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
 
@@ -22276,7 +20583,6 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
 
     let factory = fn_client_factory(move |request| {
         se.lock().push(request.env_overrides.clone());
-
         let (_tx, rx) = mpsc::unbounded_channel();
 
         let client: SharedAgentClient = Arc::new(LiveModelTrackingClient {
@@ -22289,10 +20595,8 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
 
         Ok((client, rx))
     });
-
     let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("open runtime with factory");
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     assert!(
@@ -22301,7 +20605,6 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
     );
 
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
@@ -22322,27 +20625,22 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
             )));
 
         let save_task = s.save_provider(codex, cx);
-
         let ws = s
             .add_workspace(project_dir.path().to_string_lossy().into_owned(), None, cx)
             .expect("add workspace");
-
         let chat = s
             .create_chat(Some(ws.id), Some(ProviderId::from("antigravity")), None, cx)
             .expect("create chat");
 
         (save_task, chat.chat_id)
     });
-
     save_codex_task.await.expect("save codex");
 
     visual_cx.run_until_parked();
-
     store.update(visual_cx, |s, cx| {
         s.switch_chat_provider(&chat_id, &ProviderId::from("codex"), cx)
             .expect("switch dormant chat to codex");
     });
-
     visual_cx.run_until_parked();
 
     // Send Turn 1 to start the Codex harness.
@@ -22383,9 +20681,7 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
     // Open the live model picker (>5 models -> search bar + scrollable list + effort footer)
     // and mouse-click `model-2`.
     click_debug(visual_cx, "composer-model-select");
-
     assert!(visual_cx.debug_bounds("composer-model-search").is_some());
-
     click_debug_no_park(visual_cx, "composer-model-opt:model-2");
 
     assert!(
@@ -22534,7 +20830,6 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
                         max_items: None,
                     },
                 ];
-
                 let questions = fold_optional_freeform_fields(raw_fields);
                 let (q_tx, q_rx) = oneshot::channel();
 
@@ -22554,7 +20849,6 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
                 });
 
                 let decision = q_rx.await.unwrap_or(QuestionDecision::Cancelled);
-
                 *answer_out.lock() = Some(decision);
 
                 Ok(PromptOutcome {
@@ -22566,7 +20860,6 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
     }
 
     init_test_app(cx);
-
     let dir = TempDir::new().expect("temp data dir");
     let answer_out: Arc<Mutex<Option<QuestionDecision>>> = Arc::new(Mutex::new(None));
     let answer_out_for_factory = Arc::clone(&answer_out);
@@ -22579,11 +20872,8 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
         })),
     )
     .expect("open in-memory bridge");
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
@@ -22603,16 +20893,13 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
     });
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("ask me", window, cx);
         composer.submit_current(window, cx);
     });
-
     wait_until(visual_cx, 100, 15, |visual_cx| {
         visual_cx.debug_bounds("question-prompt-card").is_some()
     })
@@ -22621,11 +20908,9 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
     let card_bounds = visual_cx
         .debug_bounds("question-prompt-card")
         .expect("question card bounds");
-
     let header_title_bounds = visual_cx
         .debug_bounds("question-header-title")
         .expect("question header title bounds");
-
     let header_right_bounds = visual_cx
         .debug_bounds("question-header-right")
         .expect("question header right bounds");
@@ -22633,15 +20918,12 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
     let opt_row_bounds = visual_cx
         .debug_bounds("question-opt:q1:all")
         .expect("option 1 row bounds");
-
     let opt_label_bounds = visual_cx
         .debug_bounds("question-opt-label:q1:all")
         .expect("option 1 label bounds");
-
     let opt_kbd_bounds = visual_cx
         .debug_bounds("question-opt-kbd:q1:all")
         .expect("option 1 kbd bounds");
-
     let other_box_bounds = visual_cx
         .debug_bounds("question-other-box")
         .expect("inline optional other box should render at bottom of choices");
@@ -22679,7 +20961,6 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
     visual_cx.simulate_input("自定义范围");
     visual_cx.simulate_keystrokes("enter");
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds("question-opt:q2:scale").is_some(),
         "Confirming Q1 must advance directly to Q2 (2 total steps, not 4)"
@@ -22688,27 +20969,21 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
     // Pick Q2 option 1 via shortcut key -> auto-submits the 2-question form.
     visual_cx.simulate_keystrokes("1");
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(240));
-
     visual_cx.run_until_parked();
-
     assert!(
         pump_until(visual_cx, |_| answer_out.lock().is_some()).await,
         "2-question form should submit after answering Q2"
     );
 
     let mut expected = BTreeMap::new();
-
     expected.insert(
         "q1_freeform".to_string(),
         Value::String("自定义范围".to_string()),
     );
-
     expected.insert("q2".to_string(), Value::String("scale".to_string()));
-
     assert_eq!(
         answer_out.lock().clone(),
         Some(QuestionDecision::Accepted { answers: expected })
@@ -22720,7 +20995,6 @@ async fn provider_env_editor_uses_preset_select_and_type_dropdown_after_checkbox
     cx: &mut TestAppContext,
 ) {
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
 
@@ -22736,21 +21010,16 @@ async fn provider_env_editor_uses_preset_select_and_type_dropdown_after_checkbox
     overlays.update(visual_cx, |overlays, cx| {
         overlays.open_settings(cx);
     });
-
     let panel = settings_dialog.update(visual_cx, |dlg, cx| {
         dlg.set_section_for_test(SettingsSection::Providers, cx);
-
         dlg.providers_panel_for_test().clone()
     });
 
     visual_cx.run_until_parked();
-
     let claude_id = ProviderId::from("claude");
-
     panel.update(visual_cx, |panel, cx| {
         panel.select_provider_for_test(claude_id.clone(), cx);
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -22773,13 +21042,9 @@ async fn provider_env_editor_uses_preset_select_and_type_dropdown_after_checkbox
         panel.select_env_preset_for_test(1, cx);
         panel.add_selected_env_preset_for_test(cx);
     });
-
     visual_cx.run_until_parked();
-
     let row_ids = panel.read_with(visual_cx, |panel, _| panel.provider_env_row_ids_for_test());
-
     assert_eq!(row_ids.len(), 1);
-
     let row_id = row_ids[0].clone();
 
     assert!(
@@ -22796,11 +21061,9 @@ async fn provider_env_editor_uses_preset_select_and_type_dropdown_after_checkbox
     let type_bounds = visual_cx
         .debug_bounds("env-type-row-0")
         .expect("type select bounds");
-
     let name_bounds = visual_cx
         .debug_bounds("env-name-row-0")
         .expect("name input bounds");
-
     assert!(
         checkbox_bounds.right() <= type_bounds.left() && type_bounds.right() <= name_bounds.left(),
         "Type dropdown must sit between the left checkbox and name input (cb={checkbox_bounds:?}, type={type_bounds:?}, name={name_bounds:?})"
@@ -22838,7 +21101,6 @@ async fn provider_env_editor_uses_preset_select_and_type_dropdown_after_checkbox
             .env
             .clone()
     });
-
     assert_eq!(env_after_unset.len(), 1);
     assert_eq!(env_after_unset[0].name, "ANTHROPIC_AUTH_TOKEN");
     assert_eq!(env_after_unset[0].unset, Some(true));
@@ -22874,7 +21136,6 @@ async fn provider_env_editor_uses_preset_select_and_type_dropdown_after_checkbox
             .env
             .clone()
     });
-
     assert_eq!(env_after_set.len(), 1);
     assert_eq!(env_after_set[0].unset, None);
 }
@@ -22899,7 +21160,6 @@ async fn proceed_artifact_submits_prompt_without_reentrant_panic_or_clearing_dra
 
             Box::pin(async move {
                 sent_prompts.lock().push(submission.text.clone());
-
                 let _ = events_tx.send(ClientEvent::AssistantTextDelta {
                     delta: format!("Proceeding: {}", submission.text),
                 });
@@ -22918,17 +21178,13 @@ async fn proceed_artifact_submits_prompt_without_reentrant_panic_or_clearing_dra
     let ws_dir = TempDir::new().expect("ws dir");
     let sent_prompts = Arc::new(Mutex::new(Vec::new()));
     let sent_prompts_for_factory = Arc::clone(&sent_prompts);
-
     let factory = simple_client_factory(move |events_tx| ProceedArtifactClient {
         events_tx,
         sent_prompts: Arc::clone(&sent_prompts_for_factory),
     });
-
     let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
@@ -22956,7 +21212,6 @@ async fn proceed_artifact_submits_prompt_without_reentrant_panic_or_clearing_dra
 
     let (chat_view, composer) = view.read_with(visual_cx, |v, cx| {
         let ws_view = v.workspace_view().read(cx);
-
         (
             ws_view.active_chat_view().expect("active chat view"),
             ws_view.composer_view().clone(),
@@ -22966,7 +21221,6 @@ async fn proceed_artifact_submits_prompt_without_reentrant_panic_or_clearing_dra
     composer.update_in(visual_cx, |c, window, cx| {
         c.set_draft_text("Unsent follow-up notes", window, cx);
     });
-
     visual_cx.run_until_parked();
 
     chat_view.update(visual_cx, |_pane, cx| {
@@ -23000,9 +21254,7 @@ async fn sidebar_pin_workspaces_and_chats_partition_reorder_close_all_and_archiv
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
@@ -23010,11 +21262,9 @@ async fn sidebar_pin_workspaces_and_chats_partition_reorder_close_all_and_archiv
         let ws_1 = store
             .add_workspace("/tmp/nmd-pin-1".to_string(), Some("Alpha".to_string()), cx)
             .expect("add ws_1");
-
         let ws_2 = store
             .add_workspace("/tmp/nmd-pin-2".to_string(), Some("Beta".to_string()), cx)
             .expect("add ws_2");
-
         let ws_3 = store
             .add_workspace("/tmp/nmd-pin-3".to_string(), Some("Gamma".to_string()), cx)
             .expect("add ws_3");
@@ -23022,11 +21272,9 @@ async fn sidebar_pin_workspaces_and_chats_partition_reorder_close_all_and_archiv
         let chat_1 = store
             .create_chat(Some(ws_1.id.clone()), None, Some("One".to_string()), cx)
             .expect("chat_1");
-
         let chat_2 = store
             .create_chat(Some(ws_1.id.clone()), None, Some("Two".to_string()), cx)
             .expect("chat_2");
-
         let chat_3 = store
             .create_chat(Some(ws_1.id.clone()), None, Some("Three".to_string()), cx)
             .expect("chat_3");
@@ -23039,11 +21287,9 @@ async fn sidebar_pin_workspaces_and_chats_partition_reorder_close_all_and_archiv
     // 1. Pin ws_3 via workspace context menu and confirm it moves to the top with a pin icon.
     let ws3_selector: &'static str =
         Box::leak(format!("ws-header:{}", ws_3.id.as_str()).into_boxed_str());
-
     let ws3_bounds = visual_cx
         .debug_bounds(ws3_selector)
         .expect("ws_3 header bounds");
-
     visual_cx.simulate_mouse_down(ws3_bounds.center(), MouseButton::Right, Modifiers::none());
     visual_cx.simulate_mouse_up(ws3_bounds.center(), MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
@@ -23051,14 +21297,11 @@ async fn sidebar_pin_workspaces_and_chats_partition_reorder_close_all_and_archiv
     let ws_pin_btn = visual_cx
         .debug_bounds("sidebar-ws-menu-pin")
         .expect("workspace pin menu item");
-
     visual_cx.simulate_mouse_down(ws_pin_btn.center(), MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_up(ws_pin_btn.center(), MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
-
     let ws3_pin_selector: &'static str =
         Box::leak(format!("ws-pin-badge:{}", ws_3.id.as_str()).into_boxed_str());
-
     assert!(
         visual_cx.debug_bounds(ws3_pin_selector).is_some(),
         "pinned workspace should display a pin icon"
@@ -23067,23 +21310,17 @@ async fn sidebar_pin_workspaces_and_chats_partition_reorder_close_all_and_archiv
     // Pin ws_2 as well, then verify intra-partition reorder works while cross-partition is ignored.
     store.update(visual_cx, |store, cx| {
         assert!(store.set_workspace_pinned(&ws_2.id, true, cx).unwrap());
-
         let ids: Vec<WorkspaceId> = store.workspaces().iter().map(|w| w.id.clone()).collect();
-
         assert_eq!(ids, vec![ws_3.id.clone(), ws_2.id.clone(), ws_1.id.clone()]);
 
         // Reordering pinned ws_2 ahead of pinned ws_3 succeeds.
         store.reorder_workspace(&ws_2.id, &ws_3.id, cx).unwrap();
-
         let ids: Vec<WorkspaceId> = store.workspaces().iter().map(|w| w.id.clone()).collect();
-
         assert_eq!(ids, vec![ws_2.id.clone(), ws_3.id.clone(), ws_1.id.clone()]);
 
         // Attempting to drag unpinned ws_1 into pinned ws_2 is rejected.
         store.reorder_workspace(&ws_1.id, &ws_2.id, cx).unwrap();
-
         let ids: Vec<WorkspaceId> = store.workspaces().iter().map(|w| w.id.clone()).collect();
-
         assert_eq!(ids, vec![ws_2.id.clone(), ws_3.id.clone(), ws_1.id.clone()]);
     });
 
@@ -23092,11 +21329,9 @@ async fn sidebar_pin_workspaces_and_chats_partition_reorder_close_all_and_archiv
     // 2. Pin chat_1 via chat context menu, verify badge & ordering, and ensure new chats stay below pinned chats.
     let chat1_selector: &'static str =
         Box::leak(format!("chat-row:{}", chat_1.chat_id.as_str()).into_boxed_str());
-
     let chat1_bounds = visual_cx
         .debug_bounds(chat1_selector)
         .expect("chat_1 row bounds");
-
     visual_cx.simulate_mouse_down(chat1_bounds.center(), MouseButton::Right, Modifiers::none());
     visual_cx.simulate_mouse_up(chat1_bounds.center(), MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
@@ -23104,14 +21339,11 @@ async fn sidebar_pin_workspaces_and_chats_partition_reorder_close_all_and_archiv
     let chat_pin_btn = visual_cx
         .debug_bounds("sidebar-chat-menu-pin")
         .expect("chat pin menu item");
-
     visual_cx.simulate_mouse_down(chat_pin_btn.center(), MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_up(chat_pin_btn.center(), MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
-
     let chat1_pin_selector: &'static str =
         Box::leak(format!("chat-row-pin:{}", chat_1.chat_id.as_str()).into_boxed_str());
-
     assert!(
         visual_cx.debug_bounds(chat1_pin_selector).is_some(),
         "pinned chat should display a pin icon"
@@ -23130,7 +21362,6 @@ async fn sidebar_pin_workspaces_and_chats_partition_reorder_close_all_and_archiv
         let chat_4 = store
             .create_chat(Some(ws_1.id.clone()), None, Some("Four".to_string()), cx)
             .expect("chat_4");
-
         store.ensure_chat_persisted(&chat_1.chat_id);
         store.ensure_chat_persisted(&chat_2.chat_id);
         store.ensure_chat_persisted(&chat_3.chat_id);
@@ -23170,7 +21401,6 @@ async fn sidebar_pin_workspaces_and_chats_partition_reorder_close_all_and_archiv
         use gpui::AppContext as _;
 
         let appearance = window.appearance();
-
         cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, appearance, cx))
     });
 
@@ -23211,12 +21441,10 @@ async fn sidebar_pin_workspaces_and_chats_partition_reorder_close_all_and_archiv
     // 4. Close All Tabs silently skips pinned chats and only closes unpinned chats.
     let closed_count = store.update(visual_cx, |store, cx| {
         assert_eq!(store.closable_tab_count_in_workspace(&ws_1.id), 2);
-
         store
             .close_workspace_tabs(&ws_1.id, cx)
             .expect("close workspace tabs")
     });
-
     assert_eq!(closed_count, 2);
 
     store.read_with(visual_cx, |store, _| {
@@ -23244,9 +21472,7 @@ async fn sidebar_pin_workspaces_and_chats_partition_reorder_close_all_and_archiv
     let reopen_task = store.update(visual_cx, |store, cx| {
         store.reopen_chat_from_history(&chat_2.chat_id, cx)
     });
-
     let reopened = reopen_task.await.expect("reopen archived chat");
-
     assert!(
         !reopened.pinned,
         "archived chat must be unpinned on archive"
@@ -23259,7 +21485,6 @@ async fn desktop_consensus_shortcuts_zoom_tabs_focus_model_picker_archive_and_st
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
 
     // 1. Default shortcuts must have zero conflicts on macOS, Windows, and Linux.
@@ -23291,7 +21516,6 @@ async fn desktop_consensus_shortcuts_zoom_tabs_focus_model_picker_archive_and_st
         let chat_1 = store
             .create_chat(Some(ws.id.clone()), None, Some("First".to_string()), cx)
             .expect("chat_1");
-
         let chat_2 = store
             .create_chat(Some(ws.id.clone()), None, Some("Second".to_string()), cx)
             .expect("chat_2");
@@ -23303,11 +21527,9 @@ async fn desktop_consensus_shortcuts_zoom_tabs_focus_model_picker_archive_and_st
 
     // Focus the MainView root (outside composer input).
     let root_focus = view.read_with(visual_cx, |main_view, cx| main_view.focus_handle(cx));
-
     visual_cx.update(|window, cx| {
         window.focus(&root_focus, cx);
     });
-
     visual_cx.run_until_parked();
 
     let mod_prefix = if visual_cx.update(|_, cx| cx.platform_info().os == OperatingSystem::Mac) {
@@ -23333,10 +21555,8 @@ async fn desktop_consensus_shortcuts_zoom_tabs_focus_model_picker_archive_and_st
             s.preferences().transcript_font_size,
         )
     });
-
     assert_eq!(after_in_chat, init_chat_fs + 1.0);
     assert_eq!(after_in_tx, init_tx_fs + 1.0);
-
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}--"));
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}--"));
     visual_cx.run_until_parked();
@@ -23347,10 +21567,8 @@ async fn desktop_consensus_shortcuts_zoom_tabs_focus_model_picker_archive_and_st
             s.preferences().transcript_font_size,
         )
     });
-
     assert_eq!(after_out_chat, init_chat_fs - 1.0);
     assert_eq!(after_out_tx, init_tx_fs - 1.0);
-
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}-0"));
     visual_cx.run_until_parked();
 
@@ -23360,7 +21578,6 @@ async fn desktop_consensus_shortcuts_zoom_tabs_focus_model_picker_archive_and_st
             s.preferences().transcript_font_size,
         )
     });
-
     assert_eq!(after_reset_chat, init_chat_fs);
     assert_eq!(after_reset_tx, init_tx_fs);
 
@@ -23369,10 +21586,8 @@ async fn desktop_consensus_shortcuts_zoom_tabs_focus_model_picker_archive_and_st
         store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
         Some(chat_2.chat_id.clone())
     );
-
     visual_cx.simulate_keystrokes("ctrl-tab");
     visual_cx.run_until_parked();
-
     assert_eq!(
         store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
         Some(chat_1.chat_id.clone())
@@ -23380,7 +21595,6 @@ async fn desktop_consensus_shortcuts_zoom_tabs_focus_model_picker_archive_and_st
 
     visual_cx.simulate_keystrokes("ctrl-shift-tab");
     visual_cx.run_until_parked();
-
     assert_eq!(
         store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
         Some(chat_2.chat_id.clone())
@@ -23390,18 +21604,14 @@ async fn desktop_consensus_shortcuts_zoom_tabs_focus_model_picker_archive_and_st
     visual_cx.update(|window, cx| {
         window.focus(&root_focus, cx);
     });
-
     visual_cx.run_until_parked();
-
     let composer_focus = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_focus_handle(cx)
     });
-
     assert!(!visual_cx.update(|window, _| composer_focus.is_focused(window)));
 
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}-l"));
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.update(|window, _| composer_focus.is_focused(window)),
         "secondary-l must focus the composer input"
@@ -23441,12 +21651,9 @@ async fn desktop_consensus_shortcuts_zoom_tabs_focus_model_picker_archive_and_st
     });
 
     visual_cx.run_until_parked();
-
     assert!(!composer.read_with(visual_cx, |c, cx| c.is_model_dropdown_open_for_test(cx)));
-
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}-shift-m"));
     visual_cx.run_until_parked();
-
     assert!(
         composer.read_with(visual_cx, |c, cx| c.is_model_dropdown_open_for_test(cx)),
         "secondary-shift-m must open the model picker"
@@ -23454,7 +21661,6 @@ async fn desktop_consensus_shortcuts_zoom_tabs_focus_model_picker_archive_and_st
 
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}-shift-m"));
     visual_cx.run_until_parked();
-
     assert!(
         !composer.read_with(visual_cx, |c, cx| c.is_model_dropdown_open_for_test(cx)),
         "pressing secondary-shift-m again must close the model picker"
@@ -23464,7 +21670,6 @@ async fn desktop_consensus_shortcuts_zoom_tabs_focus_model_picker_archive_and_st
     visual_cx.update(|window, cx| {
         window.focus(&root_focus, cx);
     });
-
     visual_cx.run_until_parked();
 
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}-f"));
@@ -23475,18 +21680,14 @@ async fn desktop_consensus_shortcuts_zoom_tabs_focus_model_picker_archive_and_st
             v.workspace_view().read(cx).active_chat_view_for_test()
         })
         .expect("active chat pane");
-
     assert!(chat_pane.read_with(visual_cx, |p, _| p.is_find_open()));
-
     visual_cx.update(|window, cx| {
         window.focus(&root_focus, cx);
     });
-
     visual_cx.run_until_parked();
 
     visual_cx.simulate_keystrokes("escape");
     visual_cx.run_until_parked();
-
     assert!(
         !chat_pane.read_with(visual_cx, |p, _| p.is_find_open()),
         "global Escape should close an open FindBar first"
@@ -23514,7 +21715,6 @@ async fn desktop_consensus_shortcuts_zoom_tabs_focus_model_picker_archive_and_st
     store.update(visual_cx, |store, cx| {
         store.sync_chat_updated_at(&chat_2.chat_id, now_ms(), cx);
     });
-
     visual_cx.run_until_parked();
 
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}-shift-a"));
@@ -23527,7 +21727,6 @@ async fn desktop_consensus_shortcuts_zoom_tabs_focus_model_picker_archive_and_st
             .filter(|c| c.workspace_id == ws.id)
             .map(|c| c.chat_id.clone())
             .collect();
-
         assert_eq!(remaining, vec![chat_1.chat_id.clone()]);
     });
 }
@@ -23538,13 +21737,9 @@ async fn right_sidebar_toggle_btw_side_tabs_hide_reopen_delete_and_zero_sidebar_
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let (ws, main_chat) = store.update(visual_cx, |store, cx| {
@@ -23568,10 +21763,8 @@ async fn right_sidebar_toggle_btw_side_tabs_hide_reopen_delete_and_zero_sidebar_
     });
 
     visual_cx.run_until_parked();
-
     let sidebar = view.read_with(visual_cx, |v, _| v.sidebar().clone());
     let topbar = view.read_with(visual_cx, |v, _| v.topbar().clone());
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
@@ -23579,7 +21772,6 @@ async fn right_sidebar_toggle_btw_side_tabs_hide_reopen_delete_and_zero_sidebar_
     // 1. Topbar toggle button opens the right sidebar without redrawing SidebarView.
     let data_rev_before = store.read_with(visual_cx, |s, _| s.data_revision());
     let sidebar_renders_before = sidebar.read_with(visual_cx, |s, _| s.render_count());
-
     assert!(
         visual_cx.debug_bounds("right-sidebar-pane").is_none(),
         "right sidebar should start closed"
@@ -23588,7 +21780,6 @@ async fn right_sidebar_toggle_btw_side_tabs_hide_reopen_delete_and_zero_sidebar_
     let toggle_bounds = visual_cx
         .debug_bounds("topbar-toggle-right-sidebar")
         .expect("topbar right-sidebar toggle button must be visible");
-
     visual_cx.simulate_click(toggle_bounds.center(), Modifiers::default());
     visual_cx.run_until_parked();
 
@@ -23640,7 +21831,6 @@ async fn right_sidebar_toggle_btw_side_tabs_hide_reopen_delete_and_zero_sidebar_
     store.update(visual_cx, |s, cx| {
         s.set_right_panel_ratio_live(0.55, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -23653,7 +21843,6 @@ async fn right_sidebar_toggle_btw_side_tabs_hide_reopen_delete_and_zero_sidebar_
     store.update(visual_cx, |s, cx| {
         s.delete_side_chat(&main_chat.chat_id, &s_direct.chat_id, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -23680,11 +21869,9 @@ async fn right_sidebar_toggle_btw_side_tabs_hide_reopen_delete_and_zero_sidebar_
 
     let side_chat_1 = store.read_with(visual_cx, |s, _| {
         let panel = s.right_panel_state(&main_chat.chat_id);
-
         assert_eq!(panel.open_tabs.len(), 1);
         assert_eq!(panel.side_chats.len(), 1);
         assert_eq!(s.chats().len(), 1, "side chat must not enter left sidebar");
-
         panel.side_chats[0].chat_id.clone()
     });
 
@@ -23692,7 +21879,6 @@ async fn right_sidebar_toggle_btw_side_tabs_hide_reopen_delete_and_zero_sidebar_
     let plus_bounds = visual_cx
         .debug_bounds("right-sidebar-new-tab-btn")
         .expect("right-sidebar-new-tab-btn must be visible");
-
     visual_cx.simulate_click(plus_bounds.center(), Modifiers::default());
 
     assert!(
@@ -23707,7 +21893,6 @@ async fn right_sidebar_toggle_btw_side_tabs_hide_reopen_delete_and_zero_sidebar_
 
     let side_chat_2 = store.read_with(visual_cx, |s, _| {
         let panel = s.right_panel_state(&main_chat.chat_id);
-
         assert_eq!(panel.open_tabs.len(), 2);
         assert_eq!(panel.side_chats.len(), 2);
 
@@ -23716,25 +21901,20 @@ async fn right_sidebar_toggle_btw_side_tabs_hide_reopen_delete_and_zero_sidebar_
             .cloned()
             .expect("second tab active")
     });
-
     assert_ne!(side_chat_1, side_chat_2);
 
     // 5. Closing tab 1 via its 'x' button only hides it (not deleted) and reveals hidden history.
     let sidebar_before_hide = sidebar.read_with(visual_cx, |s, _| s.render_count());
-
     let close_selector: &'static str =
         Box::leak(format!("right-sidebar-tab-close-{}", side_chat_1.as_str()).into_boxed_str());
-
     let close_bounds = visual_cx
         .debug_bounds(close_selector)
         .expect("close button for tab 1 must be visible");
-
     visual_cx.simulate_click(close_bounds.center(), Modifiers::default());
     visual_cx.run_until_parked();
 
     store.read_with(visual_cx, |s, _| {
         let panel = s.right_panel_state(&main_chat.chat_id);
-
         assert_eq!(panel.open_tabs.len(), 1);
         assert_eq!(panel.side_chats.len(), 2);
         assert_eq!(panel.hidden_side_chats().len(), 1);
@@ -23757,20 +21937,16 @@ async fn right_sidebar_toggle_btw_side_tabs_hide_reopen_delete_and_zero_sidebar_
     let del_bounds = visual_cx
         .debug_bounds("side-chat-delete-btn")
         .expect("side-chat-delete-btn must be visible");
-
     visual_cx.simulate_click(del_bounds.center(), Modifiers::default());
     visual_cx.run_until_parked();
-
     let confirm_bounds = visual_cx
         .debug_bounds("side-chat-delete-confirm")
         .expect("inline delete confirmation button must appear");
-
     visual_cx.simulate_click(confirm_bounds.center(), Modifiers::default());
     visual_cx.run_until_parked();
 
     store.read_with(visual_cx, |s, _| {
         let panel = s.right_panel_state(&main_chat.chat_id);
-
         assert_eq!(panel.open_tabs.len(), 0);
         assert_eq!(panel.side_chats.len(), 1);
         assert_eq!(panel.hidden_side_chats()[0].chat_id, side_chat_1);
@@ -23782,20 +21958,16 @@ async fn right_sidebar_toggle_btw_side_tabs_hide_reopen_delete_and_zero_sidebar_
 
     // 7. Clicking the hidden row in empty state reopens side_chat_1 without redrawing SidebarView.
     let sidebar_before_reopen = sidebar.read_with(visual_cx, |s, _| s.render_count());
-
     let hidden_row_selector: &'static str =
         Box::leak(format!("right-sidebar-hidden-row-{}", side_chat_1.as_str()).into_boxed_str());
-
     let hidden_row_bounds = visual_cx
         .debug_bounds(hidden_row_selector)
         .expect("hidden side chat row must appear in empty state");
-
     visual_cx.simulate_click(hidden_row_bounds.center(), Modifiers::default());
     visual_cx.run_until_parked();
 
     store.read_with(visual_cx, |s, _| {
         let panel = s.right_panel_state(&main_chat.chat_id);
-
         assert_eq!(panel.open_tabs.len(), 1);
         assert_eq!(panel.active_side_chat_id(), Some(&side_chat_1));
     });
@@ -23813,13 +21985,9 @@ async fn right_sidebar_toggle_animates_with_spring_snaps_on_chat_switch_and_resp
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let (chat_a, chat_b) = store.update(visual_cx, |store, cx| {
@@ -23834,18 +22002,15 @@ async fn right_sidebar_toggle_animates_with_spring_snaps_on_chat_switch_and_resp
         let chat_a = store
             .create_chat(Some(ws.id.clone()), None, Some("Chat A".to_string()), cx)
             .expect("chat_a");
-
         let chat_b = store
             .create_chat(Some(ws.id.clone()), None, Some("Chat B".to_string()), cx)
             .expect("chat_b");
-
         store.select_chat(&chat_a.chat_id, cx);
 
         (chat_a, chat_b)
     });
 
     visual_cx.run_until_parked();
-
     let sidebar = view.read_with(visual_cx, |v, _| v.sidebar().clone());
     let sidebar_renders_before = sidebar.read_with(visual_cx, |s, _| s.render_count());
 
@@ -23857,7 +22022,6 @@ async fn right_sidebar_toggle_animates_with_spring_snaps_on_chat_switch_and_resp
             .size
             .width,
     );
-
     assert!(closed_initial <= 0.5);
     assert!(visual_cx.debug_bounds("right-sidebar-pane").is_none());
 
@@ -23865,17 +22029,13 @@ async fn right_sidebar_toggle_animates_with_spring_snaps_on_chat_switch_and_resp
     store.update(visual_cx, |store, cx| {
         store.toggle_right_panel(&chat_a.chat_id, cx);
     });
-
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(50));
 
     let open_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(
         open_callbacks > 0,
         "opening right sidebar should schedule spring frames"
@@ -23892,13 +22052,9 @@ async fn right_sidebar_toggle_animates_with_spring_snaps_on_chat_switch_and_resp
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(600));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     let settled_open_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     assert_eq!(
         settled_open_callbacks, 0,
         "settled right sidebar open spring must not schedule idle frames"
@@ -23929,11 +22085,9 @@ async fn right_sidebar_toggle_animates_with_spring_snaps_on_chat_switch_and_resp
     let main_header = visual_cx
         .debug_bounds("topbar-main-header")
         .expect("topbar-main-header bounds");
-
     let tab_strip = visual_cx
         .debug_bounds("right-sidebar-tab-strip")
         .expect("right-sidebar-tab-strip bounds");
-
     let left_cluster = visual_cx
         .debug_bounds("topbar-left-cluster")
         .expect("topbar-left-cluster bounds");
@@ -23941,11 +22095,9 @@ async fn right_sidebar_toggle_animates_with_spring_snaps_on_chat_switch_and_resp
     let right_cluster = visual_cx
         .debug_bounds("topbar-right-cluster")
         .expect("topbar-right-cluster bounds");
-
     let new_tab_btn = visual_cx
         .debug_bounds("right-sidebar-new-tab-btn")
         .expect("right-sidebar-new-tab-btn bounds");
-
     let drawer_btn = visual_cx
         .debug_bounds("topbar-toggle-terminal-drawer")
         .expect("topbar-toggle-terminal-drawer bounds");
@@ -23984,11 +22136,8 @@ async fn right_sidebar_toggle_animates_with_spring_snaps_on_chat_switch_and_resp
     store.update(visual_cx, |store, cx| {
         store.select_chat(&chat_b.chat_id, cx);
     });
-
     visual_cx.run_until_parked();
-
     let switch_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     assert_eq!(
         switch_callbacks, 0,
         "switching chats must snap right sidebar without scheduling spring frames"
@@ -24001,7 +22150,6 @@ async fn right_sidebar_toggle_animates_with_spring_snaps_on_chat_switch_and_resp
             .size
             .width,
     );
-
     assert!(snapped_closed <= 0.5);
     assert!(visual_cx.debug_bounds("right-sidebar-pane").is_none());
 
@@ -24009,11 +22157,8 @@ async fn right_sidebar_toggle_animates_with_spring_snaps_on_chat_switch_and_resp
     store.update(visual_cx, |store, cx| {
         store.select_chat(&chat_a.chat_id, cx);
     });
-
     visual_cx.run_until_parked();
-
     let switch_back_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     assert_eq!(switch_back_callbacks, 0);
 
     let snapped_open = f32::from(
@@ -24023,24 +22168,18 @@ async fn right_sidebar_toggle_animates_with_spring_snaps_on_chat_switch_and_resp
             .size
             .width,
     );
-
     assert!((snapped_open - full_open_width).abs() < 1.0);
 
     // 3. Toggling right sidebar closed animates back to 0px and unmounts right-sidebar-pane.
     store.update(visual_cx, |store, cx| {
         store.toggle_right_panel(&chat_a.chat_id, cx);
     });
-
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(50));
-
     let close_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(close_callbacks > 0);
 
     let mid_close_width = f32::from(
@@ -24059,11 +22198,8 @@ async fn right_sidebar_toggle_animates_with_spring_snaps_on_chat_switch_and_resp
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(600));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert_eq!(
         visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
         0
@@ -24075,11 +22211,8 @@ async fn right_sidebar_toggle_animates_with_spring_snaps_on_chat_switch_and_resp
         store.set_reduce_motion(true, cx);
         store.toggle_right_panel(&chat_a.chat_id, cx);
     });
-
     visual_cx.run_until_parked();
-
     let reduced_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     assert_eq!(
         reduced_callbacks, 0,
         "reduce_motion must skip right sidebar animation frames"
@@ -24092,7 +22225,6 @@ async fn right_sidebar_toggle_animates_with_spring_snaps_on_chat_switch_and_resp
             .size
             .width,
     );
-
     assert!((reduced_width - full_open_width).abs() < 1.0);
 }
 
@@ -24106,13 +22238,10 @@ async fn composer_context_usage_popover_isolates_redraws_and_renders_details(
     };
 
     init_test_app(cx);
-
     let dir = TempDir::new().expect("temp dir");
     let bridge = AppRuntime::open_in_memory(dir.path()).expect("open bridge");
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
@@ -24132,11 +22261,9 @@ async fn composer_context_usage_popover_isolates_redraws_and_renders_details(
     });
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     let popover = composer.read_with(visual_cx, |c, _| c.context_usage_popover_for_test());
     let provider_id = ProviderId::from("claude");
 
@@ -24184,7 +22311,6 @@ async fn composer_context_usage_popover_isolates_redraws_and_renders_details(
     });
 
     visual_cx.run_until_parked();
-
     let trigger_bounds = visual_cx
         .debug_bounds("composer-context-usage")
         .expect("18px ring trigger must render when usage is present");
@@ -24279,7 +22405,6 @@ async fn composer_context_usage_popover_isolates_redraws_and_renders_details(
     });
 
     visual_cx.run_until_parked();
-
     assert!(
         popover.read_with(visual_cx, |p, _| p.render_count()) > popover_renders_before,
         "leaf ring entity must redraw when ratio changes"
@@ -24289,13 +22414,10 @@ async fn composer_context_usage_popover_isolates_redraws_and_renders_details(
     popover.update(visual_cx, |p, cx| {
         p.open_popover_for_test(trigger_bounds, cx);
     });
-
     visual_cx.run_until_parked();
-
     let popover_bounds = visual_cx
         .debug_bounds("composer-context-usage-popover")
         .expect("context usage detail popover card must mount when opened");
-
     let cumulative_bounds = visual_cx
         .debug_bounds("composer-context-usage-section-cumulative")
         .expect("cumulative usage section must render inside the popover");
@@ -24377,11 +22499,9 @@ async fn composer_context_usage_popover_isolates_redraws_and_renders_details(
     });
 
     visual_cx.run_until_parked();
-
     let expanded_popover_bounds = visual_cx
         .debug_bounds("composer-context-usage-popover")
         .expect("expanded popover bounds");
-
     let expanded_cumulative_bounds = visual_cx
         .debug_bounds("composer-context-usage-section-cumulative")
         .expect("expanded cumulative section bounds");
@@ -24403,7 +22523,6 @@ async fn composer_context_usage_popover_isolates_redraws_and_renders_details(
 
     // Settled open popover must not keep redrawing while idle.
     let settled_renders = popover.read_with(visual_cx, |p, _| p.render_count());
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -24435,7 +22554,6 @@ async fn composer_context_usage_popover_isolates_redraws_and_renders_details(
     });
 
     visual_cx.run_until_parked();
-
     let minimal_popover_bounds = visual_cx
         .debug_bounds("composer-context-usage-popover")
         .expect("minimal popover bounds");
@@ -24463,7 +22581,6 @@ async fn composer_context_usage_popover_isolates_redraws_and_renders_details(
     });
 
     visual_cx.run_until_parked();
-
     assert!(
         !popover.read_with(visual_cx, |p, _| p.is_popover_open()),
         "switching chats must close the context usage popover"
@@ -24474,13 +22591,9 @@ async fn composer_context_usage_popover_isolates_redraws_and_renders_details(
 async fn find_in_chat_topbar_button_and_side_chat_routing(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let main_chat = store.update(visual_cx, |store, cx| {
@@ -24498,7 +22611,6 @@ async fn find_in_chat_topbar_button_and_side_chat_routing(cx: &mut TestAppContex
     });
 
     visual_cx.run_until_parked();
-
     let sidebar = view.read_with(visual_cx, |v, _| v.sidebar().clone());
     let topbar = view.read_with(visual_cx, |v, _| v.topbar().clone());
 
@@ -24513,7 +22625,6 @@ async fn find_in_chat_topbar_button_and_side_chat_routing(cx: &mut TestAppContex
     //    into FindBar must not redraw TopbarView or SidebarView.
     let data_rev_before = store.read_with(visual_cx, |s, _| s.data_revision());
     let settings_rev_before = store.read_with(visual_cx, |s, _| s.settings_revision());
-
     assert!(
         visual_cx.debug_bounds("topbar-find-in-chat").is_none(),
         "topbar must not render the find-in-chat button"
@@ -24529,7 +22640,6 @@ async fn find_in_chat_topbar_button_and_side_chat_routing(cx: &mut TestAppContex
 
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}-f"));
     visual_cx.run_until_parked();
-
     assert!(
         main_chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
         "FindInChat shortcut must open the main chat FindBar"
@@ -24537,14 +22647,11 @@ async fn find_in_chat_topbar_button_and_side_chat_routing(cx: &mut TestAppContex
 
     let main_viewport_sel: &'static str =
         Box::leak(format!("chat-view:{}", main_chat.chat_id.as_str()).into_boxed_str());
-
     let main_find_sel: &'static str =
         Box::leak(format!("chat-find-bar:{}", main_chat.chat_id.as_str()).into_boxed_str());
-
     let main_viewport = visual_cx
         .debug_bounds(main_viewport_sel)
         .expect("main empty chat viewport bounds");
-
     let main_find_bounds = visual_cx
         .debug_bounds(main_find_sel)
         .expect("main empty chat FindBar bounds");
@@ -24569,11 +22676,9 @@ async fn find_in_chat_topbar_button_and_side_chat_routing(cx: &mut TestAppContex
 
     let topbar_renders_after_open = topbar.read_with(visual_cx, |t, _| t.render_count());
     let sidebar_renders_after_open = sidebar.read_with(visual_cx, |s, _| s.render_count());
-
     main_chat_view.update(visual_cx, |pane, cx| {
         pane.set_find_query("needle", cx);
     });
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -24589,7 +22694,6 @@ async fn find_in_chat_topbar_button_and_side_chat_routing(cx: &mut TestAppContex
 
     visual_cx.simulate_keystrokes("escape");
     visual_cx.run_until_parked();
-
     assert!(
         !main_chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
         "Escape should close main chat FindBar"
@@ -24614,11 +22718,8 @@ async fn find_in_chat_topbar_button_and_side_chat_routing(cx: &mut TestAppContex
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(600));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     let right_sidebar = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).right_sidebar().clone()
     });
@@ -24637,7 +22738,6 @@ async fn find_in_chat_topbar_button_and_side_chat_routing(cx: &mut TestAppContex
     visual_cx.update(|window, cx| {
         window.focus(&side_input_focus, cx);
     });
-
     visual_cx.run_until_parked();
 
     let mod_prefix = visual_cx.update(|_w, cx| {
@@ -24650,7 +22750,6 @@ async fn find_in_chat_topbar_button_and_side_chat_routing(cx: &mut TestAppContex
 
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}-f"));
     visual_cx.run_until_parked();
-
     assert!(
         side_chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
         "FindInChat while focused in SideChatPane must open the side chat FindBar"
@@ -24658,14 +22757,11 @@ async fn find_in_chat_topbar_button_and_side_chat_routing(cx: &mut TestAppContex
 
     let side_viewport_sel: &'static str =
         Box::leak(format!("chat-view:{}", side.chat_id.as_str()).into_boxed_str());
-
     let side_find_sel: &'static str =
         Box::leak(format!("chat-find-bar:{}", side.chat_id.as_str()).into_boxed_str());
-
     let side_viewport = visual_cx
         .debug_bounds(side_viewport_sel)
         .expect("side chat viewport bounds");
-
     let side_find_bounds = visual_cx
         .debug_bounds(side_find_sel)
         .expect("side chat FindBar bounds");
@@ -24685,7 +22781,6 @@ async fn find_in_chat_topbar_button_and_side_chat_routing(cx: &mut TestAppContex
     // Pressing Escape closes the side chat FindBar and returns focus to the side chat input.
     visual_cx.simulate_keystrokes("escape");
     visual_cx.run_until_parked();
-
     assert!(
         !side_chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
         "Escape must close the side chat FindBar"
@@ -24699,10 +22794,8 @@ async fn find_in_chat_topbar_button_and_side_chat_routing(cx: &mut TestAppContex
     let side_find_btn = visual_cx
         .debug_bounds("side-chat-find-btn")
         .expect("side-chat-find-btn must be visible in side chat header");
-
     visual_cx.simulate_click(side_find_btn.center(), Modifiers::default());
     visual_cx.run_until_parked();
-
     assert!(
         side_chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
         "clicking side-chat-find-btn must open the side chat FindBar"
@@ -24714,7 +22807,6 @@ async fn find_in_chat_routes_to_subagent_sheet_and_escape_closes_find_first(
     cx: &mut TestAppContext,
 ) {
     init_test_app(cx);
-
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
 
@@ -24723,21 +22815,18 @@ async fn find_in_chat_routes_to_subagent_sheet_and_escape_closes_find_first(
         turn_release: Mutex::new(None),
         stopped_subagents: Mutex::new(Vec::new()),
     });
-
     let state_for_factory = Arc::clone(&state);
 
     let bridge = AppRuntime::open_in_memory_with_factory(
         data_dir.path(),
         Some(simple_client_factory(move |tx| {
             *state_for_factory.events_tx.lock() = Some(tx);
-
             ScriptedSubagentClient {
                 state: Arc::clone(&state_for_factory),
             }
         })),
     )
     .expect("open runtime bridge");
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     assert!(
@@ -24770,30 +22859,24 @@ async fn find_in_chat_routes_to_subagent_sheet_and_escape_closes_find_first(
     });
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("Inspect subagent transcript", window, cx);
         composer.submit_current(window, cx);
     });
-
     assert!(
         pump_until(visual_cx, |_| state.events_tx.lock().is_some()).await,
         "mock client must start and expose events channel"
     );
 
     let tx = state.events_tx.lock().as_ref().expect("events tx").clone();
-
     let mut delta = SubagentDelta::new(SubagentId::from("provisional:find-1"));
-
     delta.label = Some("Searchable Worker".to_string());
     delta.status = Some(SubagentStatus::Running);
     delta.started_at_ms = Some(now_ms());
     delta.has_transcript = Some(true);
-
     tx.send(ClientEvent::SubagentUpserted(delta))
         .expect("send subagent");
 
@@ -24864,7 +22947,6 @@ async fn find_in_chat_routes_to_subagent_sheet_and_escape_closes_find_first(
 
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}-f"));
     visual_cx.run_until_parked();
-
     assert!(
         subagent_chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
         "FindInChat while SubagentSheet is open must open the SubagentSheet FindBar"
@@ -24909,13 +22991,9 @@ async fn find_in_chat_routes_to_subagent_sheet_and_escape_closes_find_first(
 async fn chat_single_click_restores_composer_focus_across_states(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let chat = store.update(visual_cx, |store, cx| {
@@ -24933,15 +23011,12 @@ async fn chat_single_click_restores_composer_focus_across_states(cx: &mut TestAp
     });
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     let composer_handle = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_focus_handle(cx)
     });
-
     let root_handle = view.read_with(visual_cx, |v, cx| v.focus_handle(cx));
 
     let chat_view = view
@@ -24954,20 +23029,15 @@ async fn chat_single_click_restores_composer_focus_across_states(cx: &mut TestAp
     // must still return focus to composer.
     let viewport = visual_cx.update(|w, _| w.viewport_size());
     let empty_chat_pos = point(viewport.width * 0.65, viewport.height * 0.35);
-
     assert!(visual_cx.update(|w, _| composer_handle.is_focused(w)));
-
     visual_cx.simulate_mouse_down(empty_chat_pos, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.update(|w, _| composer_handle.is_focused(w)),
         "MouseDown on empty chat must not steal focus from composer"
     );
-
     visual_cx.simulate_mouse_up(empty_chat_pos, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(visual_cx.update(|w, _| composer_handle.is_focused(w)));
 
     // Populate with a user message and assistant message containing a fenced code block.
@@ -25011,7 +23081,6 @@ async fn chat_single_click_restores_composer_focus_across_states(cx: &mut TestAp
     });
 
     visual_cx.run_until_parked();
-
     let reply_bounds = chat_view
         .read_with(visual_cx, |pane, _| pane.segment_bounds(1, 0))
         .expect("reply bounds");
@@ -25019,14 +23088,11 @@ async fn chat_single_click_restores_composer_focus_across_states(cx: &mut TestAp
     // Case 1: Focus on root, plain single click on text WITH frame render between mouse down & up.
     visual_cx.update(|window, cx| window.focus(&root_handle, cx));
     visual_cx.run_until_parked();
-
     assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
-
     visual_cx.simulate_mouse_down(reply_bounds.center(), MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
     visual_cx.simulate_mouse_up(reply_bounds.center(), MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.update(|w, _| composer_handle.is_focused(w)),
         "Case 1: single click on message text with frame between down/up must focus composer"
@@ -25035,7 +23101,6 @@ async fn chat_single_click_restores_composer_focus_across_states(cx: &mut TestAp
     // Case 2: Single click on empty space while composer is ALREADY focused must not bounce focus
     // onto ChatView or bust Topbar/Sidebar/StatusBar PaneSlot caches.
     let empty_pos = point(viewport.width * 0.85, viewport.height * 0.20);
-
     visual_cx.simulate_mouse_move(empty_pos, None, Modifiers::none());
     visual_cx.run_until_parked();
 
@@ -25053,15 +23118,12 @@ async fn chat_single_click_restores_composer_focus_across_states(cx: &mut TestAp
 
     visual_cx.simulate_mouse_down(empty_pos, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.update(|w, _| composer_handle.is_focused(w)),
         "Case 2: MouseDown in chat must not steal focus from composer"
     );
-
     visual_cx.simulate_mouse_up(empty_pos, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(visual_cx.update(|w, _| composer_handle.is_focused(w)));
 
     let (topbar_after, sidebar_after, status_after) = view.read_with(visual_cx, |v, cx| {
@@ -25100,7 +23162,6 @@ async fn chat_single_click_restores_composer_focus_across_states(cx: &mut TestAp
     );
 
     visual_cx.run_until_parked();
-
     assert!(
         !visual_cx.update(|w, cx| chat_view.read(cx).focus_handle(cx).is_focused(w)),
         "Case 3: MouseDown inside chat + MouseUp outside must not trap focus on ChatView"
@@ -25113,16 +23174,12 @@ async fn chat_single_click_restores_composer_focus_across_states(cx: &mut TestAp
     // Case 4: Clicking code block copy button restores focus to composer even when focus was away.
     visual_cx.update(|window, cx| window.focus(&root_handle, cx));
     visual_cx.run_until_parked();
-
     assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
-
     let copy_bounds = visual_cx
         .debug_bounds("assistant-cm-a1-code-1-copy")
         .expect("code block copy button bounds");
-
     visual_cx.simulate_click(copy_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.update(|w, _| composer_handle.is_focused(w)),
         "Case 4: clicking code block copy button must return focus to composer"
@@ -25140,20 +23197,16 @@ async fn chat_single_click_restores_composer_focus_across_states(cx: &mut TestAp
 
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}-f"));
     visual_cx.run_until_parked();
-
     assert!(chat_view.read_with(visual_cx, |p, _| p.is_find_open()));
     assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
 
     let chat_viewport_sel: &'static str =
         Box::leak(format!("chat-view:{}", chat.chat_id.as_str()).into_boxed_str());
-
     let find_bar_sel: &'static str =
         Box::leak(format!("chat-find-bar:{}", chat.chat_id.as_str()).into_boxed_str());
-
     let chat_viewport = visual_cx
         .debug_bounds(chat_viewport_sel)
         .expect("non-empty chat viewport bounds");
-
     let find_bounds = visual_cx
         .debug_bounds(find_bar_sel)
         .expect("non-empty chat FindBar bounds");
@@ -25168,7 +23221,6 @@ async fn chat_single_click_restores_composer_focus_across_states(cx: &mut TestAp
 
     visual_cx.simulate_click(find_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         !visual_cx.update(|w, _| composer_handle.is_focused(w)),
         "Case 5: clicking inside FindBar must not bounce focus back to composer"
@@ -25176,7 +23228,6 @@ async fn chat_single_click_restores_composer_focus_across_states(cx: &mut TestAp
 
     visual_cx.simulate_click(reply_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.update(|w, _| composer_handle.is_focused(w)),
         "Case 5: single clicking chat while FindBar is open must return focus to composer"
@@ -25185,7 +23236,6 @@ async fn chat_single_click_restores_composer_focus_across_states(cx: &mut TestAp
         chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
         "Case 5: single clicking chat should keep FindBar open while returning focus to composer"
     );
-
     visual_cx.simulate_keystrokes("x");
     visual_cx.run_until_parked();
 
@@ -25200,17 +23250,13 @@ async fn chat_single_click_restores_composer_focus_across_states(cx: &mut TestAp
     let send_bounds = visual_cx
         .debug_bounds("composer-send-btn")
         .expect("composer-send-btn bounds");
-
     visual_cx.update(|window, cx| window.focus(&root_handle, cx));
     visual_cx.run_until_parked();
 
     assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
-
     let composer_gutter = point(send_bounds.right() + px(14.0), send_bounds.center().y);
-
     visual_cx.simulate_click(composer_gutter, Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.update(|w, _| composer_handle.is_focused(w)),
         "Case 6: clicking composer padding/gutter must focus composer input"
@@ -25219,7 +23265,6 @@ async fn chat_single_click_restores_composer_focus_across_states(cx: &mut TestAp
     // Case 7: Drag-selecting text and releasing outside ChatView still keeps ChatView focused.
     let drag_start = point(reply_bounds.left() + px(2.0), reply_bounds.center().y);
     let drag_end = point(reply_bounds.right() - px(2.0), reply_bounds.center().y);
-
     visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
 
@@ -25230,7 +23275,6 @@ async fn chat_single_click_restores_composer_focus_across_states(cx: &mut TestAp
     );
 
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.update(|w, cx| chat_view.read(cx).focus_handle(cx).is_focused(w)),
         "Case 7: completing a text drag-selection outside ChatView bounds must keep ChatView focused"
@@ -25241,13 +23285,9 @@ async fn chat_single_click_restores_composer_focus_across_states(cx: &mut TestAp
 async fn switching_to_chat_tab_always_focuses_composer_across_entries(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
     let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
 
@@ -25263,7 +23303,6 @@ async fn switching_to_chat_tab_always_focuses_composer_across_entries(cx: &mut T
         let a = store
             .create_chat(Some(ws.id.clone()), None, Some("Chat A".to_string()), cx)
             .expect("create chat A");
-
         let b = store
             .create_chat(Some(ws.id.clone()), None, Some("Chat B".to_string()), cx)
             .expect("create chat B");
@@ -25272,11 +23311,9 @@ async fn switching_to_chat_tab_always_focuses_composer_across_entries(cx: &mut T
     });
 
     visual_cx.run_until_parked();
-
     let composer_handle = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_focus_handle(cx)
     });
-
     let root_handle = view.read_with(visual_cx, |v, cx| v.focus_handle(cx));
 
     // Open FindBar on Chat B so we verify switching back to a tab with FindBar open still focuses
@@ -25291,20 +23328,16 @@ async fn switching_to_chat_tab_always_focuses_composer_across_entries(cx: &mut T
 
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}-f"));
     visual_cx.run_until_parked();
-
     assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
 
     // 1. Clicking Chat A row in Sidebar switches tabs and focuses composer.
     let chat_a_selector: &'static str =
         Box::leak(format!("chat-row:{}", chat_a.chat_id.as_str()).into_boxed_str());
-
     let chat_a_bounds = visual_cx
         .debug_bounds(chat_a_selector)
         .expect("chat A sidebar row");
-
     visual_cx.simulate_click(chat_a_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.update(|w, _| composer_handle.is_focused(w)),
         "clicking a chat tab in sidebar must focus composer"
@@ -25313,14 +23346,11 @@ async fn switching_to_chat_tab_always_focuses_composer_across_entries(cx: &mut T
     // 2. Clicking Chat B (which still has FindBar open) in Sidebar focuses composer.
     let chat_b_selector: &'static str =
         Box::leak(format!("chat-row:{}", chat_b.chat_id.as_str()).into_boxed_str());
-
     let chat_b_bounds = visual_cx
         .debug_bounds(chat_b_selector)
         .expect("chat B sidebar row");
-
     visual_cx.simulate_click(chat_b_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.update(|w, _| composer_handle.is_focused(w)),
         "switching to a chat tab with FindBar open must focus composer"
@@ -25330,12 +23360,9 @@ async fn switching_to_chat_tab_always_focuses_composer_across_entries(cx: &mut T
     //    away, and preserves sibling caches when composer is already focused.
     visual_cx.update(|w, cx| w.focus(&root_handle, cx));
     visual_cx.run_until_parked();
-
     assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
-
     visual_cx.simulate_click(chat_b_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.update(|w, _| composer_handle.is_focused(w)),
         "re-clicking the active chat tab in sidebar must focus composer"
@@ -25379,20 +23406,15 @@ async fn switching_to_chat_tab_always_focuses_composer_across_entries(cx: &mut T
     store.update(visual_cx, |store, cx| {
         store.set_surface(ActiveSurface::Feed, cx);
     });
-
     visual_cx.run_until_parked();
 
     visual_cx.update(|w, cx| w.focus(&root_handle, cx));
     visual_cx.run_until_parked();
-
     assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
-
     store.update(visual_cx, |store, cx| {
         store.select_chat(&chat_b.chat_id, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.update(|w, _| composer_handle.is_focused(w)),
         "returning from Feed to the active chat tab must focus composer"
@@ -25409,17 +23431,12 @@ async fn switching_to_chat_tab_always_focuses_composer_across_entries(cx: &mut T
 
     visual_cx.update(|w, cx| w.focus(&root_handle, cx));
     visual_cx.run_until_parked();
-
     assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
-
     store.update(visual_cx, |store, cx| {
         store.select_chat(&chat_a.chat_id, cx);
     });
-
     visual_cx.run_until_parked();
-
     let _ = term;
-
     assert!(
         visual_cx.update(|w, _| composer_handle.is_focused(w)),
         "switching from a terminal tab to a chat tab must focus composer"
@@ -25429,16 +23446,12 @@ async fn switching_to_chat_tab_always_focuses_composer_across_entries(cx: &mut T
     //    instead of stranding focus on MainView.
     overlays.update(visual_cx, |o, cx| o.open_quick_search(cx));
     visual_cx.run_until_parked();
-
     assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
-
     store.update(visual_cx, |store, cx| {
         store.select_chat(&chat_b.chat_id, cx);
     });
-
     overlays.update(visual_cx, |o, cx| o.dismiss_dialogs(cx));
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.update(|w, _| composer_handle.is_focused(w)),
         "closing QuickSearch after selecting a chat tab must focus composer"
@@ -25449,12 +23462,10 @@ async fn switching_to_chat_tab_always_focuses_composer_across_entries(cx: &mut T
     //    composer too.
     visual_cx.update(|w, cx| w.focus(&root_handle, cx));
     visual_cx.run_until_parked();
-
     assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
 
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}-2"));
     visual_cx.run_until_parked();
-
     assert_eq!(
         store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
         Some(chat_b.chat_id.clone())
@@ -25466,12 +23477,10 @@ async fn switching_to_chat_tab_always_focuses_composer_across_entries(cx: &mut T
 
     visual_cx.update(|w, cx| w.focus(&root_handle, cx));
     visual_cx.run_until_parked();
-
     assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
 
     visual_cx.simulate_keystrokes("ctrl-tab");
     visual_cx.run_until_parked();
-
     assert_eq!(
         store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
         Some(chat_a.chat_id.clone())
@@ -25488,13 +23497,9 @@ async fn side_chat_send_message_lays_out_transcript_and_does_not_panic_in_scroll
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let main_chat = store.update(visual_cx, |store, cx| {
@@ -25528,11 +23533,8 @@ async fn side_chat_send_message_lays_out_transcript_and_does_not_panic_in_scroll
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(600));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     let right_sidebar = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).right_sidebar().clone()
     });
@@ -25554,7 +23556,6 @@ async fn side_chat_send_message_lays_out_transcript_and_does_not_panic_in_scroll
     visual_cx.update(|window, cx| {
         window.focus(&side_input_focus, cx);
     });
-
     visual_cx.run_until_parked();
 
     // 1. Push enough optimistic user messages to overflow the transcript scrollbar and verify
@@ -25570,10 +23571,8 @@ async fn side_chat_send_message_lays_out_transcript_and_does_not_panic_in_scroll
     });
 
     visual_cx.run_until_parked();
-
     let viewport_height_after =
         side_chat_view.read_with(visual_cx, |v, _| f32::from(v.viewport_bounds().size.height));
-
     assert!(
         viewport_height_after > 100.0,
         "side chat transcript viewport must fill the right sidebar stage after sending messages (got {viewport_height_after}px)"
@@ -25582,11 +23581,9 @@ async fn side_chat_send_message_lays_out_transcript_and_does_not_panic_in_scroll
     // 2. Typing into the side-chat composer and clicking Send must also succeed without panicking.
     visual_cx.simulate_keystrokes("hello side chat");
     visual_cx.run_until_parked();
-
     let send_bounds = visual_cx
         .debug_bounds("side-chat-composer-send")
         .expect("side-chat-composer-send must be visible");
-
     visual_cx.simulate_click(send_bounds.center(), Modifiers::default());
     visual_cx.run_until_parked();
 }
@@ -25597,13 +23594,9 @@ async fn side_chat_composer_centers_single_line_input_and_aligns_multiline_send_
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let main_chat = store.update(visual_cx, |store, cx| {
@@ -25632,15 +23625,11 @@ async fn side_chat_composer_centers_single_line_input_and_aligns_multiline_send_
         .expect("create side chat");
 
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(600));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     let right_sidebar = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).right_sidebar().clone()
     });
@@ -25660,7 +23649,6 @@ async fn side_chat_composer_centers_single_line_input_and_aligns_multiline_send_
         let box_bounds = visual_cx
             .debug_bounds("side-chat-composer-box")
             .expect("side-chat-composer-box bounds");
-
         let send_bounds = visual_cx
             .debug_bounds("side-chat-composer-send")
             .expect("side-chat-composer-send bounds");
@@ -25668,7 +23656,6 @@ async fn side_chat_composer_centers_single_line_input_and_aligns_multiline_send_
         let text_bounds = side_input
             .read_with(visual_cx, |input, _| input.text_bounds())
             .expect("side chat input text bounds");
-
         let text_top_gap = f32::from(text_bounds.top() - box_bounds.top());
         let text_bottom_gap = f32::from(box_bounds.bottom() - text_bounds.bottom());
         let btn_top_gap = f32::from(send_bounds.top() - box_bounds.top());
@@ -25697,22 +23684,17 @@ async fn side_chat_composer_centers_single_line_input_and_aligns_multiline_send_
     visual_cx.update(|window, cx| {
         window.focus(&side_input_focus, cx);
     });
-
     visual_cx.run_until_parked();
 
     visual_cx.simulate_input("single line prompt");
     visual_cx.run_until_parked();
-
     assert_single_line_centered(visual_cx, "single line text");
-
     let single_box_bounds = visual_cx
         .debug_bounds("side-chat-composer-box")
         .expect("single-line composer box bounds");
-
     let single_send_bounds = visual_cx
         .debug_bounds("side-chat-composer-send")
         .expect("single-line send bounds");
-
     let single_btn_bottom_gap = f32::from(single_box_bounds.bottom() - single_send_bounds.bottom());
 
     // 3. Multi-line expansion keeps the send button anchored at bottom-right and aligned with the last line.
@@ -25725,11 +23707,9 @@ async fn side_chat_composer_centers_single_line_input_and_aligns_multiline_send_
     let multi_box_bounds = visual_cx
         .debug_bounds("side-chat-composer-box")
         .expect("multi-line composer box bounds");
-
     let multi_send_bounds = visual_cx
         .debug_bounds("side-chat-composer-send")
         .expect("multi-line send bounds");
-
     let multi_text_bounds = side_input
         .read_with(visual_cx, |input, _| input.text_bounds())
         .expect("multi-line input text bounds");
@@ -25745,12 +23725,10 @@ async fn side_chat_composer_centers_single_line_input_and_aligns_multiline_send_
     );
 
     let multi_btn_bottom_gap = f32::from(multi_box_bounds.bottom() - multi_send_bounds.bottom());
-
     assert!(
         (multi_btn_bottom_gap - single_btn_bottom_gap).abs() <= 0.5,
         "send button must keep bottom inset across multi-line expansion (single={single_btn_bottom_gap}, multi={multi_btn_bottom_gap})"
     );
-
     let last_line_center_y = f32::from(multi_text_bounds.bottom()) - 10.0;
 
     assert!(
@@ -25766,9 +23744,7 @@ async fn empty_chat_tab_shows_close_button_disables_archive_menu_and_switches_on
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
@@ -25784,7 +23760,6 @@ async fn empty_chat_tab_shows_close_button_disables_archive_menu_and_switches_on
         let empty_chat = store
             .create_chat(Some(ws.id.clone()), None, None, cx)
             .expect("create empty chat");
-
         let empty_to_close = store
             .create_chat(Some(ws.id.clone()), None, None, cx)
             .expect("create second empty chat");
@@ -25793,19 +23768,14 @@ async fn empty_chat_tab_shows_close_button_disables_archive_menu_and_switches_on
     });
 
     visual_cx.run_until_parked();
-
     let empty_row_sel: &'static str =
         Box::leak(format!("chat-row:{}", empty_chat.chat_id.as_str()).into_boxed_str());
-
     let empty_close_sel: &'static str =
         Box::leak(format!("chat-row-close:{}", empty_chat.chat_id.as_str()).into_boxed_str());
-
     let empty_archive_sel: &'static str =
         Box::leak(format!("chat-row-archive:{}", empty_chat.chat_id.as_str()).into_boxed_str());
-
     let second_close_sel: &'static str =
         Box::leak(format!("chat-row-close:{}", empty_to_close.chat_id.as_str()).into_boxed_str());
-
     let second_archive_sel: &'static str =
         Box::leak(format!("chat-row-archive:{}", empty_to_close.chat_id.as_str()).into_boxed_str());
 
@@ -25838,7 +23808,6 @@ async fn empty_chat_tab_shows_close_button_disables_archive_menu_and_switches_on
     let empty_row = visual_cx
         .debug_bounds(empty_row_sel)
         .expect("empty chat row");
-
     visual_cx.simulate_mouse_down(empty_row.center(), MouseButton::Right, Modifiers::none());
     visual_cx.simulate_mouse_up(empty_row.center(), MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
@@ -25881,9 +23850,7 @@ async fn empty_chat_tab_shows_close_button_disables_archive_menu_and_switches_on
     store.update(visual_cx, |store, cx| {
         store.sync_chat_updated_at(&empty_chat.chat_id, now_ms(), cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds(empty_archive_sel).is_some(),
         "chat with content must show Archive button"
@@ -25897,9 +23864,7 @@ async fn empty_chat_tab_shows_close_button_disables_archive_menu_and_switches_on
     store.update(visual_cx, |store, cx| {
         store.clear_chat_last_activity(&empty_chat.chat_id, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds(empty_close_sel).is_some(),
         "clearing chat activity back to empty must restore Close button"
@@ -25913,9 +23878,7 @@ async fn empty_chat_tab_shows_close_button_disables_archive_menu_and_switches_on
     store.update(visual_cx, |store, cx| {
         store.sync_chat_updated_at(&empty_chat.chat_id, now_ms(), cx);
     });
-
     visual_cx.run_until_parked();
-
     let populated_row = visual_cx
         .debug_bounds(empty_row_sel)
         .expect("populated chat row");
@@ -25933,7 +23896,6 @@ async fn empty_chat_tab_shows_close_button_disables_archive_menu_and_switches_on
     );
 
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "sidebar-chat-menu-archive");
 
     store.read_with(visual_cx, |store, _| {
@@ -25950,7 +23912,6 @@ async fn empty_chat_tab_shows_close_button_disables_archive_menu_and_switches_on
         .list_workspace_chat_history(&ws.id)
         .await
         .expect("history records");
-
     let archived = history
         .iter()
         .find(|r| r.chat_id == empty_chat.chat_id)
@@ -25969,17 +23930,12 @@ async fn create_local_chat_defers_sqlite_persistence_until_session_or_dependent_
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let ws_dir = TempDir::new().expect("workspace dir");
-
     let bridge =
         AppRuntime::open_in_memory_with_factory(temp_dir.path(), Some(mock_streaming_factory()))
             .expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let (ws, chat_close, chat_drawer, chat_send) = store.update(visual_cx, |store, cx| {
@@ -25994,11 +23950,9 @@ async fn create_local_chat_defers_sqlite_persistence_until_session_or_dependent_
         let chat_close = store
             .create_chat(Some(ws.id.clone()), None, None, cx)
             .expect("chat_close");
-
         let chat_drawer = store
             .create_chat(Some(ws.id.clone()), None, None, cx)
             .expect("chat_drawer");
-
         let chat_send = store
             .create_chat(Some(ws.id.clone()), None, None, cx)
             .expect("chat_send");
@@ -26023,11 +23977,9 @@ async fn create_local_chat_defers_sqlite_persistence_until_session_or_dependent_
         store
             .rename_chat(&chat_send.chat_id, Some("Draft Custom Title"), cx)
             .expect("rename unpersisted chat");
-
         store
             .set_chat_pinned(&chat_send.chat_id, true, cx)
             .expect("pin unpersisted chat");
-
         store.hibernate_chat(&chat_close.chat_id, cx);
         store.resume_chat(&chat_close.chat_id, cx);
     });
@@ -26071,7 +24023,6 @@ async fn create_local_chat_defers_sqlite_persistence_until_session_or_dependent_
     visual_cx.run_until_parked();
 
     bridge.flush_db().await;
-
     let drawer_chat_id = chat_drawer.chat_id.clone();
     let drawer_id = drawer.id.clone();
 
@@ -26094,13 +24045,10 @@ async fn create_local_chat_defers_sqlite_persistence_until_session_or_dependent_
     store.update(visual_cx, |store, cx| {
         store.select_chat(&chat_send.chat_id, cx);
     });
-
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("Persist me now", window, cx);
         composer.submit_current(window, cx);
@@ -26120,7 +24068,6 @@ async fn create_local_chat_defers_sqlite_persistence_until_session_or_dependent_
     );
 
     bridge.flush_db().await;
-
     let send_id = chat_send.chat_id.clone();
 
     let persisted_send = bridge
@@ -26129,7 +24076,6 @@ async fn create_local_chat_defers_sqlite_persistence_until_session_or_dependent_
         .await
         .expect("read materialized chat")
         .expect("chat must exist in SQLite after first prompt");
-
     assert_eq!(persisted_send.effective_title(), "Draft Custom Title");
     assert!(persisted_send.pinned);
     assert!(persisted_send.last_activity_at_ms.is_some());
@@ -26139,17 +24085,12 @@ async fn create_local_chat_defers_sqlite_persistence_until_session_or_dependent_
         composer.set_draft_text("/new", window, cx);
         composer.submit_current(window, cx);
     });
-
     visual_cx.run_until_parked();
-
     let reset_chat_id = store
         .read_with(visual_cx, |s, _| s.active_chat_id().cloned())
         .expect("replacement chat after /new");
-
     assert_ne!(reset_chat_id, chat_send.chat_id);
-
     bridge.flush_db().await;
-
     let reset_check_id = reset_chat_id.clone();
 
     let reset_row = bridge
@@ -26172,13 +24113,9 @@ async fn composer_persists_and_restores_multi_tab_drafts_with_media_and_refs_acr
     let ws_dir = TempDir::new().expect("workspace dir");
 
     let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open disk bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let (chat_a, chat_b) = store.update(visual_cx, |store, cx| {
@@ -26193,18 +24130,15 @@ async fn composer_persists_and_restores_multi_tab_drafts_with_media_and_refs_acr
         let a = store
             .create_chat(Some(ws.id.clone()), None, Some("Tab A".to_string()), cx)
             .expect("create chat A");
-
         let b = store
             .create_chat(Some(ws.id.clone()), None, Some("Tab B".to_string()), cx)
             .expect("create chat B");
-
         store.select_chat(&a.chat_id, cx);
 
         (a, b)
     });
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
@@ -26255,9 +24189,7 @@ async fn composer_persists_and_restores_multi_tab_drafts_with_media_and_refs_acr
     store.update(visual_cx, |store, cx| {
         store.select_chat(&chat_b.chat_id, cx);
     });
-
     visual_cx.run_until_parked();
-
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("Follow up on benchmarks", window, cx);
     });
@@ -26266,28 +24198,22 @@ async fn composer_persists_and_restores_multi_tab_drafts_with_media_and_refs_acr
     view.update(visual_cx, |main_view, cx| {
         main_view.flush_pending_drafts(cx);
     });
-
     bridge.shutdown().await;
 
     // Reopen SQLite + BlobStore from disk to verify cross-restart recovery and blob GC protection.
     let reopened = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen disk bridge");
-
     let prune_before = reopened
         .prune_orphan_blobs()
         .await
         .expect("prune blobs with active draft");
-
     assert_eq!(
         prune_before.pruned_count, 0,
         "draft image blob must be protected by transcript_media_refs across restarts"
     );
 
     let (reopened_view, reopened_cx) = mount_main_view(reopened.clone(), cx);
-
     wait_for_runtime(&reopened, reopened_cx).await;
-
     let reopened_store = reopened_view.read_with(reopened_cx, |v, _| v.state().clone());
-
     let reopened_composer = reopened_view.read_with(reopened_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
@@ -26306,7 +24232,6 @@ async fn composer_persists_and_restores_multi_tab_drafts_with_media_and_refs_acr
     reopened_store.update(reopened_cx, |store, cx| {
         store.select_chat(&chat_a.chat_id, cx);
     });
-
     reopened_cx.run_until_parked();
 
     assert_eq!(
@@ -26326,16 +24251,12 @@ async fn composer_persists_and_restores_multi_tab_drafts_with_media_and_refs_acr
     reopened_store.update(reopened_cx, |store, cx| {
         store.select_chat(&chat_b.chat_id, cx);
     });
-
     reopened_cx.run_until_parked();
-
     reopened_composer.update_in(reopened_cx, |composer, window, cx| {
         composer.set_draft_text("", window, cx);
     });
-
     reopened_cx.run_until_parked();
     reopened.flush_db().await;
-
     let chat_b_id = chat_b.chat_id.clone();
 
     assert!(
@@ -26357,7 +24278,6 @@ async fn composer_persists_and_restores_multi_tab_drafts_with_media_and_refs_acr
 
     reopened_cx.run_until_parked();
     reopened.flush_db().await;
-
     let chat_a_id = chat_a.chat_id.clone();
 
     assert!(
@@ -26374,7 +24294,6 @@ async fn composer_persists_and_restores_multi_tab_drafts_with_media_and_refs_acr
         .prune_orphan_blobs()
         .await
         .expect("prune blobs after chat deletion");
-
     assert_eq!(
         prune_after.pruned_count, 1,
         "deleting a chat with an unsent image draft must release the image blob for GC"
@@ -26411,7 +24330,6 @@ async fn composer_clears_persisted_draft_on_submit_and_preserves_stashed_draft_d
                     let _ = tx.send(ClientEvent::AssistantTextDelta {
                         delta: "holding...".to_string(),
                     });
-
                     let rx = signal.lock().take();
 
                     if let Some(rx) = rx {
@@ -26435,16 +24353,11 @@ async fn composer_clears_persisted_draft_on_submit_and_preserves_stashed_draft_d
         events_tx,
         release_signal: Arc::clone(&signal_for_factory),
     });
-
     let bridge = AppRuntime::open_in_memory_with_factory(temp_dir.path(), Some(factory))
         .expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let chat = store.update(visual_cx, |store, cx| {
@@ -26462,7 +24375,6 @@ async fn composer_clears_persisted_draft_on_submit_and_preserves_stashed_draft_d
     });
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
@@ -26490,7 +24402,6 @@ async fn composer_clears_persisted_draft_on_submit_and_preserves_stashed_draft_d
         composer.set_draft_text("queued item", window, cx);
         composer.submit_current(window, cx);
     });
-
     assert!(
         pump_until(visual_cx, |vcx| vcx.debug_bounds("queued-edit:0").is_some()).await,
         "queued item edit button must appear"
@@ -26500,9 +24411,7 @@ async fn composer_clears_persisted_draft_on_submit_and_preserves_stashed_draft_d
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("real unsent draft", window, cx);
     });
-
     visual_cx.run_until_parked();
-
     click_debug_no_park(visual_cx, "queued-edit:0");
 
     assert!(
@@ -26521,9 +24430,7 @@ async fn composer_clears_persisted_draft_on_submit_and_preserves_stashed_draft_d
     view.update(visual_cx, |main_view, cx| {
         main_view.flush_pending_drafts(cx);
     });
-
     bridge.flush_db().await;
-
     let chat_id_check = chat.chat_id.clone();
 
     let saved = bridge
@@ -26532,12 +24439,10 @@ async fn composer_clears_persisted_draft_on_submit_and_preserves_stashed_draft_d
         .await
         .expect("read draft during queued edit")
         .expect("stashed draft must be persisted");
-
     assert_eq!(saved.text, "real unsent draft");
 
     // Cancel queued edit, finish turn, submit the real draft, and confirm SQLite draft is cleared.
     click_debug(visual_cx, "queued-editing-cancel");
-
     let _ = release_tx.send(());
 
     assert!(
@@ -26556,10 +24461,8 @@ async fn composer_clears_persisted_draft_on_submit_and_preserves_stashed_draft_d
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.submit_current(window, cx);
     });
-
     visual_cx.run_until_parked();
     bridge.flush_db().await;
-
     let chat_id_after = chat.chat_id.clone();
 
     assert!(
@@ -26579,13 +24482,9 @@ async fn side_chat_persists_draft_across_restart_and_hands_off_on_promote(cx: &m
     let ws_dir = TempDir::new().expect("workspace dir");
 
     let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open disk bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let main_chat = store.update(visual_cx, |store, cx| {
@@ -26610,7 +24509,6 @@ async fn side_chat_persists_draft_across_restart_and_hands_off_on_promote(cx: &m
         .expect("create side 1");
 
     visual_cx.run_until_parked();
-
     let right_sidebar = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).right_sidebar().clone()
     });
@@ -26648,18 +24546,14 @@ async fn side_chat_persists_draft_across_restart_and_hands_off_on_promote(cx: &m
     view.update(visual_cx, |main_view, cx| {
         main_view.flush_pending_drafts(cx);
     });
-
     bridge.shutdown().await;
 
     // Reopen from disk and verify both side-chat drafts recover when opened.
     let reopened = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen disk bridge");
 
     let (reopened_view, reopened_cx) = mount_main_view(reopened.clone(), cx);
-
     wait_for_runtime(&reopened, reopened_cx).await;
-
     let reopened_store = reopened_view.read_with(reopened_cx, |v, _| v.state().clone());
-
     reopened_store.update(reopened_cx, |store, cx| {
         store.set_right_panel_open(&main_chat.chat_id, true, cx);
     });
@@ -26675,9 +24569,7 @@ async fn side_chat_persists_draft_across_restart_and_hands_off_on_promote(cx: &m
     reopened_store.update(reopened_cx, |store, cx| {
         store.open_side_chat_tab(&main_chat.chat_id, &side_1.chat_id, cx);
     });
-
     reopened_cx.run_until_parked();
-
     let reopened_sidebar = reopened_view.read_with(reopened_cx, |v, cx| {
         v.workspace_view().read(cx).right_sidebar().clone()
     });
@@ -26690,14 +24582,12 @@ async fn side_chat_persists_draft_across_restart_and_hands_off_on_promote(cx: &m
             .text()
             .to_string()
     });
-
     assert_eq!(restored_side_1, "Side question draft");
 
     // Reopen side_2, edit without waiting for debounce, and promote into a main chat tab.
     reopened_store.update(reopened_cx, |store, cx| {
         store.open_side_chat_tab(&main_chat.chat_id, &side_2.chat_id, cx);
     });
-
     reopened_cx.run_until_parked();
 
     let reopened_side_2_input = reopened_sidebar.read_with(reopened_cx, |panel, cx| {
@@ -26714,15 +24604,11 @@ async fn side_chat_persists_draft_across_restart_and_hands_off_on_promote(cx: &m
     reopened_side_2_input.update_in(reopened_cx, |input, window, cx| {
         input.set_text_and_emit("Promote updated draft", Some(window), cx);
     });
-
     reopened_cx
         .background_executor
         .advance_clock(Duration::from_millis(600));
-
     let _ = reopened_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     reopened_cx.run_until_parked();
-
     click_debug_no_park(reopened_cx, "side-chat-promote-btn");
 
     assert!(
@@ -26734,7 +24620,6 @@ async fn side_chat_persists_draft_across_restart_and_hands_off_on_promote(cx: &m
     );
 
     reopened_cx.run_until_parked();
-
     let reopened_composer = reopened_view.read_with(reopened_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
@@ -26749,10 +24634,8 @@ async fn side_chat_persists_draft_across_restart_and_hands_off_on_promote(cx: &m
     reopened_store.update(reopened_cx, |store, cx| {
         store.delete_side_chat(&main_chat.chat_id, &side_1.chat_id, cx);
     });
-
     reopened_cx.run_until_parked();
     reopened.flush_db().await;
-
     let side_1_id = side_1.chat_id.clone();
 
     assert!(
@@ -26772,12 +24655,9 @@ async fn update_install_flushes_pending_draft_before_relaunch_hook(cx: &mut Test
     let workspace_dir = TempDir::new().expect("workspace dir");
     let install_dir = temp_dir.path().join("install");
     let updates_dir = temp_dir.path().join("updates");
-
     fs::create_dir_all(&install_dir).expect("create install dir");
     fs::create_dir_all(&updates_dir).expect("create updates dir");
-
     let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open disk bridge");
-
     init_test_app(cx);
 
     let (view, visual_cx) = cx.add_window_view(|window, cx| {
@@ -26801,7 +24681,6 @@ async fn update_install_flushes_pending_draft_before_relaunch_hook(cx: &mut Test
             cx,
         )
     });
-
     wait_for_runtime(&bridge, visual_cx).await;
 
     let archive_bytes = build_mock_update_zip(b"updated-draft-test-exe");
@@ -26825,7 +24704,6 @@ async fn update_install_flushes_pending_draft_before_relaunch_hook(cx: &mut Test
     });
 
     visual_cx.run_until_parked();
-
     let hook_saw_draft = Arc::new(Mutex::new(None::<Option<String>>));
     let hook_capture = Arc::clone(&hook_saw_draft);
     let data_dir_for_hook = temp_dir.path().to_path_buf();
@@ -26845,7 +24723,6 @@ async fn update_install_flushes_pending_draft_before_relaunch_hook(cx: &mut Test
             // the debounced draft was already flushed before relaunch starts.
             let reopened = AppRuntime::open_at(data_dir_for_hook.clone())
                 .expect("open disk db inside install hook");
-
             let hydrated = reopened
                 .hydrate_initial_state()
                 .expect("hydrate inside install hook");
@@ -26855,7 +24732,6 @@ async fn update_install_flushes_pending_draft_before_relaunch_hook(cx: &mut Test
                 .drafts
                 .get(&chat_id_for_hook)
                 .map(|draft| draft.text.clone());
-
             *hook_capture.lock() = Some(text);
 
             Ok(())
@@ -26864,7 +24740,6 @@ async fn update_install_flushes_pending_draft_before_relaunch_hook(cx: &mut Test
 
     updater.update(visual_cx, |controller, cx| {
         *controller = UpdaterController::new_with_config(store.clone(), real_config, cx);
-
         controller.check_for_updates(true, cx);
     });
 
@@ -26892,11 +24767,9 @@ async fn update_install_flushes_pending_draft_before_relaunch_hook(cx: &mut Test
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("Last few characters before update", window, cx);
     });
-
     updater.update(visual_cx, |controller, cx| {
         controller.install_and_restart(cx);
     });
@@ -26919,13 +24792,9 @@ async fn composer_debounced_save_and_missing_blob_pruning(cx: &mut TestAppContex
     let ws_dir = TempDir::new().expect("workspace dir");
 
     let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open disk bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let chat = store.update(visual_cx, |store, cx| {
@@ -26943,7 +24812,6 @@ async fn composer_debounced_save_and_missing_blob_pruning(cx: &mut TestAppContex
     });
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
@@ -26952,14 +24820,11 @@ async fn composer_debounced_save_and_missing_blob_pruning(cx: &mut TestAppContex
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("Debounced draft text", window, cx);
     });
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(350));
-
     visual_cx.run_until_parked();
     bridge.flush_db().await;
-
     let chat_id_check = chat.chat_id.clone();
 
     let saved = bridge
@@ -26968,7 +24833,6 @@ async fn composer_debounced_save_and_missing_blob_pruning(cx: &mut TestAppContex
         .await
         .expect("read debounced draft")
         .expect("debounced draft must be written to SQLite");
-
     assert_eq!(saved.text, "Debounced draft text");
 
     // 2. Attach an image, delete the underlying blob file on disk before reopening, and verify
@@ -26976,10 +24840,8 @@ async fn composer_debounced_save_and_missing_blob_pruning(cx: &mut TestAppContex
     composer.update_in(visual_cx, |composer, _window, cx| {
         composer.attach_image_for_test(TINY_PNG.to_vec(), "image/png", cx);
     });
-
     visual_cx.run_until_parked();
     bridge.shutdown().await;
-
     let blobs_dir = temp_dir.path().join("blobs");
 
     if blobs_dir.exists() {
@@ -26989,9 +24851,7 @@ async fn composer_debounced_save_and_missing_blob_pruning(cx: &mut TestAppContex
     let reopened = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen disk bridge");
 
     let (reopened_view, reopened_cx) = mount_main_view(reopened.clone(), cx);
-
     wait_for_runtime(&reopened, reopened_cx).await;
-
     let reopened_composer = reopened_view.read_with(reopened_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
@@ -27008,9 +24868,7 @@ async fn composer_debounced_save_and_missing_blob_pruning(cx: &mut TestAppContex
         reopened_composer.read_with(reopened_cx, |c, cx| c.draft_text(cx)),
         "Debounced draft text"
     );
-
     reopened.flush_db().await;
-
     let chat_id_after = chat.chat_id.clone();
 
     let cleaned = reopened
@@ -27019,7 +24877,6 @@ async fn composer_debounced_save_and_missing_blob_pruning(cx: &mut TestAppContex
         .await
         .expect("read cleaned draft")
         .expect("draft text must remain after pruning missing blob");
-
     assert_eq!(cleaned.text, "Debounced draft text");
     assert!(cleaned.attachments.is_empty());
 }
@@ -27052,13 +24909,9 @@ async fn right_sidebar_shortcuts_toggle_focus_ask_in_side_and_selection_menu(
 
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
     let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
     let sidebar = view.read_with(visual_cx, |v, _| v.sidebar().clone());
@@ -27088,7 +24941,6 @@ async fn right_sidebar_shortcuts_toggle_focus_ask_in_side_and_selection_menu(
     let composer_focus = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_focus_handle(cx)
     });
-
     let right_sidebar = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).right_sidebar().clone()
     });
@@ -27146,7 +24998,6 @@ async fn right_sidebar_shortcuts_toggle_focus_ask_in_side_and_selection_menu(
     // 2. Ctrl/Cmd+Shift+B on a fresh chat opens the right sidebar without auto-creating an
     //    empty side chat record and without bumping data_revision.
     let data_rev_before = store.read_with(visual_cx, |s, _| s.data_revision());
-
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}-shift-b"));
     visual_cx.run_until_parked();
 
@@ -27230,7 +25081,6 @@ async fn right_sidebar_shortcuts_toggle_focus_ask_in_side_and_selection_menu(
     //    pressing it again reopens and automatically focuses the active side chat input.
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}-shift-b"));
     visual_cx.run_until_parked();
-
     assert!(
         !store.read_with(visual_cx, |s, _| s.is_right_panel_open(&main_chat.chat_id)),
         "secondary-shift-b must close the right sidebar from inside the side input"
@@ -27242,7 +25092,6 @@ async fn right_sidebar_shortcuts_toggle_focus_ask_in_side_and_selection_menu(
 
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}-shift-b"));
     visual_cx.run_until_parked();
-
     assert!(
         store.read_with(visual_cx, |s, _| s.is_right_panel_open(&main_chat.chat_id)),
         "secondary-shift-b must reopen the right sidebar"
@@ -27255,7 +25104,6 @@ async fn right_sidebar_shortcuts_toggle_focus_ask_in_side_and_selection_menu(
     // Close right sidebar before testing selection quoting via shortcut and menus.
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}-shift-b"));
     visual_cx.run_until_parked();
-
     assert!(!store.read_with(visual_cx, |s, _| s.is_right_panel_open(&main_chat.chat_id)));
 
     // 5. Drag-selecting text in main ChatView shows selection-menu-ask-in-side alongside Quote;
@@ -27264,10 +25112,8 @@ async fn right_sidebar_shortcuts_toggle_focus_ask_in_side_and_selection_menu(
     let seg_bounds = chat_view
         .read_with(visual_cx, |pane, _| pane.segment_bounds(1, 0))
         .expect("agent paragraph bounds");
-
     let drag_start = point(seg_bounds.left() + px(4.0), seg_bounds.center().y);
     let drag_end = point(seg_bounds.right() - px(4.0), seg_bounds.center().y);
-
     visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
     visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
@@ -27283,7 +25129,6 @@ async fn right_sidebar_shortcuts_toggle_focus_ask_in_side_and_selection_menu(
 
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}-e"));
     visual_cx.run_until_parked();
-
     assert!(
         store.read_with(visual_cx, |s, _| s.is_right_panel_open(&main_chat.chat_id)),
         "secondary-e with selection must expand right sidebar"
@@ -27296,7 +25141,6 @@ async fn right_sidebar_shortcuts_toggle_focus_ask_in_side_and_selection_menu(
     );
 
     let draft_after_shortcut = side_input.read_with(visual_cx, |input, _| input.text().to_string());
-
     assert!(
         draft_after_shortcut.starts_with("> ") && draft_after_shortcut.contains("Ownership"),
         "secondary-e must quote selected text into side chat input: got {draft_after_shortcut:?}"
@@ -27310,18 +25154,15 @@ async fn right_sidebar_shortcuts_toggle_focus_ask_in_side_and_selection_menu(
     side_input.update_in(visual_cx, |input, window, cx| {
         input.clear(window, cx);
     });
-
     visual_cx.run_until_parked();
 
     visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
     visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "selection-menu-ask-in-side");
 
     let draft_after_toolbar = side_input.read_with(visual_cx, |input, _| input.text().to_string());
-
     assert!(
         draft_after_toolbar.starts_with("> ") && draft_after_toolbar.contains("Ownership"),
         "clicking selection-menu-ask-in-side must quote into side input: got {draft_after_toolbar:?}"
@@ -27335,16 +25176,13 @@ async fn right_sidebar_shortcuts_toggle_focus_ask_in_side_and_selection_menu(
     side_input.update_in(visual_cx, |input, window, cx| {
         input.clear(window, cx);
     });
-
     visual_cx.run_until_parked();
 
     visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
     visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
-
     let mid_pos = point(seg_bounds.center().x, seg_bounds.center().y);
-
     visual_cx.simulate_mouse_down(mid_pos, MouseButton::Right, Modifiers::none());
     visual_cx.simulate_mouse_up(mid_pos, MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
@@ -27357,9 +25195,7 @@ async fn right_sidebar_shortcuts_toggle_focus_ask_in_side_and_selection_menu(
     );
 
     click_debug(visual_cx, "selection-context-ask-in-side");
-
     let draft_after_context = side_input.read_with(visual_cx, |input, _| input.text().to_string());
-
     assert!(
         draft_after_context.starts_with("> ") && draft_after_context.contains("Ownership"),
         "clicking selection-context-ask-in-side must quote into side input: got {draft_after_context:?}"
@@ -27420,14 +25256,11 @@ async fn right_sidebar_shortcuts_toggle_focus_ask_in_side_and_selection_menu(
     });
 
     visual_cx.run_until_parked();
-
     let side_seg = side_chat_view
         .read_with(visual_cx, |pane, _| pane.segment_bounds(0, 0))
         .expect("side chat paragraph bounds");
-
     let side_start = point(side_seg.left() + px(4.0), side_seg.center().y);
     let side_end = point(side_seg.right() - px(4.0), side_seg.center().y);
-
     visual_cx.simulate_mouse_down(side_start, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_move(side_end, Some(MouseButton::Left), Modifiers::none());
     visual_cx.simulate_mouse_up(side_end, MouseButton::Left, Modifiers::none());
@@ -27444,7 +25277,6 @@ async fn right_sidebar_shortcuts_toggle_focus_ask_in_side_and_selection_menu(
     // 9. Blocking modal suppresses both shortcuts, and custom keybinding override takes effect.
     let was_open_before_modal =
         store.read_with(visual_cx, |s, _| s.is_right_panel_open(&main_chat.chat_id));
-
     overlays.update(visual_cx, |o, cx| o.open_settings(cx));
     visual_cx.run_until_parked();
 
@@ -27469,7 +25301,6 @@ async fn right_sidebar_shortcuts_toggle_focus_ask_in_side_and_selection_menu(
     });
 
     visual_cx.run_until_parked();
-
     let updated_label = visual_cx.update(|_, cx| {
         shortcut_display_label(ACTION_NAV_TOGGLE_RIGHT_SIDEBAR, cx)
             .expect("overridden right sidebar shortcut label")
@@ -27484,12 +25315,10 @@ async fn right_sidebar_shortcuts_toggle_focus_ask_in_side_and_selection_menu(
     // Old default chord no longer toggles; new custom chord toggles cleanly.
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}-shift-b"));
     visual_cx.run_until_parked();
-
     assert_eq!(
         store.read_with(visual_cx, |s, _| s.is_right_panel_open(&main_chat.chat_id)),
         was_open_before_modal
     );
-
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}-alt-b"));
     visual_cx.run_until_parked();
 
@@ -27506,11 +25335,8 @@ async fn sidebar_scrollbar_sits_clear_of_rows_reveals_only_on_scroll_and_isolate
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
-
     let (store, sidebar) =
         view.read_with(visual_cx, |v, _| (v.state().clone(), v.sidebar().clone()));
 
@@ -27544,15 +25370,12 @@ async fn sidebar_scrollbar_sits_clear_of_rows_reveals_only_on_scroll_and_isolate
     });
 
     visual_cx.run_until_parked();
-
     let scroll_bounds = visual_cx
         .debug_bounds("sidebar-workspace-scroll")
         .expect("sidebar scroll container bounds");
-
     let sb_host_bounds = visual_cx
         .debug_bounds("sidebar-scrollbar-host")
         .expect("sidebar scrollbar host bounds");
-
     assert!(
         sb_host_bounds.size.height > px(50.0),
         "sidebar scrollbar host must fill scroll height, got {sb_host_bounds:?} (scroll={scroll_bounds:?})"
@@ -27560,7 +25383,6 @@ async fn sidebar_scrollbar_sits_clear_of_rows_reveals_only_on_scroll_and_isolate
 
     let row_sel: &'static str =
         Box::leak(format!("chat-row:{}", first_chat.chat_id.as_str()).into_boxed_str());
-
     let row_bounds = visual_cx
         .debug_bounds(row_sel)
         .expect("chat row bounds rendered");
@@ -27601,9 +25423,7 @@ async fn sidebar_scrollbar_sits_clear_of_rows_reveals_only_on_scroll_and_isolate
         for _ in 0..count {
             vcx.background_executor
                 .advance_clock(Duration::from_millis(step_ms));
-
             let _ = vcx.update(|window, cx| window.simulate_next_frame(cx));
-
             vcx.run_until_parked();
         }
     };
@@ -27618,10 +25438,8 @@ async fn sidebar_scrollbar_sits_clear_of_rows_reveals_only_on_scroll_and_isolate
     // 2. Sweeping cursor across the sidebar right edge must not pop out the scrollbar or redraw SidebarView.
     let renders_before_sweep = sidebar.read_with(visual_cx, |s, _| s.render_count());
     let right_edge_pos = point(scroll_bounds.right() - px(4.0), scroll_bounds.center().y);
-
     visual_cx.simulate_mouse_move(right_edge_pos, None, Modifiers::none());
     visual_cx.run_until_parked();
-
     advance_frames(visual_cx, 4, 50);
 
     assert_eq!(
@@ -27649,19 +25467,14 @@ async fn sidebar_scrollbar_sits_clear_of_rows_reveals_only_on_scroll_and_isolate
     });
 
     visual_cx.run_until_parked();
-
     let renders_after_scroll_event = sidebar.read_with(visual_cx, |s, _| s.render_count());
-
     advance_frames(visual_cx, 1, 50);
-
     let (_, _, _, mid_fade_in) =
         find_sidebar_thumb(visual_cx).expect("sidebar scrollbar should fade in while scrolling");
-
     advance_frames(visual_cx, 4, 50);
 
     let (thumb_left, thumb_right, thumb_top_after_wheel, settled_alpha) =
         find_sidebar_thumb(visual_cx).expect("sidebar scrollbar should settle visible");
-
     let scale = visual_cx.update(|window, _| window.scale_factor());
 
     assert!(
@@ -27694,10 +25507,8 @@ async fn sidebar_scrollbar_sits_clear_of_rows_reveals_only_on_scroll_and_isolate
     });
 
     visual_cx.run_until_parked();
-
     let (_, _, thumb_top_after_second_wheel, _) =
         find_sidebar_thumb(visual_cx).expect("thumb remains visible on continued scroll");
-
     assert!(
         thumb_top_after_second_wheel > thumb_top_after_wheel,
         "thumb should track scroll offset ({thumb_top_after_second_wheel} > {thumb_top_after_wheel})"
@@ -27705,13 +25516,10 @@ async fn sidebar_scrollbar_sits_clear_of_rows_reveals_only_on_scroll_and_isolate
 
     // 5. After 1s of inactivity, thumb smoothly fades out without re-rendering SidebarView.
     let renders_before_fade_out = sidebar.read_with(visual_cx, |s, _| s.render_count());
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(750));
-
     visual_cx.run_until_parked();
-
     assert!(
         find_sidebar_thumb(visual_cx).is_some(),
         "sidebar scrollbar should remain visible before 1s hide delay"
@@ -27720,19 +25528,14 @@ async fn sidebar_scrollbar_sits_clear_of_rows_reveals_only_on_scroll_and_isolate
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(350));
-
     visual_cx.run_until_parked();
-
     advance_frames(visual_cx, 1, 70);
-
     let (_, _, _, mid_fade_out) =
         find_sidebar_thumb(visual_cx).expect("sidebar scrollbar should fade out smoothly");
-
     assert!(
         mid_fade_out > 0.0 && mid_fade_out < settled_alpha,
         "sidebar scrollbar should ease out smoothly ({mid_fade_out} vs {settled_alpha})"
     );
-
     advance_frames(visual_cx, 6, 70);
 
     assert_eq!(
@@ -27760,24 +25563,19 @@ async fn sidebar_scrollbar_sits_clear_of_rows_reveals_only_on_scroll_and_isolate
     });
 
     visual_cx.run_until_parked();
-
     advance_frames(visual_cx, 5, 45);
 
     let (_, _, visible_thumb_top, _) =
         find_sidebar_thumb(visual_cx).expect("scrollbar visible after wheel scroll");
-
     let thumb_grab_pos = point(
         scroll_bounds.right() - px(4.0),
         px(visible_thumb_top / scale + 8.0),
     );
-
     visual_cx.simulate_mouse_move(thumb_grab_pos, None, Modifiers::none());
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(1500));
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -27786,7 +25584,6 @@ async fn sidebar_scrollbar_sits_clear_of_rows_reveals_only_on_scroll_and_isolate
     );
 
     let offset_before_drag = sidebar.read_with(visual_cx, |s, _| s.scroll_offset_y());
-
     visual_cx.simulate_mouse_down(thumb_grab_pos, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
 
@@ -27805,9 +25602,7 @@ async fn sidebar_scrollbar_sits_clear_of_rows_reveals_only_on_scroll_and_isolate
     );
 
     visual_cx.run_until_parked();
-
     let offset_after_drag = sidebar.read_with(visual_cx, |s, _| s.scroll_offset_y());
-
     assert!(
         offset_after_drag < offset_before_drag - 10.0,
         "dragging visible sidebar scrollbar thumb must scroll sidebar ({offset_after_drag} < {offset_before_drag})"
@@ -27818,11 +25613,9 @@ async fn sidebar_scrollbar_sits_clear_of_rows_reveals_only_on_scroll_and_isolate
     visual_cx.run_until_parked();
 
     visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(1100));
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -27840,10 +25633,8 @@ async fn sidebar_scrollbar_sits_clear_of_rows_reveals_only_on_scroll_and_isolate
     });
 
     visual_cx.run_until_parked();
-
     let (_, _, _, snapped_alpha) = find_sidebar_thumb(visual_cx)
         .expect("reduce_motion must snap sidebar scrollbar visible immediately on scroll");
-
     assert!(
         (snapped_alpha - settled_alpha).abs() < 0.01,
         "reduce_motion should snap straight to full alpha ({snapped_alpha} vs {settled_alpha})"
@@ -27857,7 +25648,6 @@ async fn sidebar_scrollbar_sits_clear_of_rows_reveals_only_on_scroll_and_isolate
 #[gpui::test]
 async fn background_harness_error_marks_unread_and_clears_when_viewed(cx: &mut TestAppContext) {
     init_test_app(cx);
-
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open bridge");
 
@@ -27911,7 +25701,6 @@ async fn background_harness_error_marks_unread_and_clears_when_viewed(cx: &mut T
         store.update_chat_phase(&active_chat.chat_id, ChatPhase::Prompting, cx);
         store.update_chat_phase(&active_chat.chat_id, ChatPhase::Error, cx);
     });
-
     assert!(!unread_of(&active_chat.chat_id, visual_cx));
 
     // Background chat error marks unread (blue dot) and clears when selected.
@@ -27919,13 +25708,10 @@ async fn background_harness_error_marks_unread_and_clears_when_viewed(cx: &mut T
         store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Prompting, cx);
         store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Error, cx);
     });
-
     assert!(unread_of(&bg_chat.chat_id, visual_cx));
-
     store.update(visual_cx, |store, cx| {
         store.select_chat(&bg_chat.chat_id, cx);
     });
-
     assert!(!unread_of(&bg_chat.chat_id, visual_cx));
 
     // Error during startup on a background tab also marks unread.
@@ -27933,7 +25719,6 @@ async fn background_harness_error_marks_unread_and_clears_when_viewed(cx: &mut T
         store.update_chat_phase(&active_chat.chat_id, ChatPhase::Starting, cx);
         store.update_chat_phase(&active_chat.chat_id, ChatPhase::Error, cx);
     });
-
     assert!(unread_of(&active_chat.chat_id, visual_cx));
 
     // Unfocused foreground tab error marks unread and clears on window focus.
@@ -27944,11 +25729,9 @@ async fn background_harness_error_marks_unread_and_clears_when_viewed(cx: &mut T
     });
 
     assert!(unread_of(&bg_chat.chat_id, visual_cx));
-
     store.update(visual_cx, |store, cx| {
         store.set_window_active(true, cx);
     });
-
     assert!(!unread_of(&bg_chat.chat_id, visual_cx));
 }
 
@@ -27957,7 +25740,6 @@ async fn composer_up_down_recalls_chat_history_preserves_draft_and_avoids_comple
     cx: &mut TestAppContext,
 ) {
     init_test_app(cx);
-
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open bridge");
     let ws_id = WorkspaceId::from("ws-prompt-history");
@@ -28020,7 +25802,6 @@ async fn composer_up_down_recalls_chat_history_preserves_draft_and_avoids_comple
                 last_activity_at_ms: Some(2_000),
                 archived_at_ms: None,
             };
-
             db.upsert_chat(&make_record(chat_a_id.clone(), "Chat A", 0))?;
             db.upsert_chat(&make_record(chat_b_id, "Chat B", 1))?;
 
@@ -28072,7 +25853,6 @@ async fn composer_up_down_recalls_chat_history_preserves_draft_and_avoids_comple
         .refresh_initial_hydration_for_test()
         .await
         .expect("refresh hydration");
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
@@ -28080,9 +25860,7 @@ async fn composer_up_down_recalls_chat_history_preserves_draft_and_avoids_comple
     store.update(visual_cx, |store, cx| {
         store.select_chat(&chat_a_id, cx);
     });
-
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
@@ -28100,13 +25878,11 @@ async fn composer_up_down_recalls_chat_history_preserves_draft_and_avoids_comple
         composer.set_draft_text("unsent draft", window, cx);
         window.focus(&composer.input_focus_handle(cx), cx);
     });
-
     visual_cx.run_until_parked();
 
     // 1. First Up recalls "/review" without popping open slash completion.
     visual_cx.simulate_keystrokes("up");
     visual_cx.run_until_parked();
-
     assert_eq!(
         composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
         "/review"
@@ -28120,7 +25896,6 @@ async fn composer_up_down_recalls_chat_history_preserves_draft_and_avoids_comple
     // 2. Second Up recalls multiline prompt (cursor placed at start -> next Up skips immediately).
     visual_cx.simulate_keystrokes("up");
     visual_cx.run_until_parked();
-
     assert_eq!(
         composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
         "multi line\nsecond line"
@@ -28129,7 +25904,6 @@ async fn composer_up_down_recalls_chat_history_preserves_draft_and_avoids_comple
     // 3. Third Up immediately steps to "first prompt" in a single tap.
     visual_cx.simulate_keystrokes("up");
     visual_cx.run_until_parked();
-
     assert_eq!(
         composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
         "first prompt"
@@ -28138,7 +25912,6 @@ async fn composer_up_down_recalls_chat_history_preserves_draft_and_avoids_comple
     // 4. Down steps forward back through history and finally restores the stashed draft.
     visual_cx.simulate_keystrokes("down");
     visual_cx.run_until_parked();
-
     assert_eq!(
         composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
         "multi line\nsecond line"
@@ -28146,15 +25919,12 @@ async fn composer_up_down_recalls_chat_history_preserves_draft_and_avoids_comple
 
     visual_cx.simulate_keystrokes("down");
     visual_cx.run_until_parked();
-
     assert_eq!(
         composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
         "/review"
     );
-
     visual_cx.simulate_keystrokes("down");
     visual_cx.run_until_parked();
-
     assert_eq!(
         composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
         "unsent draft"
@@ -28164,16 +25934,13 @@ async fn composer_up_down_recalls_chat_history_preserves_draft_and_avoids_comple
     //    and keep Chat B's history isolated.
     visual_cx.simulate_keystrokes("up");
     visual_cx.run_until_parked();
-
     assert_eq!(
         composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
         "/review"
     );
-
     store.update(visual_cx, |store, cx| {
         store.select_chat(&chat_b_id, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -28185,7 +25952,6 @@ async fn composer_up_down_recalls_chat_history_preserves_draft_and_avoids_comple
     composer.update_in(visual_cx, |composer, window, cx| {
         window.focus(&composer.input_focus_handle(cx), cx);
     });
-
     visual_cx.run_until_parked();
     visual_cx.simulate_keystrokes("up");
     visual_cx.run_until_parked();
@@ -28200,10 +25966,8 @@ async fn composer_up_down_recalls_chat_history_preserves_draft_and_avoids_comple
     composer.update(visual_cx, |composer, cx| {
         composer.record_submitted_prompt(Some(&chat_b_id), "chat B fresh prompt", cx);
     });
-
     visual_cx.simulate_keystrokes("up");
     visual_cx.run_until_parked();
-
     assert_eq!(
         composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
         "chat B fresh prompt"
@@ -28213,7 +25977,6 @@ async fn composer_up_down_recalls_chat_history_preserves_draft_and_avoids_comple
     store.update(visual_cx, |store, cx| {
         store.select_chat(&chat_a_id, cx);
     });
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -28231,11 +25994,9 @@ async fn composer_up_down_recalls_chat_history_preserves_draft_and_avoids_comple
     composer.update_in(visual_cx, |composer, window, cx| {
         window.focus(&composer.input_focus_handle(cx), cx);
     });
-
     visual_cx.run_until_parked();
     visual_cx.simulate_keystrokes("up");
     visual_cx.run_until_parked();
-
     assert_eq!(
         composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
         "/review"
@@ -28243,12 +26004,10 @@ async fn composer_up_down_recalls_chat_history_preserves_draft_and_avoids_comple
 
     visual_cx.simulate_keystrokes("space");
     visual_cx.run_until_parked();
-
     assert_eq!(
         composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
         "/review "
     );
-
     visual_cx.simulate_keystrokes("down");
     visual_cx.run_until_parked();
 
@@ -28262,7 +26021,6 @@ async fn composer_up_down_recalls_chat_history_preserves_draft_and_avoids_comple
 #[gpui::test]
 async fn side_chat_up_down_recalls_prompt_history_and_restores_draft(cx: &mut TestAppContext) {
     init_test_app(cx);
-
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open bridge");
     let ws_id = WorkspaceId::from("ws-side-history");
@@ -28388,10 +26146,8 @@ async fn side_chat_up_down_recalls_prompt_history_and_restores_draft(cx: &mut Te
         .refresh_initial_hydration_for_test()
         .await
         .expect("refresh hydration");
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
-
     store.update(visual_cx, |store, cx| {
         store.select_chat(&main_chat_id, cx);
         store.set_right_panel_open(&main_chat_id, true, cx);
@@ -28408,9 +26164,7 @@ async fn side_chat_up_down_recalls_prompt_history_and_restores_draft(cx: &mut Te
     store.update(visual_cx, |store, cx| {
         store.open_side_chat_tab(&main_chat_id, &side_chat_id, cx);
     });
-
     visual_cx.run_until_parked();
-
     let right_sidebar = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).right_sidebar().clone()
     });
@@ -28435,20 +26189,16 @@ async fn side_chat_up_down_recalls_prompt_history_and_restores_draft(cx: &mut Te
         input.set_text("side draft", window, cx);
         window.focus(&Focusable::focus_handle(input, cx), cx);
     });
-
     visual_cx.run_until_parked();
 
     visual_cx.simulate_keystrokes("up");
     visual_cx.run_until_parked();
-
     assert_eq!(
         side_input.read_with(visual_cx, |i, _| i.text().to_string()),
         "side second"
     );
-
     visual_cx.simulate_keystrokes("up");
     visual_cx.run_until_parked();
-
     assert_eq!(
         side_input.read_with(visual_cx, |i, _| i.text().to_string()),
         "side first"
@@ -28456,15 +26206,12 @@ async fn side_chat_up_down_recalls_prompt_history_and_restores_draft(cx: &mut Te
 
     visual_cx.simulate_keystrokes("down");
     visual_cx.run_until_parked();
-
     assert_eq!(
         side_input.read_with(visual_cx, |i, _| i.text().to_string()),
         "side second"
     );
-
     visual_cx.simulate_keystrokes("down");
     visual_cx.run_until_parked();
-
     assert_eq!(
         side_input.read_with(visual_cx, |i, _| i.text().to_string()),
         "side draft"
@@ -28476,20 +26223,15 @@ async fn right_panel_wide_ratio_persistence_maximize_restore_left_inset_and_chat
     cx: &mut TestAppContext,
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
-
     let bridge =
         AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open persistent test bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
 
     // Resize the test window to a wide 1920px desktop viewport to verify removing 720px / 55% caps.
     visual_cx.simulate_resize(size(px(1920.0), px(900.0)));
     visual_cx.run_until_parked();
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let main_chat = store.update(visual_cx, |store, cx| {
@@ -28504,7 +26246,6 @@ async fn right_panel_wide_ratio_persistence_maximize_restore_left_inset_and_chat
         let chat = store
             .create_chat(Some(ws.id.clone()), None, Some("Wide Chat".to_string()), cx)
             .expect("main_chat");
-
         store.set_reduce_motion(true, cx);
         store.set_right_panel_open(&chat.chat_id, true, cx);
 
@@ -28519,7 +26260,6 @@ async fn right_panel_wide_ratio_persistence_maximize_restore_left_inset_and_chat
         .expect("create side chat");
 
     visual_cx.run_until_parked();
-
     let sidebar = view.read_with(visual_cx, |v, _| v.sidebar().clone());
     let sidebar_renders_before = sidebar.read_with(visual_cx, |s, _| s.render_count());
 
@@ -28528,12 +26268,10 @@ async fn right_panel_wide_ratio_persistence_maximize_restore_left_inset_and_chat
     let initial_pane_bounds = visual_cx
         .debug_bounds("right-sidebar-pane")
         .expect("initial right-sidebar-pane bounds");
-
     let split_center = point(
         initial_pane_bounds.origin.x - px(INSET_MARGIN * 0.5),
         initial_pane_bounds.center().y,
     );
-
     let drag_target = point(split_center.x - px(520.0), split_center.y);
 
     visual_cx.simulate_mouse_move(split_center, None, Modifiers::none());
@@ -28545,7 +26283,6 @@ async fn right_panel_wide_ratio_persistence_maximize_restore_left_inset_and_chat
     let right_pane_bounds = visual_cx
         .debug_bounds("right-sidebar-pane")
         .expect("right-sidebar-pane bounds after drag");
-
     let right_width_px = f32::from(right_pane_bounds.size.width);
 
     assert!(
@@ -28559,7 +26296,6 @@ async fn right_panel_wide_ratio_persistence_maximize_restore_left_inset_and_chat
     );
 
     bridge.flush_db().await;
-
     let reopened =
         AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen persistent test bridge");
 
@@ -28581,7 +26317,6 @@ async fn right_panel_wide_ratio_persistence_maximize_restore_left_inset_and_chat
         right_pane_bounds.origin.x - px(INSET_MARGIN * 0.5),
         right_pane_bounds.center().y,
     );
-
     visual_cx.simulate_mouse_move(dragged_split_center, None, Modifiers::none());
 
     visual_cx.simulate_event(MouseDownEvent {
@@ -28616,15 +26351,11 @@ async fn right_panel_wide_ratio_persistence_maximize_restore_left_inset_and_chat
     store.update(visual_cx, |s, cx| {
         s.commit_right_panel_ratio(0.75, Some(1240.0), cx);
     });
-
     visual_cx.run_until_parked();
-
     let right_pane_bounds = visual_cx
         .debug_bounds("right-sidebar-pane")
         .expect("right-sidebar-pane bounds at 75%");
-
     let right_width_px = f32::from(right_pane_bounds.size.width);
-
     assert!(
         right_width_px > 1056.0,
         "75% ratio on 1920px window must exceed old caps, got {right_width_px}"
@@ -28642,7 +26373,6 @@ async fn right_panel_wide_ratio_persistence_maximize_restore_left_inset_and_chat
         .expect("active side chat view");
 
     let initial_pref = store.read_with(visual_cx, |s, _| s.preferences().chat_width);
-
     assert_eq!(
         side_chat_view.read_with(visual_cx, |v, _| v.chat_width()),
         initial_pref
@@ -28651,9 +26381,7 @@ async fn right_panel_wide_ratio_persistence_maximize_restore_left_inset_and_chat
     store.update(visual_cx, |s, cx| {
         s.set_chat_width(ChatWidthPreference::Full, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert_eq!(
         side_chat_view.read_with(visual_cx, |v, _| v.chat_width()),
         ChatWidthPreference::Full
@@ -28662,9 +26390,7 @@ async fn right_panel_wide_ratio_persistence_maximize_restore_left_inset_and_chat
     store.update(visual_cx, |s, cx| {
         s.set_chat_width(ChatWidthPreference::Comfortable, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert_eq!(
         side_chat_view.read_with(visual_cx, |v, _| v.chat_width()),
         ChatWidthPreference::Comfortable
@@ -28673,11 +26399,9 @@ async fn right_panel_wide_ratio_persistence_maximize_restore_left_inset_and_chat
     // 3. Clicking the top-right maximize button expands right sidebar across WorkspaceView,
     //    hides the main topbar header, and causes zero SidebarView redraws.
     let sidebar_renders_before_max = sidebar.read_with(visual_cx, |s, _| s.render_count());
-
     let max_btn_bounds = visual_cx
         .debug_bounds("right-sidebar-maximize-btn")
         .expect("maximize button bounds");
-
     visual_cx.simulate_click(max_btn_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
 
@@ -28710,11 +26434,9 @@ async fn right_panel_wide_ratio_persistence_maximize_restore_left_inset_and_chat
     //    floating top-left cluster (no overlap).
     store.update(visual_cx, |s, cx| s.toggle_sidebar(cx));
     visual_cx.run_until_parked();
-
     let left_cluster = visual_cx
         .debug_bounds("topbar-left-cluster")
         .expect("topbar-left-cluster bounds");
-
     let left_inset = visual_cx
         .debug_bounds("right-sidebar-left-inset")
         .expect("right-sidebar-left-inset bounds");
@@ -28732,11 +26454,9 @@ async fn right_panel_wide_ratio_persistence_maximize_restore_left_inset_and_chat
 
     // 5. Clicking the maximize/restore button again restores the prior 75% split and main column.
     let sidebar_renders_before_restore = sidebar.read_with(visual_cx, |s, _| s.render_count());
-
     let restore_btn_bounds = visual_cx
         .debug_bounds("right-sidebar-maximize-btn")
         .expect("restore button bounds");
-
     visual_cx.simulate_click(restore_btn_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
 
@@ -28770,9 +26490,7 @@ async fn right_panel_wide_ratio_persistence_maximize_restore_left_inset_and_chat
     store.update(visual_cx, |s, cx| {
         s.set_right_panel_maximized(&main_chat.chat_id, true, cx);
     });
-
     visual_cx.run_until_parked();
-
     assert!(store.read_with(visual_cx, |s, _| {
         s.is_right_panel_maximized(&main_chat.chat_id)
     }));
@@ -28796,13 +26514,10 @@ async fn right_panel_wide_ratio_persistence_maximize_restore_left_inset_and_chat
     store.update(visual_cx, |s, cx| {
         s.set_right_panel_maximized(&main_chat.chat_id, true, cx);
     });
-
     visual_cx.run_until_parked();
-
     let toggle_bounds = visual_cx
         .debug_bounds("topbar-toggle-right-sidebar")
         .expect("topbar toggle button bounds");
-
     visual_cx.simulate_click(toggle_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
 
@@ -28818,13 +26533,9 @@ async fn right_sidebar_tab_strip_scrolls_horizontally_on_wheel_keeps_pill_width_
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
-
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let main_chat = store.update(visual_cx, |store, cx| {
@@ -28839,7 +26550,6 @@ async fn right_sidebar_tab_strip_scrolls_horizontally_on_wheel_keeps_pill_width_
         let chat = store
             .create_chat(Some(ws.id.clone()), None, Some("Main Chat".to_string()), cx)
             .expect("main_chat");
-
         store.set_reduce_motion(true, cx);
         store.set_right_panel_open(&chat.chat_id, true, cx);
 
@@ -28855,12 +26565,10 @@ async fn right_sidebar_tab_strip_scrolls_horizontally_on_wheel_keeps_pill_width_
             })
             .await
             .expect("create side tab");
-
         side_ids.push(entry.chat_id);
     }
 
     visual_cx.run_until_parked();
-
     let sidebar = view.read_with(visual_cx, |v, _| v.sidebar().clone());
 
     let tabs_handle = view.read_with(visual_cx, |v, cx| {
@@ -28874,9 +26582,7 @@ async fn right_sidebar_tab_strip_scrolls_horizontally_on_wheel_keeps_pill_width_
     let tabs_viewport_bounds = visual_cx
         .debug_bounds("right-sidebar-tabs-scroll")
         .expect("right-sidebar-tabs-scroll bounds");
-
     let max_x = f32::from(tabs_handle.max_offset().x);
-
     assert!(
         max_x > 100.0,
         "7 side tabs must overflow horizontally instead of shrinking to fit, got max_offset.x = {max_x}"
@@ -28898,15 +26604,12 @@ async fn right_sidebar_tab_strip_scrolls_horizontally_on_wheel_keeps_pill_width_
 
     // 2. Newly created 7th tab is automatically scrolled into view at the far right.
     let offset_at_end = f32::from(tabs_handle.offset().x);
-
     assert!(
         offset_at_end < -50.0,
         "creating overflowing 7th tab must auto-scroll right, got offset.x = {offset_at_end}"
     );
-
     let last_selector: &'static str =
         Box::leak(format!("right-sidebar-tab-{}", side_ids[6].as_str()).into_boxed_str());
-
     let last_bounds = visual_cx
         .debug_bounds(last_selector)
         .expect("active 7th tab bounds");
@@ -28944,9 +26647,7 @@ async fn right_sidebar_tab_strip_scrolls_horizontally_on_wheel_keeps_pill_width_
     });
 
     visual_cx.run_until_parked();
-
     let offset_after_wheel_up = f32::from(tabs_handle.offset().x);
-
     assert!(
         offset_after_wheel_up > offset_at_end + 40.0,
         "vertical wheel up without Shift must scroll tab strip left (before={offset_at_end}, after={offset_after_wheel_up})"
@@ -28967,9 +26668,7 @@ async fn right_sidebar_tab_strip_scrolls_horizontally_on_wheel_keeps_pill_width_
     });
 
     visual_cx.run_until_parked();
-
     let offset_after_wheel_down = f32::from(tabs_handle.offset().x);
-
     assert!(
         offset_after_wheel_down < offset_after_wheel_up - 40.0,
         "vertical wheel down without Shift must scroll tab strip right (before={offset_after_wheel_up}, after={offset_after_wheel_down})"
@@ -28990,9 +26689,7 @@ async fn right_sidebar_tab_strip_scrolls_horizontally_on_wheel_keeps_pill_width_
     });
 
     visual_cx.run_until_parked();
-
     let offset_after_native_hscroll = f32::from(tabs_handle.offset().x);
-
     assert!(
         offset_after_native_hscroll > offset_after_wheel_down + 20.0,
         "native horizontal scroll must still move tab strip (before={offset_after_wheel_down}, after={offset_after_native_hscroll})"
@@ -29034,7 +26731,6 @@ async fn right_sidebar_tab_strip_scrolls_horizontally_on_wheel_keeps_pill_width_
             &AuxTabId::SideChat(side_ids[6].clone()),
             cx,
         );
-
         s.open_side_chat_tab(&main_chat.chat_id, &side_ids[6], cx);
     });
 
@@ -29258,7 +26954,6 @@ async fn async_and_optional_question_cards_lifecycle_and_focus(cx: &mut TestAppC
             Box::pin(async move {
                 steered_texts.lock().push(submission.text);
                 steer_notify.notify_one();
-
                 Ok(SteerOutcome::Steered)
             })
         }
@@ -29313,9 +27008,7 @@ async fn async_and_optional_question_cards_lifecycle_and_focus(cx: &mut TestAppC
         })),
     )
     .expect("open runtime");
-
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-
     wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
@@ -29337,14 +27030,12 @@ async fn async_and_optional_question_cards_lifecycle_and_focus(cx: &mut TestAppC
     });
 
     visual_cx.run_until_parked();
-
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
 
     composer.update_in(visual_cx, |composer, window, cx| {
         let handle = composer.input_focus_handle(cx);
-
         window.focus(&handle, cx);
         composer.set_draft_text("Start async question flow", window, cx);
         composer.submit_current(window, cx);
@@ -29363,7 +27054,6 @@ async fn async_and_optional_question_cards_lifecycle_and_focus(cx: &mut TestAppC
 
     let composer_still_focused =
         visual_cx.update(|window, cx| composer.read(cx).input_focus_handle(cx).is_focused(window));
-
     assert!(
         composer_still_focused,
         "async question arrival must expand without stealing focus from composer input"
@@ -29382,7 +27072,6 @@ async fn async_and_optional_question_cards_lifecycle_and_focus(cx: &mut TestAppC
 
     // 3. Click "Answer questions" on the transcript message -> card reopens!
     click_debug_no_park(visual_cx, "reopen-async-question-btn:async-ui-1");
-
     wait_until(visual_cx, 100, 15, |visual_cx| {
         visual_cx.debug_bounds("question-prompt-card").is_some()
     })
@@ -29403,12 +27092,9 @@ async fn async_and_optional_question_cards_lifecycle_and_focus(cx: &mut TestAppC
 
     {
         let steered = steered_texts.lock();
-
         assert_eq!(steered.len(), 1);
-
         let parsed = nmd_chat_core::parse_async_question_reply_message(&steered[0])
             .expect("steered async reply block");
-
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].answer, "Staging");
     }
@@ -29422,12 +27108,10 @@ async fn async_and_optional_question_cards_lifecycle_and_focus(cx: &mut TestAppC
 
     // 6. Click Skip on Optional question -> delivers QuestionDecision::Declined.
     click_debug_no_park(visual_cx, "question-skip-optional-btn");
-
     wait_until(visual_cx, 100, 15, |_visual_cx| {
         optional_decision.lock().is_some()
     })
     .await;
-
     assert_eq!(*optional_decision.lock(), Some(QuestionDecision::Declined));
 }
 
@@ -29439,11 +27123,8 @@ async fn delete_workspace_dialog_offers_three_horizontal_actions_and_keep_data_r
 
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
     let (store, overlays) =
         view.read_with(visual_cx, |v, _| (v.state().clone(), v.overlays().clone()));
 
@@ -29466,7 +27147,6 @@ async fn delete_workspace_dialog_offers_three_horizontal_actions_and_keep_data_r
                 cx,
             )
             .expect("create chat");
-
         store.ensure_chat_persisted(&chat.chat_id);
 
         store.save_chat_draft(
@@ -29490,17 +27170,14 @@ async fn delete_workspace_dialog_offers_three_horizontal_actions_and_keep_data_r
     overlays.update(visual_cx, |o, cx| {
         o.confirm_delete_workspace(ws.id.clone(), ws.name.clone(), cx);
     });
-
     visual_cx.run_until_parked();
 
     let with_data_bounds = visual_cx
         .debug_bounds("confirm-ok:confirm-delete-workspace")
         .expect("Delete this workspace and its data button must render");
-
     let keep_data_bounds = visual_cx
         .debug_bounds("confirm-keep-data:confirm-delete-workspace")
         .expect("Delete this workspace button must render");
-
     let cancel_bounds = visual_cx
         .debug_bounds("confirm-cancel:confirm-delete-workspace")
         .expect("Cancel button must render");
@@ -29514,9 +27191,7 @@ async fn delete_workspace_dialog_offers_three_horizontal_actions_and_keep_data_r
     );
 
     let mut xs = [with_data_bounds, keep_data_bounds, cancel_bounds];
-
     xs.sort_by(|a, b| f32::from(a.origin.x).total_cmp(&f32::from(b.origin.x)));
-
     assert!(
         xs[0].right() <= xs[1].left() && xs[1].right() <= xs[2].left(),
         "horizontal delete dialog buttons must not overlap: {xs:?}"
@@ -29524,7 +27199,6 @@ async fn delete_workspace_dialog_offers_three_horizontal_actions_and_keep_data_r
 
     // 2. Clicking Cancel keeps the workspace and its chat intact.
     click_debug(visual_cx, "confirm-cancel:confirm-delete-workspace");
-
     store.read_with(visual_cx, |s, _| {
         assert_eq!(s.workspaces().len(), 1);
         assert_eq!(s.chats().len(), 1);
@@ -29534,9 +27208,7 @@ async fn delete_workspace_dialog_offers_three_horizontal_actions_and_keep_data_r
     overlays.update(visual_cx, |o, cx| {
         o.confirm_delete_workspace(ws.id.clone(), ws.name.clone(), cx);
     });
-
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "confirm-keep-data:confirm-delete-workspace");
 
     store.read_with(visual_cx, |s, _| {
@@ -29550,7 +27222,6 @@ async fn delete_workspace_dialog_offers_three_horizontal_actions_and_keep_data_r
         .rehydrate_state_for_test()
         .await
         .expect("rehydrate after keep-data remove");
-
     assert!(hydrated_removed.workspaces.is_empty());
     assert_eq!(hydrated_removed.removed_workspaces.len(), 1);
     assert_eq!(hydrated_removed.removed_workspaces[0].id, ws.id);
@@ -29562,7 +27233,6 @@ async fn delete_workspace_dialog_offers_three_horizontal_actions_and_keep_data_r
         s.add_workspace(ws_path.clone(), None, cx)
             .expect("re-add previously removed workspace")
     });
-
     assert_eq!(
         restored_ws.id, ws.id,
         "re-adding a keep-data removed workspace must reuse its original ID"
@@ -29585,16 +27255,12 @@ async fn delete_workspace_dialog_offers_three_horizontal_actions_and_keep_data_r
     overlays.update(visual_cx, |o, cx| {
         o.confirm_delete_workspace(ws.id.clone(), ws.name.clone(), cx);
     });
-
     visual_cx.run_until_parked();
-
     click_debug(visual_cx, "confirm-ok:confirm-delete-workspace");
-
     let hydrated_deleted = bridge
         .rehydrate_state_for_test()
         .await
         .expect("rehydrate after delete with data");
-
     assert!(hydrated_deleted.workspaces.is_empty());
     assert!(hydrated_deleted.removed_workspaces.is_empty());
     assert!(hydrated_deleted.chats.is_empty());
@@ -29603,7 +27269,6 @@ async fn delete_workspace_dialog_offers_three_horizontal_actions_and_keep_data_r
         s.add_workspace(ws_path, None, cx)
             .expect("add workspace after full delete")
     });
-
     assert_ne!(
         fresh_ws.id, ws.id,
         "re-adding after deleting with data must create a brand-new workspace ID"
@@ -29644,7 +27309,6 @@ async fn settings_chat_recap_panel_loads_metrics_across_day_week_and_month(
                 created_at_ms: now,
                 updated_at_ms: now,
             };
-
             db.upsert_workspace(&ws, None)?;
 
             let chat_a = ChatRecord {
@@ -29785,26 +27449,20 @@ async fn settings_chat_recap_panel_loads_metrics_across_day_week_and_month(
             Ok(())
         })
         .expect("open sqlite");
-
         drop(db);
     }
 
     let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
-
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
-
     let (overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
         (v.overlays.clone(), v.settings_dialog.clone())
     });
-
     overlays.update(visual_cx, |o, cx| {
         o.open_settings(cx);
     });
-
     visual_cx.run_until_parked();
-
     settings_dialog.update(visual_cx, |dlg, cx| {
         dlg.set_section_for_test(SettingsSection::ChatRecap, cx);
     });
@@ -29848,7 +27506,6 @@ async fn settings_chat_recap_panel_loads_metrics_across_day_week_and_month(
 
     panel.read_with(visual_cx, |p, _| {
         let snap = p.snapshot_for_test().expect("loaded week snapshot");
-
         assert_eq!(snap.granularity, RecapGranularity::Week);
         assert_eq!(snap.buckets.len(), 7);
         assert_eq!(snap.summary.prompt_count, 2);
@@ -29877,7 +27534,6 @@ async fn settings_chat_recap_panel_loads_metrics_across_day_week_and_month(
     panel.read_with(visual_cx, |p, _| {
         assert_eq!(p.snapshot_for_test().unwrap().buckets.len(), 24);
     });
-
     panel.update(visual_cx, |p, cx| {
         p.set_granularity_for_test(RecapGranularity::Month, cx);
     });
@@ -29894,7 +27550,6 @@ async fn settings_chat_recap_panel_loads_metrics_across_day_week_and_month(
 
     panel.read_with(visual_cx, |p, _| {
         let len = p.snapshot_for_test().unwrap().buckets.len();
-
         assert!((28..=31).contains(&len));
     });
 }

@@ -41,13 +41,11 @@ impl Checkbox {
 
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
-
         self
     }
 
     pub fn on_toggle(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_toggle = Some(Box::new(handler));
-
         self
     }
 }
@@ -55,7 +53,6 @@ impl Checkbox {
 impl Disableable for Checkbox {
     fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
-
         self
     }
 }
@@ -156,7 +153,6 @@ impl RenderOnce for Checkbox {
             container = container.opacity(0.45);
         } else {
             let next_checked = !self.checked;
-
             container = container.cursor_pointer();
 
             if let Some(handler) = self.on_toggle {
@@ -192,17 +188,14 @@ fn build_checkmark_path(bounds: Bounds<Pixels>, progress: f32) -> Option<Path> {
         line_join: LineJoin::Round,
         ..Default::default()
     }));
-
     builder.move_to(p0);
 
     if clamped <= CHECK_FIRST_LEG_FRACTION {
         let leg = (clamped / CHECK_FIRST_LEG_FRACTION).clamp(0.0, 1.0);
-
         builder.line_to(lerp_point(p0, p1, leg));
     } else {
         let leg = ((clamped - CHECK_FIRST_LEG_FRACTION) / (1.0 - CHECK_FIRST_LEG_FRACTION))
             .clamp(0.0, 1.0);
-
         builder.line_to(p1);
         builder.line_to(lerp_point(p1, p2, leg));
     }
@@ -215,6 +208,5 @@ fn lerp_point(a: Point<Pixels>, b: Point<Pixels>, t: f32) -> Point<Pixels> {
     let ay = f32::from(a.y);
     let bx = f32::from(b.x);
     let by = f32::from(b.y);
-
     point(px(ax + (bx - ax) * t), px(ay + (by - ay) * t))
 }

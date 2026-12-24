@@ -38,7 +38,6 @@ fn validate_html_bytes(html: &str) -> Result<&[u8], StorageError> {
             "HTML render payload cannot be empty".to_string(),
         ));
     }
-
     if bytes.len() > HTML_RENDER_MAX_ASSEMBLED_BYTES {
         return Err(StorageError::InvalidInput(format!(
             "HTML render exceeds the {} MiB size limit",
@@ -57,9 +56,7 @@ pub struct HtmlRenderStore {
 impl HtmlRenderStore {
     pub fn open(renders_dir: impl AsRef<Path>) -> Result<Self, StorageError> {
         let renders_dir = renders_dir.as_ref().to_path_buf();
-
         fs::create_dir_all(&renders_dir)?;
-
         Ok(Self { renders_dir })
     }
 
@@ -102,7 +99,6 @@ impl HtmlRenderStore {
         let file_path = self
             .renders_dir
             .join(format!("{}.html", render_id.as_str()));
-
         let meta = fs::metadata(&file_path).ok()?;
 
         if !meta.is_file() || meta.len() > HTML_RENDER_MAX_ASSEMBLED_BYTES as u64 {
@@ -145,7 +141,6 @@ impl HtmlRenderStore {
         };
 
         let cutoff = current_ms.saturating_sub(min_age_ms);
-
         let mut pruned_count = 0usize;
         let mut freed_bytes = 0u64;
 
@@ -155,11 +150,9 @@ impl HtmlRenderStore {
             let Some(name) = file_name.to_str() else {
                 continue;
             };
-
             let Some(render_id) = name.strip_suffix(".html") else {
                 continue;
             };
-
             if !is_valid_sha256_hex(render_id) || referenced_ids.contains(render_id) {
                 continue;
             }
@@ -169,15 +162,12 @@ impl HtmlRenderStore {
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
-
             if !meta.is_file() {
                 continue;
             }
-
             if min_age_ms > 0 && file_mtime_ms(&file_path).unwrap_or(0) > cutoff {
                 continue;
             }
-
             if fs::remove_file(&file_path).is_ok() {
                 pruned_count += 1;
                 freed_bytes = freed_bytes.saturating_add(meta.len());

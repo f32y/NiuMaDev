@@ -30,7 +30,6 @@ impl SettingGroup {
     #[inline(never)]
     fn title_inner(mut self, title: SharedString) -> Self {
         self.title = Some(title);
-
         self
     }
 
@@ -41,7 +40,6 @@ impl SettingGroup {
     #[inline(never)]
     fn subtitle_inner(mut self, subtitle: SharedString) -> Self {
         self.subtitle = Some(subtitle);
-
         self
     }
 
@@ -52,7 +50,6 @@ impl SettingGroup {
     #[inline(never)]
     fn push_row(mut self, row: AnyElement) -> Self {
         self.rows.push(row);
-
         self
     }
 }
@@ -80,11 +77,9 @@ impl RenderOnce for SettingGroup {
 
         for (index, row) in self.rows.into_iter().enumerate() {
             let mut wrapper = div().w_full().min_w_0();
-
             if index + 1 < row_count {
                 wrapper = wrapper.border_b_1().border_color(theme.border_subtle);
             }
-
             card = card.child(wrapper.child(row));
         }
 
@@ -157,7 +152,6 @@ impl SettingRow {
     #[inline(never)]
     fn description_inner(mut self, description: SharedString) -> Self {
         self.description = Some(description);
-
         self
     }
 
@@ -168,7 +162,6 @@ impl SettingRow {
     #[inline(never)]
     fn leading_icon_inner(mut self, icon: AnyElement) -> Self {
         self.leading_icon = Some(icon);
-
         self
     }
 
@@ -179,7 +172,6 @@ impl SettingRow {
     #[inline(never)]
     fn header_action_inner(mut self, action: AnyElement) -> Self {
         self.header_action = Some(action);
-
         self
     }
 
@@ -190,20 +182,17 @@ impl SettingRow {
     #[inline(never)]
     fn control_inner(mut self, control: AnyElement) -> Self {
         self.control = Some(control);
-
         self
     }
 
     /// Places the control below the label block at full row width for multi-item pickers.
     pub fn stacked(mut self) -> Self {
         self.stacked = true;
-
         self
     }
 
     pub fn compact(mut self) -> Self {
         self.compact = true;
-
         self
     }
 }

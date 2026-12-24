@@ -44,7 +44,6 @@ pub(crate) fn shell_extension_path(spec: &ShellIntegrationSpec, exe_path: &Path)
 pub(crate) fn dll_path_matches(registered_dll: &str, expected_dll: &Path) -> bool {
     let registered = normalize_windows_path(registered_dll);
     let expected = normalize_windows_path(&expected_dll.to_string_lossy());
-
     !registered.is_empty() && registered.eq_ignore_ascii_case(&expected)
 }
 
@@ -58,7 +57,6 @@ pub fn register_shell_integration(spec: &ShellIntegrationSpec) -> Result<()> {
     #[cfg(not(windows))]
     {
         let _ = spec;
-
         bail!("Windows Explorer context menu integration is available only on Windows")
     }
 }
@@ -73,7 +71,6 @@ pub fn unregister_shell_integration(spec: &ShellIntegrationSpec) -> Result<()> {
     #[cfg(not(windows))]
     {
         let _ = spec;
-
         bail!("Windows Explorer context menu integration is available only on Windows")
     }
 }
@@ -89,7 +86,6 @@ pub fn is_shell_integration_registered(spec: &ShellIntegrationSpec) -> bool {
     #[cfg(not(windows))]
     {
         let _ = spec;
-
         false
     }
 }
@@ -121,7 +117,6 @@ pub(crate) fn verb_command_key_path(
 #[cfg(any(windows, test))]
 pub(crate) fn owned_registry_roots(spec: &ShellIntegrationSpec, root: &str) -> Vec<String> {
     let mut roots = Vec::with_capacity(1 + ITEM_TYPES.len() + spec.legacy_suffixes.len());
-
     roots.push(clsid_key_path(spec, root));
 
     for item_type in ITEM_TYPES {
@@ -138,7 +133,6 @@ pub(crate) fn owned_registry_roots(spec: &ShellIntegrationSpec, root: &str) -> V
 #[cfg(any(windows, test))]
 pub(crate) fn normalize_windows_path(raw: &str) -> String {
     let trimmed = raw.trim().trim_matches('"');
-
     strip_windows_verbatim_prefix(trimmed).replace('/', r"\")
 }
 
@@ -166,7 +160,6 @@ mod tests {
     #[test]
     fn dll_path_matches_normalizes_case_slashes_quotes_and_extended_prefix() {
         let expected = Path::new(r"C:\App\Demo\DemoShellExt.dll");
-
         assert!(dll_path_matches(r"C:\App\Demo\DemoShellExt.dll", expected));
         assert!(dll_path_matches(r"c:\app\demo\demoshellext.dll", expected));
         assert!(dll_path_matches(r"C:/App/Demo/DemoShellExt.dll", expected));
@@ -179,7 +172,6 @@ mod tests {
     #[test]
     fn dll_path_matches_rejects_other_directories_and_legacy_dll_names() {
         let expected = Path::new(r"C:\App\Demo\DemoShellExt.dll");
-
         assert!(!dll_path_matches(
             r"D:\Other\Demo\DemoShellExt.dll",
             expected

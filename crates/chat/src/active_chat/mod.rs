@@ -148,7 +148,6 @@ impl ChatCore {
 
     fn take_turn_plan_snapshot(&mut self, outcome: TurnOutcome) -> Option<Vec<PlanStep>> {
         let should_attach = self.turn_plan_updated && !self.publisher.slots().plan.is_empty();
-
         self.turn_plan_updated = false;
 
         if !should_attach {
@@ -160,7 +159,6 @@ impl ChatCore {
         if let Cow::Owned(steps) = settled {
             self.publisher
                 .replace_slot(ViewSlotPatch::Plan(steps.clone()));
-
             Some(steps)
         } else {
             Some(self.publisher.slots().plan.clone())
@@ -207,7 +205,6 @@ impl ChatCore {
 
     pub(super) fn rebuild_answered_async_questions(&mut self) {
         let mut answered = collect_answered_async_questions(self.publisher.items());
-
         answered.extend(self.queue.async_question_message_ids().map(str::to_owned));
 
         if let Some(id) = self
@@ -248,7 +245,6 @@ impl ChatCore {
             if !entry.prompt.is_async() {
                 return true;
             }
-
             let Some(msg_id) = entry.prompt.source_message_id.as_deref() else {
                 return true;
             };
@@ -274,7 +270,6 @@ impl ChatCore {
             if !entry.prompt.is_async() {
                 return true;
             }
-
             let Some(msg_id) = entry.prompt.source_message_id.as_deref() else {
                 return true;
             };
@@ -298,7 +293,6 @@ impl ChatCore {
         if let Some(request_id) = source.pending_request_id {
             self.pending_questions
                 .retain(|entry| entry.prompt.question_request_id != request_id);
-
             self.sync_pending_slots();
         }
     }
@@ -325,13 +319,10 @@ impl ChatCore {
             .collect();
 
         let has_waiting = self.has_blocking_pending_interactions();
-
         self.publisher
             .replace_slot(ViewSlotPatch::PendingPermissions(perms));
-
         self.publisher
             .replace_slot(ViewSlotPatch::PendingQuestions(questions));
-
         self.publisher
             .replace_slot(ViewSlotPatch::PendingUrlElicitations(urls));
 
@@ -347,7 +338,6 @@ impl ChatCore {
     fn sync_queue_slots(&mut self) {
         self.publisher
             .replace_slot(ViewSlotPatch::QueuedPrompts(self.queue.snapshot()));
-
         self.publisher
             .replace_slot(ViewSlotPatch::QueuePausedReason(self.queue.paused_reason()));
     }
@@ -428,7 +418,6 @@ impl ChatCore {
             .values()
             .filter_map(|slot| slot.task.as_ref())
             .any(|task| task.status.is_active());
-
         has_active_bg || self.subagents.has_active()
     }
 
@@ -438,7 +427,6 @@ impl ChatCore {
             .values()
             .filter_map(|slot| slot.task.as_ref())
             .any(BackgroundTask::is_active_awaited);
-
         has_active_bg || self.subagents.has_active()
     }
 
@@ -450,7 +438,6 @@ impl ChatCore {
 
     fn sync_metrics_external_wait(&mut self, now: u64) {
         let waiting = self.is_metrics_external_wait_active();
-
         self.metrics_tracker.set_external_wait(waiting, now);
     }
 
@@ -486,13 +473,10 @@ impl ChatCore {
 
             self.waiting_for_background_work = true;
             self.active_turn_started_at_ms = Some(now);
-
             self.publisher
                 .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(Some(now)));
-
             self.publisher
                 .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
-
             *flush_immediately = true;
         }
 
@@ -559,7 +543,6 @@ impl ChatCore {
                 task.settled_at_ms = Some(now);
                 task.duration_ms = Some(now.saturating_sub(task.started_at_ms));
                 task.can_stop = Some(false);
-
                 upsert_background_task(self, task, now);
             }
         }
@@ -596,11 +579,9 @@ impl ChatCore {
         for entry in &mut self.pending_permissions {
             if entry.prompt.subagent_id.as_ref() == Some(from) {
                 entry.prompt.subagent_id = Some(to.clone());
-
                 if let Some(label) = resolved_label {
                     entry.prompt.subagent_label = Some(label.to_string());
                 }
-
                 changed = true;
             }
         }
@@ -608,11 +589,9 @@ impl ChatCore {
         for entry in &mut self.pending_questions {
             if entry.prompt.subagent_id.as_ref() == Some(from) {
                 entry.prompt.subagent_id = Some(to.clone());
-
                 if let Some(label) = resolved_label {
                     entry.prompt.subagent_label = Some(label.to_string());
                 }
-
                 changed = true;
             }
         }
@@ -620,11 +599,9 @@ impl ChatCore {
         for entry in &mut self.pending_urls {
             if entry.prompt.subagent_id.as_ref() == Some(from) {
                 entry.prompt.subagent_id = Some(to.clone());
-
                 if let Some(label) = resolved_label {
                     entry.prompt.subagent_label = Some(label.to_string());
                 }
-
                 changed = true;
             }
         }
@@ -771,13 +748,10 @@ impl ActiveChat {
             auto_allow_mcp_in_auto_mode,
             prompt_injector,
         } = init;
-
         let mut initial_items = initial_items;
-
         dismiss_superseded_artifact_reviews(&mut initial_items);
 
         let max_user_turn = max_user_message_turn(&initial_items);
-
         let mut background_tasks: HashMap<BackgroundTaskId, BackgroundTaskSlot> = HashMap::new();
         let mut artifact_indices = HashMap::new();
         let mut seeded_plan_artifact: Option<ArtifactItem> = None;
@@ -795,7 +769,6 @@ impl ActiveChat {
                 }
                 TranscriptItem::Artifact(artifact) => {
                     artifact_indices.insert(artifact.artifact_id.clone(), index);
-
                     if artifact.artifact_type == ArtifactType::Plan {
                         seeded_plan_artifact = Some((**artifact).clone());
                     }
@@ -811,7 +784,6 @@ impl ActiveChat {
         }
 
         let mut initial_slots = initial_slots;
-
         let seeded_subagents = subagents.ordered_summaries();
 
         if initial_slots.subagents.is_none() && !seeded_subagents.is_empty() {
@@ -831,15 +803,12 @@ impl ActiveChat {
 
         let driver_has_native_full_access =
             config_options_have_native_full_access(&initial_slots.config_options);
-
         let driver_policy = capabilities
             .session_policy
             .unwrap_or_else(|| driver_for_kind(record.provider_type).default_session_policy());
-
         let mut full_access_active = !driver_has_native_full_access
             && driver_policy.supports_client_side_full_access_overlay
             && record.last_mode_id.as_deref() == Some("full-access");
-
         apply_client_full_access_overlay(
             &mut initial_slots.config_options,
             &mut full_access_active,
@@ -867,7 +836,6 @@ impl ActiveChat {
             .as_deref()
             .map(normalize_chat_title)
             .filter(|val| !val.is_empty());
-
         initial_slots.title = custom_title.clone().unwrap_or_else(|| auto_title.clone());
 
         if initial_slots.turn_metrics.is_none() {
@@ -878,15 +846,11 @@ impl ActiveChat {
             .provider_id
             .clone()
             .unwrap_or_else(|| ProviderId::from(record.provider_type.as_str()));
-
         let mut thought_level_tracker =
             SessionThoughtLevelTracker::new(resolved_provider_id.clone(), thought_level_memory);
-
         let (initial_model, initial_thought) =
             extract_selected_model_and_thought(&initial_slots.config_options);
-
         thought_level_tracker.seed_if_absent(initial_model.as_deref(), initial_thought.as_deref());
-
         let answered_async_questions = collect_answered_async_questions(&initial_items);
 
         let initial_coalesce_ms = publisher_config.coalesce_ms;
@@ -983,14 +947,12 @@ impl ActiveChat {
 
     pub fn clear_pending_handoff(&self) {
         let mut core = self.core.lock();
-
         core.pending_handoff_text = None;
         core.handoff_in_flight = None;
     }
 
     pub fn set_pending_handoff(&self, text: Option<String>) {
         let mut core = self.core.lock();
-
         core.pending_handoff_text = text;
         core.handoff_in_flight = None;
     }
@@ -1017,11 +979,9 @@ impl ActiveChat {
         provider_id: &ProviderId,
     ) -> Option<SharedAgentClient> {
         let core = self.core.lock();
-
         if core.closed || &core.provider_id != provider_id {
             return None;
         }
-
         core.client.clone()
     }
 
@@ -1082,7 +1042,6 @@ impl ActiveChat {
     /// Returns external OS process trees currently attached to this active chat's agent client.
     pub fn process_trees(&self) -> Vec<OwnedProcessTree> {
         let client = self.core.lock().client.clone();
-
         client.map_or_else(Vec::new, |client| client.process_trees())
     }
 
@@ -1116,25 +1075,19 @@ impl ActiveChat {
 
     pub fn mark_auth_required(&self, message: String) {
         let mut core = self.core.lock();
-
         core.publisher
             .replace_slot(ViewSlotPatch::LastError(Some(message)));
-
         core.publisher
             .replace_slot(ViewSlotPatch::Phase(ChatPhase::AuthRequired));
-
         core.publisher.flush();
     }
 
     pub fn mark_error(&self, message: String) {
         let mut core = self.core.lock();
-
         core.publisher
             .replace_slot(ViewSlotPatch::LastError(Some(message)));
-
         core.publisher
             .replace_slot(ViewSlotPatch::Phase(ChatPhase::Error));
-
         core.publisher.flush();
     }
 
@@ -1151,7 +1104,6 @@ impl ActiveChat {
         page_size: Option<usize>,
     ) -> (ChatSnapshot, broadcast::Receiver<ChatPatch>) {
         let core = self.core.lock();
-
         (
             core.publisher.snapshot(page_size),
             core.publisher.subscribe(),
@@ -1168,7 +1120,6 @@ impl ActiveChat {
         let patches = core.publisher.patches_since(from_revision)?;
         let current_revision = core.publisher.revision();
         let rx = core.publisher.subscribe();
-
         Some((patches, current_revision, rx))
     }
 
@@ -1194,9 +1145,7 @@ impl ActiveChat {
 
     pub fn flush_now(&self) -> Option<ChatPatch> {
         let mut core = self.core.lock();
-
         core.flush_scheduled = false;
-
         core.publisher.flush()
     }
 
@@ -1219,19 +1168,14 @@ impl ActiveChat {
         core.full_access_active = false;
 
         let mut tracker = SessionThoughtLevelTracker::new(provider_id, thought_level_memory);
-
         let (active_model, active_thought) =
             extract_selected_model_and_thought(&core.publisher.slots().config_options);
-
         tracker.seed_if_absent(active_model.as_deref(), active_thought.as_deref());
-
         core.thought_level_tracker = tracker;
-
         core.publisher
             .replace_slot(ViewSlotPatch::RewindCapabilities(
                 driver_for_kind(provider_kind).rewind_capabilities(),
             ));
-
         core.publisher.flush();
     }
 
@@ -1248,18 +1192,13 @@ impl ActiveChat {
 
         {
             let mut core = self.core.lock();
-
             core.external_chat_id = external_chat_id;
             core.capabilities = capabilities.clone();
             core.client = Some(client);
-
             self.is_live.store(true, Ordering::Release);
-
             core.closed = false;
-
             core.publisher
                 .replace_slot(ViewSlotPatch::SupportsImages(capabilities.supports_images));
-
             core.publisher
                 .replace_slot(ViewSlotPatch::RewindCapabilities(
                     capabilities.rewind_capabilities(),
@@ -1272,7 +1211,6 @@ impl ActiveChat {
 
             core.publisher
                 .replace_slot(ViewSlotPatch::Phase(ChatPhase::Ready));
-
             core.publisher.replace_slot(ViewSlotPatch::LastError(None));
             core.publisher.flush();
         }
@@ -1290,9 +1228,7 @@ impl ActiveChat {
         if !config_options.is_empty() {
             core.driver_has_native_full_access =
                 config_options_have_native_full_access(&config_options);
-
             apply_client_full_access_overlay(&mut config_options, &mut core.full_access_active);
-
             core.publisher
                 .replace_slot(ViewSlotPatch::ConfigOptions(config_options));
         }
@@ -1327,12 +1263,9 @@ impl ActiveChat {
                 && existing.status != status
             {
                 let mut updated = *existing;
-
                 updated.status = status;
-
                 core.publisher
                     .replace_item(index, TranscriptItem::Artifact(Box::new(updated)));
-
                 changed = true;
             }
 
@@ -1341,12 +1274,9 @@ impl ActiveChat {
                 && latest.status != status
             {
                 let mut updated = latest;
-
                 updated.status = status;
-
                 core.publisher
                     .replace_slot(ViewSlotPatch::LatestPlanArtifact(Some(updated)));
-
                 changed = true;
             }
 
@@ -1391,7 +1321,6 @@ impl ActiveChat {
             if core.closed {
                 return Err(ChatError::not_ready("Chat is closed"));
             }
-
             if core.client.is_none() {
                 return Err(ChatError::not_ready("Chat client is hibernated"));
             }
@@ -1467,10 +1396,8 @@ impl ActiveChat {
                 let started_at_ms = core.active_turn_started_at_ms.take().unwrap_or(ended_at_ms);
                 let duration_ms = ended_at_ms.saturating_sub(started_at_ms);
                 let turn = core.publisher.turn_counter();
-
                 core.waiting_for_background_work = false;
                 core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
-
                 core.publisher.finish_streaming_blocks();
 
                 core.settle_active_background_work(
@@ -1482,7 +1409,6 @@ impl ActiveChat {
 
                 core.publisher
                     .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
-
                 let turn_plan = core.take_turn_plan_snapshot(TurnOutcome::Cancelled);
 
                 core.publisher
@@ -1509,10 +1435,8 @@ impl ActiveChat {
 
                 core.publisher
                     .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
-
                 core.publisher
                     .replace_slot(ViewSlotPatch::Phase(ChatPhase::Ready));
-
                 core.queue.pause(QueuePauseReason::Cancelled);
                 core.sync_queue_slots();
                 core.publisher.flush();
@@ -1521,9 +1445,7 @@ impl ActiveChat {
             } else {
                 core.publisher
                     .replace_slot(ViewSlotPatch::Phase(ChatPhase::Cancelling));
-
                 core.publisher.flush();
-
                 (client, core.external_chat_id.clone(), false)
             }
         };
@@ -1592,19 +1514,15 @@ impl ActiveChat {
             if let Some(handle) = tasks.reactive_settle.take() {
                 handle.abort();
             }
-
             if let Some(handle) = tasks.background_poll.take() {
                 handle.abort();
             }
-
             if let Some(handle) = tasks.external_watermark.take() {
                 handle.abort();
             }
-
             if let Some(handle) = tasks.turn.take() {
                 handle.abort();
             }
-
             if let Some(pump) = tasks.pump.take() {
                 pump.task.abort();
             }
@@ -1612,7 +1530,6 @@ impl ActiveChat {
 
         let client = {
             let mut core = self.core.lock();
-
             core.tearing_down = true;
             core.closed = mark_closed;
 
@@ -1623,7 +1540,6 @@ impl ActiveChat {
             core.turn_in_flight = false;
             core.waiting_for_background_work = false;
             core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
-
             core.cancel_all_pending_interactions();
             core.publisher.finish_streaming_blocks();
 
@@ -1652,10 +1568,8 @@ impl ActiveChat {
 
             core.publisher
                 .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
-
             core.publisher
                 .replace_slot(ViewSlotPatch::Phase(final_phase));
-
             core.publisher.flush();
 
             core.client.clone()
@@ -1663,11 +1577,9 @@ impl ActiveChat {
 
         if persist_checkpoint {
             let _ = self.tasks.lock().background_checkpoint.take();
-
             self.checkpoint_to_storage_inner(false, false).await;
         } else {
             let pending_checkpoint = self.tasks.lock().background_checkpoint.take();
-
             if let Some(handle) = pending_checkpoint {
                 let _ = handle.await;
             }
@@ -1678,18 +1590,14 @@ impl ActiveChat {
 
         if let Some(client) = client {
             client.close().await;
-
             if persist_checkpoint {
                 self.record_local_external_write_and_followup(false).await;
             }
         }
 
         let mut core = self.core.lock();
-
         core.client = None;
-
         self.is_live.store(false, Ordering::Release);
-
         core.tearing_down = false;
     }
 
@@ -1703,16 +1611,12 @@ impl ActiveChat {
         let runtime_handle = self
             .resolve_tokio_handle()
             .ok_or_else(|| ChatError::not_ready("Tokio runtime is unavailable"))?;
-
         self.cancel_reactive_settle();
         self.cancel_background_work_poller();
-
         self.external_sync
             .allow_local_watermark_sync
             .store(true, Ordering::Relaxed);
-
         self.note_local_external_activity();
-
         let started_at_ms = now_ms();
         let prompt_attachments = attachments.clone();
         let raw_user_text = text.clone();
@@ -1762,12 +1666,9 @@ impl ActiveChat {
             };
 
             core.publisher.finish_streaming_blocks();
-
             settle_pending_artifact_reviews(&mut core, ArtifactStatus::Dismissed);
-
             core.publisher
                 .push_item(TranscriptItem::UserMessage(Box::new(user_item)));
-
             core.active_turn_started_at_ms = Some(started_at_ms);
 
             if let MetricsUpdate::EmitNow(metrics) =
@@ -1779,10 +1680,8 @@ impl ActiveChat {
 
             core.publisher
                 .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(Some(started_at_ms)));
-
             core.publisher
                 .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
-
             core.publisher.replace_slot(ViewSlotPatch::LastError(None));
 
             if let Some(source) = async_question {
@@ -1810,7 +1709,6 @@ impl ActiveChat {
             // Wait for any in-flight model/effort/mode update to complete before dispatching the
             // prompt so sending a message right after switching models never uses the old model.
             let config_barrier = active.config_mutation_lock.lock().await;
-
             drop(config_barrier);
 
             let injected_prefix = if let Some(injector) = active.prompt_injector() {
@@ -1835,7 +1733,6 @@ impl ActiveChat {
                 Vec::new()
             } else {
                 let blobs = Arc::clone(&active.blobs);
-
                 spawn_blocking(move || load_prompt_images(&blobs, &prompt_attachments))
                     .await
                     .unwrap_or_default()
@@ -1847,7 +1744,6 @@ impl ActiveChat {
                 references,
                 title_prompt,
             };
-
             let result = client.send_prompt(external_chat_id, submission).await;
 
             // Ensure every `ClientEvent` enqueued before `send_prompt` resolved is processed
@@ -1855,9 +1751,7 @@ impl ActiveChat {
             active.drain_pending_events().await;
             active.finish_turn(result, started_at_ms).await;
         });
-
         self.tasks.lock().turn = Some(handle);
-
         self.schedule_background_checkpoint();
 
         Ok(())
@@ -1881,15 +1775,12 @@ impl ActiveChat {
             if core.closed {
                 return Err(ChatError::not_ready("Chat is closed"));
             }
-
             let Some(client) = core.client.clone() else {
                 return Err(ChatError::not_ready("Chat client is hibernated"));
             };
-
             if !core.turn_in_flight {
                 return Ok(SteerOutcome::NoActiveTurn);
             }
-
             if core.publisher.slots().phase != ChatPhase::Prompting
                 || core.has_blocking_pending_interactions()
                 || core.pending_steer.is_some()
@@ -1911,7 +1802,6 @@ impl ActiveChat {
         } else {
             let blobs = Arc::clone(&self.blobs);
             let prompt_attachments = attachments.to_vec();
-
             spawn_blocking(move || load_prompt_images(&blobs, &prompt_attachments))
                 .await
                 .unwrap_or_default()
@@ -1923,7 +1813,6 @@ impl ActiveChat {
             references: references.to_vec(),
             title_prompt: None,
         };
-
         let outcome = client.steer_turn(external_chat_id, submission).await?;
 
         if outcome == SteerOutcome::Steered {
@@ -1993,7 +1882,6 @@ impl ActiveChat {
 
                 let target = {
                     let core = active.core.lock();
-
                     let should_poll = !core.closed
                         && ((core.turn_in_flight && core.has_active_background_work())
                             || (core.waiting_for_background_work
@@ -2015,7 +1903,6 @@ impl ActiveChat {
                 client.poll_background_work(external_chat_id).await;
             }
         });
-
         self.tasks.lock().background_poll = Some(handle);
     }
 
@@ -2040,13 +1927,10 @@ impl ActiveChat {
         };
 
         let active = Arc::clone(self);
-
         let handle = runtime_handle.spawn(async move {
             sleep(Duration::from_millis(delay_ms)).await;
-
             active.try_settle_reactive_turn(expected_epoch).await;
         });
-
         self.tasks.lock().reactive_settle = Some(handle);
     }
 
@@ -2068,16 +1952,12 @@ impl ActiveChat {
             }
 
             core.waiting_for_background_work = false;
-
             core.publisher.finish_streaming_blocks();
-
             let started_at_ms = core.active_turn_started_at_ms.take().unwrap_or(ended_at_ms);
             let duration_ms = ended_at_ms.saturating_sub(started_at_ms);
             let turn = core.publisher.turn_counter();
-
             core.publisher
                 .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
-
             let clear_handoff_chat = core.handoff_in_flight.take().map(|_| self.chat_id.clone());
             let turn_plan = core.take_turn_plan_snapshot(TurnOutcome::Completed);
 
@@ -2105,12 +1985,9 @@ impl ActiveChat {
 
             core.publisher
                 .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
-
             core.publisher
                 .replace_slot(ViewSlotPatch::Phase(ChatPhase::Ready));
-
             let popped = core.queue.pop_next();
-
             core.sync_queue_slots();
             core.publisher.flush();
 
@@ -2132,7 +2009,6 @@ impl ActiveChat {
                         pending_handoff_text: FieldPatch::Clear,
                         ..ChatRecordPatch::default()
                     };
-
                     db.update_chat(&chat_id, &patch)
                 })
                 .await;
@@ -2159,7 +2035,6 @@ impl ActiveChat {
 
         let (next_queued, clear_persisted_handoff_chat, held_for_background, settled_outcome) = {
             let _steers_finished = self.steer_barrier.write().await;
-
             let mut core = self.core.lock();
 
             if core.closed {
@@ -2167,10 +2042,8 @@ impl ActiveChat {
             }
 
             core.turn_in_flight = false;
-
             core.publisher.finish_streaming_blocks();
             core.cancel_blocking_pending_interactions();
-
             let turn = core.publisher.turn_counter();
             let was_cancelling = core.publisher.slots().phase == ChatPhase::Cancelling;
 
@@ -2188,24 +2061,18 @@ impl ActiveChat {
 
                 core.waiting_for_background_work = true;
                 core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
-
                 core.sync_metrics_external_wait(ended_at_ms);
-
                 let next_model_activity = derive_last_model_activity_at_ms(core.publisher.items());
-
                 core.publisher
                     .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
-
                 core.publisher
                     .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
-
                 core.publisher.flush();
 
                 (None, None, true, None)
             } else {
                 core.waiting_for_background_work = false;
                 core.active_turn_started_at_ms = None;
-
                 core.publisher
                     .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
 
@@ -2238,7 +2105,6 @@ impl ActiveChat {
                         };
 
                         let error_message = error.user_message();
-
                         core.publisher
                             .replace_slot(ViewSlotPatch::LastError(Some(error_message.clone())));
 
@@ -2330,7 +2196,6 @@ impl ActiveChat {
 
                 core.publisher
                     .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
-
                 core.publisher
                     .replace_slot(ViewSlotPatch::Phase(next_phase));
 
@@ -2340,26 +2205,21 @@ impl ActiveChat {
                         core.queue.pause(QueuePauseReason::Error);
                         core.sync_queue_slots();
                         core.publisher.flush();
-
                         None
                     } else {
                         core.sync_queue_slots();
                         core.publisher.flush();
-
                         Some(steered)
                     }
                 } else if let Some(reason) = pause_reason {
                     core.queue.pause(reason);
                     core.sync_queue_slots();
                     core.publisher.flush();
-
                     None
                 } else {
                     let next = core.queue.pop_next();
-
                     core.sync_queue_slots();
                     core.publisher.flush();
-
                     next
                 };
 
@@ -2371,7 +2231,6 @@ impl ActiveChat {
 
         if held_for_background {
             self.start_background_work_poller();
-
             return;
         }
 
@@ -2383,7 +2242,6 @@ impl ActiveChat {
                         pending_handoff_text: FieldPatch::Clear,
                         ..ChatRecordPatch::default()
                     };
-
                     db.update_chat(&chat_id, &patch)
                 })
                 .await;

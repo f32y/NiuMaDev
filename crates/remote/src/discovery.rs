@@ -17,7 +17,6 @@ impl LanAnnouncer {
             Ok(daemon) => daemon,
             Err(err) => {
                 warn!(error = %err, "failed to start mDNS service daemon");
-
                 return None;
             }
         };
@@ -43,7 +42,6 @@ impl LanAnnouncer {
             Ok(info) => info.enable_addr_auto(),
             Err(err) => {
                 warn!(error = %err, "failed to build mDNS service info");
-
                 return None;
             }
         };
@@ -52,7 +50,6 @@ impl LanAnnouncer {
 
         if let Err(err) = daemon.register(info) {
             warn!(error = %err, "failed to register mDNS service");
-
             return None;
         }
 

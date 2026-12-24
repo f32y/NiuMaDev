@@ -94,7 +94,6 @@ impl<K: Eq + Hash> StreamFadeStateStore<K> {
         if params.duration_ms == 0 {
             return StreamFadeFrame::default();
         }
-
         if let Some(segments) = self.items.get_mut(item_id)
             && let Some(state) = segments.get_mut(segment)
         {
@@ -108,10 +107,8 @@ impl<K: Eq + Hash> StreamFadeStateStore<K> {
 
         let mut state =
             StreamFadeElementState::new(text, now, params.animate_initial, params.duration_ms);
-
         let frame =
             state.advance_with_policy(text, now, params.duration_ms, params.allow_delta_fade);
-
         self.items
             .entry(item_id.clone())
             .or_default()
@@ -183,7 +180,6 @@ impl<'a, K: Eq + Hash> StreamFadeLookup<'a, K> {
         'a: 'b,
     {
         let params = self.params_for(item_id)?;
-
         Some(StreamFadeBinding {
             item_id,
             params,
@@ -210,7 +206,6 @@ impl<K> Copy for StreamFadeBinding<'_, K> {}
 impl<K> StreamFadeBinding<'_, K> {
     pub const fn with_animate_initial(mut self, animate_initial: bool) -> Self {
         self.params.animate_initial = animate_initial;
-
         self
     }
 }
@@ -227,7 +222,6 @@ pub struct StreamFadeParams {
 impl StreamFadeParams {
     pub const fn with_animate_initial(mut self, animate_initial: bool) -> Self {
         self.animate_initial = animate_initial;
-
         self
     }
 }
@@ -282,7 +276,6 @@ impl StreamFadeElementState {
         }
 
         let mut chunks = Vec::new();
-
         push_wave_chunks(text, 0, len, now, &mut chunks);
 
         Self {
@@ -311,14 +304,11 @@ impl StreamFadeElementState {
 
         if duration_ms == 0 {
             self.total_len = next_len;
-
             self.chunks.clear();
-
             return StreamFadeFrame::default();
         }
 
         let duration = Duration::from_millis(duration_ms);
-
         self.prune_expired_chunks(now, duration);
 
         if next_len < self.total_len {
@@ -334,7 +324,6 @@ impl StreamFadeElementState {
                     self.chunks.clear();
                 } else if delta_len > 0 {
                     push_wave_chunks(text, delta_start, next_len, now, &mut self.chunks);
-
                     self.enforce_chunk_limit();
                 }
             }
@@ -349,7 +338,6 @@ impl StreamFadeElementState {
         }
 
         let duration_secs = (duration_ms as f32) / 1000.0;
-
         let mut ranges = Vec::with_capacity(self.chunks.len());
 
         for chunk in &self.chunks {
@@ -361,7 +349,6 @@ impl StreamFadeElementState {
                 None => 0.0,
                 Some(elapsed) => {
                     let progress = (elapsed.as_secs_f32() / duration_secs).clamp(0.0, 1.0);
-
                     ease_out_cubic(progress)
                 }
             };
@@ -395,13 +382,11 @@ impl StreamFadeElementState {
 
     fn trim_to_len(&mut self, text: &str, next_len: usize) {
         self.total_len = next_len;
-
         self.sanitize_chunk_boundaries(text);
     }
 
     fn sanitize_chunk_boundaries(&mut self, text: &str) {
         let len = text.len();
-
         let mut prev_end = 0usize;
 
         self.chunks.retain_mut(|chunk| {
@@ -424,9 +409,7 @@ impl StreamFadeElementState {
         if self.chunks.len() <= MAX_STREAM_FADE_CHUNKS {
             return;
         }
-
         let overflow = self.chunks.len() - MAX_STREAM_FADE_CHUNKS;
-
         self.chunks.drain(0..overflow);
     }
 }
@@ -443,7 +426,6 @@ pub fn apply_stream_fade_to_highlights(
     }
 
     let text_len = text.len();
-
     let mut output = Vec::with_capacity(base.len() + fade_ranges.len() * 2);
 
     let mut base_ix = 0usize;
@@ -514,18 +496,14 @@ pub fn apply_stream_fade_to_highlights(
                 (false, true) => {
                     if let Some((_, alpha)) = fade_entry {
                         let mut style = HighlightStyle::default();
-
                         apply_alpha_to_highlight(&mut style, *alpha);
-
                         output.push((start..end, style));
                     }
                 }
                 (true, true) => {
                     if let (Some((_, base_style)), Some((_, alpha))) = (base_entry, fade_entry) {
                         let mut merged = *base_style;
-
                         apply_alpha_to_highlight(&mut merged, *alpha);
-
                         output.push((start..end, merged));
                     }
                 }
@@ -545,7 +523,6 @@ pub fn apply_stream_fade_to_highlights(
 
 fn apply_alpha_to_highlight(style: &mut HighlightStyle, alpha: f32) {
     let clamped = alpha.clamp(0.0, 1.0);
-
     style.fade_out = Some(match style.fade_out {
         Some(existing) => 1.0 - (1.0 - existing.clamp(0.0, 1.0)) * clamped,
         None => 1.0 - clamped,
@@ -570,7 +547,6 @@ fn apply_alpha_to_highlight(style: &mut HighlightStyle, alpha: f32) {
 
 fn ease_out_cubic(progress: f32) -> f32 {
     let inv = 1.0 - progress.clamp(0.0, 1.0);
-
     1.0 - inv * inv * inv
 }
 
@@ -596,15 +572,12 @@ fn push_wave_chunks(
             end,
             started_at: now,
         });
-
         return;
     }
 
     let desired_slices = (delta_len / WAVE_SLICE_TARGET_BYTES).clamp(2, MAX_WAVE_SLICES);
     let step_ms = WAVE_STAGGER_MS.min(MAX_WAVE_STAGGER_MS / ((desired_slices - 1) as u64).max(1));
-
     out.reserve(desired_slices);
-
     let mut cursor = start;
     let mut wave_idx = 0u64;
 
@@ -644,9 +617,7 @@ fn snap_wave_split_point(text: &str, min_bound: usize, max_bound: usize, approx:
     // Latin words keep natural kerning while CJK and long identifiers split cleanly at chars.
     let search_start =
         text.floor_char_boundary(clamped.saturating_sub(10).max(min_bound).min(text.len()));
-
     let search_end = text.ceil_char_boundary((clamped + 10).min(max_bound).min(text.len()));
-
     let mut best_ws: Option<(usize, usize)> = None;
     let mut best_punct: Option<(usize, usize)> = None;
 
@@ -712,11 +683,8 @@ mod tests {
     #[test]
     fn incremental_chunks_fade_smoothly_and_settle_after_duration() {
         let t0 = Instant::now();
-
         let mut state = StreamFadeElementState::new("Hello", t0, true, 220);
-
         let frame0 = state.advance("Hello", t0, 220);
-
         assert!(frame0.needs_next_frame);
         assert_eq!(frame0.ranges.len(), 1);
         assert_eq!(frame0.ranges[0].0, 0..5);
@@ -724,12 +692,9 @@ mod tests {
 
         // Idempotent within the same timestamp and length.
         let frame0_again = state.advance("Hello", t0, 220);
-
         assert_eq!(frame0_again, frame0);
-
         let t1 = t0 + Duration::from_millis(80);
         let frame1 = state.advance("Hello world", t1, 220);
-
         assert!(frame1.needs_next_frame);
         assert_eq!(frame1.ranges.len(), 2);
         assert_eq!(frame1.ranges[0].0, 0..5);
@@ -740,7 +705,6 @@ mod tests {
         // First chunk expires at 220ms while second chunk is still fading.
         let t2 = t0 + Duration::from_millis(230);
         let frame2 = state.advance("Hello world", t2, 220);
-
         assert!(frame2.needs_next_frame);
         assert_eq!(frame2.ranges.len(), 1);
         assert_eq!(frame2.ranges[0].0, 5..11);
@@ -749,7 +713,6 @@ mod tests {
         // All chunks settle once 220ms passes after the last chunk.
         let t3 = t1 + Duration::from_millis(220);
         let frame3 = state.advance("Hello world", t3, 220);
-
         assert!(!frame3.needs_next_frame);
         assert!(frame3.ranges.is_empty());
         assert_eq!(state.active_chunk_count(), 0);
@@ -758,12 +721,9 @@ mod tests {
     #[test]
     fn burst_delta_splits_into_staggered_wave_on_word_and_cjk_boundaries() {
         let t0 = Instant::now();
-
         let mut state = StreamFadeElementState::new("", t0, true, 220);
-
         let burst = "The streaming runtime merges incremental patches smoothly across frames.";
         let frame0 = state.advance(burst, t0, 220);
-
         assert!(frame0.needs_next_frame);
         assert!(frame0.ranges.len() >= 3);
         assert_eq!(frame0.ranges.first().expect("first").0.start, 0);
@@ -772,19 +732,15 @@ mod tests {
         // Later wave slices remain behind earlier slices at mid-fade.
         let t_mid = t0 + Duration::from_millis(45);
         let frame_mid = state.advance(burst, t_mid, 220);
-
         assert!(
             frame_mid.ranges.first().expect("first").1 > frame_mid.ranges.last().expect("last").1
         );
 
         // Verify CJK burst splits strictly on UTF-8 char boundaries.
         let mut cjk_state = StreamFadeElementState::new("", t0, true, 220);
-
         let cjk =
             "这是一段比较长的中文流式输出测试文本，用来验证波浪渐显切片不会在多字节字符中间断开。";
-
         let cjk_frame = cjk_state.advance(cjk, t0, 220);
-
         assert!(cjk_frame.ranges.len() >= 3);
 
         for (range, _) in &cjk_frame.ranges {
@@ -797,29 +753,19 @@ mod tests {
     fn large_initial_snapshot_and_zero_duration_start_settled() {
         let t0 = Instant::now();
         let big = "a".repeat(INITIAL_FADE_MAX_BYTES + 10);
-
         let mut big_state = StreamFadeElementState::new(&big, t0, true, 220);
-
         let frame_big = big_state.advance(&big, t0, 220);
-
         assert!(!frame_big.needs_next_frame);
         assert!(frame_big.ranges.is_empty());
 
         let mut reduced = StreamFadeElementState::new("hello", t0, true, 0);
-
         let frame_reduced = reduced.advance("hello world", t0, 0);
-
         assert!(!frame_reduced.needs_next_frame);
         assert!(frame_reduced.ranges.is_empty());
-
         let mut snapshot = StreamFadeElementState::new("existing text", t0, false, 220);
-
         let frame_snap = snapshot.advance("existing text", t0, 220);
-
         assert!(!frame_snap.needs_next_frame);
-
         let frame_append = snapshot.advance("existing text + new", t0, 220);
-
         assert!(frame_append.needs_next_frame);
         assert_eq!(frame_append.ranges.len(), 1);
         assert_eq!(frame_append.ranges[0].0, 13..19);
@@ -828,13 +774,11 @@ mod tests {
     #[test]
     fn shrink_and_chunk_cap_preserve_utf8_boundaries() {
         let t0 = Instant::now();
-
         let mut state = StreamFadeElementState::new("", t0, true, 220);
         let mut buf = String::new();
 
         for idx in 0..(MAX_STREAM_FADE_CHUNKS + 10) {
             buf.push('字');
-
             let t = t0 + Duration::from_millis(idx as u64);
             let _ = state.advance(&buf, t, 220);
         }
@@ -908,7 +852,6 @@ mod tests {
             .iter()
             .find(|(r, _)| *r == (4..7))
             .expect("code settled");
-
         assert_eq!(code_settled.1.fade_out, None);
         assert!((code_settled.1.background_color.expect("bg").a - 0.4).abs() < 1e-4);
 
@@ -917,7 +860,6 @@ mod tests {
             .iter()
             .find(|(r, _)| *r == (7..10))
             .expect("code fading");
-
         assert!((code_fading.1.fade_out.expect("fade_out") - 0.5).abs() < 1e-4);
         assert!((code_fading.1.background_color.expect("bg").a - 0.2).abs() < 1e-4);
 
@@ -926,7 +868,6 @@ mod tests {
             .iter()
             .find(|(r, _)| *r == link_range)
             .expect("link fading");
-
         assert!((link_fading.1.underline.expect("ul").color.expect("c").a - 0.3).abs() < 1e-4);
 
         // Strikethrough color alpha scales by 0.5.
@@ -953,7 +894,6 @@ mod tests {
     fn state_store_preserves_settled_progress_and_suppresses_stale_offscreen_deltas() {
         let t0 = Instant::now();
         let duration_ms = 220;
-
         let mut items = HashMap::new();
 
         items.insert(
@@ -976,9 +916,7 @@ mod tests {
             duration_ms,
             frame_interval: None,
         };
-
         let binding0 = lookup0.binding_for(&item_id).expect("active binding");
-
         let frame0 = store
             .borrow_mut()
             .advance(&item_id, &seg, "Bottom line", t0, binding0.params);
@@ -998,9 +936,7 @@ mod tests {
             duration_ms,
             frame_interval: None,
         };
-
         let binding_settled = lookup_settled.binding_for(&item_id).expect("still active");
-
         assert!(
             binding_settled.params.animate_initial,
             "fresh streaming item still enables animate_initial for brand-new segments"
@@ -1013,7 +949,6 @@ mod tests {
             t_settled,
             binding_settled.params,
         );
-
         assert!(!frame_remount.needs_next_frame);
         assert!(frame_remount.ranges.is_empty());
 
@@ -1027,9 +962,7 @@ mod tests {
             duration_ms,
             frame_interval: None,
         };
-
         let binding_stale = lookup_stale.binding_for(&item_id).expect("still streaming");
-
         assert!(!binding_stale.params.animate_initial);
         assert!(!binding_stale.params.allow_delta_fade);
 
@@ -1040,10 +973,8 @@ mod tests {
             t_stale,
             binding_stale.params,
         );
-
         assert!(!frame_stale_delta.needs_next_frame);
         assert!(frame_stale_delta.ranges.is_empty());
-
         let new_seg = StreamFadeSegmentKey::Keyed(SharedString::from("thought-1"));
 
         let frame_stale_new_seg = store.borrow_mut().advance(
@@ -1053,13 +984,11 @@ mod tests {
             t_stale,
             binding_stale.params,
         );
-
         assert!(!frame_stale_new_seg.needs_next_frame);
         assert!(frame_stale_new_seg.ranges.is_empty());
 
         // Pruning settled items evicts their stored segment states.
         store.borrow_mut().retain_items(|_| false);
-
         assert_eq!(store.borrow().item_count(), 0);
     }
 }

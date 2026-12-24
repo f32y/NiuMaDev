@@ -59,11 +59,9 @@ pub(super) fn spawn_server_message_pump(
                 } => {
                     let is_child = {
                         let guard = state.lock();
-
                         if guard.closed {
                             continue;
                         }
-
                         guard.active_session_id.as_deref() != Some(session_id.as_str())
                     };
 
@@ -88,10 +86,8 @@ pub(super) fn spawn_server_message_pump(
 
                         let changed = guard.apply_projection_key(&key, &value);
                         let opts = changed.then(|| build_dsh_config_options(&guard.config));
-
                         let mode = (changed && matches!(key.as_str(), "permissions" | "plan"))
                             .then(|| resolve_effective_dsh_mode_id(&guard.config));
-
                         (changed, opts, mode)
                     };
 
@@ -99,7 +95,6 @@ pub(super) fn spawn_server_message_pump(
                         if let Some(opts) = options {
                             let _ = events_tx.send(ClientEvent::ConfigOptionsUpdated(opts));
                         }
-
                         if let Some(mode) = mode_id {
                             let _ = events_tx.send(ClientEvent::ModeChanged { mode_id: mode });
                         }
@@ -112,7 +107,6 @@ pub(super) fn spawn_server_message_pump(
                     {
                         let usage = {
                             let mut guard = state.lock();
-
                             guard.context_used_tokens = Some(pressure.used_tokens);
                             guard.context_window_tokens = Some(pressure.window_tokens);
 
@@ -145,7 +139,6 @@ pub(super) fn spawn_server_message_pump(
                         if let Some(breakdown) = normalize_dsh_token_usage_breakdown(&value) {
                             let usage = {
                                 let mut guard = state.lock();
-
                                 guard.cumulative_usage = Some(breakdown);
 
                                 let merged = build_dsh_context_usage(
@@ -173,7 +166,6 @@ pub(super) fn spawn_server_message_pump(
                         if let Some(stats) = normalize_dsh_chat_session_stats(&value) {
                             let _ = events_tx.send(ClientEvent::SessionStatsUpdated(stats));
                         }
-
                         if let Some(sample) = normalize_dsh_session_stats_projection(&value) {
                             let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
                         }
@@ -182,7 +174,6 @@ pub(super) fn spawn_server_message_pump(
                         let _ = events_tx.send(ClientEvent::PlanUpdated(steps));
                     } else if matches!(key.as_str(), "sessionTitle" | "title") {
                         let mut map = Map::new();
-
                         map.insert(key, value);
 
                         if let Some(title) = extract_dsh_session_title(&Value::Object(map)) {
@@ -196,13 +187,10 @@ pub(super) fn spawn_server_message_pump(
                 DshServerMessage::SessionStatusUpdated { session_id, status } => {
                     let (is_main, is_known_child, parent_subagent_id) = {
                         let guard = state.lock();
-
                         let is_main =
                             guard.active_session_id.as_deref() == Some(session_id.as_str());
-
                         let is_known_child = guard.child_sessions.contains_key(&session_id);
                         let parent = resolve_dsh_parent_subagent(&guard, &session_id);
-
                         (is_main, is_known_child, parent)
                     };
 
@@ -239,9 +227,7 @@ pub(super) fn spawn_server_message_pump(
                 DshServerMessage::ModelCatalogUpdated(catalog) => {
                     let options = {
                         let mut guard = state.lock();
-
                         guard.config.catalog = Some(catalog);
-
                         build_dsh_config_options(&guard.config)
                     };
 
@@ -250,9 +236,7 @@ pub(super) fn spawn_server_message_pump(
                 DshServerMessage::PermissionCatalogUpdated(catalog) => {
                     let options = {
                         let mut guard = state.lock();
-
                         guard.config.permission_catalog = Some(catalog);
-
                         build_dsh_config_options(&guard.config)
                     };
 
@@ -287,7 +271,6 @@ pub(super) fn spawn_server_message_pump(
 
                             {
                                 let mut guard = st.lock();
-
                                 guard.registered_commands.clear();
 
                                 for cmd in &commands {
@@ -309,7 +292,6 @@ pub(super) fn spawn_server_message_pump(
                 } => {
                     let child_parent = {
                         let guard = state.lock();
-
                         (guard.active_session_id.as_deref() != Some(session_id.as_str())
                             && guard.child_sessions.contains_key(&session_id))
                         .then(|| resolve_dsh_parent_subagent(&guard, &session_id))
@@ -381,12 +363,10 @@ pub(super) fn handle_waterfall_request(
 ) {
     let (cached_tool, attributed_subagent) = {
         let guard = state.lock();
-
         let cached = request
             .get("callId")
             .and_then(Value::as_str)
             .and_then(|cid| guard.tool_calls_by_id.get(cid).cloned());
-
         let subagent = (!agent_id.is_empty()
             && guard.active_session_id.as_deref() != Some(agent_id))
         .then(|| SubagentId::from(agent_id));
@@ -397,7 +377,6 @@ pub(super) fn handle_waterfall_request(
     match normalize_dsh_waterfall_request(event, &event_id, request, cached_tool.as_ref()) {
         DshNormalizedWaterfall::Approval(mut prompt) => {
             prompt.subagent_id = attributed_subagent;
-
             let srv = Arc::clone(server);
             let reply_id = event_id.clone();
 
@@ -416,7 +395,6 @@ pub(super) fn handle_waterfall_request(
         }
         DshNormalizedWaterfall::UserQuestions { mut prompt, specs } => {
             prompt.subagent_id = attributed_subagent;
-
             let srv = Arc::clone(server);
             let reply_id = event_id.clone();
 
@@ -429,14 +407,12 @@ pub(super) fn handle_waterfall_request(
                 QuestionDecision::Cancelled,
                 move |decision| async move {
                     let outcome = build_dsh_user_question_outcome(decision, &specs);
-
                     srv.send_waterfall_result(&reply_id, outcome).await;
                 },
             );
         }
         DshNormalizedWaterfall::Unsupported => {
             let srv = Arc::clone(server);
-
             tokio::spawn(async move {
                 srv.send_waterfall_result(&event_id, json!({ "kind": "next" }))
                     .await;
@@ -476,7 +452,6 @@ pub(super) fn apply_follow_snapshot(
         plan,
     ) = {
         let mut guard = state.lock();
-
         guard.stream_tracker.reset();
 
         for (key, value) in &merged {
@@ -494,7 +469,6 @@ pub(super) fn apply_follow_snapshot(
                     )
                 {
                     let raw_args = data.get("arguments").and_then(Value::as_str).unwrap_or("");
-
                     guard.cache_tool_call(normalize_dsh_tool_call(cid, name, raw_args));
                 }
             }
@@ -503,7 +477,6 @@ pub(super) fn apply_follow_snapshot(
         let pressure = merged
             .get("contextPressure")
             .and_then(normalize_dsh_context_pressure);
-
         let cumulative = merged
             .get("tokenUsage")
             .and_then(normalize_dsh_token_usage_breakdown);
@@ -512,7 +485,6 @@ pub(super) fn apply_follow_snapshot(
             guard.context_used_tokens = Some(p.used_tokens);
             guard.context_window_tokens = Some(p.window_tokens);
         }
-
         if let Some(c) = cumulative {
             guard.cumulative_usage = Some(c);
         }
@@ -526,7 +498,6 @@ pub(super) fn apply_follow_snapshot(
         let composition = merged
             .get("contextBreakdown")
             .and_then(|val| normalize_dsh_context_composition(val, guard.context_window_tokens));
-
         let session_stats = merged
             .get("sessionStats")
             .and_then(normalize_dsh_chat_session_stats);
@@ -534,11 +505,9 @@ pub(super) fn apply_follow_snapshot(
         let token_usage_metrics = merged
             .get("tokenUsage")
             .and_then(normalize_dsh_token_usage_projection);
-
         let session_stats_metrics = merged
             .get("sessionStats")
             .and_then(normalize_dsh_session_stats_projection);
-
         let plan = merged.get("todos").map(normalize_dsh_todos_to_plan);
         let title = extract_dsh_session_title(&Value::Object(merged));
 
@@ -567,19 +536,15 @@ pub(super) fn apply_follow_snapshot(
     if let Some(u) = usage {
         let _ = events_tx.send(ClientEvent::UsageUpdated(u));
     }
-
     if let Some(comp) = composition {
         let _ = events_tx.send(ClientEvent::ContextCompositionUpdated(Some(comp)));
     }
-
     if let Some(stats) = session_stats {
         let _ = events_tx.send(ClientEvent::SessionStatsUpdated(stats));
     }
-
     if let Some(sample) = token_usage_metrics {
         let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
     }
-
     if let Some(sample) = session_stats_metrics {
         let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
     }
@@ -597,7 +562,6 @@ pub(super) fn apply_follow_snapshot(
         && let Some(active_stream) = active_attempt.get("stream").and_then(Value::as_array)
     {
         let updates = extract_assistant_stream_record_updates(active_stream);
-
         state
             .lock()
             .stream_tracker
@@ -631,7 +595,6 @@ pub(super) fn handle_live_follow_frame(
         Some("event") => {
             if let Some(event) = frame.get("event").and_then(Value::as_object) {
                 let trigger_discovery = handle_session_event(state, events_tx, event);
-
                 if trigger_discovery {
                     schedule_subagent_discovery(server, subscriber_id, state, events_tx);
                 }
@@ -740,7 +703,6 @@ impl DshAssistantStreamTracker {
             }
             Some("chunk") => {
                 let chunk = frame.get("chunk").and_then(Value::as_object)?;
-
                 let delta = chunk
                     .get("text")
                     .and_then(Value::as_str)
@@ -846,7 +808,6 @@ impl DshAssistantStreamTracker {
         if !matches_active {
             return StreamedMessageCoverage::default();
         }
-
         let Some(attempt) = self.active_attempt.take() else {
             return StreamedMessageCoverage::default();
         };
@@ -869,7 +830,6 @@ impl DshAssistantStreamTracker {
             existing.text |= coverage.text;
             existing.thought |= coverage.thought;
             existing.images |= coverage.images;
-
             return;
         }
 
@@ -929,7 +889,6 @@ pub(super) fn parse_dsh_tool_call_data(data: Option<&Value>) -> Option<ParsedDsh
     let call_id = obj.get("callId").and_then(Value::as_str)?;
     let name = obj.get("name").and_then(Value::as_str)?;
     let raw_args = obj.get("arguments").and_then(Value::as_str).unwrap_or("");
-
     Some(normalize_dsh_tool_call(call_id, name, raw_args))
 }
 
@@ -974,7 +933,6 @@ pub(super) fn handle_assistant_stream_frame(
 
     if let Some(event) = event {
         emit_transcript_event(events_tx, TranscriptTarget::Main, event);
-
         return;
     }
 
@@ -1029,7 +987,6 @@ pub(super) fn handle_session_event(
 
             let (finished, usage) = {
                 let mut guard = state.lock();
-
                 let matches_turn = guard.active_turn.as_ref().is_some_and(|turn| {
                     turn.bound_turn.is_none() || turn_num.is_none() || turn.bound_turn == turn_num
                 });
@@ -1070,7 +1027,6 @@ pub(super) fn handle_session_event(
         "tool/call" => {
             if let Some(parsed) = parse_dsh_tool_call_data(data) {
                 let is_subagent_tool = is_dsh_subagent_tool_name(&parsed.name);
-
                 state.lock().cache_tool_call(parsed.clone());
 
                 emit_transcript_event(
@@ -1155,7 +1111,6 @@ pub(super) fn handle_session_event(
                     has_output: Some(true),
                     ..BackgroundTask::default()
                 };
-
                 let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(task));
             }
         }
@@ -1186,7 +1141,6 @@ pub(super) fn handle_session_event(
                     .map(str::trim)
                     .filter(|val| !val.is_empty())
                     .map(str::to_string);
-
                 let _ = events_tx.send(ClientEvent::ContextCompacted { message });
             }
         }
@@ -1256,7 +1210,6 @@ pub(super) fn map_prompt_rpc_error(error: DshRpcError) -> ChatError {
     if error.code == "session/attachment-invalid" {
         return ChatError::invalid_request(error.message);
     }
-
     if is_dsh_auth_error(&error.message) {
         return ChatError::auth_required(error.message);
     }

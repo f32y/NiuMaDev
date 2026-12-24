@@ -16,7 +16,6 @@ pub fn split_diff_lines(text: &str) -> Vec<&str> {
     if text.is_empty() {
         return Vec::new();
     }
-
     text.lines().collect()
 }
 
@@ -72,7 +71,6 @@ impl GroupedDiffHunk {
     /// Formats the `@@ -a,b +c,d @@` unified diff hunk header.
     pub fn format_header(&self) -> String {
         let (os, oc, ns, nc) = self.header_coords();
-
         format!("@@ -{os},{oc} +{ns},{nc} @@")
     }
 }
@@ -113,9 +111,7 @@ pub fn compute_histogram_hunks(
     }
 
     let input = InternedInput::new(StrSliceSource(old_lines), StrSliceSource(new_lines));
-
     let mut diff = Diff::compute(Algorithm::Histogram, &input);
-
     diff.postprocess_lines(&input);
 
     let raw_hunks: Vec<DiffHunkRange> = diff
@@ -146,7 +142,6 @@ pub fn compute_histogram_hunks(
             && hunk.before.start.saturating_sub(prev.before.end) <= context_lines * 2
         {
             last_group.push(hunk);
-
             continue;
         }
 
@@ -224,7 +219,6 @@ pub fn infer_tool_diff_change_kind(diff: &ToolDiff) -> ToolDiffChangeType {
         if pre.added > 0 && pre.deleted == 0 && pre.hunks.iter().all(|hunk| hunk.old_count == 0) {
             return ToolDiffChangeType::Added;
         }
-
         if pre.deleted > 0 && pre.added == 0 && pre.hunks.iter().all(|hunk| hunk.new_count == 0) {
             return ToolDiffChangeType::Deleted;
         }
@@ -360,7 +354,6 @@ fn materialize_precomputed_tool_diff(
         .map(|hunk| hunk.lines.len().saturating_add(1))
         .sum::<usize>()
         .min(max_lines);
-
     let mut lines = Vec::with_capacity(capacity);
     let mut lines_truncated = false;
 
@@ -370,7 +363,6 @@ fn materialize_precomputed_tool_diff(
         if hunk_idx > 0 || omitted > 0 {
             if lines.len() >= max_lines {
                 lines_truncated = true;
-
                 break;
             }
 
@@ -391,7 +383,6 @@ fn materialize_precomputed_tool_diff(
         for raw_line in &hunk.lines {
             if lines.len() >= max_lines {
                 lines_truncated = true;
-
                 break;
             }
 

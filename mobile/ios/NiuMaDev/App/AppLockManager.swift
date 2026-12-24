@@ -12,7 +12,6 @@ final class AppLockManager {
     var isEnabled: Bool {
         didSet {
             UserDefaults.standard.set(isEnabled, forKey: defaultsKey)
-
             if !isEnabled {
                 isLocked = false
                 lastError = nil
@@ -26,24 +25,19 @@ final class AppLockManager {
 
     init() {
         let saved = UserDefaults.standard.bool(forKey: "nmd.security.appLockEnabled")
-
         self.isEnabled = saved
         self.isLocked = saved
     }
 
     var canUseBiometricsOrPasscode: Bool {
         let context = LAContext()
-
         var error: NSError?
-
         return context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error)
     }
 
     var biometryLabel: String {
         let context = LAContext()
-
         var error: NSError?
-
         _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
 
         switch context.biometryType {
@@ -60,23 +54,19 @@ final class AppLockManager {
 
     func lockIfEnabled() {
         guard isEnabled else { return }
-
         isLocked = true
     }
 
     func unlock() {
         guard isEnabled, isLocked, !isAuthenticating else { return }
-
         isAuthenticating = true
         lastError = nil
-
         let context = LAContext()
         let reason = tr("Unlock NiuMaDev to view your remote Agent sessions.")
 
         context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { [weak self] success, error in
             Task { @MainActor in
                 guard let self else { return }
-
                 self.isAuthenticating = false
 
                 if success {
@@ -101,7 +91,6 @@ struct AppLockOverlayView: View {
                 Image(systemName: "lock.shield.fill")
                     .font(.system(size: 52))
                     .foregroundStyle(Theme.accent)
-
                 Text(tr("NiuMaDev Locked"))
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(Theme.ink)

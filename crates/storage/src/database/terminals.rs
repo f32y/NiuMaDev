@@ -61,11 +61,8 @@ impl DbRead<'_> {
              WHERE w.removed_at_ms IS NULL
              ORDER BY t.created_at_ms ASC, t.id ASC"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         let rows = statement.query_map([], map_terminal_row)?;
-
         rows.collect::<SqliteResult<Vec<_>>>()
             .map_err(StorageError::from)
     }
@@ -79,20 +76,15 @@ impl DbRead<'_> {
              WHERE workspace_id = ?1
              ORDER BY created_at_ms ASC, id ASC"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         let rows = statement.query_map([workspace_id.as_str()], map_terminal_row)?;
-
         rows.collect::<SqliteResult<Vec<_>>>()
             .map_err(StorageError::from)
     }
 
     pub fn get_terminal(&self, id: &TerminalId) -> Result<Option<TerminalRecord>, StorageError> {
         let sql = format!("SELECT {TERMINAL_SELECT_COLUMNS} FROM terminals WHERE id = ?1");
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         statement
             .query_row([id.as_str()], map_terminal_row)
             .optional()
@@ -104,9 +96,7 @@ impl DbRead<'_> {
         chat_id: &ChatId,
     ) -> Result<Option<TerminalRecord>, StorageError> {
         let sql = format!("SELECT {TERMINAL_SELECT_COLUMNS} FROM terminals WHERE chat_id = ?1");
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         statement
             .query_row([chat_id.as_str()], map_terminal_row)
             .optional()
@@ -262,9 +252,7 @@ impl DbWrite<'_> {
              SET chat_id = NULL, drawer_open = 0, created_at_ms = ?2, updated_at_ms = ?2
              WHERE id = ?1 AND chat_id IS NOT NULL",
         )?;
-
         let changed = statement.execute(params![id.as_str(), u64_to_i64(promoted_at_ms)])?;
-
         Ok(changed > 0)
     }
 
@@ -293,9 +281,7 @@ impl DbWrite<'_> {
         let mut statement = self
             .raw()
             .prepare_cached("DELETE FROM terminals WHERE id = ?1")?;
-
         let changed = statement.execute([id.as_str()])?;
-
         Ok(changed > 0)
     }
 }

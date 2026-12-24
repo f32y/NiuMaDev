@@ -62,7 +62,6 @@ impl WriteCancelToken {
 
         let removed = {
             let mut guard = self.queue.lock();
-
             guard
                 .entries
                 .iter()
@@ -74,7 +73,6 @@ impl WriteCancelToken {
             let _ = removed.ack_tx.send(Err(ChatError::invalid_request(
                 "Queued write was cancelled before transmission",
             )));
-
             return WriteCancelOutcome::RemovedFromQueue;
         }
 
@@ -132,10 +130,8 @@ impl StdioLineTransport {
         }));
 
         let notify = Arc::new(Notify::new());
-
         let (incoming_tx, incoming_rx) =
             mpsc::channel::<StdioIncoming>(config.read_channel_capacity.max(1));
-
         let reader_task = spawn_line_reader(incoming, incoming_tx, config.max_frame_bytes);
         let writer_task = spawn_line_writer(outgoing, Arc::clone(&queue), Arc::clone(&notify));
 
@@ -165,7 +161,6 @@ impl StdioLineTransport {
                 "NDJSON line payload cannot contain embedded newlines",
             ));
         }
-
         if raw_bytes.len() > self.config.max_frame_bytes {
             return Err(ChatError::invalid_request(format!(
                 "Outbound frame size {} bytes exceeds {} byte limit",
@@ -175,10 +170,8 @@ impl StdioLineTransport {
         }
 
         let mut payload = Vec::with_capacity(raw_bytes.len() + 1);
-
         payload.extend_from_slice(raw_bytes);
         payload.push(b'\n');
-
         let id = self.next_write_id.fetch_add(1, Ordering::Relaxed);
         let cancelled = Arc::new(AtomicBool::new(false));
         let (ack_tx, completion) = oneshot::channel();
@@ -191,10 +184,8 @@ impl StdioLineTransport {
                     .close_reason
                     .clone()
                     .unwrap_or_else(|| "Stdio transport is closed".to_string());
-
                 return Err(ChatError::not_ready(reason));
             }
-
             if guard.entries.len() >= self.config.max_write_queue_items {
                 return Err(ChatError::busy("Stdio write queue is full"));
             }
@@ -224,7 +215,6 @@ impl StdioLineTransport {
     /// Convenience helper that enqueues a line and awaits transmission completion.
     pub async fn write_line(&self, line: &str) -> Result<(), ChatError> {
         let ticket = self.enqueue_line(line)?;
-
         ticket
             .completion
             .await
@@ -234,13 +224,10 @@ impl StdioLineTransport {
     pub async fn close(&self) {
         let drained = {
             let mut guard = self.queue.lock();
-
             guard.closed = true;
-
             if guard.close_reason.is_none() {
                 guard.close_reason = Some("Stdio transport closed".to_string());
             }
-
             mem::take(&mut guard.entries)
         };
 
@@ -253,7 +240,6 @@ impl StdioLineTransport {
         // Store a wakeup permit so the single writer task cannot miss shutdown if it
         // released `queue` before registering `notified()`.
         self.notify.notify_one();
-
         let writer = self.writer_task.lock().take();
 
         if let Some(handle) = writer {
@@ -272,13 +258,10 @@ impl Drop for StdioLineTransport {
     fn drop(&mut self) {
         let drained = {
             let mut guard = self.queue.lock();
-
             guard.closed = true;
-
             if guard.close_reason.is_none() {
                 guard.close_reason = Some("Stdio transport dropped".to_string());
             }
-
             mem::take(&mut guard.entries)
         };
 
@@ -293,7 +276,6 @@ impl Drop for StdioLineTransport {
         if let Some(handle) = self.writer_task.get_mut().take() {
             handle.abort();
         }
-
         if let Some(handle) = self.reader_task.get_mut().take() {
             handle.abort();
         }
@@ -312,27 +294,21 @@ where
         loop {
             let next_entry = {
                 let mut guard = queue.lock();
-
                 let popped = guard.entries.pop_front();
-
                 if popped.is_none() && guard.closed {
                     break;
                 }
-
                 popped
             };
 
             let Some(entry) = next_entry else {
                 notify.notified().await;
-
                 continue;
             };
-
             if entry.cancelled.load(Ordering::SeqCst) {
                 let _ = entry.ack_tx.send(Err(ChatError::invalid_request(
                     "Queued write was cancelled before transmission",
                 )));
-
                 continue;
             }
 
@@ -351,10 +327,8 @@ where
 
                     let drained = {
                         let mut guard = queue.lock();
-
                         guard.closed = true;
                         guard.close_reason = Some(reason.clone());
-
                         mem::take(&mut guard.entries)
                     };
 
@@ -409,7 +383,6 @@ where
                             error: Some(error.to_string()),
                         })
                         .await;
-
                     break;
                 }
             };
@@ -422,9 +395,7 @@ where
                         dropped_bytes = dropped_bytes.saturating_add(newline_pos);
                         slice = &slice[newline_pos + 1..];
                         dropping_oversized = false;
-
                         let count = dropped_bytes;
-
                         dropped_bytes = 0;
 
                         if tx
@@ -447,7 +418,6 @@ where
                 if let Some(newline_pos) = slice.iter().position(|&b| b == b'\n') {
                     let part = &slice[..newline_pos];
                     let total_len = line_buf.len().saturating_add(part.len());
-
                     slice = &slice[newline_pos + 1..];
 
                     if total_len > max_frame_bytes {
@@ -464,9 +434,7 @@ where
                         }
                     } else {
                         line_buf.extend_from_slice(part);
-
                         let line = decode_line_bytes(&mut line_buf);
-
                         if tx.send(StdioIncoming::Line(line)).await.is_err() {
                             return;
                         }
@@ -476,9 +444,7 @@ where
 
                     if total_len > max_frame_bytes {
                         dropped_bytes = total_len;
-
                         line_buf.clear();
-
                         dropping_oversized = true;
                     } else {
                         line_buf.extend_from_slice(slice);

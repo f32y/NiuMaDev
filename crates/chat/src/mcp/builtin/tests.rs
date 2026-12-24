@@ -51,27 +51,21 @@ fn resolve_mcp_bridge_binary_prefers_override_then_sibling_then_app_fallback() {
 
     let app_exe = dir.path().join(app_name);
     let override_exe = dir.path().join("custom-bridge.exe");
-
     fs::write(&app_exe, b"").expect("write fake app");
     fs::write(&override_exe, b"").expect("write fake override");
 
     // Without sibling or override, NiuMaDev executable serves the stdio bridge itself.
     let fallback = resolve_mcp_bridge_binary(Some(&app_exe), None, None);
-
     assert_eq!(fallback, Some(app_exe.to_string_lossy().into_owned()));
 
     // Non-NiuMaDev executables (such as cargo test runners) must not self-fallback.
     let test_exe = dir.path().join("nmd_app-deadbeef.exe");
-
     fs::write(&test_exe, b"").expect("write fake test runner");
-
     assert_eq!(resolve_mcp_bridge_binary(Some(&test_exe), None, None), None);
 
     // Once sibling nmd-mcp-bridge exists, it takes priority over the app binary fallback.
     let sibling_bridge = dir.path().join(bridge_name);
-
     fs::write(&sibling_bridge, b"").expect("write fake sibling bridge");
-
     assert_eq!(
         resolve_mcp_bridge_binary(Some(&app_exe), None, None),
         Some(sibling_bridge.to_string_lossy().into_owned())
@@ -96,22 +90,16 @@ fn html_render_injects_bootstrap_rejects_vh_and_inlines_workspace_png() {
     let workspace = dir.path().join("ws");
     let renders_dir = dir.path().join("renders");
     let outside = dir.path().join("outside");
-
     fs::create_dir_all(&workspace).expect("create ws");
     fs::create_dir_all(&outside).expect("create outside");
 
     let store = HtmlRenderStore::open(&renders_dir).expect("open store");
     let png_bytes = BASE64_STANDARD.decode(PNG_B64).expect("decode png");
     let img_path = workspace.join("chart.png");
-
     fs::write(&img_path, &png_bytes).expect("write png");
-
     let outside_img = outside.join("secret.png");
-
     fs::write(&outside_img, &png_bytes).expect("write outside png");
-
     let fake_img = workspace.join("fake.png");
-
     fs::write(&fake_img, b"not a real png").expect("write fake png");
 
     let grant = BuiltinMcpGrant {
@@ -123,24 +111,18 @@ fn html_render_injects_bootstrap_rejects_vh_and_inlines_workspace_png() {
 
     // 1. Viewport height units must be rejected.
     let mut vh_args = Map::new();
-
     vh_args.insert("title".to_string(), json!("Bad Height"));
-
     vh_args.insert(
         "html".to_string(),
         json!("<style>body { min-height: 100vh; }</style><p>hi</p>"),
     );
-
     let err = execute_html_render(&vh_args, &grant, &store).unwrap_err();
-
     assert!(err.contains("100vh"), "unexpected error: {err}");
 
     // 2. Valid workspace PNG is inlined as data URI; commented paths are ignored.
     let img_str = img_path.to_string_lossy().to_string();
     let outside_str = outside_img.to_string_lossy().to_string();
-
     let mut ok_args = Map::new();
-
     ok_args.insert("title".to_string(), json!("With Image"));
 
     ok_args.insert(
@@ -152,14 +134,12 @@ fn html_render_injects_bootstrap_rejects_vh_and_inlines_workspace_png() {
 
     let rendered = execute_html_render(&ok_args, &grant, &store).expect("render with image");
     let stored = store.get(&rendered.render_id).expect("stored html");
-
     assert!(stored.html.contains(r#"<style id="nmd-theme">"#));
     assert!(stored.html.contains("data:image/png;base64,"));
     assert!(!stored.html.contains(&img_str));
 
     // 3. Outside-workspace image in active markup must be rejected when not in extra roots.
     let mut outside_args = Map::new();
-
     outside_args.insert("title".to_string(), json!("Outside Image"));
 
     outside_args.insert(
@@ -173,7 +153,6 @@ fn html_render_injects_bootstrap_rejects_vh_and_inlines_workspace_png() {
 
     // 4. Non-image bytes masquerading as .png must be rejected.
     let mut fake_args = Map::new();
-
     fake_args.insert("title".to_string(), json!("Fake Image"));
 
     fake_args.insert(
@@ -188,35 +167,26 @@ fn html_render_injects_bootstrap_rejects_vh_and_inlines_workspace_png() {
 
     // 5. HTML file lacking <!doctype html> / <html> prefix must be rejected.
     let bad_file = workspace.join("fragment.html");
-
     fs::write(&bad_file, "<div>fragment only</div>").expect("write fragment");
-
     let mut file_args = Map::new();
-
     file_args.insert("title".to_string(), json!("Fragment File"));
-
     file_args.insert(
         "path".to_string(),
         json!(bad_file.to_string_lossy().to_string()),
     );
-
     assert!(execute_html_render(&file_args, &grant, &store).is_err());
 
     // 6. Session quota resets on revoke_chat.
     let mut store_grants = GrantStore::new();
-
     let chat_id = ChatId::from("chat-quota");
 
     for i in 0..MAX_RENDERS_PER_SESSION {
         assert!(!store_grants.is_render_quota_reached(&chat_id));
-
         store_grants.record_render(&chat_id, HtmlRenderId::from(format!("{i:064x}")));
     }
 
     assert!(store_grants.is_render_quota_reached(&chat_id));
-
     store_grants.revoke_chat(&chat_id);
-
     assert!(!store_grants.is_render_quota_reached(&chat_id));
 }
 
@@ -225,9 +195,7 @@ struct MockBotToolProvider;
 impl MockBotToolProvider {
     fn make_tool(name: &'static str) -> Tool {
         let mut schema = JsonObject::new();
-
         schema.insert("type".to_string(), json!("object"));
-
         Tool::new(name, "Test bot tool", Arc::new(schema))
     }
 }
@@ -237,7 +205,6 @@ impl BuiltinToolProvider for MockBotToolProvider {
         let Some(ctx) = grant.bot_context.as_ref() else {
             return Vec::new();
         };
-
         if !ctx.mode.allows_any_tools() {
             return Vec::new();
         }
@@ -288,11 +255,9 @@ impl BuiltinToolProvider for MockBotToolProvider {
 async fn builtin_tool_provider_respects_bot_session_modes_and_dispatches_calls() {
     let dir = TempDir::new().expect("temp dir");
     let store = Arc::new(HtmlRenderStore::open(dir.path().join("renders")).expect("open store"));
-
     let server = BuiltinMcpServer::start(store)
         .await
         .expect("start builtin mcp server");
-
     server.register_tool_provider(Arc::new(MockBotToolProvider));
 
     let standard_ep = server
@@ -360,7 +325,6 @@ async fn builtin_tool_provider_respects_bot_session_modes_and_dispatches_calls()
     let std_list = post_mcp_loopback_request(&standard_ep.url, &standard_ep.token, &list_req)
         .await
         .expect("standard tools/list");
-
     assert_eq!(tool_names(&std_list), vec![HTML_RENDER_TOOL_NAME]);
 
     let std_call = post_mcp_loopback_request(
@@ -375,14 +339,12 @@ async fn builtin_tool_provider_respects_bot_session_modes_and_dispatches_calls()
     )
     .await
     .expect("standard unknown tool call");
-
     assert_eq!(std_call["result"]["isError"], json!(true));
 
     // Normal bot sees `html_render`, `bot_read`, and `bot_write`, and can invoke them.
     let normal_list = post_mcp_loopback_request(&normal_ep.url, &normal_ep.token, &list_req)
         .await
         .expect("normal tools/list");
-
     assert_eq!(
         tool_names(&normal_list),
         vec![HTML_RENDER_TOOL_NAME, "bot_read", "bot_write"]
@@ -415,7 +377,6 @@ async fn builtin_tool_provider_respects_bot_session_modes_and_dispatches_calls()
     let ro_list = post_mcp_loopback_request(&readonly_ep.url, &readonly_ep.token, &list_req)
         .await
         .expect("readonly tools/list");
-
     assert_eq!(
         tool_names(&ro_list),
         vec![HTML_RENDER_TOOL_NAME, "bot_read"]
@@ -451,14 +412,12 @@ async fn builtin_tool_provider_respects_bot_session_modes_and_dispatches_calls()
     )
     .await
     .expect("readonly bot_write call");
-
     assert_eq!(ro_write["result"]["isError"], json!(true));
 
     // ReplyOnly bot receives an empty tool list and every tool call is refused.
     let reply_list = post_mcp_loopback_request(&reply_only_ep.url, &reply_only_ep.token, &list_req)
         .await
         .expect("reply-only tools/list");
-
     assert!(tool_names(&reply_list).is_empty());
 
     for tool_name in [HTML_RENDER_TOOL_NAME, "bot_read"] {
@@ -474,7 +433,6 @@ async fn builtin_tool_provider_respects_bot_session_modes_and_dispatches_calls()
         )
         .await
         .expect("reply-only tool call");
-
         assert_eq!(refused["result"]["isError"], json!(true));
     }
 

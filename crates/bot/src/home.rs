@@ -50,7 +50,6 @@ pub fn is_valid_bot_slug(slug: &str) -> bool {
             if prev_hyphen {
                 return false;
             }
-
             prev_hyphen = true;
         } else if byte.is_ascii_lowercase() || byte.is_ascii_digit() {
             prev_hyphen = false;
@@ -70,11 +69,9 @@ pub fn slugify_bot_name(name: &str) -> String {
     for ch in name.chars() {
         if ch.is_ascii_alphanumeric() {
             slug.push(ch.to_ascii_lowercase());
-
             prev_hyphen = false;
         } else if !slug.is_empty() && !prev_hyphen {
             slug.push('-');
-
             prev_hyphen = true;
         }
 
@@ -106,7 +103,6 @@ where
     for suffix in 2u32..10_000 {
         let suffix_str = format!("-{suffix}");
         let max_prefix = MAX_SLUG_LEN.saturating_sub(suffix_str.len());
-
         let prefix = base
             .get(..base.len().min(max_prefix))
             .unwrap_or(&base)
@@ -217,9 +213,7 @@ pub fn resolve_home_subpath(home_dir: &Path, relative: &str) -> BotResult<PathBu
 
 pub fn default_soul_template(bot_name: &str, description: Option<&str>) -> String {
     let name = bot_name.trim();
-
     let display_name = if name.is_empty() { "Bot" } else { name };
-
     let intro = description.map(str::trim).filter(|text| !text.is_empty());
 
     match intro {
@@ -244,7 +238,6 @@ pub fn default_memory_template() -> String {
 
 pub fn managed_agents_md(bot_name: &str) -> String {
     let name = bot_name.trim();
-
     let display_name = if name.is_empty() { "Bot" } else { name };
 
     format!(
@@ -263,7 +256,6 @@ pub fn managed_agents_md(bot_name: &str) -> String {
 /// Returns true when `soul_md` is blank or still contains the untouched starter template marker.
 pub fn is_starter_soul(soul_md: &str) -> bool {
     let trimmed = soul_md.trim();
-
     trimmed.is_empty() || trimmed.contains(STARTER_SOUL_MARKER)
 }
 
@@ -330,12 +322,9 @@ pub fn read_home_text(path: &Path) -> BotResult<Option<String>> {
     };
 
     let mut buffer = Vec::new();
-
     file.take(MAX_HOME_FILE_BYTES as u64)
         .read_to_end(&mut buffer)?;
-
     let text = String::from_utf8_lossy(&buffer);
-
     Ok(Some(normalize_line_endings(&text)))
 }
 
@@ -348,7 +337,6 @@ pub fn initialize_bot_home(
 ) -> BotResult<BotHomeFiles> {
     fs::create_dir_all(home_dir.join(MEMORY_TOPICS_DIR))?;
     fs::create_dir_all(home_dir.join(SKILLS_DIR))?;
-
     let soul_path = home_dir.join(SOUL_FILE_NAME);
 
     if !soul_path.exists() {
@@ -370,7 +358,6 @@ pub fn initialize_bot_home(
 /// user- or bot-authored `SOUL.md` and `MEMORY.md`.
 pub fn sync_managed_home_files(home_dir: &Path, bot_name: &str) -> BotResult<()> {
     fs::create_dir_all(home_dir)?;
-
     let agents_path = home_dir.join(AGENTS_FILE_NAME);
     let expected_agents = managed_agents_md(bot_name);
 
@@ -417,15 +404,12 @@ fn list_memory_topic_files(home_dir: &Path) -> BotResult<Vec<String>> {
         if !path.is_file() {
             continue;
         }
-
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
             continue;
         };
-
         if name.starts_with('.') {
             continue;
         }
-
         if name.to_ascii_lowercase().ends_with(".md") {
             names.push(name);
         }

@@ -32,7 +32,6 @@ impl ToggleSwitch {
 
     pub fn on_toggle(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_toggle = Some(Box::new(handler));
-
         self
     }
 }
@@ -40,7 +39,6 @@ impl ToggleSwitch {
 impl Disableable for ToggleSwitch {
     fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
-
         self
     }
 }
@@ -73,9 +71,7 @@ impl RenderOnce for ToggleSwitch {
             track = track.opacity(0.45);
         } else {
             let next_checked = !self.checked;
-
             track = track.cursor_pointer();
-
             if let Some(handler) = self.on_toggle {
                 track =
                     track.on_click(move |_event, window, cx| handler(&next_checked, window, cx));

@@ -51,7 +51,6 @@ pub fn install_and_relaunch(downloaded_path: &Path) -> Result<(), InstallError> 
     let mut perms = fs::metadata(&incoming)
         .map_err(|err| InstallError::Install(err.to_string()))?
         .permissions();
-
     perms.set_mode(0o755);
 
     fs::set_permissions(&incoming, perms).map_err(|err| InstallError::Install(err.to_string()))?;

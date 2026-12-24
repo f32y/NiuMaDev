@@ -30,7 +30,6 @@ pub fn register_app_actions(cx: &mut App) {
             let _ = handle.update(cx, |main_view, window, cx| {
                 main_view.request_window_close(true, window, cx);
             });
-
             return;
         }
 
@@ -40,11 +39,9 @@ pub fn register_app_actions(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| {
         cx.hide();
     });
-
     cx.on_action(|_: &HideOthers, cx| {
         cx.hide_other_apps();
     });
-
     cx.on_action(|_: &ShowAll, cx| {
         cx.unhide_other_apps();
     });
@@ -55,7 +52,6 @@ pub fn register_app_actions(cx: &mut App) {
                 let _ = handle.update(cx, |main_view, window, cx| {
                     main_view.request_window_close(false, window, cx);
                 });
-
                 return;
             }
 

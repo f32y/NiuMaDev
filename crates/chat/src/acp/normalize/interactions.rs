@@ -115,9 +115,7 @@ pub(crate) fn extract_mcp_target_from_session_update(
         .get("toolCallId")
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty())?;
-
     let target = extract_mcp_target_from_acp_fields(Some(update), None)?;
-
     Some((ToolCallId::from(tool_call_id), target))
 }
 
@@ -142,7 +140,6 @@ pub fn normalize_elicitation_request(
     request: &acp::CreateElicitationRequest,
 ) -> NormalizedElicitation {
     let tool_call_id = extract_elicitation_tool_call_id(request.scope());
-
     let subagent_id = serde_json::to_value(request)
         .ok()
         .and_then(|val| val.get("_meta").and_then(Value::as_object).cloned())
@@ -225,7 +222,6 @@ pub fn build_url_elicitation_response(decision: UrlDecision) -> acp::CreateElici
 
 fn extract_elicitation_tool_call_id(scope: &acp::ElicitationScope) -> Option<ToolCallId> {
     let raw = serde_json::to_value(scope).ok()?;
-
     raw.get("toolCallId")
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty())
@@ -248,7 +244,6 @@ fn json_to_elicitation_value(value: &Value) -> Option<acp::ElicitationContentVal
                 .iter()
                 .filter_map(|item| item.as_str().map(str::to_string))
                 .collect();
-
             Some(acp::ElicitationContentValue::StringArray(strings))
         }
         _ => None,

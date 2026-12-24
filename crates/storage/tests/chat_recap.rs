@@ -228,7 +228,6 @@ async fn aggregates_core_metrics_deltas_harnesses_bots_and_cache_preservation() 
             &make_provider("p-claude", ProviderType::Claude, "Claude Code", "claude"),
             0,
         )?;
-
         tx.upsert_provider(
             &make_provider("p-codex", ProviderType::Codex, "Codex", "codex"),
             1,
@@ -437,9 +436,7 @@ async fn aggregates_core_metrics_deltas_harnesses_bots_and_cache_preservation() 
         include_bots: false,
         top_sessions_limit: 10,
     };
-
     let q_clone = query.clone();
-
     let snap = db
         .read(move |rx| rx.query_chat_recap(&q_clone))
         .await
@@ -474,14 +471,11 @@ async fn aggregates_core_metrics_deltas_harnesses_bots_and_cache_preservation() 
 
     // Including bots picks up chat-bot.
     let mut bot_query = query.clone();
-
     bot_query.include_bots = true;
-
     let bot_snap = db
         .read(move |rx| rx.query_chat_recap(&bot_query))
         .await
         .expect("query with bots");
-
     assert_eq!(bot_snap.summary.prompt_count, 4);
     assert_eq!(bot_snap.summary.active_session_count, 3);
 
@@ -489,14 +483,11 @@ async fn aggregates_core_metrics_deltas_harnesses_bots_and_cache_preservation() 
     db.write(|tx| tx.clear_transcript_cache())
         .await
         .expect("clear transcript cache");
-
     let q_after_clear = query.clone();
-
     let after_clear = db
         .read(move |rx| rx.query_chat_recap(&q_after_clear))
         .await
         .expect("query after cache clear");
-
     assert_eq!(after_clear.summary.prompt_count, 3);
     assert_eq!(after_clear.summary.output_chars, 20);
     assert_eq!(after_clear.summary.tool_call_count, 3);
@@ -528,7 +519,6 @@ async fn fork_deduplicates_inherited_prefix_and_rewind_removes_truncated_rows() 
             Some("gemini-2.5-pro"),
             BASE_DAY_MS,
         );
-
         tx.upsert_chat(&parent)?;
 
         tx.append_transcript_items(
@@ -592,9 +582,7 @@ async fn fork_deduplicates_inherited_prefix_and_rewind_removes_truncated_rows() 
         include_bots: false,
         top_sessions_limit: 10,
     };
-
     let q1 = query.clone();
-
     let snap = db
         .read(move |rx| rx.query_chat_recap(&q1))
         .await
@@ -608,14 +596,11 @@ async fn fork_deduplicates_inherited_prefix_and_rewind_removes_truncated_rows() 
     db.write(|tx| tx.truncate_transcript_from_seq(&ChatId::from("chat-parent"), 2))
         .await
         .expect("rewind parent");
-
     let q2 = query.clone();
-
     let after_rewind = db
         .read(move |rx| rx.query_chat_recap(&q2))
         .await
         .expect("query after rewind");
-
     assert_eq!(after_rewind.summary.prompt_count, 2);
 }
 
@@ -681,12 +666,10 @@ async fn migrates_v13_database_and_backfills_historical_stats_with_fork_and_zero
     }
 
     let upgraded = Database::open(&db_path).expect("upgrade to v14");
-
     let (version, pending) = upgraded
         .read(|rx| Ok((rx.schema_version()?, rx.is_recap_stats_backfill_pending()?)))
         .await
         .expect("check schema and backfill");
-
     assert_eq!(version, CURRENT_SCHEMA_VERSION);
     assert!(pending);
 
@@ -694,7 +677,6 @@ async fn migrates_v13_database_and_backfills_historical_stats_with_fork_and_zero
         .write(|tx| tx.backfill_recap_stats_batch(50))
         .await
         .expect("run backfill");
-
     assert!(progress.done);
     assert_eq!(progress.indexed_items, 2);
 

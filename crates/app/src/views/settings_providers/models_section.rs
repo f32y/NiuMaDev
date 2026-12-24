@@ -152,13 +152,10 @@ impl ProvidersSettingsPanel {
 
             if current != chosen {
                 current.clone_from(chosen);
-
                 draft.models_rev = draft.models_rev.wrapping_add(1);
 
                 self.active_select = None;
-
                 self.save_discrete_provider_change(cx);
-
                 return;
             }
         }
@@ -176,11 +173,8 @@ impl ProvidersSettingsPanel {
                 .base
                 .models
                 .get_or_insert_with(ProviderModelSettings::default);
-
             mutator(settings);
-
             draft.models_rev = draft.models_rev.wrapping_add(1);
-
             self.save_discrete_provider_change(cx);
         }
     }
@@ -212,15 +206,12 @@ impl ProvidersSettingsPanel {
         let Some(src_idx) = all_slugs.iter().position(|item| item == source_slug) else {
             return;
         };
-
         let Some(dst_idx) = all_slugs.iter().position(|item| item == target_slug) else {
             return;
         };
 
         let moved = all_slugs.remove(src_idx);
-
         all_slugs.insert(dst_idx, moved);
-
         self.mutate_model_settings(cx, |settings| {
             settings.model_order = all_slugs;
         });
@@ -233,15 +224,12 @@ impl ProvidersSettingsPanel {
 
         let discovered = self.store.read(cx).provider_models(&draft.base.id);
         let settings = draft.base.models.as_ref();
-
         let favorites: HashSet<&str> = settings
             .map(|s| s.favorite_models.iter().map(String::as_str).collect())
             .unwrap_or_default();
-
         let hidden: HashSet<&str> = settings
             .map(|s| s.hidden_models.iter().map(String::as_str).collect())
             .unwrap_or_default();
-
         let mut by_slug: HashMap<String, ResolvedModelRow> = HashMap::new();
         let mut natural_order: Vec<String> = Vec::new();
 
@@ -317,7 +305,6 @@ impl ProvidersSettingsPanel {
     pub(super) fn ensure_models_section_cache(&mut self, cx: &App) {
         let Some(draft) = &self.provider_draft else {
             self.models_cache = None;
-
             return;
         };
 
@@ -350,13 +337,9 @@ impl ProvidersSettingsPanel {
 
         let default_model_slug = settings.and_then(|s| s.default_model.as_deref());
         let default_effort = settings.and_then(|s| s.default_thought_level.as_deref());
-
         let mut model_select_options = Vec::with_capacity(all_models.len() + 1);
-
         model_select_options.push(SelectOption::new(tr!(cx, "providers_page.model_auto")));
-
         let mut model_slugs: Vec<Option<String>> = Vec::with_capacity(all_models.len() + 1);
-
         model_slugs.push(None);
 
         for row in &all_models {
@@ -404,7 +387,6 @@ impl ProvidersSettingsPanel {
             .collect();
 
         let filter_query_lower = raw_query.trim().to_ascii_lowercase();
-
         let mut fav_indices = Vec::new();
         let mut other_indices = Vec::new();
 
@@ -908,7 +890,6 @@ impl ProvidersSettingsPanel {
                             settings
                                 .custom_models
                                 .retain(|item| item.slug != slug_delete);
-
                             settings.favorite_models.retain(|item| item != &slug_delete);
                             settings.hidden_models.retain(|item| item != &slug_delete);
                             settings.model_order.retain(|item| item != &slug_delete);

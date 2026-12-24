@@ -30,9 +30,7 @@ pub(super) fn build_or_reuse_fork_banner(
     prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
     let key = SharedString::from("fork-context-banner");
-
     let mut hasher = DefaultHasher::new();
-
     info.parent_chat_id.hash(&mut hasher);
     info.parent_title.hash(&mut hasher);
     info.parent_available.hash(&mut hasher);
@@ -48,7 +46,6 @@ pub(super) fn build_or_reuse_fork_banner(
 
 pub(super) fn build_or_reuse_fork_boundary(prev_by_key: &PrevRowsByKey) -> CachedRow {
     let key = SharedString::from("fork-boundary-divider");
-
     reuse_or_build(key, 1u64, prev_by_key, |key| {
         PreparedRow::ForkBoundary(ForkBoundaryRow { key: key.clone() })
     })
@@ -62,7 +59,6 @@ pub(super) fn build_or_reuse_user_row(
 ) -> CachedRow {
     if let Some(replies) = async_replies {
         let key = SharedString::from(format!("user-qa-{}", user.id.as_str()));
-
         let mut hasher = DefaultHasher::new();
 
         if let Some(ver) = version {
@@ -87,7 +83,6 @@ pub(super) fn build_or_reuse_user_row(
     }
 
     let key = SharedString::from(format!("user-{}", user.id.as_str()));
-
     let mut hasher = DefaultHasher::new();
 
     if let Some(ver) = version {
@@ -99,12 +94,10 @@ pub(super) fn build_or_reuse_user_row(
         user.id.hash(&mut hasher);
         user.text.hash(&mut hasher);
         user.attachments.len().hash(&mut hasher);
-
         user.references
             .as_ref()
             .map_or(0, Vec::len)
             .hash(&mut hasher);
-
         user.created_at_ms.hash(&mut hasher);
     }
 
@@ -127,9 +120,7 @@ pub(super) fn build_or_reuse_turn_interrupted(
     prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
     let key = SharedString::from(format!("turn-interrupted-{turn}"));
-
     let mut hasher = DefaultHasher::new();
-
     turn.hash(&mut hasher);
     duration_ms.hash(&mut hasher);
 
@@ -148,7 +139,6 @@ pub(super) fn build_or_reuse_notice(
     prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
     let key = SharedString::from(format!("notice-{}", notice.id.as_str()));
-
     let mut hasher = DefaultHasher::new();
 
     if let Some(ver) = version {
@@ -181,7 +171,6 @@ pub(super) fn build_or_reuse_question_answer(
     prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
     let key = SharedString::from(format!("qa-{}", qa.id.as_str()));
-
     let mut hasher = DefaultHasher::new();
 
     if let Some(ver) = version {
@@ -224,9 +213,7 @@ pub(super) fn build_or_reuse_subagent_group(
     prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
     let key = SharedString::from(format!("subagent-{}", anchor_id.as_str()));
-
     let mut hasher = DefaultHasher::new();
-
     anchor_id.hash(&mut hasher);
     turn.hash(&mut hasher);
 
@@ -239,8 +226,8 @@ pub(super) fn build_or_reuse_subagent_group(
         for item in slice {
             if let TranscriptItem::Subagent(sub) = item {
                 let s = &sub.summary;
-
                 sub.id.hash(&mut hasher);
+
                 s.subagent_id.hash(&mut hasher);
                 s.parent_subagent_id.hash(&mut hasher);
                 s.turn.hash(&mut hasher);
@@ -326,9 +313,7 @@ pub(super) fn build_or_reuse_background_group(
     prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
     let key = SharedString::from(format!("bgtask-grp-{}", anchor_id.as_str()));
-
     let mut hasher = DefaultHasher::new();
-
     group_id.hash(&mut hasher);
     turn.hash(&mut hasher);
 
@@ -423,7 +408,6 @@ pub(super) fn build_or_reuse_artifact_row(
     prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
     let key = SharedString::from(format!("artifact-{}", artifact.artifact_id));
-
     let mut hasher = DefaultHasher::new();
 
     if let Some(ver) = version {

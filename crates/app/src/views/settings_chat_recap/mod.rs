@@ -127,7 +127,6 @@ impl ChatRecapSettingsPanel {
 
     pub(crate) fn on_activated(&mut self, cx: &mut Context<Self>) {
         self.active = true;
-
         let today = Local::now().date_naive();
 
         if self.anchor_date > today {
@@ -152,7 +151,6 @@ impl ChatRecapSettingsPanel {
         if self.harness_select_open || self.workspace_select_open {
             self.harness_select_open = false;
             self.workspace_select_open = false;
-
             cx.notify();
         }
     }
@@ -165,7 +163,6 @@ impl ChatRecapSettingsPanel {
     ) {
         if self.granularity != granularity {
             self.granularity = granularity;
-
             self.reload(cx);
         }
     }
@@ -197,19 +194,15 @@ impl ChatRecapSettingsPanel {
         };
 
         self.request_seq = self.request_seq.wrapping_add(1);
-
         let seq = self.request_seq;
         let runtime = self.store.read(cx).runtime().clone();
-
         self.backfill_poll_task = None;
 
         // Avoid speculative pre-query redraws when refreshing existing data or polling backfill;
         // only paint an immediate loading state on initial cold load before any snapshot exists.
         if !silent {
             let show_initial_spinner = self.snapshot.is_none() && !self.loading;
-
             self.loading = true;
-
             if show_initial_spinner {
                 cx.notify();
             }
@@ -232,33 +225,27 @@ impl ChatRecapSettingsPanel {
                 match result {
                     Ok(snapshot) => {
                         let needs_poll = !snapshot.backfill.done;
-
                         let data_changed = this
                             .snapshot
                             .as_ref()
                             .is_none_or(|prev| !prev.content_eq(&snapshot));
-
                         let error_cleared = this.error.take().is_some();
 
                         if data_changed {
                             this.snapshot = Some(snapshot);
                             this.snapshot_seq = this.snapshot_seq.wrapping_add(1);
                         }
-
                         if needs_poll {
                             this.schedule_backfill_refresh(cx);
                         }
-
                         if data_changed || error_cleared || was_showing_spinner {
                             cx.notify();
                         }
                     }
                     Err(err) => {
                         let next_error = Some(err.to_string());
-
                         if this.error != next_error || was_showing_spinner {
                             this.error = next_error;
-
                             cx.notify();
                         }
                     }
@@ -316,7 +303,6 @@ impl ChatRecapSettingsPanel {
                                 let val = ((top.prompt_count as f64 / total_h_prompts as f64)
                                     * 100.0)
                                     .round() as u32;
-
                                 SharedString::from(format!("{val}%"))
                             });
 
@@ -356,9 +342,7 @@ impl ChatRecapSettingsPanel {
         let locale = cx.global::<UiLocale>().0;
         let period_title = format_period_title(self.granularity, self.anchor_date, locale);
         let markdown = build_markdown_recap(snapshot, &period_title, locale);
-
         cx.write_to_clipboard(ClipboardItem::new_string(markdown));
-
         self.overlays
             .toast_ok(tr!(cx, "chat_recap.copied_toast"), None, cx);
     }
@@ -367,7 +351,6 @@ impl ChatRecapSettingsPanel {
         let reopen_task = self.store.update(cx, |store, cx| {
             if session.lifecycle == ChatLifecycle::Open {
                 store.select_chat(&session.chat_id, cx);
-
                 None
             } else {
                 Some(store.reopen_chat_from_history(&session.chat_id, cx))
@@ -445,7 +428,6 @@ impl Render for ChatRecapSettingsPanel {
             {
                 this.granularity = next;
                 this.sessions_expanded = false;
-
                 this.reload(cx);
             }
         }));
@@ -467,9 +449,7 @@ impl Render for ChatRecapSettingsPanel {
                     .on_click(cx.listener(|this, _event, _window, cx| {
                         this.anchor_date =
                             shift_anchor_date(this.granularity, this.anchor_date, -1);
-
                         this.sessions_expanded = false;
-
                         this.reload(cx);
                     })),
             )
@@ -492,10 +472,8 @@ impl Render for ChatRecapSettingsPanel {
 
                         if can_step_next(this.granularity, this.anchor_date, today) {
                             let shifted = shift_anchor_date(this.granularity, this.anchor_date, 1);
-
                             this.anchor_date = shifted.min(today);
                             this.sessions_expanded = false;
-
                             this.reload(cx);
                         }
                     })),
@@ -509,7 +487,6 @@ impl Render for ChatRecapSettingsPanel {
                     .on_click(cx.listener(|this, _event, _window, cx| {
                         this.anchor_date = Local::now().date_naive();
                         this.sessions_expanded = false;
-
                         this.reload(cx);
                     })),
             );
@@ -526,7 +503,6 @@ impl Render for ChatRecapSettingsPanel {
 
         // 2. Filter & action bar (Harness select, Workspace select, Include Bots chip, Copy, Refresh).
         let mut harness_keys: Vec<Option<String>> = vec![None];
-
         let mut harness_options = vec![
             SelectOption::new(tr!(cx, "chat_recap.all_harnesses")).leading_icon(IconName::Layers),
         ];
@@ -534,9 +510,7 @@ impl Render for ChatRecapSettingsPanel {
         if let Some(snap) = &self.snapshot {
             for h in &snap.available_harnesses {
                 let logo = ProviderLogo::from_icon_key(&h.icon_key);
-
                 harness_keys.push(Some(h.filter_key.clone()));
-
                 harness_options.push(
                     SelectOption::new(h.name.clone())
                         .leading_svg_path(ProviderLogo::asset_path_or_fallback(logo)),
@@ -561,17 +535,14 @@ impl Render for ChatRecapSettingsPanel {
         .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
             if this.harness_select_open != open {
                 this.harness_select_open = open;
-
                 if open {
                     this.workspace_select_open = false;
                 }
-
                 cx.notify();
             }
         }))
         .on_select(cx.listener(move |this, &idx: &usize, _window, cx| {
             let was_open = this.harness_select_open;
-
             this.harness_select_open = false;
 
             if let Some(next) = harness_keys.get(idx).cloned()
@@ -579,7 +550,6 @@ impl Render for ChatRecapSettingsPanel {
             {
                 this.harness_filter = next;
                 this.sessions_expanded = false;
-
                 this.reload(cx);
             } else if was_open {
                 cx.notify();
@@ -587,7 +557,6 @@ impl Render for ChatRecapSettingsPanel {
         }));
 
         let mut ws_keys: Vec<Option<WorkspaceId>> = vec![None];
-
         let mut ws_options = vec![
             SelectOption::new(tr!(cx, "chat_recap.all_workspaces")).leading_icon(IconName::Folder),
         ];
@@ -616,17 +585,14 @@ impl Render for ChatRecapSettingsPanel {
         .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
             if this.workspace_select_open != open {
                 this.workspace_select_open = open;
-
                 if open {
                     this.harness_select_open = false;
                 }
-
                 cx.notify();
             }
         }))
         .on_select(cx.listener(move |this, &idx: &usize, _window, cx| {
             let was_open = this.workspace_select_open;
-
             this.workspace_select_open = false;
 
             if let Some(next) = ws_keys.get(idx).cloned()
@@ -634,7 +600,6 @@ impl Render for ChatRecapSettingsPanel {
             {
                 this.workspace_filter = next;
                 this.sessions_expanded = false;
-
                 this.reload(cx);
             } else if was_open {
                 cx.notify();
@@ -677,7 +642,6 @@ impl Render for ChatRecapSettingsPanel {
             .on_click(cx.listener(|this, _event, _window, cx| {
                 this.include_bots = !this.include_bots;
                 this.sessions_expanded = false;
-
                 this.reload(cx);
             }))
             .child(
@@ -801,7 +765,6 @@ impl Render for ChatRecapSettingsPanel {
 
             return root;
         };
-
         if !snapshot.summary.has_activity() {
             root = root.child(
                 Card::new().hairline().padding(26.0).child(
@@ -835,7 +798,6 @@ impl Render for ChatRecapSettingsPanel {
 
         let top_harness_val =
             top_harness_name.unwrap_or_else(|| tr!(cx, "token_usage.not_available").to_string());
-
         let top_harness_hint = top_harness_share;
 
         let kpi_row_1 = div()
@@ -1033,7 +995,6 @@ impl Render for ChatRecapSettingsPanel {
                         &theme,
                     )),
             );
-
         root = root.child(kpi_row_1).child(kpi_row_2);
 
         // Activity chart (24h for Day, 7d for Week, daily for Month).
@@ -1050,7 +1011,6 @@ impl Render for ChatRecapSettingsPanel {
                 let _ = panel_weak_mode.update(cx, |this, cx| {
                     if this.chart_mode != mode {
                         this.chart_mode = mode;
-
                         cx.notify();
                     }
                 });
@@ -1108,7 +1068,6 @@ impl Render for ChatRecapSettingsPanel {
                     if this.harness_filter != next_filter {
                         this.harness_filter = next_filter;
                         this.sessions_expanded = false;
-
                         this.reload(cx);
                     }
                 });
@@ -1158,7 +1117,6 @@ impl Render for ChatRecapSettingsPanel {
                     if this.workspace_filter != next_ws {
                         this.workspace_filter = next_ws;
                         this.sessions_expanded = false;
-
                         this.reload(cx);
                     }
                 });
@@ -1207,7 +1165,6 @@ impl Render for ChatRecapSettingsPanel {
             move |_window, cx| {
                 let _ = panel_weak_expand.update(cx, |this, cx| {
                     this.sessions_expanded = !this.sessions_expanded;
-
                     cx.notify();
                 });
             },

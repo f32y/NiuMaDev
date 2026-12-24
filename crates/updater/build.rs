@@ -62,7 +62,6 @@ fn main() {
         "cargo:rustc-link-search=framework={}",
         profile_dir.display()
     );
-
     println!("cargo:rustc-link-lib=framework=Sparkle");
 
     // This crate's test executables run out of deps/, where the second copy sits.
@@ -82,22 +81,15 @@ fn fetch_framework(out_dir: &Path) -> PathBuf {
         let url = format!(
             "https://github.com/sparkle-project/Sparkle/releases/download/{SPARKLE_VERSION}/Sparkle-{SPARKLE_VERSION}.tar.xz"
         );
-
         let mut curl = Command::new("curl");
-
         curl.args(["-fsSL", "-o"]).arg(&archive).arg(&url);
-
         run(curl, "download Sparkle");
     }
 
     verify_checksum(&archive);
-
     fs::create_dir_all(&unpacked).expect("create the unpack directory");
-
     let mut tar = Command::new("tar");
-
     tar.arg("-xJf").arg(&archive).arg("-C").arg(&unpacked);
-
     run(tar, "unpack Sparkle");
 
     unpacked
@@ -117,7 +109,6 @@ fn verify_checksum(archive: &Path) {
     );
 
     let stdout = String::from_utf8(output.stdout).expect("shasum printed non-UTF-8");
-
     let digest = stdout
         .split_whitespace()
         .next()
@@ -125,7 +116,6 @@ fn verify_checksum(archive: &Path) {
 
     if digest != SPARKLE_SHA256 {
         let _ = fs::remove_file(archive);
-
         panic!("Sparkle {SPARKLE_VERSION} archive is {digest}, expected {SPARKLE_SHA256}");
     }
 }
@@ -135,14 +125,11 @@ fn verify_checksum(archive: &Path) {
 fn install(framework: &Path, dir: &Path) {
     if let Err(err) = fs::create_dir_all(dir) {
         println!("cargo:warning=could not create {}: {err}", dir.display());
-
         return;
     }
 
     let destination = dir.join("Sparkle.framework");
-
     let mut ditto = Command::new("ditto");
-
     ditto.arg(framework).arg(&destination);
 
     match ditto.status() {
@@ -162,7 +149,6 @@ fn run(mut command: Command, context: &str) {
     let status = command
         .status()
         .unwrap_or_else(|err| panic!("could not {context}: {err}"));
-
     assert!(
         status.success(),
         "could not {context}: exited with {status}"

@@ -132,7 +132,6 @@ impl CollapsiblePane {
     /// Sets whether the pane is logically open (`true`) or collapsed (`false`).
     pub fn open(mut self, open: bool) -> Self {
         self.open = open;
-
         self
     }
 
@@ -140,7 +139,6 @@ impl CollapsiblePane {
     /// of the pane content itself, excluding any attached [`ResizableSplit`] thickness.
     pub fn size(mut self, size: Pixels) -> Self {
         self.size = size;
-
         self
     }
 
@@ -150,7 +148,6 @@ impl CollapsiblePane {
     /// switching between chats with different per-chat pane states.
     pub fn animate(mut self, animate: bool) -> Self {
         self.animate = animate;
-
         self
     }
 
@@ -158,28 +155,24 @@ impl CollapsiblePane {
     pub fn spring(mut self, spring: SpringConfig) -> Self {
         self.open_spring = spring;
         self.close_spring = spring;
-
         self
     }
 
     /// Sets the spring curve used when expanding (`open == true`).
     pub fn open_spring(mut self, spring: SpringConfig) -> Self {
         self.open_spring = spring;
-
         self
     }
 
     /// Sets the spring curve used when collapsing (`open == false`).
     pub fn close_spring(mut self, spring: SpringConfig) -> Self {
         self.close_spring = spring;
-
         self
     }
 
     /// Sets the settling and unmount threshold in pixels (clamped to `>= 0.01`).
     pub fn epsilon(mut self, epsilon_px: f32) -> Self {
         self.epsilon_px = epsilon_px;
-
         self
     }
 
@@ -187,14 +180,12 @@ impl CollapsiblePane {
     /// When fully open at rest, no opacity layer is applied.
     pub fn fade(mut self, fade: bool) -> Self {
         self.fade = fade;
-
         self
     }
 
     /// Attaches a debug selector to the outer animated wrapper for layout bounds inspection.
     pub fn debug_selector(mut self, selector: impl Into<SharedString>) -> Self {
         self.debug_selector = Some(selector.into());
-
         self
     }
 
@@ -205,7 +196,6 @@ impl CollapsiblePane {
     /// automatically disabled while collapsing.
     pub fn resizable(mut self, split: ResizableSplit) -> Self {
         self.resizable = Some(split);
-
         self
     }
 
@@ -269,9 +259,7 @@ impl RenderOnce for CollapsiblePane {
         let split_px = split
             .as_ref()
             .map_or(0.0, |handle| f32::from(handle.thickness()));
-
         let total_open_px = open_size_px + split_px;
-
         let target_size = if open { px(total_open_px) } else { px(0.0) };
 
         let spring_config = if open {
@@ -290,7 +278,6 @@ impl RenderOnce for CollapsiblePane {
         let fade = self.fade;
         let content = self.content;
         let spring_id = (self.id.clone(), "spring");
-
         let mut base = div().id(self.id).flex().flex_shrink_0().overflow_hidden();
 
         base = if edge.is_horizontal() {
@@ -335,7 +322,6 @@ impl RenderOnce for CollapsiblePane {
 
                 if edge.is_leading() {
                     let slide_offset = px(clamped - total_open_px);
-
                     strip = if edge.is_horizontal() {
                         strip.ml(slide_offset)
                     } else {
@@ -345,7 +331,6 @@ impl RenderOnce for CollapsiblePane {
 
                 if fade && total_open_px > 0.0 {
                     let progress = (clamped / total_open_px).clamp(0.0, 1.0);
-
                     if progress < 0.999 {
                         strip = strip.opacity(progress);
                     }
@@ -357,7 +342,6 @@ impl RenderOnce for CollapsiblePane {
                     if let Some(el) = pane_element {
                         strip = strip.child(el);
                     }
-
                     if let Some(handle) = split {
                         strip = strip.child(handle);
                     }
@@ -365,7 +349,6 @@ impl RenderOnce for CollapsiblePane {
                     if let Some(handle) = split {
                         strip = strip.child(handle);
                     }
-
                     if let Some(el) = pane_element {
                         strip = strip.child(el);
                     }

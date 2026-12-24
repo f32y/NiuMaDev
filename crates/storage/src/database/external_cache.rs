@@ -57,11 +57,8 @@ impl DbRead<'_> {
                  WHERE source = ?1
                  ORDER BY updated_at_ms DESC"
             );
-
             let mut statement = self.raw().prepare_cached(&sql)?;
-
             let rows = statement.query_map([source.as_str()], map_external_cache_row)?;
-
             return rows
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(StorageError::from);
@@ -72,11 +69,8 @@ impl DbRead<'_> {
              FROM external_chat_cache
              ORDER BY updated_at_ms DESC"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         let rows = statement.query_map([], map_external_cache_row)?;
-
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
     }
@@ -93,7 +87,6 @@ impl DbRead<'_> {
              ORDER BY updated_at_ms DESC
              LIMIT 1"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
 
         statement
@@ -173,7 +166,6 @@ impl DbWrite<'_> {
             let mut statement = tx
                 .raw()
                 .prepare_cached("DELETE FROM external_chat_cache WHERE file_path = ?1")?;
-
             let mut deleted = 0;
 
             for file_path in file_paths {

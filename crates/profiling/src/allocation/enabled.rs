@@ -83,11 +83,8 @@ impl AllocationScope {
         let before = THREAD_COUNTS
             .try_with(|cell| {
                 let mut state = cell.get();
-
                 state.depth = state.depth.saturating_add(1);
-
                 cell.set(state);
-
                 state.counts
             })
             .unwrap_or_default();
@@ -102,7 +99,6 @@ impl AllocationScope {
         let after = THREAD_COUNTS
             .try_with(|cell| cell.get().counts)
             .unwrap_or(self.before);
-
         after.since(self.before)
     }
 }
@@ -111,9 +107,7 @@ impl Drop for AllocationScope {
     fn drop(&mut self) {
         let _ = THREAD_COUNTS.try_with(|cell| {
             let mut state = cell.get();
-
             state.depth = state.depth.saturating_sub(1);
-
             cell.set(state);
         });
     }
@@ -143,7 +137,6 @@ fn record_alloc(size: usize) {
 
         state.counts.allocations = state.counts.allocations.wrapping_add(1);
         state.counts.allocated_bytes = state.counts.allocated_bytes.wrapping_add(size as u64);
-
         cell.set(state);
     });
 }
@@ -162,10 +155,8 @@ fn record_realloc(new_size: usize) {
         }
 
         state.counts.reallocations = state.counts.reallocations.wrapping_add(1);
-
         state.counts.reallocated_bytes =
             state.counts.reallocated_bytes.wrapping_add(new_size as u64);
-
         cell.set(state);
     });
 }
@@ -185,7 +176,6 @@ fn record_dealloc(size: usize) {
 
         state.counts.deallocations = state.counts.deallocations.wrapping_add(1);
         state.counts.deallocated_bytes = state.counts.deallocated_bytes.wrapping_add(size as u64);
-
         cell.set(state);
     });
 }
@@ -193,37 +183,30 @@ fn record_dealloc(size: usize) {
 unsafe impl<A: GlobalAlloc> GlobalAlloc for ProfilingAllocator<A> {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let ptr = unsafe { self.inner.alloc(layout) };
-
         if !ptr.is_null() {
             record_alloc(layout.size());
         }
-
         ptr
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         let ptr = unsafe { self.inner.alloc_zeroed(layout) };
-
         if !ptr.is_null() {
             record_alloc(layout.size());
         }
-
         ptr
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         let resized = unsafe { self.inner.realloc(ptr, layout, new_size) };
-
         if !resized.is_null() {
             record_realloc(new_size);
         }
-
         resized
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         record_dealloc(layout.size());
-
         unsafe { self.inner.dealloc(ptr, layout) };
     }
 }

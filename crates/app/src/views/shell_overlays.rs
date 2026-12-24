@@ -258,7 +258,6 @@ impl ShellOverlayState {
     pub fn set_confirm_dont_ask_again(&mut self, checked: bool, cx: &mut Context<Self>) {
         if self.confirm_dont_ask_again != checked {
             self.confirm_dont_ask_again = checked;
-
             cx.notify();
         }
     }
@@ -275,7 +274,6 @@ impl ShellOverlayState {
 
     fn next_request_seq(&mut self) -> u64 {
         self.settings_request_seq = self.settings_request_seq.wrapping_add(1);
-
         self.settings_request_seq
     }
 
@@ -288,7 +286,6 @@ impl ShellOverlayState {
         if respect_onboarding && self.is_first_launch_onboarding_open() {
             return;
         }
-
         self.confirm_delete.close_immediately(cx);
         self.active_dialog.open(dialog, cx);
     }
@@ -297,9 +294,7 @@ impl ShellOverlayState {
         if self.is_first_launch_onboarding_open() {
             return;
         }
-
         self.settings_request = Some((self.next_request_seq(), target));
-
         self.open_dialog(ActiveDialog::Settings, false, cx);
     }
 
@@ -317,9 +312,7 @@ impl ShellOverlayState {
 
     fn request_terminal_command(&mut self, cmd: TerminalControlCommand, cx: &mut Context<Self>) {
         let seq = self.next_request_seq();
-
         self.terminal_command_request = Some((seq, cmd));
-
         cx.notify();
     }
 
@@ -400,7 +393,6 @@ impl ShellOverlayState {
 
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_request = None;
-
         self.open_dialog(ActiveDialog::Settings, true, cx);
     }
 
@@ -458,7 +450,6 @@ impl ShellOverlayState {
         if !self.is_dialog_mounted(ActiveDialogType::Onboarding) {
             self.active_dialog.close_immediately(cx);
         }
-
         self.confirm_delete.close_immediately(cx);
     }
 
@@ -495,7 +486,6 @@ impl ShellOverlayState {
         }
 
         self.confirm_dont_ask_again = false;
-
         self.confirm_delete.open(target, cx);
     }
 
@@ -726,7 +716,6 @@ impl ShellOverlayState {
     pub fn set_rewind_scope(&mut self, scope: RewindScope, cx: &mut Context<Self>) {
         if self.rewind_scope != scope {
             self.rewind_scope = scope;
-
             cx.notify();
         }
     }
@@ -737,7 +726,6 @@ impl ShellOverlayState {
 
     pub fn dismiss_confirm(&mut self, cx: &mut Context<Self>) {
         self.confirm_dont_ask_again = false;
-
         self.confirm_delete.close(
             OverlayMotion::DIALOG_EXIT_DURATION,
             |state| &mut state.confirm_delete,

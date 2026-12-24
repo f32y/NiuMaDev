@@ -109,11 +109,8 @@ impl DbRead<'_> {
              WHERE removed_at_ms IS NULL AND workspace_type = 'standard'
              ORDER BY pinned DESC, sort_order ASC, created_at_ms ASC"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         let rows = statement.query_map([], map_workspace_row)?;
-
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
     }
@@ -125,11 +122,8 @@ impl DbRead<'_> {
              WHERE removed_at_ms IS NULL AND workspace_type = 'bot_home'
              ORDER BY sort_order ASC, created_at_ms ASC"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         let rows = statement.query_map([], map_workspace_row)?;
-
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
     }
@@ -141,11 +135,8 @@ impl DbRead<'_> {
              WHERE removed_at_ms IS NOT NULL AND workspace_type = 'standard'
              ORDER BY removed_at_ms DESC, updated_at_ms DESC"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         let rows = statement.query_map([], map_workspace_row)?;
-
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
     }
@@ -159,9 +150,7 @@ impl DbRead<'_> {
              FROM workspaces
              WHERE id = ?1"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         statement
             .query_row([workspace_id.as_str()], map_workspace_row)
             .optional()
@@ -178,7 +167,6 @@ impl DbRead<'_> {
              FROM repo_script_trust
              WHERE workspace_id = ?1 AND target_key = ?2"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
 
         statement
@@ -202,11 +190,8 @@ impl DbRead<'_> {
                  WHERE w.removed_at_ms IS NULL AND t.target_key = ?1
                  ORDER BY t.updated_at_ms DESC, t.workspace_id ASC, t.target_key ASC"
             );
-
             let mut statement = self.raw().prepare_cached(&sql)?;
-
             let rows = statement.query_map([target_key], map_repo_script_trust_row)?;
-
             return rows
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(StorageError::from);
@@ -219,11 +204,8 @@ impl DbRead<'_> {
              WHERE w.removed_at_ms IS NULL
              ORDER BY t.updated_at_ms DESC, t.workspace_id ASC, t.target_key ASC"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         let rows = statement.query_map([], map_repo_script_trust_row)?;
-
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
     }
@@ -240,9 +222,7 @@ impl DbRead<'_> {
                  WHERE workspace_id = ?1 AND target_key = ?2
                  ORDER BY updated_at_ms DESC, target_key ASC"
             );
-
             let mut statement = self.raw().prepare_cached(&sql)?;
-
             let rows = statement.query_map(
                 params![workspace_id.as_str(), target_key],
                 map_repo_script_trust_row,
@@ -259,11 +239,8 @@ impl DbRead<'_> {
              WHERE workspace_id = ?1
              ORDER BY updated_at_ms DESC, target_key ASC"
         );
-
         let mut statement = self.raw().prepare_cached(&sql)?;
-
         let rows = statement.query_map([workspace_id.as_str()], map_repo_script_trust_row)?;
-
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
     }
@@ -282,7 +259,6 @@ impl DbWrite<'_> {
                     let mut statement = self
                         .raw()
                         .prepare_cached("SELECT sort_order FROM workspaces WHERE id = ?1")?;
-
                     statement
                         .query_row([workspace.id.as_str()], |row| row.get(0))
                         .optional()?
@@ -296,7 +272,6 @@ impl DbWrite<'_> {
                              FROM workspaces
                              WHERE removed_at_ms IS NULL",
                         )?;
-
                         statement.query_row([], |row| row.get(0))?
                     }
                 }
@@ -375,20 +350,16 @@ impl DbWrite<'_> {
                  WHERE removed_at_ms IS NULL AND workspace_type = 'standard'
                  ORDER BY pinned DESC, sort_order ASC, created_at_ms ASC",
             )?;
-
             let rows = statement.query_map([], |row| row.get(0))?;
-
             rows.collect::<Result<Vec<_>, _>>()?
         };
 
         let existing_set: HashSet<&str> = existing_ids.iter().map(String::as_str).collect();
-
         let mut seen = HashSet::new();
         let mut resolved = Vec::with_capacity(existing_ids.len());
 
         for id in ordered_ids {
             let raw = id.as_str();
-
             if existing_set.contains(raw) && seen.insert(raw.to_string()) {
                 resolved.push(raw.to_string());
             }
@@ -422,11 +393,9 @@ impl DbWrite<'_> {
 
             // Purge child search docs first so FTS5 delete triggers run before CASCADE.
             delete_search_docs_for_workspace(tx.raw(), workspace_id)?;
-
             let mut statement = tx
                 .raw()
                 .prepare_cached("DELETE FROM workspaces WHERE id = ?1")?;
-
             statement.execute([workspace_id.as_str()])?;
 
             Ok(chat_ids)
@@ -449,10 +418,8 @@ impl DbWrite<'_> {
              SET removed_at_ms = ?1, pinned = 0, temporary = 0, updated_at_ms = ?1
              WHERE id = ?2 AND removed_at_ms IS NULL",
         )?;
-
         let affected =
             statement.execute(params![u64_to_i64(removed_at_ms), workspace_id.as_str(),])?;
-
         Ok(affected > 0)
     }
 
@@ -465,7 +432,6 @@ impl DbWrite<'_> {
                  FROM workspaces
                  WHERE removed_at_ms IS NULL",
             )?;
-
             statement.query_row([], |row| row.get(0))?
         };
 
@@ -523,10 +489,8 @@ impl DbWrite<'_> {
                 let mut statement = tx.raw().prepare_cached(
                     "SELECT id FROM workspaces WHERE temporary = 1 AND workspace_type = 'standard'",
                 )?;
-
                 let rows = statement.query_map([], |row| {
                     let raw: String = row.get(0)?;
-
                     Ok(WorkspaceId::from(raw))
                 })?;
 
@@ -548,7 +512,6 @@ impl DbWrite<'_> {
 
                 let rows = statement.query_map([], |row| {
                     let raw: String = row.get(0)?;
-
                     Ok(ChatId::from(raw))
                 })?;
 
@@ -566,7 +529,6 @@ impl DbWrite<'_> {
 
                 let rows = statement.query_map([], |row| {
                     let raw: String = row.get(0)?;
-
                     Ok(TerminalId::from(raw))
                 })?;
 
@@ -574,7 +536,6 @@ impl DbWrite<'_> {
             };
 
             delete_search_docs_for_temporary_workspaces(tx.raw())?;
-
             tx.raw().execute(
                 "DELETE FROM workspaces WHERE temporary = 1 AND workspace_type = 'standard'",
                 [],
@@ -638,13 +599,11 @@ impl DbWrite<'_> {
             let mut statement = self.raw().prepare_cached(
                 "DELETE FROM repo_script_trust WHERE workspace_id = ?1 AND target_key = ?2",
             )?;
-
             statement.execute(params![workspace_id.as_str(), target_key])?
         } else {
             let mut statement = self
                 .raw()
                 .prepare_cached("DELETE FROM repo_script_trust WHERE workspace_id = ?1")?;
-
             statement.execute([workspace_id.as_str()])?
         };
 

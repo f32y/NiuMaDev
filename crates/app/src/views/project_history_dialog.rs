@@ -103,7 +103,6 @@ impl ProjectHistoryDialog {
                 |this, _input, event: &TextInputEvent, cx| match event {
                     TextInputEvent::Changed(value) => {
                         this.query = value.to_string();
-
                         cx.notify();
                     }
                     TextInputEvent::Submit(_) => {
@@ -119,14 +118,12 @@ impl ProjectHistoryDialog {
 
         let mut last_catalog_revs = {
             let s = store.read(cx);
-
             (s.chats_catalog_revision(), s.providers_revision())
         };
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
             let revs = {
                 let s = store.read(cx);
-
                 (s.chats_catalog_revision(), s.providers_revision())
             };
 
@@ -138,7 +135,6 @@ impl ProjectHistoryDialog {
 
             if this.was_open {
                 this.reload_records(cx);
-
                 cx.notify();
             }
         });
@@ -146,7 +142,6 @@ impl ProjectHistoryDialog {
         let overlay_sub = cx.observe(&overlays, |this, overlays, cx| {
             let (is_open, next_ws_id) = {
                 let state = overlays.read(cx);
-
                 (
                     state.is_project_history_open(),
                     state.project_history_workspace_id().cloned(),
@@ -168,7 +163,6 @@ impl ProjectHistoryDialog {
 
             if this.was_open != is_open || ws_changed {
                 this.was_open = is_open;
-
                 cx.notify();
             }
         });
@@ -201,15 +195,10 @@ impl ProjectHistoryDialog {
         cx: &mut Context<Self>,
     ) {
         self.workspace_id = Some(workspace_id);
-
         self.query.clear();
-
         self.filter = HistoryFilter::All;
-
         self.reload_records(cx);
-
         reset_and_focus_search_input(&self.search_input, window, cx);
-
         cx.notify();
     }
 
@@ -228,7 +217,6 @@ impl ProjectHistoryDialog {
         {
             return cache.indices.len();
         }
-
         if let Some(indexed) = &self.indexed_cache
             && indexed.records_rev == self.records_rev
             && indexed.providers_rev == providers_rev
@@ -238,7 +226,6 @@ impl ProjectHistoryDialog {
         }
 
         let rows = self.build_indexed_rows(cx);
-
         self.compute_filtered_indices(&rows).len()
     }
 
@@ -250,30 +237,23 @@ impl ProjectHistoryDialog {
         cx: &mut Context<Self>,
     ) {
         let value = query.into();
-
         self.query = value.clone();
-
         self.search_input.update(cx, |input, cx| {
             input.set_text(value, window, cx);
         });
-
         cx.notify();
     }
 
     fn reload_records(&mut self, cx: &mut Context<Self>) {
         self.reload_gen = self.reload_gen.wrapping_add(1);
-
         let generation = self.reload_gen;
 
         let Some(workspace_id) = self.workspace_id.clone() else {
             self.reload_task = None;
-
             self.records.clear();
-
             self.records_rev = self.records_rev.wrapping_add(1);
             self.indexed_cache = None;
             self.filtered_cache = None;
-
             return;
         };
 
@@ -297,7 +277,6 @@ impl ProjectHistoryDialog {
                 this.records_rev = this.records_rev.wrapping_add(1);
                 this.indexed_cache = None;
                 this.filtered_cache = None;
-
                 cx.notify();
             });
         }));
@@ -317,7 +296,6 @@ impl ProjectHistoryDialog {
                     record.provider_id.as_ref(),
                     record.provider_type,
                 );
-
                 let provider_name_lower = provider_name.to_lowercase();
 
                 IndexedHistoryRow {
@@ -375,7 +353,6 @@ impl ProjectHistoryDialog {
 
     fn ensure_filtered_indices(&mut self, cx: &App) -> &[usize] {
         self.ensure_indexed_rows(cx);
-
         let providers_rev = self.store.read(cx).providers_revision();
         let locale = cx.global::<UiLocale>().0;
 
@@ -393,7 +370,6 @@ impl ProjectHistoryDialog {
                 .as_ref()
                 .expect("indexed cache populated above")
                 .rows;
-
             let indices = self.compute_filtered_indices(indexed_rows);
 
             self.filtered_cache = Some(FilteredHistoryCache {
@@ -415,7 +391,6 @@ impl ProjectHistoryDialog {
 
     fn activate_first_match(&mut self, cx: &mut Context<Self>) {
         let first_idx = self.ensure_filtered_indices(cx).first().copied();
-
         let first = first_idx
             .and_then(|idx| self.records.get(idx))
             .map(|record| (record.chat_id.clone(), record.lifecycle));
@@ -435,7 +410,6 @@ impl ProjectHistoryDialog {
             self.store.update(cx, |store, cx| {
                 store.select_chat(chat_id, cx);
             });
-
             self.overlays.update(cx, |overlays, cx| {
                 overlays.dismiss_dialogs(cx);
             });
@@ -520,7 +494,6 @@ impl Render for ProjectHistoryDialog {
                 let _ = entity.update(cx, |this, cx| {
                     if this.filter != next {
                         this.filter = next;
-
                         cx.notify();
                     }
                 });
@@ -534,7 +507,6 @@ impl Render for ProjectHistoryDialog {
             .rows;
 
         let row_hover_bg = theme.bg_control;
-
         let mut list = div().flex().flex_col().gap(px(4.0)).pb(px(4.0));
 
         if filtered_indices.is_empty() {
@@ -582,7 +554,6 @@ impl Render for ProjectHistoryDialog {
                 let chat_id_btn = record.chat_id.clone();
                 let chat_id_del = record.chat_id.clone();
                 let overlays_del = self.overlays.clone();
-
                 let mut title_row = div().flex().items_center().gap(px(6.0)).min_w_0();
 
                 if is_fork {
@@ -610,7 +581,6 @@ impl Render for ProjectHistoryDialog {
                     )))
                     .debug_selector({
                         let id = record.chat_id.clone();
-
                         move || format!("project-history-row:{}", id.as_str())
                     })
                     .flex()
@@ -680,7 +650,6 @@ impl Render for ProjectHistoryDialog {
                                 )
                                 .debug_selector({
                                     let id = record.chat_id.clone();
-
                                     move || format!("project-history-open:{}", id.as_str())
                                 })
                                 .size(UiSize::Xs)
@@ -715,7 +684,6 @@ impl Render for ProjectHistoryDialog {
                                 ),
                             ),
                     );
-
                 list = list.child(row);
             }
         }
@@ -753,7 +721,6 @@ impl Render for ProjectHistoryDialog {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 if event.keystroke.key == "escape" {
                     cx.stop_propagation();
-
                     this.overlays.update(cx, |overlays, cx| {
                         overlays.dismiss_dialogs(cx);
                     });
@@ -840,7 +807,6 @@ mod tests {
     #[gpui::test]
     async fn history_dialog_reuses_indexed_rows_across_search_keystrokes(cx: &mut TestAppContext) {
         init_test_app(cx);
-
         let dir = TempDir::new().unwrap();
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, cx) = mount_main_view(runtime, cx);
@@ -864,29 +830,21 @@ mod tests {
             ];
 
             d.records_rev = d.records_rev.wrapping_add(1);
-
             let matches = d.ensure_filtered_indices(cx).len();
             let ptr = d.indexed_cache.as_ref().unwrap().rows.as_ptr();
-
             (ptr, matches)
         });
-
         assert_eq!(initial_matches, 2);
 
         // Changing query and filter keeps the pre-indexed row buffer intact without rebuilding.
         dialog.update(cx, |d, cx| {
             d.query = "CODEX".into();
-
             let indices = d.ensure_filtered_indices(cx).to_vec();
-
             assert_eq!(indices, vec![1]);
             assert_eq!(d.indexed_cache.as_ref().unwrap().rows.as_ptr(), rows_ptr);
-
             d.query = "terminal".into();
             d.filter = HistoryFilter::Open;
-
             let indices = d.ensure_filtered_indices(cx).to_vec();
-
             assert_eq!(indices, vec![0]);
             assert_eq!(d.indexed_cache.as_ref().unwrap().rows.as_ptr(), rows_ptr);
         });

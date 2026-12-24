@@ -204,14 +204,11 @@ mod tests {
             resolve_cwd(Some(&primary_uri)),
             Some(primary.path().to_path_buf())
         );
-
         let missing = primary.path().join("does-not-exist");
-
         let resolved = resolve_cwd_with_fallback(
             Some(&missing.to_string_lossy()),
             Some(&workspace.path().to_string_lossy()),
         );
-
         assert_eq!(resolved, Some(workspace.path().to_path_buf()));
     }
 }

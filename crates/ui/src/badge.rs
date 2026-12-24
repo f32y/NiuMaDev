@@ -36,13 +36,11 @@ impl Badge {
 
     pub fn tone(mut self, tone: UiTone) -> Self {
         self.tone = tone;
-
         self
     }
 
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
-
         self
     }
 
@@ -53,13 +51,11 @@ impl Badge {
     #[inline(never)]
     fn leading_inner(mut self, leading: AnyElement) -> Self {
         self.leading = Some(leading);
-
         self
     }
 
     pub fn compact(mut self) -> Self {
         self.compact = true;
-
         self
     }
 }
@@ -134,7 +130,6 @@ impl Chip {
 
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
-
         self
     }
 }
@@ -184,7 +179,6 @@ impl StatusDot {
 
     pub fn size(mut self, size: f32) -> Self {
         self.size = size;
-
         self
     }
 }
@@ -192,7 +186,6 @@ impl StatusDot {
 impl RenderOnce for StatusDot {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let color = self.tone.color(cx.theme());
-
         div()
             .size(px(self.size))
             .rounded_full()

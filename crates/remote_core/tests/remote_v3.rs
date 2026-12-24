@@ -37,10 +37,8 @@ fn v3_remote_hello_and_push_round_trip() {
         protocol_version: REMOTE_PROTOCOL_MAJOR,
         hello_ms: 1_750_000_000_000,
     };
-
     let encoded = serde_json::to_value(&hello).unwrap();
     let decoded: RemoteClientHello = serde_json::from_value(encoded).unwrap();
-
     assert_eq!(decoded, hello);
 
     let host_hello: RemoteHostHello = serde_json::from_value(json!({
@@ -52,7 +50,6 @@ fn v3_remote_hello_and_push_round_trip() {
         "lanAddresses": ["192.168.1.10:47470"]
     }))
     .unwrap();
-
     assert_eq!(host_hello.host_id, DeviceId::from("0123456789abcdef"));
     assert_eq!(host_hello.protocol_version, 3);
 
@@ -65,7 +62,6 @@ fn v3_remote_hello_and_push_round_trip() {
         body: "Review migration plan".to_string(),
         at: 1_750_000_001_000,
     };
-
     let push_json = serde_json::to_value(&push).unwrap();
 
     assert_eq!(push_json["v"], 3);
@@ -73,14 +69,12 @@ fn v3_remote_hello_and_push_round_trip() {
     assert_eq!(push_json["pushType"], "artifact_review_needed");
 
     let decoded_push: RemotePushPayload = serde_json::from_value(push_json).unwrap();
-
     assert_eq!(decoded_push, push);
 }
 
 #[test]
 fn v3_remote_control_messages_round_trip() {
     let mut answers = BTreeMap::new();
-
     answers.insert("target".to_string(), Value::String("ios".to_string()));
 
     let commands = vec![
@@ -124,10 +118,8 @@ fn v3_remote_control_messages_round_trip() {
             id: format!("req-{index}"),
             command: Box::new(command),
         };
-
         let raw = serde_json::to_string(&message).unwrap();
         let parsed: RemoteControlMessage = serde_json::from_str(&raw).unwrap();
-
         assert_eq!(parsed, message);
     }
 
@@ -137,10 +129,8 @@ fn v3_remote_control_messages_round_trip() {
             error: RemoteError::new(RemoteErrorCode::AlreadyResolved, "handled on desktop"),
         },
     };
-
     let err_raw = serde_json::to_string(&err_response).unwrap();
     let err_parsed: RemoteControlMessage = serde_json::from_str(&err_raw).unwrap();
-
     assert_eq!(err_parsed, err_response);
 
     let summary = RemoteChatSummary {
@@ -178,10 +168,8 @@ fn v3_remote_control_messages_round_trip() {
             summary: Box::new(summary),
         }),
     };
-
     let event_raw = serde_json::to_string(&event).unwrap();
     let event_parsed: RemoteControlMessage = serde_json::from_str(&event_raw).unwrap();
-
     assert_eq!(event_parsed, event);
 }
 
@@ -211,10 +199,8 @@ fn quota_remote_commands_and_events_round_trip() {
             id: "q1".to_string(),
             command: Box::new(cmd),
         };
-
         let encoded = serde_json::to_string(&msg).unwrap();
         let decoded: RemoteControlMessage = serde_json::from_str(&encoded).unwrap();
-
         assert_eq!(decoded, msg);
     }
 
@@ -246,9 +232,7 @@ fn quota_remote_commands_and_events_round_trip() {
     let event = RemoteControlMessage::Event {
         event: Box::new(RemoteEvent::ProviderQuotas { quotas: vec![snap] }),
     };
-
     let encoded = serde_json::to_string(&event).unwrap();
     let decoded: RemoteControlMessage = serde_json::from_str(&encoded).unwrap();
-
     assert_eq!(decoded, event);
 }

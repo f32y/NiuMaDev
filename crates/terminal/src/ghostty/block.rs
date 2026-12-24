@@ -70,9 +70,7 @@ impl BlockSetLifetime {
 
     pub(crate) fn close_and_wait(&self) {
         let mut guard = self.state.lock();
-
         guard.terminal = None;
-
         while guard.active_refs > 0 {
             self.drained.wait(&mut guard);
         }
@@ -80,11 +78,8 @@ impl BlockSetLifetime {
 
     fn release_ref(&self) {
         let mut guard = self.state.lock();
-
         debug_assert!(guard.active_refs > 0);
-
         guard.active_refs = guard.active_refs.saturating_sub(1);
-
         if guard.active_refs == 0 && guard.terminal.is_none() {
             self.drained.notify_all();
         }
@@ -110,11 +105,8 @@ impl BlockReader {
     pub fn acquire(&self, handle: BlockHandle) -> Option<BlockRef> {
         let raw_terminal = {
             let mut guard = self.lifetime.state.lock();
-
             let ptr_val = guard.terminal?;
-
             guard.active_refs += 1;
-
             ptr_val as VtTerminal
         };
 
@@ -125,7 +117,6 @@ impl BlockReader {
 
         if rc != VtResultCode::SUCCESS || raw_ref.is_null() {
             self.lifetime.release_ref();
-
             return None;
         }
 
@@ -195,7 +186,6 @@ impl BlockRef {
             VtResultCode::INVALID_VALUE | VtResultCode::NO_VALUE => return Ok(None),
             other => {
                 VtError::from_code(other)?;
-
                 return Ok(None);
             }
         }
@@ -206,19 +196,15 @@ impl BlockRef {
     /// Reads decoded pixels for a Kitty image stored inside this frozen block.
     pub fn image_pixels(&self, image_id: u32) -> Option<GraphicData> {
         let graphics = self.kitty_graphics_raw()?;
-
         let image = unsafe { ghostty_kitty_graphics_image(graphics, image_id) };
-
         if image.is_null() {
             return None;
         }
-
         unsafe { kitty_image_graphic_data(image, image_id) }
     }
 
     pub(crate) fn kitty_graphics_raw(&self) -> Option<VtKittyGraphics> {
         let mut graphics: VtKittyGraphics = ptr::null_mut();
-
         (unsafe { ghostty_block_ref_kitty_graphics(self.raw, &mut graphics) }
             == VtResultCode::SUCCESS
             && !graphics.is_null())
@@ -246,10 +232,8 @@ impl BlockRef {
                 col.min(last_col).min(u32::from(u16::MAX)) as u16,
             )
         };
-
         let tl = clamp(start.unwrap_or((0, 0)));
         let br = clamp(end.unwrap_or((rows - 1, last_col)));
-
         self.format_range(tl, br, true, true).map(Some)
     }
 
@@ -278,7 +262,6 @@ impl BlockRef {
         vt: bool,
     ) -> VtResult<Vec<u8>> {
         let mut opts = vt_sized!(VtBlockFormatOptions);
-
         opts.tl_row = tl.0;
         opts.tl_col = tl.1;
         opts.br_row = br.0;
@@ -289,7 +272,6 @@ impl BlockRef {
 
         let mut out_ptr: *mut u8 = ptr::null_mut();
         let mut out_len: usize = 0;
-
         VtError::from_code(unsafe {
             ghostty_block_ref_format_alloc(self.raw, ptr::null(), opts, &mut out_ptr, &mut out_len)
         })?;
@@ -313,7 +295,6 @@ impl Drop for BlockRef {
         // Release the native refcount before signalling lifetime drain so
         // `BlockSet::deinit` observes `refs == 0`.
         unsafe { ghostty_block_ref_release(self.raw) };
-
         self.lifetime.release_ref();
     }
 }

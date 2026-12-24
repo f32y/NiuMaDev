@@ -17,11 +17,9 @@ pub fn normalize_codex_skills(response: &Value) -> Vec<SlashCommand> {
         let Some(obj) = item.as_object() else {
             return;
         };
-
         if obj.get("enabled").and_then(Value::as_bool) == Some(false) {
             return;
         }
-
         let Some(raw_name) = obj.get("name").and_then(Value::as_str) else {
             return;
         };
@@ -60,7 +58,6 @@ pub fn normalize_codex_skills(response: &Value) -> Vec<SlashCommand> {
             .map(str::trim)
             .filter(|val| !val.is_empty())
             .map(str::to_string);
-
         skills.push(SlashCommand::skill(name, description, path));
     };
 
@@ -171,12 +168,10 @@ pub fn extract_codex_skill_inputs(
         let token_len = after_slash
             .find(char::is_whitespace)
             .unwrap_or(after_slash.len());
-
         let token = &after_slash[..token_len];
 
         if let Some(skill) = lookup_codex_skill(token, skills_by_name) {
             normalized_text.replace_range(leading_ws..leading_ws + 1, "$");
-
             push_codex_skill_input(skill, &mut seen, &mut skill_inputs);
         }
     }
@@ -197,7 +192,6 @@ pub fn extract_codex_skill_inputs(
             let token_len = after_dollar
                 .find(char::is_whitespace)
                 .unwrap_or(after_dollar.len());
-
             let raw_token = &after_dollar[..token_len];
 
             if let Some(skill) = lookup_codex_skill(raw_token, skills_by_name) {
@@ -217,7 +211,6 @@ pub fn map_prompt_to_codex_inputs(
 ) -> Vec<Value> {
     let (resolved_text, skill_inputs) =
         extract_codex_skill_inputs(&submission.text, skills_by_name);
-
     let mut inputs = Vec::new();
 
     if !resolved_text.is_empty() {
@@ -231,7 +224,6 @@ pub fn map_prompt_to_codex_inputs(
     for image in &submission.images {
         if !image.base64_data.is_empty() {
             let data_url = format!("data:{};base64,{}", image.media_type, image.base64_data);
-
             inputs.push(json!({
                 "type": "image",
                 "url": data_url,
@@ -275,16 +267,13 @@ pub fn map_mcp_servers_to_codex_config(servers: &[McpServerConfig]) -> Option<Va
         let entry = match &server.transport {
             McpTransportConfig::Http { url, headers, .. } => {
                 let mut obj = Map::new();
-
                 obj.insert("url".to_string(), Value::String(url.clone()));
 
                 if !headers.is_empty() {
                     let mut hdrs = Map::new();
-
                     for item in headers {
                         hdrs.insert(item.name.clone(), Value::String(item.value.clone()));
                     }
-
                     obj.insert("http_headers".to_string(), Value::Object(hdrs));
                 }
 
@@ -294,7 +283,6 @@ pub fn map_mcp_servers_to_codex_config(servers: &[McpServerConfig]) -> Option<Va
                 command, args, env, ..
             } => {
                 let mut obj = Map::new();
-
                 obj.insert("command".to_string(), Value::String(command.clone()));
 
                 if !args.is_empty() {
@@ -306,11 +294,9 @@ pub fn map_mcp_servers_to_codex_config(servers: &[McpServerConfig]) -> Option<Va
 
                 if !env.is_empty() {
                     let mut env_obj = Map::new();
-
                     for item in env {
                         env_obj.insert(item.name.clone(), Value::String(item.value.clone()));
                     }
-
                     obj.insert("env".to_string(), Value::Object(env_obj));
                 }
 

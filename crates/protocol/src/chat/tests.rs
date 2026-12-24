@@ -7,7 +7,6 @@ fn slash_command_serde_roundtrip_and_legacy_defaults() {
     let legacy: SlashCommand =
         serde_json::from_str(r#"{"name":"compact","description":"Summarize conversation"}"#)
             .expect("deserialize legacy slash command");
-
     assert_eq!(legacy.name, "compact");
     assert_eq!(legacy.description, "Summarize conversation");
     assert_eq!(legacy.command_type, SlashCommandType::Command);
@@ -20,16 +19,13 @@ fn slash_command_serde_roundtrip_and_legacy_defaults() {
         Some("/skills/review-pr/SKILL.md".to_string()),
     )
     .with_argument_hint(Some("<pr-number>".to_string()));
-
     let encoded = serde_json::to_value(&skill).expect("serialize skill");
-
     assert_eq!(encoded["commandType"], "skill");
     assert_eq!(encoded["argumentHint"], "<pr-number>");
     assert_eq!(encoded["path"], "/skills/review-pr/SKILL.md");
 
     let decoded: SlashCommand =
         serde_json::from_value(encoded).expect("deserialize skill roundtrip");
-
     assert_eq!(decoded, skill);
 }
 
@@ -49,7 +45,6 @@ fn has_active_plan_hides_empty_and_all_completed_plans() {
             priority: None,
         },
     ];
-
     assert!(!has_active_plan(&all_completed));
 
     let with_pending = vec![
@@ -64,7 +59,6 @@ fn has_active_plan_hides_empty_and_all_completed_plans() {
             priority: None,
         },
     ];
-
     assert!(has_active_plan(&with_pending));
 
     let with_in_progress = vec![PlanStep {
@@ -72,7 +66,6 @@ fn has_active_plan_hides_empty_and_all_completed_plans() {
         status: PlanStepStatus::InProgress,
         priority: None,
     }];
-
     assert!(has_active_plan(&with_in_progress));
 }
 
@@ -94,7 +87,6 @@ fn settle_turn_plan_steps_promotes_trailing_in_progress_only_on_completed_turn_w
             priority: None,
         },
     ];
-
     let settled = settle_turn_plan_steps(&trailing_in_progress, TurnOutcome::Completed);
 
     assert!(matches!(settled, Cow::Owned(_)));
@@ -122,7 +114,6 @@ fn settle_turn_plan_steps_promotes_trailing_in_progress_only_on_completed_turn_w
             priority: None,
         },
     ];
-
     let settled_parallel = settle_turn_plan_steps(&parallel_final, TurnOutcome::Completed);
 
     assert!(
@@ -134,7 +125,6 @@ fn settle_turn_plan_steps_promotes_trailing_in_progress_only_on_completed_turn_w
     // Cancelled and errored turns keep InProgress unchanged.
     for outcome in [TurnOutcome::Cancelled, TurnOutcome::Error] {
         let unchanged = settle_turn_plan_steps(&trailing_in_progress, outcome);
-
         assert!(matches!(unchanged, Cow::Borrowed(_)));
         assert_eq!(unchanged[1].status, PlanStepStatus::InProgress);
     }
@@ -157,7 +147,6 @@ fn settle_turn_plan_steps_promotes_trailing_in_progress_only_on_completed_turn_w
             priority: None,
         },
     ];
-
     let paused = settle_turn_plan_steps(&with_pending, TurnOutcome::Completed);
 
     assert!(matches!(paused, Cow::Borrowed(_)));
@@ -225,7 +214,6 @@ fn derive_last_chat_activity_at_ms_tracks_user_assistant_and_settled_turns() {
             created_at_ms: 45_000,
         })),
     ];
-
     assert_eq!(derive_last_chat_activity_at_ms(&items), Some(45_000));
 }
 
@@ -236,13 +224,10 @@ fn context_usage_preserves_legacy_json_and_rich_detail_round_trip() {
     let legacy: ContextUsage =
         serde_json::from_str(r#"{"usedTokens":12000,"windowTokens":200000}"#)
             .expect("legacy context usage");
-
     assert_eq!(legacy, ContextUsage::new(12_000, 200_000));
     assert_eq!(legacy.used_percent(), Some(6));
     assert_eq!(legacy.max_tokens(), Some(200_000));
-
     let unknown_window = ContextUsage::new(12_000, 0);
-
     assert_eq!(unknown_window.max_tokens(), None);
     assert_eq!(unknown_window.used_ratio(), None);
     assert_eq!(unknown_window.used_percent(), None);
@@ -263,9 +248,7 @@ fn context_usage_preserves_legacy_json_and_rich_detail_round_trip() {
             breakdown: TokenUsageBreakdown::total_only(420_000),
         }),
     };
-
     let encoded = serde_json::to_string(&rich).expect("serialize rich context usage");
-
     let decoded: ContextUsage =
         serde_json::from_str(&encoded).expect("deserialize rich context usage");
 

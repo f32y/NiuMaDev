@@ -63,7 +63,6 @@ pub(crate) fn decode_hex_secret_key(raw: &str) -> Result<[u8; SECRET_KEY_BYTES],
     }
 
     let mut key = [0u8; SECRET_KEY_BYTES];
-
     key.copy_from_slice(&bytes);
 
     Ok(key)
@@ -86,7 +85,6 @@ pub fn seal_master_key(
     {
         let _ = identity;
         let payload = windows_secret_protect::protect(key)?;
-
         Ok(SealedMasterKey::Protected {
             backend: KeyProtectionBackend::WindowsDpapi,
             payload,
@@ -102,7 +100,6 @@ pub fn seal_master_key(
                 ?error,
                 "macOS Keychain storage unavailable; falling back to local 0600 key file"
             );
-
             return Ok(SealedMasterKey::FallbackPlaintext);
         }
 
@@ -126,7 +123,6 @@ pub fn seal_master_key(
                 ?error,
                 "Linux Secret Service storage unavailable; falling back to local 0600 key file"
             );
-
             return Ok(SealedMasterKey::FallbackPlaintext);
         }
 
@@ -139,7 +135,6 @@ pub fn seal_master_key(
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = (key, identity);
-
         Ok(SealedMasterKey::FallbackPlaintext)
     }
 }
@@ -162,7 +157,6 @@ pub fn unseal_master_key(
             #[cfg(not(windows))]
             {
                 let _ = payload;
-
                 Err("secret key protected by Windows DPAPI cannot be opened on this OS".to_string())
             }
         }
@@ -171,14 +165,12 @@ pub fn unseal_master_key(
             {
                 let account = str::from_utf8(payload)
                     .map_err(|_| "invalid macOS keychain key handle".to_string())?;
-
                 macos_secret_protect::load_key(identity.macos_service, account)
             }
 
             #[cfg(not(target_os = "macos"))]
             {
                 let _ = payload;
-
                 Err(
                     "secret key protected by macOS Keychain cannot be opened on this OS"
                         .to_string(),
@@ -190,14 +182,12 @@ pub fn unseal_master_key(
             {
                 let account = str::from_utf8(payload)
                     .map_err(|_| "invalid Linux secret service key handle".to_string())?;
-
                 unix_secret_protect::load_linux_key(identity.linux_service, account)
             }
 
             #[cfg(not(target_os = "linux"))]
             {
                 let _ = payload;
-
                 Err(
                     "secret key protected by Linux Secret Service cannot be opened on this OS"
                         .to_string(),

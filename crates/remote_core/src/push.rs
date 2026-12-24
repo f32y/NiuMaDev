@@ -27,9 +27,7 @@ pub fn seal_push_payload(
     payload: &RemotePushPayload,
 ) -> Result<String, RemoteCoreError> {
     let mut nonce_bytes = [0u8; NONCE_LEN];
-
     getrandom::fill(&mut nonce_bytes).map_err(|_| RemoteCoreError::Random)?;
-
     seal_push_payload_with_nonce(key_bytes, payload, &nonce_bytes)
 }
 
@@ -44,16 +42,12 @@ pub fn seal_push_payload_with_nonce(
     let cipher = ChaCha20Poly1305::new(&key);
     let nonce = Nonce::from(*nonce_bytes);
     let aad = payload.host.as_str().as_bytes();
-
     let ciphertext = cipher
         .encrypt(&nonce, Payload { msg: &json, aad })
         .map_err(|_| RemoteCoreError::Crypto("push payload encryption failed"))?;
-
     let mut combined = Vec::with_capacity(NONCE_LEN + ciphertext.len());
-
     combined.extend_from_slice(nonce_bytes);
     combined.extend_from_slice(&ciphertext);
-
     let encoded = STANDARD.encode(&combined);
 
     if encoded.len() > MAX_SEALED_PUSH_B64_LEN {
@@ -91,10 +85,8 @@ pub fn open_push_payload(
 
     let key = Key::from(*key_bytes);
     let cipher = ChaCha20Poly1305::new(&key);
-
     let nonce = Nonce::try_from(&combined[..NONCE_LEN])
         .map_err(|_| RemoteCoreError::Malformed("sealed push shorter than nonce + tag"))?;
-
     let ciphertext = &combined[NONCE_LEN..];
     let aad = expected_host.as_str().as_bytes();
 
@@ -107,7 +99,6 @@ pub fn open_push_payload(
             },
         )
         .map_err(|_| RemoteCoreError::Crypto("push payload decryption failed"))?;
-
     let payload: RemotePushPayload = serde_json::from_slice(&plaintext)?;
 
     if payload.v != REMOTE_PUSH_PAYLOAD_VERSION {
@@ -115,7 +106,6 @@ pub fn open_push_payload(
             "unsupported push payload version",
         ));
     }
-
     if &payload.host != expected_host {
         return Err(RemoteCoreError::Malformed("push payload host mismatch"));
     }
@@ -156,11 +146,9 @@ pub fn build_bounded_push_payload(
             payload.body = trimmed_body.clone();
         } else {
             let title_len = trimmed_title.chars().count();
-
             if title_len <= 16 {
                 break;
             }
-
             trimmed_title = truncate_chars(&trimmed_title, title_len / 2);
             payload.title = trimmed_title.clone();
         }
@@ -184,7 +172,6 @@ pub fn derive_collapse_id(chat_id: &ChatId) -> String {
     }
 
     let digest = Sha256::digest(raw.as_bytes());
-
     let mut hex_out = String::with_capacity(32);
 
     for byte in &digest[..16] {
@@ -214,15 +201,12 @@ mod tests {
             "Run cargo test",
             1_750_000_000_000,
         );
-
         let sealed = seal_push_payload(&key, &payload).unwrap();
         let opened = open_push_payload(&key, &host, &sealed).unwrap();
-
         assert_eq!(opened, payload);
         assert!(open_push_payload(&key, &other_host, &sealed).is_err());
 
         let wrong_key = [0x22u8; 32];
-
         assert!(open_push_payload(&wrong_key, &host, &sealed).is_err());
     }
 
@@ -240,22 +224,16 @@ mod tests {
             &huge,
             1_750_000_000_000,
         );
-
         let sealed = seal_push_payload(&key, &payload).unwrap();
-
         assert!(sealed.len() <= MAX_SEALED_PUSH_B64_LEN);
-
         let opened = open_push_payload(&key, &host, &sealed).unwrap();
-
         assert_eq!(opened.title.chars().count(), MAX_TITLE_CHARS);
     }
 
     #[test]
     fn collapse_id_sanitizes_long_or_special_chat_ids() {
         assert_eq!(derive_collapse_id(&ChatId::from("chat_1-ok")), "chat_1-ok");
-
         let hashed = derive_collapse_id(&ChatId::from("chat/with spaces:and:colons"));
-
         assert_eq!(hashed.len(), 32);
         assert!(hashed.bytes().all(|b| b.is_ascii_hexdigit()));
     }

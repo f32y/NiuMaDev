@@ -61,7 +61,6 @@ fn macos_collect_tree_pids(root_pid: Option<u32>, pgid: Option<u32>) -> io::Resu
         loop {
             let bytes = c_int::try_from(size_of_val(buf.as_slice()))
                 .map_err(|_| io::Error::other("process list exceeds buffer limit"))?;
-
             let count = unsafe { proc_listpgrppids(raw_pgid, buf.as_mut_ptr().cast(), bytes) };
 
             if count < 0 {
@@ -98,7 +97,6 @@ fn macos_collect_tree_pids(root_pid: Option<u32>, pgid: Option<u32>) -> io::Resu
         loop {
             let bytes = c_int::try_from(size_of_val(buf.as_slice()))
                 .map_err(|_| io::Error::other("child process list exceeds buffer limit"))?;
-
             let count = unsafe { proc_listchildpids(raw_parent, buf.as_mut_ptr().cast(), bytes) };
 
             if count < 0 {
@@ -149,17 +147,14 @@ fn linux_collect_tree_pids(root_pid: Option<u32>, pgid: Option<u32>) -> io::Resu
             else {
                 continue;
             };
-
             let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
                 continue;
             };
-
             let Some(close_paren) = stat.rfind(')') else {
                 continue;
             };
 
             let mut fields = stat[close_paren + 1..].split_whitespace();
-
             let _state = fields.next();
             let ppid = fields.next().and_then(|v| v.parse::<u32>().ok());
             let proc_pgid = fields.next().and_then(|v| v.parse::<u32>().ok());

@@ -40,9 +40,7 @@ impl CodexClient {
         };
 
         let mut params = Map::new();
-
         params.insert("threadId".to_string(), Value::String(thread_id.to_string()));
-
         params.insert(
             "approvalPolicy".to_string(),
             Value::String(preset.approval_policy.to_string()),
@@ -52,7 +50,6 @@ impl CodexClient {
             "approvalsReviewer".to_string(),
             Value::String(preset.approvals_reviewer.to_string()),
         );
-
         params.insert(
             "sandboxPolicy".to_string(),
             build_codex_sandbox_policy(preset.sandbox_mode, &roots),
@@ -91,7 +88,6 @@ impl CodexClient {
         let preset = get_codex_mode_preset(mode_id).ok_or_else(|| {
             ChatError::invalid_request(format!("Unsupported Codex mode '{mode_id}'"))
         })?;
-
         let allow_bypass = self.state.lock().config.allow_bypass_permissions;
 
         if preset.id == CODEX_FULL_ACCESS_UI_MODE && !allow_bypass {
@@ -101,9 +97,7 @@ impl CodexClient {
         }
 
         self.sync_mode_to_thread(thread_id, preset.id).await?;
-
         let mut guard = self.state.lock();
-
         guard.config.mode_id = preset.id.to_string();
 
         Ok(build_codex_config_options(&guard.config))
@@ -159,9 +153,7 @@ impl CodexClient {
         let preset = get_codex_mode_preset(&mode_id)
             .or_else(|| get_codex_mode_preset(CODEX_DEFAULT_MODE_ID))
             .expect("default Codex mode preset exists");
-
         let mut params = Map::new();
-
         params.insert("threadId".to_string(), Value::String(thread_id.to_string()));
         params.insert("model".to_string(), Value::String(next_model.to_string()));
 
@@ -193,7 +185,6 @@ impl CodexClient {
 
         if let Some(turn_id) = active_turn_id {
             let mut turn_params = Map::new();
-
             turn_params.insert("threadId".to_string(), Value::String(thread_id.to_string()));
             turn_params.insert("turnId".to_string(), Value::String(turn_id));
             turn_params.insert("model".to_string(), Value::String(next_model.to_string()));
@@ -209,7 +200,6 @@ impl CodexClient {
         }
 
         let mut guard = self.state.lock();
-
         guard.config.current_model = Some(next_model.to_string());
         guard.config.current_effort = next_effort;
 
@@ -243,7 +233,6 @@ impl CodexClient {
         };
 
         let mut params = Map::new();
-
         params.insert("threadId".to_string(), Value::String(thread_id.to_string()));
         params.insert("effort".to_string(), Value::String(next_effort.to_string()));
 
@@ -290,7 +279,6 @@ impl CodexClient {
         }
 
         let mut guard = self.state.lock();
-
         guard.config.current_effort = Some(next_effort.to_string());
 
         Ok(build_codex_config_options(&guard.config))

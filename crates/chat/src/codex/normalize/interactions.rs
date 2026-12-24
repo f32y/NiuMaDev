@@ -63,14 +63,11 @@ pub fn normalize_codex_server_request(
                 .unwrap_or("Execute shell command");
 
             let mut decision_map = BTreeMap::new();
-
             decision_map.insert("accept".to_string(), Value::String("accept".to_string()));
-
             decision_map.insert(
                 "accept_session".to_string(),
                 Value::String("acceptForSession".to_string()),
             );
-
             decision_map.insert("decline".to_string(), Value::String("decline".to_string()));
 
             let prompt = PermissionPrompt {
@@ -122,16 +119,12 @@ pub fn normalize_codex_server_request(
                 .get("reason")
                 .and_then(Value::as_str)
                 .unwrap_or("Apply file edits");
-
             let mut decision_map = BTreeMap::new();
-
             decision_map.insert("accept".to_string(), Value::String("accept".to_string()));
-
             decision_map.insert(
                 "accept_session".to_string(),
                 Value::String("acceptForSession".to_string()),
             );
-
             decision_map.insert("decline".to_string(), Value::String("decline".to_string()));
 
             let prompt = PermissionPrompt {
@@ -180,12 +173,10 @@ pub fn normalize_codex_server_request(
                 .get("itemId")
                 .and_then(Value::as_str)
                 .unwrap_or("perm-approval");
-
             let reason = obj
                 .get("reason")
                 .and_then(Value::as_str)
                 .unwrap_or("Grant additional sandbox permissions");
-
             let requested_permissions = obj
                 .get("permissions")
                 .cloned()
@@ -251,7 +242,6 @@ pub fn build_codex_approval_response(
                     .get(&option_id)
                     .cloned()
                     .unwrap_or_else(|| Value::String("decline".to_string()));
-
                 json!({ "decision": mapped })
             }
             PermissionDecision::Cancelled => json!({ "decision": "cancel" }),
@@ -307,7 +297,6 @@ pub fn build_codex_mcp_question_response(decision: QuestionDecision) -> Value {
     match decision {
         QuestionDecision::Accepted { answers } => {
             let content: Map<String, Value> = answers.into_iter().collect();
-
             json!({
                 "action": "accept",
                 "content": Value::Object(content),
@@ -538,11 +527,9 @@ pub fn format_codex_async_question_fields_text(fields: &[QuestionField]) -> Stri
         .iter()
         .map(|field| {
             let mut lines = vec![field.prompt.clone()];
-
             for opt in &field.options {
                 lines.push(format!("- {}", opt.label));
             }
-
             lines.join("\n")
         })
         .collect::<Vec<_>>()
@@ -580,12 +567,9 @@ pub fn parse_codex_async_question_message(
 
     let raw_questions = item.get("questions")?;
     let fields = parse_codex_async_question_fields(raw_questions)?;
-
     let text = extract_str_any(item, &["text"])
         .unwrap_or_else(|| format_codex_async_question_fields_text(&fields));
-
     let prompt = build_codex_async_question_prompt(&message_id, fields);
-
     Some((message_id, text, prompt))
 }
 

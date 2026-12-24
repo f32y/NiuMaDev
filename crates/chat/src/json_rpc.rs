@@ -56,7 +56,6 @@ impl JsonRpcResponder {
             "id": self.id.to_value(),
             "result": result,
         });
-
         let encoded = serde_json::to_string(&payload)?;
         let _ = self.transport.enqueue_line(&encoded)?;
 
@@ -76,7 +75,6 @@ impl JsonRpcResponder {
                 "message": message,
             }
         });
-
         let encoded = serde_json::to_string(&payload)?;
         let _ = self.transport.enqueue_line(&encoded)?;
 
@@ -132,7 +130,6 @@ impl JsonRpcClient {
             closed: false,
             close_reason: None,
         }));
-
         let pump_state = Arc::clone(&state);
         let pump_transport = Arc::clone(&transport);
 
@@ -145,10 +142,8 @@ impl JsonRpcClient {
                         if trimmed.is_empty() {
                             continue;
                         }
-
                         let Ok(parsed) = serde_json::from_str::<Value>(trimmed) else {
                             tracing::debug!("Ignoring non-JSON line on JSON-RPC stream");
-
                             continue;
                         };
 
@@ -163,11 +158,8 @@ impl JsonRpcClient {
                     StdioIncoming::Closed { error } => {
                         let reason =
                             error.unwrap_or_else(|| "JSON-RPC peer disconnected".to_string());
-
                         fail_all_pending(&pump_state, &reason);
-
                         let _ = events_tx.send(JsonRpcEvent::Closed { reason });
-
                         break;
                     }
                 }
@@ -204,7 +196,6 @@ impl JsonRpcClient {
         };
 
         let encoded = serde_json::to_string(&payload)?;
-
         self.transport.write_line(&encoded).await
     }
 
@@ -244,7 +235,6 @@ impl JsonRpcClient {
                     .close_reason
                     .clone()
                     .unwrap_or_else(|| "JSON-RPC client is closed".to_string());
-
                 return Err(ChatError::not_ready(reason));
             }
 
@@ -255,7 +245,6 @@ impl JsonRpcClient {
             Ok(ticket) => ticket,
             Err(error) => {
                 self.state.lock().pending.remove(&id);
-
                 return Err(error);
             }
         };
@@ -274,7 +263,6 @@ impl JsonRpcClient {
 
             if let Err(error) = write_outcome {
                 state_ref.lock().pending.remove(&id);
-
                 return Err(error);
             }
 
@@ -285,7 +273,6 @@ impl JsonRpcClient {
                 ))),
                 Err(_) => {
                     state_ref.lock().pending.remove(&id);
-
                     Err(ChatError::internal(format!(
                         "Timed out waiting for JSON-RPC response to '{method_owned}'"
                     )))
@@ -306,19 +293,15 @@ impl JsonRpcClient {
         request_timeout: Duration,
     ) -> Result<Value, ChatError> {
         let call = self.enqueue_request(method, params, request_timeout)?;
-
         call.response.await
     }
 
     pub async fn close(&self) {
         fail_all_pending(&self.state, "JSON-RPC client closed");
-
         let pump = self.pump_task.lock().take();
-
         if let Some(handle) = pump {
             handle.abort();
         }
-
         self.transport.close().await;
     }
 }
@@ -326,7 +309,6 @@ impl JsonRpcClient {
 impl Drop for JsonRpcClient {
     fn drop(&mut self) {
         fail_all_pending(&self.state, "JSON-RPC client dropped");
-
         if let Some(handle) = self.pump_task.get_mut().take() {
             handle.abort();
         }
@@ -351,12 +333,10 @@ fn dispatch_json_rpc_message(
         && raw_id.is_none()
     {
         let params = obj.get("params").cloned().unwrap_or(Value::Null);
-
         let _ = events_tx.send(JsonRpcEvent::Notification {
             method: method_name.to_string(),
             params,
         });
-
         return;
     }
 
@@ -394,7 +374,6 @@ fn dispatch_json_rpc_message(
                 .get("code")
                 .and_then(Value::as_i64)
                 .unwrap_or(-32603);
-
             let msg = err_obj
                 .get("message")
                 .and_then(Value::as_str)
@@ -418,7 +397,6 @@ fn dispatch_json_rpc_message(
 
 fn fail_all_pending(state: &Arc<Mutex<JsonRpcState>>, reason: &str) {
     let mut guard = state.lock();
-
     guard.closed = true;
 
     if guard.close_reason.is_none() {

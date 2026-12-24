@@ -140,7 +140,6 @@ pub(super) fn render_subagent_pill(
             })
             .on_click(move |_event, window, cx| {
                 cx.stop_propagation();
-
                 open_cb(target_id.clone(), window, cx);
             })
             .into_any_element(),
@@ -222,7 +221,6 @@ pub fn estimate_prompt_stack_height(
     if card_count > 0 {
         extra += 8.0;
     }
-
     if plan_docked && !plan.is_empty() {
         extra += PLAN_BAR_COLLAPSED_CHROME_HEIGHT_PX + plan_steps_height_px.max(0.0);
     }

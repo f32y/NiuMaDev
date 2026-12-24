@@ -54,7 +54,6 @@ pub(super) fn handle_incoming_message(
         "rate_limit_event" => {
             if let Some(rate_limit_info) = message.get("rate_limit_info").cloned() {
                 let account = core.lock().account.clone();
-
                 let _ = events_tx.send(ClientEvent::LiveRateLimit(LiveRateLimitEvent::Claude {
                     rate_limit_info,
                     account,
@@ -103,17 +102,13 @@ pub(super) fn handle_system_message(
     match subtype {
         "init" => {
             let mut config_changed = false;
-
             let slash_commands = parse_commands_list(message.get("slash_commands"));
-
             let skills =
                 parse_commands_list_with_kind(message.get("skills"), SlashCommandType::Skill);
-
             let has_command_update = !slash_commands.is_empty() || !skills.is_empty();
 
             let (updated_options, merged_commands, prev_model, sid_for_log) = {
                 let mut guard = core.lock();
-
                 let prev_model = guard.config.current_model.clone();
 
                 if let Some(sid) = message
@@ -158,9 +153,7 @@ pub(super) fn handle_system_message(
                 let merged = if has_command_update {
                     let with_cmds = merge_claude_commands(&guard.known_commands, &slash_commands);
                     let with_skills = merge_claude_commands(&with_cmds, &skills);
-
                     guard.known_commands = with_skills.clone();
-
                     Some(with_skills)
                 } else {
                     None
@@ -213,7 +206,6 @@ pub(super) fn handle_system_message(
 
                     if guard.config.permission_mode != mode {
                         guard.config.permission_mode = mode.to_string();
-
                         true
                     } else {
                         false
@@ -229,19 +221,14 @@ pub(super) fn handle_system_message(
         }
         "commands_changed" => {
             let incoming_cmds = parse_commands_list(message.get("commands"));
-
             let incoming_skills =
                 parse_commands_list_with_kind(message.get("skills"), SlashCommandType::Skill);
-
             let combined = merge_claude_commands(&incoming_cmds, &incoming_skills);
 
             let updated = {
                 let mut guard = core.lock();
-
                 let next = replace_claude_commands(&guard.known_commands, &combined);
-
                 guard.known_commands = next.clone();
-
                 next
             };
 
@@ -293,10 +280,8 @@ pub(super) fn handle_system_message(
 
             let compacted_usage = extract_claude_compact_post_tokens(message).and_then(|tokens| {
                 let mut guard = core.lock();
-
                 guard.stream_tracker.current_context_usage =
                     Some(TokenUsageBreakdown::total_only(tokens));
-
                 guard.stream_tracker.context_window_usage()
             });
 
@@ -307,7 +292,6 @@ pub(super) fn handle_system_message(
             }
 
             let _ = events_tx.send(ClientEvent::ContextCompositionUpdated(None));
-
             spawn_refresh_context_composition(core, events_tx);
         }
         "task_started" | "task_progress" | "task_updated" | "task_notification" => {
@@ -324,7 +308,6 @@ pub(super) fn handle_task_system_event(
     message: &Value,
 ) {
     let now = now_ms();
-
     let decision = core
         .lock()
         .subagents
@@ -336,7 +319,6 @@ pub(super) fn handle_task_system_event(
             for event in events {
                 let _ = events_tx.send(event);
             }
-
             return;
         }
         TaskSystemDecision::BackgroundTask => {}
@@ -446,7 +428,6 @@ pub(super) fn handle_stream_event(
     message: &Value,
 ) {
     let parent_tool_use_id = message.get("parent_tool_use_id").and_then(Value::as_str);
-
     let route = core
         .lock()
         .subagents
@@ -455,7 +436,6 @@ pub(super) fn handle_stream_event(
     let Some(target) = resolve_claude_target(&route) else {
         return;
     };
-
     let Some(event) = message.get("event").and_then(Value::as_object) else {
         return;
     };
@@ -463,7 +443,6 @@ pub(super) fn handle_stream_event(
     match event.get("type").and_then(Value::as_str).unwrap_or("") {
         "message_start" => {
             let msg_obj = event.get("message").and_then(Value::as_object);
-
             let msg_id = msg_obj
                 .and_then(|obj| obj.get("id"))
                 .and_then(Value::as_str)
@@ -482,12 +461,10 @@ pub(super) fn handle_stream_event(
 
                     let usage = {
                         let mut guard = core.lock();
-
                         guard.stream_tracker.stream.current_message_id = msg_id;
 
                         if let Some(parsed) = parse_claude_token_usage_breakdown(msg_usage) {
                             guard.stream_tracker.current_context_usage = Some(parsed);
-
                             guard.stream_tracker.context_window_usage()
                         } else {
                             None
@@ -497,7 +474,6 @@ pub(super) fn handle_stream_event(
                     if let Some(usage) = usage {
                         let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
                     }
-
                     if let Some(sample) = metrics_sample {
                         let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
                     }
@@ -509,7 +485,6 @@ pub(super) fn handle_stream_event(
 
                     let model_event = {
                         let mut guard = core.lock();
-
                         guard
                             .subagents
                             .child_stream_mut(subagent_id)
@@ -537,7 +512,6 @@ pub(super) fn handle_stream_event(
                         && !text.is_empty()
                     {
                         stream_for_target_mut(&mut core.lock(), target).record_streamed_text();
-
                         emit_transcript_event(
                             events_tx,
                             target,
@@ -550,7 +524,6 @@ pub(super) fn handle_stream_event(
                         && !thinking.is_empty()
                     {
                         stream_for_target_mut(&mut core.lock(), target).record_streamed_thinking();
-
                         emit_transcript_event(
                             events_tx,
                             target,
@@ -597,7 +570,6 @@ pub(super) fn handle_stream_event(
                             guard
                                 .subagents
                                 .on_subagent_tool_use_started(tool_id, parent_subagent);
-
                             return;
                         }
 
@@ -634,7 +606,6 @@ pub(super) fn handle_stream_event(
                         && !text.is_empty()
                     {
                         stream_for_target_mut(&mut core.lock(), target).record_streamed_text();
-
                         emit_transcript_event(
                             events_tx,
                             target,
@@ -647,7 +618,6 @@ pub(super) fn handle_stream_event(
                         && !thinking.is_empty()
                     {
                         stream_for_target_mut(&mut core.lock(), target).record_streamed_thinking();
-
                         emit_transcript_event(
                             events_tx,
                             target,
@@ -702,7 +672,6 @@ pub(super) fn handle_assistant_message(
     message: &Value,
 ) {
     let parent_tool_use_id = message.get("parent_tool_use_id").and_then(Value::as_str);
-
     let route = core
         .lock()
         .subagents
@@ -735,12 +704,10 @@ pub(super) fn handle_assistant_message(
         {
             let detail =
                 extract_assistant_text_blocks(message).unwrap_or_else(|| err_str.to_string());
-
             let message_model = message
                 .get("message")
                 .and_then(|inner| inner.get("model"))
                 .and_then(Value::as_str);
-
             let mut guard = core.lock();
 
             tracing::warn!(
@@ -775,7 +742,6 @@ pub(super) fn handle_assistant_message(
             TranscriptTarget::Main => (
                 parse_claude_token_usage_breakdown(inner.get("usage")).and_then(|parsed| {
                     guard.stream_tracker.current_context_usage = Some(parsed);
-
                     guard.stream_tracker.context_window_usage()
                 }),
                 None,
@@ -810,7 +776,6 @@ pub(super) fn handle_assistant_message(
     if let Some(usage) = usage {
         let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
     }
-
     if let Some(ev) = model_event {
         let _ = events_tx.send(ev);
     }
@@ -885,7 +850,6 @@ pub(super) fn handle_assistant_message(
                 if is_claude_subagent_tool_name(tool_name) {
                     let sub_events = {
                         let mut guard = core.lock();
-
                         stream_for_target_mut(&mut guard, target)
                             .tool_names_by_id
                             .insert(tool_id.to_string(), tool_name.to_string());
@@ -924,7 +888,6 @@ pub(super) fn handle_assistant_message(
                     }
 
                     let stream = stream_for_target_mut(&mut guard, target);
-
                     stream
                         .tool_names_by_id
                         .insert(tool_id.to_string(), tool_name.to_string());
@@ -967,7 +930,6 @@ pub(super) fn handle_user_message(
     message: &Value,
 ) {
     let parent_tool_use_id = message.get("parent_tool_use_id").and_then(Value::as_str);
-
     let route = core
         .lock()
         .subagents
@@ -1012,11 +974,9 @@ pub(super) fn handle_user_message(
         let Some(obj) = block.as_object() else {
             continue;
         };
-
         if obj.get("type").and_then(Value::as_str) != Some("tool_result") {
             continue;
         }
-
         let Some(tool_id) = obj.get("tool_use_id").and_then(Value::as_str) else {
             continue;
         };
@@ -1025,7 +985,6 @@ pub(super) fn handle_user_message(
             .tool_names_by_id
             .remove(tool_id)
             .unwrap_or_else(|| "tool".to_string());
-
         let is_error = obj
             .get("is_error")
             .and_then(Value::as_bool)
@@ -1083,7 +1042,6 @@ pub(super) fn handle_result_message(
         .get("subtype")
         .and_then(Value::as_str)
         .unwrap_or("success");
-
     let is_error = message
         .get("is_error")
         .and_then(Value::as_bool)
@@ -1112,7 +1070,6 @@ pub(super) fn handle_result_message(
         if last_turn.is_some() {
             guard.stream_tracker.last_turn_usage = last_turn;
         }
-
         if guard.stream_tracker.current_context_usage.is_none() {
             guard.stream_tracker.current_context_usage = last_turn;
         }
@@ -1128,7 +1085,6 @@ pub(super) fn handle_result_message(
             guard.process.as_ref().map(|proc| {
                 let lines = proc.recent_stderr();
                 let start = lines.len().saturating_sub(5);
-
                 lines[start..].to_vec()
             })
         } else {
@@ -1180,23 +1136,19 @@ pub(super) fn handle_result_message(
     let Some(mut turn) = active_turn else {
         return;
     };
-
     let Some(responder) = turn.responder.take() else {
         return;
     };
-
     if turn.cancel_requested {
         let _ = responder.send(Ok(PromptOutcome {
             stop_reason: PromptStopReason::Cancelled,
             usage,
         }));
-
         return;
     }
 
     if is_error || subtype.starts_with("error") {
         let had_auth_error = auth_error.is_some();
-
         let error_text = extract_result_error_text(message)
             .or(auth_error)
             .or(assistant_error)
@@ -1323,7 +1275,6 @@ mod error_dedup_tests {
     #[test]
     fn claude_assistant_error_frame_skips_text_delta_and_classifies_account_on_hold_as_auth() {
         let core = test_core("sess-1");
-
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
         let (done_tx, mut done_rx) = oneshot::channel();
 
@@ -1346,9 +1297,7 @@ mod error_dedup_tests {
                 ]
             }
         });
-
         handle_assistant_message(&core, &events_tx, &assistant_frame);
-
         let mut emitted_text = Vec::new();
 
         while let Ok(event) = events_rx.try_recv() {
@@ -1368,12 +1317,9 @@ mod error_dedup_tests {
             "is_error": true,
             "result": error_text
         });
-
         handle_result_message(&core, &events_tx, &result_frame);
-
         let outcome = done_rx.try_recv().expect("turn responder settled");
         let err = outcome.expect_err("error result must resolve to Err");
-
         assert_eq!(err.code(), DomainErrorCode::AuthRequired);
         assert_eq!(err.user_message(), error_text);
     }
@@ -1381,7 +1327,6 @@ mod error_dedup_tests {
     #[test]
     fn task_system_events_settle_subagents_without_task_type_and_task_updated_terminals() {
         let core = test_core("claude-task-test");
-
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
 
         // 1. Subagent starts with task_type, then settles via task_notification omitting task_type.
@@ -1466,7 +1411,6 @@ mod error_dedup_tests {
     #[tokio::test]
     async fn claude_subagent_rebinds_streams_child_events_and_protects_async_background_runs() {
         let core = test_core("claude-subagent-flow");
-
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
 
         // 1. Main assistant starts Agent tool_use -> emits provisional subagent delta.
@@ -1641,7 +1585,6 @@ mod error_dedup_tests {
     #[test]
     fn stream_input_json_delta_emits_tool_input_delta_event() {
         let core = test_core("claude-input-json-delta");
-
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
 
         handle_stream_event(
@@ -1671,7 +1614,6 @@ mod error_dedup_tests {
     #[test]
     fn compact_boundary_system_message_emits_context_compacted() {
         let core = test_core("claude-compact-boundary");
-
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
 
         handle_system_message(
@@ -1705,7 +1647,6 @@ mod error_dedup_tests {
         use nmd_protocol::chat::ContextUsageScope;
 
         let core = test_core("claude-context-result");
-
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
 
         handle_stream_event(
@@ -1772,16 +1713,12 @@ mod error_dedup_tests {
         // not overwritten by the multi-step cumulative turn total (115.5k).
         assert_eq!(usage.used_tokens, 38_500);
         assert_eq!(usage.window_tokens, 1_000_000);
-
         let current = usage.current.expect("current breakdown");
-
         assert_eq!(current.input_tokens, Some(37_000));
         assert_eq!(current.cache_read_input_tokens, Some(30_000));
         assert_eq!(current.cache_write_input_tokens, Some(2_000));
         assert_eq!(current.output_tokens, Some(1_500));
-
         let cumulative = usage.cumulative.expect("last turn cumulative");
-
         assert_eq!(cumulative.scope, ContextUsageScope::LastTurn);
         assert_eq!(cumulative.breakdown.total_tokens, 115_500);
         assert_eq!(cumulative.breakdown.input_tokens, Some(111_000));
@@ -1791,7 +1728,6 @@ mod error_dedup_tests {
     #[test]
     fn compact_boundary_with_post_tokens_replaces_current_breakdown_with_total_only() {
         let core = test_core("claude-compact-post-tokens");
-
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
 
         handle_system_message(

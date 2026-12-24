@@ -60,9 +60,7 @@ impl CellMetrics {
             &[run],
             None,
         );
-
         let width_px = f32::from(shaped.width).max(4.0);
-
         let height_px = (font_size * config.line_height.clamp(1.0, 2.5))
             .round()
             .max(8.0);
@@ -150,7 +148,6 @@ impl FrozenHitMap {
         self.live_origin_y = self.content_top;
         self.cell = cell;
         self.mode = mode;
-
         self.rows.clear();
         self.chrome.clear();
     }
@@ -214,7 +211,6 @@ impl FrozenHitMap {
 
         let col = ((rel_x.max(0.0) / self.cell.width_px).floor() as u16).min(cols - 1);
         let row = (rel_y / self.cell.height_px).floor() as u16;
-
         (row < rows).then_some((col, row))
     }
 
@@ -227,7 +223,6 @@ impl FrozenHitMap {
         }
 
         let py = f32::from(pt.y);
-
         self.chrome
             .iter()
             .find(|chrome| chrome.block_id.is_some() && py >= chrome.top && py <= chrome.bottom)
@@ -243,12 +238,10 @@ impl FrozenHitMap {
 
         let col = f32::from(frame.cursor.col);
         let row = f32::from(frame.cursor.row);
-
         let x = (self.content_left + col * self.cell.width_px).clamp(
             f32::from(pane_bounds.left()),
             f32::from(pane_bounds.right()) - self.cell.width_px,
         );
-
         let y = (self.live_origin_y + row * self.cell.height_px).clamp(
             f32::from(pane_bounds.top()),
             f32::from(pane_bounds.bottom()) - self.cell.height_px,
@@ -270,7 +263,6 @@ mod tests {
     #[test]
     fn hit_map_resolves_cells_and_cursor_ime_bounds_with_bottom_slack() {
         let mut map = FrozenHitMap::default();
-
         let bounds = Bounds::new(point(px(10.0), px(20.0)), size(px(400.0), px(300.0)));
 
         let cell = CellMetrics {
@@ -278,9 +270,7 @@ mod tests {
             height_px: 16.0,
             font_size_px: 13.0,
         };
-
         map.reset_for_frame(bounds, cell, ViewportMode::ClassicGrid);
-
         map.live_origin_y = map.content_top + 160.0;
 
         map.rows.push(FrozenHitRow {
@@ -298,17 +288,13 @@ mod tests {
                 false,
             )
             .expect("should hit live row 0");
-
         assert_eq!(hit.point, SelectionPoint::new(0, 2));
         assert_eq!(hit.block_id, None);
 
         let mut frame = PublishedFrame::empty(40, 16, &TerminalPalette::default());
-
         frame.cursor.col = 5;
         frame.cursor.row = 0;
-
         let cursor_rect = map.cursor_bounds(&frame).expect("cursor bounds");
-
         assert!((f32::from(cursor_rect.origin.x) - (map.content_left + 40.0)).abs() < 1e-3);
         assert!((f32::from(cursor_rect.origin.y) - map.live_origin_y).abs() < 1e-3);
         assert!((f32::from(cursor_rect.size.width) - 8.0).abs() < 1e-3);

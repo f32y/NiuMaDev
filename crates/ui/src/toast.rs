@@ -94,7 +94,6 @@ impl ToastQueue {
         cx: &mut Context<Self>,
     ) -> u64 {
         let id = self.next_id;
-
         self.next_id += 1;
 
         if self.entries.len() >= MAX_TOASTS {
@@ -113,7 +112,6 @@ impl ToastQueue {
         if !duration.is_zero() {
             cx.spawn(async move |queue, cx| {
                 cx.background_executor().timer(duration).await;
-
                 let _ = queue.update(cx, |this, cx| {
                     this.dismiss(id, cx);
                 });
@@ -128,7 +126,6 @@ impl ToastQueue {
         let Some(pos) = self.entries.iter().position(|entry| entry.id == id) else {
             return;
         };
-
         let Some(removed) = self.entries.remove(pos) else {
             return;
         };
@@ -143,9 +140,7 @@ impl ToastQueue {
 
                 let _ = queue.update(cx, |this, cx| {
                     let before = this.exiting.len();
-
                     this.exiting.retain(|entry| entry.id != id);
-
                     if this.exiting.len() != before {
                         cx.notify();
                     }
@@ -161,7 +156,6 @@ impl ToastQueue {
         if !self.entries.is_empty() || !self.exiting.is_empty() {
             self.entries.clear();
             self.exiting.clear();
-
             cx.notify();
         }
     }
@@ -184,7 +178,6 @@ impl ToastViewport {
 
     pub fn top_offset(mut self, offset: Pixels) -> Self {
         self.top_offset = offset;
-
         self
     }
 }
@@ -200,7 +193,6 @@ impl RenderOnce for ToastViewport {
 
             let mut list: Vec<(ToastEntry, bool)> =
                 Vec::with_capacity(queue.entries.len() + queue.exiting.len());
-
             list.extend(queue.entries.iter().cloned().map(|entry| (entry, true)));
             list.extend(queue.exiting.iter().cloned().map(|entry| (entry, false)));
 
@@ -208,7 +200,6 @@ impl RenderOnce for ToastViewport {
         };
 
         items.sort_by_key(|(entry, _)| Reverse(entry.id));
-
         let theme = cx.theme();
 
         let mut stack = div()
@@ -282,7 +273,6 @@ impl RenderOnce for ToastViewport {
                         .cursor_pointer()
                         .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
                             cx.stop_propagation();
-
                             queue_for_close.update(cx, |queue, cx| {
                                 queue.dismiss(toast_id, cx);
                             });

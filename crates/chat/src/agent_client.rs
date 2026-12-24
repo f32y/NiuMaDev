@@ -53,7 +53,6 @@ pub struct ClientCapabilities {
 /// entry identical to `cwd`.
 pub fn sanitize_additional_dirs(cwd: &str, additional_dirs: &[String]) -> Vec<String> {
     let trimmed_cwd = cwd.trim();
-
     let mut result = Vec::new();
 
     for raw in additional_dirs {
@@ -62,7 +61,6 @@ pub fn sanitize_additional_dirs(cwd: &str, additional_dirs: &[String]) -> Vec<St
         if trimmed.is_empty() || trimmed == trimmed_cwd {
             continue;
         }
-
         if !result.iter().any(|existing| existing == trimmed) {
             result.push(trimmed.to_string());
         }
@@ -75,7 +73,6 @@ pub fn sanitize_additional_dirs(cwd: &str, additional_dirs: &[String]) -> Vec<St
 /// removed and duplicates eliminated while preserving order.
 pub fn build_workspace_roots(cwd: &str, additional_dirs: &[String]) -> Vec<String> {
     let trimmed_cwd = cwd.trim();
-
     let mut roots = Vec::new();
 
     if !trimmed_cwd.is_empty() {
@@ -240,7 +237,6 @@ pub fn extract_inline_image_from_block(block: Option<&Value>) -> Option<InlineIm
                             base64_data: payload,
                         });
                     }
-
                     if !looks_like_non_data_uri(raw) {
                         return Some(InlineImageSource::Base64 {
                             media_type: explicit_mime,
@@ -302,7 +298,6 @@ fn extract_media_type_field(obj: &Map<String, Value>) -> Option<String> {
 
 fn looks_like_non_data_uri(raw: &str) -> bool {
     let lower = raw.to_ascii_lowercase();
-
     lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file://")
 }
 
@@ -316,9 +311,7 @@ fn parse_base64_data_image_url(raw: &str) -> Option<(String, String)> {
 
     let rest = &trimmed[prefix_len..];
     let (meta, payload) = rest.split_once(',')?;
-
     let mut parts = meta.split(';');
-
     let mime = parts.next()?.trim().to_ascii_lowercase();
 
     if !mime.starts_with("image/") {
@@ -341,7 +334,6 @@ const PROVISIONAL_TITLE_MAX_CHARS: usize = 60;
 /// `MAX_CHAT_TITLE_CHARS` so tab labels and sidebar rows stay compact.
 pub fn normalize_chat_title(raw: &str) -> String {
     let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-
     collapsed.chars().take(MAX_CHAT_TITLE_CHARS).collect()
 }
 
@@ -349,7 +341,6 @@ pub fn normalize_chat_title(raw: &str) -> String {
 /// Leading slash commands invoke harness operations and are skipped for title generation.
 pub fn is_nameable_prompt_text(raw: &str) -> bool {
     let trimmed = raw.trim();
-
     !trimmed.is_empty() && !trimmed.starts_with('/')
 }
 
@@ -357,7 +348,6 @@ pub fn is_nameable_prompt_text(raw: &str) -> bool {
 /// call cannot complete.
 pub fn provisional_title_from_prompt(prompt: &str) -> Option<String> {
     let mut words = prompt.split_whitespace();
-
     let first = words.next()?;
 
     if first.starts_with('/') {
@@ -365,9 +355,7 @@ pub fn provisional_title_from_prompt(prompt: &str) -> Option<String> {
     }
 
     let normalized = iter::once(first).chain(words).collect::<Vec<_>>().join(" ");
-
     let mut chars = normalized.chars();
-
     let prefix: String = chars.by_ref().take(PROVISIONAL_TITLE_MAX_CHARS).collect();
 
     if chars.next().is_none() {
@@ -378,7 +366,6 @@ pub fn provisional_title_from_prompt(prompt: &str) -> Option<String> {
         .chars()
         .take(PROVISIONAL_TITLE_MAX_CHARS - 1)
         .collect();
-
     truncated.truncate(truncated.trim_end().len());
     truncated.push('…');
 

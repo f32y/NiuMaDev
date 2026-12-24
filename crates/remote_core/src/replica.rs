@@ -51,7 +51,6 @@ impl ChatViewReplica {
         if patch.to_revision <= current {
             return PatchApplyOutcome::StaleIgnored;
         }
-
         if patch.from_revision != current {
             return PatchApplyOutcome::RevisionGap {
                 expected: current,
@@ -76,7 +75,6 @@ impl ChatViewReplica {
                 .cursor
                 .start_index
                 .min(page.cursor.start_index);
-
             return;
         }
 
@@ -89,15 +87,11 @@ impl ChatViewReplica {
         let keep_count = current_start
             .saturating_sub(page.cursor.start_index)
             .min(page.items.len());
-
         let mut merged = Vec::with_capacity(keep_count + self.snapshot.items.len());
-
         merged.extend_from_slice(&page.items[..keep_count]);
         merged.append(&mut self.snapshot.items);
-
         self.snapshot.items = merged;
         self.snapshot.cursor.start_index = page.cursor.start_index;
-
         self.snapshot.cursor.end_index =
             self.snapshot.cursor.start_index + self.snapshot.items.len();
 
@@ -171,19 +165,15 @@ impl ChatViewReplica {
         if splice_end <= window_start {
             // Edit occurred strictly before the loaded window: shift window indices only.
             self.snapshot.cursor.start_index = (window_start as isize + delta).max(0) as usize;
-
             self.snapshot.cursor.end_index =
                 self.snapshot.cursor.start_index + self.snapshot.items.len();
-
             self.snapshot.cursor.total_items = new_total;
-
             return;
         }
 
         if clamped_from > window_end {
             // Edit lies past the loaded window; update total item count only.
             self.snapshot.cursor.total_items = new_total;
-
             return;
         }
 
@@ -209,13 +199,11 @@ impl ChatViewReplica {
         if clamped_from < window_start {
             let deleted_before = window_start - clamped_from;
             let inserted_before = inserted.len().min(deleted_before);
-
             self.snapshot.cursor.start_index = window_start - deleted_before + inserted_before;
         }
 
         self.snapshot.cursor.end_index =
             self.snapshot.cursor.start_index + self.snapshot.items.len();
-
         self.snapshot.cursor.total_items = new_total;
     }
 }
@@ -295,7 +283,6 @@ mod tests {
             items: vec![assistant_item("m-2", 2, "Hello", true)],
             slots: ViewSlots::default(),
         };
-
         let mut replica = ChatViewReplica::from_snapshot(initial);
 
         let stale = ChatPatch {
@@ -304,7 +291,6 @@ mod tests {
             to_revision: 5,
             ops: Vec::new(),
         };
-
         assert_eq!(replica.apply_patch(&stale), PatchApplyOutcome::StaleIgnored);
 
         let gap = ChatPatch {
@@ -366,7 +352,6 @@ mod tests {
             ],
             slots: ViewSlots::default(),
         };
-
         replica.prepend_older_page(older);
 
         assert_eq!(replica.cursor().start_index, 0);

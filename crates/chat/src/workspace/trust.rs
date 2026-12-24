@@ -169,16 +169,12 @@ pub fn compute_bundle_hash(files: &[RepoScriptFileDigest]) -> Option<String> {
     }
 
     let mut sorted: Vec<&RepoScriptFileDigest> = files.iter().collect();
-
     sorted.sort_by(|a, b| a.display_path.cmp(&b.display_path));
-
     let canonical: Vec<[&str; 2]> = sorted
         .into_iter()
         .map(|entry| [entry.display_path.as_str(), entry.sha256.as_str()])
         .collect();
-
     let encoded = serde_json::to_string(&canonical).ok()?;
-
     Some(sha256_hex(encoded.as_bytes()))
 }
 
@@ -197,9 +193,7 @@ pub fn scan_workspace_repo_scripts(
 
     let has_prior_approval = previous_record
         .is_some_and(|rec| rec.latest_hash.is_some() || !rec.approved_files.is_empty());
-
     let mut roots: Vec<(PathBuf, String)> = vec![(PathBuf::from(root_path), String::new())];
-
     let labels = build_additional_dir_labels(additional_dirs);
 
     for (dir, label) in additional_dirs.iter().zip(labels) {
@@ -302,7 +296,6 @@ pub fn list_approved_bundle_hashes(record: Option<&RepoScriptTrustRecord>) -> Ve
     for candidate in rec.latest_hash.iter().chain(rec.previous_hashes.iter()) {
         if !candidate.is_empty() && candidate.len() <= 128 && seen.insert(candidate.clone()) {
             out.push(candidate.clone());
-
             if out.len() >= MAX_APPROVED_SCRIPT_HASHES {
                 break;
             }
@@ -319,11 +312,9 @@ pub fn is_workspace_bundle_approved(
     let Some(hash) = bundle_hash else {
         return true;
     };
-
     let Some(rec) = record else {
         return false;
     };
-
     if rec.always_trust {
         return true;
     }
@@ -350,7 +341,6 @@ pub fn build_approved_repo_script_trust_record(
         .collect();
 
     files.sort_by(|a, b| a.display_path.cmp(&b.display_path));
-
     let always_trust =
         mode == RepoScriptApprovalMode::Always || existing.is_some_and(|rec| rec.always_trust);
 
@@ -380,13 +370,11 @@ pub fn prepare_workspace_pre_trust(
             reason: WorkspaceTrustDisabledReason::GlobalOff,
         };
     }
-
     if !should_pre_trust_workspace(global_auto_pre_trust, workspace.trust_policy) {
         return WorkspaceTrustPrepareResult::Disabled {
             reason: WorkspaceTrustDisabledReason::WorkspaceAgentAsks,
         };
     }
-
     let Some(preset) = resolve_agent_trust_preset(provider_kind) else {
         return WorkspaceTrustPrepareResult::Disabled {
             reason: WorkspaceTrustDisabledReason::UnsupportedHarness,
@@ -394,11 +382,8 @@ pub fn prepare_workspace_pre_trust(
     };
 
     let home_paths = collect_local_home_paths(options);
-
     let mut all_dirs = vec![workspace.root_path.clone()];
-
     all_dirs.extend(workspace.additional_dirs.clone());
-
     let (allowed_dirs, skipped_dirs) = partition_workspace_trust_dirs(&all_dirs, &home_paths);
 
     if allowed_dirs.is_empty() {
@@ -480,7 +465,6 @@ where
         mode,
         now_ms,
     );
-
     save_record(&next_record);
 
     let Some(preset) = provider_kind.and_then(resolve_agent_trust_preset) else {
@@ -491,7 +475,6 @@ where
             skipped_dirs: Vec::new(),
         };
     };
-
     if !should_pre_trust_workspace(global_auto_pre_trust, workspace.trust_policy) {
         return WorkspaceTrustApproveResult {
             approved: true,
@@ -502,11 +485,8 @@ where
     }
 
     let home_paths = collect_local_home_paths(options);
-
     let mut all_dirs = vec![workspace.root_path.clone()];
-
     all_dirs.extend(workspace.additional_dirs.clone());
-
     let (allowed_dirs, skipped_dirs) = partition_workspace_trust_dirs(&all_dirs, &home_paths);
 
     if allowed_dirs.is_empty() {
@@ -626,10 +606,8 @@ pub fn grant_antigravity_workspace_trust(
         for dir in target_dirs {
             let canonical = canonicalize_trust_path(dir);
             let key = normalize_comparison_key(&canonical);
-
             if existing_keys.insert(key) {
                 existing.push(canonical);
-
                 added = true;
             }
         }
@@ -673,7 +651,6 @@ pub fn grant_claude_workspace_trust(
         let Ok(raw) = fs::read_to_string(&config_file) else {
             return TrustWriteOutcome::Skipped;
         };
-
         let Ok(Value::Object(mut config)) = serde_json::from_str::<Value>(&raw) else {
             return TrustWriteOutcome::Skipped;
         };
@@ -712,10 +689,8 @@ pub fn grant_claude_workspace_trust(
                     .and_then(Value::as_object)
                     .cloned()
                     .unwrap_or_default();
-
                 entry.insert("hasTrustDialogAccepted".to_string(), Value::Bool(true));
                 projects.insert(key, Value::Object(entry));
-
                 mutated = true;
             }
         }
@@ -756,9 +731,7 @@ pub fn grant_codex_workspace_trust(
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| agent_home.join(".codex"));
-
     let config_file = codex_home.join("config.toml");
-
     let canonical_dirs: Vec<String> = target_dirs
         .iter()
         .map(|d| canonicalize_trust_path(d))
@@ -772,7 +745,6 @@ pub fn grant_codex_workspace_trust(
         };
 
         let existing_str = initial.as_deref().unwrap_or("");
-
         let mut next = existing_str.to_string();
 
         for dir in &canonical_dirs {
@@ -841,24 +813,18 @@ pub fn upsert_codex_project_trust_content(existing_content: &str, project_path: 
     } else {
         if !doc.contains_key("projects") || !doc["projects"].is_table() {
             let mut projects = Table::new();
-
             projects.set_implicit(true);
-
             doc["projects"] = Item::Table(projects);
         }
 
         if let Some(projects) = doc["projects"].as_table_mut() {
             let mut entry = Table::new();
-
             entry.insert("trust_level", toml_value("trusted"));
-
             let quoted = serde_json::to_string(&clean_project_path)
                 .unwrap_or_else(|_| format!("\"{clean_project_path}\""));
-
             let key = quoted
                 .parse::<Key>()
                 .unwrap_or_else(|_| Key::new(&clean_project_path));
-
             projects.insert_formatted(&key, Item::Table(entry));
         }
     }
@@ -868,7 +834,6 @@ pub fn upsert_codex_project_trust_content(existing_content: &str, project_path: 
     if !rendered.ends_with('\n') {
         rendered.push('\n');
     }
-
     if use_crlf {
         rendered = normalize_to_crlf(&rendered);
     }
@@ -893,7 +858,6 @@ pub fn parse_codex_project_header_path(line: &str) -> Option<String> {
     }
 
     let (key, item) = projects.iter().next()?;
-
     item.as_table().map(|_| key.to_string())
 }
 
@@ -905,9 +869,7 @@ fn normalize_to_crlf(text: &str) -> String {
         if ch == '\n' && !prev_cr {
             out.push('\r');
         }
-
         out.push(ch);
-
         prev_cr = ch == '\r';
     }
 
@@ -927,7 +889,6 @@ fn resolve_claude_global_config_file(
     let legacy_dir = claude_config_dir
         .map(PathBuf::from)
         .unwrap_or_else(|| agent_home.join(".claude"));
-
     let legacy_file = legacy_dir.join(".config.json");
 
     if legacy_file.is_file() {
@@ -956,7 +917,6 @@ fn claude_trust_keys_for_path(folder_path: &str) -> Vec<String> {
 
     for form in collect_path_forms(folder_path) {
         let normalized = clean_posix_path(Path::new(&form));
-
         if !normalized.is_empty() && seen.insert(normalized.clone()) {
             keys.push(normalized);
         }
@@ -969,13 +929,11 @@ fn resolve_agent_home(options: &WorkspaceTrustEnvOptions) -> PathBuf {
     if let Some(ref home) = options.agent_home {
         return home.clone();
     }
-
     if let Some(home) =
         resolve_home_dir_from_lookup(|key| get_env_value(&options.env, key).map(str::to_string))
     {
         return home;
     }
-
     if let Some(home) = resolve_home_dir() {
         return home;
     }
@@ -1011,7 +969,6 @@ fn collect_local_home_paths(options: &WorkspaceTrustEnvOptions) -> Vec<PathBuf> 
 
     for path in candidates.into_iter().flatten() {
         let key = normalize_comparison_key(&path.to_string_lossy());
-
         if seen.insert(key) {
             homes.push(path);
         }
@@ -1029,20 +986,17 @@ pub fn is_unc_path(raw: &str) -> bool {
             && rest[..3].eq_ignore_ascii_case("UNC")
             && rest.as_bytes()[3] == b'\\';
     }
-
     if let Some(rest) = trimmed.strip_prefix("//?/") {
         return rest.len() >= 4
             && rest[..3].eq_ignore_ascii_case("UNC")
             && rest.as_bytes()[3] == b'/';
     }
-
     if let Some(rest) = trimmed.strip_prefix(r"\\") {
         return !rest.is_empty()
             && !rest.starts_with('?')
             && !rest.starts_with('.')
             && !rest.starts_with('\\');
     }
-
     if let Some(rest) = trimmed.strip_prefix("//") {
         return !rest.is_empty()
             && !rest.starts_with('?')
@@ -1057,16 +1011,13 @@ fn should_probe_filesystem_path(raw_path: &str) -> bool {
     if is_unc_path(raw_path) {
         return false;
     }
-
     let key = normalize_comparison_key(raw_path);
-
     !key.is_empty() && !key.starts_with("//") && !is_filesystem_root(&key)
 }
 
 fn collect_path_forms(folder_path: &str) -> Vec<String> {
     let mut forms = Vec::new();
     let mut seen = HashSet::new();
-
     let stripped = strip_windows_verbatim_prefix(folder_path);
 
     if seen.insert(stripped.clone()) {
@@ -1116,7 +1067,6 @@ fn clean_posix_path(path: &Path) -> String {
     if is_unc_path(&raw) {
         let normalized = raw.replace('\\', "/");
         let rest = normalized.trim_start_matches('/');
-
         let mut segments: Vec<&str> = Vec::new();
 
         for seg in rest.split('/') {
@@ -1183,7 +1133,6 @@ fn is_filesystem_root(key: &str) -> bool {
 
     if let Some(unc) = key.strip_prefix("//") {
         let segs: Vec<&str> = unc.split('/').filter(|s| !s.is_empty()).collect();
-
         if segs.len() <= 2 {
             return true;
         }
@@ -1207,13 +1156,9 @@ fn read_bounded_regular_file(path: &Path) -> Option<(String, u64, bool)> {
     }
 
     let to_read = (byte_size as usize).min(MAX_INSPECTED_FILE_BYTES);
-
     let mut buf = Vec::with_capacity(to_read);
-
     file.take(to_read as u64).read_to_end(&mut buf).ok()?;
-
     let text = String::from_utf8_lossy(&buf).to_string();
-
     Some((text, byte_size, byte_size > MAX_INSPECTED_FILE_BYTES as u64))
 }
 
@@ -1247,9 +1192,7 @@ fn build_additional_dir_labels(dirs: &[String]) -> Vec<String> {
                 format!("[{name}]")
             } else {
                 let next = seen.entry(name.as_str()).or_insert(0);
-
                 *next += 1;
-
                 format!("[{name}#{next}]")
             }
         })
@@ -1297,9 +1240,7 @@ where
             existing
         } else {
             let created = Arc::new(Mutex::new(()));
-
             guard.insert(key, Arc::downgrade(&created));
-
             created
         }
     };
@@ -1357,7 +1298,6 @@ mod path_normalization_tests {
         );
 
         let initial = upsert_codex_project_trust_content("", r"\\?\C:\Projects\Demo");
-
         assert!(initial.contains(r#"[projects."C:\\Projects\\Demo"]"#));
         assert!(!initial.contains(r"\\?\"));
         assert_eq!(
@@ -1366,7 +1306,6 @@ mod path_normalization_tests {
         );
 
         let forms = collect_path_forms(r"\\?\C:\Projects\NonExistentRepo");
-
         assert!(forms.iter().all(|path| !path.contains("?")));
     }
 
@@ -1392,7 +1331,6 @@ mod path_normalization_tests {
         let temp = TempDir::new().expect("temp dir");
         let fake_home = temp.path().join("home");
         let project = temp.path().join("project");
-
         fs::create_dir_all(fake_home.join(".gemini/antigravity-cli")).expect("create agy dir");
         fs::create_dir_all(&project).expect("create project");
 
@@ -1422,7 +1360,6 @@ mod path_normalization_tests {
             env: BTreeMap::new(),
             agent_home: Some(fake_home.clone()),
         };
-
         let prep =
             prepare_workspace_pre_trust(&ws, ProviderType::Antigravity, true, None, &env_opts);
 
@@ -1461,15 +1398,11 @@ mod path_normalization_tests {
         // Verify with_path_lock runs cleanly and normalizes path case.
         let mixed_a = temp.path().join("LockFile.JSON");
         let mixed_b = temp.path().join("lockfile.json");
-
         let val = with_path_lock(&mixed_a, || {
             with_path_lock(&temp.path().join("other"), || 42)
         });
-
         assert_eq!(val, 42);
-
         let val_b = with_path_lock(&mixed_b, || 7);
-
         assert_eq!(val_b, 7);
     }
 
@@ -1480,7 +1413,6 @@ mod path_normalization_tests {
         let raw = "\u{feff}# Keep top comment\r\n\r\nnotes = \"\"\"\r\n[projects.\"/fake\"]\r\n\"\"\"\r\n\r\n[projects.\"/existing\"]\r\ntrust_level = \"untrusted\"\r\n";
 
         let updated = upsert_codex_project_trust_content(raw, "/existing");
-
         assert!(updated.starts_with('\u{feff}'));
         assert!(updated.contains("# Keep top comment\r\n"));
         assert!(updated.contains("[projects.\"/fake\"]\r\n"));

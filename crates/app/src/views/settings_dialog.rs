@@ -209,46 +209,33 @@ impl SettingsDialog {
         let cold_start_duration = started_at.elapsed();
         let memory_snapshot = None;
         let storage_snapshot = None;
-
         let appearance_panel =
             cx.new(|cx| AppearanceSettingsPanel::new(store.clone(), overlays.clone(), cx));
-
         let notifications_panel =
             cx.new(|cx| NotificationsSettingsPanel::new(store.clone(), overlays.clone(), cx));
-
         let shortcuts_panel =
             cx.new(|cx| ShortcutsSettingsPanel::new(store.clone(), overlays.clone(), cx));
-
         let workspaces_panel =
             cx.new(|cx| WorkspacesSettingsPanel::new(store.clone(), overlays.clone(), cx));
 
         let terminal_panel =
             cx.new(|cx| TerminalSettingsPanel::new(store.clone(), overlays.clone(), cx));
-
         let remote_panel =
             cx.new(|cx| RemoteSettingsPanel::new(store.clone(), overlays.clone(), cx));
-
         let providers_panel =
             cx.new(|cx| ProvidersSettingsPanel::new(store.clone(), overlays.clone(), cx));
-
         let usage_panel = cx.new(|cx| UsageSettingsPanel::new(store.clone(), overlays.clone(), cx));
-
         let chat_recap_panel =
             cx.new(|cx| ChatRecapSettingsPanel::new(store.clone(), overlays.clone(), cx));
 
         let token_stats_panel = cx.new(|cx| TokenStatsSettingsPanel::new(store.clone(), cx));
-
         let sessions_panel =
             cx.new(|cx| ExternalSessionsSettingsPanel::new(store.clone(), overlays.clone(), cx));
-
         let mcp_panel = cx.new(|cx| McpSettingsPanel::new(store.clone(), overlays.clone(), cx));
-
         let memory_panel = cx
             .new(|cx| MemoryDiagnosticsPanel::new(store.clone(), overlays.clone(), workspace, cx));
-
         let about_panel =
             cx.new(|cx| AboutSettingsPanel::new(store.clone(), overlays.clone(), updater, cx));
-
         let mut last_data_revision = store.read(cx).settings_revision();
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
@@ -273,7 +260,6 @@ impl SettingsDialog {
                     && *seq != this.applied_settings_request_seq
                 {
                     this.applied_settings_request_seq = *seq;
-
                     this.navigate_to(target.clone(), cx);
                 } else if !this.was_open {
                     this.select_section(this.section, cx);
@@ -282,14 +268,12 @@ impl SettingsDialog {
                 this.was_open = true;
             } else if this.was_open {
                 this.was_open = false;
-
                 this.close_all_transient_popovers(cx);
 
                 if this.section == SettingsSection::Providers {
                     this.providers_panel
                         .update(cx, |panel, cx| panel.flush_pending_saves(cx));
                 }
-
                 if this.section == SettingsSection::Notifications {
                     this.notifications_panel
                         .update(cx, |panel, cx| panel.flush_pending_saves(cx));
@@ -297,19 +281,14 @@ impl SettingsDialog {
 
                 this.remote_panel
                     .update(cx, |panel, _cx| panel.on_deactivated());
-
                 this.memory_panel
                     .update(cx, |panel, _cx| panel.on_deactivated());
-
                 this.usage_panel
                     .update(cx, |panel, _cx| panel.on_deactivated());
-
                 this.chat_recap_panel
                     .update(cx, |panel, _cx| panel.on_deactivated());
-
                 this.token_stats_panel
                     .update(cx, |panel, _cx| panel.on_deactivated());
-
                 cx.notify();
             }
         });
@@ -380,7 +359,6 @@ impl SettingsDialog {
 
     pub fn focus_on_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         ensure_system_fonts_loaded(cx, false);
-
         window.focus(&self.focus_handle, cx);
     }
 
@@ -432,7 +410,6 @@ impl SettingsDialog {
             }
             SettingsSection::Diagnostics => {
                 self.refresh_diagnostics(cx);
-
                 self.memory_panel
                     .update(cx, |panel, cx| panel.on_activated(cx));
             }
@@ -451,22 +428,17 @@ impl SettingsDialog {
 
         self.shortcuts_panel
             .update(cx, |panel, cx| panel.close_transient_popovers(cx));
-
         self.workspaces_panel
             .update(cx, |panel, cx| panel.close_transient_popovers(cx));
-
         self.terminal_panel
             .update(cx, |panel, cx| panel.close_transient_popovers(cx));
 
         self.sessions_panel
             .update(cx, |panel, cx| panel.close_popovers(cx));
-
         self.chat_recap_panel
             .update(cx, |panel, cx| panel.close_popovers(cx));
-
         self.token_stats_panel
             .update(cx, |panel, cx| panel.close_popovers(cx));
-
         self.mcp_panel
             .update(cx, |panel, cx| panel.close_transient_popovers(cx));
     }
@@ -476,32 +448,26 @@ impl SettingsDialog {
             self.providers_panel
                 .update(cx, |panel, cx| panel.flush_pending_saves(cx));
         }
-
         if self.section == SettingsSection::Notifications {
             self.notifications_panel
                 .update(cx, |panel, cx| panel.flush_pending_saves(cx));
         }
-
         if self.section == SettingsSection::Remote {
             self.remote_panel
                 .update(cx, |panel, _cx| panel.on_deactivated());
         }
-
         if self.section == SettingsSection::Diagnostics {
             self.memory_panel
                 .update(cx, |panel, _cx| panel.on_deactivated());
         }
-
         if self.section == SettingsSection::Usage {
             self.usage_panel
                 .update(cx, |panel, _cx| panel.on_deactivated());
         }
-
         if self.section == SettingsSection::ChatRecap {
             self.chat_recap_panel
                 .update(cx, |panel, _cx| panel.on_deactivated());
         }
-
         if self.section == SettingsSection::TokenStats {
             self.token_stats_panel
                 .update(cx, |panel, _cx| panel.on_deactivated());
@@ -514,7 +480,6 @@ impl SettingsDialog {
         if self.was_open && self.section == section {
             return;
         }
-
         self.navigate_to(SettingsTarget::Section(section), cx);
     }
 
@@ -532,11 +497,8 @@ impl SettingsDialog {
             if self.was_open {
                 self.leave_section(cx);
             }
-
             self.section = section;
-
             self.overlays.read(cx).set_active_settings_section(section);
-
             cx.notify();
         }
 
@@ -646,14 +608,12 @@ impl SettingsDialog {
     pub(crate) fn scroll_to_bottom_for_test(&self, cx: &mut Context<Self>) {
         self.scroll_handle
             .set_offset(point(px(0.0), -self.scroll_handle.max_offset().y));
-
         cx.notify();
     }
 
     #[cfg(test)]
     pub(crate) fn scroll_to_offset_y_for_test(&self, y: gpui::Pixels, cx: &mut Context<Self>) {
         self.scroll_handle.set_offset(point(px(0.0), -y));
-
         cx.notify();
     }
 
@@ -669,7 +629,6 @@ impl SettingsDialog {
 
     fn refresh_diagnostics(&mut self, cx: &mut Context<Self>) {
         self.memory_panel.update(cx, |panel, cx| panel.refresh(cx));
-
         let bridge = self.store.read(cx).runtime().clone();
 
         cx.spawn(async move |this, cx| {
@@ -681,7 +640,6 @@ impl SettingsDialog {
             let _ = this.update(cx, |this, cx| {
                 this.memory_snapshot = snapshot.as_ref().and_then(|s| s.memory);
                 this.storage_snapshot = snapshot;
-
                 cx.notify();
             });
         })
@@ -690,7 +648,6 @@ impl SettingsDialog {
 
     fn reclaim_and_refresh(&mut self, cx: &mut Context<Self>) {
         reclaim_unused_memory();
-
         self.refresh_diagnostics(cx);
     }
 
@@ -703,9 +660,7 @@ impl SettingsDialog {
         match result {
             Ok(value) => {
                 self.refresh_diagnostics(cx);
-
                 let title = ok_title(value, cx);
-
                 self.overlays.toast_ok(title, None, cx);
             }
             Err(err) => {
@@ -785,7 +740,6 @@ impl SettingsDialog {
         }
 
         self.windows_context_menu_seq = self.windows_context_menu_seq.wrapping_add(1);
-
         let seq = self.windows_context_menu_seq;
 
         cx.spawn(async move |this, cx| {
@@ -799,10 +753,8 @@ impl SettingsDialog {
                 if this.windows_context_menu_seq != seq {
                     return;
                 }
-
                 if this.windows_context_menu_enabled != registered {
                     this.windows_context_menu_enabled = registered;
-
                     cx.notify();
                 }
             });
@@ -818,9 +770,7 @@ impl SettingsDialog {
 
         self.windows_context_menu_busy = true;
         self.windows_context_menu_seq = self.windows_context_menu_seq.wrapping_add(1);
-
         let seq = self.windows_context_menu_seq;
-
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -833,7 +783,6 @@ impl SettingsDialog {
                     };
 
                     let registered = is_shell_integration_registered(&APP_SHELL_INTEGRATION_SPEC);
-
                     (result, registered)
                 })
                 .await;
@@ -848,7 +797,6 @@ impl SettingsDialog {
 
                 if let Err(err) = result {
                     warn!(?err, "failed to toggle Windows Explorer context menu");
-
                     this.overlays.toast_err(
                         tr!(cx, "settings.windows_context_menu_failed"),
                         Some(SharedString::from(err.to_string())),
@@ -1010,7 +958,6 @@ impl SettingsDialog {
                     .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
                         if this.frame_rate_select_open != open {
                             this.frame_rate_select_open = open;
-
                             cx.notify();
                         }
                     }))
@@ -1054,19 +1001,16 @@ impl SettingsDialog {
     fn render_diagnostics(&self, cx: &Context<Self>) -> AnyElement {
         let store = self.store.read(cx);
         let cold_start_ms = format!("{:.1} ms", self.cold_start_duration.as_secs_f64() * 1000.0);
-
         let memory_text = self.memory_snapshot.map_or_else(
             || "N/A".to_string(),
             |sample| format_mib(sample.resident_bytes),
         );
 
         let data_dir_path = store.runtime().data_dir().map(Path::to_path_buf);
-
         let data_dir_text = data_dir_path.as_ref().map_or_else(
             || tr!(cx, "settings.in_memory").to_string(),
             |path| path.display().to_string(),
         );
-
         let mut data_dir_row =
             SettingRow::new(tr!(cx, "settings.data_dir")).description(data_dir_text);
 
@@ -1091,7 +1035,6 @@ impl SettingsDialog {
                 || tr!(cx, "settings.in_memory").to_string(),
                 format_iec_bytes,
             );
-
             let chats_summary = format!(
                 "{} / {}",
                 snapshot.db.open_chat_count, snapshot.db.archived_chat_count
@@ -1177,7 +1120,6 @@ impl SettingsDialog {
                         this.prune_orphan_blobs(cx);
                     })),
             );
-
         storage_group = storage_group.row(maintenance_bar);
 
         let mut runtime_group = SettingGroup::new()
@@ -1257,7 +1199,6 @@ impl Render for SettingsDialog {
         let self_entity = cx.entity().clone();
 
         let shortcut_key = shortcut_display_label(ACTION_NAV_OPEN_SETTINGS, cx);
-
         let mut nav_list = div().flex().flex_col().gap(px(2.0)).flex_1().px(px(10.0));
 
         let build_nav_item = |section: SettingsSection, compact: bool, cx: &Context<Self>| {
@@ -1529,9 +1470,7 @@ impl Render for SettingsDialog {
                 self_entity.update(cx, |this, cx| {
                     if this.frame_rate_select_open {
                         this.frame_rate_select_open = false;
-
                         cx.notify();
-
                         return true;
                     }
 

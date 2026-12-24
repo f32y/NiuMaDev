@@ -45,7 +45,6 @@ impl ProcessTracker {
                 #[cfg(not(unix))]
                 {
                     let _ = pgid;
-
                     (*root_pid).into_iter().filter(|&pid| pid != 0).collect()
                 }
             }

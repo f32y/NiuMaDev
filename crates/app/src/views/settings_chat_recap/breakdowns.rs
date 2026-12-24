@@ -146,17 +146,14 @@ pub(super) fn render_harness_breakdown(
     }
 
     let theme = cx.theme();
-
     let total_prompts: u64 = harnesses
         .iter()
         .map(|h| h.prompt_count)
         .fold(0, u64::saturating_add);
-
     let total_sessions: u64 = harnesses
         .iter()
         .map(|h| h.session_count)
         .fold(0, u64::saturating_add);
-
     let mut list = div().flex().flex_col().gap(px(8.0));
 
     for (idx, row) in harnesses.iter().enumerate() {
@@ -182,7 +179,6 @@ pub(super) fn render_harness_breakdown(
         let on_click_cb = on_select.clone();
         let hover_bg = theme.bg_control_hover;
         let hover_border = theme.border_strong;
-
         let subtitle = row
             .top_model
             .clone()
@@ -365,10 +361,8 @@ pub(super) fn render_tool_breakdown_card(
 ) -> AnyElement {
     let theme = cx.theme();
     let total_calls = summary.tool_call_count.max(1);
-
     let success_badge = summary.tool_success_rate().map(|rate| {
         let pct = (rate * 100.0).round() as u32;
-
         tr!(cx, "chat_recap.tool_success_badge", pct = pct)
     });
 

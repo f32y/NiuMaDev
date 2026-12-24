@@ -79,15 +79,12 @@ pub(super) async fn run_shared_mcp_actor(
             cmd = cmd_rx.recv() => {
                 let Some(cmd) = cmd else {
                     actor.shutdown_all().await;
-
                     break;
                 };
 
                 if let SharedMcpCommand::Shutdown { reply } = cmd {
                     actor.shutdown_all().await;
-
                     let _ = reply.send(());
-
                     break;
                 }
 
@@ -118,9 +115,7 @@ struct SharedMcpActor {
 impl SharedMcpActor {
     fn alloc_generation(&mut self) -> u64 {
         let next = self.next_generation;
-
         self.next_generation = self.next_generation.wrapping_add(1).max(1);
-
         next
     }
 
@@ -138,11 +133,8 @@ impl SharedMcpActor {
         if let Some(ref gw) = self.gateway {
             return Ok(Arc::clone(gw));
         }
-
         let gw = SharedMcpHttpGateway::start().await?;
-
         self.gateway = Some(Arc::clone(&gw));
-
         Ok(gw)
     }
 
@@ -159,27 +151,21 @@ impl SharedMcpActor {
             SharedMcpCommand::StopServer { server_id, reply } => {
                 self.stop_entry_bg(&server_id);
                 self.publish_snapshot();
-
                 let pending_term = self.terminating.remove(&server_id);
 
                 tokio::spawn(async move {
                     if let Some(handle) = pending_term {
                         let _ = handle.await;
                     }
-
                     let _ = reply.send(());
                 });
             }
             SharedMcpCommand::RestartServer { server, cwd, reply } => {
                 let server_id = server.id.clone();
-
                 self.stop_entry_bg(&server_id);
                 self.publish_snapshot();
-
                 let (start_tx, start_rx) = oneshot::channel();
-
                 self.handle_ensure(None, *server, cwd, start_tx).await;
-
                 let snapshot_rx = self.snapshot_tx.subscribe();
 
                 tokio::spawn(async move {
@@ -230,7 +216,6 @@ impl SharedMcpActor {
     ) {
         if !server.transport.is_managed_or_shared() {
             let _ = reply.send(Ok(server));
-
             return;
         }
 
@@ -263,13 +248,11 @@ impl SharedMcpActor {
 
                         if still_alive && *state_type == SharedMcpState::Running {
                             let resolved = resolved_config.as_ref().clone();
-
                             entry.idle_armed = false;
                             entry.idle_epoch = entry.idle_epoch.wrapping_add(1);
 
                             if let Some(cid) = chat_id {
                                 entry.active_chats.insert(cid.clone());
-
                                 self.chat_leases
                                     .entry(cid)
                                     .or_default()
@@ -277,7 +260,6 @@ impl SharedMcpActor {
                             }
 
                             self.publish_snapshot();
-
                             let _ = reply.send(Ok(resolved));
 
                             return;
@@ -287,7 +269,6 @@ impl SharedMcpActor {
                     }
                     EntryState::Starting { waiters } => {
                         waiters.push(PendingWaiter { chat_id, reply });
-
                         return;
                     }
                     EntryState::Failed { .. } => {
@@ -333,7 +314,6 @@ impl SharedMcpActor {
                     );
 
                     self.publish_snapshot();
-
                     let _ = reply.send(Err(ChatError::internal(detail)));
 
                     return;
@@ -367,7 +347,6 @@ impl SharedMcpActor {
         );
 
         self.publish_snapshot();
-
         let internal_tx = self.internal_tx.clone();
         let prior_termination = self.terminating.remove(&server_id);
 
@@ -412,15 +391,12 @@ impl SharedMcpActor {
                     if let Ok(instance) = outcome {
                         shutdown_backend(self.gateway.as_ref(), instance.backend).await;
                     }
-
                     return;
                 }
-
                 let Some(entry) = self.entries.get_mut(&server_id) else {
                     if let Ok(instance) = outcome {
                         shutdown_backend(self.gateway.as_ref(), instance.backend).await;
                     }
-
                     return;
                 };
 
@@ -433,11 +409,9 @@ impl SharedMcpActor {
                     EntryState::Starting { waiters } => waiters,
                     other => {
                         entry.state = other;
-
                         if let Ok(instance) = outcome {
                             shutdown_backend(self.gateway.as_ref(), instance.backend).await;
                         }
-
                         return;
                     }
                 };
@@ -449,7 +423,6 @@ impl SharedMcpActor {
                         for waiter in waiters {
                             if let Some(cid) = waiter.chat_id {
                                 entry.active_chats.insert(cid.clone());
-
                                 self.chat_leases
                                     .entry(cid)
                                     .or_default()
@@ -474,7 +447,6 @@ impl SharedMcpActor {
                         for waiter in waiters {
                             let _ = waiter.reply.send(Err(ChatError::not_ready(detail.clone())));
                         }
-
                         entry.state = EntryState::Failed { detail };
                     }
                 }
@@ -515,7 +487,6 @@ impl SharedMcpActor {
 
                 if let Some(backend) = exited_backend {
                     shutdown_backend(self.gateway.as_ref(), backend).await;
-
                     self.publish_snapshot();
                 }
             }
@@ -536,7 +507,6 @@ impl SharedMcpActor {
                         server_id = server_id.as_str(),
                         "stopping idle shared/managed MCP server"
                     );
-
                     self.stop_entry_bg(&server_id);
                     self.publish_snapshot();
                 }
@@ -550,7 +520,6 @@ impl SharedMcpActor {
         };
 
         let idle_duration = self.effective_idle_duration();
-
         let mut immediate_stops = Vec::new();
         let mut changed = false;
 
@@ -558,7 +527,6 @@ impl SharedMcpActor {
             let Some(entry) = self.entries.get_mut(&server_id) else {
                 continue;
             };
-
             if !entry.active_chats.remove(chat_id) {
                 continue;
             }
@@ -573,7 +541,6 @@ impl SharedMcpActor {
                     Some(dur) => {
                         entry.idle_armed = true;
                         entry.idle_epoch = entry.idle_epoch.wrapping_add(1);
-
                         let gen_id = entry.generation;
                         let epoch = entry.idle_epoch;
                         let tx = self.internal_tx.clone();
@@ -581,7 +548,6 @@ impl SharedMcpActor {
 
                         tokio::spawn(async move {
                             sleep(dur).await;
-
                             let _ = tx.send(ActorInternalEvent::IdleTimerFired {
                                 server_id: sid,
                                 generation: gen_id,
@@ -611,9 +577,7 @@ impl SharedMcpActor {
         }
 
         self.idle_shutdown = policy;
-
         let new_duration = self.effective_idle_duration();
-
         let mut immediate_stops = Vec::new();
 
         for (server_id, entry) in &mut self.entries {
@@ -638,7 +602,6 @@ impl SharedMcpActor {
 
                     tokio::spawn(async move {
                         sleep(dur).await;
-
                         let _ = tx.send(ActorInternalEvent::IdleTimerFired {
                             server_id: sid,
                             generation: gen_id,
@@ -656,7 +619,6 @@ impl SharedMcpActor {
             for server_id in immediate_stops {
                 self.stop_entry_bg(&server_id);
             }
-
             self.publish_snapshot();
         }
     }
@@ -678,10 +640,8 @@ impl SharedMcpActor {
             if let Some(prev_handle) = prev {
                 let _ = prev_handle.await;
             }
-
             shutdown_backend(None, backend).await;
         });
-
         self.terminating.insert(server_id, handle);
     }
 
@@ -745,9 +705,7 @@ impl SharedMcpActor {
 
     async fn shutdown_all(&mut self) {
         let entries: Vec<ManagedEntry> = mem::take(&mut self.entries).into_values().collect();
-
         self.chat_leases.clear();
-
         let pending_terms: Vec<JoinHandle<()>> =
             mem::take(&mut self.terminating).into_values().collect();
 
@@ -816,7 +774,6 @@ impl SharedMcpActor {
 
         if current.as_ref() != next.as_slice() {
             drop(current);
-
             self.snapshot_tx.send_replace(Arc::from(next));
         }
     }
@@ -830,7 +787,6 @@ async fn shutdown_backend(gateway: Option<&Arc<SharedMcpHttpGateway>>, backend: 
             if let Some(gw) = gateway {
                 gw.unregister_route(&route_id);
             }
-
             upstream.shutdown().await;
         }
     }

@@ -31,26 +31,22 @@ impl DragPreviewPill {
 
     pub fn leading(mut self, element: impl IntoElement) -> Self {
         self.leading = Some(element.into_any_element());
-
         self
     }
 
     pub fn max_width(mut self, width: Pixels) -> Self {
         self.max_width = Some(width);
-
         self
     }
 
     /// Uses `theme.accent` (strong border) instead of `theme.accent_border`.
     pub fn strong_accent_border(mut self) -> Self {
         self.accent_border = true;
-
         self
     }
 
     pub fn cursor_offset(mut self, offset: Point<Pixels>) -> Self {
         self.cursor_offset = Some(offset);
-
         self
     }
 }

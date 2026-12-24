@@ -26,13 +26,10 @@ pub struct ThemeDeleteResult {
 
 fn read_bounded_theme_file(path: &Path) -> Option<String> {
     let meta = fs::metadata(path).ok()?;
-
     if !meta.is_file() || meta.len() > MAX_THEME_FILE_BYTES as u64 {
         return None;
     }
-
     let raw = fs::read_to_string(path).ok()?;
-
     (raw.len() <= MAX_THEME_FILE_BYTES).then_some(raw)
 }
 
@@ -71,18 +68,15 @@ impl ThemeStore {
             if !lower.ends_with(".json") || lower.ends_with(".tmp") {
                 continue;
             }
-
             let Some(raw) = read_bounded_theme_file(&entry.path()) else {
                 continue;
             };
-
             if let Ok(theme) = parse_theme_import_json(&raw, false) {
                 by_id.insert(theme.id.clone(), theme);
             }
         }
 
         let mut themes: Vec<CustomThemeFile> = by_id.into_values().collect();
-
         themes.sort_by_key(|theme| theme.name.to_lowercase());
 
         themes
@@ -96,9 +90,7 @@ impl ThemeStore {
         }
 
         let theme = parse_theme_import_json(raw_json, false).map_err(StorageError::InvalidInput)?;
-
         fs::create_dir_all(&self.themes_dir)?;
-
         let target_path = self.themes_dir.join(format!("{}.json", theme.id.as_str()));
 
         let formatted = format!("{}\n", serde_json::to_string_pretty(&theme)?);
@@ -110,7 +102,6 @@ impl ThemeStore {
         )?;
 
         let themes = self.list_custom_themes();
-
         Ok(ThemeImportResult { theme, themes })
     }
 
@@ -126,7 +117,6 @@ impl ThemeStore {
         }
 
         let mut deleted = false;
-
         let canonical = self.themes_dir.join(format!("{}.json", theme_id.as_str()));
 
         if fs::remove_file(&canonical).is_ok() {
@@ -138,11 +128,9 @@ impl ThemeStore {
                 let Some(name) = file_name.to_str() else {
                     continue;
                 };
-
                 if !name.to_ascii_lowercase().ends_with(".json") {
                     continue;
                 }
-
                 let Some(raw) = read_bounded_theme_file(&entry.path()) else {
                     continue;
                 };
@@ -157,7 +145,6 @@ impl ThemeStore {
         }
 
         let themes = self.list_custom_themes();
-
         Ok(ThemeDeleteResult { deleted, themes })
     }
 }

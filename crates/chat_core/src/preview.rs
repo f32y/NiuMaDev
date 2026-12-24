@@ -22,7 +22,6 @@ fn strip_markdown_prefix(line: &str) -> &str {
         .or_else(|| trimmed.strip_prefix('>'))
     {
         let after_markers = rest.trim_start_matches(['#', '>']);
-
         if let Some(after_space) = after_markers.strip_prefix(char::is_whitespace) {
             return after_space.trim_start();
         }
@@ -32,7 +31,6 @@ fn strip_markdown_prefix(line: &str) -> &str {
         && matches!(first, '-' | '*' | '+')
     {
         let rest = &trimmed[first.len_utf8()..];
-
         if let Some(after_space) = rest.strip_prefix(char::is_whitespace) {
             return after_space.trim_start();
         }
@@ -62,7 +60,6 @@ fn strip_inline_markdown(line: &str, max_chars: usize) -> String {
     let mut last_was_space = true;
     let mut char_count = 0usize;
     let mut index = 0usize;
-
     let bytes = line.as_bytes();
 
     let mut push_collapsed = |ch: char| -> bool {
@@ -71,9 +68,7 @@ fn strip_inline_markdown(line: &str, max_chars: usize) -> String {
                 if char_count >= max_chars {
                     return false;
                 }
-
                 out.push(' ');
-
                 char_count += 1;
                 last_was_space = true;
             }
@@ -81,9 +76,7 @@ fn strip_inline_markdown(line: &str, max_chars: usize) -> String {
             if char_count >= max_chars {
                 return false;
             }
-
             out.push(ch);
-
             char_count += 1;
             last_was_space = false;
         }
@@ -99,7 +92,6 @@ fn strip_inline_markdown(line: &str, max_chars: usize) -> String {
                         while out.ends_with(' ') {
                             out.pop();
                         }
-
                         return out;
                     }
                 }
@@ -116,7 +108,6 @@ fn strip_inline_markdown(line: &str, max_chars: usize) -> String {
                     while out.ends_with(' ') {
                         out.pop();
                     }
-
                     return out;
                 }
             }
@@ -129,7 +120,6 @@ fn strip_inline_markdown(line: &str, max_chars: usize) -> String {
         let Some(ch) = line[index..].chars().next() else {
             break;
         };
-
         if !push_collapsed(ch) {
             break;
         }
@@ -156,7 +146,6 @@ fn parse_markdown_link(line: &str, open_bracket: usize) -> Option<(&str, usize)>
     let after_paren = close_bracket + 2;
     let rel_close_paren = line.get(after_paren..)?.find(')')?;
     let close_paren = after_paren + rel_close_paren;
-
     Some((&line[after_open..close_bracket], close_paren + 1))
 }
 
@@ -205,9 +194,7 @@ pub fn format_assistant_reply_preview(markdown: &str, max_chars: usize) -> Optio
 
         if plain.chars().any(char::is_alphanumeric) {
             collected += plain.chars().count() + 1;
-
             lines.push(plain);
-
             if collected > max_chars {
                 break;
             }
@@ -257,7 +244,6 @@ pub fn format_user_message_preview(
             .take(3)
             .map(|item| format!("@{}", item.relative_path))
             .collect();
-
         let joined = names.join(", ");
 
         let label = if references.len() > 3 {
@@ -272,7 +258,6 @@ pub fn format_user_message_preview(
     if attachment_count == 1 {
         return "Image attachment".to_string();
     }
-
     if attachment_count > 1 {
         return format!("{attachment_count} image attachments");
     }
@@ -289,7 +274,6 @@ pub fn build_conversation_outline_entries(items: &[(usize, &TranscriptItem)]) ->
 
         let TranscriptItem::UserMessage(user) = item else {
             index += 1;
-
             continue;
         };
 
@@ -308,7 +292,6 @@ pub fn build_conversation_outline_entries(items: &[(usize, &TranscriptItem)]) ->
                     format_assistant_reply_preview(&message.text, OUTLINE_PREVIEW_MAX_CHARS)
             {
                 assistant_preview = Some(preview);
-
                 break;
             }
         }
@@ -343,7 +326,6 @@ mod tests {
             "{}\nAfter huge blanks",
             "\n".repeat(MAX_PREVIEW_SCAN_LINES + 10)
         );
-
         assert_eq!(
             format_assistant_reply_preview(&huge_blank_prefix, 120),
             None
@@ -353,11 +335,8 @@ mod tests {
             "```txt\n{}\n```\nAfter huge fence",
             "x".repeat(MAX_PREVIEW_SCAN_BYTES + 1024)
         );
-
         assert_eq!(format_assistant_reply_preview(&huge_fence, 120), None);
-
         let short_fence = "```rust\nfn main() {}\n```\nVisible summary line.";
-
         assert_eq!(
             format_assistant_reply_preview(short_fence, 120).as_deref(),
             Some("Visible summary line.")

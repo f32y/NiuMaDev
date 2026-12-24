@@ -147,7 +147,6 @@ pub fn is_valid_hex_color(value: &str) -> bool {
     let Some(body) = value.strip_prefix('#') else {
         return false;
     };
-
     body.len() == 6 && body.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
@@ -157,20 +156,16 @@ pub fn is_safe_css_color(raw: &str) -> bool {
     if trimmed.len() < 3 || trimmed.len() > 80 {
         return false;
     }
-
     if let Some(hex_body) = trimmed.strip_prefix('#') {
         return matches!(hex_body.len(), 3 | 4 | 6 | 8)
             && hex_body.bytes().all(|byte| byte.is_ascii_hexdigit());
     }
-
     let Some((func, rest)) = trimmed.split_once('(') else {
         return false;
     };
-
     let Some(args) = rest.strip_suffix(')') else {
         return false;
     };
-
     if args.is_empty() || args.len() > 64 {
         return false;
     }
@@ -203,11 +198,9 @@ fn slugify_theme_name(name: &str) -> String {
 
         if lower.is_ascii_lowercase() || lower.is_ascii_digit() {
             slug.push(lower);
-
             last_dash = false;
         } else if !last_dash {
             slug.push('-');
-
             last_dash = true;
         }
 
@@ -280,7 +273,6 @@ fn validate_variant_colors(variant: &ThemeVariantConfig, label: &str) -> Result<
         {
             return Err(format!("Invalid hex color for {label}.chrome.windowBg"));
         }
-
         if let Some(symbol) = &chrome.title_bar_symbol
             && !is_valid_hex_color(symbol)
         {
@@ -352,21 +344,17 @@ pub fn parse_theme_import_json(
         if let Some(colors) = record.get("colors") {
             single.insert("colors".to_string(), colors.clone());
         }
-
         if let Some(code) = record.get("code") {
             single.insert("code".to_string(), code.clone());
         }
-
         if let Some(diff) = record.get("diff") {
             single.insert("diff".to_string(), diff.clone());
         }
-
         if let Some(chrome) = record.get("chrome") {
             single.insert("chrome".to_string(), chrome.clone());
         }
 
         let mut variants = Map::new();
-
         variants.insert(appearance.to_string(), Value::Object(single));
         normalized.insert("variants".to_string(), Value::Object(variants));
     } else {
@@ -382,30 +370,24 @@ pub fn parse_theme_import_json(
     if theme.version != 1 {
         return Err(format!("Unsupported theme version: {}", theme.version));
     }
-
     if !is_valid_theme_id(theme.id.as_str()) {
         return Err(format!("Invalid theme id \"{}\".", theme.id));
     }
-
     if theme.name.trim().is_empty() || theme.name.chars().count() > 48 {
         return Err("Theme name must be 1 to 48 characters.".to_string());
     }
-
     if theme.variants.light.is_none() && theme.variants.dark.is_none() {
         return Err("Theme must define at least a light or dark variant.".to_string());
     }
-
     if !allow_builtin_ids && is_reserved_theme_id(theme.id.as_str()) {
         return Err(format!(
             "Theme ID \"{}\" is reserved. Choose a different id.",
             theme.id
         ));
     }
-
     if let Some(light) = &theme.variants.light {
         validate_variant_colors(light, "variants.light")?;
     }
-
     if let Some(dark) = &theme.variants.dark {
         validate_variant_colors(dark, "variants.dark")?;
     }

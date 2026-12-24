@@ -120,9 +120,7 @@ impl BindingStore {
             && let Err(err) = atomic_write_json(path, &data)
         {
             tracing::error!(path = %path.display(), error = %err, "failed to persist host bindings");
-
             self.bindings.write().remove(host_id);
-
             return Err(BindingCheckError::PersistFailed);
         }
 
@@ -132,7 +130,6 @@ impl BindingStore {
     /// Verifies an existing binding without creating a new one (used by `/accept` sockets).
     pub fn verify_existing(&self, host_id: &str, owner: &str, host_token: &str) -> bool {
         let token_hash = sha256_hex(host_token.as_bytes());
-
         self.bindings.read().get(host_id).is_some_and(|binding| {
             binding.owner == owner
                 && timing_safe_eq(binding.token_hash.as_bytes(), token_hash.as_bytes())
@@ -157,14 +154,11 @@ fn atomic_write_json(path: &Path, data: &HashMap<String, HostBinding>) -> Result
 
     let bytes = serde_json::to_vec_pretty(data).map_err(|err| format!("serialize: {err}"))?;
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("bindings.json");
-
     let tmp_path = path.with_file_name(format!(".{file_name}.{}.{seq}.tmp", process::id()));
-
     fs::write(&tmp_path, &bytes).map_err(|err| format!("write `{}`: {err}", tmp_path.display()))?;
 
     #[cfg(unix)]
@@ -181,7 +175,6 @@ fn atomic_write_json(path: &Path, data: &HashMap<String, HostBinding>) -> Result
 
             if let Err(retry_err) = fs::rename(&tmp_path, path) {
                 let _ = fs::remove_file(&tmp_path);
-
                 return Err(format!("rename `{}`: {retry_err}", path.display()));
             }
 
@@ -193,7 +186,6 @@ fn atomic_write_json(path: &Path, data: &HashMap<String, HostBinding>) -> Result
         #[cfg(not(windows))]
         {
             let _ = fs::remove_file(&tmp_path);
-
             return Err(format!("rename `{}`: {err}", path.display()));
         }
     }
@@ -252,9 +244,7 @@ impl RelayHub {
 
         let previous = {
             let mut rooms = self.rooms.lock();
-
             let room = rooms.entry(host_id.to_string()).or_default();
-
             room.control.replace(ControlHandle { id: control_id, tx })
         };
 
@@ -272,7 +262,6 @@ impl RelayHub {
             if room.control.as_ref().is_some_and(|c| c.id == control_id) {
                 room.control = None;
             }
-
             if room.control.is_none() && room.pending.is_empty() {
                 rooms.remove(host_id);
             }
@@ -285,13 +274,10 @@ impl RelayHub {
 
         let control_tx = {
             let mut rooms = self.rooms.lock();
-
             let room = rooms.get_mut(host_id)?;
             let ctrl = room.control.as_ref()?;
             let tx = ctrl.tx.clone();
-
             room.pending.insert(conn_id.clone(), accept_tx);
-
             tx
         };
 
@@ -302,7 +288,6 @@ impl RelayHub {
             .is_err()
         {
             self.remove_pending_client(host_id, &conn_id);
-
             return None;
         }
 
@@ -315,7 +300,6 @@ impl RelayHub {
         conn_id: &str,
     ) -> Option<oneshot::Sender<UpgradedWs>> {
         let mut rooms = self.rooms.lock();
-
         let room = rooms.get_mut(host_id)?;
         let tx = room.pending.remove(conn_id)?;
 
@@ -331,7 +315,6 @@ impl RelayHub {
 
         if let Some(room) = rooms.get_mut(host_id) {
             room.pending.remove(conn_id);
-
             if room.control.is_none() && room.pending.is_empty() {
                 rooms.remove(host_id);
             }
@@ -341,8 +324,6 @@ impl RelayHub {
 
 fn random_conn_id() -> String {
     let mut bytes = [0u8; 8];
-
     getrandom::fill(&mut bytes).expect("OS randomness available");
-
     hex::encode(bytes)
 }

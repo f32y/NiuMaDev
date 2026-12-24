@@ -82,7 +82,6 @@ impl BotsSectionSnapshot {
                 let Some(live) = chats.iter().find(|chat| chat.chat_id == row.chat_id) else {
                     return false;
                 };
-
                 if live.title != row.title || live.phase.is_working() != row.is_working {
                     return false;
                 }
@@ -153,7 +152,6 @@ impl SidebarBotsSection {
 
             let structural_changed = bots_rev != this.last_bots_revision
                 || chats_cat_rev != this.last_chats_catalog_revision;
-
             this.last_bots_revision = bots_rev;
             this.last_chats_catalog_revision = chats_cat_rev;
             this.last_data_revision = data_rev;
@@ -166,7 +164,6 @@ impl SidebarBotsSection {
 
             if this.snapshot != next {
                 this.snapshot = next;
-
                 if this.window_visible {
                     cx.notify();
                 }
@@ -238,7 +235,6 @@ impl SidebarBotsSection {
             if let Some(chat_id) = existing_chat_id {
                 self.store.update(cx, |store, cx| {
                     store.select_chat(&chat_id, cx);
-
                     if open_panel {
                         store.open_bot_panel_tab(&chat_id, bot.id.clone(), cx);
                     }
@@ -250,20 +246,16 @@ impl SidebarBotsSection {
 
         let (runtime, provider) = {
             let s = self.store.read(cx);
-
             let provider = s
                 .provider_by_id(&bot.provider_id)
                 .or_else(|| s.default_provider())
                 .cloned();
-
             (s.runtime().clone(), provider)
         };
 
         let Some(provider) = provider else {
             let msg = tr!(cx, "bot.provider_required");
-
             self.overlays.toast_err(msg, None, cx);
-
             return;
         };
 
@@ -301,12 +293,10 @@ impl SidebarBotsSection {
 
     fn toggle_bot_paused(&self, bot_id: BotId, paused: bool, cx: &mut Context<Self>) {
         let runtime = self.store.read(cx).runtime().clone();
-
         let patch = BotRecordPatch {
             paused: Some(paused),
             ..BotRecordPatch::default()
         };
-
         let fut = runtime.update_bot(bot_id, patch, cx);
         let overlays = self.overlays.downgrade();
 
@@ -410,7 +400,6 @@ impl SidebarBotsSection {
             )
             .items(move |_window, cx| {
                 let mut items = Vec::new();
-
                 let this_new_inner = this_new.clone();
                 let summary_new_inner = summary_new_chat.clone();
 
@@ -436,7 +425,6 @@ impl SidebarBotsSection {
                 );
 
                 items.push(ContextMenuItem::Separator);
-
                 let this_pause_inner = this_pause.clone();
                 let bot_id_pause_inner = bot_id_pause.clone();
 
@@ -487,7 +475,6 @@ impl SidebarBotsSection {
                 );
 
                 items.push(ContextMenuItem::Separator);
-
                 let overlays_delete_inner = overlays_delete.clone();
                 let bot_id_delete_inner = bot_id_delete.clone();
                 let bot_name_delete_inner = bot_name_delete.clone();
@@ -513,7 +500,6 @@ impl SidebarBotsSection {
             .id(SharedString::from(format!("sidebar-bot-row-{bot_dom_id}")))
             .debug_selector({
                 let id = bot_dom_id.clone();
-
                 move || format!("sidebar-bot-row-{id}")
             })
             .flex()
@@ -547,11 +533,9 @@ impl SidebarBotsSection {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         cx.stop_propagation();
-
                         if !this.expanded_bots.remove(&bot_id_expand) {
                             this.expanded_bots.insert(bot_id_expand.clone());
                         }
-
                         cx.notify();
                     }))
                     .child(render_rotating_chevron(
@@ -617,10 +601,8 @@ impl SidebarBotsSection {
             for chat_row in chats {
                 let chat_id = chat_row.chat_id.clone();
                 let chat_dom = chat_row.chat_id.as_str().to_string();
-
                 let is_selected = self.snapshot.active_surface == ActiveSurface::Workspace
                     && self.snapshot.active_chat_id.as_ref() == Some(&chat_row.chat_id);
-
                 let store_select = self.store.clone();
                 let title = display_chat_title(&chat_row.title, cx);
 
@@ -706,7 +688,6 @@ impl Render for SidebarBotsSection {
                     .hover(move |s| s.text_color(section_hover_fg))
                     .on_click(cx.listener(|this, _event, _window, cx| {
                         this.section_open = !this.section_open;
-
                         cx.notify();
                     }))
                     .child(render_rotating_chevron(

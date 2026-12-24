@@ -30,7 +30,6 @@ impl SubagentMetadataBar {
             window_visible,
             elapsed_ticker: None,
         };
-
         bar.sync_elapsed_ticker(cx);
 
         bar
@@ -48,9 +47,7 @@ impl SubagentMetadataBar {
 
         self.summary = summary;
         self.window_visible = window_visible;
-
         self.sync_elapsed_ticker(cx);
-
         cx.notify();
     }
 

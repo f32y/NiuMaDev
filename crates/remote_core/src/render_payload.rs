@@ -165,7 +165,6 @@ pub fn normalize_view_slots<'a>(slots: &'a ViewSlots) -> Cow<'a, ViewSlots> {
     if let Some(questions) = normalized.pending_questions.as_mut() {
         for prompt in questions {
             let existing = mem::take(&mut prompt.questions);
-
             prompt.questions = fold_optional_freeform_fields(existing);
         }
     }
@@ -252,12 +251,10 @@ pub fn render_subagent_rows_json(replica: &ChatViewReplica) -> String {
 /// Computes render-ready unified diff lines and unified patch string from a serialized `ToolDiff`.
 pub fn compute_diff_payload_json(diff_json: &str) -> Result<String, DiffPayloadError> {
     let diff: ToolDiff = serde_json::from_str(diff_json).map_err(DiffPayloadError::InvalidInput)?;
-
     let lines = compute_diff_lines(&diff)
         .into_iter()
         .map(to_diff_line_payload)
         .collect();
-
     let unified_patch = format_unified_patch(&diff);
 
     serde_json::to_string(&DiffResultPayload {
@@ -337,7 +334,6 @@ pub fn to_grouped_row_payload(row: GroupedRow) -> GroupedRowPayload {
         },
         GroupedRow::QuestionAnswer(mut item) => {
             item.entries = normalize_question_receipt_entries(&item.entries);
-
             GroupedRowPayload::QuestionAnswer {
                 item: serde_json::to_value(item).unwrap_or(Value::Null),
             }
@@ -444,7 +440,6 @@ mod tests {
             Box::new(tool),
         )))
         .unwrap();
-
         assert_eq!(tool_json["item"]["inputText"], "{\"q\":\"ios\"}");
 
         let notice = NoticeItem {
@@ -459,7 +454,6 @@ mod tests {
         let notice_json =
             serde_json::to_value(to_grouped_row_payload(GroupedRow::Notice(Box::new(notice))))
                 .unwrap();
-
         assert_eq!(notice_json["item"]["noticeType"], "context_compacted");
 
         let status = TurnStatusItem {
@@ -481,7 +475,6 @@ mod tests {
             Box::new(status),
         )))
         .unwrap();
-
         assert_eq!(
             status_json["item"]["plan"][0]["content"],
             "Sync iOS features"

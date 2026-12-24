@@ -342,7 +342,6 @@ where
     ) -> BoxFuture<'_, Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), ChatError>>
     {
         let result = (self.0)(request);
-
         Box::pin(async move { result })
     }
 }
@@ -369,7 +368,6 @@ where
 {
     fn_client_factory(move |_request| {
         let (tx, rx) = mpsc::unbounded_channel();
-
         Ok((Arc::new(f(tx)) as SharedAgentClient, rx))
     })
 }

@@ -14,7 +14,6 @@ fn snap_half_point(value: f32, default: f32) -> f32 {
     if !value.is_finite() {
         return default;
     }
-
     ((value * 2.0).round() / 2.0).clamp(MIN_BODY_FONT_SIZE, MAX_BODY_FONT_SIZE)
 }
 
@@ -145,7 +144,6 @@ fn resolve_candidate_font_family_with(
         if candidate.starts_with('.') {
             return SharedString::new_static(candidate);
         }
-
         if has_font(candidate) {
             return SharedString::new_static(candidate);
         }
@@ -387,7 +385,6 @@ impl Theme {
         let contrast = spec.contrast;
         let is_dark = appearance == ThemeMode::Dark;
         let pick = |dark: Hsla, light: Hsla| if is_dark { dark } else { light };
-
         let parse_or = |raw: Option<&str>, dark: Hsla, light: Hsla| {
             raw.and_then(parse_css_color)
                 .unwrap_or_else(|| pick(dark, light))
@@ -417,7 +414,6 @@ impl Theme {
         );
 
         let fg_primary = parse_or(colors.fg_primary, hex_hsla(0xffffff), hex_hsla(0x0a0a0c));
-
         let mut fg_muted = parse_or(colors.fg_muted, hex_hsla(0x87888f), hex_hsla(0x71717a));
 
         let mut border_subtle = parse_or(
@@ -435,15 +431,12 @@ impl Theme {
         if contrast == ThemeContrast::Strong {
             border_subtle =
                 blend_hsla(border_subtle, fg_primary, if is_dark { 0.12 } else { 0.08 });
-
             border_strong =
                 blend_hsla(border_strong, fg_primary, if is_dark { 0.18 } else { 0.14 });
-
             fg_muted = blend_hsla(fg_muted, fg_primary, 0.22);
         }
 
         let fg_secondary = blend_hsla(fg_primary, fg_muted, 0.50);
-
         let bg_popover = pick(
             blend_hsla(bg_canvas, hex_hsla(0xffffff), 0.05),
             hex_hsla(0xffffff),
@@ -471,10 +464,8 @@ impl Theme {
 
         let accent_border = accent.opacity(if is_dark { 0.45 } else { 0.38 });
         let accent_hover = blend_hsla(accent, pick(hex_hsla(0xffffff), hex_hsla(0x000000)), 0.10);
-
         let bg_control_hover =
             blend_hsla(bg_control, fg_primary, if is_dark { 0.06 } else { 0.04 });
-
         let bg_control_active = pick(
             blend_hsla(bg_canvas, hex_hsla(0xffffff), 0.11),
             hex_hsla(0xffffff),
@@ -484,7 +475,6 @@ impl Theme {
             .bg_code
             .and_then(parse_css_color)
             .unwrap_or_else(|| blend_hsla(bg_canvas, fg_primary, 0.04));
-
         let bg_inline_code = bg_control;
 
         let ok = parse_or(colors.ok, hex_hsla(0x22c55e), hex_hsla(0x16a34a));
@@ -511,7 +501,6 @@ impl Theme {
             rgba_hsla(255, 255, 255, hairline_alpha),
             rgba_hsla(0, 0, 0, hairline_alpha),
         );
-
         let button_bevel_top = rgba_hsla(255, 255, 255, if is_dark { 0.28 } else { 0.32 });
         let button_bevel_bottom = rgba_hsla(0, 0, 0, if is_dark { 0.16 } else { 0.125 });
 
@@ -680,7 +669,6 @@ impl Theme {
 
     pub fn with_typography(mut self, typography: TypographyScale) -> Self {
         self.typography = typography;
-
         self
     }
 
@@ -691,7 +679,6 @@ impl Theme {
     ) -> Self {
         self.ui_font_family = ui_default;
         self.mono_font_family = mono_default;
-
         self
     }
 
@@ -699,7 +686,6 @@ impl Theme {
         if let Some(trimmed) = family.map(str::trim).filter(|value| !value.is_empty()) {
             self.ui_font_family = SharedString::from(trimmed.to_string());
         }
-
         self
     }
 
@@ -707,7 +693,6 @@ impl Theme {
         if let Some(trimmed) = family.map(str::trim).filter(|value| !value.is_empty()) {
             self.mono_font_family = SharedString::from(trimmed.to_string());
         }
-
         self
     }
 
@@ -716,7 +701,6 @@ impl Theme {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(|value| SharedString::from(value.to_string()));
-
         self
     }
 
@@ -733,9 +717,7 @@ impl Theme {
 
     pub fn ui_font(&self) -> Font {
         let mut resolved = font(self.ui_font_family.clone());
-
         resolved.fallbacks = Some(self.font_fallbacks.clone());
-
         resolved
     }
 
@@ -764,7 +746,6 @@ pub fn hex_hsla(hex: u32) -> Hsla {
     let r = ((hex >> 16) & 0xff) as f32 / 255.0;
     let g = ((hex >> 8) & 0xff) as f32 / 255.0;
     let b = (hex & 0xff) as f32 / 255.0;
-
     Rgba { r, g, b, a: 1.0 }.into()
 }
 
@@ -802,7 +783,6 @@ pub fn contrast_foreground(surface: Hsla) -> Hsla {
             ((channel + 0.055) / 1.055).powf(2.4)
         }
     };
-
     let luminance =
         0.2126 * linearize(rgba.r) + 0.7152 * linearize(rgba.g) + 0.0722 * linearize(rgba.b);
 
@@ -838,10 +818,8 @@ fn parse_hex_hsla(body: &str) -> Option<Hsla> {
 
     let parse_nibble = |index: usize| -> Option<u8> {
         let digit = u8::from_str_radix(&body[index..index + 1], 16).ok()?;
-
         Some((digit << 4) | digit)
     };
-
     let parse_pair = |index: usize| u8::from_str_radix(&body[index..index + 2], 16).ok();
 
     let (r, g, b, a) = match body.len() {
@@ -886,7 +864,6 @@ fn parse_rgb_hsla(args: &str) -> Option<Hsla> {
     let r = (parts[0].parse::<f32>().ok()?.clamp(0.0, 255.0)) / 255.0;
     let g = (parts[1].parse::<f32>().ok()?.clamp(0.0, 255.0)) / 255.0;
     let b = (parts[2].parse::<f32>().ok()?.clamp(0.0, 255.0)) / 255.0;
-
     let a = parts
         .get(3)
         .and_then(|token| parse_alpha(token))
@@ -911,7 +888,6 @@ fn parse_hsl_hsla(args: &str) -> Option<Hsla> {
         .unwrap_or(parts[0])
         .parse::<f32>()
         .ok()?;
-
     let h = ((raw_h % 360.0) + 360.0) % 360.0 / 360.0;
 
     let s = (parts[1]
@@ -989,11 +965,10 @@ fn parse_oklch_hsla(args: &str) -> Option<Hsla> {
 
         srgb as f32
     };
-
     let r = encode(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s);
+
     let g = encode(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s);
     let b = encode(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s);
-
     Some(Rgba { r, g, b, a: alpha }.into())
 }
 
@@ -1013,7 +988,6 @@ mod tests {
             assert_eq!(theme.mono_font_family.as_ref(), "Cascadia Mono");
 
             let win10_installed = vec!["Segoe UI".to_string(), "Consolas".to_string()];
-
             assert_eq!(
                 resolve_default_ui_font_family(&win10_installed).as_ref(),
                 "Segoe UI"
@@ -1034,19 +1008,15 @@ mod tests {
         let overridden = theme
             .with_ui_font_family(Some("  Inter  "))
             .with_mono_font_family(Some("  JetBrains Mono  "));
-
         assert_eq!(overridden.ui_font_family.as_ref(), "Inter");
         assert_eq!(overridden.mono_font_family.as_ref(), "JetBrains Mono");
-
         let blank_reset = overridden
             .with_ui_font_family(Some("   "))
             .with_mono_font_family(None);
-
         assert_eq!(blank_reset.ui_font_family.as_ref(), "Inter");
         assert_eq!(blank_reset.mono_font_family.as_ref(), "JetBrains Mono");
 
         let ui_font = blank_reset.ui_font();
-
         assert_eq!(ui_font.family.as_ref(), "Inter");
         assert_eq!(
             ui_font

@@ -66,9 +66,7 @@ pub fn inspect_secret_key_protection(path: &Path) -> Option<SecretKeyProtection>
 
 pub fn create_ephemeral_secret_key() -> [u8; KEY_BYTES] {
     let mut key = [0u8; KEY_BYTES];
-
     getrandom::fill(&mut key).expect("OS RNG unavailable");
-
     key
 }
 
@@ -82,12 +80,10 @@ pub fn load_or_create_secret_key(
         }
         Ok(bytes) if bytes.len() == KEY_BYTES => {
             let mut key = [0u8; KEY_BYTES];
-
             key.copy_from_slice(&bytes);
 
             // Upgrade pre-existing raw key files into OS-protected storage on first read.
             let _ = persist_secret_key(path, &key, keyring);
-
             return Ok(key);
         }
         Ok(_) => {
@@ -100,7 +96,6 @@ pub fn load_or_create_secret_key(
     }
 
     let key = create_ephemeral_secret_key();
-
     persist_secret_key(path, &key, keyring)?;
 
     Ok(key)
@@ -112,10 +107,8 @@ fn unseal_protected_key(
 ) -> Result<[u8; KEY_BYTES], StorageError> {
     let tag = raw[KEY_FILE_MAGIC.len()];
     let payload = &raw[KEY_FILE_MAGIC.len() + 1..];
-
     let backend = key_tag_to_backend(tag)
         .ok_or_else(|| StorageError::Crypto("unsupported secret key protection header".into()))?;
-
     unseal_master_key(backend, payload, keyring).map_err(StorageError::Crypto)
 }
 
@@ -127,11 +120,9 @@ fn persist_secret_key(
     match seal_master_key(key, keyring).map_err(StorageError::Crypto)? {
         SealedMasterKey::Protected { backend, payload } => {
             let mut framed = Vec::with_capacity(KEY_FILE_MAGIC.len() + 1 + payload.len());
-
             framed.extend_from_slice(KEY_FILE_MAGIC);
             framed.push(backend_to_key_tag(backend));
             framed.extend_from_slice(&payload);
-
             write_key_file_atomic(path, &framed)
         }
         SealedMasterKey::FallbackPlaintext => write_key_file_atomic(path, key),
@@ -187,7 +178,6 @@ pub struct SecretCipher {
 impl SecretCipher {
     pub fn new(key: &[u8; KEY_BYTES]) -> Self {
         let key = Key::<Aes256Gcm>::from(*key);
-
         Self {
             cipher: Aes256Gcm::new(&key),
         }
@@ -202,7 +192,6 @@ impl SecretCipher {
         }
 
         let mut array = [0u8; KEY_BYTES];
-
         array.copy_from_slice(key);
 
         Ok(Self::new(&array))
@@ -222,21 +211,16 @@ impl SecretCipher {
         aad: &[u8],
     ) -> Result<Vec<u8>, StorageError> {
         let mut nonce_bytes = [0u8; IV_BYTES];
-
         getrandom::fill(&mut nonce_bytes)
             .map_err(|_| StorageError::Crypto("aes-256-gcm nonce generation failed".to_string()))?;
 
         let nonce = Nonce::from(nonce_bytes);
-
         let mut buffer = plaintext.to_vec();
-
         let tag = self
             .cipher
             .encrypt_inout_detached(&nonce, aad, InOutBuf::from(buffer.as_mut_slice()))
             .map_err(|_| StorageError::Crypto("aes-256-gcm encrypt failed".to_string()))?;
-
         let mut output = Vec::with_capacity(1 + IV_BYTES + TAG_BYTES + buffer.len());
-
         output.push(FORMAT_VERSION);
         output.extend_from_slice(nonce.as_slice());
         output.extend_from_slice(tag.as_slice());
@@ -247,7 +231,6 @@ impl SecretCipher {
 
     pub fn decrypt_with_aad(&self, payload: &[u8], aad: &[u8]) -> Option<String> {
         let bytes = self.decrypt_bytes_with_aad(payload, aad)?;
-
         String::from_utf8(bytes).ok()
     }
 
@@ -258,9 +241,7 @@ impl SecretCipher {
 
         let nonce = Nonce::try_from(&payload[1..1 + IV_BYTES]).ok()?;
         let tag = Tag::try_from(&payload[1 + IV_BYTES..1 + IV_BYTES + TAG_BYTES]).ok()?;
-
         let mut buffer = payload[1 + IV_BYTES + TAG_BYTES..].to_vec();
-
         self.cipher
             .decrypt_inout_detached(&nonce, aad, InOutBuf::from(buffer.as_mut_slice()), &tag)
             .ok()?;
@@ -322,7 +303,6 @@ pub(crate) fn prepare_env_vars_for_storage(
 
         if !raw_entry.value.is_empty() {
             let aad = scope.env_aad(name);
-
             encrypted_secrets.insert(
                 name.to_string(),
                 cipher.encrypt_with_aad(&raw_entry.value, aad.as_bytes())?,
@@ -393,7 +373,6 @@ pub(crate) fn redact_env_vars_for_client(
                     redacted: None,
                 };
             }
-
             if !entry.sensitive {
                 return ProviderEnvVar {
                     id: entry.id.clone(),
@@ -455,7 +434,6 @@ impl ResolvedProviderSecrets {
                         unreadable_secret: false,
                     });
                 }
-
                 if !entry.sensitive || !entry.value.is_empty() {
                     return Some(ResolvedEnvVar {
                         name: entry.name.clone(),
@@ -503,7 +481,6 @@ pub(crate) fn resolve_stored_env_vars(
         if !entry.enabled {
             continue;
         }
-
         if entry.unset == Some(true) {
             resolved.push(ResolvedEnvVar {
                 name: entry.name.clone(),
@@ -514,7 +491,6 @@ pub(crate) fn resolve_stored_env_vars(
 
             continue;
         }
-
         if !entry.sensitive || !entry.value.is_empty() {
             resolved.push(ResolvedEnvVar {
                 name: entry.name.clone(),
@@ -525,7 +501,6 @@ pub(crate) fn resolve_stored_env_vars(
 
             continue;
         }
-
         let Some(blob) = encrypted_secrets.get(&entry.name) else {
             continue;
         };
@@ -572,12 +547,10 @@ pub(crate) fn prepare_custom_api_for_storage(
 
     let api_key = if let Some(trimmed_key) = raw.plaintext_key() {
         let aad = scope.env_aad(PROVIDER_CUSTOM_API_KEY_SECRET_NAME);
-
         encrypted_secrets.insert(
             PROVIDER_CUSTOM_API_KEY_SECRET_NAME.to_string(),
             cipher.encrypt_with_aad(trimmed_key, aad.as_bytes())?,
         );
-
         SecretFieldValue::StoredRedacted
     } else if raw.is_redacted()
         && let Some(existing_blob) = existing_secrets.get(PROVIDER_CUSTOM_API_KEY_SECRET_NAME)
@@ -586,7 +559,6 @@ pub(crate) fn prepare_custom_api_for_storage(
             PROVIDER_CUSTOM_API_KEY_SECRET_NAME.to_string(),
             existing_blob.clone(),
         );
-
         SecretFieldValue::StoredRedacted
     } else {
         SecretFieldValue::Unset
@@ -608,15 +580,12 @@ pub(crate) fn redact_custom_api_for_client(
 ) -> Option<ProviderApiConfig> {
     let has_secret = existing_secrets.contains_key(PROVIDER_CUSTOM_API_KEY_SECRET_NAME)
         || api.is_some_and(ProviderApiConfig::is_redacted);
-
     let endpoint = api
         .map(|cfg| cfg.endpoint.trim().to_string())
         .unwrap_or_default();
-
     let protocol = api.and_then(|cfg| cfg.protocol);
 
     let redacted = ProviderApiConfig::redacted(endpoint, has_secret).with_protocol(protocol);
-
     (!redacted.is_empty()).then_some(redacted)
 }
 
@@ -633,14 +602,12 @@ pub(crate) fn resolve_stored_custom_api_key(
     if let Some(trimmed) = cfg.plaintext_key() {
         return Some(trimmed.to_string());
     }
-
     if !cfg.is_redacted() {
         return None;
     }
 
     let blob = encrypted_secrets.get(PROVIDER_CUSTOM_API_KEY_SECRET_NAME)?;
     let aad = scope.env_aad(PROVIDER_CUSTOM_API_KEY_SECRET_NAME);
-
     cipher
         .decrypt_with_aad(blob, aad.as_bytes())
         .map(|val| val.trim().to_string())
@@ -667,13 +634,11 @@ mod tests {
 
         let created = load_or_create_secret_key(&key_path, &TEST_KEYRING).expect("create key");
         let reloaded = load_or_create_secret_key(&key_path, &TEST_KEYRING).expect("reload key");
-
         assert_eq!(created, reloaded);
 
         #[cfg(windows)]
         {
             let on_disk = fs::read(&key_path).expect("read key file");
-
             assert!(on_disk.starts_with(KEY_FILE_MAGIC));
             assert_eq!(on_disk[KEY_FILE_MAGIC.len()], KEY_TAG_WINDOWS_DPAPI);
             assert!(
@@ -689,12 +654,9 @@ mod tests {
         // Legacy 32-byte raw key must return the identical key and upgrade on disk.
         let legacy_path = dir.path().join("legacy.key");
         let legacy_key = [0xABu8; KEY_BYTES];
-
         fs::write(&legacy_path, legacy_key).expect("write legacy key");
-
         let loaded_legacy =
             load_or_create_secret_key(&legacy_path, &TEST_KEYRING).expect("upgrade legacy key");
-
         assert_eq!(loaded_legacy, legacy_key);
 
         #[cfg(windows)]
@@ -708,15 +670,12 @@ mod tests {
     fn corrupted_protected_key_fails_instead_of_silently_regenerating() {
         let dir = tempdir().expect("temp dir");
         let key_path = dir.path().join("broken.key");
-
         let mut bad = Vec::new();
-
         bad.extend_from_slice(KEY_FILE_MAGIC);
         bad.push(KEY_TAG_WINDOWS_DPAPI);
         bad.extend_from_slice(b"corrupted-dpapi-blob");
 
         fs::write(&key_path, bad).expect("write broken key");
-
         assert!(load_or_create_secret_key(&key_path, &TEST_KEYRING).is_err());
     }
 
@@ -725,11 +684,8 @@ mod tests {
         let dir = tempdir().expect("temp dir");
         let key_path = dir.path().join("truncated.key");
         let junk = b"not-a-valid-key";
-
         fs::write(&key_path, junk).expect("write junk");
-
         let err = load_or_create_secret_key(&key_path, &TEST_KEYRING).unwrap_err();
-
         assert!(matches!(err, StorageError::Crypto(_)));
         assert_eq!(fs::read(&key_path).expect("read key"), junk);
     }
@@ -739,11 +695,9 @@ mod tests {
         let cipher = SecretCipher::ephemeral();
         let aad_a = provider_env_aad("claude", "API_KEY");
         let aad_b = provider_env_aad("codex", "API_KEY");
-
         let ciphertext = cipher
             .encrypt_with_aad("sk-secret-123", aad_a.as_bytes())
             .expect("encrypt");
-
         assert_eq!(
             cipher.decrypt_with_aad(&ciphertext, aad_a.as_bytes()),
             Some("sk-secret-123".to_string())
@@ -757,7 +711,6 @@ mod tests {
         let cipher = SecretCipher::ephemeral();
         let scope = SecretScope::Provider("codex-custom");
         let existing = BTreeMap::new();
-
         let mut secrets = BTreeMap::new();
 
         // 1. Initial save encrypts plaintext key and stores redacted flag.
@@ -765,12 +718,10 @@ mod tests {
             "  https://gateway.example/v1  ",
             "sk-initial-key",
         );
-
         let sanitized =
             prepare_custom_api_for_storage(scope, Some(&initial), &existing, &mut secrets, &cipher)
                 .expect("prepare initial")
                 .expect("non-empty api config");
-
         assert_eq!(sanitized.endpoint, "https://gateway.example/v1");
         assert!(sanitized.plaintext_key().is_none());
         assert!(sanitized.is_redacted());
@@ -783,7 +734,6 @@ mod tests {
 
         // 2. Saving endpoint edit with StoredRedacted preserves secret.
         let mut secrets_v2 = BTreeMap::new();
-
         let edited_endpoint = ProviderApiConfig::redacted("https://gateway-2.example/v1", true);
 
         let sanitized_v2 = prepare_custom_api_for_storage(
@@ -806,7 +756,6 @@ mod tests {
 
         // 3. Clearing api_key removes the encrypted secret.
         let mut secrets_v3 = BTreeMap::new();
-
         let cleared_key = ProviderApiConfig::redacted("https://gateway-2.example/v1", false);
 
         let sanitized_v3 = prepare_custom_api_for_storage(
@@ -834,13 +783,10 @@ mod tests {
         let cipher = SecretCipher::ephemeral();
         let scope = SecretScope::Provider("codex-proto");
         let existing = BTreeMap::new();
-
         let mut secrets = BTreeMap::new();
-
         let initial =
             ProviderApiConfig::with_plaintext_key("https://anthropic-proxy.example", "sk-proto-1")
                 .with_protocol(Some(ProviderApiProtocol::Anthropic));
-
         let sanitized =
             prepare_custom_api_for_storage(scope, Some(&initial), &existing, &mut secrets, &cipher)
                 .expect("prepare with protocol")
@@ -851,7 +797,6 @@ mod tests {
 
         let redacted =
             redact_custom_api_for_client(Some(&sanitized), &secrets).expect("redacted config");
-
         assert_eq!(redacted.protocol, Some(ProviderApiProtocol::Anthropic));
         assert_eq!(redacted.endpoint, "https://anthropic-proxy.example");
         assert!(redacted.is_redacted());
@@ -859,19 +804,15 @@ mod tests {
         // Protocol override alone keeps ProviderApiConfig non-empty (for env-var endpoints).
         let proto_only =
             ProviderApiConfig::redacted("", false).with_protocol(Some(ProviderApiProtocol::Gemini));
-
         assert!(!proto_only.is_empty());
-
         let encoded = serde_json::to_string(&proto_only).expect("serialize");
         let decoded: ProviderApiConfig = serde_json::from_str(&encoded).expect("deserialize");
-
         assert_eq!(decoded, proto_only);
 
         // Legacy JSON without `protocol` deserializes with `protocol: None`.
         let legacy: ProviderApiConfig =
             serde_json::from_str(r#"{"endpoint":"https://legacy.example/v1"}"#)
                 .expect("deserialize legacy");
-
         assert_eq!(legacy.protocol, None);
         assert_eq!(legacy.endpoint, "https://legacy.example/v1");
     }
@@ -904,7 +845,6 @@ mod tests {
             &prepared.encrypted_secrets,
             &cipher,
         );
-
         assert_eq!(ok_scope[0].value, "tok-999");
         assert!(!ok_scope[0].unreadable_secret);
 
@@ -914,7 +854,6 @@ mod tests {
             &prepared.encrypted_secrets,
             &cipher,
         );
-
         assert!(wrong_scope[0].unreadable_secret);
     }
 }

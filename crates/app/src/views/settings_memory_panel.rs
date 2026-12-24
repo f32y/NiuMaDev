@@ -107,7 +107,6 @@ impl MemoryDiagnosticsPanel {
 
     pub(crate) fn on_activated(&mut self, cx: &mut Context<Self>) {
         self.active = true;
-
         self.ensure_poll_task(cx);
     }
 
@@ -119,14 +118,12 @@ impl MemoryDiagnosticsPanel {
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         self.sample_gen = self.sample_gen.wrapping_add(1);
-
         let generation = self.sample_gen;
         let workspace_entity = self.workspace.upgrade();
 
         let input = {
             let store = self.store.read(cx);
             let workspace_ref = workspace_entity.as_ref().map(|entity| entity.read(cx));
-
             capture_main_thread_inputs(store, workspace_ref, cx)
         };
 
@@ -141,9 +138,7 @@ impl MemoryDiagnosticsPanel {
                 if this.sample_gen != generation {
                     return;
                 }
-
                 this.snapshot = Some(snapshot);
-
                 cx.notify();
             });
         }));
@@ -163,12 +158,9 @@ impl MemoryDiagnosticsPanel {
                     .update(cx, |this, cx| {
                         if !this.active {
                             this.poll_task = None;
-
                             return false;
                         }
-
                         this.refresh(cx);
-
                         true
                     })
                     .unwrap_or(false);
@@ -184,7 +176,6 @@ impl MemoryDiagnosticsPanel {
         if !self.expanded_keys.remove(&key) {
             self.expanded_keys.insert(key);
         }
-
         cx.notify();
     }
 
@@ -193,7 +184,6 @@ impl MemoryDiagnosticsPanel {
             TabMemoryType::Chat(chat_id) => store.select_chat(chat_id, cx),
             TabMemoryType::Terminal(term_id) => store.select_terminal(term_id, cx),
         });
-
         self.overlays
             .update(cx, |overlays, cx| overlays.dismiss_dialogs(cx));
     }
@@ -203,7 +193,6 @@ impl MemoryDiagnosticsPanel {
             TabMemoryType::Chat(chat_id) => store.hibernate_chat(chat_id, cx),
             TabMemoryType::Terminal(term_id) => store.hibernate_terminal(term_id, cx),
         });
-
         self.refresh(cx);
     }
 
@@ -212,13 +201,11 @@ impl MemoryDiagnosticsPanel {
             TabMemoryType::Chat(chat_id) => store.close_chat_tab(chat_id, cx),
             TabMemoryType::Terminal(term_id) => store.close_terminal_tab(term_id, cx),
         });
-
         self.refresh(cx);
     }
 
     fn render_summary_bar(&self, snapshot: &TabMemorySnapshot, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
-
         let main_rss_text = snapshot
             .main_process_rss_bytes
             .map_or_else(|| "N/A".to_string(), format_mib);
@@ -341,7 +328,6 @@ impl MemoryDiagnosticsPanel {
                 move |this, _event, _window, cx| {
                     if this.filter != filter {
                         this.filter = filter;
-
                         cx.notify();
                     }
                 },
@@ -393,7 +379,6 @@ impl MemoryDiagnosticsPanel {
 
         let sort_col = |id: &'static str, sort: TabMemorySort, label: SharedString, width: f32| {
             let active = self.sort == sort;
-
             let text_color = if active { theme.accent } else { theme.fg_muted };
 
             div()
@@ -415,7 +400,6 @@ impl MemoryDiagnosticsPanel {
                 .on_click(cx.listener(move |this, _event, _window, cx| {
                     if this.sort != sort {
                         this.sort = sort;
-
                         cx.notify();
                     }
                 }))
@@ -1056,7 +1040,6 @@ impl Render for MemoryDiagnosticsPanel {
             );
         } else {
             let row_count = visible_rows.len();
-
             for (idx, row) in visible_rows.into_iter().enumerate() {
                 card = card.child(self.render_tab_row(row, idx, idx + 1 == row_count, cx));
             }

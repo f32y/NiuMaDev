@@ -75,16 +75,12 @@ pub fn collect_unique_terminal_color_schemes<'a>(
     }
 
     let builtin_ids = builtin_scheme_ids();
-
     let mut result = Vec::with_capacity(builtins.len() + custom_schemes.len());
-
     result.extend(builtins.iter());
-
     let mut seen_custom: HashSet<&'a str> = HashSet::with_capacity(custom_schemes.len());
 
     for scheme in custom_schemes {
         let id = scheme.id.as_str();
-
         if !builtin_ids.contains(id) && seen_custom.insert(id) {
             result.push(scheme);
         }
@@ -103,11 +99,9 @@ pub fn list_all_terminal_color_schemes(
         .enumerate()
         .map(|(idx, scheme)| {
             let mut cloned = scheme.clone();
-
             if idx >= builtins_len {
                 cloned.source = TerminalColorSchemeSource::Custom;
             }
-
             cloned
         })
         .collect()
@@ -128,7 +122,6 @@ pub fn find_terminal_color_scheme_by_id(
     if is_follow_app_scheme_id(id) {
         return None;
     }
-
     if let Some(custom) = custom_schemes.iter().find(|scheme| scheme.id == id) {
         return Some(custom.clone());
     }
@@ -148,7 +141,6 @@ pub fn resolve_effective_terminal_color_scheme(
         if is_follow_app_scheme_id(profile_id) {
             return None;
         }
-
         if let Some(profile_match) =
             find_terminal_color_scheme_by_id(Some(profile_id), params.custom_schemes)
         {
@@ -182,7 +174,6 @@ pub fn create_custom_terminal_color_scheme(
     };
 
     let mut scheme = base.clone();
-
     scheme.id = id.into();
     scheme.name = resolved_name;
     scheme.source = TerminalColorSchemeSource::Custom;
@@ -394,14 +385,12 @@ fn parse_ghostty_scheme_text(
         if trimmed.is_empty() {
             continue;
         }
-
         if let Some(comment) = trimmed.strip_prefix('#') {
             if parsed_name.is_none()
                 && let Some((label, value)) = comment.split_once(':')
                 && label.trim().eq_ignore_ascii_case("name")
             {
                 let name = value.trim();
-
                 if !name.is_empty() {
                     parsed_name = Some(name.to_string());
                 }
@@ -409,7 +398,6 @@ fn parse_ghostty_scheme_text(
 
             continue;
         }
-
         let Some((raw_key, raw_value)) = trimmed.split_once('=') else {
             continue;
         };
@@ -428,7 +416,6 @@ fn parse_ghostty_scheme_text(
 
             continue;
         }
-
         let Some(hex) = normalize_hex_color(value) else {
             continue;
         };
@@ -807,7 +794,6 @@ mod tests {
             "custom:my-theme",
             "My Theme",
         );
-
         let custom_slice = [custom.clone()];
 
         // Profile explicit follow-app overrides global dark slot.
@@ -818,7 +804,6 @@ mod tests {
             profile_scheme_id: Some(TERMINAL_COLOR_SCHEME_FOLLOW_APP),
             custom_schemes: &custom_slice,
         });
-
         assert!(resolved.is_none());
 
         // Profile custom scheme beats global slot.
@@ -868,7 +853,6 @@ mod tests {
 
         let imported = parse_terminal_color_scheme_import(wt_raw, None, || {
             seq += 1;
-
             format!("custom:{seq}")
         })
         .expect("import wt json");
@@ -886,11 +870,9 @@ mod tests {
         assert_eq!(imported.schemes[0].appearance, ThemeAppearance::Dark);
 
         let exported = export_terminal_color_scheme_to_json(&imported.schemes[0]);
-
         let roundtrip =
             parse_terminal_color_scheme_import(&exported, None, || "custom:rt".to_string())
                 .expect("roundtrip export");
-
         assert_eq!(
             roundtrip.schemes[0].background,
             imported.schemes[0].background
@@ -898,11 +880,9 @@ mod tests {
         assert_eq!(roundtrip.schemes[0].purple, imported.schemes[0].purple);
 
         let ghostty_raw = "\u{feff}# name: Paper Light\nbackground = #fbfbfd\nforeground = #1c1e26\ncursor-color = #0066cc\npalette = 1=#cc2222\npalette = 12=3366ff\n";
-
         let ghostty =
             parse_terminal_color_scheme_import(ghostty_raw, Some("Fallback"), || "custom:g".into())
                 .expect("import ghostty");
-
         assert_eq!(ghostty.format, TerminalColorSchemeImportFormat::Ghostty);
         assert_eq!(ghostty.schemes[0].name, "Paper Light");
         assert_eq!(ghostty.schemes[0].appearance, ThemeAppearance::Light);
@@ -935,15 +915,12 @@ mod tests {
         let builtins = builtin_terminal_color_schemes();
         let colliding = create_custom_terminal_color_scheme(&builtins[0], &builtins[0].id, "Dup");
         let custom_a = create_custom_terminal_color_scheme(&builtins[0], "custom:a", "Custom A");
-
         let custom_a_dup =
             create_custom_terminal_color_scheme(&builtins[0], "custom:a", "Custom A 2");
-
         let custom_b = create_custom_terminal_color_scheme(&builtins[0], "custom:b", "Custom B");
 
         let custom = [colliding, custom_a, custom_a_dup, custom_b];
         let collected = collect_unique_terminal_color_schemes(&custom);
-
         assert_eq!(collected.len(), builtins.len() + 2);
         assert_eq!(collected[0].id, builtins[0].id);
         assert_eq!(collected[builtins.len()].id, "custom:a");

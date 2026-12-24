@@ -104,7 +104,6 @@ impl UsageSettingsPanel {
     ) -> Self {
         let initial_revs = {
             let state = store.read(cx);
-
             (state.quota_revision(), state.providers_revision())
         };
 
@@ -148,13 +147,10 @@ impl UsageSettingsPanel {
 
     pub(crate) fn on_activated(&mut self, cx: &mut Context<Self>) {
         self.active = true;
-
         self.schedule_countdown_tick(cx);
-
         self.store.update(cx, |store, cx| {
             store.refresh_provider_quotas(None, false, cx);
         });
-
         cx.notify();
     }
 
@@ -166,7 +162,6 @@ impl UsageSettingsPanel {
     fn schedule_countdown_tick(&mut self, cx: &mut Context<Self>) {
         if !self.active {
             self.countdown_task = None;
-
             return;
         }
 
@@ -176,7 +171,6 @@ impl UsageSettingsPanel {
             |this, cx| {
                 if this.active {
                     this.schedule_countdown_tick(cx);
-
                     cx.notify();
                 } else {
                     this.countdown_task = None;
@@ -215,7 +209,6 @@ impl UsageSettingsPanel {
         let quotas_map = state.provider_quotas();
         let refreshing_all = state.is_refreshing_all_quotas();
         let display_mode = state.quota_display_mode();
-
         let mut signed_in_count = 0usize;
         let mut latest_checked_ms = 0u64;
         let mut has_enabled_supported = false;
@@ -236,7 +229,6 @@ impl UsageSettingsPanel {
             if provider.enabled && has_data {
                 signed_in_count += 1;
             }
-
             if let Some(snap) = snapshot {
                 latest_checked_ms = latest_checked_ms.max(snap.checked_at_ms);
             }
@@ -313,7 +305,6 @@ impl UsageSettingsPanel {
                                 } else {
                                     balance.map(|val| {
                                         let formatted = format_credits_balance(val);
-
                                         tr!(
                                             cx,
                                             "quota.extra_credits_balance",
@@ -342,7 +333,6 @@ impl UsageSettingsPanel {
                                 }
                                 (Some(s), None) => {
                                     let s_str = format_currency_amount(*s, currency_code);
-
                                     Some(tr!(
                                         cx,
                                         "quota.extra_usage_spent_only",
@@ -351,7 +341,6 @@ impl UsageSettingsPanel {
                                 }
                                 (None, _) => spent_percent.map(|pct| {
                                     let rounded = pct.round().clamp(0.0, 100.0) as u8;
-
                                     tr!(cx, "quota.used_percent", pct = rounded)
                                 }),
                             },
@@ -410,7 +399,6 @@ impl UsageSettingsPanel {
             has_enabled_supported,
             cards,
         });
-
         self.view_cache = Some(Rc::clone(&built));
 
         built
@@ -468,11 +456,9 @@ impl UsageSettingsPanel {
             && card_data.has_data
         {
             let mut badge = Badge::new(label).tone(UiTone::Neutral).compact();
-
             if card_data.source == Some(ProviderQuotaSource::Live) {
                 badge = badge.leading(Icon::new(IconName::Radio).size(px(10.0)).color(theme.ok));
             }
-
             right_actions = right_actions.child(badge);
         }
 
@@ -495,7 +481,6 @@ impl UsageSettingsPanel {
                 store.refresh_provider_quotas(Some(provider_id_for_refresh.clone()), true, cx);
             });
         });
-
         right_actions = right_actions.child(refresh_btn);
 
         let header = div()
@@ -530,7 +515,6 @@ impl UsageSettingsPanel {
                     .child(identity_col),
             )
             .child(right_actions);
-
         let mut card = Card::new().hairline().padding(16.0).child(header);
 
         if card_data.status == Some(ProviderQuotaStatus::Error)
@@ -679,7 +663,6 @@ impl UsageSettingsPanel {
         cx: &App,
     ) -> AnyElement {
         let theme = cx.theme();
-
         let mut container = div().flex().flex_col().gap(px(14.0));
 
         for group in &card_data.window_groups {
@@ -688,10 +671,8 @@ impl UsageSettingsPanel {
             for cached_win in &group.windows {
                 let window = &cached_win.window;
                 let pace = compute_quota_pace(window, current_ms);
-
                 let reset_duration =
                     format_quota_reset_duration(window.resets_at_ms, current_ms, cx);
-
                 let exact_reset = window
                     .resets_at_ms
                     .and_then(|ms| format_exact_timestamp(ms, current_ms));
@@ -1022,7 +1003,6 @@ impl Render for UsageSettingsPanel {
         let theme = cx.theme();
         let current_ms = now_ms();
         let cache = self.ensure_view_cache(cx);
-
         let last_updated_text = format_exact_timestamp(cache.latest_checked_ms, current_ms)
             .map(|formatted| tr!(cx, "quota.last_updated", time = formatted.as_ref()))
             .unwrap_or_else(|| tr!(cx, "quota.not_checked_yet"));
@@ -1180,40 +1160,31 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         init_test_app(cx);
-
         let dir = TempDir::new().unwrap();
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, cx) = mount_main_view(runtime, cx);
 
         let store = view.read_with(cx, |v, _| v.store.clone());
         let overlays = view.read_with(cx, |v, _| v.overlays.clone());
-
         let panel = cx.update(|_window, app| {
             app.new(|cx| UsageSettingsPanel::new(store.clone(), overlays.clone(), cx))
         });
-
         let first_ptr = panel.update(cx, |p, cx| Rc::as_ptr(&p.ensure_view_cache(cx)));
         let second_ptr = panel.update(cx, |p, cx| Rc::as_ptr(&p.ensure_view_cache(cx)));
-
         assert_eq!(first_ptr, second_ptr);
 
         // Changing display mode bumps quota_revision and rebuilds the view cache.
         store.update(cx, |s, cx| {
             s.set_quota_display_mode(QuotaDisplayMode::Used, cx);
         });
-
         let after_mode = panel.update(cx, |p, cx| p.ensure_view_cache(cx));
-
         assert_ne!(Rc::as_ptr(&after_mode), first_ptr);
         assert_eq!(after_mode.display_mode, QuotaDisplayMode::Used);
 
         // Changing locale rebuilds translated labels even without a store revision bump.
         let before_locale_ptr = Rc::as_ptr(&after_mode);
-
         store.update(cx, |s, cx| s.toggle_locale(cx));
-
         let after_locale_ptr = panel.update(cx, |p, cx| Rc::as_ptr(&p.ensure_view_cache(cx)));
-
         assert_ne!(after_locale_ptr, before_locale_ptr);
     }
 }

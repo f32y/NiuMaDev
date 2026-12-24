@@ -67,7 +67,6 @@ impl ActivityTracker {
         if bytes.iter().any(|&b| b == b'\r' || b == b'\n' || b == 0x03) {
             self.last_submit_at = Some(now);
             self.last_typing_input_at = None;
-
             return;
         }
 
@@ -84,7 +83,6 @@ impl ActivityTracker {
 
     pub fn on_semantic_busy(&mut self) {
         self.semantic_busy = true;
-
         self.sync_busy();
     }
 
@@ -95,7 +93,6 @@ impl ActivityTracker {
         self.output_burst_start = None;
         self.last_output_at = None;
         self.idle_deadline = None;
-
         self.sync_busy();
     }
 
@@ -117,11 +114,9 @@ impl ActivityTracker {
 
         let in_startup_grace = self.last_submit_at.is_none()
             && now.saturating_duration_since(self.created_at) < STARTUP_GRACE;
-
         let in_typing_echo = self
             .last_typing_input_at
             .is_some_and(|at| now.saturating_duration_since(at) <= TYPING_ECHO_WINDOW);
-
         let in_resize_window = self
             .last_resize_at
             .is_some_and(|at| now.saturating_duration_since(at) <= RESIZE_SUPPRESS_WINDOW);
@@ -163,7 +158,6 @@ impl ActivityTracker {
             self.output_busy = false;
             self.output_burst_start = None;
             self.idle_deadline = None;
-
             self.sync_busy();
         }
     }
@@ -175,13 +169,11 @@ impl ActivityTracker {
         self.output_burst_start = None;
         self.last_output_at = None;
         self.idle_deadline = None;
-
         self.sync_busy();
     }
 
     fn sync_busy(&mut self) {
         let next = self.semantic_busy || self.progress_busy || self.output_busy;
-
         if next != self.busy {
             self.busy = next;
             self.pending_change = Some(next);
@@ -196,74 +188,52 @@ mod tests {
     #[test]
     fn deterministic_osc133_and_progress_signals_override_heuristic() {
         let t0 = Instant::now();
-
         let mut tracker = ActivityTracker::new(t0);
-
         tracker.on_semantic_busy();
-
         assert!(tracker.is_busy());
         assert_eq!(tracker.take_busy_change(), Some(true));
-
         tracker.on_semantic_idle();
-
         assert!(!tracker.is_busy());
         assert_eq!(tracker.take_busy_change(), Some(false));
-
         tracker.on_progress(ProgressState::Indeterminate);
-
         assert!(tracker.is_busy());
-
         tracker.on_progress(ProgressState::Remove);
-
         assert!(!tracker.is_busy());
     }
 
     #[test]
     fn heuristic_filters_startup_echo_and_resize_and_expires_after_idle_timeout() {
         let t0 = Instant::now();
-
         let mut tracker = ActivityTracker::new(t0);
 
         // Startup banner within 700ms grace stays idle.
         tracker.on_output(64, false, t0 + Duration::from_millis(100));
         tracker.on_output(64, false, t0 + Duration::from_millis(400));
-
         assert!(!tracker.is_busy());
 
         // Typing echo stays idle.
         let t_type = t0 + Duration::from_millis(900);
-
         tracker.on_input(b"a", t_type);
         tracker.on_output(1, false, t_type + Duration::from_millis(50));
         tracker.on_output(1, false, t_type + Duration::from_millis(200));
-
         assert!(!tracker.is_busy());
 
         // Resize redraw stays idle.
         let t_resize = t0 + Duration::from_millis(1500);
-
         tracker.on_resize(t_resize);
         tracker.on_output(200, false, t_resize + Duration::from_millis(100));
         tracker.on_output(200, false, t_resize + Duration::from_millis(300));
-
         assert!(!tracker.is_busy());
 
         // Sustained output past 180ms marks busy, then returns idle after 1800ms quiet.
         let t_run = t0 + Duration::from_millis(2500);
-
         tracker.on_input(b"\r", t_run);
         tracker.on_output(100, false, t_run + Duration::from_millis(10));
-
         assert!(!tracker.is_busy());
-
         tracker.on_output(100, false, t_run + Duration::from_millis(200));
-
         assert!(tracker.is_busy());
-
         let deadline = tracker.idle_deadline().unwrap();
-
         tracker.on_tick(deadline);
-
         assert!(!tracker.is_busy());
     }
 }

@@ -48,11 +48,8 @@ mod tests {
     #[test]
     fn disabled_compatibility_never_delays_input() {
         let mut compat = PowerShellCompatibility::new(false);
-
         let now = Instant::now();
-
         compat.resized(now);
-
         assert_eq!(compat.input_limit(now), None);
         assert_eq!(compat.deadline(compat.input_limit(now)), None);
     }
@@ -60,26 +57,19 @@ mod tests {
     #[test]
     fn enabled_compatibility_delays_80ms_and_caps_at_250ms() {
         let mut compat = PowerShellCompatibility::new(true);
-
         let t0 = Instant::now();
         let input_limit = compat.input_limit(t0);
-
         compat.resized(t0);
-
         assert_eq!(compat.deadline(input_limit), Some(t0 + RESIZE_INPUT_DELAY));
 
         // Repeated resizes push the 80ms window forward, bounded by the 250ms cap.
         let t_late = t0 + Duration::from_millis(220);
-
         compat.resized(t_late);
-
         assert_eq!(
             compat.deadline(input_limit),
             Some(t0 + MAX_QUEUED_INPUT_DELAY)
         );
-
         compat.clear_resize();
-
         assert_eq!(compat.deadline(input_limit), None);
     }
 }

@@ -34,7 +34,6 @@ const MAX_RAW_INPUT_PREVIEW_CHARS: usize = 4_000;
 
 pub fn parse_version_from_user_agent(user_agent: &str) -> Option<String> {
     let (_, after_slash) = user_agent.split_once('/')?;
-
     let version = after_slash
         .split(|c: char| c.is_whitespace() || c == ')')
         .next()?
@@ -169,7 +168,6 @@ pub fn extract_codex_turn_usage_metrics(token_usage: &Value) -> Option<TurnUsage
     };
 
     let total_output = total.and_then(|entry| json_u64(entry.get("outputTokens")));
-
     let total_reasoning_output =
         total.and_then(|entry| json_u64(entry.get("reasoningOutputTokens")));
 
@@ -220,7 +218,6 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
         "commandExecution" => {
             let raw_command = item.get("command").and_then(Value::as_str).map(str::trim);
             let command = raw_command.filter(|val| !val.is_empty());
-
             let title = format!(
                 "Run {}",
                 truncate_single_line(command.unwrap_or("shell command"), 80)
@@ -238,7 +235,6 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
         }
         "fileChange" => {
             let locations = extract_file_change_locations(item.get("changes"));
-
             let title = locations
                 .first()
                 .map(|loc| format!("Edit {}", loc.path))
@@ -329,7 +325,6 @@ pub fn normalize_codex_item_completed_event(
     match item_type {
         "commandExecution" => {
             let status = map_codex_item_status(item.get("status").and_then(Value::as_str));
-
             let exit_code = item
                 .get("exitCode")
                 .and_then(Value::as_i64)
@@ -476,7 +471,6 @@ fn extract_file_change_locations(changes: Option<&Value>) -> Vec<ToolLocation> {
         .iter()
         .filter_map(|entry| {
             let path = entry.get("path")?.as_str()?.trim();
-
             (!path.is_empty()).then(|| ToolLocation {
                 path: path.to_string(),
                 line: None,
@@ -496,7 +490,6 @@ fn extract_file_change_diffs(changes: Option<&Value>) -> Vec<ToolDiff> {
         let Some(obj) = entry.as_object() else {
             continue;
         };
-
         let Some(path) = obj
             .get("path")
             .and_then(Value::as_str)
@@ -616,7 +609,6 @@ mod tests {
                 }
             ]
         });
-
         let skills = normalize_codex_skills(&response);
 
         assert_eq!(skills.len(), 2);
@@ -667,7 +659,6 @@ mod tests {
             references: Vec::new(),
             title_prompt: None,
         };
-
         let inline_inputs = map_prompt_to_codex_inputs(&inline_submission, &skills);
 
         assert_eq!(inline_inputs.len(), 3);
@@ -686,9 +677,7 @@ mod tests {
             references: Vec::new(),
             title_prompt: None,
         };
-
         let slash_inputs = map_prompt_to_codex_inputs(&slash_submission, &skills);
-
         assert_eq!(slash_inputs.len(), 2);
         assert_eq!(slash_inputs[0]["text"], "  $review-pr focus on auth");
         assert_eq!(slash_inputs[1]["type"], "skill");
@@ -719,7 +708,6 @@ mod tests {
                 "child-2": { "status": "pendingInit", "agentRole": "Explorer" }
             }
         });
-
         let deltas =
             normalize_codex_collab_subagent_deltas(started.as_object().unwrap(), false, None);
 
@@ -744,10 +732,8 @@ mod tests {
             "tool": "closeAgent",
             "receiverThreadIds": ["child-1"]
         });
-
         let close_deltas =
             normalize_codex_collab_subagent_deltas(closed.as_object().unwrap(), true, None);
-
         assert_eq!(close_deltas.len(), 1);
         assert_eq!(close_deltas[0].status, Some(SubagentStatus::Stopped));
         assert_eq!(close_deltas[0].can_stop, Some(false));
@@ -762,7 +748,6 @@ mod tests {
                 }
             }
         }));
-
         assert_eq!(parent.as_deref(), Some("main-thread-1"));
 
         let history = normalize_codex_thread_read_history(
@@ -815,9 +800,7 @@ mod tests {
             current_effort: Some("max".to_string()),
             allow_bypass_permissions: true,
         };
-
         let opts = build_codex_config_options(&snapshot);
-
         let model_opt = opts
             .iter()
             .find(|opt| opt.id == "model")
@@ -832,7 +815,6 @@ mod tests {
             .iter()
             .find(|opt| opt.id == "thought_level")
             .expect("effort option emitted when current_effort is set");
-
         assert_eq!(effort_opt.current_value, "max");
     }
 
@@ -858,23 +840,19 @@ mod tests {
                 "reasoningOutputTokens": 4_000
             }
         });
-
         let usage = extract_codex_context_usage(&payload).expect("codex usage");
 
         assert_eq!(usage.used_tokens, 18_500);
         assert_eq!(usage.window_tokens, 258_400);
 
         let current = usage.current.expect("current breakdown");
-
         assert_eq!(current.total_tokens, 18_500);
         assert_eq!(current.input_tokens, Some(16_000));
         assert_eq!(current.cache_read_input_tokens, Some(12_000));
         assert_eq!(current.cache_write_input_tokens, Some(1_000));
         assert_eq!(current.output_tokens, Some(2_500));
         assert_eq!(current.reasoning_output_tokens, Some(900));
-
         let cumulative = usage.cumulative.expect("thread cumulative");
-
         assert_eq!(cumulative.scope, ContextUsageScope::Thread);
         assert_eq!(cumulative.breakdown.total_tokens, 92_000);
         assert_eq!(cumulative.breakdown.reasoning_output_tokens, Some(4_000));
@@ -882,10 +860,8 @@ mod tests {
         let no_window = serde_json::json!({
             "last": { "totalTokens": 5_000 }
         });
-
         let usage_no_window =
             extract_codex_context_usage(&no_window).expect("usage without window");
-
         assert_eq!(usage_no_window.window_tokens, 0);
         assert_eq!(usage_no_window.max_tokens(), None);
         assert_eq!(usage_no_window.used_percent(), None);

@@ -96,7 +96,6 @@ impl PlatformWebViewBackend for MacWebViewBackend {
             let pool_alloc: Allocated<AnyObject> = msg_send![pool_cls, alloc];
             let process_pool: Retained<AnyObject> = msg_send![pool_alloc, init];
             let data_store: Retained<AnyObject> = msg_send![store_cls, nonPersistentDataStore];
-
             (process_pool, data_store)
         };
 
@@ -163,11 +162,9 @@ impl MacWebKitRuntime {
         let config_cls = AnyClass::get(c"WKWebViewConfiguration").ok_or_else(|| {
             WebViewCreateError::Failed(SharedString::from("WKWebViewConfiguration unavailable."))
         })?;
-
         let webview_cls = custom_wk_webview_class().ok_or_else(|| {
             WebViewCreateError::Failed(SharedString::from("WKWebView class unavailable."))
         })?;
-
         let scheme_handler = create_scheme_handler(Rc::clone(&params.documents));
         let nav_delegate = create_nav_delegate(params.render_id.clone());
         let bridge_handler = create_bridge_handler(params.bridge_tx);
@@ -180,7 +177,6 @@ impl MacWebKitRuntime {
             if let Some(pool) = &self.process_pool {
                 let _: () = msg_send![&*configuration, setProcessPool: &**pool];
             }
-
             if let Some(store) = &self.data_store {
                 let _: () = msg_send![&*configuration, setWebsiteDataStore: &**store];
             }
@@ -210,9 +206,7 @@ impl MacWebKitRuntime {
                 initWithFrame: zero_rect,
                 configuration: &*configuration
             ];
-
             set_allow_scroll_ivar(&web_view, params.allow_internal_scroll);
-
             let _: () = msg_send![&*web_view, setNavigationDelegate: &*nav_delegate];
             let _: () = msg_send![&*web_view, setUIDelegate: &*nav_delegate];
 
@@ -220,7 +214,6 @@ impl MacWebKitRuntime {
             let no_bg: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: false];
             let key = ns_string_from_str("drawsBackground");
             let _: () = msg_send![&*web_view, setValue: &*no_bg, forKey: &*key];
-
             load_url(&web_view, &params.initial_url);
 
             web_view
@@ -229,7 +222,6 @@ impl MacWebKitRuntime {
         // SAFETY: `web_view` is a live `WKWebView` (`NSView` subclass) not in any view hierarchy.
         let native_view = unsafe { NativeView::new(NonNull::from(&*web_view).cast(), window, cx) }
             .map_err(|err| WebViewCreateError::Failed(SharedString::from(err.to_string())))?;
-
         native_view.set_background(params.background, cx);
 
         Ok(MacWebViewInstance {
@@ -274,7 +266,6 @@ impl PlatformWebViewInstance for MacWebViewInstance {
             // matches ObjC's `@?` block encoding verified by `objc2` in debug builds.
             unsafe {
                 let js = ns_string_from_str(script);
-
                 let _: () = msg_send![
                     &**web_view,
                     evaluateJavaScript: &*js,
@@ -288,7 +279,6 @@ impl PlatformWebViewInstance for MacWebViewInstance {
         if let Some(nav_delegate) = &self.nav_delegate {
             reset_nav_delegate_initial_load(nav_delegate);
         }
-
         if let Some(web_view) = &self.web_view {
             // SAFETY: Runs on the main thread against a live `WKWebView`.
             unsafe { load_url(web_view, url) };
@@ -311,12 +301,10 @@ impl PlatformWebViewInstance for MacWebViewInstance {
 
                     if !ucc.is_null() {
                         let handler_name = ns_string_from_str(BRIDGE_HANDLER_NAME);
-
                         let _: () = msg_send![
                             ucc,
                             removeScriptMessageHandlerForName: &*handler_name
                         ];
-
                         let _: () = msg_send![ucc, removeAllUserScripts];
                     }
                 }
@@ -332,7 +320,6 @@ impl PlatformWebViewInstance for MacWebViewInstance {
         if let Some(handler) = self.scheme_handler.take() {
             unsafe { drop_boxed_ivar::<Rc<HtmlDocumentRegistry>>(&handler, DOCS_IVAR) };
         }
-
         if let Some(delegate) = self.nav_delegate.take() {
             unsafe { drop_boxed_ivar::<NavGuardState>(&delegate, NAV_STATE_IVAR) };
         }
@@ -441,7 +428,6 @@ fn custom_wk_webview_class() -> Option<&'static AnyClass> {
         }
 
         let mut builder = ClassBuilder::new(name, super_cls)?;
-
         builder.add_ivar::<u8>(ALLOW_SCROLL_IVAR);
 
         extern "C" fn scroll_wheel(this: &AnyObject, _: Sel, event: *mut AnyObject) {
@@ -457,7 +443,6 @@ fn custom_wk_webview_class() -> Option<&'static AnyClass> {
                     }
                 } else {
                     let next: *mut AnyObject = msg_send![this, nextResponder];
-
                     if !next.is_null() {
                         let _: () = msg_send![next, scrollWheel: event];
                     }
@@ -505,11 +490,9 @@ unsafe fn str_from_ns_string(ns: *mut AnyObject) -> Option<String> {
 
     unsafe {
         let ptr: *const c_char = msg_send![ns, UTF8String];
-
         if ptr.is_null() {
             return None;
         }
-
         Some(CStr::from_ptr(ptr).to_string_lossy().into_owned())
     }
 }
@@ -533,9 +516,7 @@ unsafe fn drop_boxed_ivar<T>(obj: &AnyObject, name: &CStr) {
         unsafe {
             let ptr_slot = ivar.load_ptr::<*mut c_void>(obj);
             let raw = ptr_slot.read();
-
             ptr_slot.write(ptr::null_mut());
-
             if !raw.is_null() {
                 drop(Box::from_raw(raw.cast::<T>()));
             }
@@ -561,7 +542,6 @@ fn create_scheme_handler(documents: Rc<HtmlDocumentRegistry>) -> Retained<AnyObj
 
         let mut builder =
             ClassBuilder::new(name, class!(NSObject)).expect("register NmdHtmlSchemeHandler");
-
         builder.add_ivar::<*mut c_void>(DOCS_IVAR);
 
         extern "C" fn start_task(
@@ -573,7 +553,6 @@ fn create_scheme_handler(documents: Rc<HtmlDocumentRegistry>) -> Retained<AnyObj
             if task.is_null() {
                 return;
             }
-
             let Some(ivar) = this.class().instance_variable(DOCS_IVAR) else {
                 return;
             };
@@ -628,7 +607,6 @@ fn create_scheme_handler(documents: Rc<HtmlDocumentRegistry>) -> Retained<AnyObj
 
                 let Some(response) = response else {
                     let _: () = msg_send![task, didFinish];
-
                     return;
                 };
 
@@ -640,7 +618,6 @@ fn create_scheme_handler(documents: Rc<HtmlDocumentRegistry>) -> Retained<AnyObj
                         dataWithBytes: body_slice.as_ptr().cast::<c_void>(),
                         length: body_slice.len()
                     ];
-
                     let _: () = msg_send![task, didReceiveData: &*data];
                 }
 
@@ -660,7 +637,6 @@ fn create_scheme_handler(documents: Rc<HtmlDocumentRegistry>) -> Retained<AnyObj
         extern "C" fn dealloc_handler(this: &AnyObject, _: Sel) {
             unsafe {
                 drop_boxed_ivar::<Rc<HtmlDocumentRegistry>>(this, DOCS_IVAR);
-
                 let _: () = msg_send![super(this, class!(NSObject)), dealloc];
             }
         }
@@ -670,12 +646,10 @@ fn create_scheme_handler(documents: Rc<HtmlDocumentRegistry>) -> Retained<AnyObj
                 sel!(webView:startURLSchemeTask:),
                 start_task as extern "C" fn(_, Sel, *mut AnyObject, *mut AnyObject),
             );
-
             builder.add_method(
                 sel!(webView:stopURLSchemeTask:),
                 stop_task as extern "C" fn(_, Sel, *mut AnyObject, *mut AnyObject),
             );
-
             builder.add_method(sel!(dealloc), dealloc_handler as extern "C" fn(_, Sel));
         }
 
@@ -718,7 +692,6 @@ fn create_nav_delegate(expected_render_id: HtmlRenderId) -> Retained<AnyObject> 
 
         let mut builder =
             ClassBuilder::new(name, class!(NSObject)).expect("register NmdHtmlNavDelegate");
-
         builder.add_ivar::<*mut c_void>(NAV_STATE_IVAR);
 
         extern "C" fn decide_policy(
@@ -754,7 +727,6 @@ fn create_nav_delegate(expected_render_id: HtmlRenderId) -> Retained<AnyObject> 
                                 if initial_pending {
                                     state.initial_load_pending.store(false, Ordering::Release);
                                 }
-
                                 allow = true;
                             }
                         }
@@ -772,7 +744,6 @@ fn create_nav_delegate(expected_render_id: HtmlRenderId) -> Retained<AnyObject> 
                 // SAFETY: WebKit passes a valid Objective-C block with `void (^)(NSInteger)`.
                 unsafe {
                     let block = &*(decision_handler.0 as *const ObjCBlockPolicy);
-
                     (block.invoke)(decision_handler.0, policy);
                 }
             }
@@ -792,7 +763,6 @@ fn create_nav_delegate(expected_render_id: HtmlRenderId) -> Retained<AnyObject> 
         extern "C" fn dealloc_delegate(this: &AnyObject, _: Sel) {
             unsafe {
                 drop_boxed_ivar::<NavGuardState>(this, NAV_STATE_IVAR);
-
                 let _: () = msg_send![super(this, class!(NSObject)), dealloc];
             }
         }
@@ -844,10 +814,8 @@ fn reset_nav_delegate_initial_load(delegate: &AnyObject) {
     if let Some(ivar) = delegate.class().instance_variable(NAV_STATE_IVAR) {
         unsafe {
             let raw = *ivar.load::<*mut c_void>(delegate);
-
             if !raw.is_null() {
                 let state = &*raw.cast::<NavGuardState>();
-
                 state.initial_load_pending.store(true, Ordering::Release);
             }
         }
@@ -872,7 +840,6 @@ fn create_bridge_handler(sender: mpsc::UnboundedSender<String>) -> Retained<AnyO
 
         let mut builder =
             ClassBuilder::new(name, class!(NSObject)).expect("register NmdHtmlBridgeHandler");
-
         builder.add_ivar::<*mut c_void>(BRIDGE_SENDER_IVAR);
 
         extern "C" fn did_receive_message(
@@ -884,7 +851,6 @@ fn create_bridge_handler(sender: mpsc::UnboundedSender<String>) -> Retained<AnyO
             if message.is_null() {
                 return;
             }
-
             let Some(ivar) = this.class().instance_variable(BRIDGE_SENDER_IVAR) else {
                 return;
             };
@@ -908,7 +874,6 @@ fn create_bridge_handler(sender: mpsc::UnboundedSender<String>) -> Retained<AnyO
                 if !is_str.as_bool() {
                     return;
                 }
-
                 let Some(json_str) = str_from_ns_string(body) else {
                     return;
                 };
@@ -920,7 +885,6 @@ fn create_bridge_handler(sender: mpsc::UnboundedSender<String>) -> Retained<AnyO
         extern "C" fn dealloc_bridge(this: &AnyObject, _: Sel) {
             unsafe {
                 drop_boxed_ivar::<mpsc::UnboundedSender<String>>(this, BRIDGE_SENDER_IVAR);
-
                 let _: () = msg_send![super(this, class!(NSObject)), dealloc];
             }
         }
@@ -930,7 +894,6 @@ fn create_bridge_handler(sender: mpsc::UnboundedSender<String>) -> Retained<AnyO
                 sel!(userContentController:didReceiveScriptMessage:),
                 did_receive_message as extern "C" fn(_, Sel, *mut AnyObject, *mut AnyObject),
             );
-
             builder.add_method(sel!(dealloc), dealloc_bridge as extern "C" fn(_, Sel));
         }
 

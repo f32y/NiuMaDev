@@ -28,7 +28,6 @@ impl Drop for LocalAllocGuard {
                 if self.zeroize && self.len > 0 {
                     ptr::write_bytes(self.ptr, 0, self.len);
                 }
-
                 LocalFree(self.ptr.cast());
             }
         }
@@ -68,12 +67,10 @@ pub(crate) fn protect(key: &[u8; SECRET_KEY_BYTES]) -> Result<Vec<u8>, String> {
         cb_data: key.len() as u32,
         pb_data: key.as_ptr().cast_mut(),
     };
-
     let entropy = DataBlob {
         cb_data: DPAPI_ENTROPY.len() as u32,
         pb_data: DPAPI_ENTROPY.as_ptr().cast_mut(),
     };
-
     let mut output = DataBlob {
         cb_data: 0,
         pb_data: ptr::null_mut(),
@@ -106,7 +103,6 @@ pub(crate) fn protect(key: &[u8; SECRET_KEY_BYTES]) -> Result<Vec<u8>, String> {
 
     // SAFETY: `output.pb_data` is valid for `len` initialized bytes until `_guard` drops.
     let bytes = unsafe { slice::from_raw_parts(output.pb_data, len) };
-
     Ok(bytes.to_vec())
 }
 
@@ -125,7 +121,6 @@ pub(crate) fn unprotect(blob: &[u8]) -> Result<[u8; SECRET_KEY_BYTES], String> {
         cb_data: DPAPI_ENTROPY.len() as u32,
         pb_data: DPAPI_ENTROPY.as_ptr().cast_mut(),
     };
-
     let mut output = DataBlob {
         cb_data: 0,
         pb_data: ptr::null_mut(),
@@ -164,9 +159,7 @@ pub(crate) fn unprotect(blob: &[u8]) -> Result<[u8; SECRET_KEY_BYTES], String> {
 
     // SAFETY: `output.pb_data` is valid for `SECRET_KEY_BYTES` bytes until `_guard` zeroizes and frees it.
     let bytes = unsafe { slice::from_raw_parts(output.pb_data, SECRET_KEY_BYTES) };
-
     let mut key = [0u8; SECRET_KEY_BYTES];
-
     key.copy_from_slice(bytes);
 
     Ok(key)

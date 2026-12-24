@@ -46,7 +46,6 @@ pub(crate) fn register_png_decoder() {
 
     REGISTERED.call_once(|| unsafe {
         let cb: VtSysDecodePngFn = Some(decode_png_cb);
-
         let _ = ghostty_sys_set(
             VtSysOption::DECODE_PNG,
             cb.map_or(ptr::null(), |f| f as *const c_void),
@@ -140,9 +139,7 @@ unsafe extern "C" fn title_changed_cb(_terminal: VtTerminal, userdata: *mut c_vo
         if userdata.is_null() {
             return;
         }
-
         let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
-
         cb.title_changed = true;
     }));
 }
@@ -152,9 +149,7 @@ unsafe extern "C" fn pwd_changed_cb(_terminal: VtTerminal, userdata: *mut c_void
         if userdata.is_null() {
             return;
         }
-
         let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
-
         cb.pwd_changed = true;
     }));
 }
@@ -169,9 +164,7 @@ unsafe extern "C" fn write_pty_cb(
         if userdata.is_null() || data.is_null() || len == 0 {
             return;
         }
-
         let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
-
         cb.pty_writes
             .extend_from_slice(unsafe { slice::from_raw_parts(data, len) });
     }));
@@ -182,9 +175,7 @@ unsafe extern "C" fn bell_cb(_terminal: VtTerminal, userdata: *mut c_void) {
         if userdata.is_null() {
             return;
         }
-
         let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
-
         cb.bell_count = cb.bell_count.saturating_add(1);
     }));
 }
@@ -213,9 +204,7 @@ unsafe extern "C" fn progress_report_cb(
         let progress = u8::try_from(report.progress)
             .ok()
             .map(|value| value.min(100));
-
         let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
-
         cb.progress_active = state != ProgressState::Remove;
         cb.progress = Some(ProgressReport { state, progress });
     }));
@@ -232,7 +221,6 @@ unsafe extern "C" fn desktop_notification_cb(
         }
 
         let notification = unsafe { &*notification };
-
         let text = |value: &VtString| {
             unsafe { vt_string_bytes(value) }
                 .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
@@ -244,7 +232,6 @@ unsafe extern "C" fn desktop_notification_cb(
         };
 
         let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
-
         cb.notifications.push((title, body));
     }));
 }
@@ -269,9 +256,7 @@ unsafe extern "C" fn clipboard_write_cb(
 
         if let Some(reply_fn) = write_ref.reply {
             let mut reply = vt_sized!(VtClipboardWriteReply);
-
             reply.result = result;
-
             unsafe { reply_fn(write, &reply) };
         }
     }));
@@ -291,10 +276,8 @@ fn handle_clipboard_write(
 
     if write.contents_len == 0 {
         cb.clipboard_writes.push((ty, String::new()));
-
         return VtClipboardWriteResult::SUCCESS;
     }
-
     if write.contents.is_null() {
         return VtClipboardWriteResult::INVALID_DATA;
     }
@@ -305,15 +288,12 @@ fn handle_clipboard_write(
         let Some(mime) = (unsafe { vt_string_bytes(&content.mime) }) else {
             return VtClipboardWriteResult::INVALID_DATA;
         };
-
         if mime != b"text/plain" && !mime.starts_with(b"text/plain;") {
             continue;
         }
-
         let Some(data) = (unsafe { vt_string_bytes(&content.data) }) else {
             return VtClipboardWriteResult::INVALID_DATA;
         };
-
         let Ok(text) = str::from_utf8(data) else {
             return VtClipboardWriteResult::INVALID_DATA;
         };
@@ -330,7 +310,6 @@ unsafe fn vt_string_bytes(value: &VtString) -> Option<&[u8]> {
     if value.len == 0 {
         return Some(&[]);
     }
-
     if value.ptr.is_null() {
         return None;
     }
@@ -359,7 +338,6 @@ unsafe extern "C" fn decode_png_cb(
 
         let (width, height) = (img.width(), img.height());
         let rgba = img.into_raw();
-
         let buf = unsafe { ghostty_alloc(allocator, rgba.len()) };
 
         if buf.is_null() {

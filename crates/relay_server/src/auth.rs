@@ -35,7 +35,6 @@ impl AccessKeysTable {
     pub fn from_json_str(raw: &str) -> Result<Self, String> {
         let parsed: HashMap<String, String> =
             serde_json::from_str(raw).map_err(|err| format!("invalid ACCESS_KEYS JSON: {err}"))?;
-
         let mut normalized = HashMap::with_capacity(parsed.len());
 
         for (user, hash_hex) in parsed {
@@ -96,7 +95,6 @@ impl AccessKeysTable {
         }
 
         let presented_hash = sha256_hex(presented.as_bytes());
-
         let mut matched_user: Option<String> = None;
 
         for (user, expected_hex) in &self.entries {
@@ -133,9 +131,7 @@ pub fn derive_ticket_key(ticket_secret: Option<&str>, access_keys: &AccessKeysTa
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| access_keys.raw_json());
-
     let mut hasher = Sha256::new();
-
     hasher.update(b"nmd-relay-ticket-v3:");
     hasher.update(material.as_bytes());
 
@@ -144,12 +140,10 @@ pub fn derive_ticket_key(ticket_secret: Option<&str>, access_keys: &AccessKeysTa
 
 pub fn mint_relay_ticket(user: &str, key: &[u8; 32]) -> IssuedTicket {
     let expires_at_ms = now_ms().saturating_add(TICKET_TTL_MS);
-
     let payload = TicketPayload {
         u: user.to_string(),
         exp: expires_at_ms,
     };
-
     let payload_json = serde_json::to_vec(&payload).expect("ticket payload serialization");
     let payload_b64 = URL_SAFE_NO_PAD.encode(&payload_json);
     let sig = hmac_sha256(key, payload_b64.as_bytes());
@@ -190,7 +184,6 @@ pub fn verify_relay_ticket(
     if parsed.exp <= now_ms() {
         return None;
     }
-
     if !access_keys.contains_user(&parsed.u) {
         return None;
     }
@@ -211,7 +204,6 @@ pub fn authenticate_client_socket(
     }
 
     let proto_header = headers.get("sec-websocket-protocol")?.to_str().ok()?;
-
     let mut has_v3 = false;
     let mut ticket_value: Option<&str> = None;
 
@@ -232,7 +224,6 @@ pub fn authenticate_client_socket(
     }
 
     let user = verify_relay_ticket(ticket_value?, ticket_key, access_keys)?;
-
     Some(ClientSocketAuth {
         user,
         subprotocol: Some(WS_SUBPROTOCOL_V3),
@@ -295,12 +286,10 @@ impl CorsPolicy {
             ACCESS_CONTROL_ALLOW_METHODS,
             HeaderValue::from_static("GET, POST, OPTIONS"),
         );
-
         out.insert(
             ACCESS_CONTROL_ALLOW_HEADERS,
             HeaderValue::from_static("Authorization, Content-Type"),
         );
-
         out.insert(ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("86400"));
 
         out
@@ -317,7 +306,6 @@ pub fn extract_client_ip(
     if !trusted_proxies.contains(&peer_ip) {
         return peer_ip;
     }
-
     if let Some(real_ip) = headers
         .get("x-real-ip")
         .and_then(|v| v.to_str().ok())
@@ -325,7 +313,6 @@ pub fn extract_client_ip(
     {
         return real_ip;
     }
-
     if let Some(forwarded) = headers
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok())
@@ -376,7 +363,6 @@ impl RateStore {
         let _ = self.prune_bucket(ip, now);
 
         let is_new = !self.buckets.contains_key(&ip);
-
         self.buckets.entry(ip).or_default().push_back(now);
 
         if is_new {
@@ -386,7 +372,6 @@ impl RateStore {
                 let Some(oldest) = self.order.pop_front() else {
                     break;
                 };
-
                 self.buckets.remove(&oldest);
             }
         }
@@ -396,9 +381,7 @@ impl RateStore {
         if self.is_limited(ip, limit) {
             return false;
         }
-
         self.record(ip);
-
         true
     }
 }
@@ -427,7 +410,6 @@ impl RateLimiter {
 
 pub fn sha256_hex(data: &[u8]) -> String {
     let digest = Sha256::digest(data);
-
     hex::encode(digest)
 }
 
@@ -439,7 +421,6 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
 
     if key.len() > BLOCK_LEN {
         let digest = Sha256::digest(key);
-
         key_block[..32].copy_from_slice(&digest);
     } else {
         key_block[..key.len()].copy_from_slice(key);
@@ -454,14 +435,10 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     }
 
     let mut inner = Sha256::new();
-
     inner.update(ipad);
     inner.update(data);
-
     let inner_digest = inner.finalize();
-
     let mut outer = Sha256::new();
-
     outer.update(opad);
     outer.update(inner_digest);
 
@@ -497,7 +474,6 @@ mod tests {
         let key = [0x0bu8; 20];
         let data = b"Hi There";
         let mac = hmac_sha256(&key, data);
-
         assert_eq!(
             hex::encode(mac),
             "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
@@ -512,14 +488,11 @@ mod tests {
         let ticket_key = derive_ticket_key(None, &table);
 
         let issued = mint_relay_ticket("alice", &ticket_key);
-
         assert_eq!(
             verify_relay_ticket(&issued.ticket, &ticket_key, &table).as_deref(),
             Some("alice")
         );
-
         let empty_table = AccessKeysTable::from_json_str("{}").unwrap();
-
         assert_eq!(
             verify_relay_ticket(&issued.ticket, &ticket_key, &empty_table),
             None
@@ -529,20 +502,15 @@ mod tests {
     #[test]
     fn trusted_proxy_controls_real_ip_extraction() {
         let peer: SocketAddr = "127.0.0.1:40000".parse().unwrap();
-
         let mut headers = HeaderMap::new();
-
         headers.insert("x-real-ip", HeaderValue::from_static("203.0.113.10"));
-
         let trusted = vec!["127.0.0.1".parse().unwrap()];
-
         assert_eq!(
             extract_client_ip(peer, &headers, &trusted),
             "203.0.113.10".parse::<IpAddr>().unwrap()
         );
 
         let untrusted_peer: SocketAddr = "198.51.100.2:40000".parse().unwrap();
-
         assert_eq!(
             extract_client_ip(untrusted_peer, &headers, &trusted),
             "198.51.100.2".parse::<IpAddr>().unwrap()

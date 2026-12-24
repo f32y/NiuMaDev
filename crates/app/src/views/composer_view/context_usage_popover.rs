@@ -39,7 +39,6 @@ const DANGER_THRESHOLD: f32 = 0.85;
 /// with `POPOVER_VIEWPORT_MARGIN_PX` top/bottom margin and the card's 1px top/bottom borders.
 fn popover_max_content_height(viewport_height: Pixels) -> Pixels {
     let vertical_chrome = px(POPOVER_VIEWPORT_MARGIN_PX * 2.0 + POPOVER_BORDER_TOTAL_PX);
-
     (viewport_height - vertical_chrome).max(px(POPOVER_MIN_HEIGHT_PX))
 }
 
@@ -74,7 +73,6 @@ struct TriggerVisualFingerprint {
 impl TriggerVisualFingerprint {
     fn from_usage(usage: Option<ContextUsage>) -> Self {
         let visible = is_context_usage_visible(usage);
-
         let ratio_per_mille = usage
             .and_then(ContextUsage::used_ratio)
             .map(|r| (r * 1000.0).round() as u16)
@@ -155,7 +153,6 @@ impl ContextUsagePopover {
             self.cancel_timers();
             self.popover_presence.close_immediately(cx);
         }
-
         if !data_changed {
             return;
         }
@@ -163,17 +160,14 @@ impl ContextUsagePopover {
         self.usage = usage;
         self.composition = composition;
         self.session_stats = session_stats;
-
         let next_visual = TriggerVisualFingerprint::from_usage(self.usage);
         let visual_changed = next_visual != self.last_trigger_visual;
-
         self.last_trigger_visual = next_visual;
 
         if !next_visual.visible {
             self.cancel_timers();
             self.popover_presence.close_immediately(cx);
         }
-
         if visual_changed || self.popover_presence.is_mounted() {
             cx.notify();
         }
@@ -201,10 +195,8 @@ impl ContextUsagePopover {
 
         self.open_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(HOVER_OPEN_DELAY).await;
-
             let _ = this.update(cx, |this, cx| {
                 this.open_task = None;
-
                 this.open_popover_now(cx);
             });
         }));
@@ -216,14 +208,11 @@ impl ContextUsagePopover {
         if !self.is_visible() {
             return;
         }
-
         let Some(bounds) = self.trigger_bounds.get() else {
             return;
         };
-
         if !self.popover_presence.is_open() {
             self.popover_presence.open(bounds, cx);
-
             cx.notify();
         }
     }
@@ -238,10 +227,8 @@ impl ContextUsagePopover {
 
         self.close_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(HOVER_CLOSE_DELAY).await;
-
             let _ = this.update(cx, |this, cx| {
                 this.close_task = None;
-
                 this.close_popover(cx);
             });
         }));
@@ -364,7 +351,6 @@ impl ContextUsagePopover {
         let session_stats = self.session_stats.filter(|stats| stats.steps > 0);
         let cumulative = usage.cumulative;
         let max_content_height = popover_max_content_height(window.viewport_size().height);
-
         let mut content = ScrollArea::keyed("composer-context-usage-popover-body")
             .debug_selector(|| "composer-context-usage-popover-body".to_string())
             .max_h(max_content_height)
@@ -513,7 +499,6 @@ impl Render for ContextUsagePopover {
             }))
             .child(bounds_probe)
             .child(ContextUsageRing::new(ratio).size(18.0));
-
         let mut container = div().flex().items_center().flex_shrink_0().child(trigger);
 
         if let Some((&bounds, is_open)) = self.popover_presence.current() {
@@ -577,7 +562,6 @@ pub(super) fn build_context_segment_rows(
             deferred: segment.deferred,
         })
         .collect();
-
     rows.sort_by_key(|row| Reverse(row.tokens));
 
     rows
@@ -811,7 +795,6 @@ mod tests {
             raw_max_tokens: None,
             auto_compact_threshold: None,
         };
-
         let rows = build_context_segment_rows(&comp, None);
 
         assert_eq!(rows.len(), 3);
@@ -848,15 +831,11 @@ mod tests {
         use crate::views::test_support::init_test_app;
 
         init_test_app(cx);
-
         let viewport_height = 420.0;
-
         let window = cx.open_window(size(px(600.0), px(viewport_height)), |_window, cx| {
             ContextUsagePopover::new(cx)
         });
-
         let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-
         let popover = window.root(&mut visual_cx).expect("popover root");
 
         let usage = ContextUsage {
@@ -928,21 +907,16 @@ mod tests {
         popover.update(&mut visual_cx, |p, cx| {
             p.sync(Some(usage), Some(composition), Some(stats), false, cx);
         });
-
         visual_cx.run_until_parked();
-
         let trigger_bounds = Bounds::new(point(px(550.0), px(380.0)), size(px(24.0), px(24.0)));
-
         popover.update(&mut visual_cx, |p, cx| {
             p.open_popover_for_test(trigger_bounds, cx);
         });
-
         visual_cx.run_until_parked();
 
         let popover_bounds = visual_cx
             .debug_bounds("composer-context-usage-popover")
             .expect("compact viewport popover bounds");
-
         let max_expected = viewport_height - POPOVER_VIEWPORT_MARGIN_PX * 2.0;
 
         assert!(

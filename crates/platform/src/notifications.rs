@@ -76,9 +76,7 @@ static ACTIVATION_SLOT: Mutex<Option<UnboundedSender<NotificationActivation>>> =
 /// Registers the latest subscriber for OS notification click activations.
 pub fn subscribe_notification_activations() -> NotificationActivationReceiver {
     let (sender, rx) = unbounded_channel();
-
     *ACTIVATION_SLOT.lock() = Some(sender);
-
     NotificationActivationReceiver { rx }
 }
 
@@ -98,7 +96,6 @@ pub fn emit_notification_activation(activation_id: Option<String>) {
 /// Registers the process notification identity before any GUI window is created.
 pub fn init_os_notifications(identity: NotificationIdentity) {
     let _ = NOTIFICATION_IDENTITY.set(identity);
-
     #[cfg(windows)]
     windows_notifications::init_process_aumid();
 }
@@ -118,10 +115,8 @@ pub fn ensure_os_notification_identity() {
 pub fn deliver_os_notification(notification: OsNotification) {
     #[cfg(windows)]
     windows_notifications::submit_show(notification);
-
     #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
     unix_notifications::deliver_notification(&notification);
-
     #[cfg(not(any(windows, all(unix, not(any(target_os = "ios", target_os = "android"))))))]
     let _ = notification;
 }
@@ -139,7 +134,6 @@ pub fn normalize_toast_tag(raw: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-
     if trimmed.len() <= MAX_WINDOWS_TAG_LEN
         && trimmed
             .bytes()
@@ -149,7 +143,6 @@ pub fn normalize_toast_tag(raw: &str) -> String {
     }
 
     let mut hasher = DefaultHasher::new();
-
     trimmed.hash(&mut hasher);
 
     format!("{:016x}", hasher.finish())
@@ -159,7 +152,6 @@ pub fn normalize_toast_tag(raw: &str) -> String {
 #[cfg(any(windows, test))]
 pub(crate) fn build_windows_toast_xml(app_id: &str, title: &str, body: &str) -> String {
     let effective_title = if title.is_empty() { app_id } else { title };
-
     format!(
         r#"<toast><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual></toast>"#,
         escape_xml(effective_title, false),
@@ -195,13 +187,10 @@ mod tests {
     #[test]
     fn windows_toast_xml_escapes_text_and_falls_back_to_app_identity() {
         let xml = build_windows_toast_xml("DemoApp", "A < B & C", "say > \"yes\"");
-
         assert!(xml.contains("A &lt; B &amp; C"));
         assert!(xml.contains("say &gt; \"yes\""));
         assert!(!xml.contains("silent=\"true\""));
-
         let fallback = build_windows_toast_xml("DemoApp", "", "");
-
         assert!(fallback.contains("<text>DemoApp</text>"));
     }
 
@@ -209,10 +198,8 @@ mod tests {
     fn normalize_toast_tag_preserves_short_ids_and_hashes_oversized_tags() {
         assert_eq!(normalize_toast_tag("chat-123_abc"), "chat-123_abc");
         assert_eq!(normalize_toast_tag("   "), "");
-
         let long = "a".repeat(80);
         let hashed = normalize_toast_tag(&long);
-
         assert_eq!(hashed.len(), 16);
         assert_eq!(hashed, normalize_toast_tag(&long));
     }
@@ -220,7 +207,6 @@ mod tests {
     #[test]
     fn activation_channel_routes_clicks_to_latest_subscriber() {
         let mut rx = subscribe_notification_activations();
-
         emit_notification_activation(Some("chat-1".to_string()));
         emit_notification_activation(None);
 
@@ -238,7 +224,6 @@ mod tests {
         );
 
         let mut replacement_rx = subscribe_notification_activations();
-
         emit_notification_activation(Some("chat-2".to_string()));
 
         assert_eq!(

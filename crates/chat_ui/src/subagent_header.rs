@@ -49,7 +49,6 @@ pub fn render_subagent_sheet_header(
 ) -> AnyElement {
     let theme = cx.theme();
     let current_label = display_subagent_label(props.summary, cx);
-
     let mut left = div().flex().items_center().gap(px(6.0)).min_w_0().flex_1();
 
     if let Some(parent_id) = props.summary.parent_subagent_id.clone() {

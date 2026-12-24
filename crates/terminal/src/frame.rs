@@ -111,7 +111,6 @@ impl PublishedFrame {
                 out.push_str(&text);
             } else {
                 out.push_str(text.trim_end());
-
                 if index + 1 < self.rows_data.len() {
                     out.push('\n');
                 }
@@ -166,7 +165,6 @@ impl FrameStore {
     pub fn publish(&self, frame: Arc<PublishedFrame>) {
         // Drop the previous frame outside the mutex so heap deallocation never blocks readers.
         let previous = mem::replace(&mut *self.current.lock(), frame);
-
         drop(previous);
     }
 }

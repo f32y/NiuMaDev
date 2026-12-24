@@ -18,7 +18,6 @@ pub(crate) fn format_terminal(
     trim: bool,
 ) -> VtResult<Vec<u8>> {
     let mut formatter: VtFormatter = ptr::null_mut();
-
     VtError::from_code(unsafe {
         ghostty_formatter_terminal_new(ptr::null(), &mut formatter, terminal)
     })?;
@@ -71,13 +70,11 @@ pub(crate) fn format_terminal(
 
     if let Err(err) = configure() {
         unsafe { ghostty_formatter_free(formatter) };
-
         return Err(err);
     }
 
     let mut out_ptr: *mut u8 = ptr::null_mut();
     let mut out_len: usize = 0;
-
     let res = VtError::from_code(unsafe {
         ghostty_formatter_format_alloc(formatter, ptr::null(), &mut out_ptr, &mut out_len)
     });

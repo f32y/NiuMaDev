@@ -16,9 +16,7 @@ pub(super) fn build_or_reuse_plan_card(
     prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
     let key = SharedString::from(format!("plan-card-{turn}"));
-
     let mut hasher = DefaultHasher::new();
-
     turn.hash(&mut hasher);
     streaming.hash(&mut hasher);
 
@@ -44,9 +42,7 @@ pub(super) fn build_or_reuse_plan_chip(
     prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
     let key = SharedString::from(format!("plan-chip-{turn}"));
-
     let mut hasher = DefaultHasher::new();
-
     turn.hash(&mut hasher);
 
     for step in steps {
@@ -108,7 +104,6 @@ pub(super) fn find_live_plan_card_insert_index(rows: &[CachedRow], plan_turn: u3
     let Some((start, end)) = turn_content_range(rows, plan_turn) else {
         return rows.len();
     };
-
     if start == end {
         return start;
     }
@@ -139,7 +134,6 @@ pub(super) fn find_settled_plan_chip_insert_index(rows: &[CachedRow], target_tur
     let Some((start, end)) = turn_content_range(rows, target_turn) else {
         return rows.len();
     };
-
     if start == end {
         return start;
     }

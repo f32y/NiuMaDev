@@ -55,17 +55,14 @@ pub fn parse_cli_version(stdout: &str, stderr: &str) -> Option<String> {
 
 fn looks_like_semver(token: &str) -> bool {
     let core = token.split(['-', '+']).next().unwrap_or("");
-
     let mut parts = core.split('.');
 
     let Some(major) = parts.next() else {
         return false;
     };
-
     let Some(minor) = parts.next() else {
         return false;
     };
-
     if major.is_empty()
         || minor.is_empty()
         || !major.bytes().all(|b| b.is_ascii_digit())
@@ -73,7 +70,6 @@ fn looks_like_semver(token: &str) -> bool {
     {
         return false;
     }
-
     if let Some(patch) = parts.next()
         && (patch.is_empty() || !patch.bytes().all(|b| b.is_ascii_digit()))
     {
@@ -119,7 +115,6 @@ pub fn build_acp_preset_provider_config(
     let preset = ACP_PRESETS
         .iter()
         .find(|entry| entry.id == preset_id && !entry.default_command.trim().is_empty())?;
-
     let short_uid = &Uuid::new_v4().to_string()[..8];
 
     Some(ProviderConfig {
@@ -190,9 +185,7 @@ async fn verify_provider_draft_with_base_env(
     }
 
     let resolved_env = resolve_effective_provider_env(provider, provider_secrets, global_env);
-
     let mut full_env = base_env.clone();
-
     apply_resolved_env(&mut full_env, &resolved_env);
     apply_driver_dir_env(&mut full_env, &provider.options);
 
@@ -217,7 +210,6 @@ async fn verify_provider_draft_with_base_env(
                 discovered_models: None,
             };
         }
-
         let Some(resolved_path) = LoginShellEnv::resolve_executable(&parsed.executable, &full_env)
         else {
             return ProviderStatusSnapshot {
@@ -313,9 +305,7 @@ async fn probe_resolved_cli_version(
         probe_prefix_args,
         full_env,
     );
-
     args.push("--version".to_string());
-
     let mut cmd = Command::new(&program);
 
     cmd.args(&args)
@@ -416,7 +406,6 @@ pub async fn detect_onboarding_harnesses(
     let base_env = spawn_blocking(LoginShellEnv::resolve)
         .await
         .unwrap_or_else(|_| LoginShellEnv::resolve());
-
     detect_onboarding_harnesses_with_env(providers, secrets_by_provider, global_env, base_env).await
 }
 
@@ -430,7 +419,6 @@ pub async fn detect_onboarding_harnesses_with_env(
 ) -> Vec<OnboardingHarnessCandidate> {
     let base_env = Arc::new(base_env);
     let global_env = Arc::new(global_env);
-
     let mut configured_acp_presets: HashSet<String> = HashSet::new();
     let mut configured_acp_commands: HashSet<String> = HashSet::new();
 
@@ -457,10 +445,8 @@ pub async fn detect_onboarding_harnesses_with_env(
             .get(&provider.id)
             .cloned()
             .unwrap_or_default();
-
         let base_env = Arc::clone(&base_env);
         let global_env = Arc::clone(&global_env);
-
         existing_handles.push(tokio::spawn(async move {
             detect_existing_provider_candidate(&provider, &provider_secrets, &global_env, &base_env)
                 .await
@@ -486,7 +472,6 @@ pub async fn detect_onboarding_harnesses_with_env(
     }
 
     let global_only_env = Arc::new(global_only_env);
-
     let mut acp_handles = Vec::new();
 
     for preset in ACP_PRESETS {
@@ -495,13 +480,11 @@ pub async fn detect_onboarding_harnesses_with_env(
         if cmd.is_empty() {
             continue;
         }
-
         if configured_acp_presets.contains(&preset.id.to_ascii_lowercase())
             || configured_acp_commands.contains(&cmd.to_ascii_lowercase())
         {
             continue;
         }
-
         let Some(resolved_path) = LoginShellEnv::resolve_executable(cmd, &global_only_env) else {
             continue;
         };
@@ -581,9 +564,7 @@ async fn detect_existing_provider_candidate(
         if parsed.is_npx {
             let resolved_env =
                 resolve_effective_provider_env(provider, provider_secrets, global_env);
-
             let mut full_env = base_env.clone();
-
             apply_resolved_env(&mut full_env, &resolved_env);
             apply_driver_dir_env(&mut full_env, &provider.options);
 

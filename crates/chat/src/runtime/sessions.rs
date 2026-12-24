@@ -54,7 +54,6 @@ pub(super) struct ChatLifecycleGuard<'a> {
 impl Drop for ChatLifecycleGuard<'_> {
     fn drop(&mut self) {
         let _ = self._guard.take();
-
         self.runtime
             .prune_unused_lifecycle_state(&self.chat_id, &self.lock);
     }
@@ -77,7 +76,6 @@ impl ChatRuntime {
         };
 
         let additional_dirs = sanitize_additional_dirs(cwd, &workspace.additional_dirs);
-
         let bot_id = (workspace.workspace_type == WorkspaceType::BotHome)
             .then_some(workspace.bot_id)
             .flatten();
@@ -97,7 +95,6 @@ impl ChatRuntime {
         user_servers: Vec<McpServerConfig>,
     ) -> Result<Vec<McpServerConfig>, ChatError> {
         let mut resolved_user_servers = Vec::with_capacity(user_servers.len());
-
         let cwd_path = (!cwd.trim().is_empty()).then(|| PathBuf::from(cwd));
 
         for server in user_servers {
@@ -140,7 +137,6 @@ impl ChatRuntime {
         }
 
         let mcp_server = self.ensure_mcp_server().await?;
-
         let workspace_roots: Vec<PathBuf> = build_workspace_roots(cwd, additional_dirs)
             .into_iter()
             .map(PathBuf::from)
@@ -173,7 +169,6 @@ impl ChatRuntime {
         };
 
         let mut merged = Vec::with_capacity(resolved_user_servers.len() + 1);
-
         merged.push(endpoint.to_http_server_config());
         merged.extend(resolved_user_servers);
 
@@ -202,7 +197,6 @@ impl ChatRuntime {
         ChatError,
     > {
         let (env_overrides, unset_env) = self.resolve_provider_env(provider).await?;
-
         let (additional_dirs, workspace_bot_id) = self
             .resolve_workspace_session_context(workspace_id, cwd)
             .await?;
@@ -253,11 +247,9 @@ impl ChatRuntime {
             Ok(pair) => pair,
             Err(error) => {
                 self.revoke_mcp_chat(chat_id);
-
                 if record_resume_auth {
                     self.record_resume_auth_failure(chat_id, &error);
                 }
-
                 return Err(error);
             }
         };
@@ -267,7 +259,6 @@ impl ChatRuntime {
             Err(error) => {
                 self.abort_client_setup(&client, chat_id, record_resume_auth.then_some(&error))
                     .await;
-
                 return Err(error);
             }
         };
@@ -283,7 +274,6 @@ impl ChatRuntime {
     ) {
         client.close().await;
         self.revoke_mcp_chat(chat_id);
-
         if let Some(error) = resume_auth_error {
             self.record_resume_auth_failure(chat_id, error);
         }
@@ -320,9 +310,9 @@ impl ChatRuntime {
             prompt_injector,
         })
         .await;
-
         active.set_quota_service(self.quota_service.clone());
         active.set_external_sync_monitoring_enabled(monitoring_enabled);
+
         self.register_active_chat(chat_id, Arc::clone(&active));
 
         active
@@ -355,7 +345,6 @@ impl ChatRuntime {
             Ok(started) => started,
             Err(error) => {
                 self.abort_client_setup(&client, &chat_id, None).await;
-
                 return Err(error);
             }
         };
@@ -400,9 +389,7 @@ impl ChatRuntime {
             last_activity_at_ms: None,
             archived_at_ms: None,
         };
-
         let record_for_write = record.clone();
-
         let upsert_result = self
             .db
             .write(move |db| db.upsert_chat(&record_for_write))
@@ -410,7 +397,6 @@ impl ChatRuntime {
 
         if let Err(error) = upsert_result {
             self.abort_client_setup(&client, &chat_id, None).await;
-
             return Err(ChatError::Storage(error));
         }
 
@@ -446,7 +432,6 @@ impl ChatRuntime {
         request: ResumeChatRequest,
     ) -> Result<Arc<ActiveChat>, ChatError> {
         let _lifecycle = self.lock_chat_lifecycle(&request.chat_id).await;
-
         self.resume_chat_locked(request).await
     }
 
@@ -471,7 +456,6 @@ impl ChatRuntime {
 
                 let mut page =
                     db.get_transcript_tail(&req_chat_id, MAX_HYDRATED_TRANSCRIPT_ITEMS)?;
-
                 ensure_items_diffs_precomputed(&mut page.items);
 
                 Ok(Some((record, page.items)))
@@ -505,12 +489,10 @@ impl ChatRuntime {
         let is_local_placeholder = record.external_chat_id.as_str().starts_with("local-");
         let monitoring_enabled = self.is_external_sync_monitoring_enabled();
         let has_external_import = record.backend_meta.external_import.is_some();
-
         let external_was_up_to_date = monitoring_enabled
             && has_external_import
             && inspect_chat_external_sync(&record, now_ms()).status
                 != ExternalChatSyncState::Modified;
-
         let allow_watermark_sync =
             !monitoring_enabled || !has_external_import || external_was_up_to_date;
 
@@ -547,7 +529,6 @@ impl ChatRuntime {
                     Err(error) if error.code() == DomainErrorCode::AuthRequired => {
                         self.abort_client_setup(&client, &request.chat_id, Some(&error))
                             .await;
-
                         return Err(error);
                     }
                     Err(error) => {
@@ -584,7 +565,6 @@ impl ChatRuntime {
                     Err(error) => {
                         self.abort_client_setup(&client, &request.chat_id, Some(&error))
                             .await;
-
                         return Err(error);
                     }
                 }
@@ -625,7 +605,6 @@ impl ChatRuntime {
                 Err(error) if error.code() == DomainErrorCode::AuthRequired => {
                     self.abort_client_setup(&client, &request.chat_id, Some(&error))
                         .await;
-
                     return Err(error);
                 }
                 Err(error) => {
@@ -643,7 +622,6 @@ impl ChatRuntime {
                         Err(start_error) => {
                             self.abort_client_setup(&client, &request.chat_id, Some(&start_error))
                                 .await;
-
                             return Err(start_error);
                         }
                     };
@@ -688,23 +666,18 @@ impl ChatRuntime {
                         latest.hibernated = false;
                         dirty = true;
                     }
-
                     if latest.backend_meta.pending_native_fork.take().is_some() {
                         dirty = true;
                     }
-
                     if used_native_fork && latest.pending_handoff_text.take().is_some() {
                         dirty = true;
                     }
-
                     if let Some(ref digest) = fallback_for_write {
                         latest.pending_handoff_text = Some(digest.clone());
                         dirty = true;
                     }
-
                     if dirty {
                         latest.updated_at_ms = now_ms();
-
                         let _ = db.upsert_chat(&latest);
                     }
 
@@ -717,7 +690,6 @@ impl ChatRuntime {
         let Some(updated_record) = updated_record else {
             client.close().await;
             self.revoke_mcp_chat(&request.chat_id);
-
             return Err(ChatError::not_found(format!(
                 "Chat {} not found",
                 request.chat_id.as_str()
@@ -728,7 +700,6 @@ impl ChatRuntime {
 
         if let Some(dormant) = self.get_active_chat(&request.chat_id) {
             let handle = self.resolve_tokio_handle();
-
             dormant.set_tokio_handle(handle.clone());
             self.ensure_chat_event_observer(&dormant, handle);
 
@@ -746,7 +717,6 @@ impl ChatRuntime {
 
             dormant.set_external_sync_monitoring_enabled(monitoring_enabled);
             dormant.set_allow_local_external_watermark_sync(allow_watermark_sync);
-
             dormant.set_auto_allow_mcp_in_auto_mode(provider_auto_allow_mcp_in_auto_mode(
                 &request.provider,
             ));
@@ -792,7 +762,6 @@ impl ChatRuntime {
                 monitoring_enabled,
             )
             .await;
-
         active.set_allow_local_external_watermark_sync(allow_watermark_sync);
 
         if external_was_up_to_date {
@@ -836,7 +805,6 @@ impl ChatRuntime {
         });
 
         let handle = self.resolve_tokio_handle();
-
         dormant.set_quota_service(self.quota_service.clone());
         dormant.set_tokio_handle(handle.clone());
         dormant.set_external_sync_monitoring_enabled(self.is_external_sync_monitoring_enabled());
@@ -848,7 +816,6 @@ impl ChatRuntime {
                 (Arc::clone(existing), false)
             } else {
                 chats.insert(chat_id.clone(), Arc::clone(&dormant));
-
                 (dormant, true)
             }
         };
@@ -880,9 +847,7 @@ impl ChatRuntime {
 
                 let mut page =
                     db.get_transcript_tail(&chat_id_read, MAX_HYDRATED_TRANSCRIPT_ITEMS)?;
-
                 ensure_items_diffs_precomputed(&mut page.items);
-
                 let resolved_provider_id = record
                     .provider_id
                     .clone()
@@ -925,8 +890,8 @@ impl ChatRuntime {
             prompt_injector,
         })
         .await;
-
         dormant.set_quota_service(self.quota_service.clone());
+
         dormant.set_tokio_handle(self.resolve_tokio_handle());
         dormant.set_external_sync_monitoring_enabled(self.is_external_sync_monitoring_enabled());
 
@@ -937,14 +902,12 @@ impl ChatRuntime {
                 (Arc::clone(existing), false)
             } else {
                 chats.insert(chat_id.clone(), Arc::clone(&dormant));
-
                 (dormant, true)
             }
         };
 
         if was_inserted {
             self.ensure_chat_event_observer(&registered, None);
-
             self.host_events.emit(HostEvent::ChatSummaryChanged {
                 chat_id: chat_id.clone(),
             });
@@ -986,7 +949,6 @@ impl ChatRuntime {
         pending_hibernate: bool,
     ) -> u64 {
         let next_epoch = self.next_lifecycle_epoch.fetch_add(1, Ordering::AcqRel);
-
         let mut states = self.chat_lifecycle_states.lock();
 
         let state = states
@@ -996,7 +958,6 @@ impl ChatRuntime {
                 epoch: 0,
                 pending_hibernate_epoch: None,
             });
-
         state.epoch = next_epoch;
         state.pending_hibernate_epoch = pending_hibernate.then_some(next_epoch);
 
@@ -1013,11 +974,9 @@ impl ChatRuntime {
         let Some(state) = states.get_mut(chat_id) else {
             return false;
         };
-
         if state.epoch != expected_epoch {
             return false;
         }
-
         if state.pending_hibernate_epoch == Some(expected_epoch) {
             state.pending_hibernate_epoch = None;
         }
@@ -1109,7 +1068,6 @@ impl ChatRuntime {
 
         if let Some(active) = self.get_active_chat(chat_id) {
             active.hibernate().await;
-
             let mut chats = self.active_chats.lock();
 
             if chats
@@ -1125,7 +1083,6 @@ impl ChatRuntime {
 
     pub async fn hibernate_chat(&self, chat_id: &ChatId) {
         let epoch = self.begin_hibernate_chat(chat_id);
-
         self.finish_hibernate_chat(chat_id, epoch).await;
     }
 
@@ -1137,7 +1094,6 @@ impl ChatRuntime {
         let chat_id = request.chat_id.clone();
         let provider_id = request.provider.id.clone();
         let _lifecycle = self.lock_chat_lifecycle(&chat_id).await;
-
         self.revoke_mcp_chat(&chat_id);
 
         if let Some(active) = self.get_active_chat(&chat_id) {
@@ -1146,7 +1102,6 @@ impl ChatRuntime {
 
         let has_other_live_provider_chat = {
             let chats = self.active_chats.lock();
-
             chats.iter().any(|(id, chat)| {
                 id != &chat_id && chat.is_live() && chat.provider_id() == provider_id
             })
@@ -1184,17 +1139,13 @@ impl ChatRuntime {
 
     pub async fn close_chat(&self, chat_id: &ChatId) {
         let _lifecycle = self.lock_chat_lifecycle(chat_id).await;
-
         self.close_chat_locked(chat_id, true).await;
-
         let chat_id_write = chat_id.clone();
         let now = now_ms();
-
         let _ = self
             .db
             .write(move |db| db.close_chat_tab(&chat_id_write, now))
             .await;
-
         self.host_events.emit(HostEvent::ChatSummaryChanged {
             chat_id: chat_id.clone(),
         });
@@ -1202,14 +1153,12 @@ impl ChatRuntime {
 
     pub async fn close_chat_without_db(&self, chat_id: &ChatId, persist_checkpoint: bool) {
         let _lifecycle = self.lock_chat_lifecycle(chat_id).await;
-
         self.close_chat_locked(chat_id, persist_checkpoint).await;
     }
 
     pub(super) async fn close_chat_locked(&self, chat_id: &ChatId, persist_checkpoint: bool) {
         self.bump_chat_lifecycle_epoch(chat_id, false);
         self.revoke_mcp_chat(chat_id);
-
         let removed = self.active_chats.lock().remove(chat_id);
 
         if let Some(active) = removed {
@@ -1223,10 +1172,8 @@ impl ChatRuntime {
 
     pub async fn archive_chat(&self, chat_id: &ChatId) {
         let _lifecycle = self.lock_chat_lifecycle(chat_id).await;
-
         self.bump_chat_lifecycle_epoch(chat_id, false);
         self.revoke_mcp_chat(chat_id);
-
         let removed = self.active_chats.lock().remove(chat_id);
 
         if let Some(active) = removed {
@@ -1235,12 +1182,10 @@ impl ChatRuntime {
 
         let chat_id_write = chat_id.clone();
         let now = now_ms();
-
         let _ = self
             .db
             .write(move |db| db.archive_chat(&chat_id_write, now))
             .await;
-
         self.host_events.emit(HostEvent::ChatSummaryChanged {
             chat_id: chat_id.clone(),
         });
@@ -1248,10 +1193,8 @@ impl ChatRuntime {
 
     pub async fn delete_chat(&self, chat_id: &ChatId) -> Result<bool, ChatError> {
         let _lifecycle = self.lock_chat_lifecycle(chat_id).await;
-
         self.bump_chat_lifecycle_epoch(chat_id, false);
         self.revoke_mcp_chat(chat_id);
-
         let removed = self.active_chats.lock().remove(chat_id);
 
         if let Some(active) = removed {
@@ -1259,7 +1202,6 @@ impl ChatRuntime {
         }
 
         let chat_id_write = chat_id.clone();
-
         let deleted = self
             .db
             .write(move |db| db.delete_chat(&chat_id_write, &ChatDeleteOptions::default()))

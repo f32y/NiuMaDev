@@ -93,9 +93,7 @@ impl BackgroundTaskSheet {
         cx: &mut Context<Self>,
     ) -> Self {
         let list_state = ListState::new(0, ListAlignment::Bottom, px(300.0));
-
         list_state.set_follow_mode(FollowMode::Tail);
-
         let weak_self = cx.weak_entity();
         let list_for_handler = list_state.clone();
 
@@ -114,7 +112,6 @@ impl BackgroundTaskSheet {
                 entity.update(cx, |this, cx| {
                     if this.show_jump_bottom != show_jump {
                         this.show_jump_bottom = show_jump;
-
                         cx.notify();
                     }
                 });
@@ -123,10 +120,8 @@ impl BackgroundTaskSheet {
 
         let theme_sub = cx.observe_global::<Theme>(|this, cx| {
             this.command_highlights = None;
-
             cx.notify();
         });
-
         let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
         let focus_handle = cx.focus_handle();
 
@@ -150,7 +145,6 @@ impl BackgroundTaskSheet {
             focus_handle,
             _subscriptions: vec![theme_sub, locale_sub],
         };
-
         sheet.refresh_output(cx);
         sheet.sync_poll_task(cx);
 
@@ -165,9 +159,7 @@ impl BackgroundTaskSheet {
         if self.window_visible == visible {
             return;
         }
-
         self.window_visible = visible;
-
         self.sync_poll_task(cx);
     }
 
@@ -177,25 +169,20 @@ impl BackgroundTaskSheet {
         }
 
         let changed_command = self.task.command != task.command;
-
         let changed_output_meta = self.task.output_file != task.output_file
             || self.task.output_preview != task.output_preview
             || self.task.summary != task.summary
             || self.task.error != task.error;
-
         let was_active = is_background_task_active(self.task.status);
         let now_active = is_background_task_active(task.status);
-
         self.task = task;
 
         if !now_active {
             self.stopping = false;
         }
-
         if changed_command {
             self.command_highlights = None;
         }
-
         if was_active != now_active || !now_active || changed_output_meta {
             self.refresh_output(cx);
             self.sync_poll_task(cx);
@@ -207,7 +194,6 @@ impl BackgroundTaskSheet {
     pub fn switch_task(&mut self, task: BackgroundTask, cx: &mut Context<Self>) {
         if self.task.task_id == task.task_id {
             self.sync_task(task, cx);
-
             return;
         }
 
@@ -228,14 +214,12 @@ impl BackgroundTaskSheet {
 
         self.refresh_output(cx);
         self.sync_poll_task(cx);
-
         cx.notify();
     }
 
     pub fn mark_stop_finished(&mut self, cx: &mut Context<Self>) {
         if self.stopping {
             self.stopping = false;
-
             cx.notify();
         }
     }
@@ -278,7 +262,6 @@ impl BackgroundTaskSheet {
         }
 
         self.flatten_seq = self.flatten_seq.wrapping_add(1);
-
         let seq = self.flatten_seq;
         let target_id = self.task.task_id.clone();
         let truncated = snapshot.truncated;
@@ -292,9 +275,7 @@ impl BackgroundTaskSheet {
                 if this.flatten_seq != seq || this.task.task_id != target_id {
                     return;
                 }
-
                 this.flatten_task = None;
-
                 this.apply_flattened_output(sig, truncated, next_lines, cx);
             });
         }));
@@ -325,7 +306,6 @@ impl BackgroundTaskSheet {
         }
 
         let was_following = self.list_state.is_following_tail() || prev_len == 0;
-
         self.lines = Rc::from(next_lines);
         self.truncated = truncated;
 
@@ -338,7 +318,6 @@ impl BackgroundTaskSheet {
 
         if was_following && next_len > 0 {
             self.list_state.scroll_to_end();
-
             self.show_jump_bottom = false;
         }
 
@@ -350,10 +329,8 @@ impl BackgroundTaskSheet {
 
         if !active || !self.window_visible {
             self.poll_task = None;
-
             return;
         }
-
         if self.poll_task.is_some() {
             return;
         }
@@ -368,17 +345,14 @@ impl BackgroundTaskSheet {
                     .update(cx, |this, cx| {
                         if !this.window_visible || !is_background_task_active(this.task.status) {
                             this.poll_task = None;
-
                             return false;
                         }
 
                         this.refresh_output(cx);
-
                         let elapsed_secs = now_ms().saturating_sub(this.task.started_at_ms) / 1_000;
 
                         if elapsed_secs != this.last_polled_elapsed_secs {
                             this.last_polled_elapsed_secs = elapsed_secs;
-
                             cx.notify();
                         }
 
@@ -406,17 +380,14 @@ impl BackgroundTaskSheet {
 
         let lang = SharedString::new_static("bash");
         let code = SharedString::from(command.to_string());
-
         let mut pending: Vec<HighlightRequest> = Vec::new();
 
         if let Some(runs) =
             peek_or_queue_code_highlight(Some(&lang), &code, true, cx.theme(), &mut pending)
         {
             self.command_highlights = Some((command.to_string(), Rc::clone(&runs)));
-
             return Some(runs);
         }
-
         if !pending.is_empty() {
             dispatch_highlight_requests(pending, cx.weak_entity(), cx);
         }
@@ -438,7 +409,6 @@ fn flatten_output_lines(snapshot: &BackgroundTaskOutputSnapshot) -> Vec<LogLine>
                 text: SharedString::from(raw_line.to_string()),
                 channel,
             });
-
             number += 1;
         }
     }
@@ -569,7 +539,6 @@ impl Render for BackgroundTaskSheet {
                     .disabled(self.stopping)
                     .on_click(cx.listener(move |this, _ev, _window, cx| {
                         this.stopping = true;
-
                         cx.emit(BackgroundTaskSheetEvent::StopTask(task_id.clone()));
                         cx.notify();
                     })),
@@ -683,7 +652,6 @@ impl Render for BackgroundTaskSheet {
                             .size(UiSize::Xs)
                             .on_click(cx.listener(|this, _ev, _window, cx| {
                                 this.command_expanded = !this.command_expanded;
-
                                 cx.notify();
                             })),
                     );
@@ -793,9 +761,7 @@ impl Render for BackgroundTaskSheet {
                     .on_click(cx.listener(|this, _ev, _window, cx| {
                         this.list_state.set_follow_mode(FollowMode::Tail);
                         this.list_state.scroll_to_end();
-
                         this.show_jump_bottom = false;
-
                         cx.notify();
                     })),
                 );

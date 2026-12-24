@@ -28,7 +28,6 @@ pub fn format_latency_ms(ms: u64) -> String {
     if seconds < 10.0 {
         return format!("{seconds:.2}s");
     }
-
     if seconds < 60.0 {
         return format!("{seconds:.1}s");
     }
@@ -77,7 +76,6 @@ pub fn format_git_branch_display(
             pulse: false,
         };
     };
-
     if let Some(name) = info.branch.as_deref().map(str::trim)
         && !name.is_empty()
     {
@@ -94,7 +92,6 @@ pub fn format_git_branch_display(
             pulse: false,
         };
     }
-
     if info.detached
         && let Some(short) = info.commit_short.as_deref().map(str::trim)
         && !short.is_empty()
@@ -314,16 +311,12 @@ mod tests {
     fn status_bar_display_models_render_placeholders_pulse_and_tooltips(cx: &mut TestAppContext) {
         cx.update(|cx| {
             UiLocale::init(cx, ResolvedLocale::En);
-
             let waiting = format_ttft_display(None, ChatPhase::Prompting, cx);
-
             assert_eq!(waiting.label.as_ref(), "TTFT --");
             assert!(waiting.is_placeholder);
             assert!(waiting.pulse);
             assert!(waiting.tooltip.contains("Waiting"));
-
             let idle_cache = format_cache_hit_rate_display(None, cx);
-
             assert_eq!(idle_cache.label.as_ref(), "Cache --");
             assert!(idle_cache.is_placeholder);
 
@@ -342,7 +335,6 @@ mod tests {
                 streaming: true,
                 updated_at_ms: 10_000,
             };
-
             let ttft = format_ttft_display(Some(&metrics), ChatPhase::Prompting, cx);
 
             assert_eq!(ttft.label.as_ref(), "TTFT 1.25s");
@@ -351,13 +343,10 @@ mod tests {
             assert!(ttft.tooltip.contains("API: 980ms"));
 
             let cache = format_cache_hit_rate_display(Some(&metrics), cx);
-
             assert_eq!(cache.label.as_ref(), "Cache 99.5%");
             assert!(cache.tooltip.contains("12,000 / 12,060"));
             assert!(cache.tooltip.contains("250 written"));
-
             let tps = format_tokens_per_sec_display(Some(&metrics), cx);
-
             assert_eq!(tps.label.as_ref(), "48 tok/s");
             assert!(!tps.tooltip.contains("Estimated"));
             assert!(tps.tooltip.contains("1,240"));
@@ -368,9 +357,7 @@ mod tests {
                 streaming: false,
                 ..metrics
             };
-
             let sub_ten_tps = format_tokens_per_sec_display(Some(&sub_ten_metrics), cx);
-
             assert_eq!(sub_ten_tps.label.as_ref(), "8.5 tok/s");
 
             let detached = WorkspaceGitBranch {
@@ -380,9 +367,7 @@ mod tests {
                 commit_short: Some("abc1234".to_string()),
                 commit_full: Some("abc1234567890".to_string()),
             };
-
             let git = format_git_branch_display(Some(&detached), true, cx);
-
             assert_eq!(git.label.as_ref(), "@abc1234");
             assert!(git.tooltip.contains("abc1234567890"));
         });

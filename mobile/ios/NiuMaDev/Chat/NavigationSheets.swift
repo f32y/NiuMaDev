@@ -36,9 +36,7 @@ struct OutlineSheet: View {
                                         Text(tr("Turn %d", Int(entry.turn)))
                                             .font(.caption.weight(.semibold))
                                             .foregroundStyle(Theme.accent)
-
                                         Spacer()
-
                                         Text(RelativeTime.format(ms: entry.createdAtMs))
                                             .font(.caption2)
                                             .foregroundStyle(Theme.tertiary)
@@ -135,7 +133,6 @@ struct RewindForkSheet: View {
                                         Text(tr("Turn %d", Int(entry.turn)))
                                             .font(.caption.weight(.semibold))
                                             .foregroundStyle(Theme.accent)
-
                                         Text(entry.userPreview)
                                             .font(.subheadline)
                                             .foregroundStyle(Theme.ink)
@@ -177,11 +174,9 @@ struct RewindForkSheet: View {
                             if capabilities.conversation && capabilities.files {
                                 Text(tr("Conversation & Files")).tag(RewindScope.conversationAndFiles)
                             }
-
                             if capabilities.conversation {
                                 Text(tr("Conversation Only")).tag(RewindScope.conversationOnly)
                             }
-
                             if capabilities.files {
                                 Text(tr("Files Only")).tag(RewindScope.filesOnly)
                             }
@@ -239,7 +234,6 @@ struct RewindForkSheet: View {
 
             do {
                 let newRoute = try await session.fork(targetTurn: selectedTurn)
-
                 onForked(newRoute)
             } catch let err as MobileError {
                 errorMessage = err.friendlyMessage
@@ -251,7 +245,6 @@ struct RewindForkSheet: View {
 
     private func performRewind() {
         guard let turn = selectedTurn else { return }
-
         isWorking = true
         errorMessage = nil
 
@@ -260,7 +253,6 @@ struct RewindForkSheet: View {
 
             do {
                 let restored = try await session.rewind(targetTurn: turn, scope: rewindScope)
-
                 onRewound(restored)
                 dismiss()
             } catch let err as MobileError {
@@ -287,9 +279,7 @@ struct TurnMetricsSheet: View {
                             HStack {
                                 Text(tr("Context Window"))
                                     .font(.subheadline.weight(.semibold))
-
                                 Spacer()
-
                                 Text("\(usage.percentInt)%")
                                     .font(Theme.mono(13, weight: .semibold))
                                     .foregroundStyle(usage.percentInt >= 85 ? Theme.attention : Theme.accent)
@@ -297,7 +287,6 @@ struct TurnMetricsSheet: View {
 
                             ProgressView(value: usage.fraction)
                                 .tint(usage.percentInt >= 85 ? Theme.attention : Theme.accent)
-
                             Text("\(formatTokens(usage.usedTokens)) / \(formatTokens(usage.windowTokens)) tokens")
                                 .font(Theme.mono(11.5))
                                 .foregroundStyle(Theme.secondary)
@@ -316,34 +305,26 @@ struct TurnMetricsSheet: View {
                         if let ttft = metrics.ttftMs {
                             metricRow(tr("TTFT"), RelativeTime.duration(ms: ttft))
                         }
-
                         if let apiTtft = metrics.apiTtftMs {
                             metricRow(tr("API TTFT"), RelativeTime.duration(ms: apiTtft))
                         }
-
                         if let rate = metrics.cacheHitRate {
                             metricRow(tr("Cache Hit Rate"), String(format: "%.1f%%", rate * 100))
                         }
-
                         if let input = metrics.totalInputTokens {
                             metricRow(tr("Input Tokens"), formatTokens(input))
                         }
-
                         if let cached = metrics.cachedReadTokens {
                             metricRow(tr("Cached Read"), formatTokens(cached))
                         }
-
                         if let output = metrics.outputTokens {
                             metricRow(tr("Output Tokens"), formatTokens(output))
                         }
-
                         if let gen = metrics.generationMs {
                             metricRow(tr("Generation Time"), RelativeTime.duration(ms: gen))
                         }
-
                         if let tps = metrics.tokensPerSec {
                             let suffix = metrics.tokensPerSecEstimated ? " (est.)" : ""
-
                             metricRow(tr("Throughput"), String(format: "%.1f tok/s%@", tps, suffix))
                         }
                     } header: {
@@ -371,9 +352,7 @@ struct TurnMetricsSheet: View {
         HStack {
             Text(title)
                 .foregroundStyle(Theme.ink)
-
             Spacer()
-
             Text(value)
                 .font(Theme.mono(13))
                 .foregroundStyle(Theme.secondary)
@@ -384,7 +363,6 @@ struct TurnMetricsSheet: View {
         if count >= 1_000_000 {
             return String(format: "%.2fM", Double(count) / 1_000_000)
         }
-
         if count >= 1_000 {
             return String(format: "%.1fk", Double(count) / 1_000)
         }

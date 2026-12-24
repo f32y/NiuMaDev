@@ -162,7 +162,6 @@ impl MinimapPreviewCache {
         {
             return preview.clone();
         }
-
         let PreparedRow::UserMessage(user) = row.as_ref() else {
             return SharedString::default();
         };
@@ -173,7 +172,6 @@ impl MinimapPreviewCache {
             &user.references,
             OUTLINE_PREVIEW_MAX_CHARS,
         ));
-
         self.user_previews
             .insert(item_id.clone(), (Rc::downgrade(row), preview.clone()));
 
@@ -195,7 +193,6 @@ pub(crate) fn derive_loaded_minimap_turns_cached(
     cache: &mut MinimapPreviewCache,
 ) -> Vec<MinimapTurn> {
     cache.prune_dead();
-
     let mut turns = Vec::new();
     let mut user_row_indices = Vec::new();
 
@@ -252,7 +249,6 @@ pub fn merge_outline_with_loaded_turns(
     }
 
     let loaded_ids: FxHashSet<&TranscriptItemId> = loaded.iter().map(|t| &t.item_id).collect();
-
     let mut merged = Vec::with_capacity(outline.len().max(loaded.len()));
 
     for entry in outline {
@@ -300,7 +296,6 @@ pub fn resolve_active_turn_index(query: &ActiveTurnQuery<'_>) -> Option<usize> {
     if total == 0 {
         return None;
     }
-
     if total == 1 {
         return Some(0);
     }
@@ -309,7 +304,6 @@ pub fn resolve_active_turn_index(query: &ActiveTurnQuery<'_>) -> Option<usize> {
         .turns
         .iter()
         .position(|turn| turn.row_index.is_some())?;
-
     let viewport_height = (query.viewport_bottom - query.viewport_top).max(1.0);
 
     // Build per-turn rendered vertical spans from the exact prepainted row bounds.
@@ -351,7 +345,6 @@ pub fn resolve_active_turn_index(query: &ActiveTurnQuery<'_>) -> Option<usize> {
     {
         return Some(pinned);
     }
-
     if query.max_scroll_px <= 1.0 {
         return Some(total - 1);
     }
@@ -362,11 +355,9 @@ pub fn resolve_active_turn_index(query: &ActiveTurnQuery<'_>) -> Option<usize> {
     if query.is_following_tail || dist_to_bottom <= 1.5 {
         return Some(total - 1);
     }
-
     if !query.has_more_history && scroll_top <= 1.5 {
         return Some(first_loaded);
     }
-
     if turn_spans.is_empty() {
         return Some(total - 1);
     }
@@ -392,7 +383,6 @@ pub fn resolve_active_turn_index(query: &ActiveTurnQuery<'_>) -> Option<usize> {
         (scroll_top / top_ramp) * base_offset
     } else if bottom_ramp > 0.0 && dist_to_bottom < bottom_ramp {
         let progress = 1.0 - (dist_to_bottom / bottom_ramp);
-
         base_offset + progress * (viewport_height - 1.0 - base_offset)
     } else {
         base_offset
@@ -456,18 +446,15 @@ pub fn resolve_turn_from_pointer(
     if turn_count == 0 {
         return None;
     }
-
     if turn_count == 1 {
         return Some(0);
     }
-
     if rail_height <= 0.0 {
         return Some(0);
     }
 
     let progress = ((pointer_y - rail_top) / rail_height).clamp(0.0, 1.0);
     let idx = (progress * (turn_count - 1) as f32).round() as usize;
-
     Some(idx.min(turn_count - 1))
 }
 
@@ -478,10 +465,8 @@ pub fn resolve_expanded_bar_count(turn_count: usize, viewport_height: f32) -> us
     }
 
     let max_rail_h = (viewport_height - VIEWPORT_VERTICAL_MARGIN_PX).max(140.0);
-
     let fit_cap = ((max_rail_h / MIN_EXPANDED_PITCH_PX).floor() as usize + 1)
         .clamp(MINIMAP_RESTING_MAX_BARS, MINIMAP_EXPANDED_MAX_BARS);
-
     turn_count.min(fit_cap)
 }
 
@@ -528,10 +513,8 @@ pub fn compute_minimap_bars(
     compact_gutter: bool,
 ) -> MinimapRailLayout {
     let turn_count = turns.len();
-
     let (resting_height, expanded_height, resting_count, expanded_count) =
         resolve_rail_heights(turn_count, viewport_height);
-
     let expand_t = expand_progress.clamp(0.0, 1.0);
     let wave_t = hover_wave_progress.clamp(0.0, 1.0);
 
@@ -564,10 +547,8 @@ pub fn compute_minimap_bars(
     let active_turn = active_turn_index
         .unwrap_or(turn_count.saturating_sub(1))
         .min(turn_count.saturating_sub(1));
-
     let active_expanded_slot = map_turn_to_slot(active_turn, turn_count, expanded_count);
     let active_resting_rank = map_turn_to_slot(active_turn, turn_count, resting_count);
-
     let active_resting_slot = major_slots
         .get(active_resting_rank)
         .copied()
@@ -604,7 +585,6 @@ pub fn compute_minimap_bars(
     // First compute every bar's exact Y coordinate so we can identify the single closest hovered bar.
     let mut bar_coords: SmallVec<[BarCoord; MINIMAP_EXPANDED_MAX_BARS]> =
         SmallVec::with_capacity(expanded_count);
-
     let mut major_cursor = 0usize;
 
     for slot_index in 0..expanded_count {
@@ -626,21 +606,17 @@ pub fn compute_minimap_bars(
             major_cursor as f32 / (resting_count - 1) as f32
         } else {
             let prev_major = major_slots[major_cursor];
-
             let next_major = major_slots
                 .get(major_cursor + 1)
                 .copied()
                 .unwrap_or(expanded_count - 1);
-
             let span = next_major.saturating_sub(prev_major).max(1) as f32;
             let frac = (slot_index - prev_major) as f32 / span;
-
             (major_cursor as f32 + frac) / (resting_count - 1) as f32
         };
 
         let u = lerp(u_rest, u_exp, expand_t);
         let y = rail_top + u * rail_height;
-
         let opacity = if is_major { 1.0 } else { expand_t };
 
         let turn_for_slot = if expanded_count <= 1 {
@@ -653,7 +629,6 @@ pub fn compute_minimap_bars(
         let unloaded = turns
             .get(turn_for_slot)
             .is_some_and(|turn| turn.row_index.is_none());
-
         bar_coords.push((slot_index, is_major, y, opacity, unloaded));
     }
 
@@ -664,7 +639,6 @@ pub fn compute_minimap_bars(
             .min_by(|a, b| {
                 let da = (a.2 - py).abs();
                 let db = (b.2 - py).abs();
-
                 da.total_cmp(&db)
             })
             .map(|(slot_index, _, _, _, _)| *slot_index)
@@ -684,7 +658,6 @@ pub fn compute_minimap_bars(
             } else {
                 let normalized = dist_pitches / FISHEYE_RADIUS_PITCHES;
                 let cosine = 0.5 * (1.0 + (PI * normalized).cos());
-
                 cosine * wave_t
             }
         } else {
@@ -792,7 +765,6 @@ impl MinimapView {
         }
 
         let turns_changed = self.sync.turns != next.turns;
-
         self.sync = next;
 
         if turns_changed {
@@ -819,7 +791,6 @@ impl MinimapView {
     pub fn set_pending_jump(&mut self, item_id: Option<TranscriptItemId>, cx: &mut Context<Self>) {
         if self.pending_jump_item_id != item_id {
             self.pending_jump_item_id = item_id;
-
             cx.notify();
         }
     }
@@ -837,10 +808,8 @@ impl MinimapView {
         self.hovered_turn_index = None;
         self.dragging = false;
         self.pending_jump_item_id = None;
-
         self.last_rail_geometry.set(None);
         self.last_frame_params.set(None);
-
         cx.notify();
     }
 
@@ -867,7 +836,6 @@ impl MinimapView {
             frame.animated_pointer_y,
             frame.compact_gutter,
         );
-
         let visible_bar_count = layout.bars.iter().filter(|bar| bar.opacity > 0.02).count();
 
         let active_bar_count = layout
@@ -926,17 +894,14 @@ impl MinimapView {
         }
 
         let was_hovered = self.hovered;
-
         let pointer_changed = self
             .pointer_y
             .is_none_or(|prev| (prev - window_y).abs() >= 2.0);
-
         let turn_changed = self.hovered_turn_index != next_turn;
 
         if !self.hovered {
             self.hovered = true;
         }
-
         if pointer_changed || !was_hovered || turn_changed {
             self.pointer_y = Some(window_y);
         }
@@ -957,10 +922,8 @@ impl MinimapView {
 
     fn handle_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         cx.stop_propagation();
-
         let window_y = f32::from(event.position.y);
         let next_turn = self.resolve_turn_for_window_y(window_y);
-
         self.hovered = true;
         self.dragging = true;
 
@@ -978,14 +941,12 @@ impl MinimapView {
     fn handle_mouse_up(&mut self, _event: &MouseUpEvent, cx: &mut Context<Self>) {
         if self.dragging {
             self.dragging = false;
-
             cx.notify();
         }
     }
 
     fn handle_scroll_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         cx.stop_propagation();
-
         cx.emit(MinimapEvent::ScrollWheel(event.delta));
     }
 
@@ -993,7 +954,6 @@ impl MinimapView {
         let Some(turn) = self.sync.turns.get(turn_index) else {
             return;
         };
-
         if turn.row_index.is_none() {
             self.pending_jump_item_id = Some(turn.item_id.clone());
         }
@@ -1150,13 +1110,11 @@ impl Render for MinimapView {
         if self.sync.turns.len() < MINIMAP_MIN_TURNS {
             self.last_rail_geometry.set(None);
             self.last_frame_params.set(None);
-
             return div().size_0().into_any_element();
         }
 
         let theme = cx.theme();
         let compact_gutter = self.sync.left_gutter_px < NORMAL_GUTTER_THRESHOLD_PX;
-
         let (resting_h, expanded_h, _, _) =
             resolve_rail_heights(self.sync.turns.len(), self.sync.viewport_height_px);
 
@@ -1311,7 +1269,6 @@ impl Element for MinimapTrackElement {
             size: Size::full(),
             ..Style::default()
         };
-
         (window.request_layout(style, [], cx), ())
     }
 
@@ -1325,7 +1282,6 @@ impl Element for MinimapTrackElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let pointer_target = self.pointer_y;
-
         let target_expand = if self.hovered { 1.0 } else { 0.0 };
 
         let target_wave = if self.hovered && pointer_target.is_some() {
@@ -1371,7 +1327,6 @@ impl Element for MinimapTrackElement {
                             position: py,
                             velocity: 0.0,
                         };
-
                         state.has_pointer_spring = true;
                     }
                 }
@@ -1382,7 +1337,6 @@ impl Element for MinimapTrackElement {
                             position: py,
                             velocity: 0.0,
                         };
-
                         state.has_pointer_spring = true;
                     } else if (state.pointer_y_spring.position - py).abs() > POINTER_EPSILON_PX {
                         state.animating = true;
@@ -1400,7 +1354,6 @@ impl Element for MinimapTrackElement {
                         position: target_expand,
                         velocity: 0.0,
                     };
-
                     state.hover_wave_spring = SpringState {
                         position: target_wave,
                         velocity: 0.0,
@@ -1411,7 +1364,6 @@ impl Element for MinimapTrackElement {
                             position: py,
                             velocity: 0.0,
                         };
-
                         state.has_pointer_spring = true;
                     } else if !self.hovered {
                         state.has_pointer_spring = false;
@@ -1420,17 +1372,14 @@ impl Element for MinimapTrackElement {
                     state.animating = false;
                 } else {
                     let elapsed = now.duration_since(state.updated_at).as_secs_f32();
-
                     state.expand_spring =
                         EXPAND_SPRING.step(state.expand_spring, target_expand, elapsed);
-
                     state.hover_wave_spring =
                         HOVER_WAVE_SPRING.step(state.hover_wave_spring, target_wave, elapsed);
 
                     let pointer_settled = if let Some(py) = pointer_target {
                         state.pointer_y_spring =
                             POINTER_SPRING.step(state.pointer_y_spring, py, elapsed);
-
                         POINTER_SPRING.is_settled(state.pointer_y_spring, py, POINTER_EPSILON_PX)
                     } else {
                         true
@@ -1453,7 +1402,6 @@ impl Element for MinimapTrackElement {
                             position: target_expand,
                             velocity: 0.0,
                         };
-
                         state.hover_wave_spring = SpringState {
                             position: target_wave,
                             velocity: 0.0,
@@ -1552,12 +1500,10 @@ impl Element for MinimapTrackElement {
                 self.hover_color
             } else {
                 let inactive_alpha = if bar.unloaded { 0.22 } else { 0.34 };
-
                 let rest = self.inactive_color.opacity(inactive_alpha);
 
                 if bar.wave > 0.01 {
                     let highlighted = self.wave_color.opacity(0.80);
-
                     blend_hsla(rest, highlighted, bar.wave)
                 } else {
                     rest
@@ -1566,14 +1512,11 @@ impl Element for MinimapTrackElement {
 
             let final_color = base_color.opacity(bar.opacity);
             let bar_top = bar.center_y - bar.height * 0.5;
-
             let rect = Bounds::new(
                 point(px(prepaint.rail_left_window_x), px(bar_top)),
                 Size::new(px(bar.width), px(bar.height)),
             );
-
             let radius = px(bar.height * 0.5);
-
             window.paint_quad(fill(rect, final_color).corner_radii(Corners::all(radius)));
         }
     }
@@ -1613,18 +1556,15 @@ mod tests {
         let total_height = 3000.0_f32;
         let viewport_h = 600.0_f32;
         let max_scroll = total_height - viewport_h;
-
         let mut prev_active = 0usize;
 
         for step in 0..=100 {
             let scroll_top = max_scroll * (step as f32 / 100.0);
-
             let mut prepainted = Vec::new();
 
             for row_ix in 0..30 {
                 let row_top = row_ix as f32 * 100.0 - scroll_top;
                 let row_bottom = row_top + 100.0;
-
                 if row_bottom > -200.0 && row_top < viewport_h + 200.0 {
                     prepainted.push((row_ix, row_top, row_bottom));
                 }
@@ -1651,7 +1591,6 @@ mod tests {
             if step == 0 {
                 assert_eq!(active, 0, "top of chat must highlight turn 0");
             }
-
             if step == 100 {
                 assert_eq!(active, 9, "bottom of chat must highlight final turn");
             }
@@ -1684,7 +1623,6 @@ mod tests {
             has_more_history: false,
             pinned_jump_turn: None,
         });
-
         assert_eq!(active, Some(3));
     }
 
@@ -1711,7 +1649,6 @@ mod tests {
             has_more_history: false,
             pinned_jump_turn: None,
         });
-
         assert_eq!(active, Some(2));
     }
 
@@ -1733,7 +1670,6 @@ mod tests {
             has_more_history: true,
             pinned_jump_turn: None,
         });
-
         assert_eq!(active, Some(6));
     }
 
@@ -1742,10 +1678,8 @@ mod tests {
         let turns = sample_turns(30, 0);
 
         let resting = compute_minimap_bars(&turns, Some(14), 700.0, 350.0, 0.0, 0.0, None, false);
-
         let visible_at_rest: Vec<&ComputedMinimapBar> =
             resting.bars.iter().filter(|b| b.opacity > 0.01).collect();
-
         assert_eq!(visible_at_rest.len(), MINIMAP_RESTING_MAX_BARS);
         assert_eq!(
             visible_at_rest.iter().filter(|b| b.is_active).count(),
@@ -1758,7 +1692,6 @@ mod tests {
 
         for pair in visible_at_rest.windows(2) {
             let gap = pair[1].center_y - pair[0].center_y;
-
             assert!(
                 (gap - first_gap).abs() < 0.05,
                 "resting bar spacing must be uniform: expected {first_gap}, got {gap}"
@@ -1779,7 +1712,6 @@ mod tests {
         // Fully expanded on hover: all 30 bars visible, evenly spaced, strictly 1 active.
         let expanded =
             compute_minimap_bars(&turns, Some(14), 700.0, 350.0, 1.0, 1.0, Some(350.0), false);
-
         assert_eq!(expanded.bars.len(), 30);
         assert!(
             expanded
@@ -1844,7 +1776,6 @@ mod tests {
             nmd_ui::init(cx, WindowAppearance::Light);
             UiLocale::init(cx, ResolvedLocale::En);
         });
-
         let (minimap, visual_cx) = cx.add_window_view(|_window, cx| MinimapView::new(cx));
 
         minimap.update(visual_cx, |view, cx| {
@@ -1860,29 +1791,23 @@ mod tests {
         });
 
         visual_cx.run_until_parked();
-
         let bounds = visual_cx
             .debug_bounds("transcript-minimap")
             .expect("minimap rail bounds must render for >= 2 turns");
-
         let start = bounds.center();
 
         // First move enters hover (`was_hovered == false`).
         visual_cx.simulate_mouse_move(start, None, Modifiers::none());
         visual_cx.run_until_parked();
-
         let initial_turn = minimap.read_with(visual_cx, |view, _| view.hovered_turn_index);
 
         // Move >= 2px vertically while staying on the same turn (`was_hovered == true`,
         // `turn_changed == false`, `pointer_changed == true`). Previously panicked inside
         // `window.request_animation_frame()` -> `window.current_view()`.
         let nudged = point(start.x, start.y + px(3.0));
-
         visual_cx.simulate_mouse_move(nudged, None, Modifiers::none());
         visual_cx.run_until_parked();
-
         let after_turn = minimap.read_with(visual_cx, |view, _| view.hovered_turn_index);
-
         assert_eq!(
             after_turn, initial_turn,
             "small +3px move on a 4-turn rail should stay on the same turn"
@@ -1892,9 +1817,7 @@ mod tests {
             visual_cx
                 .background_executor
                 .advance_clock(Duration::from_millis(16));
-
             let ran = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
             visual_cx.run_until_parked();
 
             if ran == 0 {

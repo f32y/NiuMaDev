@@ -92,7 +92,6 @@ impl TextInputView {
 
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = placeholder.into();
-
         self
     }
 
@@ -102,17 +101,14 @@ impl TextInputView {
         cx: &mut Context<Self>,
     ) {
         let next = placeholder.into();
-
         if self.placeholder != next {
             self.placeholder = next;
-
             cx.notify();
         }
     }
 
     pub fn value(mut self, initial: impl AsRef<str>) -> Self {
         self.buffer.set_text(initial);
-
         self
     }
 
@@ -120,7 +116,6 @@ impl TextInputView {
         self.search_style = true;
         self.inline_style = false;
         self.pill = true;
-
         self
     }
 
@@ -131,7 +126,6 @@ impl TextInputView {
         self.borderless_style = false;
         self.pill = false;
         self.height = px(26.0);
-
         self
     }
 
@@ -142,56 +136,47 @@ impl TextInputView {
         self.inline_style = false;
         self.pill = false;
         self.height = px(32.0);
-
         self
     }
 
     pub fn rounded_rect(mut self) -> Self {
         self.pill = false;
-
         self
     }
 
     pub fn height(mut self, height: Pixels) -> Self {
         self.height = height;
-
         self
     }
 
     pub fn suffix(mut self, suffix: impl Into<SharedString>) -> Self {
         self.suffix = Some(suffix.into());
-
         self
     }
 
     pub fn masked(mut self, masked: bool) -> Self {
         self.masked = masked;
-
         self
     }
 
     pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
         if self.masked != masked {
             self.masked = masked;
-
             cx.notify();
         }
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
-
         self
     }
 
     pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         if self.disabled != disabled {
             self.disabled = disabled;
-
             if disabled {
                 self.context_menu_position = None;
             }
-
             cx.notify();
         }
     }
@@ -210,7 +195,6 @@ impl TextInputView {
 
     pub fn set_value(&mut self, value: impl AsRef<str>, cx: &mut Context<Self>) {
         let next = value.as_ref();
-
         let unchanged = self.buffer.text() == next
             && self.buffer.marked_range().is_none()
             && self.buffer.selected_range() == (next.len()..next.len())
@@ -221,15 +205,12 @@ impl TextInputView {
         }
 
         self.buffer.set_text(next);
-
         self.scroll_offset_x = px(0.0);
-
         cx.notify();
     }
 
     pub fn set_text(&mut self, value: impl AsRef<str>, window: &Window, cx: &mut Context<Self>) {
         let next = value.as_ref();
-
         let unchanged = self.buffer.text() == next
             && self.buffer.marked_range().is_none()
             && self.buffer.selected_range() == (next.len()..next.len())
@@ -240,11 +221,8 @@ impl TextInputView {
         }
 
         self.buffer.set_text(next);
-
         self.scroll_offset_x = px(0.0);
-
         window.notify_text_input_changed(&self.focus_handle);
-
         cx.notify();
     }
 
@@ -253,9 +231,7 @@ impl TextInputView {
 
         if self.buffer.clear() {
             self.scroll_offset_x = px(0.0);
-
             window.notify_text_input_changed(&self.focus_handle);
-
             cx.emit(TextInputEvent::Changed(self.buffer.shared_text()));
 
             cx.notify();
@@ -268,16 +244,13 @@ impl TextInputView {
         if self.disabled {
             return;
         }
-
         self.context_menu_position = None;
-
         cx.emit(TextInputEvent::Submit(self.buffer.shared_text()));
     }
 
     fn display_content(&self) -> SharedString {
         if self.masked {
             let count = self.buffer.text().chars().count();
-
             SharedString::from("•".repeat(count))
         } else {
             self.buffer.shared_text()
@@ -333,7 +306,6 @@ impl TextInputView {
             underline: None,
             strikethrough: None,
         };
-
         let runs = build_text_runs(display_text.len(), base_run, marked.as_ref());
 
         let line = Rc::new(
@@ -381,23 +353,19 @@ impl TextInputView {
         if self.buffer.is_empty() {
             return 0;
         }
-
         let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
         else {
             return 0;
         };
-
         if position.y < bounds.top() {
             return 0;
         }
-
         if position.y > bounds.bottom() {
             return self.buffer.len();
         }
 
         let display_idx =
             line.closest_index_for_x(position.x - bounds.left() + self.scroll_offset_x);
-
         self.raw_byte_index_from_display(display_idx)
     }
 }
@@ -502,7 +470,6 @@ impl EntityInputHandler for TextInputView {
         let last_layout = self.last_layout.as_ref()?;
         let display_idx = last_layout.closest_index_for_x(local.x + self.scroll_offset_x);
         let raw_idx = self.raw_byte_index_from_display(display_idx);
-
         Some(self.buffer.offset_to_utf16(raw_idx))
     }
 }
@@ -572,9 +539,7 @@ impl Element for SingleLineTextElement {
                     let width = known_dimensions
                         .width
                         .unwrap_or_else(|| natural_width.min(max_width));
-
                     let height = known_dimensions.height.unwrap_or(line_height);
-
                     size(width, height)
                 },
             );
@@ -583,7 +548,6 @@ impl Element for SingleLineTextElement {
         }
 
         let mut style = Style::default();
-
         style.size.width = relative(1.0).into();
         style.size.height = line_height.into();
 
@@ -612,14 +576,10 @@ impl Element for SingleLineTextElement {
         let cursor_display = input.display_byte_index(input.buffer.cursor_offset());
         let sel_start_display = input.display_byte_index(selected.start);
         let sel_end_display = input.display_byte_index(selected.end);
-
         let mut scroll_offset_x = input.scroll_offset_x;
-
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
-
         let color = if is_empty { placeholder_fg } else { text_fg };
-
         let line = input.shaped_line(style.font(), font_size, color, window);
 
         let cursor_x = if is_empty {

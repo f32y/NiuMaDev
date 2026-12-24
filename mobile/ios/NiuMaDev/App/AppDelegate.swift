@@ -7,7 +7,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = self
-
         return true
     }
 
@@ -36,7 +35,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         if let payload = PushNotificationPayload.resolve(from: userInfo) {
             let isViewingChat = await MainActor.run {
                 let model = AppModel.shared
-
                 return !model.lockManager.isLocked
                     && !model.showingSettings
                     && !model.showingPairing

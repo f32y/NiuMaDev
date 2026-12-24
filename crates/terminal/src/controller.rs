@@ -46,11 +46,9 @@ impl SearchMatchIndex {
 /// Builds a row-indexed [`SearchMatchIndex`] from a flat search match list (safe to run off-thread).
 pub fn build_search_match_index(matches: &[SearchMatch]) -> SearchMatchIndex {
     let mut index = SearchMatchIndex::default();
-
     for (match_idx, item) in matches.iter().enumerate() {
         index.insert(item.location, item.start_col, item.end_col, match_idx);
     }
-
     index
 }
 
@@ -125,7 +123,6 @@ pub struct FindState {
 impl FindState {
     pub fn active_match(&self) -> Option<SearchMatch> {
         let idx = self.active_index?;
-
         self.matches.get(idx).copied()
     }
 }
@@ -160,7 +157,6 @@ impl PaneController {
         if prefer_character_input {
             return KeyGuardDecision::IgnoreForCharacterInput;
         }
-
         if platform == TargetPlatform::Windows
             && mods.contains(TerminalModifiers::ALT)
             && !mods.contains(TerminalModifiers::CTRL)
@@ -169,7 +165,6 @@ impl PaneController {
         {
             return KeyGuardDecision::PassThroughToSystem;
         }
-
         if platform != TargetPlatform::MacOs
             && key == TerminalKey::C
             && mods.contains(TerminalModifiers::CTRL)
@@ -195,7 +190,6 @@ impl PaneController {
     pub fn take_key_release(&mut self, key: TerminalKey) -> bool {
         if let Some(ix) = self.pressed_keys.iter().position(|k| *k == key) {
             self.pressed_keys.swap_remove(ix);
-
             true
         } else {
             false
@@ -252,7 +246,6 @@ impl PaneController {
         if self.drag.mode != range.mode {
             return;
         }
-
         self.drag.anchor = range.anchor;
         self.drag.anchor_range = range;
         self.selection = Some(range);
@@ -381,16 +374,13 @@ impl PaneController {
 
         if total == 0 {
             self.selection = None;
-
             return;
         }
 
         let last_line = total - 1;
-
         let last_col = surface
             .line(last_line)
             .map_or(0, |line| line.cols.saturating_sub(1));
-
         self.select_all_lines(total, last_col);
     }
 
@@ -398,7 +388,6 @@ impl PaneController {
     pub fn select_all_lines(&mut self, total_lines: usize, last_col: u16) {
         if total_lines == 0 {
             self.selection = None;
-
             return;
         }
 
@@ -411,7 +400,6 @@ impl PaneController {
 
     pub fn clear_selection(&mut self) -> bool {
         self.drag.active = false;
-
         self.selection.take().is_some()
     }
 
@@ -426,7 +414,6 @@ impl PaneController {
 
         if self.active_block_id != next {
             self.active_block_id = next;
-
             true
         } else {
             false
@@ -441,11 +428,9 @@ impl PaneController {
 
         if pointer_y < top_y + EDGE_AUTOSCROLL_MARGIN_PX {
             let overflow = (top_y + EDGE_AUTOSCROLL_MARGIN_PX - pointer_y).max(1.0);
-
             AutoScrollDir::Up((overflow / 16.0).clamp(1.0, 6.0))
         } else if pointer_y > bottom_y - EDGE_AUTOSCROLL_MARGIN_PX {
             let overflow = (pointer_y - (bottom_y - EDGE_AUTOSCROLL_MARGIN_PX)).max(1.0);
-
             AutoScrollDir::Down((overflow / 16.0).clamp(1.0, 6.0))
         } else {
             AutoScrollDir::None
@@ -472,7 +457,6 @@ impl PaneController {
         shift_held: bool,
     ) -> WheelOutcome {
         self.wheel_remainder += delta_lines;
-
         let whole = self.wheel_remainder.trunc() as isize;
 
         if whole == 0 {
@@ -480,7 +464,6 @@ impl PaneController {
         }
 
         self.wheel_remainder -= whole as f32;
-
         let steps = whole.unsigned_abs().min(8);
         let scrolling_up = whole > 0;
 
@@ -540,9 +523,7 @@ impl PaneController {
 
     pub fn close_find(&mut self) {
         self.find.open = false;
-
         self.find.matches.clear();
-
         self.find.match_index = Arc::default();
 
         self.find.active_index = None;
@@ -579,7 +560,6 @@ impl PaneController {
         }
 
         let prev_active = self.find.active_match();
-
         self.find.matches = matches;
         self.find.match_index = match_index;
         self.find.dirty = false;
@@ -609,21 +589,17 @@ impl PaneController {
 
         if self.find.query.is_empty() {
             self.find.matches.clear();
-
             self.find.match_index = Arc::default();
 
             self.find.active_index = None;
             self.find.dirty = false;
-
             return;
         }
 
         let matches =
             self.search_cache
                 .search(&self.find.query, self.find.options, blocks, reader, frame);
-
         let index = Arc::new(build_search_match_index(&matches));
-
         self.apply_find_results(matches, index);
     }
 
@@ -796,12 +772,10 @@ mod tests {
             line_from_str("hello world", false),
             line_from_str("12345 67890", false),
         ]);
-
         let mut ctrl = PaneController::default();
 
         // Double click selects word immediately.
         ctrl.start_selection(&surface, SelectionPoint::new(0, 7), 2, false);
-
         assert_eq!(
             extract_selected_text(&surface, ctrl.selection.unwrap()),
             "world"
@@ -810,7 +784,6 @@ mod tests {
         // Alt + drag selects a vertical column rectangle.
         ctrl.start_selection(&surface, SelectionPoint::new(0, 1), 1, true);
         ctrl.update_selection_drag(&surface, SelectionPoint::new(1, 3));
-
         assert_eq!(
             extract_selected_text(&surface, ctrl.selection.unwrap()),
             "ell\n234"
@@ -818,7 +791,6 @@ mod tests {
 
         // Triple click selects whole logical line.
         ctrl.start_selection(&surface, SelectionPoint::new(1, 2), 3, false);
-
         assert_eq!(
             extract_selected_text(&surface, ctrl.selection.unwrap()),
             "12345 67890"
@@ -838,9 +810,7 @@ mod tests {
 
         // Alt screen without mouse tracking converts wheel to Up/Down arrows.
         frame.alt_screen = true;
-
         frame.modes.insert(TerminalModes::APP_CURSOR);
-
         assert_eq!(
             ctrl.route_wheel(2.0, &frame, 5, 5, 8, 16, TerminalModifiers::empty(), false),
             WheelOutcome::AltScreenArrows(b"\x1bOA\x1bOA".to_vec())
@@ -848,10 +818,8 @@ mod tests {
 
         // Mouse tracking routes wheel as mouse button 4/5 unless Shift is held.
         frame.modes.insert(TerminalModes::MOUSE_REPORT_CLICK);
-
         let reported =
             ctrl.route_wheel(-1.0, &frame, 5, 5, 8, 16, TerminalModifiers::empty(), false);
-
         assert!(matches!(reported, WheelOutcome::MouseReport(ref evs) if evs.len() == 1));
 
         // Shift bypasses mouse reporting.
@@ -864,20 +832,15 @@ mod tests {
     #[test]
     fn blur_clears_pressed_keys_preventing_stray_releases() {
         let mut ctrl = PaneController::default();
-
         ctrl.record_key_press(TerminalKey::A);
-
         assert_eq!(ctrl.pressed_key_count(), 1);
-
         ctrl.clear_pressed_keys();
-
         assert!(!ctrl.take_key_release(TerminalKey::A));
     }
 
     #[test]
     fn active_block_toggles_on_click_and_switches_or_hides_on_other_blocks() {
         let mut ctrl = PaneController::default();
-
         assert_eq!(ctrl.active_block_id, None);
 
         // First click shows the clicked block's action bar.

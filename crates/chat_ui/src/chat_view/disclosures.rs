@@ -35,19 +35,16 @@ impl ChatView {
         let on_unmount: fn(&mut Self, &SharedString, &mut Context<Self>) = if by_prefix {
             |this, id, _cx| {
                 this.rows_generation = this.rows_generation.wrapping_add(1);
-
                 this.remeasure_row_by_prefix(id);
             }
         } else {
             |this, id, _cx| {
                 this.rows_generation = this.rows_generation.wrapping_add(1);
-
                 this.remeasure_row_by_key(id);
             }
         };
 
         self.rows_generation = self.rows_generation.wrapping_add(1);
-
         accessor(self).toggle(key.clone(), accessor, on_unmount, cx);
 
         if by_prefix {
@@ -80,9 +77,7 @@ impl ChatView {
         }
 
         self.rows_generation = self.rows_generation.wrapping_add(1);
-
         self.remeasure_row_by_prefix(&key);
-
         cx.emit(ChatViewEvent::FocusComposer);
         cx.notify();
     }
@@ -105,7 +100,6 @@ impl ChatView {
             && !self.expanded_work_groups.is_open(key)
         {
             self.expanded_work_groups.open_immediately(key.clone());
-
             changed = true;
         }
 
@@ -113,7 +107,6 @@ impl ChatView {
             && !self.semantic_groups.is_open(group_id)
         {
             self.semantic_groups.open_immediately(group_id.clone());
-
             changed = true;
         }
 
@@ -121,9 +114,7 @@ impl ChatView {
             if self.is_turn_active() {
                 self.list_state.pause_following_tail();
             }
-
             self.rows_generation = self.rows_generation.wrapping_add(1);
-
             self.remeasure_row_by_key(row_key);
         }
 
@@ -197,7 +188,6 @@ impl ChatView {
 
         if opening && needs_lazy_load && !self.bg_task_outputs.contains_key(&task_id) {
             self.insert_bg_task_output(task_id.clone(), BackgroundTaskOutputState::Loading);
-
             cx.emit(ChatViewEvent::LoadBackgroundTaskOutput {
                 chat_id: self.chat_id.clone(),
                 task_id,
@@ -340,7 +330,6 @@ impl ChatView {
         }
 
         self.remeasure_row_by_key(&key);
-
         cx.emit(ChatViewEvent::FocusComposer);
         cx.notify();
     }
@@ -349,10 +338,8 @@ impl ChatView {
         if self.is_turn_active() {
             self.list_state.pause_following_tail();
         }
-
         if self.expanded_diff_file_lists.insert(key.clone()) {
             self.remeasure_row_by_key(&key);
-
             cx.notify();
         }
 
@@ -390,7 +377,6 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         self.cancel_pending_drag(cx);
-
         let owner_id = cx.entity_id();
 
         match action {
@@ -406,15 +392,12 @@ impl ChatView {
                 {
                     return;
                 }
-
                 if self.is_turn_active() {
                     self.list_state.pause_following_tail();
                 }
 
                 self.markdown_view_toggles.insert(key.clone());
-
                 self.rows_generation = self.rows_generation.wrapping_add(1);
-
                 self.remeasure_row_by_prefix(&key);
 
                 open_html_preview(
@@ -437,15 +420,12 @@ impl ChatView {
                 if !removed_toggle && !removed_frame {
                     return;
                 }
-
                 if self.is_turn_active() {
                     self.list_state.pause_following_tail();
                 }
 
                 self.rows_generation = self.rows_generation.wrapping_add(1);
-
                 self.remeasure_row_by_prefix(&key);
-
                 cx.notify();
             }
             HtmlPreviewAction::Reload { key } => {
@@ -460,9 +440,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         self.rows_generation = self.rows_generation.wrapping_add(1);
-
         self.remeasure_row_by_prefix(instance_key.as_ref());
-
         cx.notify();
     }
 
@@ -473,9 +451,7 @@ impl ChatView {
     ) {
         if self.markdown_view_toggles.remove(instance_key) {
             self.rows_generation = self.rows_generation.wrapping_add(1);
-
             self.remeasure_row_by_prefix(instance_key.as_ref());
-
             cx.notify();
         }
     }
@@ -489,7 +465,6 @@ impl ChatView {
         if self.table_col_widths.get(&table_key) == next.as_ref() {
             return;
         }
-
         if self.is_turn_active() {
             self.list_state.pause_following_tail();
         }
@@ -506,16 +481,13 @@ impl ChatView {
         self.selection_menu_open = false;
         self.popup_menu = None;
         self.rows_generation = self.rows_generation.wrapping_add(1);
-
         self.remeasure_row_by_prefix(&table_key);
-
         cx.notify();
     }
 
     pub(super) fn apply_list_update(&self, update: GrouperUpdate, force_reset: bool) {
         if force_reset {
             self.list_state.reset(self.grouper.len());
-
             return;
         }
 
@@ -552,10 +524,8 @@ impl ChatView {
                 start: pos,
                 end: pos + 1,
             });
-
             return;
         }
-
         if let Some((base_key, _)) = derived_key.rsplit_once("-table-")
             && let Some(&pos) = self.cached_row_index_by_key.get(base_key)
         {
@@ -563,10 +533,8 @@ impl ChatView {
                 start: pos,
                 end: pos + 1,
             });
-
             return;
         }
-
         if let Some((base_key, _)) = derived_key
             .rsplit_once("-md-html-")
             .or_else(|| derived_key.rsplit_once("-html-"))
@@ -576,13 +544,11 @@ impl ChatView {
                 start: pos,
                 end: pos + 1,
             });
-
             return;
         }
 
         if let Some(pos) = self.grouper.rows().iter().position(|row| {
             let row_key = row.key().as_ref();
-
             derived_key == row_key
                 || derived_key
                     .strip_prefix(row_key)

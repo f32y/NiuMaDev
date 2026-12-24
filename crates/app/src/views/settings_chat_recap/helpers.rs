@@ -30,7 +30,6 @@ fn local_datetime_to_utc_ms(dt: NaiveDateTime) -> u64 {
         .unwrap_or_else(|| {
             // Fall back across a spring-forward DST gap by advancing one hour.
             let shifted = dt + chrono::Duration::hours(1);
-
             Local
                 .from_local_datetime(&shifted)
                 .earliest()
@@ -54,7 +53,6 @@ fn prev_days(date: NaiveDate, days: u64) -> NaiveDate {
 
 fn start_of_iso_week(date: NaiveDate) -> NaiveDate {
     let offset = u64::from(date.weekday().num_days_from_monday());
-
     prev_days(date, offset)
 }
 
@@ -66,7 +64,6 @@ fn add_calendar_months(date: NaiveDate, delta_months: i32) -> NaiveDate {
     let total_months = date.year() * 12 + (date.month() as i32 - 1) + delta_months;
     let year = total_months.div_euclid(12);
     let month = (total_months.rem_euclid(12) + 1) as u32;
-
     NaiveDate::from_ymd_opt(year, month, 1).unwrap_or(date)
 }
 
@@ -103,7 +100,6 @@ pub(super) fn build_period_window(
             let end_ms = local_day_start_ms(end_date_exclusive);
             let prev_start_ms = local_day_start_ms(prev_start_date);
             let prev_end_ms = start_ms;
-
             let mut buckets = Vec::with_capacity(24);
 
             for hour in 0u32..24u32 {
@@ -144,11 +140,9 @@ pub(super) fn build_period_window(
         }
         RecapGranularity::Week => {
             let start_date = start_of_iso_week(anchor);
-
             let end_date_exclusive = start_date
                 .checked_add_days(Days::new(7))
                 .unwrap_or(start_date);
-
             let end_date_inclusive = prev_days(end_date_exclusive, 1);
             let prev_start_date = prev_days(start_date, 7);
 
@@ -156,14 +150,12 @@ pub(super) fn build_period_window(
             let end_ms = local_day_start_ms(end_date_exclusive);
             let prev_start_ms = local_day_start_ms(prev_start_date);
             let prev_end_ms = start_ms;
-
             let mut buckets = Vec::with_capacity(7);
 
             for offset in 0u64..7u64 {
                 let day = start_date
                     .checked_add_days(Days::new(offset))
                     .unwrap_or(start_date);
-
                 let b_start = local_day_start_ms(day);
                 let b_end = local_day_start_ms(next_day(day));
 
@@ -195,7 +187,6 @@ pub(super) fn build_period_window(
             let end_ms = local_day_start_ms(end_date_exclusive);
             let prev_start_ms = local_day_start_ms(prev_start_date);
             let prev_end_ms = start_ms;
-
             let mut buckets = Vec::with_capacity(31);
             let mut cursor = start_date;
 
@@ -296,13 +287,11 @@ pub(super) fn period_date_bounds(
         RecapGranularity::Week => {
             let start = start_of_iso_week(anchor);
             let end = start.checked_add_days(Days::new(6)).unwrap_or(start);
-
             (start, end)
         }
         RecapGranularity::Month => {
             let start = start_of_month(anchor);
             let end = prev_days(add_calendar_months(start, 1), 1);
-
             (start, end)
         }
     }
@@ -402,7 +391,6 @@ pub(super) fn build_markdown_recap(
 ) -> String {
     let s = &snapshot.summary;
     let is_zh = matches!(locale, ResolvedLocale::ZhCn);
-
     let mut lines = Vec::new();
 
     if is_zh {
@@ -418,12 +406,10 @@ pub(super) fn build_markdown_recap(
             "- **Prompt 次数**：{}",
             format_integer_grouped(s.prompt_count)
         ));
-
         let tools_per_prompt = s
             .tools_per_prompt()
             .map(|r| format!("（均 {r:.1} 次/轮）"))
             .unwrap_or_default();
-
         lines.push(format!(
             "- **Tool Call 次数**：{}{tools_per_prompt}",
             format_integer_grouped(s.tool_call_count)
@@ -484,7 +470,6 @@ pub(super) fn build_markdown_recap(
                 .take(3)
                 .map(|ws| format!("{} ({} Prompts)", ws.name, ws.prompt_count))
                 .collect();
-
             lines.push(format!("- **主要工作区**：{}", top_ws.join("、")));
         }
     } else {
@@ -492,12 +477,10 @@ pub(super) fn build_markdown_recap(
             "- **Prompts**: {}",
             format_integer_grouped(s.prompt_count)
         ));
-
         let tools_per_prompt = s
             .tools_per_prompt()
             .map(|r| format!(" ({r:.1}/prompt)"))
             .unwrap_or_default();
-
         lines.push(format!(
             "- **Tool Calls**: {}{tools_per_prompt}",
             format_integer_grouped(s.tool_call_count)
@@ -558,7 +541,6 @@ pub(super) fn build_markdown_recap(
                 .take(3)
                 .map(|ws| format!("{} ({} prompts)", ws.name, ws.prompt_count))
                 .collect();
-
             lines.push(format!("- **Top Workspaces**: {}", top_ws.join(", ")));
         }
     }
@@ -578,7 +560,6 @@ mod tests {
         let anchor = NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
 
         let day = build_period_window(RecapGranularity::Day, anchor, ResolvedLocale::En);
-
         assert_eq!(day.buckets.len(), 24);
         assert_eq!(day.start_date, anchor);
         assert_eq!(day.end_date_inclusive, anchor);
@@ -586,7 +567,6 @@ mod tests {
         assert_eq!(day.prev_end_ms, day.start_ms);
 
         let week = build_period_window(RecapGranularity::Week, anchor, ResolvedLocale::En);
-
         assert_eq!(week.buckets.len(), 7);
         assert_eq!(
             week.start_date,
@@ -599,7 +579,6 @@ mod tests {
 
         let feb_leap = NaiveDate::from_ymd_opt(2024, 2, 15).unwrap();
         let month = build_period_window(RecapGranularity::Month, feb_leap, ResolvedLocale::En);
-
         assert_eq!(month.buckets.len(), 29);
         assert_eq!(
             month.start_date,
@@ -615,11 +594,8 @@ mod tests {
     fn shifts_months_across_year_boundaries() {
         let jan = NaiveDate::from_ymd_opt(2026, 1, 31).unwrap();
         let prev = shift_anchor_date(RecapGranularity::Month, jan, -1);
-
         assert_eq!(prev, NaiveDate::from_ymd_opt(2025, 12, 1).unwrap());
-
         let next = shift_anchor_date(RecapGranularity::Month, prev, 1);
-
         assert_eq!(next, NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
     }
 
@@ -655,7 +631,6 @@ mod tests {
             }],
             ..ChatRecapSnapshot::default()
         };
-
         let zh = build_markdown_recap(&snap, "2026年第52周", ResolvedLocale::ZhCn);
 
         assert!(zh.contains("聊天回顾"));
@@ -663,7 +638,6 @@ mod tests {
         assert!(zh.contains("+420 / -110"));
 
         let en = build_markdown_recap(&snap, "W52", ResolvedLocale::En);
-
         assert!(en.contains("Chat Recap"));
         assert!(en.contains("Claude Code"));
         assert!(en.contains("+420 / -110"));

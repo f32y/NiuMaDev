@@ -30,19 +30,15 @@ pub(crate) async fn fetch_openai_models(
     auth: &EndpointAuth,
 ) -> Result<Vec<DiscoveredProviderModel>, EndpointModelFetchError> {
     let candidates = build_openai_models_urls(base_url);
-
     let mut last_unsupported: Option<EndpointModelFetchError> = None;
 
     for (idx, url) in candidates.iter().enumerate() {
         let mut req = client.get(url.clone()).header(ACCEPT, "application/json");
-
         req = apply_bearer_auth(req, auth)?;
-
         let response = req
             .send()
             .await
             .map_err(|err| EndpointModelFetchError::failed(format!("Request failed: {err}")))?;
-
         let status = response.status();
 
         if is_unsupported_status(status) {
@@ -83,7 +79,6 @@ pub(crate) async fn fetch_anthropic_models(
     auth: &EndpointAuth,
 ) -> Result<Vec<DiscoveredProviderModel>, EndpointModelFetchError> {
     let candidates = build_anthropic_models_urls(base_url);
-
     let mut last_unsupported: Option<EndpointModelFetchError> = None;
 
     for (idx, candidate_url) in candidates.iter().enumerate() {
@@ -91,11 +86,9 @@ pub(crate) async fn fetch_anthropic_models(
             Ok(models) => return Ok(models),
             Err(err @ EndpointModelFetchError::Unsupported { status, .. }) => {
                 last_unsupported = Some(err);
-
                 if idx + 1 < candidates.len() && status == Some(StatusCode::NOT_FOUND.as_u16()) {
                     continue;
                 }
-
                 return Err(last_unsupported.unwrap());
             }
             Err(err) => return Err(err),
@@ -129,7 +122,6 @@ async fn fetch_anthropic_models_from_url(
             if !base_models_url.query_pairs().any(|(key, _)| key == "limit") {
                 query.append_pair("limit", ANTHROPIC_PAGE_LIMIT);
             }
-
             if let Some(cursor) = after_id.as_deref() {
                 query.append_pair("after_id", cursor);
             }
@@ -154,7 +146,6 @@ async fn fetch_anthropic_models_from_url(
                 format!("HTTP {}", status.as_u16()),
             ));
         }
-
         if !status.is_success() {
             return Err(error_for_http_status(status, response).await);
         }
@@ -203,7 +194,6 @@ async fn send_anthropic_page(
         let header_val = HeaderValue::from_str(secret).map_err(|_| {
             EndpointModelFetchError::failed("API key contains invalid HTTP header characters")
         })?;
-
         req = req.header(HeaderName::from_static("x-api-key"), header_val);
     }
 
@@ -218,7 +208,6 @@ pub(crate) async fn fetch_gemini_models(
     auth: &EndpointAuth,
 ) -> Result<Vec<DiscoveredProviderModel>, EndpointModelFetchError> {
     let candidates = build_gemini_models_urls(base_url);
-
     let mut last_unsupported: Option<EndpointModelFetchError> = None;
 
     for (idx, candidate_url) in candidates.iter().enumerate() {
@@ -226,11 +215,9 @@ pub(crate) async fn fetch_gemini_models(
             Ok(models) => return Ok(models),
             Err(err @ EndpointModelFetchError::Unsupported { status, .. }) => {
                 last_unsupported = Some(err);
-
                 if idx + 1 < candidates.len() && status == Some(StatusCode::NOT_FOUND.as_u16()) {
                     continue;
                 }
-
                 return Err(last_unsupported.unwrap());
             }
             Err(err) => return Err(err),
@@ -273,14 +260,11 @@ async fn fetch_gemini_models_from_url(
         }
 
         let mut req = client.get(page_url).header(ACCEPT, "application/json");
-
         req = apply_gemini_auth(req, auth)?;
-
         let response = req
             .send()
             .await
             .map_err(|err| EndpointModelFetchError::failed(format!("Request failed: {err}")))?;
-
         let status = response.status();
 
         if is_unsupported_status(status) {
@@ -289,7 +273,6 @@ async fn fetch_gemini_models_from_url(
                 format!("HTTP {}", status.as_u16()),
             ));
         }
-
         if !status.is_success() {
             return Err(error_for_http_status(status, response).await);
         }
@@ -332,7 +315,6 @@ pub(crate) async fn fetch_cloud_code_models(
 
     let url = build_cloud_code_models_url(base_url);
     let prefer_bearer = matches!(auth, EndpointAuth::Bearer(_)) || secret.starts_with("ya29.");
-
     let mut response = send_cloud_code_request(client, &url, secret, prefer_bearer).await?;
 
     if response.status() == StatusCode::UNAUTHORIZED && !prefer_bearer {
@@ -350,7 +332,6 @@ pub(crate) async fn fetch_cloud_code_models(
             format!("Cloud Code HTTP {}", status.as_u16()),
         ));
     }
-
     if !status.is_success() {
         return Err(error_for_http_status(status, response).await);
     }
@@ -381,13 +362,11 @@ async fn send_cloud_code_request(
         let header_val = HeaderValue::from_str(&format!("Bearer {secret}")).map_err(|_| {
             EndpointModelFetchError::failed("API key contains invalid HTTP header characters")
         })?;
-
         req = req.header(AUTHORIZATION, header_val);
     } else {
         let header_val = HeaderValue::from_str(secret).map_err(|_| {
             EndpointModelFetchError::failed("API key contains invalid HTTP header characters")
         })?;
-
         req = req.header(HeaderName::from_static("x-goog-api-key"), header_val);
     }
 
@@ -421,14 +400,12 @@ fn apply_gemini_auth(
             let header_val = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
                 EndpointModelFetchError::failed("API key contains invalid HTTP header characters")
             })?;
-
             Ok(req.header(AUTHORIZATION, header_val))
         }
         EndpointAuth::ApiKey(key) | EndpointAuth::AnthropicKeyWithBearerFallback(key) => {
             let header_val = HeaderValue::from_str(key).map_err(|_| {
                 EndpointModelFetchError::failed("API key contains invalid HTTP header characters")
             })?;
-
             Ok(req.header(HeaderName::from_static("x-goog-api-key"), header_val))
         }
     }
@@ -486,7 +463,6 @@ fn extract_http_error_summary(raw: &str) -> Option<String> {
     }
 
     let first_line = trimmed.lines().next().unwrap_or(trimmed).trim();
-
     (!first_line.is_empty())
         .then(|| truncate_chars_ascii_ellipsis(first_line, MAX_HTTP_ERROR_SNIPPET_CHARS))
 }
@@ -514,7 +490,6 @@ pub(crate) fn parse_openai_models_response(
 
         return Some(models);
     }
-
     if let Some(map) = payload.get("models").and_then(Value::as_object) {
         for (map_key, entry) in map {
             if let Some(model) = parse_openai_model_entry(entry, Some(map_key)) {
@@ -533,7 +508,6 @@ fn parse_openai_model_entry(
     map_key: Option<&str>,
 ) -> Option<DiscoveredProviderModel> {
     let obj = entry.as_object()?;
-
     let slug = map_key
         .map(str::trim)
         .filter(|val| !val.is_empty())
@@ -563,7 +537,6 @@ pub(crate) fn parse_anthropic_models_page(
     payload: &Value,
 ) -> Option<(Vec<DiscoveredProviderModel>, Option<String>)> {
     let obj = payload.as_object()?;
-
     let mut models = Vec::new();
     let mut seen = HashSet::new();
 
@@ -606,12 +579,10 @@ fn parse_anthropic_model_entry(
     map_key: Option<&str>,
 ) -> Option<DiscoveredProviderModel> {
     let obj = entry.as_object()?;
-
     let slug = map_key
         .map(str::trim)
         .filter(|val| !val.is_empty())
         .or_else(|| extract_str_ref_any(obj, &["id", "value"]))?;
-
     let name = extract_model_name(obj, slug);
     let description = extract_model_description(obj);
     let is_default = extract_model_is_default(obj);
@@ -632,7 +603,6 @@ pub(crate) fn parse_gemini_models_page(
 ) -> Option<(Vec<DiscoveredProviderModel>, Option<String>)> {
     let obj = payload.as_object()?;
     let entries = obj.get("models").and_then(Value::as_array)?;
-
     let mut models = Vec::new();
     let mut seen = HashSet::new();
 
@@ -640,7 +610,6 @@ pub(crate) fn parse_gemini_models_page(
         let Some(m_obj) = entry.as_object() else {
             continue;
         };
-
         if let Some(methods) = m_obj
             .get("supportedGenerationMethods")
             .and_then(Value::as_array)
@@ -653,7 +622,6 @@ pub(crate) fn parse_gemini_models_page(
         {
             continue;
         }
-
         let Some(raw_name) = extract_str_ref_any(m_obj, &["name", "id"]) else {
             continue;
         };
@@ -667,7 +635,6 @@ pub(crate) fn parse_gemini_models_page(
         let name = extract_str_ref_any(m_obj, &["displayName", "display_name"])
             .unwrap_or(slug)
             .to_string();
-
         let description = extract_model_description(m_obj);
         let is_default = extract_model_is_default(m_obj);
         let options = extract_strict_thought_options(m_obj);
@@ -686,7 +653,6 @@ pub(crate) fn parse_gemini_models_page(
     }
 
     let next_token = extract_str_any(obj, &["nextPageToken"]);
-
     Some((models, next_token))
 }
 
@@ -695,7 +661,6 @@ pub(crate) fn parse_cloud_code_models_response(
     payload: &Value,
 ) -> Option<Vec<DiscoveredProviderModel>> {
     let obj = payload.as_object()?;
-
     let mut models = Vec::new();
     let mut seen = HashSet::new();
 
@@ -704,7 +669,6 @@ pub(crate) fn parse_cloud_code_models_response(
             let Some(m_obj) = entry.as_object() else {
                 continue;
             };
-
             if let Some(model) = parse_cloud_code_entry(m_obj, Some(key)) {
                 push_unique_model(&mut models, &mut seen, model);
             }
@@ -712,13 +676,11 @@ pub(crate) fn parse_cloud_code_models_response(
 
         return Some(models);
     }
-
     if let Some(entries) = obj.get("models").and_then(Value::as_array) {
         for entry in entries {
             let Some(m_obj) = entry.as_object() else {
                 continue;
             };
-
             if let Some(model) = parse_cloud_code_entry(m_obj, None) {
                 push_unique_model(&mut models, &mut seen, model);
             }
@@ -742,7 +704,6 @@ fn parse_cloud_code_entry(
         .map(str::trim)
         .filter(|val| !val.is_empty())
         .or_else(|| extract_str_ref_any(obj, &["model", "id", "name"]))?;
-
     let name = extract_model_name(obj, slug);
     let description = extract_model_description(obj);
     let is_default = extract_model_is_default(obj);

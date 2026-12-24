@@ -224,7 +224,6 @@ impl BotRuntimeService {
 
         let (catalog_tx, catalog_rx) = watch::channel(Arc::new(BotCatalogSnapshot::default()));
         let (items_tx, items_rx) = watch::channel(Arc::new(BotItemsSnapshot::default()));
-
         let (automations_tx, automations_rx) =
             watch::channel(Arc::new(BotAutomationsSnapshot::default()));
 
@@ -247,9 +246,7 @@ impl BotRuntimeService {
             items_tx,
             automations_tx,
         };
-
         actor.hydrate_on_start().await?;
-
         let handle = tokio::spawn(actor.run(cmd_rx, host_events_rx));
 
         let service = Self {
@@ -263,13 +260,11 @@ impl BotRuntimeService {
                 handle: Mutex::new(Some(handle)),
             }),
         };
-
         let mcp_provider = Arc::new(BotMcpToolProvider::new(service.clone()));
 
         config
             .chat_runtime
             .register_builtin_tool_provider(mcp_provider);
-
         config.chat_runtime.set_prompt_injector(Some(turn_context));
 
         Ok(service)
@@ -524,7 +519,6 @@ impl BotRuntimeService {
         make_cmd: impl FnOnce(oneshot::Sender<BotResult<T>>) -> BotCommand,
     ) -> BotResult<T> {
         let (reply_tx, reply_rx) = oneshot::channel();
-
         self.cmd_tx
             .send(make_cmd(reply_tx))
             .map_err(|_| BotError::Internal("Bot runtime actor has shut down".to_string()))?;
@@ -552,7 +546,6 @@ impl BotActor {
         let bots = self.db.read(|db| db.list_bots()).await?;
 
         let root = self.bots_root.clone();
-
         let seed_inputs: Vec<(BotId, String, String)> = bots
             .iter()
             .map(|bot| (bot.id.clone(), bot.slug.clone(), bot.name.clone()))
@@ -590,7 +583,6 @@ impl BotActor {
 
         for (bot_id, files) in hydrated {
             self.memory_guard.seed(bot_id.clone(), &files.memory);
-
             self.specialty_cache
                 .insert(bot_id, extract_specialty_preview(&files.soul));
         }
@@ -703,7 +695,6 @@ impl BotActor {
                         }
                         BotCommand::Shutdown { reply } => {
                             let _ = reply.send(());
-
                             break;
                         }
                     }
@@ -725,7 +716,6 @@ impl BotActor {
                         Ok(_) => {}
                         Err(broadcast::error::RecvError::Lagged(skipped)) => {
                             warn!(skipped, "bot actor lagged behind host event bus");
-
                             let _ = self.refresh_all_snapshots().await;
                         }
                         Err(broadcast::error::RecvError::Closed) => break,
@@ -752,7 +742,6 @@ impl BotActor {
             .read(move |db| {
                 let exists = db.get_provider(&provider_id)?.is_some();
                 let bots = db.list_bots()?;
-
                 Ok((exists, bots))
             })
             .await?;
@@ -778,15 +767,12 @@ impl BotActor {
 
         let (slug, home_dir, files) = spawn_blocking(move || -> BotResult<_> {
             fs::create_dir_all(&bots_root)?;
-
             let slug = allocate_unique_slug(&name_for_fs, |candidate| {
                 existing_slugs.iter().any(|existing| existing == candidate)
                     || bots_root.join(candidate).exists()
             });
-
             let home_dir = resolve_bot_home_dir(&bots_root, &slug)?;
             let files = initialize_bot_home(&home_dir, &name_for_fs, description.as_deref())?;
-
             Ok((slug, home_dir, files))
         })
         .await
@@ -830,9 +816,7 @@ impl BotActor {
             created_at_ms: now,
             updated_at_ms: now,
         };
-
         let bot_write = bot.clone();
-
         self.db
             .write(move |db| db.create_bot_with_home_workspace(&home_workspace, &bot_write))
             .await?;
@@ -840,10 +824,8 @@ impl BotActor {
         self.memory_guard.seed(bot_id.clone(), &files.memory);
 
         let specialty_preview = extract_specialty_preview(&files.soul);
-
         self.specialty_cache
             .insert(bot_id.clone(), specialty_preview.clone());
-
         self.refresh_catalog_snapshot().await?;
 
         Ok(BotSummary {
@@ -930,12 +912,10 @@ impl BotActor {
             self.chat_runtime
                 .close_chat_without_db(chat_id, false)
                 .await;
-
             self.turn_context.clear_chat(chat_id);
         }
 
         let bot_id_delete = bot_id.clone();
-
         let deleted_chats = self
             .db
             .write(move |db| db.delete_bot(&bot_id_delete))
@@ -966,7 +946,6 @@ impl BotActor {
     async fn handle_read_home_files(&self, bot_id: BotId) -> BotResult<BotHomeFiles> {
         let bot = self.require_bot(&bot_id).await?;
         let home_dir = resolve_bot_home_dir(&self.bots_root, &bot.slug)?;
-
         spawn_blocking(move || read_bot_home_files(&home_dir))
             .await
             .map_err(|err| BotError::Internal(format!("Read bot home task failed: {err}")))?
@@ -977,13 +956,10 @@ impl BotActor {
         let home_dir = resolve_bot_home_dir(&self.bots_root, &bot.slug)?;
         let soul_path = home_dir.join(SOUL_FILE_NAME);
         let content_for_write = content.clone();
-
         spawn_blocking(move || atomic_write_text(&soul_path, &content_for_write))
             .await
             .map_err(|err| BotError::Internal(format!("Write SOUL.md task failed: {err}")))??;
-
         let next_preview = extract_specialty_preview(&content);
-
         self.specialty_cache.insert(bot_id.clone(), next_preview);
 
         if bot.first_run && !is_starter_soul(&content) {
@@ -1018,7 +994,6 @@ impl BotActor {
         let bot = self.require_bot(&bot_id).await?;
         let home_dir = resolve_bot_home_dir(&self.bots_root, &bot.slug)?;
         let home_for_read = home_dir.clone();
-
         let files = spawn_blocking(move || read_bot_home_files(&home_for_read))
             .await
             .map_err(|err| BotError::Internal(format!("Read MEMORY.md task failed: {err}")))??;
@@ -1032,7 +1007,6 @@ impl BotActor {
 
         let memory_path = home_dir.join(MEMORY_FILE_NAME);
         let write_text = after_text.clone();
-
         spawn_blocking(move || atomic_write_text(&memory_path, &write_text))
             .await
             .map_err(|err| BotError::Internal(format!("Write MEMORY.md task failed: {err}")))??;
@@ -1060,11 +1034,9 @@ impl BotActor {
         let bot = self.require_bot(&bot_id).await?;
         let home_dir = resolve_bot_home_dir(&self.bots_root, &bot.slug)?;
         let home_for_read = home_dir.clone();
-
         let files = spawn_blocking(move || read_bot_home_files(&home_for_read))
             .await
             .map_err(|err| BotError::Internal(format!("Read MEMORY.md task failed: {err}")))??;
-
         let outcome = self
             .memory_guard
             .apply_forget(&bot_id, &files.memory, &query)?;
@@ -1078,7 +1050,6 @@ impl BotActor {
 
         let memory_path = home_dir.join(MEMORY_FILE_NAME);
         let write_text = outcome.after_text.clone();
-
         spawn_blocking(move || atomic_write_text(&memory_path, &write_text))
             .await
             .map_err(|err| BotError::Internal(format!("Write MEMORY.md task failed: {err}")))??;
@@ -1126,7 +1097,6 @@ impl BotActor {
                 "Memory history entry `{history_id}` not found"
             )));
         };
-
         if target.bot_id != bot_id {
             return Err(BotError::InvalidInput(format!(
                 "Memory history entry `{history_id}` does not belong to bot `{bot_id}`"
@@ -1135,7 +1105,6 @@ impl BotActor {
 
         let home_dir = resolve_bot_home_dir(&self.bots_root, &bot.slug)?;
         let home_for_read = home_dir.clone();
-
         let files = spawn_blocking(move || read_bot_home_files(&home_for_read))
             .await
             .map_err(|err| BotError::Internal(format!("Read MEMORY.md task failed: {err}")))??;
@@ -1151,11 +1120,9 @@ impl BotActor {
 
         let memory_path = home_dir.join(MEMORY_FILE_NAME);
         let write_text = after_text.clone();
-
         spawn_blocking(move || atomic_write_text(&memory_path, &write_text))
             .await
             .map_err(|err| BotError::Internal(format!("Write MEMORY.md task failed: {err}")))??;
-
         let summary = format!("Undo: {}", target.summary);
 
         self.append_memory_history(
@@ -1175,12 +1142,10 @@ impl BotActor {
         limit: usize,
     ) -> BotResult<Vec<BotMemoryHistoryEntry>> {
         let _ = self.require_bot(&bot_id).await?;
-
         let entries = self
             .db
             .read(move |db| db.list_bot_memory_history(&bot_id, limit))
             .await?;
-
         Ok(entries)
     }
 
@@ -1218,7 +1183,6 @@ impl BotActor {
 
         if should_emit_needs_you_attention(None, None, &created) {
             let attention = build_needs_you_attention_event(&bot, &created, now);
-
             self.chat_runtime.emit_attention(attention);
         }
 
@@ -1263,7 +1227,6 @@ impl BotActor {
 
         if should_emit_needs_you_attention(Some(prev_status), prev_ask.as_deref(), &updated) {
             let attention = build_needs_you_attention_event(&bot, &updated, now);
-
             self.chat_runtime.emit_attention(attention);
         }
 
@@ -1291,7 +1254,6 @@ impl BotActor {
     async fn handle_get_item_detail(&self, item_ref: BotItemRef) -> BotResult<BotItemDetail> {
         let item = self.resolve_item(&item_ref).await?;
         let item_id = item.id.clone();
-
         let events = self
             .db
             .read(move |db| db.list_bot_item_events(&item_id, None))
@@ -1329,14 +1291,11 @@ impl BotActor {
             .map_err(map_storage_error)?;
 
         self.refresh_items_and_catalog_snapshots().await?;
-
         let wake_chat_id = updated
             .origin_chat_id
             .clone()
             .or_else(|| bot.home_chat_id.clone());
-
         let wake_prompt = format_item_answer_prompt(&updated, &trimmed);
-
         let mut woke_live_chat = false;
 
         if let Some(ref chat_id) = wake_chat_id {
@@ -1411,9 +1370,7 @@ impl BotActor {
             .db
             .read(|db| db.list_bot_items(None, None, None))
             .await?;
-
         publish_if_changed(&self.items_tx, BotItemsSnapshot { items });
-
         self.refresh_catalog_snapshot().await
     }
 
@@ -1440,9 +1397,7 @@ impl BotActor {
         }
 
         let timezone = normalize_opt_string(request.timezone);
-
         validate_schedule(&request.schedule, timezone.as_deref())?;
-
         let precheck = sanitize_precheck(request.precheck)?;
         let now = now_ms();
         let id = BotAutomationId::from(Uuid::new_v4().to_string());
@@ -1473,9 +1428,7 @@ impl BotActor {
             created_at_ms: now,
             updated_at_ms: now,
         };
-
         let record_write = record.clone();
-
         self.db
             .write(move |db| db.upsert_bot_automation(&record_write))
             .await?;
@@ -1538,25 +1491,21 @@ impl BotActor {
             FieldPatch::Unchanged => FieldPatch::Unchanged,
             FieldPatch::Clear => {
                 effective_tz = None;
-
                 FieldPatch::Clear
             }
             FieldPatch::Set(raw) => match normalize_opt_string(Some(raw)) {
                 Some(clean) => {
                     effective_tz = Some(clean.clone());
-
                     FieldPatch::Set(clean)
                 }
                 None => {
                     effective_tz = None;
-
                     FieldPatch::Clear
                 }
             },
         };
 
         let effective_schedule = request.schedule.as_ref().unwrap_or(&existing.schedule);
-
         validate_schedule(effective_schedule, effective_tz.as_deref())?;
 
         let precheck_patch = match request.precheck {
@@ -1569,10 +1518,8 @@ impl BotActor {
         };
 
         let effective_enabled = request.enabled.unwrap_or(existing.enabled);
-
         let schedule_or_tz_changed =
             request.schedule.is_some() || !matches!(tz_patch, FieldPatch::Unchanged);
-
         let enabled_changed = request.enabled.is_some_and(|val| val != existing.enabled);
 
         let now = now_ms();
@@ -1667,7 +1614,6 @@ impl BotActor {
             .db
             .read(move |db| db.list_bot_automation_runs(&automation_id, limit))
             .await?;
-
         Ok(runs)
     }
 
@@ -1677,7 +1623,6 @@ impl BotActor {
             .read(|db| {
                 let automations = db.list_bot_automations(None)?;
                 let recent_runs = db.list_recent_bot_automation_runs(None, 200)?;
-
                 Ok((automations, recent_runs))
             })
             .await?;
@@ -1708,7 +1653,6 @@ impl BotActor {
         else {
             return;
         };
-
         let Ok(home_dir) = resolve_bot_home_dir(&self.bots_root, &bot.slug) else {
             return;
         };
@@ -1764,12 +1708,10 @@ impl BotActor {
         }
 
         let mut catalog_dirty = false;
-
         let next_preview = extract_specialty_preview(&files.soul);
 
         if self.specialty_cache.get(&bot.id) != Some(&next_preview) {
             self.specialty_cache.insert(bot.id.clone(), next_preview);
-
             catalog_dirty = true;
         }
 
@@ -1803,7 +1745,6 @@ impl BotActor {
 
     async fn require_bot(&self, bot_id: &BotId) -> BotResult<BotRecord> {
         let id = bot_id.clone();
-
         self.db
             .read(move |db| db.get_bot(&id))
             .await?
@@ -1870,7 +1811,6 @@ impl BotActor {
 
         for run in non_terminal_runs {
             let entry = active_run_counts.entry(run.bot_id).or_insert(0);
-
             *entry = entry.saturating_add(1);
         }
 
@@ -1891,7 +1831,6 @@ impl BotActor {
                 })
                 .collect(),
         };
-
         publish_if_changed(&self.catalog_tx, catalog);
 
         publish_if_changed(&self.items_tx, BotItemsSnapshot { items });
@@ -1914,7 +1853,6 @@ impl BotActor {
                 let bots = db.list_bots()?;
                 let needs_you_counts = db.count_bot_needs_you_items()?;
                 let non_terminal_runs = db.list_non_terminal_bot_automation_runs()?;
-
                 Ok((bots, needs_you_counts, non_terminal_runs))
             })
             .await?;
@@ -1923,7 +1861,6 @@ impl BotActor {
 
         for run in non_terminal_runs {
             let entry = active_run_counts.entry(run.bot_id).or_insert(0);
-
             *entry = entry.saturating_add(1);
         }
 
@@ -1944,7 +1881,6 @@ impl BotActor {
                 })
                 .collect(),
         };
-
         publish_if_changed(&self.catalog_tx, catalog);
 
         Ok(())

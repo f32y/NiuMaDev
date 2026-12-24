@@ -25,7 +25,6 @@ impl CountingView {
 
     fn bump(&mut self, cx: &mut Context<Self>) {
         self.counter += 1;
-
         cx.notify();
     }
 }
@@ -33,7 +32,6 @@ impl CountingView {
 impl Render for CountingView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         self.render_count.fetch_add(1, Ordering::SeqCst);
-
         div()
             .size_full()
             .child(format!("{}: {}", self.label, self.counter))
@@ -63,23 +61,17 @@ fn notifying_one_pane_slot_does_not_rerender_sibling_slot(cx: &mut TestAppContex
     let (host, visual_cx) = cx.add_window_view(|_window, cx| {
         let sidebar = cx.new(|_| CountingView::new("sidebar", Arc::clone(&sidebar_renders)));
         let content = cx.new(|_| CountingView::new("content", Arc::clone(&content_renders)));
-
         ParallelHost { sidebar, content }
     });
-
     visual_cx.run_until_parked();
 
     let initial_sidebar = sidebar_renders.load(Ordering::SeqCst);
     let initial_content = content_renders.load(Ordering::SeqCst);
-
     assert!(initial_sidebar >= 1);
     assert!(initial_content >= 1);
-
     let content_entity = host.read_with(visual_cx, |view, _| view.content.clone());
-
     content_entity.update(visual_cx, |pane, cx| pane.bump(cx));
     visual_cx.run_until_parked();
-
     assert_eq!(sidebar_renders.load(Ordering::SeqCst), initial_sidebar);
     assert_eq!(content_renders.load(Ordering::SeqCst), initial_content + 1);
 }

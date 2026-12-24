@@ -27,7 +27,6 @@ struct LogsView: View {
                 Button {
                     UIPasteboard.general.string = logText
                     copied = true
-
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                         copied = false
                     }
@@ -38,7 +37,6 @@ struct LogsView: View {
 
                 Button(role: .destructive) {
                     clearDiagnosticLog()
-
                     logText = ""
                 } label: {
                     Image(systemName: "trash")

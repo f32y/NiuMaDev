@@ -47,7 +47,6 @@ pub fn watermark_from_metadata(meta: &Metadata) -> Option<FileWatermark> {
 /// Reads modification timestamp (epoch ms) and byte length of `path`.
 pub fn read_file_watermark(path: &Path) -> Option<FileWatermark> {
     let meta = fs::metadata(path).ok()?;
-
     watermark_from_metadata(&meta)
 }
 
@@ -55,7 +54,6 @@ pub fn read_file_watermark(path: &Path) -> Option<FileWatermark> {
 pub fn parse_jsonl_bytes(trimmed: &[u8]) -> Option<Value> {
     serde_json::from_slice::<Value>(trimmed).ok().or_else(|| {
         let lossy = String::from_utf8_lossy(trimmed);
-
         serde_json::from_str::<Value>(&lossy).ok()
     })
 }
@@ -65,14 +63,12 @@ pub fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() {
         return true;
     }
-
     if needle.len() > haystack.len() {
         return false;
     }
 
     let first = needle[0];
     let limit = haystack.len() - needle.len();
-
     let mut i = 0;
 
     while i <= limit {
@@ -110,7 +106,6 @@ fn for_each_jsonl_line_inner(
     on_line: &mut dyn FnMut(&[u8], u64) -> bool,
 ) -> io::Result<()> {
     let file = File::open(path)?;
-
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut line_buf = Vec::with_capacity(4096);
     let mut total_read: u64 = 0;
@@ -123,7 +118,6 @@ fn for_each_jsonl_line_inner(
         }
 
         line_buf.clear();
-
         let mut oversized = false;
         let mut line_bytes: u64 = 0;
 
@@ -144,9 +138,7 @@ fn for_each_jsonl_line_inner(
                 }
 
                 let consumed = newline_pos + 1;
-
                 reader.consume(consumed);
-
                 line_bytes += consumed as u64;
 
                 break;
@@ -161,7 +153,6 @@ fn for_each_jsonl_line_inner(
             }
 
             reader.consume(len);
-
             line_bytes += len as u64;
 
             if let Some(limit) = max_bytes
@@ -177,11 +168,9 @@ fn for_each_jsonl_line_inner(
         if line_bytes == 0 {
             break;
         }
-
         if oversized {
             continue;
         }
-
         if line_buf.last() == Some(&b'\r') {
             line_buf.pop();
         }
@@ -191,7 +180,6 @@ fn for_each_jsonl_line_inner(
         if trimmed.is_empty() {
             continue;
         }
-
         if !on_line(trimmed, total_read) {
             break;
         }
@@ -216,7 +204,6 @@ fn for_each_jsonl_tail_line_inner(
     on_line: &mut dyn FnMut(&[u8]) -> bool,
 ) -> io::Result<()> {
     let mut file = File::open(path)?;
-
     let len = file.metadata()?.len();
 
     if len == 0 {
@@ -225,11 +212,8 @@ fn for_each_jsonl_tail_line_inner(
 
     let start = len.saturating_sub(tail_bytes);
     let read_len = (len - start) as usize;
-
     file.seek(SeekFrom::Start(start))?;
-
     let mut buf = Vec::with_capacity(read_len);
-
     file.take(len - start).read_to_end(&mut buf)?;
 
     // When seeking into the middle of a file, drop the leading partial line up to the first newline.
@@ -249,7 +233,6 @@ fn for_each_jsonl_tail_line_inner(
         if trimmed.is_empty() {
             continue;
         }
-
         if !on_line(trimmed) {
             break;
         }

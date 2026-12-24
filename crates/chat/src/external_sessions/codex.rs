@@ -39,7 +39,6 @@ const CODEX_HEAD_MODEL_BUDGET_BYTES: u64 = 64 * 1024;
 /// Loads thread titles indexed in `<codex_home>/session_index.jsonl`.
 pub fn load_codex_session_index(root: &Path) -> HashMap<String, String> {
     let index_path = root.join("session_index.jsonl");
-
     let mut titles = HashMap::new();
     let mut seen = 0usize;
 
@@ -63,7 +62,6 @@ pub fn load_codex_session_index(root: &Path) -> HashMap<String, String> {
 
         if let (Some(id), Some(title)) = (id, title) {
             let clean = single_line_truncate(title, 120);
-
             if !id.trim().is_empty() && !clean.is_empty() {
                 titles.insert(id.trim().to_string(), clean);
             }
@@ -82,7 +80,6 @@ pub fn collect_codex_files(root: &Path, max_files: usize) -> Vec<(PathBuf, FileW
 
     for sub in ["sessions", "archived_sessions"] {
         let dir = root.join(sub);
-
         if dir.is_dir() {
             collect_rollout_recursive(&dir, 0, &mut files);
         }
@@ -98,7 +95,6 @@ fn collect_rollout_recursive(dir: &Path, depth: usize, out: &mut Vec<(PathBuf, F
     if depth > MAX_SCAN_DEPTH {
         return;
     }
-
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -107,10 +103,8 @@ fn collect_rollout_recursive(dir: &Path, depth: usize, out: &mut Vec<(PathBuf, F
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
-
         if file_type.is_dir() {
             collect_rollout_recursive(&entry.path(), depth + 1, out);
-
             continue;
         }
 
@@ -151,11 +145,9 @@ fn codex_line_may_match_summary(line: &[u8]) -> bool {
     if contains_bytes(line, b"\"session_meta\"") || contains_bytes(line, b"\"turn_context\"") {
         return true;
     }
-
     if contains_bytes(line, b"\"response_item\"") && contains_bytes(line, b"\"message\"") {
         return true;
     }
-
     if contains_bytes(line, b"\"event_msg\"")
         && (contains_bytes(line, b"\"user_message\"") || contains_bytes(line, b"\"agent_message\""))
     {
@@ -185,7 +177,6 @@ fn apply_codex_summary_record(
             if let Some(payload) = record.get("payload") {
                 if is_excluded_codex_meta(payload) {
                     acc.excluded_subagent = true;
-
                     return false;
                 }
 
@@ -210,7 +201,6 @@ fn apply_codex_summary_record(
                         .and_then(Value::as_str)
                 {
                     let clean = single_line_truncate(title, 120);
-
                     if !clean.is_empty() {
                         acc.meta_title = Some(clean);
                     }
@@ -245,7 +235,6 @@ fn apply_codex_summary_record(
                     .get("role")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-
                 let text = extract_codex_message_text(payload);
 
                 if role == "user" && !is_codex_injected_prompt(&text) && !text.is_empty() {
@@ -254,14 +243,12 @@ fn apply_codex_summary_record(
                     if count_messages {
                         acc.response_item_messages += 1;
                     }
-
                     if acc.first_user_text.is_none() {
                         acc.first_user_text = Some(single_line_truncate(&text, 120));
                         acc.preview_snippet = Some(single_line_truncate(&text, 180));
                     }
                 } else if role == "assistant" && !text.is_empty() {
                     acc.saw_any_message = true;
-
                     if count_messages {
                         acc.response_item_messages += 1;
                     }
@@ -288,7 +275,6 @@ fn apply_codex_summary_record(
                         if count_messages {
                             acc.legacy_event_messages += 1;
                         }
-
                         if acc.first_user_text.is_none() {
                             acc.first_user_text = Some(single_line_truncate(text, 120));
                             acc.preview_snippet = Some(single_line_truncate(text, 180));
@@ -303,7 +289,6 @@ fn apply_codex_summary_record(
 
                     if !text.is_empty() {
                         acc.saw_any_message = true;
-
                         if count_messages {
                             acc.legacy_event_messages += 1;
                         }
@@ -330,7 +315,6 @@ pub fn parse_codex_summary(
             if !codex_line_may_match_summary(line) {
                 return true;
             }
-
             if let Some(record) = parse_jsonl_bytes(line) {
                 return apply_codex_summary_record(&mut acc, &record, true);
             }
@@ -427,13 +411,11 @@ pub fn preview_codex_file(
         if !codex_line_may_match_summary(line) {
             return true;
         }
-
         let Some(record) = parse_jsonl_bytes(line) else {
             return true;
         };
 
         let ts = record.get("timestamp").and_then(parse_timestamp_ms);
-
         let record_type = record
             .get("type")
             .and_then(Value::as_str)
@@ -456,7 +438,6 @@ pub fn preview_codex_file(
                             .and_then(Value::as_str)
                     {
                         let clean = single_line_truncate(title, 120);
-
                         if !clean.is_empty() {
                             meta_title = Some(clean);
                         }
@@ -471,7 +452,6 @@ pub fn preview_codex_file(
                         .get("role")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
-
                     let text = extract_codex_message_text(payload);
 
                     if role == "user" && !text.is_empty() && !is_codex_injected_prompt(&text) {
@@ -485,7 +465,6 @@ pub fn preview_codex_file(
                             });
                         } else {
                             stopped_early = true;
-
                             return false;
                         }
                     } else if role == "assistant" && !text.is_empty() {
@@ -499,7 +478,6 @@ pub fn preview_codex_file(
                             });
                         } else {
                             stopped_early = true;
-
                             return false;
                         }
                     }
@@ -528,7 +506,6 @@ pub fn preview_codex_file(
                                 });
                             } else if response_total == 0 {
                                 stopped_early = true;
-
                                 return false;
                             }
                         }
@@ -548,7 +525,6 @@ pub fn preview_codex_file(
                                 });
                             } else if response_total == 0 {
                                 stopped_early = true;
-
                                 return false;
                             }
                         }
@@ -597,10 +573,8 @@ pub fn hydrate_codex_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem>
     let mut response_turn: u32 = 0;
     let mut legacy_turn: u32 = 0;
     let mut seq: u64 = 0;
-
     let mut next_id = |prefix: &str| {
         seq += 1;
-
         TranscriptItemId::from(format!("imp-codex-{prefix}-{seq}"))
     };
 
@@ -609,7 +583,6 @@ pub fn hydrate_codex_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem>
             .get("timestamp")
             .and_then(parse_timestamp_ms)
             .unwrap_or(0);
-
         let record_type = record
             .get("type")
             .and_then(Value::as_str)
@@ -632,7 +605,6 @@ pub fn hydrate_codex_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem>
                             .get("role")
                             .and_then(Value::as_str)
                             .unwrap_or_default();
-
                         let text = extract_codex_message_text(payload);
                         let images = import_codex_content_images(payload, &mut image_importer);
 
@@ -755,7 +727,6 @@ pub fn hydrate_codex_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem>
 
                         let (tool_kind, title) =
                             infer_tool_kind_and_title(&name, parsed_args.as_ref());
-
                         let input_text = extract_tool_input_text(&name, parsed_args.as_ref());
                         let locations = extract_tool_locations(parsed_args.as_ref());
                         let item_idx = response_items.len();
@@ -936,7 +907,6 @@ fn is_excluded_codex_meta(payload: &Value) -> bool {
         {
             return true;
         }
-
         if let Some(obj) = source.as_object()
             && (obj.contains_key("subagent") || obj.contains_key("internal"))
         {
@@ -949,7 +919,6 @@ fn is_excluded_codex_meta(payload: &Value) -> bool {
 
 fn is_codex_injected_prompt(text: &str) -> bool {
     let trimmed = text.trim_start();
-
     trimmed.starts_with("<environment_context>")
         || trimmed.starts_with("<permissions instructions>")
         || trimmed.starts_with("<collaboration_mode>")
@@ -961,11 +930,9 @@ fn extract_codex_message_text(payload: &Value) -> String {
     let Some(content) = payload.get("content") else {
         return String::new();
     };
-
     if let Some(raw) = content.as_str() {
         return raw.trim().to_string();
     }
-
     let Some(parts) = content.as_array() else {
         return String::new();
     };
@@ -979,7 +946,6 @@ fn extract_codex_message_text(payload: &Value) -> String {
             && let Some(text) = part.get("text").and_then(Value::as_str)
         {
             let trimmed = text.trim();
-
             if !trimmed.is_empty() {
                 out.push(trimmed.to_string());
             }
@@ -1000,7 +966,6 @@ fn extract_codex_reasoning_text(payload: &Value) -> String {
                 .or_else(|| item.as_str())
             {
                 let trimmed = text.trim();
-
                 if !trimmed.is_empty() {
                     parts.push(trimmed.to_string());
                 }
@@ -1050,7 +1015,6 @@ fn derive_codex_id_from_filename(path: &Path) -> String {
         // Filenames look like rollout-2026-01-02T03-04-05-<uuid>; keep the UUID suffix when present.
         if stripped.len() > 36 {
             let candidate = &stripped[stripped.len() - 36..];
-
             if candidate.chars().filter(|&ch| ch == '-').count() == 4 {
                 return candidate.to_string();
             }

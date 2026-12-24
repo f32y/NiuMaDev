@@ -94,9 +94,7 @@ impl DbRead<'_> {
              WHERE chat_id = ?1
              ORDER BY started_at_ms ASC, task_id ASC",
         )?;
-
         let rows = statement.query_map([chat_id.as_str()], decode_background_task_row)?;
-
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
     }
@@ -195,7 +193,6 @@ impl DbWrite<'_> {
         self.raw()
             .prepare_cached("DELETE FROM chat_background_tasks")?
             .execute([])?;
-
         Ok(())
     }
 
@@ -209,9 +206,7 @@ impl DbWrite<'_> {
                 "SELECT payload_json FROM transcript_items
                  WHERE chat_id = ?1 AND kind = 'background_task'",
             )?;
-
             let mapped = statement.query_map([target_chat_id.as_str()], |row| row.get(0))?;
-
             mapped.collect::<Result<Vec<_>, _>>()?
         };
 

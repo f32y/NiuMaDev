@@ -173,22 +173,16 @@ impl WorkspaceFileIndex {
 
             if let Some(id) = workspace_id {
                 let entry = guard.cache.remove(id);
-
                 guard.cache_order.retain(|existing| existing != id);
-
                 let in_flight = guard.in_flight.remove(id);
-
                 (
                     entry.into_iter().collect::<Vec<_>>(),
                     in_flight.into_iter().collect::<Vec<_>>(),
                 )
             } else {
                 let entries: Vec<_> = guard.cache.drain().map(|(_, v)| v).collect();
-
                 guard.cache_order.clear();
-
                 let in_flight: Vec<_> = guard.in_flight.drain().map(|(_, v)| v).collect();
-
                 (entries, in_flight)
             }
         };
@@ -205,15 +199,12 @@ impl WorkspaceFileIndex {
     ) -> WorkspaceFileSearchResult {
         let cached = self.get_or_build_index(workspace).await;
         let normalized_query = query.trim().to_lowercase().replace('\\', "/");
-
         let terms: Vec<&str> = normalized_query
             .split_whitespace()
             .filter(|t| !t.is_empty())
             .collect();
-
         let safe_limit = limit.clamp(1, 100);
         let files = rank_top_k(&cached.entries, &terms, safe_limit);
-
         WorkspaceFileSearchResult {
             files,
             truncated: cached.truncated,
@@ -241,7 +232,6 @@ impl WorkspaceFileIndex {
 
         let meta = {
             let probe = candidate.clone();
-
             spawn_blocking(move || fs::metadata(probe))
                 .await
                 .ok()?
@@ -318,14 +308,12 @@ impl WorkspaceFileIndex {
 
         let (outcome, evicted) = {
             let mut guard = self.state.lock();
-
             let now = Instant::now();
 
             let evicted = prune_cache(&mut guard, now, self.options.max_cached_workspaces);
 
             let outcome = if let Some(entry) = guard.cache.get(&workspace.id).cloned() {
                 touch_lru(&mut guard.cache_order, &workspace.id);
-
                 LookupOutcome::Hit(entry)
             } else if let Some(existing) = guard.in_flight.get(&workspace.id) {
                 LookupOutcome::Wait(existing.rx.clone())
@@ -333,7 +321,6 @@ impl WorkspaceFileIndex {
                 let (tx, rx) = watch::channel(None);
                 let build_gen = self.generation.load(AtomicOrdering::SeqCst);
                 let build_id = self.next_in_flight_id.fetch_add(1, AtomicOrdering::Relaxed);
-
                 guard
                     .in_flight
                     .insert(workspace.id.clone(), InFlightBuild { id: build_id, rx });
@@ -353,7 +340,6 @@ impl WorkspaceFileIndex {
                     if let Some(entry) = rx.borrow().clone() {
                         return entry;
                     }
-
                     if rx.changed().await.is_err() {
                         break;
                     }
@@ -388,7 +374,6 @@ impl WorkspaceFileIndex {
 
                     if current_gen == build_gen {
                         let replaced = guard.cache.insert(workspace.id.clone(), built.clone());
-
                         touch_lru(&mut guard.cache_order, &workspace.id);
 
                         let mut evicted = prune_cache(
@@ -408,7 +393,6 @@ impl WorkspaceFileIndex {
                 };
 
                 drop(evicted);
-
                 let _ = tx.send(Some(built.clone()));
 
                 built
@@ -418,7 +402,6 @@ impl WorkspaceFileIndex {
 
     async fn build_index_snapshot(&self, workspace: &WorkspaceConfig) -> WorkspaceCacheEntry {
         self.build_count.fetch_add(1, AtomicOrdering::SeqCst);
-
         let mut roots: Vec<(PathBuf, Option<String>)> =
             vec![(PathBuf::from(&workspace.root_path), None)];
 
@@ -445,7 +428,6 @@ impl WorkspaceFileIndex {
 
             if remaining_files == 0 {
                 truncated = true;
-
                 break;
             }
 
@@ -464,7 +446,6 @@ impl WorkspaceFileIndex {
             for rel_file in rel_files {
                 if entries.len() >= self.options.max_index_entries {
                     truncated = true;
-
                     break;
                 }
 
@@ -475,7 +456,6 @@ impl WorkspaceFileIndex {
 
                 if seen_paths.insert(display_path.clone()) {
                     file_count += 1;
-
                     let abs_path = clean_display_path(&root_dir.join(&rel_file));
 
                     entries.push(build_indexed_entry(FileReference {
@@ -490,10 +470,8 @@ impl WorkspaceFileIndex {
                 for idx in 1..segments.len() {
                     if dirs_in_root.len() >= self.options.max_index_entries {
                         truncated = true;
-
                         break;
                     }
-
                     dirs_in_root.insert(segments[..idx].join("/"));
                 }
             }
@@ -501,7 +479,6 @@ impl WorkspaceFileIndex {
             for rel_dir in dirs_in_root {
                 if entries.len() >= self.options.max_index_entries {
                     truncated = true;
-
                     break;
                 }
 
@@ -603,7 +580,6 @@ fn rank_top_k(entries: &[IndexedEntry], terms: &[&str], limit: usize) -> Vec<Fil
 
         if heap.len() < limit {
             heap.push(candidate);
-
             continue;
         }
 
@@ -611,7 +587,6 @@ fn rank_top_k(entries: &[IndexedEntry], terms: &[&str], limit: usize) -> Vec<Fil
             if score < worst.score {
                 continue;
             }
-
             if candidate.cmp_better(worst) == Ordering::Less {
                 heap.pop();
                 heap.push(candidate);
@@ -620,7 +595,6 @@ fn rank_top_k(entries: &[IndexedEntry], terms: &[&str], limit: usize) -> Vec<Fil
     }
 
     let mut ranked: Vec<WorstFirstCandidate<'_>> = heap.into_vec();
-
     ranked.sort_by(WorstFirstCandidate::cmp_better);
 
     ranked
@@ -654,11 +628,9 @@ fn score_entry(entry: &IndexedEntry, terms: &[&str]) -> Option<i64> {
         } else {
             let sub_base = subsequence_score(&entry.lower_base, term);
             let sub_path = subsequence_score(&entry.lower_path, term);
-
             if sub_base == 0 && sub_path == 0 {
                 return None;
             }
-
             (sub_base + 15).max(sub_path)
         };
 
@@ -690,15 +662,12 @@ fn subsequence_score(target: &str, query: &str) -> i64 {
         if qi >= query_chars.len() {
             break;
         }
-
         if ch != query_chars[qi] {
             consecutive = 0;
-
             continue;
         }
 
         let is_boundary = ti == 0 || matches!(target_chars[ti - 1], '/' | '-' | '_' | '.' | ' ');
-
         score += 4 + if is_boundary { 6 } else { 0 } + consecutive * 3;
         consecutive += 1;
         qi += 1;
@@ -728,7 +697,6 @@ async fn list_files_with_git(dir_path: &Path, max_files: usize) -> Option<(Vec<S
     .kill_on_drop(true);
 
     nmd_platform::configure_no_window(cmd.as_std_mut());
-
     let mut child = cmd.spawn().ok()?;
     let mut stdout = child.stdout.take()?;
 
@@ -746,7 +714,6 @@ async fn list_files_with_git(dir_path: &Path, max_files: usize) -> Option<(Vec<S
         }
 
         total_bytes += read;
-
         let mut offset = 0_usize;
 
         while offset < read {
@@ -757,7 +724,6 @@ async fn list_files_with_git(dir_path: &Path, max_files: usize) -> Option<(Vec<S
                     &chunk[offset..nul_idx]
                 } else {
                     pending.extend_from_slice(&chunk[offset..nul_idx]);
-
                     &pending
                 };
 
@@ -767,27 +733,22 @@ async fn list_files_with_git(dir_path: &Path, max_files: usize) -> Option<(Vec<S
                     if !normalized.is_empty() {
                         if files.len() >= max_files {
                             let _ = child.kill().await;
-
                             return Some((files, true));
                         }
-
                         files.push(normalized);
                     }
                 }
 
                 pending.clear();
-
                 offset = nul_idx + 1;
             } else {
                 pending.extend_from_slice(&chunk[offset..read]);
-
                 break;
             }
         }
 
         if total_bytes > GIT_MAX_BUFFER_BYTES || pending.len() > GIT_MAX_BUFFER_BYTES {
             let _ = child.kill().await;
-
             return if files.is_empty() {
                 None
             } else {
@@ -821,7 +782,6 @@ async fn list_files_with_git(dir_path: &Path, max_files: usize) -> Option<(Vec<S
 
 async fn list_files_with_walk(root_dir: &Path, max_files: usize) -> (Vec<String>, bool) {
     let root = root_dir.to_path_buf();
-
     spawn_blocking(move || walk_directory_sync(&root, max_files))
         .await
         .unwrap_or_else(|_| (Vec::new(), false))
@@ -836,13 +796,10 @@ fn walk_directory_sync(root_dir: &Path, max_files: usize) -> (Vec<String>, bool)
         if depth > MAX_WALK_DEPTH {
             continue;
         }
-
         if files.len() >= max_files {
             truncated = true;
-
             break;
         }
-
         let Ok(read_dir) = fs::read_dir(&dir) else {
             continue;
         };
@@ -852,14 +809,11 @@ fn walk_directory_sync(root_dir: &Path, max_files: usize) -> (Vec<String>, bool)
         for entry in read_dir.flatten() {
             if files.len() >= max_files {
                 truncated = true;
-
                 break;
             }
-
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
-
             if file_type.is_symlink() {
                 continue;
             }
@@ -900,12 +854,10 @@ fn walk_directory_sync(root_dir: &Path, max_files: usize) -> (Vec<String>, bool)
 fn build_indexed_entry(file_ref: FileReference) -> IndexedEntry {
     let lower_path = file_ref.relative_path.to_lowercase();
     let parts: Vec<&str> = lower_path.split('/').filter(|p| !p.is_empty()).collect();
-
     let lower_base = parts
         .last()
         .map(|s| (*s).to_string())
         .unwrap_or_else(|| lower_path.clone());
-
     let depth = parts.len();
 
     IndexedEntry {
@@ -943,7 +895,6 @@ fn relative_if_inside(root: &Path, target: &Path) -> Option<String> {
     let clean_root = PathBuf::from(clean_display_path(root));
     let clean_target = PathBuf::from(clean_display_path(target));
     let stripped = clean_target.strip_prefix(&clean_root).ok()?;
-
     Some(to_posix_relative(&stripped.to_string_lossy()))
 }
 
@@ -989,7 +940,6 @@ fn prune_cache(
         let Some(oldest) = state.cache_order.pop_front() else {
             break;
         };
-
         if let Some(entry) = state.cache.remove(&oldest) {
             evicted.push(entry);
         }
@@ -1028,7 +978,6 @@ mod tests {
             !index.state.lock().in_flight.contains_key(&ws_id),
             "dropped guard must remove its own in_flight build"
         );
-
         let (_tx2, rx2) = watch::channel(None);
 
         index

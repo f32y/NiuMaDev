@@ -41,13 +41,11 @@ pub(crate) fn group_quota_windows(windows: &[QuotaWindow]) -> Vec<QuotaWindowGro
 
         if let Some(&idx) = index_by_key.get(key) {
             groups[idx].windows.push(window);
-
             if groups[idx].description.is_none() && description.is_some() {
                 groups[idx].description = description;
             }
         } else {
             let idx = groups.len();
-
             index_by_key.insert(key, idx);
 
             groups.push(QuotaWindowGroup {
@@ -155,7 +153,6 @@ pub(crate) fn format_quota_reset_duration(
 
     if diff_ms < 60_000 {
         let dur = tr!(cx, "quota.duration_less_than_minute");
-
         return Some(tr!(cx, "quota.resets_in", duration = dur.as_ref()));
     }
 
@@ -204,9 +201,7 @@ pub(crate) fn format_plan_label(plan_type: Option<&str>) -> Option<SharedString>
             match chars.next() {
                 Some(first) => {
                     let mut word = first.to_uppercase().to_string();
-
                     word.push_str(&chars.as_str().to_ascii_lowercase());
-
                     word
                 }
                 None => String::new(),
@@ -266,7 +261,6 @@ pub(crate) fn format_extra_usage_compact(
             } else {
                 balance.map(|val| {
                     let amount = format_credits_balance(val);
-
                     tr!(cx, "quota.extra_credits_balance", amount = amount.as_str())
                 })
             }
@@ -281,7 +275,6 @@ pub(crate) fn format_extra_usage_compact(
             (Some(s), Some(l)) => {
                 let s_str = format_currency_amount(*s, currency_code);
                 let l_str = format_currency_amount(*l, currency_code);
-
                 Some(SharedString::from(format!("{s_str} / {l_str}")))
             }
             (Some(s), None) => Some(SharedString::from(format_currency_amount(
@@ -290,7 +283,6 @@ pub(crate) fn format_extra_usage_compact(
             ))),
             (None, _) => spent_percent.map(|pct| {
                 let rounded = pct.round().clamp(0.0, 100.0) as u8;
-
                 tr!(cx, "quota.used_percent", pct = rounded)
             }),
         },
@@ -306,7 +298,6 @@ pub(crate) fn signed_in_quota_entries<'a>(
         .filter(|p| p.enabled && is_subscription_quota_provider(p))
         .filter_map(|p| {
             let snap = quotas.get(&p.id)?;
-
             snap.has_display_data().then_some((p, snap))
         })
         .collect()
@@ -387,10 +378,8 @@ mod tests {
             .iter()
             .map(|p| (p.id.clone(), ok_snapshot(p)))
             .collect();
-
         let entries = signed_in_quota_entries(&providers, &quotas);
         let ids: Vec<&str> = entries.iter().map(|(p, _)| p.id.as_str()).collect();
-
         assert_eq!(ids, vec!["antigravity"]);
 
         // Adding --cloud_code_endpoint to Antigravity excludes it as well.

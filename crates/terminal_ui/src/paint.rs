@@ -62,7 +62,6 @@ pub fn paint_row_backgrounds(line: &DisplayLine, params: &RowPaintParams<'_>, wi
     for bg in line.backgrounds() {
         let x = origin_x + f32::from(bg.col) * cell_w;
         let w = f32::from(bg.width) * cell_w;
-
         window.paint_quad(fill(
             Bounds::new(point(px(x), px(origin_y)), size(px(w), px(cell_h))),
             rgb_to_hsla(bg.color, 1.0),
@@ -95,7 +94,6 @@ pub fn paint_row_backgrounds(line: &DisplayLine, params: &RowPaintParams<'_>, wi
     {
         let x = origin_x + f32::from(start_col) * cell_w;
         let w = f32::from(end_col.saturating_sub(start_col) + 1) * cell_w;
-
         window.paint_quad(fill(
             Bounds::new(point(px(x), px(origin_y)), size(px(w), px(cell_h))),
             params.theme.selection_bg,
@@ -159,7 +157,6 @@ pub fn paint_row_foreground(
 
             let x = params.origin_x + f32::from(start_col) * params.cell_w;
             let w = f32::from(col_count) * params.cell_w;
-
             window.paint_quad(fill(
                 Bounds::new(point(px(x), px(underline_y)), size(px(w), px(1.0))),
                 params.theme.link_color,
@@ -211,12 +208,10 @@ fn paint_decoration_span(span: DecorationSpan, params: &RowPaintParams<'_>, wind
 
             while cursor < x + w {
                 let seg_w = (x + w - cursor).min(1.5);
-
                 window.paint_quad(fill(
                     Bounds::new(point(px(cursor), px(base_y)), size(px(seg_w), px(1.0))),
                     u_color,
                 ));
-
                 cursor += 3.0;
             }
         }
@@ -225,12 +220,10 @@ fn paint_decoration_span(span: DecorationSpan, params: &RowPaintParams<'_>, wind
 
             while cursor < x + w {
                 let seg_w = (x + w - cursor).min(4.0);
-
                 window.paint_quad(fill(
                     Bounds::new(point(px(cursor), px(base_y)), size(px(seg_w), px(1.0))),
                     u_color,
                 ));
-
                 cursor += 6.5;
             }
         }
@@ -246,23 +239,17 @@ fn paint_decoration_span(span: DecorationSpan, params: &RowPaintParams<'_>, wind
 
 fn paint_curly_underline(x: f32, y: f32, width: f32, color: Hsla, window: &mut Window) {
     let mut builder = PathBuilder::stroke(px(1.1));
-
     let half_wave = 3.0f32;
     let amp = 1.25f32;
-
     let mut cur_x = x;
     let mut up = true;
-
     builder.move_to(point(px(cur_x), px(y)));
 
     while cur_x < x + width {
         let next_x = (cur_x + half_wave).min(x + width);
         let mid_x = (cur_x + next_x) * 0.5;
-
         let ctrl_y = if up { y - amp } else { y + amp };
-
         builder.curve_to(point(px(next_x), px(y)), point(px(mid_x), px(ctrl_y)));
-
         cur_x = next_x;
         up = !up;
     }
@@ -364,7 +351,6 @@ pub fn paint_live_kitty_layer(
             if placement.is_virtual || !layer.matches(placement.z) {
                 continue;
             }
-
             let Some(generation) = generations.get(placement.image_id) else {
                 continue;
             };
@@ -383,7 +369,6 @@ pub fn paint_live_kitty_layer(
 
             let dest_x =
                 origin_x + placement.viewport_col as f32 * cell_w + placement.cell_x_offset as f32;
-
             let dest_y =
                 origin_y + placement.viewport_row as f32 * cell_h + placement.cell_y_offset as f32;
 
@@ -428,7 +413,6 @@ fn paint_source_cropped_generation(
     let v0 = (source_y as f32 / img_h).clamp(0.0, 1.0);
     let u1 = ((source_x as f32 + src_w) / img_w).clamp(u0, 1.0);
     let v1 = ((source_y as f32 + src_h) / img_h).clamp(v0, 1.0);
-
     paint_cropped_generation(generation, dest_rect, [u0, v0, u1, v1], window);
 }
 
@@ -446,7 +430,6 @@ fn paint_cropped_generation(
 
     let clip_bounds = Bounds::new(point(px(dest_x), px(dest_y)), size(px(dest_w), px(dest_h)));
     let full_bounds = Bounds::new(point(px(fx), px(fy)), size(px(fw), px(fh)));
-
     generation.mark_uploaded();
 
     let _ = window.paint_image(
@@ -515,11 +498,9 @@ pub fn paint_virtual_placeholders_for_row(
             }) else {
                 continue;
             };
-
             let Some(generation) = generations.get(run.image_id) else {
                 continue;
             };
-
             let Some(geom) = compute_run_geometry(
                 &run,
                 placement.grid_cols.max(1),
@@ -579,12 +560,10 @@ pub fn paint_frozen_block_images(
             if dest_y + dest_h <= vp_top || dest_y >= vp_bottom {
                 continue;
             }
-
             let Some(generation) = frozen_cache.get(block_id, placement.image_id) else {
                 if !missing_image_ids.contains(&placement.image_id) {
                     missing_image_ids.push(placement.image_id);
                 }
-
                 continue;
             };
 
@@ -676,10 +655,8 @@ pub fn paint_block_chrome_foreground(
 
             let header_font_size = px(11.0);
             let header_line_h = px(16.0);
-
             let shaped =
                 shaped_cache.shape_header(header, theme.header_fg, font, header_font_size, window);
-
             let pill_w = f32::from(shaped.width) + 12.0;
             let pill_h = 18.0;
             let pill_x = (pane_right - pill_w - 14.0).max(pane_left + 16.0);
@@ -752,12 +729,10 @@ fn paint_block_element(ch: char, x: f32, y: f32, w: f32, h: f32, color: Hsla, wi
         '\u{2581}'..='\u{2588}' => {
             let eighths = (ch as u32 - 0x2580) as f32 / 8.0;
             let bar_h = h * eighths;
-
             fill_rect(x, y + h - bar_h, w, bar_h, color, window);
         }
         '\u{2589}'..='\u{258F}' => {
             let eighths = (8 - (ch as u32 - 0x2588)) as f32 / 8.0;
-
             fill_rect(x, y, w * eighths, h, color, window);
         }
         '\u{2590}' => fill_rect(x + hw, y, hw, h, color, window),
@@ -822,7 +797,6 @@ fn paint_powerline(ch: char, x: f32, y: f32, w: f32, h: f32, color: Hsla, window
     if filled {
         builder.close();
     }
-
     if let Ok(path) = builder.build() {
         window.paint_path(path, color);
     }
@@ -858,7 +832,6 @@ fn paint_box_drawing(
         _ => None,
     } {
         let mut builder = PathBuilder::stroke(px(light));
-
         builder.move_to(point(px(start_x), px(cy)));
         builder.curve_to(point(px(cx), px(end_y)), point(px(cx), px(cy)));
 
@@ -877,12 +850,10 @@ fn paint_box_drawing(
             builder.move_to(point(px(x + w), px(y)));
             builder.line_to(point(px(x), px(y + h)));
         }
-
         if matches!(ch, '\u{2572}' | '\u{2573}') {
             builder.move_to(point(px(x), px(y)));
             builder.line_to(point(px(x + w), px(y + h)));
         }
-
         if let Ok(path) = builder.build() {
             window.paint_path(path, color);
         }
@@ -901,7 +872,6 @@ fn paint_box_drawing(
         _ => None,
     } {
         let thick = if is_heavy { heavy } else { light };
-
         let step = (if horizontal { w } else { h }) / count as f32;
 
         for i in 0..count {
@@ -923,7 +893,6 @@ fn paint_box_drawing(
 
     let draw_arm = |arm: Arm, horizontal: bool, start: f32, end: f32, window: &mut Window| {
         let len = end - start;
-
         let center = if horizontal { cy } else { cx };
 
         let paint_band = |offset: f32, thick: f32, window: &mut Window| {

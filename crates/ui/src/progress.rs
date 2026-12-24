@@ -29,20 +29,17 @@ impl ProgressBar {
 
     pub fn tone(mut self, tone: UiTone) -> Self {
         self.tone = tone;
-
         self
     }
 
     pub fn height(mut self, height: f32) -> Self {
         self.height = height.max(2.0);
-
         self
     }
 
     /// Optional normalized (`0.0..=1.0`) vertical tick rendered over the track (e.g. quota pace).
     pub fn marker(mut self, position: Option<f32>) -> Self {
         self.marker = position.map(|p| p.clamp(0.0, 1.0));
-
         self
     }
 }
@@ -71,9 +68,7 @@ impl RenderOnce for ProgressBar {
         };
 
         let marker_h = self.height + 4.0;
-
         let marker_w = if self.height <= 6.0 { 1.5 } else { 2.0 };
-
         let marker_top = -((marker_h - self.height) * 0.5);
 
         div()
@@ -120,25 +115,21 @@ impl ProgressRing {
 
     pub fn size(mut self, size: f32) -> Self {
         self.size = size.max(8.0);
-
         self
     }
 
     pub fn stroke_width(mut self, width: f32) -> Self {
         self.stroke_width = width.max(1.0);
-
         self
     }
 
     pub fn color(mut self, color: Hsla) -> Self {
         self.color = Some(color);
-
         self
     }
 
     pub fn track_color(mut self, color: Hsla) -> Self {
         self.track_color = Some(color);
-
         self
     }
 
@@ -146,7 +137,6 @@ impl ProgressRing {
     /// when no explicit `.color(...)` is provided.
     pub fn threshold_tones(mut self, warn: f32, danger: f32) -> Self {
         self.threshold_tones = Some((warn, danger));
-
         self
     }
 }
@@ -168,8 +158,8 @@ impl RenderOnce for ProgressRing {
             } else {
                 theme.fg_muted
             });
-
         let track_color = self.track_color.unwrap_or_else(|| fill_color.opacity(0.25));
+
         let ratio = self.ratio;
         let stroke_width = self.stroke_width;
 
@@ -207,7 +197,6 @@ fn build_arc_path(
     let sweep = TAU * clamped;
     let cx = f32::from(center.x);
     let cy = f32::from(center.y);
-
     let mut builder = PathBuilder::stroke(px(stroke_width));
 
     for step in 0..=segments {

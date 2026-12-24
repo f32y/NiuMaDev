@@ -69,7 +69,6 @@ pub fn parse_wsl_distro_list_output(bytes: &[u8]) -> Vec<String> {
         if IGNORED_WSL_DISTROS.contains(&lower.as_str()) {
             continue;
         }
-
         if seen.insert(cleaned.to_string()) {
             result.push(cleaned.to_string());
         }
@@ -118,7 +117,6 @@ pub fn parse_args(raw: &str) -> Vec<String> {
                 c if c.is_whitespace() => {
                     if in_token {
                         args.push(mem::take(&mut current));
-
                         in_token = false;
                     }
                 }
@@ -136,7 +134,6 @@ pub fn parse_args(raw: &str) -> Vec<String> {
                 }
                 _ => {
                     current.push(ch);
-
                     in_token = true;
                 }
             },
@@ -162,7 +159,6 @@ pub fn format_args(args: &[String]) -> String {
                 arg.clone()
             } else {
                 let escaped = arg.replace('\\', "\\\\").replace('"', "\\\"");
-
                 format!("\"{escaped}\"")
             }
         })
@@ -174,7 +170,6 @@ pub fn format_args(args: &[String]) -> String {
 #[cfg(windows)]
 pub fn is_powershell_command(command: &str) -> bool {
     let base = command_basename(command).to_ascii_lowercase();
-
     matches!(
         base.as_str(),
         "pwsh" | "pwsh.exe" | "powershell" | "powershell.exe"
@@ -204,7 +199,6 @@ pub fn escape_path_for_shell(path: &Path, shell_command: &str) -> String {
 
         return format!("'{}'", text.replace('\'', "''"));
     }
-
     if matches!(base.as_str(), "cmd" | "cmd.exe") {
         if !text.is_empty()
             && !text
@@ -265,7 +259,6 @@ pub fn merge_profiles(
         .iter()
         .map(|profile| (profile.id.as_str(), profile))
         .collect();
-
     let mut merged = Vec::with_capacity(detected.len() + saved.len());
     let mut emitted = HashSet::new();
 
@@ -318,7 +311,6 @@ pub async fn detect_terminal_profiles() -> Vec<TerminalProfile> {
 
     detect_terminal_profiles_with(platform, &env_map, default_is_executable, |wsl_exe| {
         let wsl = wsl_exe.to_string();
-
         async move { probe_wsl_distros(&wsl).await }
     })
     .await
@@ -355,14 +347,12 @@ where
     Fut: Future<Output = Vec<String>>,
 {
     let mut profiles = Vec::new();
-
     let system_root = env_ci(env_map, "SystemRoot").unwrap_or("C:\\Windows");
     let program_files = env_ci(env_map, "ProgramFiles").unwrap_or("C:\\Program Files");
 
     let pwsh =
         find_in_path("pwsh.exe", env_map, TargetPlatform::Windows, is_executable).or_else(|| {
             let candidate = join_win(program_files, &["PowerShell", "7", "pwsh.exe"]);
-
             is_executable(&candidate).then_some(candidate)
         });
 
@@ -392,7 +382,6 @@ where
             system_root,
             &["System32", "WindowsPowerShell", "v1.0", "powershell.exe"],
         );
-
         is_executable(&candidate).then_some(candidate)
     });
 
@@ -448,7 +437,6 @@ where
     let wsl_exe =
         find_in_path("wsl.exe", env_map, TargetPlatform::Windows, is_executable).or_else(|| {
             let candidate = join_win(system_root, &["System32", "wsl.exe"]);
-
             is_executable(&candidate).then_some(candidate)
         });
 
@@ -508,7 +496,6 @@ fn detect_unix_profiles(
     }
 
     candidates.push("/bin/sh".to_string());
-
     let mut profiles = Vec::new();
     let mut seen_basenames = HashSet::new();
 
@@ -551,12 +538,9 @@ fn resolve_git_bash_path(
     is_executable: &impl Fn(&str) -> bool,
 ) -> Option<String> {
     let mut candidates = Vec::new();
-
     let program_files = env_ci(env_map, "ProgramFiles").unwrap_or("C:\\Program Files");
-
     let program_files_x86 =
         env_ci(env_map, "ProgramFiles(x86)").unwrap_or("C:\\Program Files (x86)");
-
     candidates.push(join_win(program_files, &["Git", "bin", "bash.exe"]));
     candidates.push(join_win(program_files_x86, &["Git", "bin", "bash.exe"]));
 
@@ -626,12 +610,10 @@ fn env_ci<'a>(env_map: &'a BTreeMap<String, String>, key: &str) -> Option<&'a st
 
 fn join_win(base: &str, parts: &[&str]) -> String {
     let mut out = base.trim_end_matches(['\\', '/']).to_string();
-
     for part in parts {
         out.push('\\');
         out.push_str(part);
     }
-
     out
 }
 
@@ -679,7 +661,6 @@ fn default_is_executable(candidate: &str) -> bool {
 async fn probe_wsl_distros(wsl_executable: &str) -> Vec<String> {
     if TokioHandle::try_current().is_err() {
         warn!("probe_wsl_distros called outside a Tokio runtime; skipping WSL probe");
-
         return Vec::new();
     }
 
@@ -697,7 +678,6 @@ async fn probe_wsl_distros(wsl_executable: &str) -> Vec<String> {
     let Ok(Ok(output)) = timeout(WSL_PROBE_TIMEOUT, cmd.output()).await else {
         return Vec::new();
     };
-
     if !output.status.success() {
         return Vec::new();
     }
@@ -729,19 +709,16 @@ mod tests {
     #[test]
     fn parses_wsl_utf16le_and_utf8_with_bom_and_docker_filter() {
         let raw_utf16 = "\u{FEFF}Ubuntu-24.04\r\ndocker-desktop\r\ndocker-desktop-data\r\nDebian\r\nUbuntu-24.04\r\n";
-
         let utf16_bytes: Vec<u8> = raw_utf16
             .encode_utf16()
             .flat_map(u16::to_le_bytes)
             .collect();
-
         assert_eq!(
             parse_wsl_distro_list_output(&utf16_bytes),
             vec!["Ubuntu-24.04".to_string(), "Debian".to_string()]
         );
 
         let utf8 = "\u{FEFF}Arch\nDOCKER-DESKTOP\nFedora\n";
-
         assert_eq!(
             parse_wsl_distro_list_output(utf8.as_bytes()),
             vec!["Arch".to_string(), "Fedora".to_string()]
@@ -751,21 +728,17 @@ mod tests {
     #[test]
     fn quote_aware_arg_parser_and_formatter_roundtrip() {
         let parsed = parse_args(r#"-NoLogo -Command "echo \"hello world\"" 'a b'"#);
-
         assert_eq!(
             parsed,
             vec!["-NoLogo", "-Command", r#"echo "hello world""#, "a b"]
         );
-
         let formatted = format_args(&parsed);
-
         assert_eq!(parse_args(&formatted), parsed);
     }
 
     #[tokio::test]
     async fn detects_windows_and_unix_profiles_cleanly() {
         let mut win_env = BTreeMap::new();
-
         win_env.insert("SystemRoot".to_string(), "C:\\Windows".to_string());
         win_env.insert("ProgramFiles".to_string(), "C:\\Program Files".to_string());
         win_env.insert("PATH".to_string(), "C:\\Tools".to_string());
@@ -787,7 +760,6 @@ mod tests {
             |_| async { vec!["Ubuntu".to_string()] },
         )
         .await;
-
         let ids: Vec<&str> = profiles.iter().map(|p| p.id.as_str()).collect();
 
         assert_eq!(
@@ -802,9 +774,7 @@ mod tests {
         );
 
         let mut mac_env = BTreeMap::new();
-
         mac_env.insert("SHELL".to_string(), "/opt/homebrew/bin/zsh".to_string());
-
         let mac_existing: HashSet<&str> =
             ["/opt/homebrew/bin/zsh", "/bin/zsh", "/bin/bash", "/bin/sh"]
                 .into_iter()
@@ -817,7 +787,6 @@ mod tests {
             |_| async { Vec::new() },
         )
         .await;
-
         assert_eq!(mac_profiles.len(), 3);
         assert_eq!(mac_profiles[0].command, "/opt/homebrew/bin/zsh");
         assert_eq!(mac_profiles[0].args, vec!["-l"]);
@@ -828,7 +797,6 @@ mod tests {
     #[test]
     fn probe_wsl_distros_does_not_panic_without_tokio_runtime() {
         let distros = block_on(probe_wsl_distros("wsl.exe"));
-
         assert!(distros.is_empty());
     }
 }

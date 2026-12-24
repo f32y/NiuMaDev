@@ -55,7 +55,6 @@ impl AboutSettingsPanel {
             }
 
             last_data_revision = data_rev;
-
             cx.notify();
         });
 
@@ -450,7 +449,6 @@ impl AboutSettingsPanel {
                                 .icon(toggle_icon)
                                 .on_click(cx.listener(|this, _event, _window, cx| {
                                     this.release_notes_expanded = !this.release_notes_expanded;
-
                                     cx.notify();
                                 })),
                         ),
@@ -499,7 +497,6 @@ impl AboutSettingsPanel {
                            action: fn(&mut UpdaterController, &mut Context<UpdaterController>)|
          -> AnyElement {
             let u = updater.clone();
-
             let mut btn = Button::new(id, label).size(UiSize::Xs);
 
             btn = if primary {
@@ -523,9 +520,7 @@ impl AboutSettingsPanel {
                 let btn = Button::new(id, label)
                     .size(UiSize::Xs)
                     .icon(IconName::ExternalLink);
-
                 let btn = if ghost { btn.ghost() } else { btn.secondary() };
-
                 btn.on_click(move |_event, _window, cx| cx.open_url(&url))
                     .into_any_element()
             };
@@ -737,7 +732,6 @@ fn build_status_description(
             .map(SharedString::from)
             .unwrap_or_else(|| tr!(cx, "updates.status_disabled"));
     }
-
     if is_sparkle {
         return tr!(cx, "updates.sparkle_managed_desc");
     }
@@ -776,7 +770,6 @@ fn build_status_description(
 
 fn format_timestamp(ts_ms: u64) -> String {
     let millis = i64::try_from(ts_ms).unwrap_or(0);
-
     Local
         .timestamp_millis_opt(millis)
         .single()

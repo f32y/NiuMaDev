@@ -59,19 +59,16 @@ impl PlanArtifactCard {
 
     pub fn variant(mut self, variant: ArtifactCardVariant) -> Self {
         self.variant = variant;
-
         self
     }
 
     pub fn on_proceed(mut self, handler: Option<ArtifactActionHandler>) -> Self {
         self.on_proceed = handler;
-
         self
     }
 
     pub fn on_open(mut self, handler: Option<ArtifactActionHandler>) -> Self {
         self.on_open = handler;
-
         self
     }
 }
@@ -87,7 +84,6 @@ impl RenderOnce for PlanArtifactCard {
 
 pub(crate) fn clamp_artifact_card_summary(raw: &str) -> Option<SharedString> {
     let clamped = clamp_summary_lines(raw, 3, 240);
-
     (!clamped.is_empty()).then(|| SharedString::from(clamped))
 }
 
@@ -108,7 +104,6 @@ fn clamp_summary_lines(raw: &str, max_lines: usize, max_chars: usize) -> String 
         if trimmed.is_empty() {
             continue;
         }
-
         if line_count >= max_lines || char_budget == 0 {
             break;
         }
@@ -120,7 +115,6 @@ fn clamp_summary_lines(raw: &str, max_lines: usize, max_chars: usize) -> String 
         for (byte_idx, ch) in trimmed.char_indices() {
             if taken_chars == char_budget {
                 overflowed = true;
-
                 break;
             }
 
@@ -137,7 +131,6 @@ fn clamp_summary_lines(raw: &str, max_lines: usize, max_chars: usize) -> String 
 
         if !overflowed {
             out.push_str(trimmed);
-
             line_count += 1;
             char_budget = char_budget.saturating_sub(taken_chars + 1);
         } else {
@@ -176,10 +169,8 @@ fn artifact_accent_color(
 fn render_standard_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let (icon_fg, icon_bg) = artifact_accent_color(card.data.artifact_type, card.data.status, cx);
-
     let can_proceed =
         card.data.request_feedback && card.data.status == ArtifactStatus::AwaitingReview;
-
     let can_open = card.on_open.is_some();
 
     let surface = theme.elevated_surface();
@@ -225,7 +216,6 @@ fn render_standard_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
     };
 
     header_left = header_left.child(kind_badge);
-
     let mut header_right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
 
     match card.data.status {
@@ -291,7 +281,6 @@ fn render_standard_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
                         .icon(IconName::ExternalLink)
                         .on_click(move |_ev: &ClickEvent, window, cx| {
                             cx.stop_propagation();
-
                             on_open(window, cx);
                         }),
                 ),
@@ -321,7 +310,6 @@ fn render_standard_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
                 .icon(IconName::Play)
                 .on_click(move |_ev: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-
                     on_proceed(window, cx);
                 }),
         );
@@ -371,7 +359,6 @@ fn render_standard_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
 fn render_bubble_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let (icon_fg, icon_bg) = artifact_accent_color(card.data.artifact_type, card.data.status, cx);
-
     let can_proceed =
         card.data.request_feedback && card.data.status == ArtifactStatus::AwaitingReview;
 
@@ -497,10 +484,8 @@ mod tests {
             clamp_summary_lines("  \n\n第一行\n第二行\n第三行\n第四行", 2, 40),
             "第一行\n第二行"
         );
-
         let long_line = "中文字符".repeat(80);
         let clamped = clamp_summary_lines(&long_line, 3, 20);
-
         assert!(clamped.ends_with('…'));
         assert_eq!(clamped.chars().count(), 20);
     }

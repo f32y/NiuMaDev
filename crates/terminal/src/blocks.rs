@@ -106,7 +106,6 @@ impl BlockSnapshot {
                 let cmd = entry.meta.command.as_ref().map_or(0, String::capacity);
                 let cwd = entry.meta.cwd.as_ref().map_or(0, String::capacity);
                 let placements = entry.placements.capacity() * mem::size_of::<BlockPlacement>();
-
                 cmd + cwd + placements
             })
             .sum();
@@ -151,9 +150,7 @@ impl BlockSnapshotStore {
     pub(crate) fn publish(&self, snapshot: Arc<BlockSnapshot>) {
         self.total_bytes
             .store(snapshot.total_bytes, Ordering::Relaxed);
-
         let previous = mem::replace(&mut *self.current.lock(), snapshot);
-
         drop(previous);
     }
 }
@@ -196,7 +193,6 @@ impl BlockStore {
             match event {
                 BlockEvent::Frozen { entry } => {
                     self.entries.push(entry);
-
                     self.active_command = None;
                     self.history_epoch = self.history_epoch.wrapping_add(1);
                 }
@@ -205,7 +201,6 @@ impl BlockStore {
                         .into_iter()
                         .map(|(handle, rows, placements)| (handle.id(), (handle, rows, placements)))
                         .collect();
-
                     let evicted = &mut self.evicted_items;
 
                     self.entries
@@ -214,12 +209,10 @@ impl BlockStore {
                                 entry.handle = *fresh;
                                 entry.rows = *rows;
                                 entry.placements = placements.clone();
-
                                 true
                             }
                             None => {
                                 *evicted += 1;
-
                                 false
                             }
                         });
@@ -228,7 +221,6 @@ impl BlockStore {
                 }
                 BlockEvent::HistoryCleared => {
                     self.entries.clear();
-
                     self.total_bytes = 0;
                     self.history_epoch = self.history_epoch.wrapping_add(1);
                 }

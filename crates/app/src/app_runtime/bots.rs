@@ -83,13 +83,10 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<Vec<WorkspaceConfig>>> + 'static + use<> {
         let db = self.inner.db.clone();
-
         let task = Tokio::spawn(cx, async move {
             let _ = db.flush().await;
-
             Ok::<_, anyhow::Error>(db.read(|db| db.list_bot_home_workspaces()).await?)
         });
-
         async move { task.await.context("list bot home workspaces task failed")? }
     }
 
@@ -103,7 +100,6 @@ impl AppRuntime {
             let _ = db.flush().await;
 
             let bot_workspaces = db.read(|db| db.list_bot_home_workspaces()).await?;
-
             let mut chats = Vec::new();
 
             for workspace in bot_workspaces {
@@ -120,7 +116,6 @@ impl AppRuntime {
                         })
                     })
                     .await?;
-
                 chats.append(&mut ws_chats);
             }
 
@@ -144,7 +139,6 @@ impl AppRuntime {
             let service = service.context("Bot runtime is still starting")?;
             let summary = service.create_bot(input).await?;
             let ws_id = summary.bot.workspace_id.clone();
-
             let workspace = db
                 .read(move |db| db.get_workspace(&ws_id))
                 .await?
@@ -163,13 +157,10 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<BotSummary>> + 'static + use<> {
         let service = self.bot_service();
-
         let task = Tokio::spawn(cx, async move {
             let service = service.context("Bot runtime is still starting")?;
-
             Ok::<_, anyhow::Error>(service.update_bot(bot_id, patch).await?)
         });
-
         async move { task.await.context("update bot task failed")? }
     }
 
@@ -180,13 +171,10 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<Vec<ChatId>>> + 'static + use<> {
         let service = self.bot_service();
-
         let task = Tokio::spawn(cx, async move {
             let service = service.context("Bot runtime is still starting")?;
-
             Ok::<_, anyhow::Error>(service.delete_bot(bot_id, remove_home_dir).await?)
         });
-
         async move { task.await.context("delete bot task failed")? }
     }
 
@@ -208,10 +196,8 @@ impl AppRuntime {
         let task = Tokio::spawn(cx, async move {
             let home_dir = resolve_bot_home_dir(&bots_root, &bot.slug)?;
             let cwd = home_dir.to_string_lossy().into_owned();
-
             let mut record =
                 new_local_chat_record(&bot.workspace_id, &provider, cwd, title.as_deref());
-
             record.last_model_id = bot.model_override.clone();
             record.last_thought_level = bot.thought_level_override.clone();
             record.last_mode_id = bot.permission_mode.clone();
@@ -225,7 +211,6 @@ impl AppRuntime {
             });
 
             let record_to_save = record.clone();
-
             db.write(move |db| db.upsert_chat(&record_to_save)).await?;
 
             chat_runtime.register_new_local_chat(record.clone(), &provider);
@@ -254,13 +239,10 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<BotHomeFiles>> + 'static + use<> {
         let service = self.bot_service();
-
         let task = Tokio::spawn(cx, async move {
             let service = service.context("Bot runtime is still starting")?;
-
             Ok::<_, anyhow::Error>(service.read_home_files(bot_id).await?)
         });
-
         async move { task.await.context("read bot home files task failed")? }
     }
 
@@ -274,9 +256,7 @@ impl AppRuntime {
 
         let task = Tokio::spawn(cx, async move {
             let service = service.context("Bot runtime is still starting")?;
-
             service.save_soul(bot_id, content).await?;
-
             Ok::<_, anyhow::Error>(())
         });
 
@@ -290,13 +270,10 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<Option<BotMemoryHistoryEntry>>> + 'static + use<> {
         let service = self.bot_service();
-
         let task = Tokio::spawn(cx, async move {
             let service = service.context("Bot runtime is still starting")?;
-
             Ok::<_, anyhow::Error>(service.save_owner_memory(bot_id, content).await?)
         });
-
         async move { task.await.context("save bot memory task failed")? }
     }
 
@@ -307,13 +284,10 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<BotMemoryHistoryEntry>> + 'static + use<> {
         let service = self.bot_service();
-
         let task = Tokio::spawn(cx, async move {
             let service = service.context("Bot runtime is still starting")?;
-
             Ok::<_, anyhow::Error>(service.undo_memory_history(bot_id, history_id).await?)
         });
-
         async move { task.await.context("undo bot memory task failed")? }
     }
 
@@ -324,13 +298,10 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<Vec<BotMemoryHistoryEntry>>> + 'static + use<> {
         let service = self.bot_service();
-
         let task = Tokio::spawn(cx, async move {
             let service = service.context("Bot runtime is still starting")?;
-
             Ok::<_, anyhow::Error>(service.list_memory_history(bot_id, limit).await?)
         });
-
         async move { task.await.context("list bot memory history task failed")? }
     }
 
@@ -340,13 +311,10 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<BotItemRecord>> + 'static + use<> {
         let service = self.bot_service();
-
         let task = Tokio::spawn(cx, async move {
             let service = service.context("Bot runtime is still starting")?;
-
             Ok::<_, anyhow::Error>(service.create_item(request).await?)
         });
-
         async move { task.await.context("create bot item task failed")? }
     }
 
@@ -356,13 +324,10 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<BotItemRecord>> + 'static + use<> {
         let service = self.bot_service();
-
         let task = Tokio::spawn(cx, async move {
             let service = service.context("Bot runtime is still starting")?;
-
             Ok::<_, anyhow::Error>(service.update_item(request).await?)
         });
-
         async move { task.await.context("update bot item task failed")? }
     }
 
@@ -372,13 +337,10 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<BotItemDetail>> + 'static + use<> {
         let service = self.bot_service();
-
         let task = Tokio::spawn(cx, async move {
             let service = service.context("Bot runtime is still starting")?;
-
             Ok::<_, anyhow::Error>(service.get_item_detail(item_ref).await?)
         });
-
         async move { task.await.context("get bot item detail task failed")? }
     }
 
@@ -397,7 +359,6 @@ impl AppRuntime {
 
         let task = Tokio::spawn(cx, async move {
             let service = service.context("Bot runtime is still starting")?;
-
             let mut outcome = service
                 .answer_item(item_ref, answer_text, expected_version)
                 .await?;
@@ -489,13 +450,10 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<BotAutomationRecord>> + 'static + use<> {
         let service = self.bot_service();
-
         let task = Tokio::spawn(cx, async move {
             let service = service.context("Bot runtime is still starting")?;
-
             Ok::<_, anyhow::Error>(service.create_automation(request).await?)
         });
-
         async move { task.await.context("create bot automation task failed")? }
     }
 
@@ -505,13 +463,10 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<BotAutomationRecord>> + 'static + use<> {
         let service = self.bot_service();
-
         let task = Tokio::spawn(cx, async move {
             let service = service.context("Bot runtime is still starting")?;
-
             Ok::<_, anyhow::Error>(service.update_automation(request).await?)
         });
-
         async move { task.await.context("update bot automation task failed")? }
     }
 
@@ -521,13 +476,10 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<bool>> + 'static + use<> {
         let service = self.bot_service();
-
         let task = Tokio::spawn(cx, async move {
             let service = service.context("Bot runtime is still starting")?;
-
             Ok::<_, anyhow::Error>(service.delete_automation(automation_id).await?)
         });
-
         async move { task.await.context("delete bot automation task failed")? }
     }
 
@@ -537,13 +489,10 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<BotAutomationRunRecord>> + 'static + use<> {
         let scheduler = self.automation_scheduler();
-
         let task = Tokio::spawn(cx, async move {
             let scheduler = scheduler.context("Automation scheduler is still starting")?;
-
             Ok::<_, anyhow::Error>(scheduler.run_now(automation_id).await?)
         });
-
         async move { task.await.context("run bot automation now task failed")? }
     }
 }

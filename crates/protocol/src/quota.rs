@@ -275,13 +275,11 @@ pub fn clamp_quota_percent(value: f64) -> f64 {
     if !value.is_finite() {
         return 0.0;
     }
-
     ((value * 10.0).round() / 10.0).clamp(0.0, 100.0)
 }
 
 pub fn remaining_quota_percent(used_percent: f64) -> u8 {
     let clamped = clamp_quota_percent(used_percent);
-
     (100.0 - clamped).round().clamp(0.0, 100.0) as u8
 }
 
@@ -306,10 +304,8 @@ pub fn sort_quota_windows(windows: &mut [QuotaWindow]) {
 
     for window in windows.iter() {
         let key = window.group.as_deref().unwrap_or("");
-
         if !group_order.contains_key(key) {
             let next_idx = group_order.len();
-
             group_order.insert(key.to_string(), next_idx);
         }
     }
@@ -319,7 +315,6 @@ pub fn sort_quota_windows(windows: &mut [QuotaWindow]) {
             .get(a.group.as_deref().unwrap_or(""))
             .copied()
             .unwrap_or(0);
-
         let b_group = group_order
             .get(b.group.as_deref().unwrap_or(""))
             .copied()
@@ -394,10 +389,8 @@ pub fn merge_quota_windows(
             }
         } else {
             let next_idx = merged.len();
-
             index_by_id.insert(next.id.clone(), next_idx);
             merged.push(next);
-
             changed = true;
         }
     }
@@ -426,10 +419,8 @@ pub fn compute_quota_pace(window: &QuotaWindow, now_ms: u64) -> Option<QuotaPace
     }
 
     let clamped_remaining_ms = remaining_ms.min(window_ms);
-
     let remaining_time_percent =
         ((clamped_remaining_ms as f64 / window_ms as f64) * 100.0).round() as u8;
-
     let remaining_time_percent = remaining_time_percent.min(100);
     let elapsed_percent = 100 - remaining_time_percent;
 
@@ -560,7 +551,6 @@ mod tests {
             now_ms,
         )
         .expect("pace");
-
         assert_eq!(on.status, QuotaPaceStatus::On);
 
         let under = compute_quota_pace(
@@ -574,7 +564,6 @@ mod tests {
             now_ms,
         )
         .expect("pace");
-
         assert_eq!(under.status, QuotaPaceStatus::Under);
 
         assert!(
@@ -608,11 +597,9 @@ mod tests {
                 ..sample_window("b-5h", QuotaWindowType::Session, 10.0, None, None)
             },
         ];
-
         sort_quota_windows(&mut windows);
 
         let ids: Vec<&str> = windows.iter().map(|w| w.id.as_str()).collect();
-
         assert_eq!(ids, vec!["b-5h", "b-week", "a-week"]);
     }
 }

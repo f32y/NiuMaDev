@@ -81,7 +81,6 @@ pub(crate) fn classify_clipboard_item(item: ClipboardItem) -> ClipboardMediaActi
     if !paths.is_empty() {
         return ClipboardMediaAction::Paths(paths);
     }
-
     if let Some(image) = first_image {
         return ClipboardMediaAction::Image(image);
     }
@@ -108,7 +107,6 @@ pub(crate) fn prepare_image_bytes_for_attachment(
             "SVG images cannot be attached as raster images".to_string(),
         ));
     }
-
     if let Some(media_type) = sniff_image_media_type(&bytes)
         && bytes.len() <= MAX_IMAGE_BLOB_BYTES
     {
@@ -120,7 +118,6 @@ pub(crate) fn prepare_image_bytes_for_attachment(
     }
 
     let decoded = decode_image_with_bmp_repair(&bytes).map_err(PrepareImageError::Invalid)?;
-
     encode_fitted_image(&decoded, label)
 }
 
@@ -139,7 +136,6 @@ pub(crate) fn inspect_external_path(path: &Path) -> ExternalPathOutcome {
     if meta.is_dir() {
         return ExternalPathOutcome::FileOrDir { is_dir: true };
     }
-
     if !meta.is_file() {
         return ExternalPathOutcome::Error(format!("{label} is not a regular file"));
     }
@@ -153,14 +149,12 @@ pub(crate) fn inspect_external_path(path: &Path) -> ExternalPathOutcome {
 
     let header_slice = &header[..read_len];
     let sniffed_web = sniff_image_media_type(header_slice);
-
     let convertible_raster =
         sniffed_web.is_none() && is_convertible_raster_file(path, header_slice);
 
     if sniffed_web.is_none() && !convertible_raster {
         return ExternalPathOutcome::FileOrDir { is_dir: false };
     }
-
     if meta.len() > MAX_RAW_IMAGE_FILE_BYTES {
         return ExternalPathOutcome::TooLarge { label };
     }
@@ -256,7 +250,6 @@ fn repair_bmp_bitfields_offset(bytes: &[u8]) -> Option<Vec<u8>> {
     }
 
     let mut repaired = bytes.to_vec();
-
     repaired[10..14].copy_from_slice(&expected_offset.to_le_bytes());
 
     Some(repaired)
@@ -309,28 +302,22 @@ fn resize_within_edge(image: &DynamicImage, max_edge: u32) -> DynamicImage {
     if image.width() <= max_edge && image.height() <= max_edge {
         return image.clone();
     }
-
     image.resize(max_edge, max_edge, FilterType::Triangle)
 }
 
 fn encode_png(image: &DynamicImage) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
-
     image
         .write_to(&mut Cursor::new(&mut buf), RasterImageFormat::Png)
         .map_err(|err| err.to_string())?;
-
     Ok(buf)
 }
 
 fn encode_jpeg(image: &DynamicImage, quality: u8) -> Result<Vec<u8>, String> {
     let rgb = image.to_rgb8();
-
     let mut buf = Vec::new();
     let mut encoder = JpegEncoder::new_with_quality(&mut buf, quality);
-
     encoder.encode_image(&rgb).map_err(|err| err.to_string())?;
-
     Ok(buf)
 }
 
@@ -361,7 +348,6 @@ mod tests {
         });
 
         let mut bytes = Vec::new();
-
         img.write_to(&mut Cursor::new(&mut bytes), format)
             .expect("test image should encode");
 
@@ -402,9 +388,7 @@ mod tests {
             classify_clipboard_item(img_item),
             ClipboardMediaAction::Image(img) if img.format == ImageFormat::Png
         ));
-
         let text_only = ClipboardItem::new_string("hello".to_string());
-
         assert!(matches!(
             classify_clipboard_item(text_only),
             ClipboardMediaAction::None
@@ -421,7 +405,6 @@ mod tests {
             "shot.png".to_string(),
         )
         .expect("valid PNG should pass through");
-
         assert_eq!(prepared.media_type, "image/png");
         assert_eq!(prepared.bytes, png);
     }
@@ -436,13 +419,11 @@ mod tests {
             "clipboard-image".to_string(),
         )
         .expect("BMP should transcode to PNG");
-
         assert_eq!(prepared_bmp.media_type, "image/png");
         assert_eq!(
             sniff_image_media_type(&prepared_bmp.bytes),
             Some("image/png")
         );
-
         let tiff = encode_test_image(10, 12, RasterImageFormat::Tiff);
 
         let prepared_tiff = prepare_image_bytes_for_attachment(
@@ -451,7 +432,6 @@ mod tests {
             "clipboard-image".to_string(),
         )
         .expect("TIFF should transcode to PNG");
-
         assert_eq!(prepared_tiff.media_type, "image/png");
         assert_eq!(
             sniff_image_media_type(&prepared_tiff.bytes),
@@ -462,11 +442,10 @@ mod tests {
     #[test]
     fn prepare_repairs_v5_bmp_with_extra_bitfields_offset() {
         let mut bmp = vec![0u8; 14 + 124 + 4];
-
         let bmp_len = bmp.len() as u32;
-
         bmp[0..2].copy_from_slice(b"BM");
         bmp[2..6].copy_from_slice(&bmp_len.to_le_bytes());
+
         // Simulate buggy +12 bitfields offset on top of BITMAPV5HEADER (124 bytes).
         bmp[10..14].copy_from_slice(&(14u32 + 124 + 12).to_le_bytes());
         bmp[14..18].copy_from_slice(&124u32.to_le_bytes());
@@ -488,13 +467,10 @@ mod tests {
             "clipboard-image".to_string(),
         )
         .expect("repaired V5 BMP should transcode cleanly");
-
         assert_eq!(prepared.media_type, "image/png");
-
         let decoded = image::load_from_memory(&prepared.bytes)
             .expect("encoded PNG should decode")
             .to_rgba8();
-
         assert_eq!(decoded.dimensions(), (1, 1));
         assert_eq!(decoded.get_pixel(0, 0).0, [0x11, 0x22, 0x33, 0xFF]);
     }
@@ -502,7 +478,6 @@ mod tests {
     #[test]
     fn prepare_downscales_oversized_bmp_under_limit() {
         let large_bmp = encode_test_image(2600, 1200, RasterImageFormat::Bmp);
-
         assert!(large_bmp.len() > MAX_IMAGE_BLOB_BYTES);
 
         let prepared = prepare_image_bytes_for_attachment(
@@ -511,11 +486,8 @@ mod tests {
             "large.bmp".to_string(),
         )
         .expect("oversized BMP should downscale and transcode");
-
         assert!(prepared.bytes.len() <= MAX_IMAGE_BLOB_BYTES);
-
         let decoded = image::load_from_memory(&prepared.bytes).expect("output should decode");
-
         assert!(decoded.width() <= 2048 && decoded.height() <= 2048);
     }
 
@@ -527,7 +499,6 @@ mod tests {
             "icon.svg".to_string(),
         )
         .expect_err("SVG should be rejected as raster attachment");
-
         assert!(matches!(svg_err, PrepareImageError::Unsupported(_)));
 
         let corrupt_err = prepare_image_bytes_for_attachment(
@@ -536,7 +507,6 @@ mod tests {
             "bad.bmp".to_string(),
         )
         .expect_err("corrupt bytes should return error");
-
         assert!(matches!(corrupt_err, PrepareImageError::Invalid(_)));
     }
 
@@ -545,19 +515,13 @@ mod tests {
         let dir = tempdir().expect("tempdir");
 
         let bmp_path = dir.path().join("shot.bmp");
-
         fs::write(&bmp_path, encode_test_image(4, 4, RasterImageFormat::Bmp)).unwrap();
-
         let svg_path = dir.path().join("diagram.svg");
-
         fs::write(&svg_path, "<svg></svg>").unwrap();
 
         let bm_text_path = dir.path().join("notes.txt");
-
         fs::write(&bm_text_path, "BM25 ranking notes").unwrap();
-
         let sub_dir = dir.path().join("folder");
-
         fs::create_dir(&sub_dir).unwrap();
 
         assert!(matches!(
@@ -581,7 +545,6 @@ mod tests {
     #[test]
     fn clipboard_media_detection_ignores_plain_text() {
         let item = ClipboardItem::new_string("C:\\tmp\\shot.png".to_string());
-
         assert!(!clipboard_has_attachable_media(&item));
     }
 
@@ -593,7 +556,6 @@ mod tests {
                 vec![1, 2, 3, 4],
             ))],
         };
-
         assert!(clipboard_has_attachable_media(&image_only));
 
         let image_and_text = ClipboardItem {
@@ -604,7 +566,6 @@ mod tests {
                 ClipboardEntry::Image(Image::from_bytes(ImageFormat::Bmp, vec![0x42, 0x4d])),
             ],
         };
-
         assert!(clipboard_has_attachable_media(&image_and_text));
     }
 
@@ -618,7 +579,6 @@ mod tests {
                 ClipboardEntry::String(ClipboardString::new("/tmp/example.png".to_string())),
             ],
         };
-
         assert!(clipboard_has_attachable_media(&paths_and_text));
 
         let empty_paths_and_text = ClipboardItem {
@@ -627,7 +587,6 @@ mod tests {
                 ClipboardEntry::String(ClipboardString::new("fallback text".to_string())),
             ],
         };
-
         assert!(!clipboard_has_attachable_media(&empty_paths_and_text));
     }
 }

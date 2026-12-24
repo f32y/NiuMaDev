@@ -95,7 +95,6 @@ fn sanitize_font_token(raw_token: &str) -> String {
         if code < 0x20 || code == 0x7f {
             continue;
         }
-
         if matches!(ch, ';' | '{' | '}' | '\\' | '<' | '>' | '\'' | '"') {
             continue;
         }
@@ -110,12 +109,10 @@ fn sanitize_font_token(raw_token: &str) -> String {
         if ch.is_whitespace() {
             if !last_space {
                 collapsed.push(' ');
-
                 last_space = true;
             }
         } else {
             collapsed.push(ch);
-
             last_space = false;
         }
     }
@@ -125,7 +122,6 @@ fn sanitize_font_token(raw_token: &str) -> String {
 
 pub fn normalize_font_family_preference(raw: Option<&str>) -> Option<String> {
     let input = raw?;
-
     let mut seen = HashSet::new();
     let mut tokens = Vec::new();
     let mut total_len = 0usize;
@@ -164,7 +160,6 @@ pub fn normalize_font_family_preference(raw: Option<&str>) -> Option<String> {
         }
 
         total_len += separator_len + token.len();
-
         tokens.push(token);
     }
 
@@ -202,12 +197,9 @@ mod tests {
 
         for (variant, expected_json) in pairs {
             let encoded = serde_json::to_string(&variant).expect("serialize frame rate limit");
-
             assert_eq!(encoded, expected_json);
-
             let decoded: FrameRateLimit =
                 serde_json::from_str(&encoded).expect("deserialize frame rate limit");
-
             assert_eq!(decoded, variant);
         }
     }

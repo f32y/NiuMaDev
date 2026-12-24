@@ -83,7 +83,6 @@ impl<D> InputHistoryNavigator<D> {
         let next_idx = match self.cursor {
             None => {
                 self.stashed_draft = Some(capture_draft());
-
                 self.entries.len() - 1
             }
             Some(0) => return None,
@@ -91,9 +90,7 @@ impl<D> InputHistoryNavigator<D> {
         };
 
         self.cursor = Some(next_idx);
-
         let text = self.entries[next_idx].as_str();
-
         Some(HistoryStepUp {
             text,
             cursor_at_start: text.contains('\n'),
@@ -106,15 +103,12 @@ impl<D> InputHistoryNavigator<D> {
 
         if idx + 1 < self.entries.len() {
             let next = idx + 1;
-
             self.cursor = Some(next);
-
             Some(HistoryStepDown::Entry {
                 text: self.entries[next].as_str(),
             })
         } else {
             self.cursor = None;
-
             self.stashed_draft.take().map(HistoryStepDown::RestoreDraft)
         }
     }
@@ -124,7 +118,6 @@ impl<D> InputHistoryNavigator<D> {
     pub fn record_submitted(&mut self, raw: &str) -> bool {
         self.cursor = None;
         self.stashed_draft = None;
-
         push_prompt_history_entry(&mut self.entries, raw, self.max_entries)
     }
 
@@ -132,9 +125,7 @@ impl<D> InputHistoryNavigator<D> {
     /// as the active draft and discarding the stashed draft).
     pub fn on_user_edit(&mut self) -> bool {
         let was_browsing = self.cursor.take().is_some();
-
         self.stashed_draft = None;
-
         was_browsing
     }
 
@@ -142,7 +133,6 @@ impl<D> InputHistoryNavigator<D> {
     /// before switching tabs while unmodified in history browse mode).
     pub fn cancel_browsing(&mut self) -> Option<D> {
         self.cursor = None;
-
         self.stashed_draft.take()
     }
 
@@ -150,7 +140,6 @@ impl<D> InputHistoryNavigator<D> {
     pub fn take_entries(&mut self) -> Vec<String> {
         self.cursor = None;
         self.stashed_draft = None;
-
         mem::take(&mut self.entries)
     }
 
@@ -169,10 +158,8 @@ impl<D> InputHistoryNavigator<D> {
 
         if self.entries.is_empty() {
             self.entries = normalized_loaded;
-
             return;
         }
-
         if normalized_loaded.is_empty() {
             return;
         }
@@ -196,23 +183,18 @@ impl<D> InputHistoryNavigator<D> {
         }
 
         let max_overlap = normalized_loaded.len().min(local.len());
-
         let mut overlap = 0;
 
         for k in (1..=max_overlap).rev() {
             if normalized_loaded[normalized_loaded.len() - k..] == local[..k] {
                 overlap = k;
-
                 break;
             }
         }
 
         let loaded_len = normalized_loaded.len();
-
         let mut merged = normalized_loaded;
-
         merged.extend(local.into_iter().skip(overlap));
-
         let excess = merged.len().saturating_sub(self.max_entries);
 
         if excess > 0 {
@@ -244,7 +226,6 @@ impl InputHistoryNavigator<TextAreaSnapshot> {
     ) {
         let up = allowed && self.can_step_up();
         let down = allowed && self.can_step_down();
-
         input.update(cx, |input, _| {
             input.set_boundary_navigation_capture(up, down);
         });
@@ -285,14 +266,12 @@ impl InputHistoryNavigator<TextAreaSnapshot> {
                 input.update(cx, |input, cx| {
                     input.set_text_with_cursor(text, false, window, cx);
                 });
-
                 true
             }
             Some(HistoryStepDown::RestoreDraft(snapshot)) => {
                 input.update(cx, |input, cx| {
                     input.restore_snapshot(snapshot, window, cx);
                 });
-
                 true
             }
         }
@@ -308,7 +287,6 @@ fn normalize_entries(raw: Vec<String>, max_entries: usize) -> Vec<String> {
 
     if normalized.len() > max_entries {
         let excess = normalized.len() - max_entries;
-
         normalized.drain(0..excess);
     }
 
@@ -322,7 +300,6 @@ mod tests {
     #[test]
     fn steps_up_and_down_and_restores_stashed_draft() {
         let mut nav: InputHistoryNavigator<String> = InputHistoryNavigator::new(10);
-
         assert!(!nav.can_step_up());
         assert!(!nav.can_step_down());
         assert!(nav.step_up(|| "draft".to_string()).is_none());
@@ -384,7 +361,6 @@ mod tests {
     #[test]
     fn deduplicates_consecutive_entries_ignores_whitespace_and_respects_cap() {
         let mut nav: InputHistoryNavigator<String> = InputHistoryNavigator::new(3);
-
         assert!(!nav.record_submitted("   \n\t  "));
         assert!(nav.record_submitted("  alpha  "));
         assert!(!nav.record_submitted("alpha"));
@@ -398,10 +374,8 @@ mod tests {
     #[test]
     fn user_edit_detaches_from_browsing_and_discards_stash() {
         let mut nav: InputHistoryNavigator<String> = InputHistoryNavigator::new(10);
-
         nav.record_submitted("one");
         nav.record_submitted("two");
-
         assert!(nav.step_up(|| "draft".to_string()).is_some());
         assert!(nav.on_user_edit());
         assert!(!nav.is_browsing());
@@ -412,7 +386,6 @@ mod tests {
     #[test]
     fn hydrate_loaded_entries_merges_overlap_and_preserves_cursor() {
         let mut nav: InputHistoryNavigator<String> = InputHistoryNavigator::new(10);
-
         nav.record_submitted("p3");
         nav.record_submitted("p4");
 
@@ -454,7 +427,6 @@ mod tests {
     #[test]
     fn hydrate_loaded_entries_adopts_superset_from_external_or_remote_updates() {
         let mut nav: InputHistoryNavigator<String> = InputHistoryNavigator::new(10);
-
         nav.reset_with_entries(vec!["p1".to_string()]);
 
         assert_eq!(
@@ -466,7 +438,6 @@ mod tests {
         );
 
         nav.hydrate_loaded_entries(vec!["p1".to_string(), "p2".to_string()]);
-
         assert_eq!(nav.entries(), &["p1", "p2"]);
         assert_eq!(nav.step_down(), Some(HistoryStepDown::Entry { text: "p2" }));
         assert_eq!(

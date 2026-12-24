@@ -101,7 +101,6 @@ impl<T: HeapSize> HeapSize for Vec<T> {
     fn heap_size(&self) -> usize {
         let buffer = self.capacity() * mem::size_of::<T>();
         let elements: usize = self.iter().map(HeapSize::heap_size).sum();
-
         buffer + elements
     }
 }
@@ -110,7 +109,6 @@ impl<T: HeapSize> HeapSize for VecDeque<T> {
     fn heap_size(&self) -> usize {
         let buffer = self.capacity() * mem::size_of::<T>();
         let elements: usize = self.iter().map(HeapSize::heap_size).sum();
-
         buffer + elements
     }
 }
@@ -119,7 +117,6 @@ impl<T: HeapSize> HeapSize for Box<[T]> {
     fn heap_size(&self) -> usize {
         let buffer = self.len() * mem::size_of::<T>();
         let elements: usize = self.iter().map(HeapSize::heap_size).sum();
-
         buffer + elements
     }
 }
@@ -128,12 +125,10 @@ impl<K: HeapSize, V: HeapSize, S: BuildHasher> HeapSize for HashMap<K, V, S> {
     fn heap_size(&self) -> usize {
         // Approximate SwissTable bucket + control byte overhead per allocated slot.
         let buckets = self.capacity() * (mem::size_of::<(K, V)>() + 1);
-
         let entries: usize = self
             .iter()
             .map(|(k, v)| k.heap_size() + v.heap_size())
             .sum();
-
         buckets + entries
     }
 }
@@ -142,7 +137,6 @@ impl<T: HeapSize, S: BuildHasher> HeapSize for HashSet<T, S> {
     fn heap_size(&self) -> usize {
         let buckets = self.capacity() * (mem::size_of::<T>() + 1);
         let entries: usize = self.iter().map(HeapSize::heap_size).sum();
-
         buckets + entries
     }
 }
@@ -150,12 +144,10 @@ impl<T: HeapSize, S: BuildHasher> HeapSize for HashSet<T, S> {
 impl<K: HeapSize, V: HeapSize> HeapSize for BTreeMap<K, V> {
     fn heap_size(&self) -> usize {
         let nodes = self.len() * (mem::size_of::<(K, V)>() + 16);
-
         let entries: usize = self
             .iter()
             .map(|(k, v)| k.heap_size() + v.heap_size())
             .sum();
-
         nodes + entries
     }
 }
@@ -164,7 +156,6 @@ impl<T: HeapSize> HeapSize for BTreeSet<T> {
     fn heap_size(&self) -> usize {
         let nodes = self.len() * (mem::size_of::<T>() + 16);
         let entries: usize = self.iter().map(HeapSize::heap_size).sum();
-
         nodes + entries
     }
 }

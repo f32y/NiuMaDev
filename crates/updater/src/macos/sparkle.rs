@@ -83,7 +83,6 @@ impl UpdaterDelegate {
         let this = Self::alloc().set_ivars(DelegateState {
             channel: AtomicU8::new(channel as u8),
         });
-
         unsafe { msg_send![super(this), init] }
     }
 }
@@ -120,7 +119,6 @@ pub(super) struct Updater {
 impl Updater {
     pub(super) fn start(channel: Channel) -> Result<Self, StartError> {
         MainThreadMarker::new().ok_or(StartError::NotMainThread)?;
-
         let bundle = NSBundle::mainBundle();
 
         if bundle
@@ -133,7 +131,6 @@ impl Updater {
         let user_driver = standard_user_driver(&bundle)?;
         let delegate = UpdaterDelegate::new(channel);
         let updater = updater_for(&bundle, &user_driver, &delegate)?;
-
         start_updater(&updater)?;
 
         Ok(Self {
@@ -147,7 +144,6 @@ impl Updater {
         if self.delegate.ivars().swap_channel(channel) == channel {
             return;
         }
-
         unsafe { msg_send![&*self.updater, resetUpdateCycle] }
     }
 
@@ -175,10 +171,8 @@ unsafe extern "C" {
 fn standard_user_driver(bundle: &NSBundle) -> Result<Retained<AnyObject>, StartError> {
     let driver: *mut AnyObject = unsafe {
         let allocated: *mut AnyObject = msg_send![&SPU_STANDARD_USER_DRIVER, alloc];
-
         msg_send![allocated, initWithHostBundle: bundle, delegate: ptr::null::<AnyObject>()]
     };
-
     unsafe { Retained::from_raw(driver) }.ok_or(StartError::InitFailed("SPUStandardUserDriver"))
 }
 
@@ -205,7 +199,6 @@ fn updater_for(
 fn start_updater(updater: &AnyObject) -> Result<(), StartError> {
     autoreleasepool(|pool| {
         let mut error: *mut NSError = ptr::null_mut();
-
         let started: bool = unsafe { msg_send![updater, startUpdater: &mut error] };
 
         if started {

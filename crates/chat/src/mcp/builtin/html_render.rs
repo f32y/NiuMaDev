@@ -64,7 +64,6 @@ pub fn html_render_tool_definition() -> Tool {
         HTML_RENDER_TOOL_DESCRIPTION,
         Arc::new(input_schema),
     );
-
     tool.title = Some("Render HTML".to_string());
 
     tool.annotations = Some(
@@ -84,7 +83,6 @@ pub(super) fn execute_html_render(
     html_renders: &HtmlRenderStore,
 ) -> Result<HtmlRenderRef, String> {
     let extra_roots = [env::temp_dir()];
-
     execute_html_render_with_extra_roots(args, grant, html_renders, &extra_roots)
 }
 
@@ -134,7 +132,6 @@ pub(super) fn execute_html_render_with_extra_roots(
                     "HTML input must be non-empty UTF-8 text without NUL bytes.".to_string()
                 );
             }
-
             if raw_html.len() > HTML_RENDER_MAX_SOURCE_BYTES {
                 return Err(format!(
                     "`html` exceeds the {} KiB size limit.",
@@ -156,7 +153,6 @@ pub(super) fn execute_html_render_with_extra_roots(
     // Inject bootstrap before inlining local images so `<head>` scanning skips large base64 data.
     let bootstrapped = inject_html_render_bootstrap(&html_source);
     let assembled = inline_local_raster_images(&bootstrapped, &allowed_roots)?;
-
     let put_result = html_renders
         .put(&assembled)
         .map_err(|error| error.to_string())?;
@@ -227,7 +223,6 @@ pub(super) fn open_contained_regular_file(
     }
 
     let mut open_opts = fs::OpenOptions::new();
-
     open_opts.read(true);
 
     #[cfg(unix)]
@@ -240,7 +235,6 @@ pub(super) fn open_contained_regular_file(
     let file = open_opts
         .open(&canonical)
         .map_err(|_| not_allowed_msg.to_string())?;
-
     let opened_meta = file.metadata().map_err(|_| not_allowed_msg.to_string())?;
 
     if !opened_meta.is_file() || opened_meta.len() == 0 {
@@ -275,7 +269,6 @@ pub(super) fn open_contained_regular_file(
     }
 
     let mut bytes = Vec::with_capacity((opened_meta.len() as usize).min(max_bytes + 1));
-
     file.take((max_bytes + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|_| not_allowed_msg.to_string())?;
@@ -336,7 +329,6 @@ fn starts_like_html_document(html: &str) -> bool {
 
     if let Some(rest) = strip_ascii_prefix(trimmed, "<!doctype") {
         let after_ws = rest.trim_start();
-
         return strip_ascii_prefix(after_ws, "html").is_some_and(|tail| {
             tail.as_bytes()
                 .first()

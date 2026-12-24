@@ -165,20 +165,15 @@ pub fn format_compact_token_count(tokens: u64) -> String {
     if tokens == 0 {
         return "0".to_string();
     }
-
     if tokens < 1_000 {
         return tokens.to_string();
     }
-
     if tokens < 100_000 {
         let thousands = ((tokens as f64 / 1_000.0).round() as u64).clamp(1, 99);
-
         return format!("{thousands}K");
     }
-
     if tokens < 1_000_000_000 {
         let millions = (((tokens as f64 / 1_000_000.0) * 10.0).round() / 10.0).min(999.9);
-
         return format!("{millions:.1}M");
     }
 
@@ -221,7 +216,6 @@ mod tests {
     fn snapshot_serializes_and_deserializes_round_trip() {
         let mut snap =
             TokenUsageSnapshot::idle(42, "Asia/Shanghai".to_string(), "2026-11-04".into());
-
         snap.status = TokenUsageStatus::Ok;
         snap.updated_at_ms = Some(1_700_000_000_000);
         snap.checked_at_ms = 1_700_000_000_000;
@@ -237,7 +231,6 @@ mod tests {
 
         let encoded = serde_json::to_string(&snap).expect("serialize snapshot");
         let decoded: TokenUsageSnapshot = serde_json::from_str(&encoded).expect("deserialize");
-
         assert_eq!(decoded, snap);
         assert!(decoded.has_display_data());
     }

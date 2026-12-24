@@ -28,13 +28,11 @@ impl Icon {
 
     pub fn size(mut self, size: Pixels) -> Self {
         self.size = size;
-
         self
     }
 
     pub fn color(mut self, color: Hsla) -> Self {
         self.color = Some(color);
-
         self
     }
 }
@@ -42,7 +40,6 @@ impl Icon {
 impl RenderOnce for Icon {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let color = self.color.unwrap_or(cx.theme().fg_primary);
-
         svg()
             .path(self.name.path())
             .size(self.size)
@@ -70,13 +67,11 @@ impl Spinner {
 
     pub fn size(mut self, size: Pixels) -> Self {
         self.size = size;
-
         self
     }
 
     pub fn color(mut self, color: Hsla) -> Self {
         self.color = Some(color);
-
         self
     }
 }

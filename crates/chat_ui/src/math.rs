@@ -192,7 +192,6 @@ impl MathCacheState {
     fn clear(&mut self) {
         self.in_flight.clear();
         self.cache.clear();
-
         self.generation = self.generation.wrapping_add(1);
     }
 }
@@ -244,13 +243,11 @@ pub(crate) fn pack_math_fg_rgba(fg: Hsla, theme: &Theme) -> u32 {
     let base = opaque_base(theme.bg_panel, theme.is_dark());
     let composited = composite_rgba(Rgba::from(fg), base);
     let [r, g, b, a] = rgba_bytes(composited);
-
     u32::from_be_bytes([r, g, b, a])
 }
 
 fn packed_rgba_hex(fg_rgba: u32) -> String {
     let [r, g, b, _] = fg_rgba.to_be_bytes();
-
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
@@ -277,7 +274,6 @@ pub(crate) fn compute_math_cache_key(
 /// Releases any retired Math GPU atlas textures through GPUI.
 pub(crate) fn flush_pending_math_gpu_drops(cx: &mut App) {
     let retired = MATH_CACHE.with(|cache| cache.borrow_mut().cache.take_pending_gpu_drops());
-
     for render_image in retired {
         cx.drop_image(render_image, None);
     }
@@ -287,9 +283,7 @@ pub(crate) fn flush_pending_math_gpu_drops(cx: &mut App) {
 pub fn clear_math_cache(cx: &mut App) {
     let retired = MATH_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-
         cache.clear();
-
         cache.cache.take_pending_gpu_drops()
     });
 
@@ -302,9 +296,7 @@ pub fn clear_math_cache(cx: &mut App) {
 pub fn clear_math_cache_without_app() {
     MATH_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-
         cache.clear();
-
         let _ = cache.cache.take_pending_gpu_drops();
     });
 }
@@ -383,7 +375,6 @@ pub fn dispatch_math_requests<T: 'static>(
             if cache.cache.contains_key(&req.key) || cache.in_flight.contains(&req.key) {
                 continue;
             }
-
             if cache.in_flight.len() >= MAX_QUEUED_MATH_JOBS {
                 break;
             }
@@ -400,7 +391,6 @@ pub fn dispatch_math_requests<T: 'static>(
     }
 
     let bg_executor = cx.background_executor().clone();
-
     let mut in_flight_guard =
         MathInFlightBatchGuard::new(generation, to_run.iter().map(|req| req.key).collect());
 
@@ -447,13 +437,11 @@ pub fn dispatch_math_requests<T: 'static>(
 
                 for (key, entry) in finished_batch {
                     in_flight_guard.mark_completed(&key);
-
                     let still_tracked =
                         cache.generation == generation && cache.in_flight.remove(&key);
 
                     if still_tracked {
                         cache.cache.insert(key, entry);
-
                         inserted = true;
                     } else if let Some(image) = entry.into_render_image() {
                         cache.cache.queue_gpu_drop(image);
@@ -493,7 +481,6 @@ pub fn render_math_blocking(
     if trimmed.is_empty() {
         return Err("Empty LaTeX formula".to_string());
     }
-
     if trimmed.len() > MAX_MATH_SOURCE_BYTES {
         return Err(format!(
             "Formula exceeds {} KiB size limit",
@@ -502,17 +489,13 @@ pub fn render_math_blocking(
     }
 
     let font_size = font_size_px.clamp(8.0, 72.0);
-
     let layout = katex_native::layout(katex_context(), trimmed, display_mode)
         .map_err(|err| err.to_string())?;
-
     let px_per_em = f64::from(font_size) * f64::from(MATH_RASTER_SCALE);
     let fg_hex = packed_rgba_hex(fg_rgba);
     let svg_str = katex_svg::to_svg(&layout, px_per_em, &fg_hex);
-
     let tree = usvg::Tree::from_str(&svg_str, math_svg_options())
         .map_err(|err| format!("Math SVG parse failed: {err}"))?;
-
     let size = tree.size().to_int_size();
     let dev_w = size.width();
     let dev_h = size.height();
@@ -520,7 +503,6 @@ pub fn render_math_blocking(
     if dev_w == 0 || dev_h == 0 {
         return Err("Formula rendered to empty bounds".to_string());
     }
-
     if dev_w > MAX_MATH_RASTER_EDGE_PX
         || dev_h > MAX_MATH_RASTER_EDGE_PX
         || u64::from(dev_w).saturating_mul(u64::from(dev_h)) > MAX_MATH_RASTER_PIXELS
@@ -532,17 +514,14 @@ pub fn render_math_blocking(
 
     let mut pixmap = tiny_skia::Pixmap::new(dev_w, dev_h)
         .ok_or_else(|| "Failed to allocate math raster buffer".to_string())?;
-
     resvg::render(&tree, tiny_skia::Transform::default(), &mut pixmap.as_mut());
 
     // GPUI `RenderImage` expects straight (non-premultiplied) BGRA pixels inside `RgbaImage`.
     let pixel_count = (dev_w as usize).saturating_mul(dev_h as usize);
-
     let mut bgra_bytes = Vec::with_capacity(pixel_count.saturating_mul(4));
 
     for pixel in pixmap.pixels() {
         let straight = pixel.demultiply();
-
         bgra_bytes.push(straight.blue());
         bgra_bytes.push(straight.green());
         bgra_bytes.push(straight.red());
@@ -550,10 +529,8 @@ pub fn render_math_blocking(
     }
 
     let gpu_bytes = bgra_bytes.len();
-
     let image_buf = RgbaImage::from_raw(dev_w, dev_h, bgra_bytes)
         .ok_or_else(|| "Invalid math raster buffer dimensions".to_string())?;
-
     let render_image = Arc::new(RenderImage::new(SmallVec::from_elem(
         Frame::new(image_buf),
         1,
@@ -589,7 +566,6 @@ mod tests {
             TEST_DARK_FG,
         )
         .expect("display summation formula should render");
-
         assert!(display.metrics.width_px > 20.0);
         assert!(display.metrics.height_px > 16.0);
         assert!(display.metrics.baseline_px > 0.0);
@@ -599,7 +575,6 @@ mod tests {
             .render_image
             .as_bytes(0)
             .expect("rendered frame bytes");
-
         assert!(
             bytes.as_chunks::<4>().0.iter().any(|px| px[3] > 200),
             "rasterized formula must contain visible glyphs"
@@ -607,7 +582,6 @@ mod tests {
 
         let inline = render_math_blocking(r"E = mc^2", false, 14.0, TEST_LIGHT_FG)
             .expect("inline formula should render");
-
         assert!(inline.metrics.width_px > 10.0);
         assert!(inline.metrics.height_px < display.metrics.height_px);
 
@@ -618,11 +592,8 @@ mod tests {
             TEST_DARK_FG,
         )
         .expect("matrix environment should render");
-
         assert!(matrix.metrics.height_px > 20.0);
-
         let invalid = render_math_blocking(r"\frac{1}{", true, 16.0, TEST_DARK_FG);
-
         assert!(invalid.is_err(), "unclosed brace should return parse error");
     }
 
@@ -630,15 +601,12 @@ mod tests {
     fn renders_cjk_text_inside_formula_and_isolates_cache_keys_by_style() {
         let cjk = render_math_blocking(r"\text{能量 } E = mc^2", true, 16.0, TEST_LIGHT_FG)
             .expect("formula with CJK \\text should render");
-
         assert!(cjk.metrics.width_px > 30.0);
-
         let digest = ContentDigest::of_str("x^2");
         let k_display = compute_math_cache_key("x^2", digest, true, 15.0, TEST_DARK_FG);
         let k_inline = compute_math_cache_key("x^2", digest, false, 15.0, TEST_DARK_FG);
         let k_light = compute_math_cache_key("x^2", digest, true, 15.0, TEST_LIGHT_FG);
         let k_large = compute_math_cache_key("x^2", digest, true, 18.0, TEST_DARK_FG);
-
         assert_ne!(k_display, k_inline);
         assert_ne!(k_display, k_light);
         assert_ne!(k_display, k_large);
@@ -650,7 +618,6 @@ mod tests {
 
         let latex = SharedString::new_static(r"\alpha + \beta");
         let digest = ContentDigest::of_str(&latex);
-
         let mut pending = Vec::new();
 
         assert!(
@@ -666,7 +633,6 @@ mod tests {
         );
 
         let stats = math_cache_stats();
-
         assert_eq!(stats.entries, 0);
         assert_eq!(stats.in_flight, 0);
     }

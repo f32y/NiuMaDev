@@ -15,7 +15,6 @@ fn run_update(
 ) -> (Vec<ClientEvent>, Vec<ClientEvent>) {
     let normalized = normalize_session_update_params(&payload);
     let update = payload.get("update").and_then(Value::as_object).unwrap();
-
     observer.observe_session_update(update, &normalized, is_replay)
 }
 
@@ -42,7 +41,6 @@ fn antigravity_observer_tracks_explicit_background_task_and_settlement() {
         }),
         false,
     );
-
     assert!(before.is_empty());
     assert!(after.is_empty());
 
@@ -59,7 +57,6 @@ fn antigravity_observer_tracks_explicit_background_task_and_settlement() {
         }),
         false,
     );
-
     assert_eq!(after.len(), 1);
 
     match &after[0] {
@@ -87,7 +84,6 @@ fn antigravity_observer_tracks_explicit_background_task_and_settlement() {
         }),
         false,
     );
-
     assert_eq!(settled.len(), 1);
 
     match &settled[0] {
@@ -137,7 +133,6 @@ fn antigravity_observer_marks_daemons_and_skips_sync_exits() {
         }),
         false,
     );
-
     assert_eq!(after.len(), 1);
 
     match &after[0] {
@@ -178,7 +173,6 @@ fn antigravity_observer_marks_daemons_and_skips_sync_exits() {
         }),
         false,
     );
-
     assert!(sync_after.is_empty());
 }
 
@@ -214,7 +208,6 @@ fn antigravity_observer_promotes_in_turn_handoff_before_assistant_chunk() {
         }),
         false,
     );
-
     assert_eq!(before.len(), 1);
     assert!(after.is_empty());
 
@@ -241,7 +234,6 @@ fn antigravity_observer_promotes_in_turn_handoff_before_assistant_chunk() {
         }),
         false,
     );
-
     assert_eq!(settled.len(), 1);
 
     match &settled[0] {
@@ -277,7 +269,6 @@ fn antigravity_observer_only_settles_known_tasks_on_manage_task_kill() {
         }),
         false,
     );
-
     assert!(unknown_kill.is_empty());
 
     // Killing a tracked background task updates its status while preserving its label.
@@ -312,7 +303,6 @@ fn antigravity_observer_only_settles_known_tasks_on_manage_task_kill() {
         }),
         false,
     );
-
     assert_eq!(promoted.len(), 1);
 
     let (_, known_kill) = run_update(
@@ -332,7 +322,6 @@ fn antigravity_observer_only_settles_known_tasks_on_manage_task_kill() {
         }),
         false,
     );
-
     assert_eq!(known_kill.len(), 1);
 
     match &known_kill[0] {
@@ -405,7 +394,6 @@ fn antigravity_observer_ignores_non_background_tools_with_code_and_bg_phrases() 
         }),
         false,
     );
-
     assert!(search_after.is_empty());
     assert!(!observer.has_active_awaited_tasks());
 
@@ -440,7 +428,6 @@ fn antigravity_observer_ignores_non_background_tools_with_code_and_bg_phrases() 
         }),
         false,
     );
-
     assert!(exec_after.is_empty());
     assert!(!observer.has_active_awaited_tasks());
 }
@@ -476,7 +463,6 @@ fn antigravity_observer_rebinds_in_turn_handoff_to_canonical_task_id() {
         }),
         false,
     );
-
     assert_eq!(before.len(), 1);
     assert!(observer.has_active_awaited_tasks());
 
@@ -522,7 +508,6 @@ fn antigravity_observer_rebinds_in_turn_handoff_to_canonical_task_id() {
         }),
         false,
     );
-
     assert_eq!(settled.len(), 1);
     assert!(
         !observer.has_active_awaited_tasks(),
@@ -661,7 +646,6 @@ fn antigravity_transcript_reconciliation_settles_tasks_idempotently() {
         .join("parent-conv-99")
         .join(".system_generated")
         .join("logs");
-
     fs::create_dir_all(&logs_dir).expect("create logs dir");
 
     let jsonl = [
@@ -683,9 +667,7 @@ fn antigravity_transcript_reconciliation_settles_tasks_idempotently() {
             .to_string(),
         ]
         .join("\n");
-
     fs::write(logs_dir.join("transcript.jsonl"), jsonl).expect("write transcript");
-
     let mut observer = AntigravityBackgroundTaskObserver::default();
 
     for (call_id, task_id) in [
@@ -723,11 +705,8 @@ fn antigravity_transcript_reconciliation_settles_tasks_idempotently() {
     }
 
     assert!(observer.has_active_awaited_tasks());
-
     let texts = read_antigravity_session_notification_texts(&[root], "parent-conv-99");
-
     assert_eq!(texts.len(), 2);
-
     let mut settled = Vec::new();
 
     for text in &texts {
@@ -847,7 +826,6 @@ fn antigravity_observer_ignores_mcp_execute_tools_and_quoted_code_output() {
         }),
         false,
     );
-
     assert!(unnamed_mcp_after.is_empty());
     assert!(!observer.has_active_awaited_tasks());
 
@@ -882,7 +860,6 @@ fn antigravity_observer_ignores_mcp_execute_tools_and_quoted_code_output() {
         }),
         false,
     );
-
     assert!(diff_after.is_empty());
     assert!(!observer.has_active_awaited_tasks());
 }
@@ -985,7 +962,6 @@ fn antigravity_observer_schedule_timer_in_turn_handoff_and_completion() {
         }),
         false,
     );
-
     assert!(before.is_empty());
     assert!(after.is_empty());
 
@@ -1001,7 +977,6 @@ fn antigravity_observer_schedule_timer_in_turn_handoff_and_completion() {
         }),
         false,
     );
-
     assert_eq!(before_chunk.len(), 1);
     assert!(after_chunk.is_empty());
 
@@ -1038,7 +1013,6 @@ fn antigravity_observer_schedule_timer_in_turn_handoff_and_completion() {
         }),
         false,
     );
-
     assert_eq!(settled.len(), 1);
 
     match &settled[0] {
@@ -1140,14 +1114,12 @@ fn antigravity_observer_settles_explicit_one_shot_timer_on_sender_message() {
         }),
         false,
     );
-
     assert_eq!(promoted.len(), 1);
     assert!(observer.has_active_tasks());
 
     let settled = observer.observe_notification_text(
         "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-14T08:25:37Z sender=conv-1/task-191 priority=MESSAGE_PRIORITY_HIGH content=Check fastsh session s1 for release build completion.\n</SYSTEM_MESSAGE>",
     );
-
     assert_eq!(settled.len(), 1);
     assert_eq!(settled[0].task_id.as_str(), "conv-1/task-191");
     assert_eq!(settled[0].status, BackgroundTaskStatus::Completed);
@@ -1196,7 +1168,6 @@ fn antigravity_observer_ignores_still_running_and_recurring_cron_sender_messages
     let heartbeat = observer.observe_notification_text(
         "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-14T08:25:37Z sender=conv-1/task-50 priority=MESSAGE_PRIORITY_HIGH content=Background command is still running after 180s: cargo build --release\n</SYSTEM_MESSAGE>",
     );
-
     assert!(heartbeat.is_empty());
     assert!(observer.has_active_awaited_tasks());
 
@@ -1236,7 +1207,6 @@ fn antigravity_observer_ignores_still_running_and_recurring_cron_sender_messages
     let cron_tick = observer.observe_notification_text(
         "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-14T08:30:00Z sender=conv-1/task-51 priority=MESSAGE_PRIORITY_HIGH content=Check deployment health\n</SYSTEM_MESSAGE>",
     );
-
     assert!(cron_tick.is_empty());
     assert!(observer.has_active_tasks());
 }
@@ -1287,7 +1257,6 @@ fn antigravity_observer_preserves_output_and_log_file_on_settlement() {
         }),
         false,
     );
-
     assert_eq!(settled_handoff.len(), 1);
 
     match &settled_handoff[0] {
@@ -1384,7 +1353,6 @@ fn antigravity_observer_settles_in_turn_handoff_daemon_on_terminal_update() {
         }),
         false,
     );
-
     assert_eq!(before.len(), 1);
     assert!(observer.has_active_tasks());
 

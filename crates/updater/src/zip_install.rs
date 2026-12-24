@@ -41,10 +41,8 @@ pub fn unpack_zip_safely(
     layout: &WindowsPackageLayout,
 ) -> Result<Vec<String>, InstallError> {
     let file = File::open(zip_path).map_err(|err| InstallError::Unpack(err.to_string()))?;
-
     let mut archive =
         ZipArchive::new(file).map_err(|err| InstallError::InvalidArchive(err.to_string()))?;
-
     let raw_file_paths = collect_and_validate_entries(&mut archive)?;
     let strip_prefix = detect_single_top_dir(&raw_file_paths);
 
@@ -53,7 +51,6 @@ pub fn unpack_zip_safely(
     }
 
     fs::create_dir_all(staging_dir).map_err(|err| InstallError::Unpack(err.to_string()))?;
-
     let mut extracted_names = Vec::new();
     let mut seen_lower = HashSet::new();
     let mut total_written: u64 = 0;
@@ -73,7 +70,6 @@ pub fn unpack_zip_safely(
         }
 
         validate_single_filename(relative)?;
-
         let lower = relative.to_ascii_lowercase();
 
         if !seen_lower.insert(lower) {
@@ -85,11 +81,8 @@ pub fn unpack_zip_safely(
         let mut entry = archive
             .by_index(index)
             .map_err(|err| InstallError::Unpack(err.to_string()))?;
-
         let dest = staging_dir.join(relative);
-
         let mut out = File::create(&dest).map_err(|err| InstallError::Unpack(err.to_string()))?;
-
         let copied = copy_bounded(&mut entry, &mut out, &mut total_written)?;
 
         if relative.eq_ignore_ascii_case(layout.executable_name) && copied == 0 {
@@ -108,7 +101,6 @@ pub fn unpack_zip_safely(
 
     if !has_exe {
         let _ = fs::remove_dir_all(staging_dir);
-
         return Err(InstallError::InvalidArchive(format!(
             "archive does not contain {}",
             layout.executable_name
@@ -164,7 +156,6 @@ fn select_files_to_replace(
     #[cfg(not(windows))]
     {
         let _ = (staging_dir, install_dir, layout);
-
         names.to_vec()
     }
 
@@ -190,7 +181,6 @@ fn select_files_to_replace(
 
                 let staged_ver = version_string(&staging_dir.join(name), "InternalVersion");
                 let installed_ver = version_string(&installed_path, "InternalVersion");
-
                 should_replace_shell_extension(staged_ver.as_deref(), installed_ver.as_deref())
             })
             .cloned()
@@ -218,7 +208,6 @@ fn collect_and_validate_entries(
         let entry = archive
             .by_index(index)
             .map_err(|err| InstallError::InvalidArchive(err.to_string()))?;
-
         let raw_name = entry
             .name()
             .map_err(|err| InstallError::InvalidArchive(err.to_string()))?;
@@ -257,7 +246,6 @@ fn collect_and_validate_entries(
         if entry.is_dir() || normalized.ends_with('/') {
             continue;
         }
-
         if files.len() >= MAX_ARCHIVE_FILES {
             return Err(InstallError::InvalidArchive(
                 "archive contains too many files".to_string(),
@@ -325,7 +313,6 @@ fn copy_bounded(
         }
 
         let chunk_len = count as u64;
-
         *total_written = total_written.saturating_add(chunk_len);
 
         if *total_written > MAX_UNPACKED_BYTES {
@@ -374,9 +361,7 @@ mod tests {
 
     fn write_test_zip(path: &Path, entries: &[(&str, &[u8])]) {
         let file = File::create(path).unwrap();
-
         let mut writer = ZipWriter::new(file);
-
         let options = SimpleFileOptions::default();
 
         for (name, bytes) in entries {
@@ -393,7 +378,6 @@ mod tests {
         let zip_path = dir.path().join("release.zip");
         let staging = dir.path().join("staging");
         let install = dir.path().join("install");
-
         fs::create_dir_all(&install).unwrap();
         fs::write(install.join(TEST_LAYOUT.executable_name), b"v1").unwrap();
 
@@ -406,7 +390,6 @@ mod tests {
         );
 
         let installed = install_zip_package(&zip_path, &staging, &install, &TEST_LAYOUT).unwrap();
-
         assert_eq!(installed, vec!["DemoApp.exe", "LICENSE.txt"]);
         assert_eq!(
             fs::read(install.join(TEST_LAYOUT.executable_name)).unwrap(),
@@ -421,17 +404,11 @@ mod tests {
         let traversal_zip = dir.path().join("evil.zip");
         let missing_exe_zip = dir.path().join("missing.zip");
         let staging = dir.path().join("staging");
-
         write_test_zip(&traversal_zip, &[("../DemoApp.exe", b"evil")]);
-
         let err = unpack_zip_safely(&traversal_zip, &staging, &TEST_LAYOUT).unwrap_err();
-
         assert!(matches!(err, InstallError::InvalidArchive(_)));
-
         write_test_zip(&missing_exe_zip, &[("README.txt", b"hello")]);
-
         let err = unpack_zip_safely(&missing_exe_zip, &staging, &TEST_LAYOUT).unwrap_err();
-
         assert!(matches!(err, InstallError::InvalidArchive(_)));
     }
 
@@ -441,12 +418,9 @@ mod tests {
         let zip_path = dir.path().join("release.zip");
         let staging = dir.path().join("staging");
         let missing_install = dir.path().join("nonexistent-readonly");
-
         write_test_zip(&zip_path, &[(TEST_LAYOUT.executable_name, b"v2-binary")]);
-
         let err =
             install_zip_package(&zip_path, &staging, &missing_install, &TEST_LAYOUT).unwrap_err();
-
         assert!(err.is_not_writable());
         assert!(matches!(err, InstallError::NotWritable { .. }));
     }

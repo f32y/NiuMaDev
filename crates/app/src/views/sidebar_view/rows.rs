@@ -58,7 +58,6 @@ impl SidebarView {
 
         let is_editing_ws = self.editing_target.as_ref()
             == Some(&SidebarInlineEdit::Workspace(workspace.id.clone()));
-
         let hover_surface = palette.hover_surface;
         let action_hover_bg = palette.action_hover_bg;
         let drop_bg = theme.accent_soft;
@@ -84,7 +83,6 @@ impl SidebarView {
                 )))
                 .debug_selector({
                     let ws_id = workspace.id.clone();
-
                     move || format!("ws-header-edit:{}", ws_id.as_str())
                 })
                 .flex()
@@ -134,7 +132,6 @@ impl SidebarView {
 
             let more_btn_group =
                 SharedString::from(format!("ws-more-btn-{}", workspace.id.as_str()));
-
             let add_btn_group = SharedString::from(format!("ws-add-btn-{}", workspace.id.as_str()));
 
             let this_ws_more = cx.entity().clone();
@@ -148,7 +145,6 @@ impl SidebarView {
                     )))
                     .debug_selector({
                         let ws_id = workspace.id.clone();
-
                         move || format!("ws-more:{}", ws_id.as_str())
                     })
                     .group(more_btn_group.clone())
@@ -195,7 +191,6 @@ impl SidebarView {
                     )))
                     .debug_selector({
                         let ws_id = workspace.id.clone();
-
                         move || format!("ws-add-chat:{}", ws_id.as_str())
                     })
                     .group(add_btn_group.clone())
@@ -252,7 +247,6 @@ impl SidebarView {
             let mut ws_label_row = div()
                 .debug_selector({
                     let ws_id = workspace.id.clone();
-
                     move || format!("ws-toggle:{}", ws_id.as_str())
                 })
                 .flex()
@@ -275,7 +269,6 @@ impl SidebarView {
                     div()
                         .debug_selector({
                             let ws_id = workspace.id.clone();
-
                             move || format!("ws-name:{}", ws_id.as_str())
                         })
                         .min_w_0()
@@ -295,7 +288,6 @@ impl SidebarView {
                     div()
                         .debug_selector({
                             let ws_id = workspace.id.clone();
-
                             move || format!("ws-pin-badge:{}", ws_id.as_str())
                         })
                         .flex()
@@ -319,7 +311,6 @@ impl SidebarView {
                     div()
                         .debug_selector({
                             let ws_id = workspace.id.clone();
-
                             move || format!("ws-temp-badge:{}", ws_id.as_str())
                         })
                         .flex_shrink_0()
@@ -344,7 +335,6 @@ impl SidebarView {
                 )))
                 .debug_selector({
                     let ws_id = workspace.id.clone();
-
                     move || format!("ws-header:{}", ws_id.as_str())
                 })
                 .group(ws_group.clone())
@@ -439,7 +429,6 @@ impl SidebarView {
                         )))
                         .debug_selector({
                             let ws_id = workspace.id.clone();
-
                             move || format!("ws-actions:{}", ws_id.as_str())
                         })
                         .absolute()
@@ -471,7 +460,6 @@ impl SidebarView {
         let is_open = self.disclosures.is_open(&ws_key);
         let is_mounted = self.disclosures.is_mounted(&ws_key);
         let initial_open = self.disclosures.initial_open(&ws_key);
-
         let mut group = div().flex().flex_col().child(ws_header);
 
         if !is_mounted {
@@ -494,7 +482,6 @@ impl SidebarView {
                 div()
                     .debug_selector({
                         let ws_id = workspace.id.clone();
-
                         move || format!("ws-empty:{}", ws_id.as_str())
                     })
                     .pl(px(10.0))
@@ -634,7 +621,6 @@ impl SidebarView {
 
         let action_btn_group =
             SharedString::from(format!("{kind_prefix}-{action_slug}-btn-{raw_id}"));
-
         let ws_can_drop = workspace_id.clone();
         let tab_can_drop = tab_ref.clone();
         let ws_drag_over = workspace_id.clone();
@@ -796,13 +782,10 @@ impl SidebarView {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-
         let is_selected = self.last_slice.active_surface == ActiveSurface::Workspace
             && self.last_slice.active_chat_id.as_ref() == Some(&chat.chat_id);
-
         let is_editing =
             self.editing_target.as_ref() == Some(&SidebarInlineEdit::Chat(chat.chat_id.clone()));
-
         let is_menu_open = self.open_chat_menu_id() == Some(&chat.chat_id);
         let row_group = SharedString::from(format!("chat-row-{}", chat.chat_id.as_str()));
 
@@ -817,21 +800,17 @@ impl SidebarView {
         let hover_title_fg = theme.fg_primary;
 
         let provider_meta = self.provider_meta(&chat.provider_id);
-
         let provider_logo = resolve_provider_logo(
             Some(chat.provider_type),
             provider_meta.map(|meta| meta.icon.as_str()),
         );
-
         let provider_accent = provider_meta.and_then(|meta| meta.accent_color.clone());
 
         let display_title = display_chat_title(&chat.title, cx);
         let title_str = display_title.to_string();
-
         let relative = chat
             .last_activity_at_ms
             .map(|ts| format_relative_time(ts, current_ms));
-
         let tab_ref = WorkspaceTabRef::Chat(chat.chat_id.clone());
 
         let drag_payload = DraggedWorkspaceTab {
@@ -954,15 +933,12 @@ impl SidebarView {
                 if event.click_count >= 2 {
                     cx.stop_propagation();
                     this.start_rename(chat_id_left.clone(), &title_left, window, cx);
-
                     return;
                 }
 
                 window.prevent_default();
-
                 this.store
                     .update(cx, |store, cx| store.select_chat(&chat_id_left, cx));
-
                 cx.emit(super::SidebarEvent::ChatTabClicked);
             },
             move |this, event, _window, cx| {
@@ -1000,13 +976,10 @@ impl SidebarView {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-
         let is_selected = self.last_slice.active_surface == ActiveSurface::Workspace
             && self.last_slice.active_terminal_id.as_ref() == Some(&term.id);
-
         let is_editing =
             self.editing_target.as_ref() == Some(&SidebarInlineEdit::Terminal(term.id.clone()));
-
         let is_menu_open = self.open_terminal_menu_id() == Some(&term.id);
         let row_group = SharedString::from(format!("terminal-row-{}", term.id.as_str()));
 
@@ -1025,16 +998,14 @@ impl SidebarView {
             term.profile_id.as_deref(),
         )
         .map(|profile| profile.icon);
-
         let icon_name = terminal_profile_icon(profile_icon_key);
+
         let fallback_title = tr!(cx, "terminal.default_title");
         let display_title = term.display_title(&self.last_slice.terminal_profiles, &fallback_title);
-
         let title_for_rename = term
             .custom_title
             .clone()
             .unwrap_or_else(|| display_title.clone());
-
         let tab_ref = WorkspaceTabRef::Terminal(term.id.clone());
 
         let drag_payload = DraggedWorkspaceTab {
@@ -1103,12 +1074,10 @@ impl SidebarView {
                 if event.click_count >= 2 {
                     cx.stop_propagation();
                     this.start_terminal_rename(term_id_left.clone(), &title_for_rename, window, cx);
-
                     return;
                 }
 
                 window.prevent_default();
-
                 this.store
                     .update(cx, |store, cx| store.select_terminal(&term_id_left, cx));
             },
@@ -1150,7 +1119,6 @@ fn resolve_chat_trailing_status(chat: &ChatSummary) -> ChatTrailingStatus {
 
     let main_loading = is_chat_busy(chat) || chat.activity.active_subagent_count > 0;
     let bg_working_only = !main_loading && chat.activity.active_background_task_count > 0;
-
     let pending_icon = (chat.phase == ChatPhase::AwaitingPermission
         || chat.activity.pending_blocker_title.is_some())
     .then_some(IconName::Bell);
@@ -1218,7 +1186,6 @@ fn render_chat_trailing_status(
             div()
                 .debug_selector({
                     let chat_id = chat.chat_id.clone();
-
                     move || format!("chat-row-time:{}", chat_id.as_str())
                 })
                 .text_size(px(11.5))
@@ -1257,7 +1224,6 @@ fn render_terminal_trailing_status(
                 .into_any_element(),
         );
     }
-
     if term.state == TerminalRuntimeState::Spawning || term.busy {
         return Some(
             PromptCaretIndicator::new(SharedString::from(format!(
@@ -1269,7 +1235,6 @@ fn render_terminal_trailing_status(
             .into_any_element(),
         );
     }
-
     if term.hibernated {
         return Some(
             Icon::new(IconName::Moon)
@@ -1322,34 +1287,26 @@ mod tests {
     #[test]
     fn plan_artifact_and_error_use_unread_dot_without_special_icons() {
         let mut plan_chat = sample_chat();
-
         plan_chat.activity.plan_artifact_awaiting_review = true;
         plan_chat.activity.has_unread = true;
-
         assert_eq!(
             resolve_chat_trailing_status(&plan_chat),
             ChatTrailingStatus::Agent(AgentVisualStatus::Unread)
         );
-
         plan_chat.activity.has_unread = false;
-
         assert_eq!(
             resolve_chat_trailing_status(&plan_chat),
             ChatTrailingStatus::RelativeTime
         );
 
         let mut error_chat = sample_chat();
-
         error_chat.phase = ChatPhase::Error;
         error_chat.activity.has_unread = true;
-
         assert_eq!(
             resolve_chat_trailing_status(&error_chat),
             ChatTrailingStatus::Agent(AgentVisualStatus::Unread)
         );
-
         error_chat.activity.has_unread = false;
-
         assert_eq!(
             resolve_chat_trailing_status(&error_chat),
             ChatTrailingStatus::RelativeTime
@@ -1359,7 +1316,6 @@ mod tests {
     #[test]
     fn permission_blocker_auth_and_hibernated_icons_remain_intact() {
         let mut awaiting = sample_chat();
-
         awaiting.phase = ChatPhase::AwaitingPermission;
 
         assert_eq!(
@@ -1370,7 +1326,6 @@ mod tests {
         );
 
         let mut blocker = sample_chat();
-
         blocker.activity.pending_blocker_title = Some("Confirm action".to_string());
 
         assert_eq!(
@@ -1381,19 +1336,15 @@ mod tests {
         );
 
         let mut auth = sample_chat();
-
         auth.phase = ChatPhase::AuthRequired;
-
         assert_eq!(
             resolve_chat_trailing_status(&auth),
             ChatTrailingStatus::AuthRequired
         );
 
         let mut hibernated = sample_chat();
-
         hibernated.hibernated = true;
         hibernated.activity.has_unread = true;
-
         assert_eq!(
             resolve_chat_trailing_status(&hibernated),
             ChatTrailingStatus::Hibernated

@@ -53,7 +53,6 @@ pub fn parse_answered_async_question_key(raw_id: &str) -> Option<AnsweredAsyncQu
     if trimmed.is_empty() {
         return None;
     }
-
     if let Ok((tool, message_id, index)) = serde_json::from_str::<(String, String, usize)>(trimmed)
         && tool == ASYNC_QUESTION_TOOL_NAME
         && !message_id.trim().is_empty()
@@ -99,7 +98,6 @@ impl AnsweredAsyncQuestionIndex {
         if self.is_empty() {
             return false;
         }
-
         if self.bare.contains(message_id) {
             return true;
         }
@@ -118,11 +116,9 @@ pub fn record_answered_async_question_id<S: BuildHasher>(
     raw_id: &str,
 ) {
     let trimmed = raw_id.trim();
-
     if trimmed.is_empty() {
         return;
     }
-
     answered.insert(trimmed.to_string());
 }
 
@@ -146,7 +142,6 @@ pub fn is_async_question_message_answered<S: BuildHasher>(
     if answered.is_empty() {
         return false;
     }
-
     if answered.contains(message_id) {
         return true;
     }
@@ -164,7 +159,6 @@ pub fn extract_async_question_message_id(question_item_id: &str) -> Option<Strin
     if trimmed.is_empty() {
         return None;
     }
-
     if let Ok((tool, message_id, _index)) = serde_json::from_str::<(String, String, usize)>(trimmed)
         && tool == ASYNC_QUESTION_TOOL_NAME
         && !message_id.trim().is_empty()
@@ -184,7 +178,6 @@ pub fn format_async_question_reply_message(entries: &[AsyncQuestionReplyEntry]) 
             let end = entry
                 .question
                 .floor_char_boundary(entry.question.len().min(MAX_ASYNC_QUESTION_TITLE_BYTES));
-
             let compact_question = entry.question[..end].replace(['\n', '\r'], " ");
 
             serde_json::json!({
@@ -194,7 +187,6 @@ pub fn format_async_question_reply_message(entries: &[AsyncQuestionReplyEntry]) 
             })
         })
         .collect();
-
     let json = serde_json::Value::Array(payload);
 
     format!("{ASYNC_QUESTION_REPLY_OPEN_TAG}\n{json}\n{ASYNC_QUESTION_REPLY_CLOSE_TAG}")
@@ -259,7 +251,6 @@ pub fn format_async_question_reply_display(entries: &[AsyncQuestionReplyEntry]) 
         .iter()
         .filter_map(|entry| {
             let answer = entry.answer.trim();
-
             (!answer.is_empty()).then(|| format!("> {}\n\n{answer}", entry.question))
         })
         .collect::<Vec<_>>()
@@ -274,7 +265,6 @@ pub fn async_question_replies_to_receipt_entries(
         .iter()
         .map(|entry| {
             let trimmed_answer = entry.answer.trim();
-
             QuestionAnswerReceiptEntry {
                 question: entry.question.clone(),
                 answer: trimmed_answer.to_string(),
@@ -370,7 +360,6 @@ pub fn fold_optional_freeform_fields(fields: Vec<QuestionField>) -> Vec<Question
             }) {
                 parent.allow_other = true;
                 parent.other_field_id = Some(field.id);
-
                 continue;
             }
 
@@ -402,7 +391,6 @@ pub fn fold_optional_freeform_fields(fields: Vec<QuestionField>) -> Vec<Question
         }) {
             parent.allow_other = true;
             parent.other_field_id = Some(companion_id.clone());
-
             absorbed_ids.insert(companion_id);
         }
     }
@@ -514,7 +502,6 @@ mod tests {
                 max_items: None,
             },
         ];
-
         let folded = fold_optional_freeform_fields(raw);
 
         assert_eq!(folded.len(), 3);
@@ -536,17 +523,11 @@ mod tests {
         };
 
         let mut ids = HashSet::new();
-
         record_answered_async_question_id(&mut ids, &async_question_item_id("batch", 0));
-
         assert!(!is_async_question_message_answered(&ids, "batch", 2));
-
         record_answered_async_question_id(&mut ids, &async_question_item_id("batch", 1));
-
         assert!(is_async_question_message_answered(&ids, "batch", 2));
-
         record_answered_async_question_id(&mut ids, "legacy");
-
         assert!(is_async_question_message_answered(&ids, "legacy", 2));
     }
 
@@ -562,7 +543,6 @@ mod tests {
 
         let id0 = async_question_item_id("call-42", 0);
         let id1 = async_question_item_id("call-42", 1);
-
         assert_eq!(id0, r#"["request_user_input_async","call-42",0]"#);
         assert_eq!(
             extract_async_question_message_id(&id0).as_deref(),
@@ -585,14 +565,12 @@ mod tests {
                 answer: "Friday".to_string(),
             },
         ];
-
         let reply_msg = format_async_question_reply_message(&entries);
 
         assert!(reply_msg.starts_with("<send_user_message_question_reply>"));
         assert!(reply_msg.ends_with("</send_user_message_question_reply>"));
 
         let parsed = parse_async_question_reply_message(&reply_msg).expect("parse batch");
-
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].question_item_id, id0);
         assert_eq!(parsed[0].question, "Which env? Line 2");
@@ -602,9 +580,7 @@ mod tests {
         // Single-object legacy form + IDE context prefix also parse cleanly.
         let ide_prefixed = "# Context from my IDE setup:\nopen file: foo.rs\n## My request for Codex:\n\
              <send_user_message_question_reply>{\"questionItemId\":\"msg-9\",\"question\":\"Continue?\",\"answer\":\"Yes\"}</send_user_message_question_reply>";
-
         let single = parse_async_question_reply_message(ide_prefixed).expect("parse single");
-
         assert_eq!(single.len(), 1);
         assert_eq!(single[0].question_item_id, "msg-9");
         assert_eq!(single[0].answer, "Yes");
@@ -620,16 +596,13 @@ mod tests {
 
         // Receipt entries, previews, and prompt history hide raw XML tags.
         let receipts = async_question_replies_to_receipt_entries(&parsed);
-
         assert_eq!(receipts.len(), 2);
         assert_eq!(receipts[0].answer, "Staging");
         assert_eq!(
             format_user_message_preview(&reply_msg, 0, &[], 120),
             "Staging · Friday"
         );
-
         let mut history = Vec::new();
-
         assert!(push_prompt_history_dedup(&mut history, &reply_msg));
         assert!(!history[0].contains("<send_user_message_question_reply>"));
         assert!(history[0].contains("> Which env? Line 2\n\nStaging"));

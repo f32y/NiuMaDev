@@ -116,7 +116,6 @@ impl Drop for KittyState {
 impl KittyState {
     pub(crate) fn new() -> VtResult<Self> {
         let mut placement_iter = ptr::null_mut();
-
         VtError::from_code(unsafe {
             ghostty_kitty_graphics_placement_iterator_new(ptr::null(), &mut placement_iter)
         })?;
@@ -142,7 +141,6 @@ impl KittyState {
         {
             return out;
         }
-
         if unsafe {
             ghostty_kitty_graphics_get(
                 graphics,
@@ -157,10 +155,8 @@ impl KittyState {
         while unsafe { ghostty_kitty_graphics_placement_next(self.placement_iter) } {
             let iter = self.placement_iter;
             let image_id = placement_scalar::<u32>(iter, VtKittyGraphicsPlacementData::IMAGE_ID);
-
             let placement_id =
                 placement_scalar::<u32>(iter, VtKittyGraphicsPlacementData::PLACEMENT_ID);
-
             let mut is_virtual = false;
 
             unsafe {
@@ -264,7 +260,6 @@ impl KittyState {
         let Some(graphics) = block.kitty_graphics_raw() else {
             return out;
         };
-
         if unsafe {
             ghostty_kitty_graphics_get(
                 graphics,
@@ -278,7 +273,6 @@ impl KittyState {
 
         while unsafe { ghostty_kitty_graphics_placement_next(self.placement_iter) } {
             let iter = self.placement_iter;
-
             let (mut col, mut row) = (0u32, 0u32);
 
             if unsafe { ghostty_block_ref_placement_pos(block.raw, iter, &mut col, &mut row) }
@@ -288,7 +282,6 @@ impl KittyState {
             }
 
             let image_id = placement_scalar::<u32>(iter, VtKittyGraphicsPlacementData::IMAGE_ID);
-
             let image = unsafe { ghostty_kitty_graphics_image(graphics, image_id) };
 
             if image.is_null() {
@@ -355,7 +348,6 @@ impl KittyState {
                 if self.shipped_images.get(&placement.image_id) == Some(&generation) {
                     continue;
                 }
-
                 let Some(data) = (unsafe { kitty_image_graphic_data(image, placement.image_id) })
                 else {
                     continue;
@@ -438,20 +430,16 @@ pub(crate) unsafe fn kitty_image_graphic_data(
         VtKittyImageFormat::RGBA => (raw.to_vec(), PixelFormat::Rgba),
         VtKittyImageFormat::GRAY => {
             let mut px = Vec::with_capacity(raw.len() * 4);
-
             for &v in raw {
                 px.extend_from_slice(&[v, v, v, 255]);
             }
-
             (px, PixelFormat::Rgba)
         }
         VtKittyImageFormat::GRAY_ALPHA => {
             let mut px = Vec::with_capacity(raw.len() * 2);
-
             for &[gray, alpha] in raw.as_chunks::<2>().0 {
                 px.extend_from_slice(&[gray, gray, gray, alpha]);
             }
-
             (px, PixelFormat::Rgba)
         }
         _ => return None,
@@ -471,11 +459,9 @@ fn placement_scalar<T: Default>(
     data: VtKittyGraphicsPlacementData::Type,
 ) -> T {
     let mut value = T::default();
-
     unsafe {
         ghostty_kitty_graphics_placement_get(iter, data, (&mut value as *mut T).cast());
     }
-
     value
 }
 
@@ -489,7 +475,6 @@ fn placement_geometry(
 
     unsafe {
         ghostty_kitty_graphics_placement_grid_size(iter, image, terminal, &mut g_cols, &mut g_rows);
-
         ghostty_kitty_graphics_placement_source_rect(
             iter, image, &mut sx, &mut sy, &mut sw, &mut sh,
         );
@@ -503,11 +488,9 @@ unsafe fn image_scalar<T: Default>(
     data: VtKittyGraphicsImageData::Type,
 ) -> T {
     let mut value = T::default();
-
     unsafe {
         ghostty_kitty_graphics_image_get(image, data, (&mut value as *mut T).cast());
     }
-
     value
 }
 

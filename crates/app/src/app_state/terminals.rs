@@ -30,9 +30,7 @@ impl AppState {
         if self.detected_terminal_profiles == profiles {
             return;
         }
-
         self.detected_terminal_profiles = profiles;
-
         self.notify_changed(StateChange::SETTINGS.union(StateChange::TERMINALS), cx);
     }
 
@@ -58,7 +56,6 @@ impl AppState {
             .map(|p| p.command.clone())
             .filter(|cmd| !cmd.trim().is_empty())
             .unwrap_or_default();
-
         let now = now_ms();
 
         TerminalRecord {
@@ -123,20 +120,16 @@ impl AppState {
             profile_id.as_ref(),
             cwd,
         );
-
         self.runtime.upsert_terminal(&record);
 
         let summary = TerminalSummary::from(record);
-
         self.terminals.insert(0, summary.clone());
         self.uncollapse_workspace(&workspace.id);
         self.prepend_workspace_tab_key(&workspace.id, terminal_tab_order_key(&summary.id));
-
         self.active_workspace_id = Some(workspace.id);
         self.active_chat_id = None;
         self.active_terminal_id = Some(summary.id.clone());
         self.active_surface = ActiveSurface::Workspace;
-
         self.nav_history.push(self.current_nav_target());
         self.persist_active_selection(true);
         self.notify_changed(StateChange::TERMINALS.union(StateChange::FEED), cx);
@@ -166,7 +159,6 @@ impl AppState {
         self.active_chat_id = None;
         self.active_terminal_id = Some(terminal_id.clone());
         self.active_surface = ActiveSurface::Workspace;
-
         self.nav_history.push(self.current_nav_target());
         self.persist_active_selection(false);
         self.notify_changed(StateChange::TERMINALS.union(StateChange::FEED), cx);
@@ -219,7 +211,6 @@ impl AppState {
             term.busy = false;
             term.state = TerminalRuntimeState::Hibernated;
             term.updated_at_ms = now_ms();
-
             return true;
         }
 
@@ -332,7 +323,6 @@ impl AppState {
         if let Some(ws_id) = &workspace_id {
             self.sync_workspace_tab_order_for(ws_id);
         }
-
         if self.active_terminal_id.as_ref() == Some(terminal_id) {
             self.select_replacement_tab_after_close(workspace_id.as_ref());
         }
@@ -353,7 +343,6 @@ impl AppState {
             .cloned()
         {
             let next_open = !existing.is_drawer_open();
-
             self.runtime
                 .set_terminal_drawer_open(&existing.id, next_open);
 
@@ -365,15 +354,12 @@ impl AppState {
 
                 if next_open && slot.hibernated {
                     self.runtime.set_terminal_hibernated(&slot.id, false);
-
                     slot.hibernated = false;
                     slot.state = TerminalRuntimeState::Dormant;
                 }
 
                 slot.updated_at_ms = now_ms();
-
                 let updated = slot.clone();
-
                 self.notify_changed(StateChange::TERMINALS, cx);
 
                 return Ok(updated);
@@ -414,9 +400,7 @@ impl AppState {
                     }
 
                     slot.updated_at_ms = now_ms();
-
                     let updated = slot.clone();
-
                     self.notify_changed(StateChange::TERMINALS, cx);
 
                     return Ok(updated);
@@ -455,9 +439,7 @@ impl AppState {
 
         self.ensure_chat_persisted(&chat.chat_id);
         self.runtime.upsert_terminal(&record);
-
         let summary = TerminalSummary::from(record);
-
         self.terminals.push(summary.clone());
         self.notify_changed(StateChange::TERMINALS, cx);
 
@@ -482,7 +464,6 @@ impl AppState {
                 chat_id: chat_id.clone(),
                 open: false,
             };
-
             slot.updated_at_ms = now_ms();
         }
 
@@ -499,7 +480,6 @@ impl AppState {
         else {
             return Ok(());
         };
-
         if let Some(registry) = self.runtime.terminal_registry() {
             registry.remove_and_shutdown(&drawer_id);
         }
@@ -530,21 +510,17 @@ impl AppState {
         };
 
         self.runtime.promote_drawer_to_tab(terminal_id, now);
-
         let workspace_id = self.terminals[pos].workspace_id.clone();
 
         self.terminals[pos].placement = TerminalPlacement::WorkspaceTab;
         self.terminals[pos].created_at_ms = now;
         self.terminals[pos].updated_at_ms = now;
-
         self.uncollapse_workspace(&workspace_id);
         self.prepend_workspace_tab_key(&workspace_id, terminal_tab_order_key(terminal_id));
-
         self.active_workspace_id = Some(workspace_id);
         self.active_chat_id = None;
         self.active_terminal_id = Some(terminal_id.clone());
         self.active_surface = ActiveSurface::Workspace;
-
         self.nav_history.push(self.current_nav_target());
         self.persist_active_selection(true);
         self.notify_changed(StateChange::TERMINALS.union(StateChange::FEED), cx);
@@ -561,7 +537,6 @@ impl AppState {
 
         self.terminal_drawer_height = clamped;
         self.drawer_height_revision = self.drawer_height_revision.wrapping_add(1);
-
         self.notify_layout_only_if_visible(cx);
     }
 
@@ -569,10 +544,8 @@ impl AppState {
         let clamped = clamp_terminal_drawer_height(height_px);
 
         let changed = self.terminal_drawer_height != clamped;
-
         self.terminal_drawer_height = clamped;
         self.drawer_height_revision = self.drawer_height_revision.wrapping_add(1);
-
         self.persist_desktop_ui(DesktopUiStatePatch {
             terminal_drawer_height: Some(clamped),
             ..DesktopUiStatePatch::default()
@@ -650,7 +623,6 @@ impl AppState {
         }
 
         term.busy = busy;
-
         self.notify_changed(StateChange::TERMINALS, cx);
 
         was_busy && !busy
@@ -695,10 +667,8 @@ impl AppState {
         // back to their workspace root during hydrate.
         if title_changed {
             let pending_entry = (term.title.clone(), term.cwd.clone(), term.shell.clone());
-
             self.pending_terminal_meta_writes
                 .insert(terminal_id.clone(), pending_entry);
-
             self.schedule_terminal_meta_flush(cx);
         }
 
@@ -751,7 +721,6 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         let mut next = self.preferences.terminal.clone();
-
         next.apply_patch(patch.clone());
 
         if next == self.preferences.terminal {
@@ -760,12 +729,10 @@ impl AppState {
 
         self.preferences.terminal = next;
         self.terminal_prefs_revision = self.terminal_prefs_revision.wrapping_add(1);
-
         self.persist_preferences(AppPreferencesPatch {
             terminal: Some(patch),
             ..AppPreferencesPatch::default()
         });
-
         self.notify_changed(StateChange::SETTINGS.union(StateChange::TERMINALS), cx);
     }
 
@@ -795,7 +762,6 @@ impl AppState {
             .as_ref()
             .and_then(|cur| tabs.iter().position(|tab| tab == cur))
             .unwrap_or(0);
-
         let len = tabs.len() as isize;
         let next_idx = ((cur_idx as isize + delta).rem_euclid(len)) as usize;
 
@@ -848,13 +814,11 @@ impl AppState {
         {
             return Some(bound_chat_id.clone());
         }
-
         if let Some(active) = self.active_chat()
             && !active.hibernated
         {
             return Some(active.chat_id.clone());
         }
-
         if let Some(ws_chat) = self
             .chats
             .iter()

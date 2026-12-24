@@ -21,33 +21,23 @@ use nmd_ui::{
 #[gpui::test]
 fn text_input_supports_cjk_emoji_utf16_ime_and_unmark(cx: &mut TestAppContext) {
     cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
     let (view, visual_cx) = cx.add_window_view(|_window, cx| TextInputView::new(cx).value("A🙂Z"));
-
     visual_cx.run_until_parked();
 
     view.update_in(visual_cx, |input, window, cx| {
         assert_eq!(input.text_length_utf16(window, cx), Some(4));
-
         input.replace_and_mark_text_in_range(Some(1..3), "nihao", Some(0..5), window, cx);
-
         assert_eq!(input.text(), "AnihaoZ");
         assert_eq!(input.marked_text_range(window, cx), Some(1..6));
-
         input.replace_and_mark_text_in_range(None, "你好", Some(2..2), window, cx);
-
         assert_eq!(input.text(), "A你好Z");
         assert_eq!(input.marked_text_range(window, cx), Some(1..3));
 
         input.replace_text_in_range(None, "你好世界", window, cx);
-
         assert_eq!(input.text(), "A你好世界Z");
         assert_eq!(input.marked_text_range(window, cx), None);
-
         let mut adjusted = None;
-
         let slice = input.text_for_range(1..5, &mut adjusted, window, cx);
-
         assert_eq!(slice.as_deref(), Some("你好世界"));
         assert_eq!(adjusted, Some(1..5));
     });
@@ -56,10 +46,8 @@ fn text_input_supports_cjk_emoji_utf16_ime_and_unmark(cx: &mut TestAppContext) {
 #[gpui::test]
 fn text_input_strips_newlines_and_emits_clear_change(cx: &mut TestAppContext) {
     cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
     let changes: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let changes_clone = Rc::clone(&changes);
-
     let (view, visual_cx) =
         cx.add_window_view(|_window, cx| TextInputView::new(cx).search().placeholder("Search..."));
 
@@ -74,11 +62,8 @@ fn text_input_strips_newlines_and_emits_clear_change(cx: &mut TestAppContext) {
 
     view.update_in(visual_cx, |input, window, cx| {
         input.replace_text_in_range(None, "line1\nline2", window, cx);
-
         assert_eq!(input.text(), "line1 line2");
-
         input.clear(window, cx);
-
         assert_eq!(input.text(), "");
     });
 
@@ -94,21 +79,15 @@ fn text_area_preserves_multiline_ime_and_handles_submit_shortcut(cx: &mut TestAp
             .submit_shortcut(SubmitShortcut::CmdEnter)
             .placeholder("Prompt...")
     });
-
     visual_cx.run_until_parked();
 
     view.update_in(visual_cx, |area, window, cx| {
         area.replace_text_in_range(None, "第一行\n第二行", window, cx);
-
         assert_eq!(area.text(), "第一行\n第二行");
-
         area.replace_and_mark_text_in_range(None, "测试", Some(2..2), window, cx);
-
         assert_eq!(area.text(), "第一行\n第二行测试");
         assert!(area.marked_text_range(window, cx).is_some());
-
         area.unmark_text(window, cx);
-
         assert_eq!(area.marked_text_range(window, cx), None);
     });
 }
@@ -133,15 +112,10 @@ fn toast_queue_caps_capacity_and_dismisses_entries(cx: &mut TestAppContext) {
             q.entries().front().map(|e| e.title.as_ref()),
             Some("Toast 2")
         );
-
         let first_id = q.entries().front().expect("toast exists").id;
-
         q.dismiss(first_id, cx);
-
         assert_eq!(q.entries().len(), MAX_TOASTS - 1);
-
         q.clear(cx);
-
         assert!(q.is_empty());
     });
 }
@@ -163,13 +137,10 @@ fn overlay_layer_priorities_are_strictly_ordered_and_host_tracks_slots() {
     }
 
     let empty = OverlayHost::new();
-
     assert!(empty.is_empty());
-
     let populated = empty
         .mount(OverlayLayer::Dialog, div())
         .mount_deferred(OverlayLayer::Popover, div());
-
     assert!(!populated.is_empty());
 }
 
@@ -182,7 +153,6 @@ struct OverlayLayoutTestView {
 impl Render for OverlayLayoutTestView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let clicks = Rc::clone(&self.underlying_clicks);
-
         let mut host = OverlayHost::new();
 
         if self.show_modal {
@@ -217,7 +187,6 @@ impl Render for OverlayLayoutTestView {
 #[gpui::test]
 fn overlay_host_preserves_full_window_bounds_for_modals_and_toasts(cx: &mut TestAppContext) {
     cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
     let clicks = Rc::new(Cell::new(0));
     let toasts = cx.new(|_| ToastQueue::new());
 
@@ -241,9 +210,7 @@ fn overlay_host_preserves_full_window_bounds_for_modals_and_toasts(cx: &mut Test
             underlying_clicks: clicks_for_view,
         }
     });
-
     let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-
     visual_cx.run_until_parked();
 
     let toast_bounds = visual_cx
@@ -265,23 +232,19 @@ fn overlay_host_preserves_full_window_bounds_for_modals_and_toasts(cx: &mut Test
 
     // Non-modal OverlayHost container must not intercept clicks destined for underlying panes.
     visual_cx.simulate_click(point(px(40.0), px(40.0)), Modifiers::none());
-
     assert_eq!(clicks.get(), 1);
 
     window
         .update(&mut visual_cx, |view, _window, cx| {
             view.show_modal = true;
-
             cx.notify();
         })
         .expect("show modal");
 
     visual_cx.run_until_parked();
-
     let modal_bounds = visual_cx
         .debug_bounds("modal-card:layout-test-modal")
         .expect("modal card should be laid out");
-
     assert!(
         f32::from(modal_bounds.size.width) >= 440.0,
         "modal dialog must keep full configured width, got {modal_bounds:?}"
@@ -307,13 +270,10 @@ impl Render for ToggleSpringTestView {
 #[gpui::test]
 fn toggle_switch_animates_thumb_transition_and_respects_reduce_motion(cx: &mut TestAppContext) {
     cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
     let window = cx.open_window(size(px(200.0), px(100.0)), |_window, _cx| {
         ToggleSpringTestView { checked: false }
     });
-
     let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-
     visual_cx.run_until_parked();
 
     let off_x = f32::from(
@@ -327,21 +287,16 @@ fn toggle_switch_animates_thumb_transition_and_respects_reduce_motion(cx: &mut T
     window
         .update(&mut visual_cx, |view, _window, cx| {
             view.checked = true;
-
             cx.notify();
         })
         .expect("toggle on");
 
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(45));
-
     let frame_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(
         frame_callbacks > 0,
         "active toggle spring should schedule animation frames"
@@ -364,13 +319,9 @@ fn toggle_switch_animates_thumb_transition_and_respects_reduce_motion(cx: &mut T
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(500));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     let settled_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     assert_eq!(
         settled_callbacks, 0,
         "settled toggle spring must not schedule idle frames"
@@ -396,15 +347,12 @@ fn toggle_switch_animates_thumb_transition_and_respects_reduce_motion(cx: &mut T
     window
         .update(&mut visual_cx, |view, _window, cx| {
             view.checked = false;
-
             cx.notify();
         })
         .expect("toggle off under reduce_motion");
 
     visual_cx.run_until_parked();
-
     let reduced_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     assert_eq!(
         reduced_callbacks, 0,
         "reduce_motion must skip animation frames"
@@ -432,7 +380,6 @@ struct ModalTransitionTestView {
 impl Render for ModalTransitionTestView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let clicks = Rc::clone(&self.underlying_clicks);
-
         let mut host = OverlayHost::new();
 
         if let Some((_, is_open)) = self.modal.current() {
@@ -466,7 +413,6 @@ impl Render for ModalTransitionTestView {
 #[gpui::test]
 fn modal_transition_animates_enter_exit_reopen_and_respects_reduce_motion(cx: &mut TestAppContext) {
     cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
     let clicks = Rc::new(Cell::new(0));
     let clicks_for_view = Rc::clone(&clicks);
 
@@ -476,9 +422,7 @@ fn modal_transition_animates_enter_exit_reopen_and_respects_reduce_motion(cx: &m
             underlying_clicks: clicks_for_view,
         }
     });
-
     let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -505,11 +449,8 @@ fn modal_transition_animates_enter_exit_reopen_and_respects_reduce_motion(cx: &m
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(32));
-
     let enter_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(
         enter_callbacks > 0,
         "modal entrance transition should schedule animation frames"
@@ -517,15 +458,11 @@ fn modal_transition_animates_enter_exit_reopen_and_respects_reduce_motion(cx: &m
 
     // Clicking the underlying button while open must be blocked by the modal backdrop.
     visual_cx.simulate_click(point(px(24.0), px(24.0)), Modifiers::none());
-
     assert_eq!(clicks.get(), 0);
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(450));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -562,17 +499,12 @@ fn modal_transition_animates_enter_exit_reopen_and_respects_reduce_motion(cx: &m
 
     // Exiting modal backdrop must not block clicks to underlying panes.
     visual_cx.simulate_click(point(px(24.0), px(24.0)), Modifiers::none());
-
     assert_eq!(clicks.get(), 1);
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(32));
-
     let exit_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(
         exit_callbacks > 0,
         "modal exit transition should schedule animation frames"
@@ -586,13 +518,10 @@ fn modal_transition_animates_enter_exit_reopen_and_respects_reduce_motion(cx: &m
         .expect("reopen modal mid-exit");
 
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(100));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     let (reopened_open, reopened_mounted) = window
@@ -600,7 +529,6 @@ fn modal_transition_animates_enter_exit_reopen_and_respects_reduce_motion(cx: &m
             (view.modal.is_open(), view.modal.is_mounted())
         })
         .expect("read reopened presence");
-
     assert!(reopened_open && reopened_mounted);
 
     // Cleanly close and wait past the exit window so the dialog unmounts.
@@ -612,13 +540,10 @@ fn modal_transition_animates_enter_exit_reopen_and_respects_reduce_motion(cx: &m
         .expect("close modal cleanly");
 
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(50));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -632,7 +557,6 @@ fn modal_transition_animates_enter_exit_reopen_and_respects_reduce_motion(cx: &m
             (view.modal.is_open(), view.modal.is_mounted())
         })
         .expect("read final presence");
-
     assert!(!final_open);
     assert!(!final_mounted);
     assert!(
@@ -666,11 +590,9 @@ fn modal_transition_animates_enter_exit_reopen_and_respects_reduce_motion(cx: &m
         .expect("close under reduce_motion");
 
     visual_cx.run_until_parked();
-
     let reduced_mounted = window
         .read_with(&visual_cx, |view, _| view.modal.is_mounted())
         .expect("read reduced presence");
-
     assert!(
         !reduced_mounted,
         "reduce_motion must unmount closing modals immediately"
@@ -686,37 +608,28 @@ fn toast_queue_keeps_exiting_entry_until_exit_duration_and_snaps_under_reduce_mo
     cx: &mut TestAppContext,
 ) {
     let queue = cx.new(|_| ToastQueue::new());
-
     let id = queue.update(cx, |q, cx| {
         q.push_with_duration(ToastTone::Info, "Saved", None, Duration::ZERO, cx)
     });
-
     queue.update(cx, |q, cx| q.dismiss(id, cx));
 
     cx.run_until_parked();
-
     queue.read_with(cx, |q, _| {
         assert!(q.is_empty());
         assert!(q.has_visible_entries());
     });
-
     cx.background_executor
         .advance_clock(OverlayMotion::TOAST_EXIT_DURATION + Duration::from_millis(20));
-
     cx.run_until_parked();
-
     queue.read_with(cx, |q, _| {
         assert!(!q.has_visible_entries());
     });
-
     cx.update(|cx| cx.set_reduce_motion(true));
 
     let id2 = queue.update(cx, |q, cx| {
         q.push_with_duration(ToastTone::Success, "Instant", None, Duration::ZERO, cx)
     });
-
     queue.update(cx, |q, cx| q.dismiss(id2, cx));
-
     queue.read_with(cx, |q, _| {
         assert!(!q.has_visible_entries());
     });
@@ -737,15 +650,11 @@ impl Render for CheckboxSpringTestView {
 #[gpui::test]
 fn checkbox_animates_stroke_draw_in_and_respects_reduce_motion(cx: &mut TestAppContext) {
     cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
     let window = cx.open_window(size(px(260.0), px(100.0)), |_window, _cx| {
         CheckboxSpringTestView { checked: false }
     });
-
     let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("checkbox-mark").is_none());
     assert_eq!(
         visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
@@ -755,21 +664,17 @@ fn checkbox_animates_stroke_draw_in_and_respects_reduce_motion(cx: &mut TestAppC
     window
         .update(&mut visual_cx, |view, _window, cx| {
             view.checked = true;
-
             cx.notify();
         })
         .expect("check checkbox");
 
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(36));
 
     let check_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(
         check_frames > 0,
         "checking Checkbox should schedule spring animation frames"
@@ -782,9 +687,7 @@ fn checkbox_animates_stroke_draw_in_and_respects_reduce_motion(cx: &mut TestAppC
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(450));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -797,21 +700,16 @@ fn checkbox_animates_stroke_draw_in_and_respects_reduce_motion(cx: &mut TestAppC
     window
         .update(&mut visual_cx, |view, _window, cx| {
             view.checked = false;
-
             cx.notify();
         })
         .expect("uncheck checkbox");
 
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(36));
-
     let uncheck_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(
         uncheck_frames > 0,
         "unchecking Checkbox should schedule reverse spring frames"
@@ -820,23 +718,18 @@ fn checkbox_animates_stroke_draw_in_and_respects_reduce_motion(cx: &mut TestAppC
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(450));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert_eq!(
         visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
         0
     );
     assert!(visual_cx.debug_bounds("checkbox-mark").is_none());
-
     visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
 
     window
         .update(&mut visual_cx, |view, _window, cx| {
             view.checked = true;
-
             cx.notify();
         })
         .expect("check under reduce_motion");
@@ -869,15 +762,11 @@ impl Render for RadioSpringTestView {
 #[gpui::test]
 fn radio_animates_spring_dot_pop_and_respects_reduce_motion(cx: &mut TestAppContext) {
     cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
     let window = cx.open_window(size(px(320.0), px(100.0)), |_window, _cx| {
         RadioSpringTestView { selected: 0 }
     });
-
     let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-
     visual_cx.run_until_parked();
-
     assert_eq!(
         visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
         0
@@ -887,21 +776,16 @@ fn radio_animates_spring_dot_pop_and_respects_reduce_motion(cx: &mut TestAppCont
     window
         .update(&mut visual_cx, |view, _window, cx| {
             view.selected = 1;
-
             cx.notify();
         })
         .expect("select second radio");
 
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(36));
-
     let frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(
         frames > 0,
         "switching Radio selection should schedule dot spring frames"
@@ -910,9 +794,7 @@ fn radio_animates_spring_dot_pop_and_respects_reduce_motion(cx: &mut TestAppCont
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(450));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -926,7 +808,6 @@ fn radio_animates_spring_dot_pop_and_respects_reduce_motion(cx: &mut TestAppCont
     window
         .update(&mut visual_cx, |view, _window, cx| {
             view.selected = 0;
-
             cx.notify();
         })
         .expect("switch radio under reduce_motion");
@@ -960,13 +841,10 @@ impl Render for SegmentedSpringTestView {
 #[gpui::test]
 fn segmented_control_slides_and_resizes_pill_with_reduce_motion(cx: &mut TestAppContext) {
     cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
     let window = cx.open_window(size(px(360.0), px(100.0)), |_window, _cx| {
         SegmentedSpringTestView { selected: 0 }
     });
-
     let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -978,28 +856,22 @@ fn segmented_control_slides_and_resizes_pill_with_reduce_motion(cx: &mut TestApp
     let initial_pill = visual_cx
         .debug_bounds("segmented-pill:anim-seg")
         .expect("initial segmented pill bounds");
-
     let x0 = f32::from(initial_pill.origin.x);
     let w0 = f32::from(initial_pill.size.width);
 
     window
         .update(&mut visual_cx, |view, _window, cx| {
             view.selected = 1;
-
             cx.notify();
         })
         .expect("select second segment");
 
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(40));
-
     let frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(
         frames > 0,
         "switching SegmentedControl should schedule sliding pill frames"
@@ -1008,7 +880,6 @@ fn segmented_control_slides_and_resizes_pill_with_reduce_motion(cx: &mut TestApp
     let mid_pill = visual_cx
         .debug_bounds("segmented-pill:anim-seg")
         .expect("mid-flight segmented pill bounds");
-
     let mid_x = f32::from(mid_pill.origin.x);
     let mid_w = f32::from(mid_pill.size.width);
 
@@ -1024,9 +895,7 @@ fn segmented_control_slides_and_resizes_pill_with_reduce_motion(cx: &mut TestApp
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(450));
-
     let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -1038,7 +907,6 @@ fn segmented_control_slides_and_resizes_pill_with_reduce_motion(cx: &mut TestApp
     let settled_pill = visual_cx
         .debug_bounds("segmented-pill:anim-seg")
         .expect("settled segmented pill bounds");
-
     let x1 = f32::from(settled_pill.origin.x);
     let w1 = f32::from(settled_pill.size.width);
 
@@ -1056,7 +924,6 @@ fn segmented_control_slides_and_resizes_pill_with_reduce_motion(cx: &mut TestApp
     window
         .update(&mut visual_cx, |view, _window, cx| {
             view.selected = 0;
-
             cx.notify();
         })
         .expect("switch segment under reduce_motion");
@@ -1110,17 +977,12 @@ impl Render for SegmentedStableWidthView {
 #[gpui::test]
 fn segmented_control_preserves_exact_bounds_when_active_option_changes(cx: &mut TestAppContext) {
     cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
     let window = cx.add_window(|_window, _cx| SegmentedStableWidthView { selected: 0 });
-
     let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-
     visual_cx.run_until_parked();
-
     let item0_before = visual_cx
         .debug_bounds("segmented-item:stable-seg:0")
         .expect("item 0 bounds before toggle");
-
     let item1_before = visual_cx
         .debug_bounds("segmented-item:stable-seg:1")
         .expect("item 1 bounds before toggle");
@@ -1128,21 +990,17 @@ fn segmented_control_preserves_exact_bounds_when_active_option_changes(cx: &mut 
     window
         .update(&mut visual_cx, |view, _window, cx| {
             view.selected = 1;
-
             cx.notify();
         })
         .expect("toggle segmented selection");
 
     visual_cx.run_until_parked();
-
     let item0_after = visual_cx
         .debug_bounds("segmented-item:stable-seg:0")
         .expect("item 0 bounds after toggle");
-
     let item1_after = visual_cx
         .debug_bounds("segmented-item:stable-seg:1")
         .expect("item 1 bounds after toggle");
-
     assert_eq!(item0_before.origin.x, item0_after.origin.x);
     assert_eq!(item0_before.size.width, item0_after.size.width);
     assert_eq!(item1_before.origin.x, item1_after.origin.x);
@@ -1205,11 +1063,8 @@ fn collapsible_reveal_animates_expand_collapse_reopen_and_respects_reduce_motion
     let window = cx.add_window(|_window, _cx| RevealHarness {
         disclosure: AnimatedDisclosureSet::new(),
     });
-
     let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("reveal-test-wrapper").is_none());
 
     // Open: starts at 0px height and animates smoothly to 120px.
@@ -1235,17 +1090,13 @@ fn collapsible_reveal_animates_expand_collapse_reopen_and_respects_reduce_motion
             .size
             .height,
     );
-
     assert!(h0 <= 0.5, "open transition must start from 0px, got {h0}");
 
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(60));
-
     let enter_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(
         enter_callbacks > 0,
         "opening collapsible must schedule spring frames"
@@ -1273,9 +1124,7 @@ fn collapsible_reveal_animates_expand_collapse_reopen_and_respects_reduce_motion
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(45));
-
         let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
     }
 
@@ -1312,15 +1161,11 @@ fn collapsible_reveal_animates_expand_collapse_reopen_and_respects_reduce_motion
         .expect("close collapsible");
 
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(48));
-
     let exit_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
     visual_cx.run_until_parked();
-
     assert!(exit_callbacks > 0);
 
     let closing_h = f32::from(
@@ -1356,9 +1201,7 @@ fn collapsible_reveal_animates_expand_collapse_reopen_and_respects_reduce_motion
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(45));
-
         let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
     }
 
@@ -1395,9 +1238,7 @@ fn collapsible_reveal_animates_expand_collapse_reopen_and_respects_reduce_motion
         visual_cx
             .background_executor
             .advance_clock(Duration::from_millis(45));
-
         let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-
         visual_cx.run_until_parked();
     }
 
@@ -1436,7 +1277,6 @@ fn collapsible_reveal_animates_expand_collapse_reopen_and_respects_reduce_motion
             .size
             .height,
     );
-
     assert!((snapped_h - 120.0).abs() < 1.0);
     assert_eq!(
         visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
@@ -1457,7 +1297,6 @@ fn collapsible_reveal_animates_expand_collapse_reopen_and_respects_reduce_motion
         .expect("close under reduce_motion");
 
     visual_cx.run_until_parked();
-
     assert!(
         visual_cx.debug_bounds("reveal-test-wrapper").is_none(),
         "reduce_motion close must unmount immediately"
@@ -1483,7 +1322,6 @@ impl Render for InlineInputTestView {
 #[gpui::test]
 fn text_input_inline_selects_all_and_sizes_to_content(cx: &mut TestAppContext) {
     cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
     let input = cx.new(|cx| TextInputView::new(cx).inline().value("Hi"));
     let input_for_view = input.clone();
 
@@ -1492,15 +1330,12 @@ fn text_input_inline_selects_all_and_sizes_to_content(cx: &mut TestAppContext) {
             input: input_for_view,
         }
     });
-
     let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-
     visual_cx.run_until_parked();
 
     let short_bounds = visual_cx
         .debug_bounds("inline-input-slot")
         .expect("inline input bounds for short text");
-
     assert_eq!(short_bounds.size.height, px(26.0));
     assert!(
         short_bounds.size.width < px(140.0),
@@ -1511,12 +1346,10 @@ fn text_input_inline_selects_all_and_sizes_to_content(cx: &mut TestAppContext) {
     input.update_in(&mut visual_cx, |view, window, cx| {
         view.set_text("Windows UI Display Issues", window, cx);
         view.select_all_text(window, cx);
-
         assert_eq!(view.selected_text(), Some("Windows UI Display Issues"));
     });
 
     visual_cx.run_until_parked();
-
     let medium_bounds = visual_cx
         .debug_bounds("inline-input-slot")
         .expect("inline input bounds for medium text");
@@ -1530,7 +1363,6 @@ fn text_input_inline_selects_all_and_sizes_to_content(cx: &mut TestAppContext) {
 
     input.update_in(&mut visual_cx, |view, window, cx| {
         view.replace_text_in_range(None, "Updated Title", window, cx);
-
         assert_eq!(view.text(), "Updated Title");
         assert_eq!(view.selected_text(), None);
 
@@ -1542,7 +1374,6 @@ fn text_input_inline_selects_all_and_sizes_to_content(cx: &mut TestAppContext) {
     });
 
     visual_cx.run_until_parked();
-
     let long_bounds = visual_cx
         .debug_bounds("inline-input-slot")
         .expect("inline input bounds for long text");
@@ -1577,7 +1408,6 @@ impl Render for ConfirmDialogTestView {
                 move |&next, _window, cx| {
                     entity.update(cx, |this, cx| {
                         this.checked = next;
-
                         cx.notify();
                     });
                 },
@@ -1598,7 +1428,6 @@ fn confirm_dialog_supports_tone_checkbox_platform_order_and_safe_enter_default(
     cx: &mut TestAppContext,
 ) {
     cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
     let confirmed = Rc::new(Cell::new(0usize));
     let cancelled = Rc::new(Cell::new(0usize));
     let confirmed_ref = Rc::clone(&confirmed);
@@ -1606,7 +1435,6 @@ fn confirm_dialog_supports_tone_checkbox_platform_order_and_safe_enter_default(
 
     let (view, visual_cx) = cx.add_window_view(move |window, cx| {
         let focus_handle = cx.focus_handle();
-
         window.focus(&focus_handle, cx);
 
         ConfirmDialogTestView {
@@ -1617,7 +1445,6 @@ fn confirm_dialog_supports_tone_checkbox_platform_order_and_safe_enter_default(
             cancelled: cancelled_ref,
         }
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -1630,20 +1457,16 @@ fn confirm_dialog_supports_tone_checkbox_platform_order_and_safe_enter_default(
     let checkbox_bounds = visual_cx
         .debug_bounds("confirm-checkbox:test-confirm")
         .expect("checkbox bounds");
-
     visual_cx.simulate_click(checkbox_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(view.read_with(visual_cx, |v, _| v.checked));
 
     let ok_bounds = visual_cx
         .debug_bounds("confirm-ok:test-confirm")
         .expect("confirm button bounds");
-
     let cancel_bounds = visual_cx
         .debug_bounds("confirm-cancel:test-confirm")
         .expect("cancel button bounds");
-
     let os = visual_cx.update(|_window, cx| cx.platform_info().os);
 
     if os == OperatingSystem::Windows {
@@ -1661,17 +1484,14 @@ fn confirm_dialog_supports_tone_checkbox_platform_order_and_safe_enter_default(
     // Danger dialogs default Enter to Cancel to avoid accidental deletion.
     visual_cx.simulate_keystrokes("enter");
     visual_cx.run_until_parked();
-
     assert_eq!(confirmed.get(), 0);
     assert_eq!(cancelled.get(), 1);
 
     // Warning and Neutral dialogs confirm on Enter.
     view.update(visual_cx, |this, cx| {
         this.tone = ConfirmTone::Warning;
-
         cx.notify();
     });
-
     visual_cx.run_until_parked();
 
     assert!(
@@ -1683,7 +1503,6 @@ fn confirm_dialog_supports_tone_checkbox_platform_order_and_safe_enter_default(
 
     visual_cx.simulate_keystrokes("enter");
     visual_cx.run_until_parked();
-
     assert_eq!(confirmed.get(), 1);
     assert_eq!(cancelled.get(), 1);
 }
@@ -1718,7 +1537,6 @@ impl Render for NarrowScrollbarTestView {
 #[gpui::test]
 fn scrollbar_handles_zero_and_narrow_track_bounds_without_panicking(cx: &mut TestAppContext) {
     cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
     let (view, visual_cx) = cx.add_window_view(|_window, _cx| NarrowScrollbarTestView {
         scroll_handle: ScrollHandle::new(),
         height_px: 0.0,
@@ -1730,10 +1548,8 @@ fn scrollbar_handles_zero_and_narrow_track_bounds_without_panicking(cx: &mut Tes
     // Narrow track shorter than MIN_THUMB_LENGTH + insets (36px) must also render safely.
     view.update(visual_cx, |this, cx| {
         this.height_px = 20.0;
-
         cx.notify();
     });
-
     visual_cx.run_until_parked();
 }
 
@@ -1760,13 +1576,10 @@ impl Render for AutoHideScrollbarTestView {
 #[gpui::test]
 fn auto_hide_scrollbar_fades_on_scroll_and_hover_with_timeout(cx: &mut TestAppContext) {
     cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
     let (_view, visual_cx) = cx.add_window_view(|_window, _cx| AutoHideScrollbarTestView {
         scroll_handle: ScrollHandle::new(),
     });
-
     visual_cx.run_until_parked();
-
     let viewport = visual_cx.update(|window, _| window.viewport_size());
 
     let thumb_alpha = |vcx: &mut VisualTestContext| -> Option<f32> {
@@ -1790,9 +1603,7 @@ fn auto_hide_scrollbar_fades_on_scroll_and_hover_with_timeout(cx: &mut TestAppCo
         for _ in 0..count {
             vcx.background_executor
                 .advance_clock(Duration::from_millis(step_ms));
-
             let _ = vcx.update(|window, cx| window.simulate_next_frame(cx));
-
             vcx.run_until_parked();
         }
     };
@@ -1814,15 +1625,11 @@ fn auto_hide_scrollbar_fades_on_scroll_and_hover_with_timeout(cx: &mut TestAppCo
     });
 
     visual_cx.run_until_parked();
-
     advance_frames(visual_cx, 1, 50);
-
     let mid_fade_in = thumb_alpha(visual_cx).expect("scrollbar should fade in after scroll");
-
     advance_frames(visual_cx, 4, 50);
 
     let settled_scroll_alpha = thumb_alpha(visual_cx).expect("scrollbar settled visible");
-
     assert!(
         mid_fade_in > 0.0 && mid_fade_in < settled_scroll_alpha,
         "scrollbar should ramp up smoothly during fade-in ({mid_fade_in} vs {settled_scroll_alpha})"
@@ -1836,15 +1643,11 @@ fn auto_hide_scrollbar_fades_on_scroll_and_hover_with_timeout(cx: &mut TestAppCo
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(1500));
-
     visual_cx.run_until_parked();
-
     assert_eq!(thumb_alpha(visual_cx), Some(settled_scroll_alpha));
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(300));
-
     visual_cx.run_until_parked();
 
     // Even mid-fade, pacing uses a single deduplicated timer instead of busy-waiting on_next_frame.
@@ -1852,16 +1655,12 @@ fn auto_hide_scrollbar_fades_on_scroll_and_hover_with_timeout(cx: &mut TestAppCo
         visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
         0
     );
-
     advance_frames(visual_cx, 1, 70);
-
     let mid_fade_out = thumb_alpha(visual_cx).expect("scrollbar should still be fading out");
-
     assert!(
         mid_fade_out > 0.0 && mid_fade_out < settled_scroll_alpha,
         "scrollbar should fade out smoothly ({mid_fade_out} vs {settled_scroll_alpha})"
     );
-
     advance_frames(visual_cx, 6, 70);
 
     assert_eq!(
@@ -1876,20 +1675,14 @@ fn auto_hide_scrollbar_fades_on_scroll_and_hover_with_timeout(cx: &mut TestAppCo
 
     // Hovering the right-edge track reveals the scrollbar and keeps it visible beyond 2s.
     let track_pos = point(viewport.width - px(5.0), px(120.0));
-
     visual_cx.simulate_mouse_move(track_pos, None, Modifiers::none());
     visual_cx.run_until_parked();
-
     advance_frames(visual_cx, 5, 45);
-
     let hover_alpha = thumb_alpha(visual_cx).expect("scrollbar visible while hovered");
-
     assert!(hover_alpha >= settled_scroll_alpha);
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_secs(3));
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -1906,15 +1699,11 @@ fn auto_hide_scrollbar_fades_on_scroll_and_hover_with_timeout(cx: &mut TestAppCo
     });
 
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(2100));
-
     visual_cx.run_until_parked();
-
     advance_frames(visual_cx, 8, 60);
-
     assert_eq!(thumb_alpha(visual_cx), None);
     assert_eq!(
         visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
@@ -1953,13 +1742,10 @@ fn scroll_only_scrollbar_respects_edge_inset_ignores_hidden_hover_and_holds_hove
     cx: &mut TestAppContext,
 ) {
     cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
     let (view, visual_cx) = cx.add_window_view(|_window, _cx| ScrollOnlyScrollbarTestView {
         scroll_handle: ScrollHandle::new(),
     });
-
     visual_cx.run_until_parked();
-
     let viewport = visual_cx.update(|window, _| window.viewport_size());
 
     let thumb_quad = |vcx: &mut VisualTestContext| -> Option<(f32, f32, f32)> {
@@ -1987,9 +1773,7 @@ fn scroll_only_scrollbar_respects_edge_inset_ignores_hidden_hover_and_holds_hove
         for _ in 0..count {
             vcx.background_executor
                 .advance_clock(Duration::from_millis(step_ms));
-
             let _ = vcx.update(|window, cx| window.simulate_next_frame(cx));
-
             vcx.run_until_parked();
         }
     };
@@ -2003,10 +1787,8 @@ fn scroll_only_scrollbar_respects_edge_inset_ignores_hidden_hover_and_holds_hove
 
     // 2. Hovering or clicking the hidden right-edge track must neither reveal nor jump scroll.
     let track_pos = point(viewport.width - px(4.0), px(220.0));
-
     visual_cx.simulate_mouse_move(track_pos, None, Modifiers::none());
     visual_cx.run_until_parked();
-
     advance_frames(visual_cx, 4, 50);
 
     assert_eq!(
@@ -2035,16 +1817,12 @@ fn scroll_only_scrollbar_respects_edge_inset_ignores_hidden_hover_and_holds_hove
     });
 
     visual_cx.run_until_parked();
-
     advance_frames(visual_cx, 1, 50);
-
     let (_, _, mid_fade_in) = thumb_quad(visual_cx).expect("thumb fades in after scroll");
-
     advance_frames(visual_cx, 4, 50);
 
     let (thumb_left, thumb_right, settled_alpha) =
         thumb_quad(visual_cx).expect("thumb settled visible");
-
     let scale = visual_cx.update(|window, _| window.scale_factor());
 
     assert!(
@@ -2064,28 +1842,21 @@ fn scroll_only_scrollbar_respects_edge_inset_ignores_hidden_hover_and_holds_hove
     // 4. Hovering while already visible holds the thumb open beyond the 1s delay.
     visual_cx.simulate_mouse_move(track_pos, None, Modifiers::none());
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(1500));
-
     visual_cx.run_until_parked();
-
     let (_, _, hover_alpha) =
         thumb_quad(visual_cx).expect("hovering an already-visible thumb must hold it open");
-
     assert!(hover_alpha >= settled_alpha);
 
     // 5. Leaving the track starts the 1s timeout, then smoothly fades out to hidden.
     visual_cx.simulate_mouse_move(point(px(80.0), px(120.0)), None, Modifiers::none());
     visual_cx.run_until_parked();
-
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(750));
-
     visual_cx.run_until_parked();
-
     assert!(
         thumb_quad(visual_cx).is_some(),
         "thumb should stay visible before 1s inactivity timeout expires"
@@ -2094,20 +1865,15 @@ fn scroll_only_scrollbar_respects_edge_inset_ignores_hidden_hover_and_holds_hove
     visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(350));
-
     visual_cx.run_until_parked();
-
     advance_frames(visual_cx, 1, 70);
-
     let (_, _, mid_fade_out) = thumb_quad(visual_cx).expect("thumb should still be fading out");
-
     assert!(
         mid_fade_out > 0.0 && mid_fade_out < settled_alpha,
         "thumb should fade out smoothly ({mid_fade_out} vs {settled_alpha})"
     );
 
     advance_frames(visual_cx, 6, 70);
-
     assert_eq!(thumb_quad(visual_cx), None);
     assert_eq!(
         visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
@@ -2117,9 +1883,7 @@ fn scroll_only_scrollbar_respects_edge_inset_ignores_hidden_hover_and_holds_hove
     // 6. Once hidden again, sweeping across the track does not pop the scrollbar back in.
     visual_cx.simulate_mouse_move(track_pos, None, Modifiers::none());
     visual_cx.run_until_parked();
-
     advance_frames(visual_cx, 3, 50);
-
     assert_eq!(thumb_quad(visual_cx), None);
 }
 
@@ -2163,7 +1927,6 @@ fn text_input_and_text_area_context_menus_support_edit_actions_and_masking(
     cx: &mut TestAppContext,
 ) {
     cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
     let pasted_media_count = Rc::new(Cell::new(0usize));
     let media_counter = Rc::clone(&pasted_media_count);
 
@@ -2194,13 +1957,11 @@ fn text_input_and_text_area_context_menus_support_edit_actions_and_masking(
             area,
         }
     });
-
     visual_cx.run_until_parked();
 
     let input_entity = host.read_with(visual_cx, |h, _| h.input.clone());
     let masked_entity = host.read_with(visual_cx, |h, _| h.masked_input.clone());
     let area_entity = host.read_with(visual_cx, |h, _| h.area.clone());
-
     let input_bounds = visual_cx
         .debug_bounds("host-text-input")
         .expect("input bounds");
@@ -2209,7 +1970,6 @@ fn text_input_and_text_area_context_menus_support_edit_actions_and_masking(
     input_entity.update_in(visual_cx, |input, window, cx| {
         input.set_selected_text_range(0..5, window, cx);
     });
-
     visual_cx.run_until_parked();
 
     visual_cx.simulate_mouse_down(input_bounds.center(), MouseButton::Right, Modifiers::none());
@@ -2231,11 +1991,9 @@ fn text_input_and_text_area_context_menus_support_edit_actions_and_masking(
     let copy_bounds = visual_cx
         .debug_bounds("text-input-menu-copy")
         .expect("copy item bounds");
-
     visual_cx.simulate_mouse_down(copy_bounds.center(), MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_up(copy_bounds.center(), MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("text-input-context-menu").is_none());
     assert_eq!(
         visual_cx.update(|_window, cx| cx.read_from_clipboard().and_then(|item| item.text())),
@@ -2246,11 +2004,9 @@ fn text_input_and_text_area_context_menus_support_edit_actions_and_masking(
     visual_cx.simulate_mouse_down(input_bounds.center(), MouseButton::Right, Modifiers::none());
     visual_cx.simulate_mouse_up(input_bounds.center(), MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
-
     let cut_bounds = visual_cx
         .debug_bounds("text-input-menu-cut")
         .expect("cut item bounds");
-
     visual_cx.simulate_mouse_down(cut_bounds.center(), MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_up(cut_bounds.center(), MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
@@ -2263,7 +2019,6 @@ fn text_input_and_text_area_context_menus_support_edit_actions_and_masking(
     visual_cx.simulate_mouse_down(input_bounds.center(), MouseButton::Right, Modifiers::none());
     visual_cx.simulate_mouse_up(input_bounds.center(), MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
-
     let select_all_bounds = visual_cx
         .debug_bounds("text-input-menu-select-all")
         .expect("select all item bounds");
@@ -2292,15 +2047,12 @@ fn text_input_and_text_area_context_menus_support_edit_actions_and_masking(
     visual_cx.update(|_window, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string("replaced".to_string()));
     });
-
     visual_cx.simulate_mouse_down(input_bounds.center(), MouseButton::Right, Modifiers::none());
     visual_cx.simulate_mouse_up(input_bounds.center(), MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
-
     let paste_bounds = visual_cx
         .debug_bounds("text-input-menu-paste")
         .expect("paste item bounds");
-
     visual_cx.simulate_mouse_down(paste_bounds.center(), MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_up(paste_bounds.center(), MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
@@ -2314,9 +2066,7 @@ fn text_input_and_text_area_context_menus_support_edit_actions_and_masking(
     masked_entity.update_in(visual_cx, |input, window, cx| {
         input.select_all_text(window, cx);
     });
-
     visual_cx.run_until_parked();
-
     let masked_bounds = visual_cx
         .debug_bounds("host-masked-input")
         .expect("masked bounds");
@@ -2334,15 +2084,12 @@ fn text_input_and_text_area_context_menus_support_edit_actions_and_masking(
     );
 
     visual_cx.run_until_parked();
-
     let masked_copy = visual_cx
         .debug_bounds("text-input-menu-copy")
         .expect("masked copy bounds");
-
     let masked_cut = visual_cx
         .debug_bounds("text-input-menu-cut")
         .expect("masked cut bounds");
-
     visual_cx.simulate_mouse_down(masked_copy.center(), MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_up(masked_copy.center(), MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_down(masked_cut.center(), MouseButton::Left, Modifiers::none());
@@ -2374,20 +2121,16 @@ fn text_input_and_text_area_context_menus_support_edit_actions_and_masking(
     );
 
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("text-input-context-menu").is_none());
 
     // 4. TextAreaView context menu supports Select All, Copy, and image Paste media interception.
     let area_bounds = visual_cx
         .debug_bounds("host-text-area")
         .expect("text area bounds");
-
     visual_cx.simulate_mouse_down(area_bounds.center(), MouseButton::Right, Modifiers::none());
     visual_cx.simulate_mouse_up(area_bounds.center(), MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("text-area-context-menu").is_some());
-
     let area_select_all = visual_cx
         .debug_bounds("text-area-menu-select-all")
         .expect("area select all bounds");
@@ -2409,11 +2152,9 @@ fn text_input_and_text_area_context_menus_support_edit_actions_and_masking(
     visual_cx.simulate_mouse_down(area_bounds.center(), MouseButton::Right, Modifiers::none());
     visual_cx.simulate_mouse_up(area_bounds.center(), MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
-
     let area_copy = visual_cx
         .debug_bounds("text-area-menu-copy")
         .expect("area copy bounds");
-
     visual_cx.simulate_mouse_down(area_copy.center(), MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_up(area_copy.center(), MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
@@ -2435,11 +2176,9 @@ fn text_input_and_text_area_context_menus_support_edit_actions_and_masking(
     visual_cx.simulate_mouse_down(area_bounds.center(), MouseButton::Right, Modifiers::none());
     visual_cx.simulate_mouse_up(area_bounds.center(), MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
-
     let area_paste = visual_cx
         .debug_bounds("text-area-menu-paste")
         .expect("area paste bounds");
-
     visual_cx.simulate_mouse_down(area_paste.center(), MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_up(area_paste.center(), MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
@@ -2474,18 +2213,15 @@ fn value_stepper_renders_reset_on_left_without_shifting_step_buttons(cx: &mut Te
                         .increment_disabled(value >= 20)
                         .on_decrement(cx.listener(|this, _ev, _window, cx| {
                             this.value -= 1;
-
                             cx.notify();
                         }))
                         .on_increment(cx.listener(|this, _ev, _window, cx| {
                             this.value += 1;
-
                             cx.notify();
                         }))
                         .show_reset(value != 14)
                         .on_reset(cx.listener(|this, _ev, _window, cx| {
                             this.value = 14;
-
                             cx.notify();
                         })),
                 ),
@@ -2494,40 +2230,31 @@ fn value_stepper_renders_reset_on_left_without_shifting_step_buttons(cx: &mut Te
     }
 
     let (view, visual_cx) = cx.add_window_view(|_window, _cx| StepperHarness { value: 14 });
-
     visual_cx.run_until_parked();
-
     assert!(visual_cx.debug_bounds("test-stepper-reset").is_none());
-
     let dec_before = visual_cx
         .debug_bounds("test-stepper-dec")
         .expect("dec button bounds");
-
     let inc_before = visual_cx
         .debug_bounds("test-stepper-inc")
         .expect("inc button bounds");
 
     // Click `+` twice at the exact same screen coordinate: the second click must still hit `+`.
     let inc_center = inc_before.center();
-
     visual_cx.simulate_mouse_down(inc_center, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_up(inc_center, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
-
     assert_eq!(view.read_with(visual_cx, |v, _| v.value), 15);
 
     let reset_bounds = visual_cx
         .debug_bounds("test-stepper-reset")
         .expect("reset button should appear after value changes");
-
     let dec_after = visual_cx
         .debug_bounds("test-stepper-dec")
         .expect("dec button bounds after increment");
-
     let inc_after = visual_cx
         .debug_bounds("test-stepper-inc")
         .expect("inc button bounds after increment");
-
     assert!(reset_bounds.right() < dec_after.left());
     assert!((dec_after.origin.x - dec_before.origin.x).abs() < px(0.5));
     assert!((inc_after.origin.x - inc_before.origin.x).abs() < px(0.5));
@@ -2535,16 +2262,13 @@ fn value_stepper_renders_reset_on_left_without_shifting_step_buttons(cx: &mut Te
     visual_cx.simulate_mouse_down(inc_center, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_up(inc_center, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
-
     assert_eq!(view.read_with(visual_cx, |v, _| v.value), 16);
 
     // Clicking reset restores the default and hides the reset button again.
     let reset_center = reset_bounds.center();
-
     visual_cx.simulate_mouse_down(reset_center, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_up(reset_center, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
-
     assert_eq!(view.read_with(visual_cx, |v, _| v.value), 14);
     assert!(visual_cx.debug_bounds("test-stepper-reset").is_none());
 }
@@ -2554,7 +2278,6 @@ fn text_area_supports_extended_navigation_selection_and_deletion_shortcuts(
     cx: &mut TestAppContext,
 ) {
     cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
     let is_mac = cx.update(|cx| cx.platform_info().os == OperatingSystem::Mac);
 
     let (view, visual_cx) = cx.add_window_view(|_window, cx| {
@@ -2563,12 +2286,10 @@ fn text_area_supports_extended_navigation_selection_and_deletion_shortcuts(
             .max_lines(3)
             .placeholder("Prompt...")
     });
-
     visual_cx.run_until_parked();
 
     view.update_in(visual_cx, |area, window, cx| {
         window.focus(&gpui::Focusable::focus_handle(area, cx), cx);
-
         area.set_text(
             "alpha beta\ngamma delta\nepsilon zeta\neta theta",
             window,
@@ -2602,9 +2323,7 @@ fn text_area_supports_extended_navigation_selection_and_deletion_shortcuts(
     // PageUp moves upward by a page toward the top, and PageDown moves back down.
     visual_cx.simulate_keystrokes("pageup");
     visual_cx.run_until_parked();
-
     let after_page_up = view.read_with(visual_cx, |area, _| area.cursor_offset());
-
     assert!(
         after_page_up < "alpha beta\ngamma delta".len(),
         "pageup should move cursor into the upper lines, got offset {after_page_up}"
@@ -2612,9 +2331,7 @@ fn text_area_supports_extended_navigation_selection_and_deletion_shortcuts(
 
     visual_cx.simulate_keystrokes("pagedown");
     visual_cx.run_until_parked();
-
     let after_page_down = view.read_with(visual_cx, |area, _| area.cursor_offset());
-
     assert!(
         after_page_down > after_page_up,
         "pagedown should move cursor downward from {after_page_up}, got {after_page_down}"
@@ -2624,20 +2341,16 @@ fn text_area_supports_extended_navigation_selection_and_deletion_shortcuts(
     view.update_in(visual_cx, |area, window, cx| {
         area.set_text("abcd", window, cx);
     });
-
     visual_cx.run_until_parked();
 
     visual_cx.simulate_keystrokes("shift-backspace");
     visual_cx.run_until_parked();
-
     assert_eq!(
         view.read_with(visual_cx, |area, _| area.text().to_string()),
         "abc"
     );
-
     visual_cx.simulate_keystrokes("home shift-delete");
     visual_cx.run_until_parked();
-
     assert_eq!(
         view.read_with(visual_cx, |area, _| area.text().to_string()),
         "bc"
@@ -2647,15 +2360,12 @@ fn text_area_supports_extended_navigation_selection_and_deletion_shortcuts(
     view.update_in(visual_cx, |area, window, cx| {
         area.set_text("one two\nthree four", window, cx);
     });
-
     visual_cx.run_until_parked();
 
     if is_mac {
         visual_cx.simulate_keystrokes("cmd-up");
         visual_cx.run_until_parked();
-
         assert_eq!(view.read_with(visual_cx, |area, _| area.cursor_offset()), 0);
-
         visual_cx.simulate_keystrokes("alt-shift-right");
         visual_cx.run_until_parked();
 
@@ -2668,15 +2378,12 @@ fn text_area_supports_extended_navigation_selection_and_deletion_shortcuts(
 
         visual_cx.simulate_keystrokes("cmd-down");
         visual_cx.run_until_parked();
-
         assert_eq!(
             view.read_with(visual_cx, |area, _| area.cursor_offset()),
             "one two\nthree four".len()
         );
-
         visual_cx.simulate_keystrokes("alt-backspace");
         visual_cx.run_until_parked();
-
         assert_eq!(
             view.read_with(visual_cx, |area, _| area.text().to_string()),
             "one two\nthree "
@@ -2684,7 +2391,6 @@ fn text_area_supports_extended_navigation_selection_and_deletion_shortcuts(
 
         visual_cx.simulate_keystrokes("cmd-backspace");
         visual_cx.run_until_parked();
-
         assert_eq!(
             view.read_with(visual_cx, |area, _| area.text().to_string()),
             "one two\n"
@@ -2692,12 +2398,10 @@ fn text_area_supports_extended_navigation_selection_and_deletion_shortcuts(
 
         visual_cx.simulate_keystrokes("cmd-up ctrl-f ctrl-f ctrl-k");
         visual_cx.run_until_parked();
-
         assert_eq!(
             view.read_with(visual_cx, |area, _| area.text().to_string()),
             "on\n"
         );
-
         visual_cx.simulate_keystrokes("ctrl-a ctrl-shift-e");
         visual_cx.run_until_parked();
 
@@ -2710,7 +2414,6 @@ fn text_area_supports_extended_navigation_selection_and_deletion_shortcuts(
 
         visual_cx.simulate_keystrokes("cmd-right ctrl-h");
         visual_cx.run_until_parked();
-
         assert_eq!(
             view.read_with(visual_cx, |area, _| area.text().to_string()),
             "o\n"
@@ -2728,7 +2431,6 @@ fn text_area_supports_extended_navigation_selection_and_deletion_shortcuts(
 
         visual_cx.simulate_keystrokes("ctrl-end ctrl-backspace");
         visual_cx.run_until_parked();
-
         assert_eq!(
             view.read_with(visual_cx, |area, _| area.text().to_string()),
             "one two\nthree "
@@ -2739,18 +2441,13 @@ fn text_area_supports_extended_navigation_selection_and_deletion_shortcuts(
 #[gpui::test]
 fn text_input_supports_word_and_line_editing_shortcuts(cx: &mut TestAppContext) {
     cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
     let is_mac = cx.update(|cx| cx.platform_info().os == OperatingSystem::Mac);
-
     let (view, visual_cx) =
         cx.add_window_view(|_window, cx| TextInputView::new(cx).value("foo bar baz"));
-
     visual_cx.run_until_parked();
-
     view.update_in(visual_cx, |input, window, cx| {
         window.focus(&gpui::Focusable::focus_handle(input, cx), cx);
     });
-
     visual_cx.run_until_parked();
 
     if is_mac {
@@ -2766,15 +2463,12 @@ fn text_input_supports_word_and_line_editing_shortcuts(cx: &mut TestAppContext) 
 
         visual_cx.simulate_keystrokes("cmd-right alt-backspace");
         visual_cx.run_until_parked();
-
         assert_eq!(
             view.read_with(visual_cx, |input, _| input.text().to_string()),
             "foo bar "
         );
-
         visual_cx.simulate_keystrokes("cmd-left alt-delete");
         visual_cx.run_until_parked();
-
         assert_eq!(
             view.read_with(visual_cx, |input, _| input.text().to_string()),
             " bar "
@@ -2792,7 +2486,6 @@ fn text_input_supports_word_and_line_editing_shortcuts(cx: &mut TestAppContext) 
 
         visual_cx.simulate_keystrokes("ctrl-end ctrl-backspace");
         visual_cx.run_until_parked();
-
         assert_eq!(
             view.read_with(visual_cx, |input, _| input.text().to_string()),
             "foo bar "
@@ -2811,19 +2504,15 @@ fn text_area_auto_scrolls_cursor_on_edit_and_supports_overflow_scrollbar(cx: &mu
             .max_lines(3)
             .placeholder("Prompt...")
     });
-
     visual_cx.run_until_parked();
-
     view.update_in(visual_cx, |area, window, cx| {
         window.focus(&gpui::Focusable::focus_handle(area, cx), cx);
     });
-
     visual_cx.run_until_parked();
 
     let scroll_metrics = |visual_cx: &mut VisualTestContext| {
         view.read_with(visual_cx, |area, _| {
             let handle = area.scroll_handle();
-
             (
                 -f32::from(handle.offset().y),
                 f32::from(handle.max_offset().y),
@@ -2834,7 +2523,6 @@ fn text_area_auto_scrolls_cursor_on_edit_and_supports_overflow_scrollbar(cx: &mu
 
     // Within max_lines (3), content is not scrollable.
     let (scroll_y, max_scroll_y, _) = scroll_metrics(visual_cx);
-
     assert!(
         max_scroll_y <= 0.5 && scroll_y <= 0.5,
         "empty textarea should not be scrollable: scroll={scroll_y}, max={max_scroll_y}"
@@ -2844,16 +2532,13 @@ fn text_area_auto_scrolls_cursor_on_edit_and_supports_overflow_scrollbar(cx: &mu
     //    (including pad_bottom so the last line is never clipped).
     for line in 1..=6 {
         visual_cx.simulate_input(&format!("line {line}"));
-
         if line < 6 {
             visual_cx.simulate_keystrokes("shift-enter");
         }
-
         visual_cx.run_until_parked();
     }
 
     let (scroll_y, max_scroll_y, cursor_at_end) = scroll_metrics(visual_cx);
-
     assert!(
         max_scroll_y >= 55.0,
         "6 lines in a 3-line max_lines textarea should overflow by ~3 lines (60px), got max={max_scroll_y}"
@@ -2879,9 +2564,7 @@ fn text_area_auto_scrolls_cursor_on_edit_and_supports_overflow_scrollbar(cx: &mu
     });
 
     visual_cx.run_until_parked();
-
     let (ime_scroll_y, ime_max_scroll_y, ime_cursor) = scroll_metrics(visual_cx);
-
     assert!(
         ime_max_scroll_y > max_scroll_y + 15.0,
         "adding a 7th line should grow max_scroll: prev={max_scroll_y}, next={ime_max_scroll_y}"
@@ -2896,18 +2579,15 @@ fn text_area_auto_scrolls_cursor_on_edit_and_supports_overflow_scrollbar(cx: &mu
     let scrollbar_bounds = visual_cx
         .debug_bounds("nmd-textarea-scrollbar")
         .expect("overflowing textarea should expose scrollbar bounds");
-
     let top_track_point = gpui::point(
         scrollbar_bounds.center().x,
         scrollbar_bounds.top() + px(8.0),
     );
-
     visual_cx.simulate_mouse_down(top_track_point, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_up(top_track_point, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
 
     let (after_track_scroll_y, _, cursor_after_scrollbar_click) = scroll_metrics(visual_cx);
-
     assert!(
         after_track_scroll_y < 5.0,
         "clicking top of scrollbar track should scroll back to top, got scroll={after_track_scroll_y}"
@@ -2916,6 +2596,7 @@ fn text_area_auto_scrolls_cursor_on_edit_and_supports_overflow_scrollbar(cx: &mu
         cursor_after_scrollbar_click, ime_cursor,
         "interacting with the scrollbar must not steal or move the text cursor"
     );
+
     assert_eq!(
         view.read_with(visual_cx, |area, _| area
             .selected_text()
@@ -2927,9 +2608,7 @@ fn text_area_auto_scrolls_cursor_on_edit_and_supports_overflow_scrollbar(cx: &mu
     // 4. Typing while scrolled away at the top brings the bottom cursor back into view.
     visual_cx.simulate_input("!");
     visual_cx.run_until_parked();
-
     let (refocused_scroll_y, refocused_max_scroll_y, _) = scroll_metrics(visual_cx);
-
     assert!(
         (refocused_scroll_y - refocused_max_scroll_y).abs() <= 1.0,
         "typing while scrolled away must bring the cursor back into view: scroll={refocused_scroll_y}, max={refocused_max_scroll_y}"
@@ -2939,11 +2618,8 @@ fn text_area_auto_scrolls_cursor_on_edit_and_supports_overflow_scrollbar(cx: &mu
     view.update_in(visual_cx, |area, window, cx| {
         area.clear(window, cx);
     });
-
     visual_cx.run_until_parked();
-
     let (cleared_scroll_y, cleared_max_scroll_y, _) = scroll_metrics(visual_cx);
-
     assert!(
         cleared_scroll_y <= 0.5 && cleared_max_scroll_y <= 0.5,
         "clear() should reset scroll offset and non-scrollable height: scroll={cleared_scroll_y}, max={cleared_max_scroll_y}"
@@ -2960,12 +2636,10 @@ fn text_area_auto_scrolls_cursor_on_edit_and_supports_overflow_scrollbar(cx: &mu
             "ctrl-v"
         }
     });
-
     visual_cx.simulate_keystrokes(paste_key);
     visual_cx.run_until_parked();
 
     let (pasted_scroll_y, pasted_max_scroll_y, _) = scroll_metrics(visual_cx);
-
     assert!(
         pasted_max_scroll_y >= 95.0,
         "pasting 8 lines into max_lines(3) should overflow by ~5 lines (100px), got max={pasted_max_scroll_y}"
@@ -3018,12 +2692,10 @@ fn text_area_content_padding_applies_to_desired_height_layout_and_scroll(cx: &mu
             render_count: Cell::new(0),
         }
     });
-
     visual_cx.run_until_parked();
 
     let area = host.read_with(visual_cx, |h, _| h.area.clone());
     let desired_single = area.read_with(visual_cx, |a, _| f32::from(a.desired_height()));
-
     assert!(
         (desired_single - 28.0).abs() <= 0.5,
         "single-line compact textarea desired_height should be 28px (4+20+4), got {desired_single}"
@@ -3032,21 +2704,17 @@ fn text_area_content_padding_applies_to_desired_height_layout_and_scroll(cx: &mu
     let host_bounds = visual_cx
         .debug_bounds("compact-textarea-host")
         .expect("compact textarea host bounds");
-
     let text_bounds = area
         .read_with(visual_cx, |a, _| a.text_bounds())
         .expect("compact textarea painted text bounds");
-
     let top_pad = f32::from(text_bounds.top() - host_bounds.top());
     let bottom_pad = f32::from(host_bounds.bottom() - text_bounds.bottom());
-
     assert!(
         (top_pad - 4.0).abs() <= 0.5 && (bottom_pad - 4.0).abs() <= 0.5,
         "custom symmetric content_padding must yield 4px top/bottom margins (top={top_pad}, bottom={bottom_pad})"
     );
 
     let settled = host.read_with(visual_cx, |h, _| h.render_count.get());
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -3059,22 +2727,18 @@ fn text_area_content_padding_applies_to_desired_height_layout_and_scroll(cx: &mu
     area.update_in(visual_cx, |a, window, cx| {
         window.focus(&gpui::Focusable::focus_handle(a, cx), cx);
     });
-
     visual_cx.run_until_parked();
 
     for line in 1..=5 {
         visual_cx.simulate_input(&format!("line {line}"));
-
         if line < 5 {
             visual_cx.simulate_keystrokes("shift-enter");
         }
-
         visual_cx.run_until_parked();
     }
 
     let (desired_overflow, scroll_y, max_scroll_y) = area.read_with(visual_cx, |a, _| {
         let handle = a.scroll_handle();
-
         (
             f32::from(a.desired_height()),
             -f32::from(handle.offset().y),
@@ -3127,7 +2791,6 @@ fn horizontal_scroll_area_supports_scrollbar_drag_track_click_and_shift_wheel(
     }
 
     cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
     let wide_handle = ScrollHandle::new();
     let fit_handle = ScrollHandle::new();
 
@@ -3136,11 +2799,9 @@ fn horizontal_scroll_area_supports_scrollbar_drag_track_click_and_shift_wheel(
         fit_handle: fit_handle.clone(),
         render_count: Cell::new(0),
     });
-
     visual_cx.run_until_parked();
 
     let max_x = f32::from(wide_handle.max_offset().x);
-
     assert!(
         max_x >= 490.0,
         "800px content inside 300px viewport should overflow horizontally by ~500px, got {max_x}"
@@ -3153,11 +2814,9 @@ fn horizontal_scroll_area_supports_scrollbar_drag_track_click_and_shift_wheel(
     let wide_bounds = visual_cx
         .debug_bounds("test-wide-hscroll")
         .expect("wide HorizontalScrollArea bounds");
-
     let fit_bounds = visual_cx
         .debug_bounds("test-fit-hscroll")
         .expect("fit HorizontalScrollArea bounds");
-
     assert!(
         f32::from(wide_bounds.size.height) > f32::from(fit_bounds.size.height),
         "overflowing HorizontalScrollArea should reserve bottom scrollbar track height while non-overflowing stays compact"
@@ -3165,7 +2824,6 @@ fn horizontal_scroll_area_supports_scrollbar_drag_track_click_and_shift_wheel(
 
     // Steady-state idle frames must not keep redrawing.
     let settled_renders = view.read_with(visual_cx, |h, _| h.render_count.get());
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -3177,13 +2835,10 @@ fn horizontal_scroll_area_supports_scrollbar_drag_track_click_and_shift_wheel(
     // 1. Clicking near the right side of the horizontal scrollbar track scrolls right.
     let track_y = wide_bounds.bottom() - px(6.0);
     let track_right = point(wide_bounds.right() - px(16.0), track_y);
-
     visual_cx.simulate_mouse_down(track_right, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_up(track_right, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
-
     let after_right_click_x = -f32::from(wide_handle.offset().x);
-
     assert!(
         after_right_click_x > max_x * 0.6,
         "clicking right end of horizontal scrollbar track must scroll right, got {after_right_click_x} / {max_x}"
@@ -3192,14 +2847,11 @@ fn horizontal_scroll_area_supports_scrollbar_drag_track_click_and_shift_wheel(
     // 2. Dragging the thumb leftwards scrolls back toward the left edge.
     let drag_start = point(wide_bounds.right() - px(24.0), track_y);
     let drag_end = point(wide_bounds.left() + px(16.0), track_y);
-
     visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
     visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
-
     let after_drag_left_x = -f32::from(wide_handle.offset().x);
-
     assert!(
         after_drag_left_x <= 24.0,
         "dragging horizontal thumb back to left should return near 0, got {after_drag_left_x}"
@@ -3218,9 +2870,7 @@ fn horizontal_scroll_area_supports_scrollbar_drag_track_click_and_shift_wheel(
     });
 
     visual_cx.run_until_parked();
-
     let after_shift_wheel_x = -f32::from(wide_handle.offset().x);
-
     assert!(
         after_shift_wheel_x >= 100.0,
         "Shift + vertical wheel must scroll horizontally, got {after_shift_wheel_x}"
@@ -3288,12 +2938,10 @@ fn horizontal_scroll_area_measures_nowrap_text_overflow_and_preserves_wrapping_m
     }
 
     cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
     let wide_code_handle = ScrollHandle::new();
     let short_code_handle = ScrollHandle::new();
     let table_handle = ScrollHandle::new();
     let wide_code = SharedString::from("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_".repeat(8));
-
     let long_cell = SharedString::from(
         "wrapping table cell text that must stay within min_w instead of expanding to max-content "
             .repeat(6),
@@ -3306,7 +2954,6 @@ fn horizontal_scroll_area_measures_nowrap_text_overflow_and_preserves_wrapping_m
         wide_code,
         long_cell,
     });
-
     visual_cx.run_until_parked();
 
     let code_max_x = f32::from(wide_code_handle.max_offset().x);
@@ -3329,7 +2976,6 @@ fn horizontal_scroll_area_measures_nowrap_text_overflow_and_preserves_wrapping_m
     let wide_code_bounds = visual_cx
         .debug_bounds("test-wide-code-hscroll")
         .expect("wide code HorizontalScrollArea bounds");
-
     let short_code_bounds = visual_cx
         .debug_bounds("test-short-code-hscroll")
         .expect("short code HorizontalScrollArea bounds");
@@ -3345,11 +2991,9 @@ fn horizontal_scroll_area_measures_nowrap_text_overflow_and_preserves_wrapping_m
         wide_code_bounds.right() - px(16.0),
         wide_code_bounds.bottom() - px(6.0),
     );
-
     visual_cx.simulate_mouse_down(track_right, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_up(track_right, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
-
     assert!(
         -f32::from(wide_code_handle.offset().x) > code_max_x * 0.5,
         "clicking code block horizontal scrollbar track must scroll right"
@@ -3417,7 +3061,6 @@ fn scroll_area_keyed_auto_height_clamps_to_max_h_scrolls_and_avoids_idle_redraws
     }
 
     cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
     let overflow_handle = ScrollHandle::new();
     let fit_handle = ScrollHandle::new();
 
@@ -3426,17 +3069,14 @@ fn scroll_area_keyed_auto_height_clamps_to_max_h_scrolls_and_avoids_idle_redraws
         fit_handle: fit_handle.clone(),
         render_count: Cell::new(0),
     });
-
     visual_cx.run_until_parked();
 
     let overflow_bounds = visual_cx
         .debug_bounds("test-vscroll-overflow")
         .expect("overflowing keyed ScrollArea bounds");
-
     let fit_bounds = visual_cx
         .debug_bounds("test-vscroll-fit")
         .expect("fitting keyed ScrollArea bounds");
-
     let keyed_only_bounds = visual_cx
         .debug_bounds("test-vscroll-keyed-only")
         .expect("internal-handle keyed ScrollArea bounds");
@@ -3458,7 +3098,6 @@ fn scroll_area_keyed_auto_height_clamps_to_max_h_scrolls_and_avoids_idle_redraws
     );
 
     let max_y = f32::from(overflow_handle.max_offset().y);
-
     assert!(
         max_y >= 180.0,
         "10x30px rows in 120px ScrollArea::keyed must report vertical overflow, got max_offset.y = {max_y}"
@@ -3470,7 +3109,6 @@ fn scroll_area_keyed_auto_height_clamps_to_max_h_scrolls_and_avoids_idle_redraws
     );
 
     let settled_renders = view.read_with(visual_cx, |v, _| v.render_count.get());
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -3484,13 +3122,11 @@ fn scroll_area_keyed_auto_height_clamps_to_max_h_scrolls_and_avoids_idle_redraws
         overflow_bounds.right() - px(6.0),
         overflow_bounds.bottom() - px(12.0),
     );
-
     visual_cx.simulate_mouse_down(track_bottom, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_up(track_bottom, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
 
     let scrolled_y = -f32::from(overflow_handle.offset().y);
-
     assert!(
         scrolled_y > max_y * 0.5,
         "clicking vertical scrollbar track must scroll down (offset={scrolled_y}, max={max_y})"
@@ -3505,13 +3141,10 @@ fn scroll_area_keyed_auto_height_clamps_to_max_h_scrolls_and_avoids_idle_redraws
         keyed_only_bounds.right() - px(6.0),
         keyed_only_bounds.bottom() - px(12.0),
     );
-
     visual_cx.simulate_mouse_down(keyed_track_bottom, MouseButton::Left, Modifiers::none());
     visual_cx.simulate_mouse_up(keyed_track_bottom, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
-
     let after_interact = view.read_with(visual_cx, |v, _| v.render_count.get());
-
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -3531,13 +3164,10 @@ fn file_icon_rasterizes_and_settles_with_zero_extra_redraws(cx: &mut TestAppCont
     impl Render for FileIconShowcase {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             self.render_count.set(self.render_count.get() + 1);
-
             let mut row = div().flex().items_center().gap(px(6.0)).p(px(8.0));
-
             for &icon in &self.icons {
                 row = row.child(FileIcon::new(icon).size(px(14.0)));
             }
-
             row
         }
     }
@@ -3559,16 +3189,12 @@ fn file_icon_rasterizes_and_settles_with_zero_extra_redraws(cx: &mut TestAppCont
         render_count: Cell::new(0),
         icons: icons.clone(),
     });
-
     first_cx.run_until_parked();
-
     let settled = first_view.read_with(first_cx, |v, _| v.render_count.get());
-
     assert_eq!(
         settled, 2,
         "4 distinct uncached FileIcons in one frame must coalesce into 1 initial render + 1 batched redraw"
     );
-
     first_cx.run_until_parked();
 
     assert_eq!(
@@ -3583,7 +3209,6 @@ fn file_icon_rasterizes_and_settles_with_zero_extra_redraws(cx: &mut TestAppCont
         render_count: Cell::new(0),
         icons,
     });
-
     second_cx.run_until_parked();
 
     assert_eq!(
@@ -3598,7 +3223,6 @@ fn file_icon_rasterizes_and_settles_with_zero_extra_redraws(cx: &mut TestAppCont
 #[gpui::test]
 fn text_area_boundary_navigation_respects_visual_lines_selection_and_ime(cx: &mut TestAppContext) {
     cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
     let events: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
     let events_sink = Rc::clone(&events);
 
@@ -3633,47 +3257,37 @@ fn text_area_boundary_navigation_respects_visual_lines_selection_and_ime(cx: &mu
 
         NarrowHost { area }
     });
-
     let area = view.read_with(visual_cx, |host, _| host.area.clone());
 
     visual_cx.run_until_parked();
-
     area.update_in(visual_cx, |area, window, cx| {
         window.focus(&gpui::Focusable::focus_handle(area, cx), cx);
         area.set_boundary_navigation_capture(true, true);
     });
-
     visual_cx.run_until_parked();
 
     // 1. Empty buffer emits UpAtEmpty (not UpAtTop).
     visual_cx.simulate_keystrokes("up");
     visual_cx.run_until_parked();
-
     assert_eq!(events.borrow().as_slice(), &["up_empty"]);
-
     events.borrow_mut().clear();
 
     // 2. Soft-wrapped single paragraph: Up from the bottom visual row moves up a visual row
     //    before emitting UpAtTop on the first visual row.
     let wrapped_paragraph =
         "one two three four five six seven eight nine ten eleven twelve thirteen fourteen";
-
     area.update_in(visual_cx, |area, window, cx| {
         area.set_text(wrapped_paragraph, window, cx);
     });
-
     visual_cx.run_until_parked();
 
     visual_cx.simulate_keystrokes("down");
     visual_cx.run_until_parked();
-
     assert_eq!(events.borrow().as_slice(), &["down_bottom"]);
-
     events.borrow_mut().clear();
 
     visual_cx.simulate_keystrokes("up");
     visual_cx.run_until_parked();
-
     assert!(
         events.borrow().is_empty(),
         "Up from a lower visual row of a soft-wrapped paragraph must move vertically first"
@@ -3683,44 +3297,33 @@ fn text_area_boundary_navigation_respects_visual_lines_selection_and_ime(cx: &mu
     area.update_in(visual_cx, |area, window, cx| {
         area.set_text_with_cursor(wrapped_paragraph, true, Some(window), cx);
     });
-
     visual_cx.run_until_parked();
 
     visual_cx.simulate_keystrokes("up");
     visual_cx.run_until_parked();
-
     assert_eq!(events.borrow().as_slice(), &["up_top"]);
-
     events.borrow_mut().clear();
 
     // 3. Explicit multiline text: Up from line 2 moves to line 1 first, next Up emits UpAtTop.
     area.update_in(visual_cx, |area, window, cx| {
         area.set_text("line one\nline two", window, cx);
     });
-
     visual_cx.run_until_parked();
 
     visual_cx.simulate_keystrokes("up");
     visual_cx.run_until_parked();
-
     assert!(events.borrow().is_empty());
-
     visual_cx.simulate_keystrokes("up");
     visual_cx.run_until_parked();
-
     assert_eq!(events.borrow().as_slice(), &["up_top"]);
-
     events.borrow_mut().clear();
 
     // 4. Non-empty selection suppresses boundary events.
     visual_cx.simulate_keystrokes("shift-right");
     visual_cx.run_until_parked();
-
     assert!(area.read_with(visual_cx, |a, _| a.selected_text().is_some()));
-
     visual_cx.simulate_keystrokes("up");
     visual_cx.run_until_parked();
-
     assert!(
         events.borrow().is_empty(),
         "Up with an active selection must not emit UpAtTop"
@@ -3729,7 +3332,6 @@ fn text_area_boundary_navigation_respects_visual_lines_selection_and_ime(cx: &mu
     // 5. Active IME composition suppresses boundary events.
     area.update_in(visual_cx, |area, window, cx| {
         area.set_text("", window, cx);
-
         gpui::EntityInputHandler::replace_and_mark_text_in_range(
             area, None, "nihao", None, window, cx,
         );
@@ -3740,7 +3342,6 @@ fn text_area_boundary_navigation_respects_visual_lines_selection_and_ime(cx: &mu
     visual_cx.simulate_keystrokes("up");
     visual_cx.simulate_keystrokes("down");
     visual_cx.run_until_parked();
-
     assert!(
         events.borrow().is_empty(),
         "IME marked text must suppress UpAtTop and DownAtBottom"
@@ -3751,12 +3352,10 @@ fn text_area_boundary_navigation_respects_visual_lines_selection_and_ime(cx: &mu
         area.set_boundary_navigation_capture(false, false);
         area.set_text("hello world", window, cx);
     });
-
     visual_cx.run_until_parked();
 
     visual_cx.simulate_keystrokes("up");
     visual_cx.run_until_parked();
-
     assert!(events.borrow().is_empty());
     assert_eq!(area.read_with(visual_cx, |a, _| a.cursor_offset()), 0);
 
@@ -3766,9 +3365,7 @@ fn text_area_boundary_navigation_respects_visual_lines_selection_and_ime(cx: &mu
         area.set_boundary_navigation_capture(true, true);
         area.set_text_with_cursor("first line\nsecond line", true, Some(window), cx);
     });
-
     visual_cx.simulate_keystrokes("up");
     visual_cx.run_until_parked();
-
     assert_eq!(events.borrow().as_slice(), &["up_top"]);
 }

@@ -50,17 +50,14 @@ impl Drop for OwnedProcessHandle {
 
 fn query_handle_working_set(process: *mut c_void) -> Option<u64> {
     let size = u32::try_from(size_of::<ProcessMemoryCounters>()).ok()?;
-
     let mut counters = MaybeUninit::<ProcessMemoryCounters>::zeroed();
 
     // SAFETY: `counters` is properly aligned and `cb` is initialized to the struct size.
     unsafe {
         (*counters.as_mut_ptr()).cb = size;
-
         if K32GetProcessMemoryInfo(process, counters.as_mut_ptr(), size) == 0 {
             return None;
         }
-
         Some(counters.assume_init().WorkingSetSize as u64)
     }
 }
@@ -100,7 +97,6 @@ pub(crate) fn read_pid_memory(pid: u32) -> Option<ProcessMemoryEntry> {
 
     let handle = OwnedProcessHandle(raw);
     let resident_bytes = query_handle_working_set(handle.0)?;
-
     let mut name = query_handle_image_name(handle.0);
 
     if name.is_empty() {

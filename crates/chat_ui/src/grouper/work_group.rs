@@ -50,9 +50,7 @@ pub(super) fn build_or_reuse_work_group(
 ) -> CachedRow {
     let first_id = slice.first().map_or("empty", |item| item.id().as_str());
     let key = SharedString::from(format!("work-{turn}-{first_id}"));
-
     let mut hasher = DefaultHasher::new();
-
     turn.hash(&mut hasher);
     next_item_ts.hash(&mut hasher);
     is_active_tail.hash(&mut hasher);
@@ -95,7 +93,6 @@ pub(super) fn build_or_reuse_work_group(
 
                     if let Some(images) = &tool.images {
                         images.len().hash(&mut hasher);
-
                         for blob in images {
                             blob.blob_id.hash(&mut hasher);
                         }
@@ -131,7 +128,6 @@ pub(super) fn build_or_reuse_work_group(
 
     reuse_or_build(key, hasher.finish(), prev_by_key, |key| {
         let started_at_ms = slice.first().map_or(0, TranscriptItem::created_at_ms);
-
         let last_item_ts = slice
             .last()
             .map_or(started_at_ms, TranscriptItem::created_at_ms);
@@ -146,7 +142,6 @@ pub(super) fn build_or_reuse_work_group(
             }
             _ => false,
         });
-
         let streaming = outcome.is_none() && (has_streaming_item || is_active_tail);
 
         let ended_at_ms = if streaming {
@@ -199,10 +194,8 @@ fn derive_focus_label(
                     if let Some(label) = extract_focus_label(tool) {
                         return SharedString::from(label);
                     }
-
                     continue;
                 }
-
                 if is_internal_progress_tool(tool) {
                     continue;
                 }
@@ -226,7 +219,6 @@ fn derive_focus_label(
     let active_plan_step = active_plan_step
         .map(collapse_whitespace)
         .filter(|step| !step.is_empty());
-
     let thought_headline =
         latest_thought.and_then(|thought| extract_thought_headline(&thought.text));
 
@@ -234,17 +226,13 @@ fn derive_focus_label(
         let focus = thought_headline.or(active_plan_step).unwrap_or_else(|| {
             let verb = tool_verb_label(tool.tool_type);
             let label = compact_tool_label(tool);
-
             format!("{verb} {label}")
         });
-
         return SharedString::from(focus);
     }
-
     if let Some(step) = active_plan_step {
         return SharedString::from(step);
     }
-
     if let Some(headline) = thought_headline {
         return SharedString::from(headline);
     }
@@ -273,7 +261,6 @@ fn compact_tool_label(tool: &ToolCallItem) -> String {
     if !title.is_empty() {
         return truncate_chars_plain(&title, 120);
     }
-
     if let Some(loc) = tool.locations.first() {
         return protocol_short_display_path(&loc.path);
     }
@@ -341,7 +328,6 @@ fn build_semantic_groups(group_key: &str, slice: &[TranscriptItem]) -> Vec<Seman
         .enumerate()
         .map(|(idx, (cat, steps))| {
             let summary = summarize_semantic_group(cat, &steps);
-
             SemanticWorkGroup {
                 id: SharedString::from(format!("{group_key}-sg-{idx}")),
                 summary: SharedString::from(summary),
@@ -486,7 +472,6 @@ fn push_local_viewed_image(
         out[existing_idx].pending &= pending;
     } else {
         let idx = out.len();
-
         path_index.insert(path.clone(), idx);
 
         out.push(WorkGroupViewedImage {
@@ -589,7 +574,6 @@ fn collect_work_group_html_renders(slice: &[TranscriptItem]) -> Vec<HtmlRenderRe
         let TranscriptItem::ToolCall(tool) = item else {
             continue;
         };
-
         if matches!(
             tool.status,
             ToolCallStatus::Failed | ToolCallStatus::Cancelled
@@ -680,11 +664,9 @@ fn summarize_semantic_group(category: SemanticCategory, steps: &[WorkStep]) -> S
                 "Explored workspace".to_string()
             } else {
                 let mut joined = parts.join(", ");
-
                 if let Some(first) = joined.get_mut(0..1) {
                     first.make_ascii_uppercase();
                 }
-
                 joined
             }
         }

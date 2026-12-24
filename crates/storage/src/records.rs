@@ -98,7 +98,6 @@ impl TerminalRecord {
         if !osc_title.is_empty() {
             return osc_title;
         }
-
         if let Some(profile) = profile_name
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -477,21 +476,16 @@ mod tests {
             created_at_ms: 1,
             updated_at_ms: 1,
         };
-
         assert_eq!(record.display_title(None), "zsh");
         assert_eq!(record.display_title(Some("PowerShell 7")), "PowerShell 7");
 
         record.title = "cargo test".to_string();
-
         assert_eq!(record.display_title(Some("PowerShell 7")), "cargo test");
-
         record.custom_title = Some("Build Shell".to_string());
-
         assert_eq!(record.display_title(Some("PowerShell 7")), "Build Shell");
 
         let long_title = "x".repeat(250);
         let normalized = normalize_terminal_custom_title(Some(&long_title)).unwrap();
-
         assert_eq!(normalized.chars().count(), TERMINAL_CUSTOM_TITLE_MAX_LEN);
         assert_eq!(normalize_terminal_custom_title(Some("   ")), None);
     }

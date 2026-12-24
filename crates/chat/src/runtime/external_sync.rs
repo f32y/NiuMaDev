@@ -47,12 +47,10 @@ impl ChatRuntime {
             self.db
                 .read(move |db| {
                     let tasks = db.list_chat_background_tasks(&chat_id_read)?;
-
                     let found = tasks
                         .into_iter()
                         .find(|entry| entry.summary.task_id == task_id_read)
                         .map(|entry| entry.summary);
-
                     let ext = db
                         .get_chat(&chat_id_read)?
                         .map(|record| record.external_chat_id.as_str().to_string());
@@ -95,7 +93,6 @@ impl ChatRuntime {
             {
                 continue;
             }
-
             let Ok((env_overrides, unset_env)) = self.resolve_provider_env(provider).await else {
                 continue;
             };
@@ -158,11 +155,9 @@ impl ChatRuntime {
         mcp_servers: Vec<McpServerConfig>,
     ) -> Result<(ChatRecord, ExternalChatSyncStatus), ChatError> {
         let _lifecycle = self.lock_chat_lifecycle(chat_id).await;
-
         let was_live = self
             .get_active_chat(chat_id)
             .is_some_and(|active| active.is_live());
-
         let chat_id_read = chat_id.clone();
 
         let record = self
@@ -174,12 +169,10 @@ impl ChatRuntime {
         let import_meta = record.backend_meta.external_import.clone().ok_or_else(|| {
             ChatError::invalid_request("Chat is not an imported external session")
         })?;
-
         let file_path = import_meta
             .file_path
             .clone()
             .ok_or_else(|| ChatError::invalid_request("External session has no local file"))?;
-
         let blobs = Arc::clone(&self.blobs);
         let source = import_meta.source;
         let path_buf = PathBuf::from(&file_path);
@@ -187,7 +180,6 @@ impl ChatRuntime {
         let (items, disk_watermark) = spawn_blocking(move || {
             let items = hydrate_external_chat_file(source, &path_buf, &blobs);
             let watermark = read_file_watermark(&path_buf);
-
             (items, watermark)
         })
         .await
@@ -197,7 +189,6 @@ impl ChatRuntime {
 
         // Close any active instance without overwriting SQLite with stale in-memory items.
         self.close_chat_locked(chat_id, false).await;
-
         let chat_id_write = chat_id.clone();
 
         let updated_record = self
@@ -207,7 +198,6 @@ impl ChatRuntime {
                     if !items.is_empty() {
                         tx.replace_transcript(&chat_id_write, &items)?;
                     }
-
                     let Some(mut next_record) = tx.read().get_chat(&chat_id_write)? else {
                         return Ok(None);
                     };
@@ -224,7 +214,6 @@ impl ChatRuntime {
                     }
 
                     let reload_now = now_ms();
-
                     next_record.updated_at_ms = next_record.updated_at_ms.max(reload_now);
 
                     next_record.last_activity_at_ms = Some(
@@ -270,9 +259,7 @@ impl ChatRuntime {
             .read(move |db| db.get_chat(&chat_id_final))
             .await?
             .unwrap_or(updated_record);
-
         let sync_status = inspect_chat_external_sync(&final_record, now_ms());
-
         Ok((final_record, sync_status))
     }
 }

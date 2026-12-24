@@ -26,7 +26,6 @@ pub fn sanitize_endpoint_for_log(raw: &str) -> String {
     if let Some((scheme, rest)) = without_query_or_frag.split_once("://") {
         let authority_end = rest.find('/').unwrap_or(rest.len());
         let (authority, path) = rest.split_at(authority_end);
-
         if let Some((_, host)) = authority.rsplit_once('@') {
             return format!("{scheme}://***@{host}{path}");
         }
@@ -114,7 +113,6 @@ pub fn resolve_custom_endpoint_base_url(
     if !custom_endpoint.is_empty() {
         return Some(custom_endpoint.to_string());
     }
-
     if let Some(endpoint_env_name) = provider_custom_api_env_names(&provider.options).0
         && let Some(val) = get_env_value(env_overrides, endpoint_env_name)
             .map(str::trim)
@@ -122,7 +120,6 @@ pub fn resolve_custom_endpoint_base_url(
     {
         return Some(val.to_string());
     }
-
     if provider.ty() == ProviderType::Dsh
         && let Some(val) = get_env_value(env_overrides, "DEEPSEEK_BASE_URL")
             .map(str::trim)
@@ -130,7 +127,6 @@ pub fn resolve_custom_endpoint_base_url(
     {
         return Some(val.to_string());
     }
-
     if let ProviderOptions::Antigravity(opts) = &provider.options
         && let Some(arg_endpoint) = antigravity_endpoint_from_args(&opts.extra_args)
     {
@@ -147,13 +143,11 @@ pub fn provider_has_custom_endpoint(provider: &ProviderConfig) -> bool {
     if !provider.options.custom_api_endpoint().is_empty() {
         return true;
     }
-
     if let Some(endpoint_env_name) = provider_custom_api_env_names(&provider.options).0
         && provider_env_has_non_empty_var(provider, endpoint_env_name)
     {
         return true;
     }
-
     if provider.ty() == ProviderType::Dsh
         && provider_env_has_non_empty_var(provider, "DEEPSEEK_BASE_URL")
     {
@@ -172,7 +166,6 @@ fn remove_unset_key(unset_set: &mut BTreeSet<String>, key: &str) {
 
 fn insert_unset_key(unset_set: &mut BTreeSet<String>, key: String) {
     remove_unset_key(unset_set, &key);
-
     unset_set.insert(key);
 }
 
@@ -239,7 +232,6 @@ pub fn resolve_effective_provider_env(
     if let Some(var_name) = key_env_name {
         if let Some(api_key) = provider_secrets.custom_api_key.as_deref() {
             custom_api_key_resolved_len = Some(api_key.len());
-
             remove_unset_key(&mut unset_set, var_name);
             set_env_key(&mut overrides, var_name, api_key);
         } else if custom_api.is_some_and(|cfg| cfg.is_redacted()) {

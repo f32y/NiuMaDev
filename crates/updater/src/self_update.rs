@@ -50,11 +50,9 @@ impl fmt::Display for ReplaceFilesError {
                 rollback_errors,
             } => {
                 write!(formatter, "replacing {name} failed: {source}")?;
-
                 for error in rollback_errors {
                     write!(formatter, "; restoration failed: {error}")?;
                 }
-
                 Ok(())
             }
         }
@@ -127,9 +125,7 @@ pub fn is_install_dir_writable(install_dir: &Path) -> bool {
     {
         Ok(file) => {
             drop(file);
-
             let _ = fs::remove_file(&probe_path);
-
             true
         }
         Err(_) => false,
@@ -143,7 +139,6 @@ pub fn replace_files(
     names: &[&str],
 ) -> Result<(), ReplaceFilesError> {
     copy_in(staging, install, names)?;
-
     swap(install, names)
 }
 
@@ -153,7 +148,6 @@ fn copy_in(staging: &Path, install: &Path, names: &[&str]) -> Result<(), Replace
 
         if let Err(source) = fs::copy(staging.join(name), &incoming) {
             discard_incoming(install, names);
-
             return Err(ReplaceFilesError::Copy {
                 name: (*name).to_string(),
                 source,
@@ -245,7 +239,6 @@ fn undo(install: &Path, done: &[(&str, bool)]) -> Vec<String> {
                 target.display(),
                 incoming.display()
             ));
-
             continue;
         }
 
@@ -283,7 +276,6 @@ pub fn discard_previous(install: &Path) {
     if entries.iter().any(|entry| {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-
         name.ends_with(INCOMING_SUFFIX) || name.ends_with(LEGACY_INCOMING_SUFFIX)
     }) {
         return;
@@ -292,7 +284,6 @@ pub fn discard_previous(install: &Path) {
     for entry in entries {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-
         let original = name
             .strip_suffix(PREVIOUS_SUFFIX)
             .or_else(|| name.strip_suffix(LEGACY_PREVIOUS_SUFFIX));
@@ -337,7 +328,6 @@ mod tests {
     fn replaces_files_atomically_and_clears_previous_backups() {
         let staging = TempDir::new().unwrap();
         let install = TempDir::new().unwrap();
-
         fs::write(install.path().join("NiuMaDev.exe"), b"old-exe").unwrap();
         fs::write(staging.path().join("NiuMaDev.exe"), b"new-exe").unwrap();
         fs::write(staging.path().join("extra.dll"), b"new-dll").unwrap();
@@ -381,7 +371,6 @@ mod tests {
     fn rolls_back_earlier_files_when_copy_fails() {
         let staging = TempDir::new().unwrap();
         let install = TempDir::new().unwrap();
-
         fs::write(install.path().join("NiuMaDev.exe"), b"old-exe").unwrap();
         fs::write(staging.path().join("NiuMaDev.exe"), b"new-exe").unwrap();
 
@@ -408,14 +397,12 @@ mod tests {
     #[test]
     fn probes_temp_install_dir_as_writable() {
         let dir = TempDir::new().unwrap();
-
         assert!(is_install_dir_writable(dir.path()));
     }
 
     #[test]
     fn discard_previous_cleans_legacy_nmt_backups() {
         let install = TempDir::new().unwrap();
-
         fs::write(install.path().join("NiuMaDev.exe"), b"current-exe").unwrap();
 
         fs::write(

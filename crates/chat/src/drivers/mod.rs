@@ -176,7 +176,6 @@ pub trait ProviderDriver: Sync {
         _options: &ProviderOptions,
     ) -> (Option<&'static str>, Option<&'static str>) {
         let meta = self.metadata();
-
         (meta.custom_api_endpoint_env, meta.custom_api_key_env)
     }
 
@@ -207,7 +206,6 @@ pub trait ProviderDriver: Sync {
 
     fn normalize_mode_id(&self, raw_mode: &str) -> Option<String> {
         let trimmed = raw_mode.trim();
-
         (!trimmed.is_empty()).then(|| trimmed.to_string())
     }
 
@@ -491,7 +489,6 @@ impl ProviderDriver for AntigravityDriver {
         };
 
         let mut args = vec!["acp".to_string()];
-
         let endpoint = options.custom_api_endpoint();
 
         if !endpoint.is_empty() && !antigravity_args_have_endpoint(&opts.extra_args) {
@@ -523,7 +520,6 @@ impl ProviderDriver for AntigravityDriver {
         if trimmed.is_empty() {
             return None;
         }
-
         if trimmed.eq_ignore_ascii_case("ask") {
             return Some("default".to_string());
         }
@@ -606,7 +602,6 @@ impl ProviderDriver for ClaudeDriver {
         };
 
         let mut args = vec!["--allow-dangerously-skip-permissions".to_string()];
-
         args.extend(opts.extra_args.iter().cloned());
 
         ProviderLaunchSpec { command, args }
@@ -696,7 +691,6 @@ impl ProviderDriver for CodexDriver {
             "app-server".to_string(),
             "--stdio".to_string(),
         ];
-
         args.extend(opts.extra_args.iter().cloned());
 
         ProviderLaunchSpec { command, args }
@@ -1016,7 +1010,6 @@ pub fn resolve_auth_guidance(
             let bin = provider
                 .map(|p| p.options.binary_path())
                 .unwrap_or(default_bin);
-
             Some(format_cli_login_command(bin, default_bin, subcommand))
         }
         _ => None,
@@ -1053,26 +1046,18 @@ mod tests {
     #[test]
     fn registry_covers_every_provider_kind_and_consistent_metadata() {
         let drivers = all_drivers();
-
         assert_eq!(drivers.len(), 5);
 
         for driver in drivers {
             let ty = driver.ty();
-
             assert_eq!(driver_for_kind(ty).ty(), ty);
-
             let meta = driver.metadata();
-
             assert_eq!(meta.ty, ty);
             assert!(!meta.display_name.is_empty());
             assert!(!meta.default_icon.is_empty());
-
             let default_opts = driver.default_options();
-
             assert_eq!(default_opts.ty(), ty);
-
             let mode_opt = driver.default_mode_option();
-
             assert!(mode_opt.is_mode());
         }
     }
@@ -1085,14 +1070,10 @@ mod tests {
         assert!(!does_backend_require_cwd_match("dsh"));
         assert!(!does_backend_require_cwd_match("acp"));
         assert!(!does_backend_require_cwd_match("unknown"));
-
         let codex_caps = driver_for_kind(ProviderType::Codex).capabilities();
-
         assert!(codex_caps.supports_slash_skill_merge);
         assert_eq!(codex_caps.skill_trigger_prefix, '$');
-
         let claude_caps = driver_for_kind(ProviderType::Claude).capabilities();
-
         assert!(!claude_caps.supports_slash_skill_merge);
         assert_eq!(claude_caps.skill_trigger_prefix, '/');
     }

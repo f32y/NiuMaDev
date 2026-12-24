@@ -88,15 +88,12 @@ pub fn render_selection_menu(
     let panel_bg = theme.elevated_surface();
 
     let center_x = f32::from(anchor_bounds.left()) + f32::from(anchor_bounds.size.width) * 0.5;
-
     let clamped_x = center_x.clamp(
         f32::from(viewport_bounds.left()) + 96.0,
         (f32::from(viewport_bounds.right()) - 96.0).max(f32::from(viewport_bounds.left()) + 96.0),
     );
-
     let above_top =
         f32::from(anchor_bounds.top()) - SELECTION_MENU_EST_HEIGHT_PX - SELECTION_MENU_GAP_PX;
-
     let min_top = f32::from(viewport_bounds.top()) + 8.0;
 
     let anchor_corner = Anchor::TopLeft;
@@ -105,7 +102,6 @@ pub fn render_selection_menu(
         (above_top, px(4.0))
     } else {
         let below_top = f32::from(anchor_bounds.bottom()) + SELECTION_MENU_GAP_PX;
-
         (below_top, px(-4.0))
     };
 
@@ -233,7 +229,6 @@ fn selection_toolbar_button(
         })
         .on_click(move |_event: &ClickEvent, window, cx| {
             cx.stop_propagation();
-
             on_click(window, cx);
         })
         .child(Icon::new(icon).size(px(13.0)).color(icon_color))
@@ -458,7 +453,6 @@ pub fn render_link_menu(
                 })
                 .on_click(move |_event: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-
                     copy_header(window, cx);
                 })
                 .child(
@@ -590,13 +584,10 @@ pub fn render_link_menu(
         .child(body);
 
     let est_height = if is_local { 248.0 } else { 132.0 };
-
     let has_viewport = f32::from(viewport_bounds.size.height) > 0.0;
-
     let fits_below = !has_viewport
         || f32::from(state.anchor_bounds.bottom()) + 6.0 + est_height + 8.0
             <= f32::from(viewport_bounds.bottom());
-
     let space_above =
         f32::from(state.anchor_bounds.top()) - 6.0 - f32::from(viewport_bounds.top()) - 8.0;
 
@@ -668,7 +659,6 @@ fn link_menu_item(
         })
         .on_click(move |_event: &ClickEvent, window, cx| {
             cx.stop_propagation();
-
             on_click(window, cx);
         })
         .child(Icon::new(icon).size(px(13.5)).color(theme.fg_muted))

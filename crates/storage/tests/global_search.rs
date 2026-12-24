@@ -229,7 +229,6 @@ async fn global_search_handles_substrings_cjk_short_queries_filters_and_ranking(
         })
         .await
         .unwrap();
-
     assert_eq!(res.conversations.len(), 3);
     assert_eq!(res.conversations[0].chat_id, c1.chat_id);
     assert_eq!(res.conversations[1].chat_id, c2.chat_id);
@@ -237,7 +236,6 @@ async fn global_search_handles_substrings_cjk_short_queries_filters_and_ranking(
     assert_eq!(res.conversations[1].lifecycle, ChatLifecycle::Archived);
 
     let snippet_c2 = res.conversations[1].snippet.as_ref().unwrap();
-
     assert!(!snippet_c2.match_ranges.is_empty());
     assert_eq!(&snippet_c2.text[snippet_c2.match_ranges[0].clone()], "Test");
 
@@ -265,7 +263,6 @@ async fn global_search_handles_substrings_cjk_short_queries_filters_and_ranking(
         })
         .await
         .unwrap();
-
     assert_eq!(res_mixed.conversations.len(), 1);
     assert_eq!(res_mixed.conversations[0].chat_id, c2.chat_id);
 
@@ -278,7 +275,6 @@ async fn global_search_handles_substrings_cjk_short_queries_filters_and_ranking(
         })
         .await
         .unwrap();
-
     assert!(res_no_tools.conversations.is_empty());
 
     let res_with_tools = db
@@ -289,7 +285,6 @@ async fn global_search_handles_substrings_cjk_short_queries_filters_and_ranking(
         })
         .await
         .unwrap();
-
     assert_eq!(res_with_tools.conversations.len(), 1);
     assert_eq!(res_with_tools.conversations[0].chat_id, c1.chat_id);
 
@@ -303,7 +298,6 @@ async fn global_search_handles_substrings_cjk_short_queries_filters_and_ranking(
         })
         .await
         .unwrap();
-
     assert_eq!(res_filtered.conversations.len(), 1);
     assert_eq!(res_filtered.conversations[0].chat_id, c1.chat_id);
 
@@ -328,7 +322,6 @@ async fn global_search_handles_substrings_cjk_short_queries_filters_and_ranking(
     db.write(|tx| tx.verify_search_index_integrity())
         .await
         .unwrap();
-
     db.shutdown().await;
 }
 
@@ -378,7 +371,6 @@ async fn search_index_remains_consistent_across_mutations_fork_deletes_and_backf
         })
         .await
         .unwrap();
-
     assert_eq!(hits.conversations.len(), 2);
 
     let ro_hits = db
@@ -390,7 +382,6 @@ async fn search_index_remains_consistent_across_mutations_fork_deletes_and_backf
         })
         .await
         .unwrap();
-
     assert_eq!(ro_hits.conversations.len(), 2);
 
     // Truncate original chat from seq 1 -> beta token should only remain on fork
@@ -399,7 +390,6 @@ async fn search_index_remains_consistent_across_mutations_fork_deletes_and_backf
 
         db.write(move |tx| {
             tx.truncate_transcript_from_seq(&c1_id, 1)?;
-
             tx.verify_search_index_integrity()
         })
         .await
@@ -413,7 +403,6 @@ async fn search_index_remains_consistent_across_mutations_fork_deletes_and_backf
         })
         .await
         .unwrap();
-
     assert_eq!(hits_after_trunc.conversations.len(), 1);
     assert_eq!(hits_after_trunc.conversations[0].chat_id, forked.chat_id);
 
@@ -423,7 +412,6 @@ async fn search_index_remains_consistent_across_mutations_fork_deletes_and_backf
 
         db.write(move |tx| {
             tx.delete_chat(&forked_id, &ChatDeleteOptions::default())?;
-
             tx.verify_search_index_integrity()
         })
         .await
@@ -431,13 +419,11 @@ async fn search_index_remains_consistent_across_mutations_fork_deletes_and_backf
     }
 
     db.shutdown().await;
-
     drop(db);
 
     // Simulate legacy upgrade backfill by clearing search docs & resetting backfill marker directly
     {
         let raw = Connection::open(&db_path).unwrap();
-
         raw.execute("DELETE FROM transcript_search_docs", [])
             .unwrap();
 
@@ -463,9 +449,7 @@ async fn search_index_remains_consistent_across_mutations_fork_deletes_and_backf
 
     loop {
         loops += 1;
-
         assert!(loops < 20, "backfill must terminate without looping");
-
         let progress = db
             .write(|tx| tx.backfill_search_index_batch(1))
             .await
@@ -493,7 +477,6 @@ async fn search_index_remains_consistent_across_mutations_fork_deletes_and_backf
         })
         .await
         .unwrap();
-
     assert_eq!(hits_after_backfill.conversations.len(), 1);
     assert_eq!(hits_after_backfill.conversations[0].chat_id, c1.chat_id);
 
@@ -502,7 +485,6 @@ async fn search_index_remains_consistent_across_mutations_fork_deletes_and_backf
 
     db.write(move |tx| {
         tx.delete_workspace(&ws_id)?;
-
         tx.verify_search_index_integrity()
     })
     .await
@@ -550,7 +532,6 @@ async fn find_earlier_in_chat_counts_matches_and_returns_latest_seq() {
         .find_earlier_in_chat(chat.chat_id.clone(), 3, "alpha".to_string(), false)
         .await
         .unwrap();
-
     assert_eq!(insensitive.match_count, 3);
     assert_eq!(insensitive.latest_matching_seq, Some(2));
 
@@ -558,9 +539,7 @@ async fn find_earlier_in_chat_counts_matches_and_returns_latest_seq() {
         .find_earlier_in_chat(chat.chat_id.clone(), 3, "Alpha".to_string(), true)
         .await
         .unwrap();
-
     assert_eq!(sensitive.match_count, 1);
     assert_eq!(sensitive.latest_matching_seq, Some(0));
-
     db.shutdown().await;
 }

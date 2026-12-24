@@ -53,9 +53,7 @@ impl CodexTitleGenerator {
     /// Cancels any in-flight title generation so a user-authored rename always wins.
     pub(super) fn cancel(&self) {
         let mut guard = self.state.lock();
-
         guard.epoch = guard.epoch.wrapping_add(1);
-
         if let Some(cancel_tx) = guard.cancel_tx.take() {
             let _ = cancel_tx.send(());
         }
@@ -64,7 +62,6 @@ impl CodexTitleGenerator {
     /// Permanently stops title generation when the parent Codex client closes or disconnects.
     pub(super) fn close(&self) {
         let mut guard = self.state.lock();
-
         guard.closed = true;
         guard.in_flight = false;
         guard.epoch = guard.epoch.wrapping_add(1);
@@ -97,7 +94,6 @@ impl CodexTitleGenerator {
 
         if let Some(sender) = tx {
             let _ = sender.send((method.to_string(), params.clone()));
-
             return true;
         }
 
@@ -171,7 +167,6 @@ impl CodexTitleGenerator {
     ) {
         let deadline = Instant::now() + CODEX_TITLE_GENERATION_TIMEOUT;
         let start_params = build_codex_title_thread_start_params(&cwd, model.as_deref());
-
         let mut cancelled = false;
         let mut generated_title: Option<String> = None;
         let mut title_thread_id: Option<String> = None;
@@ -182,7 +177,6 @@ impl CodexTitleGenerator {
         let start_outcome = tokio::select! {
             _ = &mut cancel_rx => {
                 cancelled = true;
-
                 None
             }
 
@@ -191,12 +185,10 @@ impl CodexTitleGenerator {
                     Ok(Ok(val)) => Some(val),
                     Ok(Err(err)) => {
                         failure_reason = Some(format!("thread/start failed: {err}"));
-
                         None
                     }
                     Err(_) => {
                         failure_reason = Some("thread/start timed out".to_string());
-
                         None
                     }
                 }
@@ -206,7 +198,6 @@ impl CodexTitleGenerator {
         if !cancelled && let Some(start_resp) = start_outcome {
             if let Some(ephemeral_tid) = extract_thread_id(&start_resp) {
                 let (notif_tx, mut notif_rx) = mpsc::unbounded_channel::<(String, Value)>();
-
                 title_thread_id = Some(ephemeral_tid.clone());
 
                 {
@@ -222,13 +213,11 @@ impl CodexTitleGenerator {
                 if !cancelled {
                     self.server
                         .register_thread(ephemeral_tid.clone(), self.subscriber_id);
-
                     let turn_params = build_codex_title_turn_start_params(&ephemeral_tid, &prompt);
 
                     let turn_outcome = tokio::select! {
                         _ = &mut cancel_rx => {
                             cancelled = true;
-
                             None
                         }
 
@@ -237,12 +226,10 @@ impl CodexTitleGenerator {
                                 Ok(Ok(val)) => Some(val),
                                 Ok(Err(err)) => {
                                     failure_reason = Some(format!("turn/start failed: {err}"));
-
                                     None
                                 }
                                 Err(_) => {
                                     failure_reason = Some("turn/start timed out".to_string());
-
                                     None
                                 }
                             }
@@ -263,7 +250,6 @@ impl CodexTitleGenerator {
                             let next_msg = tokio::select! {
                                 _ = &mut cancel_rx => {
                                     cancelled = true;
-
                                     None
                                 }
 
@@ -272,12 +258,10 @@ impl CodexTitleGenerator {
                                         Ok(Some(msg)) => Some(msg),
                                         Ok(None) => {
                                             failure_reason = Some("notification channel closed before turn/completed".to_string());
-
                                             None
                                         }
                                         Err(_) => {
                                             failure_reason = Some("timed out waiting for turn/completed".to_string());
-
                                             None
                                         }
                                     }
@@ -330,7 +314,6 @@ impl CodexTitleGenerator {
                                         if generated_title.is_none() {
                                             let preview: String =
                                                 output.trim().chars().take(160).collect();
-
                                             failure_reason = Some(format!(
                                                 "invalid generated title output: {preview:?}"
                                             ));
@@ -357,10 +340,8 @@ impl CodexTitleGenerator {
 
                                     if !will_retry {
                                         completed = true;
-
                                         failure_reason =
                                             Some(format!("ephemeral turn error: {params}"));
-
                                         break;
                                     }
                                 }
@@ -408,12 +389,10 @@ impl CodexTitleGenerator {
 
         let should_apply = {
             let mut guard = self.state.lock();
-
             if guard.epoch == epoch {
                 guard.in_flight = false;
                 guard.cancel_tx = None;
             }
-
             !cancelled && !guard.closed && guard.epoch == epoch
         };
 
@@ -490,7 +469,6 @@ pub fn build_codex_title_thread_start_params(cwd: &str, model: Option<&str>) -> 
         "web_search".to_string(),
         Value::String("disabled".to_string()),
     );
-
     let mut params = Map::new();
 
     if !cwd.trim().is_empty() {
@@ -498,12 +476,10 @@ pub fn build_codex_title_thread_start_params(cwd: &str, model: Option<&str>) -> 
     }
 
     params.insert("ephemeral".to_string(), Value::Bool(true));
-
     params.insert(
         "approvalPolicy".to_string(),
         Value::String("never".to_string()),
     );
-
     params.insert("allowProviderModelFallback".to_string(), Value::Bool(true));
 
     if let Some(slug) = model.map(str::trim).filter(|val| !val.is_empty()) {
@@ -571,7 +547,6 @@ pub fn parse_codex_generated_title(message: &str) -> Option<String> {
         .and_then(|rest| rest.strip_suffix("```"))
         .map(str::trim)
         .unwrap_or(trimmed);
-
     let value: Value = serde_json::from_str(json_body).ok()?;
 
     let normalized = value
@@ -605,9 +580,7 @@ mod tests {
         );
 
         assert_eq!(parse_codex_generated_title(r#"{"title": "   "}"#), None);
-
         let too_long = "a".repeat(CODEX_GENERATED_TITLE_CHARS + 1);
-
         assert_eq!(
             parse_codex_generated_title(&format!(r#"{{"title": "{too_long}"}}"#)),
             None
@@ -617,7 +590,6 @@ mod tests {
     #[test]
     fn builds_ephemeral_read_only_title_params() {
         let thread = build_codex_title_thread_start_params("/repo", Some("gpt-5.4"));
-
         assert_eq!(thread["ephemeral"], Value::Bool(true));
         assert_eq!(thread["approvalPolicy"], Value::String("never".to_string()));
         assert_eq!(thread["model"], Value::String("gpt-5.4".to_string()));
@@ -627,7 +599,6 @@ mod tests {
         );
 
         let turn = build_codex_title_turn_start_params("thread-ephemeral", "Fix tab title");
-
         assert_eq!(
             turn["turnTrigger"],
             Value::String("thread_title".to_string())

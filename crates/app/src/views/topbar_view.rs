@@ -77,7 +77,6 @@ pub(crate) fn topbar_left_inset_px(
     window: &Window,
 ) -> Pixels {
     let occupied_left = sidebar_occupied_width_px(sidebar_open, sidebar_width_px);
-
     px((topbar_left_cluster_width_px(window) - occupied_left).max(0.0) + 8.0)
 }
 
@@ -93,7 +92,6 @@ pub(crate) fn topbar_right_cluster_reserve_px(
     #[cfg(not(target_os = "windows"))]
     let show_windows_controls = {
         let _ = window;
-
         false
     };
 
@@ -102,10 +100,8 @@ pub(crate) fn topbar_right_cluster_reserve_px(
     if show_windows_controls {
         #[cfg(target_os = "windows")]
         let caption_px = 3.0 * WINDOWS_CAPTION_BUTTON_WIDTH;
-
         #[cfg(not(target_os = "windows"))]
         let caption_px = 0.0;
-
         8.0 + buttons_px + 8.0 + caption_px
     } else {
         8.0 + buttons_px + 12.0
@@ -174,7 +170,6 @@ impl TopbarView {
                 .inline()
                 .placeholder(tr!(cx, "chat.title_placeholder"))
         });
-
         let rename_focus = rename_input.read(cx).focus_handle(cx);
 
         let store_sub = cx.observe(&store, |this, store, cx| {
@@ -197,7 +192,6 @@ impl TopbarView {
                     if this.last_slice.active_chat_right_panel_open != next_right_open {
                         this.last_slice.active_chat_right_panel_open = next_right_open;
                         this.animate_right_inset = true;
-
                         cx.notify();
                     }
                 }
@@ -208,7 +202,6 @@ impl TopbarView {
             this.last_data_revision = data_rev;
             this.last_sidebar_width_revision = width_rev;
             this.last_right_panel_revision = right_panel_rev;
-
             let next = s.topbar_slice();
 
             if this.last_slice != next {
@@ -243,7 +236,6 @@ impl TopbarView {
                 }
 
                 this.last_slice = next;
-
                 cx.notify();
             }
         });
@@ -257,7 +249,6 @@ impl TopbarView {
             |this, input, event, window, cx| match event {
                 TextInputEvent::Submit(_) => {
                     let value = input.read(cx).text().to_string();
-
                     this.commit_inline_rename(value, window, cx);
                 }
                 TextInputEvent::Escape => {
@@ -296,11 +287,9 @@ impl TopbarView {
                     this.is_fullscreen = next_fullscreen;
                     this.animate_left_inset = false;
                     this.animate_right_inset = false;
-
                     cx.notify();
                 }
             });
-
             subscriptions.push(bounds_sub);
 
             is_fullscreen
@@ -346,15 +335,12 @@ impl TopbarView {
         cx: &mut Context<Self>,
     ) {
         self.rename_target = Some(target);
-
         let title = current_title.to_string();
 
         self.rename_input.update(cx, |input, cx| {
             input.set_text(title, window, cx);
             input.select_all_text(window, cx);
-
             let handle = input.focus_handle(cx);
-
             window.focus(&handle, cx);
         });
 
@@ -403,7 +389,6 @@ impl TopbarView {
     fn cancel_inline_rename(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.rename_target.take().is_some() {
             self.release_rename_focus_if_focused(window, cx);
-
             cx.notify();
         }
     }
@@ -448,9 +433,7 @@ impl TopbarView {
             .find(|entry| &entry.chat_id == chat_id)
             .cloned()
             .context("Conversation not found")?;
-
         let workspace = store.workspace_by_id(&chat.workspace_id);
-
         let provider_name = store
             .provider_by_id(&chat.provider_id)
             .map(|provider| provider.name.clone());
@@ -464,7 +447,6 @@ impl TopbarView {
         };
 
         let workspace_root = workspace.map(|ws| ws.root_path.clone());
-
         Ok((store.runtime().clone(), meta, workspace_root))
     }
 
@@ -473,10 +455,8 @@ impl TopbarView {
             Ok(bundle) => bundle,
             Err(err) => {
                 let title = tr!(cx, "chat.export_failed");
-
                 self.overlays
                     .toast_err(title, Some(SharedString::from(err.to_string())), cx);
-
                 return;
             }
         };
@@ -489,14 +469,11 @@ impl TopbarView {
                 let markdown = cx
                     .background_spawn(async move { format_chat_as_markdown(&meta, &items) })
                     .await;
-
                 cx.update(|cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(markdown));
                 });
-
                 let _ = overlays.update(cx, |overlays, cx| {
                     let title = tr!(cx, "chat.copied_markdown_toast");
-
                     overlays.push_toast(ToastTone::Success, title, None, cx);
                 });
             }
@@ -520,10 +497,8 @@ impl TopbarView {
                 Ok(bundle) => bundle,
                 Err(err) => {
                     let title = tr!(cx, "chat.export_failed");
-
                     self.overlays
                         .toast_err(title, Some(SharedString::from(err.to_string())), cx);
-
                     return;
                 }
             };
@@ -553,13 +528,10 @@ impl TopbarView {
                 .background_spawn(async move {
                     let default_dir =
                         resolve_export_directory(workspace_root.as_deref(), meta.cwd.as_deref());
-
                     let markdown = format_chat_as_markdown(&meta, &items);
-
                     (markdown, default_dir)
                 })
                 .await;
-
             let path_rx =
                 cx.update(|cx| cx.prompt_for_new_path(&default_dir, Some(&suggested_name)));
 
@@ -585,7 +557,6 @@ impl TopbarView {
             };
 
             let write_path = target_path.clone();
-
             let write_result = cx
                 .background_spawn(async move { fs::write(&write_path, markdown) })
                 .await;
@@ -600,7 +571,6 @@ impl TopbarView {
 
                     let _ = overlays.update(cx, |overlays, cx| {
                         let title = tr!(cx, "chat.exported_markdown_toast", filename = filename);
-
                         overlays.push_toast(ToastTone::Success, title, None, cx);
                     });
                 }
@@ -623,11 +593,9 @@ impl TopbarView {
 impl Render for TopbarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_count.set(self.render_count.get() + 1);
-
         let theme = cx.theme();
         let slice = self.last_slice.clone();
         let breadcrumb = self.render_breadcrumb(&slice, cx);
-
         let left_inset_target =
             topbar_left_inset_px(slice.sidebar_open, slice.sidebar_width_px as f32, window);
 
@@ -701,7 +669,6 @@ impl Render for TopbarView {
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(move |_ev, _window, cx| {
                                 cx.stop_propagation();
-
                                 overlays_clear.update(cx, |overlays, cx| {
                                     overlays.request_terminal_clear(clear_id.clone(), cx);
                                 });
@@ -723,7 +690,6 @@ impl Render for TopbarView {
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(move |_ev, _window, cx| {
                                 cx.stop_propagation();
-
                                 overlays_restart.update(cx, |overlays, cx| {
                                     overlays.request_terminal_restart(restart_id.clone(), cx);
                                 });
@@ -755,7 +721,6 @@ impl Render for TopbarView {
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(move |_ev, _window, cx| {
                                 cx.stop_propagation();
-
                                 store_bot_panel.update(cx, |store, cx| {
                                     store.open_bot_panel_tab(&chat_id_bot, bot_id.clone(), cx);
                                 });
@@ -803,7 +768,6 @@ impl Render for TopbarView {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_ev, _window, cx| {
                             cx.stop_propagation();
-
                             let _ = store_drawer
                                 .update(cx, |store, cx| store.toggle_chat_drawer(&chat_id, cx));
                         })
@@ -941,9 +905,7 @@ impl TopbarView {
                 .active_terminal_display_title
                 .clone()
                 .unwrap_or_else(|| tr!(cx, "terminal.default_title").to_string());
-
             let icon_name = terminal_profile_icon(slice.active_terminal_profile_icon);
-
             container =
                 container.child(div().flex_shrink_0().text_color(theme.fg_muted).child("/"));
 
@@ -1007,7 +969,6 @@ impl TopbarView {
                 title_chip = title_chip.child(
                     Badge::new(format!("{}×{}", term.cols, term.rows)).tone(UiTone::Neutral),
                 );
-
                 if term.uses_conpty {
                     title_chip = title_chip.child(Badge::new("ConPTY").tone(UiTone::Neutral));
                 }
@@ -1035,7 +996,6 @@ impl TopbarView {
 
         let raw_chat_title = slice.chat_title.as_deref().unwrap_or("");
         let chat_title = display_chat_title(raw_chat_title, cx);
-
         container = container.child(div().flex_shrink_0().text_color(theme.fg_muted).child("/"));
 
         if matches!(&self.rename_target, Some(InlineRenameTarget::Chat(id)) if id == &chat_id) {
@@ -1115,7 +1075,6 @@ impl TopbarLeftCluster {
         let (can_go_back, can_go_forward, last_data_revision) = {
             let s = store.read(cx);
             let slice = s.topbar_slice();
-
             (slice.can_go_back, slice.can_go_forward, s.data_revision())
         };
 
@@ -1128,24 +1087,20 @@ impl TopbarLeftCluster {
             }
 
             this.last_data_revision = data_rev;
-
             let slice = s.topbar_slice();
 
             if this.can_go_back != slice.can_go_back || this.can_go_forward != slice.can_go_forward
             {
                 this.can_go_back = slice.can_go_back;
                 this.can_go_forward = slice.can_go_forward;
-
                 cx.notify();
             }
         });
 
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
         let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
-
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
         let mut subscriptions = vec![store_sub, theme_sub, locale_sub];
-
         #[cfg(not(target_os = "macos"))]
         let _ = window;
 
@@ -1155,14 +1110,11 @@ impl TopbarLeftCluster {
 
             let bounds_sub = cx.observe_window_bounds(window, |this, window, cx| {
                 let next_fullscreen = window.is_fullscreen();
-
                 if this.is_fullscreen != next_fullscreen {
                     this.is_fullscreen = next_fullscreen;
-
                     cx.notify();
                 }
             });
-
             subscriptions.push(bounds_sub);
 
             is_fullscreen
@@ -1349,7 +1301,6 @@ impl TopbarRightCluster {
 
                     if this.last_slice.active_chat_right_panel_open != next_right_open {
                         this.last_slice.active_chat_right_panel_open = next_right_open;
-
                         cx.notify();
                     }
                 }
@@ -1359,22 +1310,18 @@ impl TopbarRightCluster {
 
             this.last_data_revision = data_rev;
             this.last_right_panel_revision = right_panel_rev;
-
             let next = RightClusterSlice::from_topbar_slice(&s.topbar_slice());
 
             if this.last_slice != next {
                 this.last_slice = next;
-
                 cx.notify();
             }
         });
 
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
         let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
-
         #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
         let mut subscriptions = vec![store_sub, theme_sub, locale_sub];
-
         #[cfg(not(target_os = "windows"))]
         let _ = window;
 
@@ -1387,20 +1334,16 @@ impl TopbarRightCluster {
 
             let platform_font_sub = cx.observe_global::<PlatformFontDefaults>(|this, cx| {
                 let next_font = resolve_windows_caption_font(cx);
-
                 if this.windows_caption_font != next_font {
                     this.windows_caption_font = next_font;
-
                     cx.notify();
                 }
             });
 
             let font_sub = cx.observe_global::<SystemFontCatalogStore>(|this, cx| {
                 let next_font = resolve_windows_caption_font(cx);
-
                 if this.windows_caption_font != next_font {
                     this.windows_caption_font = next_font;
-
                     cx.notify();
                 }
             });
@@ -1412,17 +1355,14 @@ impl TopbarRightCluster {
                 if this.is_maximized != next_maximized || this.is_fullscreen != next_fullscreen {
                     this.is_maximized = next_maximized;
                     this.is_fullscreen = next_fullscreen;
-
                     cx.notify();
                 }
             });
 
             let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
                 let next_active = window.is_window_active();
-
                 if this.is_window_active != next_active {
                     this.is_window_active = next_active;
-
                     cx.notify();
                 }
             });
@@ -1586,14 +1526,12 @@ impl Render for TopbarRightCluster {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let slice = self.last_slice.clone();
-
         #[cfg(target_os = "windows")]
         let show_windows_controls = !window.is_fullscreen();
 
         #[cfg(not(target_os = "windows"))]
         let show_windows_controls = {
             let _ = window;
-
             false
         };
 
@@ -1662,7 +1600,6 @@ impl Render for TopbarRightCluster {
                     );
 
                     let topbar_rename = topbar_for_menu.clone();
-
                     let title_for_rename =
                         display_chat_title(menu_slice.chat_title.as_deref().unwrap_or(""), cx)
                             .to_string();
@@ -1766,7 +1703,6 @@ impl Render for TopbarRightCluster {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_ev, _window, cx| {
                         cx.stop_propagation();
-
                         store_right.update(cx, |store, cx| {
                             store.toggle_right_panel(&right_chat_id, cx);
                         });
@@ -1864,7 +1800,6 @@ fn resolve_windows_caption_font(cx: &App) -> Option<&'static str> {
     {
         return defaults.windows_caption_font;
     }
-
     let (Some(catalog), _) = system_font_catalog_snapshot(cx) else {
         return None;
     };
@@ -1878,7 +1813,6 @@ fn resolve_windows_caption_font(cx: &App) -> Option<&'static str> {
 fn resolve_export_directory(workspace_root: Option<&str>, cwd: Option<&str>) -> PathBuf {
     for candidate in [workspace_root, cwd].into_iter().flatten() {
         let path = PathBuf::from(candidate);
-
         if path.is_dir() {
             return path;
         }
@@ -1890,7 +1824,6 @@ fn resolve_export_directory(workspace_root: Option<&str>, cwd: Option<&str>) -> 
         if desktop.is_dir() {
             return desktop;
         }
-
         if home.is_dir() {
             return home;
         }

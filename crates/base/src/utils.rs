@@ -124,7 +124,6 @@ pub fn looks_like_svg(bytes: &[u8]) -> bool {
     let prefix = String::from_utf8_lossy(&bytes[..sample_len]);
     let trimmed = prefix.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
     let lower = trimmed.to_ascii_lowercase();
-
     lower.starts_with("<svg") || (lower.starts_with("<?xml") && lower.contains("<svg"))
 }
 
@@ -176,11 +175,9 @@ mod tests {
 
         // Split a 3-byte UTF-8 character across byte 512 inside a comment.
         let mut payload = b"<svg><!-- ".to_vec();
-
         payload.resize(511, b'a');
         payload.extend_from_slice("中".as_bytes());
         payload.extend_from_slice(b" --></svg>");
-
         assert!(looks_like_svg(&payload));
     }
 
@@ -206,7 +203,6 @@ mod tests {
         }
 
         let unchanged: SamplePatch = serde_json::from_str("{}").expect("parse omitted");
-
         assert_eq!(unchanged.value, FieldPatch::Unchanged);
         assert_eq!(
             serde_json::to_string(&unchanged).expect("serialize unchanged"),
@@ -214,15 +210,12 @@ mod tests {
         );
 
         let cleared: SamplePatch = serde_json::from_str(r#"{"value":null}"#).expect("parse null");
-
         assert_eq!(cleared.value, FieldPatch::Clear);
         assert_eq!(
             serde_json::to_string(&cleared).expect("serialize clear"),
             r#"{"value":null}"#
         );
-
         let set: SamplePatch = serde_json::from_str(r#"{"value":"hello"}"#).expect("parse value");
-
         assert_eq!(set.value, FieldPatch::Set("hello".to_string()));
         assert_eq!(
             serde_json::to_string(&set).expect("serialize set"),

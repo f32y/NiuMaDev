@@ -94,7 +94,6 @@ impl QuickSearchDialog {
 
         let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
             this.sync_input_placeholder(cx);
-
             cx.notify();
         });
 
@@ -125,14 +124,12 @@ impl QuickSearchDialog {
 
         let mut last_catalog_revs = {
             let s = store.read(cx);
-
             (s.chats_catalog_revision(), s.settings_revision())
         };
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
             let revs = {
                 let s = store.read(cx);
-
                 (s.chats_catalog_revision(), s.settings_revision())
             };
 
@@ -144,7 +141,6 @@ impl QuickSearchDialog {
 
             if this.was_open {
                 this.dispatch_async_search(cx);
-
                 cx.notify();
             }
         });
@@ -190,15 +186,10 @@ impl QuickSearchDialog {
 
     pub fn reset_and_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.query.clear();
-
         self.selected_index = 0;
-
         self.scroll_handle.scroll_to_item(0);
-
         reset_and_focus_search_input(&self.search_input, window, cx);
-
         self.dispatch_async_search(cx);
-
         cx.notify();
     }
 
@@ -210,16 +201,12 @@ impl QuickSearchDialog {
         cx: &mut Context<Self>,
     ) -> gpui::Task<()> {
         let value = query.into();
-
         self.query = value.clone();
         self.selected_index = 0;
-
         self.search_input.update(cx, |input, cx| {
             input.set_text(value, window, cx);
         });
-
         let task = self.run_search_for_test(cx);
-
         cx.notify();
 
         task
@@ -233,13 +220,9 @@ impl QuickSearchDialog {
     ) -> gpui::Task<()> {
         self.scope = scope;
         self.selected_index = 0;
-
         self.sync_input_placeholder(cx);
-
         let task = self.run_search_for_test(cx);
-
         cx.notify();
-
         task
     }
 
@@ -257,9 +240,7 @@ impl QuickSearchDialog {
         self.titles_only = titles_only;
         self.include_tool_outputs = include_tool_outputs;
         self.selected_index = 0;
-
         let task = self.run_search_for_test(cx);
-
         cx.notify();
 
         task
@@ -279,7 +260,6 @@ impl QuickSearchDialog {
     fn run_search_for_test(&mut self, cx: &mut Context<Self>) -> gpui::Task<()> {
         self.debounce_task = None;
         self.search_generation = self.search_generation.wrapping_add(1);
-
         let generation = self.search_generation;
         let query = self.build_query(cx);
         let bridge = self.store.read(cx).runtime().clone();
@@ -294,11 +274,8 @@ impl QuickSearchDialog {
                 if this.search_generation != generation {
                     return;
                 }
-
                 this.response = response;
-
                 this.clamp_selection();
-
                 cx.notify();
             });
         })
@@ -312,7 +289,6 @@ impl QuickSearchDialog {
         };
 
         let placeholder = translate_in_app(cx, key);
-
         self.search_input
             .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
     }
@@ -324,11 +300,9 @@ impl QuickSearchDialog {
 
         self.scope = scope;
         self.selected_index = 0;
-
         self.scroll_handle.scroll_to_item(0);
         self.sync_input_placeholder(cx);
         self.dispatch_async_search(cx);
-
         cx.notify();
     }
 
@@ -357,9 +331,7 @@ impl QuickSearchDialog {
         self.titles_only = false;
         self.include_tool_outputs = false;
         self.selected_index = 0;
-
         self.dispatch_async_search(cx);
-
         cx.notify();
     }
 
@@ -387,7 +359,6 @@ impl QuickSearchDialog {
 
     fn schedule_debounced_search(&mut self, cx: &mut Context<Self>) {
         self.search_generation = self.search_generation.wrapping_add(1);
-
         let generation = self.search_generation;
 
         self.debounce_task = Some(cx.spawn(async move |this, cx| {
@@ -406,9 +377,7 @@ impl QuickSearchDialog {
     fn dispatch_async_search(&mut self, cx: &mut Context<Self>) {
         self.debounce_task = None;
         self.search_generation = self.search_generation.wrapping_add(1);
-
         let generation = self.search_generation;
-
         self.dispatch_async_search_with_generation(generation, cx);
     }
 
@@ -426,11 +395,8 @@ impl QuickSearchDialog {
                 if this.search_generation != generation {
                     return;
                 }
-
                 this.response = response;
-
                 this.clamp_selection();
-
                 cx.notify();
             });
         });
@@ -442,7 +408,6 @@ impl QuickSearchDialog {
 
     fn clamp_selection(&mut self) {
         let count = self.total_row_count();
-
         self.selected_index = self.selected_index.min(count.saturating_sub(1));
     }
 
@@ -469,7 +434,6 @@ impl QuickSearchDialog {
         let Some(target) = self.target_at(self.selected_index) else {
             return;
         };
-
         self.activate_target(&target, cx);
     }
 
@@ -499,7 +463,6 @@ impl QuickSearchDialog {
 
                     if *lifecycle == ChatLifecycle::Open {
                         store.select_chat(chat_id, cx);
-
                         None
                     } else {
                         Some(store.reopen_chat_from_history(chat_id, cx))
@@ -539,11 +502,8 @@ impl QuickSearchDialog {
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         let count = self.total_row_count();
-
         self.selected_index = wrap_selection_index(self.selected_index, count, delta);
-
         self.scroll_handle.scroll_to_item(self.selected_index);
-
         cx.notify();
     }
 
@@ -732,7 +692,6 @@ impl QuickSearchDialog {
                 };
 
                 let mut ws_list = div().flex().flex_col().gap(px(2.0)).max_h(px(132.0));
-
                 let row_hover = theme.bg_control_hover;
                 let row_active = theme.bg_control;
 
@@ -760,9 +719,7 @@ impl QuickSearchDialog {
                                     if this.workspace_filter != next {
                                         this.workspace_filter = next;
                                         this.selected_index = 0;
-
                                         this.dispatch_async_search(cx);
-
                                         cx.notify();
                                     }
                                 });
@@ -817,9 +774,7 @@ impl QuickSearchDialog {
                                 let _ = entity_closed.update(cx, |this, cx| {
                                     this.include_closed = checked;
                                     this.selected_index = 0;
-
                                     this.dispatch_async_search(cx);
-
                                     cx.notify();
                                 });
                             }),
@@ -831,14 +786,11 @@ impl QuickSearchDialog {
                                 let _ = entity_archived.update(cx, |this, cx| {
                                     this.include_archived = checked;
                                     this.selected_index = 0;
-
                                     this.dispatch_async_search(cx);
-
                                     cx.notify();
                                 });
                             }),
                     );
-
                 panel = panel.child(status_section);
 
                 // Divider
@@ -866,9 +818,7 @@ impl QuickSearchDialog {
                                 let _ = entity_titles.update(cx, |this, cx| {
                                     this.titles_only = checked;
                                     this.selected_index = 0;
-
                                     this.dispatch_async_search(cx);
-
                                     cx.notify();
                                 });
                             }),
@@ -880,14 +830,11 @@ impl QuickSearchDialog {
                                 let _ = entity_tools.update(cx, |this, cx| {
                                     this.include_tool_outputs = checked;
                                     this.selected_index = 0;
-
                                     this.dispatch_async_search(cx);
-
                                     cx.notify();
                                 });
                             }),
                     );
-
                 panel = panel.child(options_section);
 
                 if has_filters {
@@ -937,7 +884,6 @@ impl QuickSearchDialog {
 
         let (_, provider_logo, provider_accent) = {
             let store = self.store.read(cx);
-
             resolve_chat_provider_meta(store, hit.provider_id.as_ref(), hit.provider_type)
         };
 
@@ -1202,10 +1148,8 @@ impl Render for QuickSearchDialog {
         let ws_count = self.response.workspaces.len();
         let total_count = chat_count + ws_count;
         let selected_index = self.selected_index.min(total_count.saturating_sub(1));
-
         let show_section_labels =
             self.scope == GlobalSearchScope::All && chat_count > 0 && ws_count > 0;
-
         let mut list = div().flex().flex_col().gap(px(2.0)).px(px(8.0)).py(px(6.0));
 
         if total_count == 0 {
@@ -1216,7 +1160,6 @@ impl Render for QuickSearchDialog {
             };
 
             let empty_label = translate_in_app(cx, empty_key);
-
             list = list.child(picker_empty_state(empty_label, px(200.0), None, cx.theme()));
         } else {
             let rows: Vec<RenderedRow<'_>> = self
@@ -1226,7 +1169,6 @@ impl Render for QuickSearchDialog {
                 .map(RenderedRow::Chat)
                 .chain(self.response.workspaces.iter().map(RenderedRow::Workspace))
                 .collect();
-
             let mut rendered_elements: Vec<AnyElement> = Vec::with_capacity(rows.len());
 
             for (index, row) in rows.into_iter().enumerate() {
@@ -1250,7 +1192,6 @@ impl Render for QuickSearchDialog {
                 if show_section_labels && index == 0 {
                     list = list.child(PickerSectionLabel::new(tr!(cx, "search.conversations")));
                 }
-
                 if show_section_labels && index == chat_count {
                     list = list.child(PickerSectionLabel::new(tr!(cx, "search.workspaces")));
                 }
@@ -1336,7 +1277,6 @@ impl Render for QuickSearchDialog {
                     }
                     "escape" => {
                         cx.stop_propagation();
-
                         this.overlays.update(cx, |overlays, cx| {
                             overlays.dismiss_dialogs(cx);
                         });

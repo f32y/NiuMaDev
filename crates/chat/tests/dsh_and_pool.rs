@@ -65,7 +65,6 @@ impl FakeDshServerInstance {
                 "value": value,
             })
             .to_string();
-
             let _ = tx.send(FakeWsOutbound::Text(line));
         }
     }
@@ -78,7 +77,6 @@ impl FakeDshServerInstance {
                 "value": value,
             })
             .to_string();
-
             let bytes = full.into_bytes();
             let mid = bytes.len() / 2;
             let first = bytes[..mid].to_vec();
@@ -96,7 +94,6 @@ impl FakeDshServerInstance {
                 "error": { "code": code, "message": message },
             })
             .to_string();
-
             let _ = tx.send(FakeWsOutbound::Text(line));
         }
     }
@@ -188,11 +185,9 @@ impl DshServerConnector for FakeDshConnector {
             }
 
             state.spawn_count.fetch_add(1, Ordering::SeqCst);
-
             let listener = TcpListener::bind("127.0.0.1:0")
                 .await
                 .map_err(|err| ChatError::internal(format!("bind fake DSH server: {err}")))?;
-
             let addr = listener
                 .local_addr()
                 .map_err(|err| ChatError::internal(format!("local_addr: {err}")))?;
@@ -204,9 +199,7 @@ impl DshServerConnector for FakeDshConnector {
                 follow_streams: Mutex::new(HashMap::new()),
                 accept_task: Mutex::new(None),
             });
-
             state.instances.lock().push(Arc::clone(&instance));
-
             let accept_state = Arc::clone(&state);
             let accept_inst = Arc::clone(&instance);
 
@@ -218,13 +211,11 @@ impl DshServerConnector for FakeDshConnector {
 
                     let st = Arc::clone(&accept_state);
                     let inst = Arc::clone(&accept_inst);
-
                     tokio::spawn(async move {
                         handle_fake_http_connection(stream, st, inst).await;
                     });
                 }
             });
-
             *instance.accept_task.lock() = Some(accept_handle);
 
             Ok(DshBackendHandle {
@@ -258,7 +249,6 @@ async fn handle_fake_http_connection(
 
     let method = parts[0].to_string();
     let path = parts[1].to_string();
-
     let mut headers = HashMap::<String, String>::new();
 
     loop {
@@ -273,7 +263,6 @@ async fn handle_fake_http_connection(
         if trimmed.is_empty() {
             break;
         }
-
         if let Some((k, v)) = trimmed.split_once(':') {
             headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
         }
@@ -289,7 +278,6 @@ async fn handle_fake_http_connection(
              Content-Length: 0\r\n\
              Connection: close\r\n\r\n"
         );
-
         let _ = reader.get_mut().write_all(resp.as_bytes()).await;
         let _ = reader.get_mut().flush().await;
 
@@ -300,9 +288,7 @@ async fn handle_fake_http_connection(
         if headers.get("cookie").map(String::as_str) != Some(TEST_COOKIE) {
             let resp =
                 "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-
             let _ = reader.get_mut().write_all(resp.as_bytes()).await;
-
             return;
         }
 
@@ -329,9 +315,7 @@ async fn handle_fake_http_connection(
         }
 
         let _ = reader.get_mut().flush().await;
-
         state.ws_connections.fetch_add(1, Ordering::SeqCst);
-
         handle_fake_ws_mux(reader, state, instance).await;
 
         return;
@@ -343,9 +327,7 @@ async fn handle_fake_http_connection(
         if headers.get("cookie").map(String::as_str) != Some(TEST_COOKIE) {
             let resp =
                 "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-
             let _ = reader.get_mut().write_all(resp.as_bytes()).await;
-
             return;
         }
 
@@ -353,13 +335,11 @@ async fn handle_fake_http_connection(
             .get("content-length")
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(0);
-
         let mut body = vec![0_u8; content_len];
 
         if content_len > 0 && reader.read_exact(&mut body).await.is_err() {
             return;
         }
-
         let Ok(req_json) = serde_json::from_slice::<Value>(&body) else {
             return;
         };
@@ -401,7 +381,6 @@ async fn handle_fake_http_connection(
                 response_body.len(),
                 response_body
             );
-
             let _ = reader.get_mut().write_all(http.as_bytes()).await;
             let _ = reader.get_mut().flush().await;
         }
@@ -496,7 +475,6 @@ async fn handle_fake_unary_rpc(
         "session/fork" => {
             let num = state.next_session_num.fetch_add(1, Ordering::SeqCst);
             let sid = format!("dsh-fork-{num}");
-
             json!({
                 "ok": true,
                 "value": { "sessionId": sid }
@@ -561,7 +539,6 @@ async fn handle_fake_unary_rpc(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-
             state.executed_commands.lock().push(line);
 
             json!({
@@ -573,17 +550,14 @@ async fn handle_fake_unary_rpc(
         }
         "session/selectModel" => {
             let req = args.get("request").cloned().unwrap_or(Value::Null);
-
             let provider = req
                 .get("provider")
                 .and_then(Value::as_str)
                 .unwrap_or("deepseek-official");
-
             let model = req
                 .get("model")
                 .and_then(Value::as_str)
                 .unwrap_or("deepseek-reasoner");
-
             let effort = req.get("reasoningEffort").and_then(Value::as_str);
 
             let reject = state.reject_next_model.lock().clone();
@@ -625,7 +599,6 @@ async fn handle_fake_unary_rpc(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-
             state.rename_requests.lock().push((sid, title));
 
             json!({
@@ -640,7 +613,6 @@ async fn handle_fake_unary_rpc(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-
             state.cancelled_sessions.lock().push(sid.clone());
 
             if let Some(waiter) = state.turn_cancel_waiters.lock().remove(&sid) {
@@ -671,16 +643,13 @@ async fn handle_fake_unary_rpc(
                 .to_string();
 
             let (cancel_tx, cancel_rx) = oneshot::channel();
-
             state
                 .turn_cancel_waiters
                 .lock()
                 .insert(sid.clone(), cancel_tx);
-
             let turn_num = state.next_turn_num.fetch_add(1, Ordering::SeqCst) as i64;
             let st = Arc::clone(state);
             let inst = Arc::clone(instance);
-
             tokio::spawn(async move {
                 run_fake_dsh_turn(inst, st, sid, turn_num, prompt_text, cancel_rx).await;
             });
@@ -698,7 +667,6 @@ async fn handle_fake_unary_rpc(
                 .to_string();
 
             let outcome = payload.get("outcome").cloned().unwrap_or(Value::Null);
-
             state
                 .waterfall_results
                 .lock()
@@ -752,7 +720,6 @@ async fn run_fake_dsh_turn(
         "run_full_turn" => {
             // Exercise WS Ping -> Pong + fragmented text frame + delta deduplication.
             instance.send_ping(b"ping-dsh".to_vec());
-
             let msg_seq = turn_num * 100 + 10;
 
             instance.send_mux_item(
@@ -1006,7 +973,6 @@ async fn run_fake_dsh_turn(
 
             // 1. Approval waterfall request
             let (tx1, rx1) = oneshot::channel();
-
             state
                 .waterfall_waiters
                 .lock()
@@ -1031,7 +997,6 @@ async fn run_fake_dsh_turn(
                 .await
                 .expect("approval reply timeout")
                 .expect("approval channel");
-
             assert_eq!(
                 outcome1,
                 json!({ "kind": "result", "value": "allowed-once" })
@@ -1039,7 +1004,6 @@ async fn run_fake_dsh_turn(
 
             // 2. User question waterfall request (plan review)
             let (tx2, rx2) = oneshot::channel();
-
             state
                 .waterfall_waiters
                 .lock()
@@ -1234,10 +1198,8 @@ async fn handle_fake_ws_mux(
     instance: Arc<FakeDshServerInstance>,
 ) {
     let stream = reader.into_inner();
-
     let (read_half, mut write_half) = stream.into_split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<FakeWsOutbound>();
-
     *instance.ws_tx.lock() = Some(out_tx.clone());
 
     let writer_task = tokio::spawn(async move {
@@ -1258,7 +1220,6 @@ async fn handle_fake_ws_mux(
                     {
                         break;
                     }
-
                     if write_server_ws_frame(&mut write_half, true, 0x0, &part2)
                         .await
                         .is_err()
@@ -1276,7 +1237,6 @@ async fn handle_fake_ws_mux(
                 }
                 FakeWsOutbound::DropConnection => {
                     let _ = write_half.shutdown().await;
-
                     break;
                 }
             }
@@ -1306,12 +1266,10 @@ async fn handle_fake_ws_mux(
 
                 if frame_type == "cancel" {
                     state.cancelled_streams.lock().push(stream_id.clone());
-
                     instance
                         .follow_streams
                         .lock()
                         .retain(|_, sid| sid != &stream_id);
-
                     continue;
                 }
 
@@ -1363,7 +1321,6 @@ async fn handle_fake_ws_mux(
                                     "gateway/not-found",
                                     "Session does not exist",
                                 );
-
                                 continue;
                             }
 
@@ -1371,9 +1328,7 @@ async fn handle_fake_ws_mux(
                                 .follow_streams
                                 .lock()
                                 .insert(sid.clone(), stream_id.clone());
-
                             let mut proj_values = serde_json::Map::new();
-
                             proj_values.insert(
                                 "permissions".to_string(),
                                 json!({ "currentValue": "workspace-write" }),
@@ -1419,9 +1374,7 @@ async fn read_client_ws_frame<R: AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
 ) -> Result<(u8, Vec<u8>), ()> {
     let mut header = [0_u8; 2];
-
     reader.read_exact(&mut header).await.map_err(|_| ())?;
-
     let opcode = header[0] & 0x0F;
     let masked = (header[1] & 0x80) != 0;
     let len_code = header[1] & 0x7F;
@@ -1430,16 +1383,12 @@ async fn read_client_ws_frame<R: AsyncRead + Unpin>(
         0..=125 => usize::from(len_code),
         126 => {
             let mut ext = [0_u8; 2];
-
             reader.read_exact(&mut ext).await.map_err(|_| ())?;
-
             usize::from(u16::from_be_bytes(ext))
         }
         127 => {
             let mut ext = [0_u8; 8];
-
             reader.read_exact(&mut ext).await.map_err(|_| ())?;
-
             u64::from_be_bytes(ext) as usize
         }
         _ => return Err(()),
@@ -1447,9 +1396,7 @@ async fn read_client_ws_frame<R: AsyncRead + Unpin>(
 
     let mask = if masked {
         let mut m = [0_u8; 4];
-
         reader.read_exact(&mut m).await.map_err(|_| ())?;
-
         Some(m)
     } else {
         None
@@ -1477,9 +1424,7 @@ async fn write_server_ws_frame<W: AsyncWrite + Unpin>(
     payload: &[u8],
 ) -> Result<(), io::Error> {
     let mut header = Vec::with_capacity(10);
-
     header.push((if fin { 0x80 } else { 0x00 }) | (opcode & 0x0F));
-
     let len = payload.len();
 
     if len < 126 {
@@ -1550,9 +1495,7 @@ async fn setup_dsh_runtime(
         5,
     )
     .await;
-
     let cwd = env.workspace_dir.to_string_lossy().to_string();
-
     (env.temp, env.workspace_id, cwd, pool, env.runtime)
 }
 
@@ -1569,15 +1512,12 @@ fn dsh_patch_yaml_and_http_ws_primitives() {
         Some("http://127.0.0.1:41234/?token=abc123".to_string())
     );
     assert_eq!(parse_dsh_launch_url_line("starting dsh..."), None);
-
     let parsed = parse_http_url("http://127.0.0.1:41234/?token=abc").expect("parse url");
-
     assert_eq!(parsed.host_port, "127.0.0.1:41234");
     assert_eq!(parsed.base_url, "http://127.0.0.1:41234");
     assert_eq!(parsed.path_and_query, "/?token=abc");
 
     let cli_args = build_dsh_web_cli_args(None, &["--verbose".to_string()]);
-
     assert!(cli_args.windows(2).any(|w| w == ["--profile", "web"]));
     assert!(cli_args.contains(&"--no-open".to_string()));
     assert!(cli_args.contains(&"--verbose".to_string()));
@@ -1617,7 +1557,6 @@ fn dsh_patch_yaml_and_http_ws_primitives() {
             updated_at_ms: 1,
         },
     ];
-
     let spec = build_dsh_patch_spec(&servers);
 
     assert!(spec.yaml.contains("surfaceContext: false"));
@@ -1638,10 +1577,8 @@ fn dsh_patch_yaml_and_http_ws_primitives() {
 #[tokio::test]
 async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() {
     let state = FakeDshState::new(Duration::from_millis(35));
-
     let (_dir, workspace_id, cwd, pool, runtime) =
         setup_dsh_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
-
     let provider = make_dsh_provider("dsh", "/tmp/dsh-home", true, Vec::new());
 
     let (r1, r2, r3) = tokio::join!(
@@ -1673,8 +1610,8 @@ async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() 
             bot_session: None,
         }),
     );
-
     let chat_a = r1.expect("chat A");
+
     let chat_b = r2.expect("chat B");
     let chat_c = r3.expect("chat C");
 
@@ -1682,7 +1619,6 @@ async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() 
     assert_eq!(state.auth_exchanges.load(Ordering::SeqCst), 1);
     assert_eq!(state.ws_connections.load(Ordering::SeqCst), 1);
     assert_eq!(pool.pool_size(), 1);
-
     let (snap_a, _) = chat_a.attach(None);
 
     assert!(
@@ -1742,7 +1678,6 @@ async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() 
 
     // Auto-Pong replied to server Ping.
     assert!(state.pong_count.load(Ordering::SeqCst) >= 1);
-
     let (final_a, _) = chat_a.attach(None);
     let (final_b, _) = chat_b.attach(None);
 
@@ -1754,7 +1689,6 @@ async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() 
             _ => None,
         })
         .collect();
-
     assert_eq!(assistant_a, "Session A complete.");
 
     let thought_a: String = final_a
@@ -1765,7 +1699,6 @@ async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() 
             _ => None,
         })
         .collect();
-
     assert_eq!(thought_a, "Checking workspace files");
 
     assert!(final_a.items.iter().any(|item| match item {
@@ -1823,7 +1756,6 @@ async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() 
             _ => None,
         })
         .collect();
-
     assert!(assistant_b.contains("only_for_b"));
     assert!(!assistant_b.contains("Session A"));
 
@@ -1833,16 +1765,13 @@ async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() 
         .into_iter()
         .next()
         .expect("pooled dsh server");
-
     let (probe, _probe_rx) = DshClient::new(shared);
-
     probe.initialize().await.expect("probe init");
 
     let listed = probe
         .list_chats(Some(cwd.clone()))
         .await
         .expect("list chats");
-
     assert_eq!(listed.len(), 3);
     assert!(
         listed
@@ -1862,9 +1791,7 @@ async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() 
         })
         .await
         .expect("fork chat");
-
     assert_ne!(forked.chat_id(), chat_a.chat_id());
-
     runtime.hibernate_chat(&chat_c.chat_id()).await;
 
     let resumed = runtime
@@ -1877,7 +1804,6 @@ async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() 
         })
         .await
         .expect("resume chat");
-
     assert_eq!(resumed.chat_id(), chat_c.chat_id());
     assert_eq!(state.spawn_count.load(Ordering::SeqCst), 1);
 
@@ -1887,10 +1813,8 @@ async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() 
 #[tokio::test]
 async fn dsh_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
     let state = FakeDshState::new(Duration::ZERO);
-
     let (_dir, workspace_id, cwd, pool, runtime) =
         setup_dsh_runtime(Arc::clone(&state), Duration::from_millis(90)).await;
-
     let provider = make_dsh_provider("dsh", "/tmp/dsh-idle", true, Vec::new());
 
     let chat_a = runtime
@@ -1930,7 +1854,6 @@ async fn dsh_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
 
     // Closing Chat A cancels its follow stream without terminating shared server or Chat B.
     runtime.close_chat(&chat_a.chat_id()).await;
-
     assert_eq!(shared_server.active_subscriber_count(), 1);
     assert!(shared_server.is_running());
 
@@ -1945,12 +1868,10 @@ async fn dsh_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
 
     wait_for_turns(&chat_b, 1, Duration::from_secs(5)).await;
     wait_for_phase(&chat_b, ChatPhase::Ready, Duration::from_secs(5)).await;
-
     assert_eq!(state.spawn_count.load(Ordering::SeqCst), 1);
 
     // Closing last subscriber triggers idle teardown.
     runtime.close_chat(&chat_b.chat_id()).await;
-
     let deadline = Instant::now() + Duration::from_secs(2);
 
     while shared_server.is_running() && Instant::now() < deadline {
@@ -1981,7 +1902,6 @@ async fn dsh_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
 
     // Dropping the WebSocket broadcasts disconnect to Chat C and clears state for reconnect.
     state.trigger_latest_ws_crash();
-
     wait_for_phase(&chat_c, ChatPhase::Error, Duration::from_secs(5)).await;
 
     let chat_d = runtime
@@ -2010,19 +1930,15 @@ async fn dsh_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
 
     wait_for_turns(&chat_d, 1, Duration::from_secs(5)).await;
     wait_for_phase(&chat_d, ChatPhase::Ready, Duration::from_secs(5)).await;
-
     runtime.shutdown().await;
-
     assert!(!shared_server.is_running());
 }
 
 #[tokio::test]
 async fn dsh_waterfall_approvals_questions_cancel_slash_cmd_and_auth_error() {
     let state = FakeDshState::new(Duration::ZERO);
-
     let (_dir, workspace_id, cwd, _pool, runtime) =
         setup_dsh_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
-
     let provider = make_dsh_provider("dsh", "/tmp/dsh-interactive", true, Vec::new());
 
     let chat = runtime
@@ -2037,7 +1953,6 @@ async fn dsh_waterfall_approvals_questions_cancel_slash_cmd_and_auth_error() {
         })
         .await
         .expect("create chat");
-
     let chat_id = chat.chat_id();
 
     // 1. Waterfall approval + user question + server-side waterfall cancellation.
@@ -2063,16 +1978,12 @@ async fn dsh_waterfall_approvals_questions_cancel_slash_cmd_and_auth_error() {
         .expect("respond approval");
 
     let q_id = wait_for_question(&chat).await;
-
     let mut answers = BTreeMap::new();
-
     answers.insert("plan_choice".to_string(), json!("opt_0"));
-
     runtime
         .respond_question(&chat_id, &q_id, QuestionDecision::Accepted { answers })
         .await
         .expect("respond question");
-
     wait_for_turns(&chat, 1, Duration::from_secs(5)).await;
     wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
 
@@ -2087,7 +1998,6 @@ async fn dsh_waterfall_approvals_questions_cancel_slash_cmd_and_auth_error() {
     runtime
         .submit_prompt(&chat_id, "/compact".to_string(), Vec::new(), Vec::new())
         .expect("submit slash command");
-
     wait_for_turns(&chat, 2, Duration::from_secs(5)).await;
     wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
 
@@ -2117,12 +2027,9 @@ async fn dsh_waterfall_approvals_questions_cancel_slash_cmd_and_auth_error() {
     runtime
         .submit_prompt(&chat_id, "/status".to_string(), Vec::new(), Vec::new())
         .expect("submit non-compact slash command");
-
     wait_for_turns(&chat, 3, Duration::from_secs(5)).await;
     wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
-
     let (after_status, _) = chat.attach(None);
-
     assert!(after_status.items.iter().any(|item| matches!(
         item,
         TranscriptItem::AssistantMessage(msg) if msg.turn == 3 && msg.text == "ok"
@@ -2153,7 +2060,6 @@ async fn dsh_waterfall_approvals_questions_cancel_slash_cmd_and_auth_error() {
     runtime
         .submit_prompt(&chat_id, "slow_turn".to_string(), Vec::new(), Vec::new())
         .expect("submit slow turn");
-
     let wait_deadline = Instant::now() + Duration::from_secs(3);
 
     while Instant::now() < wait_deadline {
@@ -2179,12 +2085,9 @@ async fn dsh_waterfall_approvals_questions_cancel_slash_cmd_and_auth_error() {
         .expect("queue followup");
 
     runtime.cancel_turn(&chat_id).await.expect("cancel turn");
-
     wait_for_turns(&chat, 5, Duration::from_secs(5)).await;
     wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
-
     assert!(!state.cancelled_sessions.lock().is_empty());
-
     let (after_cancel, _) = chat.attach(None);
 
     assert_eq!(
@@ -2208,19 +2111,15 @@ async fn dsh_waterfall_approvals_questions_cancel_slash_cmd_and_auth_error() {
     runtime
         .submit_prompt(&chat_id, "auth_fail".to_string(), Vec::new(), Vec::new())
         .expect("submit auth fail");
-
     wait_for_phase(&chat, ChatPhase::AuthRequired, Duration::from_secs(5)).await;
-
     runtime.shutdown().await;
 }
 
 #[tokio::test]
 async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
     let state = FakeDshState::new(Duration::ZERO);
-
     let (_dir, workspace_id, cwd, pool, runtime) =
         setup_dsh_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
-
     let provider_a = make_dsh_provider("dsh-a", "/tmp/dsh-home-a", false, Vec::new());
 
     let provider_b = make_dsh_provider(
@@ -2242,7 +2141,6 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
         .upsert_provider(&provider_a)
         .await
         .expect("seed dsh-a");
-
     runtime
         .upsert_provider(&provider_b)
         .await
@@ -2276,7 +2174,6 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
 
     assert_eq!(pool.pool_size(), 2);
     assert_eq!(state.spawn_count.load(Ordering::SeqCst), 2);
-
     let chat_a_id = chat_a.chat_id();
 
     let mode_opt = chat_a
@@ -2284,7 +2181,6 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
         .into_iter()
         .find(|opt| opt.id == "mode")
         .expect("DSH mode config option");
-
     assert_eq!(mode_opt.current_value, "workspace-write");
 
     let by_value = |val: &str| {
@@ -2294,7 +2190,6 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
             .find(|choice| choice.value == val)
             .unwrap_or_else(|| panic!("missing mode choice {val}"))
     };
-
     assert_eq!(by_value("read-only").name, "Read Only");
     assert!(by_value("read-only").description.is_some());
     assert!(!by_value("read-only").is_elevated_permission);
@@ -2331,7 +2226,6 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
         .set_mode(&chat_a_id, "custom".to_string())
         .await
         .expect_err("custom mode cannot be selected directly");
-
     assert_eq!(custom_err.code(), DomainErrorCode::InvalidRequest);
 
     // Switch to plan, then to read-only (must emit /plan, /plan off, /permission read-only).
@@ -2339,14 +2233,11 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
         .set_mode(&chat_a_id, "plan".to_string())
         .await
         .expect("enter plan");
-
     runtime
         .set_mode(&chat_a_id, "read-only".to_string())
         .await
         .expect("leave plan to read-only");
-
     let cmds = state.executed_commands.lock().clone();
-
     assert!(cmds.iter().any(|c| c == "/plan"));
     assert!(cmds.iter().any(|c| c == "/plan off"));
     assert!(cmds.iter().any(|c| c == "/permission read-only"));
@@ -2360,10 +2251,8 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
         ),
         runtime.set_config_option(&chat_a_id, "thought_level".to_string(), "high".to_string()),
     );
-
     m_res.expect("set model");
     e_res.expect("set effort");
-
     *state.reject_next_model.lock() = Some("deepseek-chat".to_string());
 
     let reject_err = runtime
@@ -2374,11 +2263,9 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
         )
         .await
         .expect_err("rejected model must error");
-
     assert_eq!(reject_err.code(), DomainErrorCode::InvalidRequest);
 
     let (snap, _) = chat_a.attach(None);
-
     assert!(snap.slots.config_options.iter().any(|opt| {
         opt.id == "model" && opt.current_value == "deepseek-official/deepseek-reasoner"
     }));
@@ -2395,9 +2282,7 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
         .into_iter()
         .next()
         .expect("pooled dsh server A");
-
     let (probe, _rx) = DshClient::new(Arc::clone(&shared_a));
-
     probe.initialize().await.expect("probe init");
 
     let nf_err = probe
@@ -2409,26 +2294,20 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
         )
         .await
         .expect_err("missing session should return not found");
-
     assert_eq!(nf_err.code(), DomainErrorCode::NotFound);
     assert!(shared_a.is_running());
 
     probe.close().await;
-
     assert_ne!(chat_a.chat_id(), chat_b.chat_id());
-
     runtime.shutdown().await;
-
     assert_eq!(pool.pool_size(), 0);
 }
 
 #[tokio::test]
 async fn dsh_forwards_mcp_servers_to_pool_and_isolates_by_fingerprint() {
     let state = FakeDshState::new(Duration::ZERO);
-
     let (_dir, workspace_id, cwd, pool, runtime) =
         setup_dsh_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
-
     let provider = make_dsh_provider("dsh", "/tmp/dsh-mcp", true, Vec::new());
 
     let user_stdio = McpServerConfig {
@@ -2504,7 +2383,6 @@ async fn dsh_forwards_mcp_servers_to_pool_and_isolates_by_fingerprint() {
     );
 
     let patch = build_dsh_patch_spec(&first_cfg.mcp_servers);
-
     assert!(patch.yaml.contains(HTML_RENDER_MCP_SERVER_NAME));
     assert!(patch.yaml.contains("docs_stdio"));
     assert!(!patch.yaml.contains("secret-docs-token"));
@@ -2517,7 +2395,6 @@ async fn dsh_forwards_mcp_servers_to_pool_and_isolates_by_fingerprint() {
             if srv.name != HTML_RENDER_MCP_SERVER_NAME {
                 return None;
             }
-
             let McpTransportConfig::Http { url, headers, .. } = &srv.transport else {
                 return None;
             };
@@ -2542,7 +2419,6 @@ async fn dsh_forwards_mcp_servers_to_pool_and_isolates_by_fingerprint() {
     )
     .await
     .expect("shared built-in MCP grant remains authorized after closing sibling chat");
-
     assert!(ping.get("result").is_some());
 
     // Changing user MCP servers spawns a distinct pooled DSH server with a new fingerprint.
@@ -2577,7 +2453,6 @@ async fn dsh_forwards_mcp_servers_to_pool_and_isolates_by_fingerprint() {
     assert_eq!(state.spawn_count.load(Ordering::SeqCst), 2);
 
     let configs = state.captured_configs.lock().clone();
-
     assert_eq!(configs.len(), 2);
     assert_ne!(
         configs[0].key.mcp_fingerprint,
@@ -2591,17 +2466,14 @@ async fn dsh_forwards_mcp_servers_to_pool_and_isolates_by_fingerprint() {
     );
 
     assert!(chat_b.is_live());
-
     runtime.shutdown().await;
 }
 
 #[tokio::test]
 async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
     let state = FakeDshState::new(Duration::ZERO);
-
     let (_dir, workspace_id, cwd, _pool, runtime) =
         setup_dsh_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
-
     let provider = make_dsh_provider("dsh", "/tmp/dsh-title", true, Vec::new());
 
     let chat = runtime
@@ -2616,7 +2488,6 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
         })
         .await
         .expect("create untitled DSH chat");
-
     let chat_id = chat.chat_id();
 
     let record = runtime
@@ -2624,9 +2495,7 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
         .await
         .expect("get record")
         .expect("chat record");
-
     let external_sid = record.external_chat_id.as_str().to_string();
-
     assert_eq!(chat.attach(None).0.slots.title, "");
 
     // 1. Live projection update pushes DeepSeek Harness's generated title.
@@ -2662,7 +2531,6 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
         if chat.attach(None).0.slots.title == "Refactor DSH Transport" {
             break;
         }
-
         sleep(Duration::from_millis(10)).await;
     }
 
@@ -2673,7 +2541,6 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
         .await
         .expect("read record")
         .expect("stored");
-
     assert_eq!(stored.title, "Refactor DSH Transport");
     assert_eq!(stored.custom_title, None);
 
@@ -2682,14 +2549,12 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
         .rename_chat(&chat_id, Some("Pinned DSH Chat"))
         .await
         .expect("rename DSH chat");
-
     let rename_deadline = Instant::now() + Duration::from_secs(5);
 
     while Instant::now() < rename_deadline {
         if !state.rename_requests.lock().is_empty() {
             break;
         }
-
         sleep(Duration::from_millis(10)).await;
     }
 
@@ -2712,7 +2577,6 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
     );
 
     sleep(Duration::from_millis(80)).await;
-
     assert_eq!(chat.attach(None).0.slots.title, "Pinned DSH Chat");
 
     let locked_record = runtime
@@ -2720,7 +2584,6 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
         .await
         .expect("read locked record")
         .expect("record");
-
     assert_eq!(locked_record.title, "Overwritten By Harness");
     assert_eq!(
         locked_record.custom_title.as_deref(),
@@ -2741,7 +2604,6 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
         })
         .await
         .expect("create second DSH chat");
-
     let chat2_id = chat2.chat_id();
 
     let chat2_sid = runtime
@@ -2754,7 +2616,6 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
         .to_string();
 
     runtime.hibernate_chat(&chat2_id).await;
-
     state
         .snapshot_titles
         .lock()
@@ -2777,7 +2638,6 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
         if resumed.attach(None).0.slots.title == "Snapshot Restored Title" {
             break;
         }
-
         sleep(Duration::from_millis(10)).await;
     }
 
@@ -2785,6 +2645,5 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
         resumed.attach(None).0.slots.title,
         "Snapshot Restored Title"
     );
-
     runtime.shutdown().await;
 }

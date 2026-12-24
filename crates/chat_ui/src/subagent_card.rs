@@ -68,7 +68,6 @@ pub fn format_subagent_elapsed(summary: &SubagentSummary, now_ms: u64) -> Option
 
     let settled_ms = summary.settled_at_ms.filter(|&ts| ts >= started_ms)?;
     let duration_ms = settled_ms.saturating_sub(started_ms);
-
     (duration_ms >= MIN_SETTLED_DURATION_MS).then(|| format_elapsed_duration(duration_ms))
 }
 
@@ -102,7 +101,6 @@ pub fn subagent_status_icon_for(
         false,
         fallback,
     );
-
     let mut el = AgentStatusIcon::new(id, resolved).size(size);
 
     if matches!(
@@ -150,7 +148,6 @@ pub fn render_subagent_group_row(
     let Some(first) = row.entries.first() else {
         return div().into_any_element();
     };
-
     if row.entries.len() == 1 {
         return div()
             .w_full()
@@ -176,7 +173,6 @@ fn render_subagent_group_card(
     let initial_open = ctx.expanded_groups.initial_open(&row.key);
 
     let stats = aggregate_group_stats(&row.entries, ctx.now_ms);
-
     let any_attention = row
         .entries
         .iter()
@@ -670,16 +666,13 @@ fn render_subagent_preview_body(
         .border_t_1()
         .border_color(theme.border_subtle)
         .bg(theme.bg_control.opacity(0.35));
-
     body = body.child(render_metadata_pills(summary, theme, cx));
-
     let mut has_detail = false;
 
     if summary.status.is_active()
         && let Some(op) = &summary.current_operation
     {
         has_detail = true;
-
         let mut text = op.tool_name.clone();
 
         if let Some(detail) = op
@@ -949,7 +942,6 @@ where
         })
         .on_click(move |event, window, cx| {
             cx.stop_propagation();
-
             on_click(event, window, cx);
         })
         .child(Icon::new(icon).size(px(13.0)).color(icon_color))
@@ -989,13 +981,10 @@ fn aggregate_group_stats(entries: &[SubagentEntry], now_ms: u64) -> GroupAggrega
         if let Some(tokens) = s.tokens {
             total_tokens = total_tokens.saturating_add(tokens);
         }
-
         if s.started_at_ms > 0 {
             let start = s.started_at_ms;
-
             earliest_start = Some(earliest_start.map_or(start, |cur| cur.min(start)));
         }
-
         if let Some(settled) = s.settled_at_ms.filter(|&ts| ts > 0) {
             latest_settled = Some(latest_settled.map_or(settled, |cur| cur.max(settled)));
         }
@@ -1019,7 +1008,6 @@ fn aggregate_group_stats(entries: &[SubagentEntry], now_ms: u64) -> GroupAggrega
         } else {
             let end = latest_settled.filter(|&ts| ts >= start)?;
             let duration_ms = end.saturating_sub(start);
-
             (duration_ms >= MIN_SETTLED_DURATION_MS).then(|| format_elapsed_duration(duration_ms))
         }
     });
@@ -1061,11 +1049,9 @@ mod tests {
             can_stop: false,
             has_transcript: true,
         };
-
         assert_eq!(format_subagent_elapsed(&summary, 5_000), None);
 
         summary.settled_at_ms = Some(3_400);
-
         assert_eq!(
             format_subagent_elapsed(&summary, 5_000),
             Some(SharedString::from("2s"))
@@ -1073,7 +1059,6 @@ mod tests {
 
         summary.status = SubagentStatus::Running;
         summary.settled_at_ms = None;
-
         assert_eq!(
             format_subagent_elapsed(&summary, 6_000),
             Some(SharedString::from("5s"))

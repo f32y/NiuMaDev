@@ -126,9 +126,7 @@ impl DbRead<'_> {
              WHERE chat_id = ?1
              ORDER BY started_at_ms ASC, subagent_id ASC",
         )?;
-
         let rows = statement.query_map([chat_id.as_str()], decode_subagent_row)?;
-
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
     }
@@ -208,7 +206,6 @@ impl DbRead<'_> {
             "SELECT COUNT(*) FROM subagent_transcript_items
              WHERE chat_id = ?1 AND subagent_id = ?2",
         )?;
-
         let count: i64 = statement
             .query_row(params![chat_id.as_str(), subagent_id.as_str()], |row| {
                 row.get(0)
@@ -310,7 +307,6 @@ impl DbWrite<'_> {
         self.raw()
             .prepare_cached("DELETE FROM chat_subagents")?
             .execute([])?;
-
         Ok(())
     }
 
@@ -475,7 +471,6 @@ impl DbWrite<'_> {
             let from_rows = tx
                 .read()
                 .load_raw_subagent_items(chat_id, from_subagent_id)?;
-
             let to_rows = tx.read().load_raw_subagent_items(chat_id, to_subagent_id)?;
 
             // Deleting from chat_subagents cascades its old subagent_transcript_items.
@@ -571,9 +566,7 @@ impl DbWrite<'_> {
                 "SELECT payload_json FROM transcript_items
                  WHERE chat_id = ?1 AND kind = 'subagent'",
             )?;
-
             let mapped = statement.query_map([target_chat_id.as_str()], |row| row.get(0))?;
-
             mapped.collect::<Result<Vec<_>, _>>()?
         };
 
@@ -594,7 +587,6 @@ impl DbWrite<'_> {
         }
 
         let all_source = self.read().list_chat_subagents(source_chat_id)?;
-
         let mut changed = true;
 
         while changed {

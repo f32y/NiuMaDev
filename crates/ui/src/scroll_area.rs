@@ -51,7 +51,6 @@ pub fn apply_vertical_wheel_to_horizontal_scroll(
 
     if (next_x - f32::from(current.x)).abs() > 0.01 {
         handle.set_offset(point(px(next_x), current.y));
-
         cx.notify(notify_view);
     }
 
@@ -126,68 +125,57 @@ impl ScrollArea {
     /// Binds an external `ScrollHandle` instead of allocating keyed window state.
     pub fn handle(mut self, handle: ScrollHandle) -> Self {
         self.handle = Some(handle);
-
         self
     }
 
     pub fn p(mut self, padding: Pixels) -> Self {
         self.padding = Some(padding);
-
         self
     }
 
     pub fn px(mut self, padding: Pixels) -> Self {
         self.padding_x = Some(padding);
-
         self
     }
 
     pub fn py(mut self, padding: Pixels) -> Self {
         self.padding_y = Some(padding);
-
         self
     }
 
     pub fn gap(mut self, gap: Pixels) -> Self {
         self.gap = Some(gap);
-
         self
     }
 
     pub fn w(mut self, width: Pixels) -> Self {
         self.width = Some(width);
-
         self
     }
 
     pub fn h(mut self, height: Pixels) -> Self {
         self.height = Some(height);
-
         self
     }
 
     pub fn max_h(mut self, max_height: Pixels) -> Self {
         self.max_height = Some(max_height);
-
         self
     }
 
     pub fn debug_selector(mut self, selector: impl Fn() -> String + 'static) -> Self {
         self.debug_selector = Some(Box::new(selector));
-
         self
     }
 
     pub fn child(mut self, child: impl IntoElement) -> Self {
         self.children.push(child.into_any_element());
-
         self
     }
 
     pub fn children(mut self, children: impl IntoIterator<Item = impl IntoElement>) -> Self {
         self.children
             .extend(children.into_iter().map(IntoElement::into_any_element));
-
         self
     }
 }
@@ -200,7 +188,6 @@ impl RenderOnce for ScrollArea {
             Some(handle) => handle,
             None => {
                 let state_id = (self.id.clone(), "vscroll-handle");
-
                 window
                     .use_keyed_state(state_id, cx, |_, _| ScrollHandle::new())
                     .read(cx)
@@ -221,7 +208,6 @@ impl RenderOnce for ScrollArea {
             if let Some(h) = self.height {
                 scroller = scroller.h(h);
             }
-
             if let Some(max_h) = self.max_height {
                 scroller = scroller.max_h(max_h);
             }
@@ -232,19 +218,15 @@ impl RenderOnce for ScrollArea {
         if let Some(selector) = self.debug_selector {
             scroller = scroller.debug_selector(selector);
         }
-
         if let Some(p) = self.padding {
             scroller = scroller.p(p);
         }
-
         if let Some(px_val) = self.padding_x {
             scroller = scroller.px(px_val);
         }
-
         if let Some(py_val) = self.padding_y {
             scroller = scroller.py(py_val);
         }
-
         if let Some(gap) = self.gap {
             scroller = scroller.gap(gap);
         }
@@ -320,7 +302,6 @@ impl HorizontalScrollArea {
     /// Binds an external `ScrollHandle` instead of allocating keyed window state.
     pub fn handle(mut self, handle: ScrollHandle) -> Self {
         self.handle = Some(handle);
-
         self
     }
 
@@ -328,19 +309,16 @@ impl HorizontalScrollArea {
     /// the horizontal thumb never obscures the bottom line of content.
     pub fn reserve_scrollbar_space(mut self, reserve: bool) -> Self {
         self.reserve_scrollbar_space = reserve;
-
         self
     }
 
     pub fn debug_selector(mut self, selector: impl Fn() -> String + 'static) -> Self {
         self.debug_selector = Some(Box::new(selector));
-
         self
     }
 
     pub fn child(mut self, child: impl IntoElement) -> Self {
         self.child = Some(child.into_any_element());
-
         self
     }
 }
@@ -350,14 +328,12 @@ impl RenderOnce for HorizontalScrollArea {
         let state_id = ElementId::Name(SharedString::from(format!("{}-hscroll-state", self.id)));
         let scrollbar_id = ElementId::Name(SharedString::from(format!("{}-hscrollbar", self.id)));
         let external_handle = self.handle;
-
         let state = window.use_keyed_state(state_id, cx, |_, _| {
             HorizontalScrollState::new(external_handle.clone())
         });
 
         let (handle, has_overflow) = {
             let s = state.read(cx);
-
             (
                 external_handle.unwrap_or_else(|| s.handle.clone()),
                 s.has_overflow,
@@ -394,7 +370,6 @@ impl RenderOnce for HorizontalScrollArea {
         if self.reserve_scrollbar_space && has_overflow {
             scroller = scroller.pb(SCROLLBAR_TRACK_WIDTH);
         }
-
         if let Some(child) = self.child {
             scroller = scroller.child(child);
         }
@@ -412,7 +387,6 @@ impl RenderOnce for HorizontalScrollArea {
                 state_overflow.update(cx, |s, _| {
                     s.has_overflow = now_overflow;
                 });
-
                 cx.defer(move |cx| {
                     cx.notify(view_id);
                 });

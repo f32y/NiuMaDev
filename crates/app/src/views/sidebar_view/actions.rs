@@ -23,7 +23,6 @@ impl SidebarView {
         );
 
         self.editing_target = Some(SidebarInlineEdit::Chat(chat_id));
-
         let title = current_title.to_string();
         let placeholder = tr!(cx, "chat.title_placeholder");
 
@@ -31,9 +30,7 @@ impl SidebarView {
             input.set_placeholder(placeholder, cx);
             input.set_text(title, window, cx);
             input.select_all_text(window, cx);
-
             let handle = input.focus_handle(cx);
-
             window.focus(&handle, cx);
         });
 
@@ -54,7 +51,6 @@ impl SidebarView {
         );
 
         self.editing_target = Some(SidebarInlineEdit::Terminal(terminal_id));
-
         let title = current_title.to_string();
         let placeholder = tr!(cx, "terminal.title_placeholder");
 
@@ -62,9 +58,7 @@ impl SidebarView {
             input.set_placeholder(placeholder, cx);
             input.set_text(title, window, cx);
             input.select_all_text(window, cx);
-
             let handle = input.focus_handle(cx);
-
             window.focus(&handle, cx);
         });
 
@@ -85,7 +79,6 @@ impl SidebarView {
         );
 
         self.editing_target = Some(SidebarInlineEdit::Workspace(workspace_id));
-
         let name = current_name.to_string();
         let placeholder = tr!(cx, "workspace.name_placeholder");
 
@@ -93,9 +86,7 @@ impl SidebarView {
             input.set_placeholder(placeholder, cx);
             input.set_text(name, window, cx);
             input.select_all_text(window, cx);
-
             let handle = input.focus_handle(cx);
-
             window.focus(&handle, cx);
         });
 
@@ -124,21 +115,18 @@ impl SidebarView {
         };
 
         self.release_rename_focus_if_focused(window, cx);
-
         let trimmed = value.trim().to_string();
 
         let rename_res = match target {
             SidebarInlineEdit::Terminal(terminal_id) => {
                 // Submitting an empty custom title restores automatic shell/OSC title updates.
                 let raw = (!trimmed.is_empty()).then_some(trimmed.as_str());
-
                 self.store
                     .update(cx, |store, cx| store.rename_terminal(&terminal_id, raw, cx))
             }
             SidebarInlineEdit::Chat(chat_id) => {
                 // Submitting an empty custom title restores automatic harness title updates.
                 let raw = (!trimmed.is_empty()).then_some(trimmed.as_str());
-
                 self.store
                     .update(cx, |store, cx| store.rename_chat(&chat_id, raw, cx))
             }
@@ -153,7 +141,6 @@ impl SidebarView {
 
                 if let Some(mut workspace) = existing {
                     workspace.name = trimmed;
-
                     self.store
                         .update(cx, |store, cx| store.update_workspace(workspace, cx))
                         .map(|_| ())
@@ -175,7 +162,6 @@ impl SidebarView {
     pub(super) fn cancel_rename(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.editing_target.take().is_some() {
             self.release_rename_focus_if_focused(window, cx);
-
             cx.notify();
         }
     }
@@ -189,7 +175,6 @@ impl SidebarView {
         if self.store.read(cx).workspaces().is_empty() {
             self.overlays
                 .update(cx, |overlays, cx| overlays.open_add_workspace(cx));
-
             return;
         }
 
@@ -213,7 +198,6 @@ impl SidebarView {
         if self.store.read(cx).workspaces().is_empty() {
             self.overlays
                 .update(cx, |overlays, cx| overlays.open_add_workspace(cx));
-
             return;
         }
 
@@ -221,7 +205,6 @@ impl SidebarView {
             store.create_terminal_tab(workspace_id, profile_id, None, cx)
         }) {
             let title = tr!(cx, "terminal.create_failed");
-
             self.overlays
                 .toast_err(title, Some(err.to_string().into()), cx);
         }
@@ -237,7 +220,6 @@ impl SidebarView {
         if is_hibernated {
             self.store
                 .update(cx, |store, cx| store.resume_terminal(&terminal_id, cx));
-
             return;
         }
 
@@ -254,11 +236,9 @@ impl SidebarView {
     ) {
         let (is_busy, confirm_pref) = {
             let store = self.store.read(cx);
-
             let busy = store
                 .terminal_by_id(&terminal_id)
                 .is_some_and(|term| term.busy && !term.hibernated);
-
             (busy, store.preferences().confirm_before_close_tab)
         };
 
@@ -266,7 +246,6 @@ impl SidebarView {
             self.overlays.update(cx, |overlays, cx| {
                 overlays.confirm_close_terminal(terminal_id, display_title, is_busy, cx);
             });
-
             return;
         }
 
@@ -289,15 +268,12 @@ impl SidebarView {
         if is_hibernated {
             self.store
                 .update(cx, |store, cx| store.resume_chat(&chat_id, cx));
-
             return;
         }
-
         if self.store.read(cx).is_chat_id_busy(&chat_id) {
             self.overlays.update(cx, |overlays, cx| {
                 overlays.confirm_hibernate_chat(chat_id, display_title, cx);
             });
-
             return;
         }
 
@@ -322,7 +298,6 @@ impl SidebarView {
     ) {
         let (is_busy, confirm_pref) = {
             let store = self.store.read(cx);
-
             (
                 store.is_chat_id_busy(&chat_id),
                 store.preferences().confirm_before_close_tab,
@@ -333,7 +308,6 @@ impl SidebarView {
             self.overlays.update(cx, |overlays, cx| {
                 overlays.confirm_close_chat(chat_id, display_title, is_busy, cx);
             });
-
             return;
         }
 
@@ -354,7 +328,6 @@ impl SidebarView {
     ) {
         let (non_hibernated, busy_count) = {
             let store = self.store.read(cx);
-
             (
                 store.non_hibernated_tab_count_in_workspace(&workspace_id),
                 store.busy_tab_count_in_workspace(&workspace_id),
@@ -364,12 +337,10 @@ impl SidebarView {
         if non_hibernated == 0 {
             return;
         }
-
         if busy_count > 0 {
             self.overlays.update(cx, |overlays, cx| {
                 overlays.confirm_hibernate_workspace_chats(workspace_id, name, busy_count, cx);
             });
-
             return;
         }
 
@@ -379,7 +350,6 @@ impl SidebarView {
 
         if count > 0 {
             let title = tr!(cx, "workspace.hibernated_all_toast", count = count);
-
             self.overlays.toast_ok(title, None, cx);
         }
     }
@@ -392,7 +362,6 @@ impl SidebarView {
     ) {
         let (tab_count, busy_count, confirm_pref) = {
             let store = self.store.read(cx);
-
             (
                 store.closable_tab_count_in_workspace(&workspace_id),
                 store.closable_busy_tab_count_in_workspace(&workspace_id),
@@ -403,7 +372,6 @@ impl SidebarView {
         if tab_count == 0 {
             return;
         }
-
         if busy_count > 0 || confirm_pref {
             self.overlays.update(cx, |overlays, cx| {
                 overlays.confirm_close_workspace_tabs(
@@ -423,7 +391,6 @@ impl SidebarView {
         }) {
             Ok(count) if count > 0 => {
                 let title = tr!(cx, "workspace.closed_all_toast", count = count);
-
                 self.overlays.toast_ok(title, None, cx);
             }
             Ok(_) => {}

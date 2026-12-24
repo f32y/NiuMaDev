@@ -53,7 +53,6 @@ impl SegmentOption {
 
     pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
         self.tooltip = Some(tooltip.into());
-
         self
     }
 }
@@ -85,13 +84,11 @@ impl SegmentedControl {
 
     pub fn compact(mut self, compact: bool) -> Self {
         self.compact = compact;
-
         self
     }
 
     pub fn on_select(mut self, handler: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(handler));
-
         self
     }
 }
@@ -99,15 +96,10 @@ impl SegmentedControl {
 impl RenderOnce for SegmentedControl {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-
         let track_height = if self.compact { px(26.0) } else { px(32.0) };
-
         let item_height = if self.compact { px(22.0) } else { px(28.0) };
-
         let font_size = if self.compact { px(11.5) } else { px(13.0) };
-
         let icon_size = if self.compact { px(12.5) } else { px(14.0) };
-
         let mut children = Vec::with_capacity(self.options.len());
 
         for (index, option) in self.options.into_iter().enumerate() {
@@ -150,11 +142,9 @@ impl RenderOnce for SegmentedControl {
             if let Some(tip) = option.tooltip {
                 item = item.tooltip(tooltip_text(tip));
             }
-
             if !is_selected {
                 item = item.hover(move |s| s.text_color(hover_fg));
             }
-
             if let Some(icon) = option.icon {
                 item = item.child(Icon::new(icon).size(icon_size).color(fg));
             }
@@ -200,7 +190,6 @@ impl RenderOnce for SegmentedControl {
             if let Some(handler) = self.on_select.as_ref().map(Rc::clone) {
                 item = item.on_click(move |_event, window, cx| {
                     cx.stop_propagation();
-
                     handler(&index, window, cx);
                 });
             }
@@ -298,7 +287,6 @@ impl Element for SegmentedTrackElement {
             background: Some(self.track_bg.into()),
             ..Style::default()
         };
-
         let layout_id = window.request_layout(style.clone(), child_layout_ids.iter().copied(), cx);
 
         (
@@ -365,12 +353,10 @@ impl Element for SegmentedTrackElement {
                             position: target_x,
                             velocity: 0.0,
                         };
-
                         state.w_spring = SpringState {
                             position: target_w,
                             velocity: 0.0,
                         };
-
                         state.animating = false;
                     } else {
                         // Reset elapsed on the transition frame after being idle so the analytic
@@ -383,10 +369,8 @@ impl Element for SegmentedTrackElement {
 
                         state.x_spring = SEGMENT_SPRING.step(state.x_spring, target_x, elapsed);
                         state.w_spring = SEGMENT_SPRING.step(state.w_spring, target_w, elapsed);
-
                         let x_done =
                             SEGMENT_SPRING.is_settled(state.x_spring, target_x, SEGMENT_EPSILON_PX);
-
                         let w_done =
                             SEGMENT_SPRING.is_settled(state.w_spring, target_w, SEGMENT_EPSILON_PX);
 
@@ -395,12 +379,10 @@ impl Element for SegmentedTrackElement {
                                 position: target_x,
                                 velocity: 0.0,
                             };
-
                             state.w_spring = SpringState {
                                 position: target_w,
                                 velocity: 0.0,
                             };
-
                             state.animating = false;
                         } else {
                             window.request_animation_frame();
@@ -408,9 +390,7 @@ impl Element for SegmentedTrackElement {
                     }
 
                     state.updated_at = now;
-
                     let coords = (state.x_spring.position, state.w_spring.position.max(1.0));
-
                     (coords, state)
                 },
             );
@@ -464,7 +444,6 @@ impl Element for SegmentedTrackElement {
             if let Some(pill) = prepaint_state.pill.as_mut() {
                 pill.paint(window, cx);
             }
-
             for child in &mut self.children {
                 child.paint(window, cx);
             }

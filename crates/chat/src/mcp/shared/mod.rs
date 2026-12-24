@@ -114,9 +114,7 @@ pub(super) struct HostedHttpInstance {
 impl HostedHttpInstance {
     pub(super) async fn shutdown(self) {
         self.stdout_task.abort();
-
         drop(self._stdin);
-
         self.process.terminate(DEFAULT_TERMINATE_GRACE).await;
     }
 }
@@ -209,7 +207,6 @@ impl SharedMcpService {
         reply_rx
             .await
             .map_err(|_| ChatError::not_ready("Shared MCP service dropped request"))??;
-
         let snapshot = self.statuses();
 
         Ok(snapshot
@@ -295,7 +292,6 @@ impl SharedMcpActorRunner {
     #[cfg(test)]
     pub(crate) fn with_idle_duration_override(mut self, duration: Duration) -> Self {
         self.idle_duration_override = Some(duration);
-
         self
     }
 

@@ -78,7 +78,6 @@ struct ChatNotificationDirective: Equatable {
 
     var shouldAutoPresentInteraction: Bool {
         guard let kind else { return true }
-
         return kind.prefersAutoPrompt
     }
 }

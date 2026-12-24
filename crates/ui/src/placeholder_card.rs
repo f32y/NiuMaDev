@@ -42,37 +42,31 @@ impl StatusPlaceholderCard {
 
     pub fn icon_tone(mut self, tone: UiTone) -> Self {
         self.icon_tone = tone;
-
         self
     }
 
     pub fn display_title(mut self, text: impl Into<SharedString>) -> Self {
         self.display_title = Some(text.into());
-
         self
     }
 
     pub fn subtitle(mut self, text: impl Into<SharedString>) -> Self {
         self.subtitle = Some(text.into());
-
         self
     }
 
     pub fn badge(mut self, label: impl Into<SharedString>) -> Self {
         self.badges.push(label.into());
-
         self
     }
 
     pub fn action(mut self, element: impl IntoElement) -> Self {
         self.actions.push(element.into_any_element());
-
         self
     }
 
     pub fn debug_selector(mut self, selector: &'static str) -> Self {
         self.debug_selector = Some(selector);
-
         self
     }
 }
@@ -134,21 +128,17 @@ impl RenderOnce for StatusPlaceholderCard {
 
         if !self.badges.is_empty() {
             let mut row = div().flex().items_center().gap(px(8.0));
-
             for label in self.badges {
                 row = row.child(Badge::new(label).tone(UiTone::Neutral));
             }
-
             content = content.child(row);
         }
 
         if !self.actions.is_empty() {
             let mut row = div().flex().items_center().gap(px(8.0));
-
             for action in self.actions {
                 row = row.child(action);
             }
-
             content = content.child(row);
         }
 

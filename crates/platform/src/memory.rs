@@ -33,7 +33,6 @@ pub fn read_pid_memory(pid: u32) -> Option<ProcessMemoryEntry> {
     if pid == 0 {
         return None;
     }
-
     read_platform_pid_memory(pid)
 }
 
@@ -46,7 +45,6 @@ pub fn read_pids_memory(pids: &[u32]) -> Vec<ProcessMemoryEntry> {
         if pid == 0 || !seen.insert(pid) {
             continue;
         }
-
         if let Some(entry) = read_pid_memory(pid) {
             entries.push(entry);
         }
@@ -96,7 +94,6 @@ fn read_platform_pid_memory(pid: u32) -> Option<ProcessMemoryEntry> {
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = pid;
-
         None
     }
 }
@@ -112,7 +109,6 @@ mod tests {
     #[test]
     fn reads_positive_resident_memory() {
         let snapshot = read_process_memory().expect("resident memory sample available");
-
         assert!(snapshot.resident_bytes > 0);
     }
 
@@ -121,7 +117,6 @@ mod tests {
     fn reads_current_pid_memory_and_name() {
         let pid = process::id();
         let entry = read_pid_memory(pid).expect("current pid memory sample available");
-
         assert_eq!(entry.pid, pid);
         assert!(entry.resident_bytes > 0);
         assert!(!entry.name.is_empty());

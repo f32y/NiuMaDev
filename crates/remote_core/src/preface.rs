@@ -37,7 +37,6 @@ pub struct Preface {
 impl Preface {
     pub fn channel_offer() -> Self {
         let major = REMOTE_PROTOCOL_MAJOR as u8;
-
         Self {
             ty: PrefaceType::Channel,
             major,
@@ -47,7 +46,6 @@ impl Preface {
 
     pub fn pairing_offer() -> Self {
         let major = REMOTE_PROTOCOL_MAJOR as u8;
-
         Self {
             ty: PrefaceType::Pairing,
             major,
@@ -57,7 +55,6 @@ impl Preface {
 
     pub fn rejected() -> Self {
         let major = REMOTE_PROTOCOL_MAJOR as u8;
-
         Self {
             ty: PrefaceType::Rejected,
             major,
@@ -81,7 +78,6 @@ impl Preface {
         if bytes.len() != PREFACE_LEN {
             return Err(RemoteCoreError::Malformed("preface must be 7 bytes"));
         }
-
         if bytes[..4] != PREFACE_MAGIC {
             return Err(RemoteCoreError::Malformed("invalid preface magic"));
         }
@@ -142,7 +138,6 @@ pub fn build_noise_prologue(
     };
 
     let mut prologue = Vec::with_capacity(label.len() + PREFACE_LEN * 2);
-
     prologue.extend_from_slice(label);
     prologue.extend_from_slice(offer);
     prologue.extend_from_slice(answer);
@@ -159,17 +154,12 @@ mod tests {
         let offer = Preface::channel_offer();
         let bytes = offer.encode();
         let parsed = Preface::decode(&bytes).unwrap();
-
         assert_eq!(parsed, offer);
-
         let answer = negotiate_preface(parsed).unwrap();
-
         assert_eq!(answer.major, 3);
         assert_eq!(answer.ty, PrefaceType::Channel);
-
         let prologue =
             build_noise_prologue(PrefaceType::Channel, &bytes, &answer.encode()).unwrap();
-
         assert!(prologue.starts_with(b"NiuMaDev remote v3"));
         assert_eq!(prologue.len(), b"NiuMaDev remote v3".len() + 14);
     }

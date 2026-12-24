@@ -167,7 +167,6 @@ impl WorkspaceTabRef {
             Self::Terminal(TerminalId::from(id.to_string()))
         } else {
             let id = raw.strip_prefix(CHAT_TAB_ORDER_PREFIX).unwrap_or(raw);
-
             Self::Chat(ChatId::from(id.to_string()))
         }
     }
@@ -366,7 +365,6 @@ impl NavHistory {
         if self.current() == Some(&target) {
             return;
         }
-
         if self.cursor + 1 < self.entries.len() {
             self.entries.truncate(self.cursor + 1);
         }
@@ -375,7 +373,6 @@ impl NavHistory {
 
         if self.entries.len() > MAX_NAV_HISTORY {
             let overflow = self.entries.len() - MAX_NAV_HISTORY;
-
             self.entries.drain(0..overflow);
         }
 
@@ -386,9 +383,7 @@ impl NavHistory {
         if !self.can_go_back() {
             return None;
         }
-
         self.cursor -= 1;
-
         self.current().cloned()
     }
 
@@ -396,9 +391,7 @@ impl NavHistory {
         if !self.can_go_forward() {
             return None;
         }
-
         self.cursor += 1;
-
         self.current().cloned()
     }
 
@@ -430,11 +423,9 @@ impl NavHistory {
             if !predicate(&entry) {
                 continue;
             }
-
             if next_entries.last() == Some(&entry) {
                 continue;
             }
-
             if idx <= self.cursor {
                 next_cursor = next_entries.len();
             }
@@ -490,9 +481,7 @@ impl BackgroundViewLru {
 
     pub fn remove(&mut self, chat_id: &ChatId) -> bool {
         let before = self.order.len();
-
         self.order.retain(|existing| existing != chat_id);
-
         self.order.len() != before
     }
 }
@@ -526,7 +515,6 @@ pub fn resolve_workspace_tab_slots(
                         && !seen_chats[idx]
                     {
                         seen_chats[idx] = true;
-
                         ordered.push(ResolvedTabSlot::Chat(idx));
                     }
                 }
@@ -536,7 +524,6 @@ pub fn resolve_workspace_tab_slots(
                     }) && !seen_terms[idx]
                     {
                         seen_terms[idx] = true;
-
                         ordered.push(ResolvedTabSlot::Terminal(idx));
                     }
                 }
@@ -547,7 +534,6 @@ pub fn resolve_workspace_tab_slots(
     for (idx, chat) in chats.iter().enumerate() {
         if &chat.workspace_id == workspace_id && !seen_chats[idx] {
             seen_chats[idx] = true;
-
             ordered.push(ResolvedTabSlot::Chat(idx));
         }
     }
@@ -555,7 +541,6 @@ pub fn resolve_workspace_tab_slots(
     for (idx, term) in terminals.iter().enumerate() {
         if &term.workspace_id == workspace_id && term.is_workspace_tab() && !seen_terms[idx] {
             seen_terms[idx] = true;
-
             ordered.push(ResolvedTabSlot::Terminal(idx));
         }
     }
@@ -622,7 +607,6 @@ pub(super) fn parse_chat_tab_order_key(raw: &str) -> Option<&str> {
     if raw.starts_with(TERMINAL_TAB_ORDER_PREFIX) {
         return None;
     }
-
     Some(raw.strip_prefix(CHAT_TAB_ORDER_PREFIX).unwrap_or(raw))
 }
 
@@ -630,7 +614,6 @@ pub(super) fn clamp_terminal_drawer_height(height: u32) -> u32 {
     if height == 0 {
         return DEFAULT_TERMINAL_DRAWER_HEIGHT;
     }
-
     height.clamp(MIN_TERMINAL_DRAWER_HEIGHT, MAX_TERMINAL_DRAWER_HEIGHT)
 }
 
@@ -645,7 +628,6 @@ pub(super) fn apply_workspace_tab_order(
     workspace_tab_order: &mut BTreeMap<WorkspaceId, Vec<String>>,
 ) {
     let valid_workspaces: HashSet<&WorkspaceId> = workspaces.iter().map(|ws| &ws.id).collect();
-
     workspace_tab_order.retain(|ws_id, _| valid_workspaces.contains(ws_id));
 
     for ws in workspaces {
@@ -668,7 +650,6 @@ pub(super) fn apply_workspace_tab_order(
 
         if slot_indices.is_empty() && ws_term_keys.is_empty() {
             workspace_tab_order.remove(&ws.id);
-
             continue;
         }
 
@@ -677,10 +658,8 @@ pub(super) fn apply_workspace_tab_order(
             .filter(|&&idx| chats[idx].pinned)
             .map(|&idx| chat_tab_order_key(&chats[idx].chat_id))
             .collect();
-
         let pinned_chat_keys: HashSet<&str> =
             pinned_chat_key_strings.iter().map(String::as_str).collect();
-
         let mut ws_chats: Vec<ChatSummary> =
             slot_indices.iter().map(|&idx| chats[idx].clone()).collect();
 
@@ -690,7 +669,6 @@ pub(super) fn apply_workspace_tab_order(
                 .chain(ws_term_keys.iter())
                 .map(String::as_str)
                 .collect();
-
             let mut normalized = Vec::with_capacity(valid_set.len());
             let mut seen = HashSet::new();
 
@@ -731,7 +709,6 @@ pub(super) fn apply_workspace_tab_order(
                     .position(|(i, chat)| !used[i] && chat.chat_id.as_str() == target_chat_id)
                 {
                     used[pos] = true;
-
                     reordered.push(ws_chats[pos].clone());
                 }
             }
@@ -743,7 +720,6 @@ pub(super) fn apply_workspace_tab_order(
             }
 
             ws_chats = reordered;
-
             workspace_tab_order.insert(ws.id.clone(), normalized);
         } else if !pinned_chat_keys.is_empty() {
             partition_pinned_first(&mut ws_chats, |chat| chat.pinned);
@@ -759,7 +735,6 @@ pub fn clamp_sidebar_width(width: f32) -> f32 {
     if !width.is_finite() {
         return SIDEBAR_DEFAULT_WIDTH;
     }
-
     width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
 }
 
@@ -822,13 +797,11 @@ pub fn clamp_right_panel_ratio(ratio: f32) -> f32 {
     if !ratio.is_finite() {
         return RIGHT_PANEL_DEFAULT_RATIO;
     }
-
     ratio.clamp(RIGHT_PANEL_MIN_RATIO, RIGHT_PANEL_MAX_RATIO)
 }
 
 pub fn right_panel_ratio_to_bps(ratio: f32) -> u16 {
     let scaled = (clamp_right_panel_ratio(ratio) * RIGHT_PANEL_RATIO_BPS_SCALE).round() as u16;
-
     scaled.clamp(
         PERSISTED_RIGHT_PANEL_MIN_RATIO_BPS,
         PERSISTED_RIGHT_PANEL_MAX_RATIO_BPS,
@@ -840,7 +813,6 @@ pub fn right_panel_bps_to_ratio(bps: u16) -> f32 {
         PERSISTED_RIGHT_PANEL_MIN_RATIO_BPS,
         PERSISTED_RIGHT_PANEL_MAX_RATIO_BPS,
     );
-
     clamp_right_panel_ratio(f32::from(clamped) / RIGHT_PANEL_RATIO_BPS_SCALE)
 }
 
@@ -853,7 +825,6 @@ pub fn hydrate_right_panel_sizing(
     if let Some(bps) = persisted_ratio_bps {
         return RightPanelSizing::Ratio(right_panel_bps_to_ratio(bps));
     }
-
     if legacy_width_px != PERSISTED_RIGHT_PANEL_DEFAULT_WIDTH {
         return RightPanelSizing::LegacyPixels((legacy_width_px as f32).max(RIGHT_PANEL_MIN_WIDTH));
     }
@@ -1035,16 +1006,13 @@ impl DesktopUiState {
         if let Some(sidebar_collapsed) = patch.sidebar_collapsed {
             self.sidebar_collapsed = sidebar_collapsed;
         }
-
         if let Some(sidebar_width) = patch.sidebar_width {
             self.sidebar_width =
                 sidebar_width.clamp(PERSISTED_SIDEBAR_MIN_WIDTH, PERSISTED_SIDEBAR_MAX_WIDTH);
         }
-
         if let Some(collapsed_workspace_ids) = patch.collapsed_workspace_ids {
             self.collapsed_workspace_ids = collapsed_workspace_ids;
         }
-
         if let Some(workspace_tab_order) = patch.workspace_tab_order {
             self.workspace_tab_order = workspace_tab_order;
         }
@@ -1052,9 +1020,7 @@ impl DesktopUiState {
         patch
             .active_workspace_id
             .apply_to(&mut self.active_workspace_id);
-
         patch.active_chat_id.apply_to(&mut self.active_chat_id);
-
         patch
             .active_terminal_id
             .apply_to(&mut self.active_terminal_id);
@@ -1063,7 +1029,6 @@ impl DesktopUiState {
             self.terminal_drawer_height = terminal_drawer_height
                 .clamp(MIN_TERMINAL_DRAWER_HEIGHT, MAX_TERMINAL_DRAWER_HEIGHT);
         }
-
         if let Some(right_panel_width) = patch.right_panel_width {
             self.right_panel_width = right_panel_width.max(PERSISTED_RIGHT_PANEL_MIN_WIDTH);
         }
@@ -1114,27 +1079,21 @@ mod tests {
     #[test]
     fn desktop_ui_onboarding_completed_defaults_false_and_patches() {
         let mut ui = DesktopUiState::default();
-
         assert!(!ui.onboarding_completed);
-
         ui.apply_patch(DesktopUiStatePatch {
             onboarding_completed: Some(true),
             ..DesktopUiStatePatch::default()
         });
-
         assert!(ui.onboarding_completed);
 
         let mut legacy_json =
             serde_json::to_value(DesktopUiState::default()).expect("serialize desktop ui");
-
         legacy_json
             .as_object_mut()
             .expect("desktop ui object")
             .remove("onboardingCompleted");
-
         let legacy: DesktopUiState =
             serde_json::from_value(legacy_json).expect("deserialize legacy desktop ui");
-
         assert!(!legacy.onboarding_completed);
     }
 
@@ -1142,15 +1101,12 @@ mod tests {
     fn right_panel_split_bounds_remove_hard_caps_and_preserve_min_widths() {
         // 2560px monitor with 246px left sidebar open -> workspace_width = 2314px.
         let wide = resolve_right_panel_split_bounds(2314.0, 8.0, 8.0);
-
         assert!((wide.split_available - 2298.0).abs() < 0.01);
         assert!((wide.min_width - RIGHT_PANEL_MIN_WIDTH).abs() < 0.01);
         assert!((wide.max_width - (2298.0 - MAIN_COLUMN_MIN_WIDTH)).abs() < 0.01);
         assert!(wide.max_width > 720.0);
         assert!(wide.max_width > 2560.0 * 0.55);
-
         let at_75 = RightPanelSizing::Ratio(0.75).resolve_width(wide);
-
         assert!((at_75 - 2298.0 * 0.75).abs() < 0.5);
         assert!(wide.split_available - at_75 >= MAIN_COLUMN_MIN_WIDTH);
 
@@ -1166,7 +1122,6 @@ mod tests {
 
         // Narrow workspace degrades safely without panicking or inverting min/max.
         let narrow = resolve_right_panel_split_bounds(474.0, 8.0, 8.0);
-
         assert_eq!(narrow.max_width, narrow.min_width);
         assert_eq!(
             RightPanelSizing::Ratio(0.80).resolve_width(narrow),
@@ -1208,14 +1163,11 @@ mod tests {
             right_panel_width_bps: Some(9999),
             ..DesktopUiStatePatch::default()
         });
-
         assert_eq!(ui.right_panel_width_bps, Some(9500));
-
         ui.apply_patch(DesktopUiStatePatch {
             right_panel_width_bps: Some(10),
             ..DesktopUiStatePatch::default()
         });
-
         assert_eq!(ui.right_panel_width_bps, Some(500));
     }
 }

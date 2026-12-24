@@ -54,7 +54,6 @@ impl ShellOverlayHostView {
         if let Some(handle) = focus_handle {
             confirm = confirm.focus_handle(handle);
         }
-
         if let Some(detail) = detail {
             confirm = confirm.detail(detail);
         }
@@ -101,7 +100,6 @@ impl ShellOverlayHostView {
                     focus,
                     move |_window, cx| {
                         let res = store.update(cx, |s, cx| s.delete_chat(&chat_id, cx));
-
                         finish_confirm_result(&overlays, res, None, "Delete failed", cx);
                     },
                     cx,
@@ -152,7 +150,6 @@ impl ShellOverlayHostView {
                     let delete_fut = runtime.delete_bot(target_bot_id.clone(), remove_home_dir, cx);
                     let store_weak = store_confirm.downgrade();
                     let overlays_weak = overlays_confirm.downgrade();
-
                     overlays_confirm.update(cx, |o, cx| o.dismiss_confirm(cx));
 
                     cx.spawn(async move |cx| match delete_fut.await {
@@ -226,7 +223,6 @@ impl ShellOverlayHostView {
                     move |_window, cx| {
                         let res = store.update(cx, |s, cx| s.archive_chat(&chat_id, cx));
                         let ok = tr!(cx, "chat.archived_toast");
-
                         finish_confirm_result(&overlays, res, Some(ok), "Archive failed", cx);
                     },
                     cx,
@@ -266,10 +262,8 @@ impl ShellOverlayHostView {
                             if skip {
                                 s.set_confirm_before_close_tab(false, cx);
                             }
-
                             s.close_chat_tab(&chat_id, cx)
                         });
-
                         finish_confirm_result(&overlays, res, None, "Close failed", cx);
                     },
                     cx,
@@ -310,10 +304,8 @@ impl ShellOverlayHostView {
                             if skip {
                                 s.set_confirm_before_close_tab(false, cx);
                             }
-
                             s.close_terminal_tab(&terminal_id, cx)
                         });
-
                         finish_confirm_result(&overlays, res, None, "Close failed", cx);
                     },
                     cx,
@@ -413,7 +405,6 @@ impl ShellOverlayHostView {
                             if skip {
                                 s.set_confirm_before_close_tab(false, cx);
                             }
-
                             s.close_workspace_tabs(&workspace_id, cx)
                         });
 
@@ -422,7 +413,6 @@ impl ShellOverlayHostView {
                             .ok()
                             .filter(|&&count| count > 0)
                             .map(|&count| tr!(cx, "workspace.closed_all_toast", count = count));
-
                         finish_confirm_result(&overlays, res, ok, "Close failed", cx);
                     },
                     cx,
@@ -480,10 +470,8 @@ impl ShellOverlayHostView {
                         }
 
                         overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
-
                         this_close.update(cx, |this, cx| {
                             let _ = window;
-
                             this.emit_confirmed_window_close(quit_app, cx);
                         });
                     },
@@ -518,7 +506,6 @@ impl ShellOverlayHostView {
                     move |window, cx| {
                         let task = store
                             .update(cx, |s, cx| s.fork_chat_from_turn(&chat_id, Some(turn), cx));
-
                         let overlays = overlays.clone();
                         let workspace_focus = workspace_focus.clone();
                         let window_handle = window.window_handle();
@@ -542,7 +529,6 @@ impl ShellOverlayHostView {
                             if ok {
                                 let _ = window_handle.update(cx, |_, window, cx| {
                                     let handle = workspace_focus.read(cx).composer_focus_handle(cx);
-
                                     window.focus(&handle, cx);
                                 });
                             }
@@ -600,17 +586,14 @@ impl ShellOverlayHostView {
                                         workspace_done.update(cx, |workspace, cx| {
                                             workspace.load_rewound_draft(&draft, window, cx);
                                         });
-
                                         let handle =
                                             workspace_done.read(cx).composer_focus_handle(cx);
-
                                         window.focus(&handle, cx);
                                     });
                                 }
 
                                 overlays_done.update(cx, |o, cx| {
                                     let msg = format_rewind_success_toast(&outcome, cx);
-
                                     o.push_toast(ToastTone::Success, msg, None, cx);
                                 });
                             }
@@ -714,9 +697,7 @@ impl ShellOverlayHostView {
                 )
                 .on_cancel(move |window, cx| {
                     overlays_cancel.update(cx, |o, cx| o.dismiss_confirm(cx));
-
                     let handle = workspace_cancel.read(cx).composer_focus_handle(cx);
-
                     window.focus(&handle, cx);
                 })
                 .into_any_element()
@@ -759,14 +740,11 @@ fn resolve_rewind_context(
     cx: &App,
 ) -> Option<(AppRuntime, WorkspaceId, ProviderConfig)> {
     let state = store.read(cx);
-
     let chat = state
         .chats()
         .iter()
         .find(|entry| &entry.chat_id == chat_id)?;
-
     let provider = state.provider_by_id(&chat.provider_id)?.clone();
-
     Some((state.runtime().clone(), chat.workspace_id.clone(), provider))
 }
 
@@ -827,7 +805,6 @@ fn render_delete_workspace_modal(
         let res = store_with_data.update(cx, |s, cx| {
             s.remove_workspace(&ws_with_data, WorkspaceRemovalMode::DeleteWithData, cx)
         });
-
         finish_confirm_result(&overlays_with_data, res, None, "Remove failed", cx);
     });
 
@@ -842,7 +819,6 @@ fn render_delete_workspace_modal(
         let res = store.update(cx, |s, cx| {
             s.remove_workspace(&workspace_id, WorkspaceRemovalMode::RemoveOnly, cx)
         });
-
         finish_confirm_result(&overlays_keep_data, res, None, "Remove failed", cx);
     });
 
@@ -860,7 +836,6 @@ fn render_delete_workspace_modal(
     let delete_with_data_slot = div()
         .debug_selector(|| "confirm-ok:confirm-delete-workspace".to_string())
         .child(delete_with_data_btn);
-
     let delete_only_slot = div()
         .debug_selector(|| "confirm-keep-data:confirm-delete-workspace".to_string())
         .child(delete_only_btn);

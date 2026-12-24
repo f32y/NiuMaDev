@@ -42,7 +42,6 @@ where
 
         if let Some(inline) = token.strip_prefix("--url=") {
             let trimmed = inline.trim();
-
             if !trimmed.is_empty() {
                 return Some(trimmed.to_string());
             }
@@ -58,11 +57,9 @@ pub async fn run_mcp_stdio_bridge(
     bearer_token: String,
 ) -> Result<(), ChatError> {
     let handler = McpBridgeHandler::new(endpoint_url, bearer_token)?;
-
     let running = handler.serve(stdio()).await.map_err(|error| {
         ChatError::internal(format!("Failed starting MCP stdio bridge: {error}"))
     })?;
-
     running.waiting().await.map_err(|error| {
         ChatError::internal(format!("MCP stdio bridge exited with error: {error}"))
     })?;
@@ -103,7 +100,6 @@ pub fn resolve_mcp_bridge_binary(
             && let Some(profile_dir) = dir.parent()
         {
             let parent_sibling = profile_dir.join(&binary_filename);
-
             if parent_sibling.is_file() {
                 return Some(parent_sibling.to_string_lossy().into_owned());
             }
@@ -113,7 +109,6 @@ pub fn resolve_mcp_bridge_binary(
     if let Some(raw_path) = path_env {
         for dir in env::split_paths(raw_path) {
             let candidate = dir.join(&binary_filename);
-
             if candidate.is_file() {
                 return Some(candidate.to_string_lossy().into_owned());
             }
@@ -198,10 +193,8 @@ impl ServerHandler for McpBridgeHandler {
             .and_then(|result| result.get("tools"))
             .cloned()
             .unwrap_or_else(|| Value::Array(Vec::new()));
-
         let tools: Vec<Tool> = serde_json::from_value(tools_value)
             .map_err(|error| McpError::internal_error(error.to_string(), None))?;
-
         Ok(ListToolsResult::with_all_items(tools))
     }
 
@@ -239,10 +232,8 @@ impl ServerHandler for McpBridgeHandler {
         let result_value = response.get("result").cloned().ok_or_else(|| {
             McpError::internal_error("Missing result field from built-in MCP server", None)
         })?;
-
         let result: CallToolResult = serde_json::from_value(result_value)
             .map_err(|error| McpError::internal_error(error.to_string(), None))?;
-
         Ok(CallToolResponse::Complete(result))
     }
 }

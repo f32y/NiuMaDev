@@ -61,7 +61,6 @@ const SHELL_CODE_LANGUAGES: &[&str] = &[
 /// Returns `true` when a Markdown fenced code block language tag represents a shell command.
 pub fn is_shell_code_language(lang: &str) -> bool {
     let trimmed = lang.trim();
-
     SHELL_CODE_LANGUAGES
         .iter()
         .any(|candidate| trimmed.eq_ignore_ascii_case(candidate))
@@ -153,14 +152,12 @@ impl TranscriptSelection {
         let anchor_ix = rows
             .iter()
             .position(|row| row.key() == &self.anchor.row_key);
-
         let focus_ix = rows.iter().position(|row| row.key() == &self.focus.row_key);
 
         match (anchor_ix, focus_ix) {
             (Some(a), Some(f)) => {
                 self.anchor.row_index = a;
                 self.focus.row_index = f;
-
                 true
             }
             _ => false,
@@ -179,7 +176,6 @@ impl TranscriptSelection {
             (Some(a), Some(f)) => {
                 self.anchor.row_index = a;
                 self.focus.row_index = f;
-
                 true
             }
             _ => false,
@@ -241,15 +237,12 @@ impl InlineMathLayout {
         let Some(first_line) = self.lines.first() else {
             return Err(0);
         };
-
         if pos.y < first_line.top {
             return Err(0);
         }
-
         let Some(last_line) = self.lines.last() else {
             return Err(0);
         };
-
         if pos.y >= last_line.top + last_line.height {
             return Err(text.len());
         }
@@ -263,7 +256,6 @@ impl InlineMathLayout {
         let Some(first_piece) = line.pieces.first() else {
             return Err(0);
         };
-
         if pos.x < piece_x(first_piece) {
             return Err(piece_byte_range(first_piece).start);
         }
@@ -288,7 +280,6 @@ impl InlineMathLayout {
                     } => {
                         if closest {
                             let local = shaped.closest_index_for_x(pos.x - *x);
-
                             Ok(text.floor_char_boundary(
                                 (byte_range.start + local).min(byte_range.end),
                             ))
@@ -317,7 +308,6 @@ impl InlineMathLayout {
         }
 
         let last_piece = line.pieces.last().expect("non-empty line pieces");
-
         Err(piece_byte_range(last_piece).end)
     }
 
@@ -355,7 +345,6 @@ impl InlineMathLayout {
 
                         let x0 = *x + shaped.x_for_index(local_start);
                         let x1 = *x + shaped.x_for_index(local_end);
-
                         (x0, (x1 - x0).max(px(2.0)))
                     }
                     InlineMathLayoutPiece::Math { x, width, .. } => (*x, (*width).max(px(2.0))),
@@ -370,7 +359,6 @@ impl InlineMathLayout {
                     && (f32::from(next.left()) - f32::from(prev.right())).abs() <= 1.5
                 {
                     let right = prev.right().max(next.right());
-
                     prev.size.width = right - prev.left();
                 } else {
                     rects.push(next);
@@ -504,11 +492,9 @@ impl SelectionRegistry {
         if let Some((seg, _)) = same_band {
             let offset = if pos.x < seg.bounds.left() {
                 let probe = point(seg.bounds.left(), pos.y);
-
                 clamped_closest_index_for_position(&seg.layout, &seg.text, probe)
             } else {
                 let probe = point(seg.bounds.right(), pos.y);
-
                 clamped_closest_index_for_position(&seg.layout, &seg.text, probe)
             };
 
@@ -579,7 +565,6 @@ impl SelectionRegistry {
             if seg.links.is_empty() || !seg.bounds.contains(&pos) {
                 continue;
             }
-
             let Ok(byte_ix) = seg.layout.index_for_position(pos, seg.text.as_ref()) else {
                 continue;
             };
@@ -591,7 +576,6 @@ impl SelectionRegistry {
                             .compute_range_rects(seg.text.as_ref(), range.clone()),
                     )
                     .unwrap_or(seg.bounds);
-
                     return Some((href.clone(), anchor_bounds));
                 }
             }
@@ -678,7 +662,6 @@ impl SelectionRegistry {
                 if seg.clipped {
                     for rect in seg_rects {
                         let clipped = rect.intersect(&seg.bounds);
-
                         if clipped.size.width > px(0.0) && clipped.size.height > px(0.0) {
                             rects.push(clipped);
                         }
@@ -751,13 +734,11 @@ impl TextSelectionBinding {
         let selection_range = self.selection_range.and_then(|range| {
             let start = range.start.min(max_len);
             let end = range.end.min(max_len);
-
             (start < end).then_some(start..end)
         });
 
         let find_paint = self.find_paint.and_then(|mut cfg| {
             cfg.ranges.retain(|(range, _)| range.end <= max_len);
-
             (!cfg.ranges.is_empty()).then_some(cfg)
         });
 
@@ -813,7 +794,6 @@ impl<'a> SelectionRenderContext<'a> {
 
     pub fn with_find(mut self, find: Option<FindHighlightSpec>) -> Self {
         self.find = find;
-
         self
     }
 
@@ -834,7 +814,6 @@ impl<'a> SelectionRenderContext<'a> {
 
         let (raw_ranges, base_match_index) = if use_preview {
             let preview = seg.preview.as_ref()?;
-
             (preview.ranges.as_ref(), preview.base_match_index)
         } else {
             (seg.full_ranges.as_ref(), 0)
@@ -850,9 +829,7 @@ impl<'a> SelectionRenderContext<'a> {
             if range.end > rendered_len {
                 continue;
             }
-
             let is_active = spec.active_match == Some((segment_key, base_match_index + local_idx));
-
             ranges.push((range.clone(), is_active));
         }
 
@@ -877,14 +854,11 @@ impl<'a> SelectionRenderContext<'a> {
         searchable_text: &str,
     ) -> NonTextSegmentState {
         let segment_index = self.next_segment.get();
-
         self.next_segment.set(segment_index + 1);
-
         let is_selected = self.selection.is_some_and(|sel| {
             sel.range_for_segment(self.row_index, segment_index, searchable_text.len())
                 .is_some()
         });
-
         let mut has_find_match = false;
         let mut is_active_find = false;
         let mut active_rect_out = None;
@@ -921,13 +895,10 @@ impl<'a> SelectionRenderContext<'a> {
         find_lookup: Option<FindSegmentLookup>,
     ) -> TextSelectionBinding {
         let segment_index = self.next_segment.get();
-
         self.next_segment.set(segment_index + 1);
-
         let selection_range = self
             .selection
             .and_then(|sel| sel.range_for_segment(self.row_index, segment_index, text.len()));
-
         let find_paint = self.collect_find_paint(find_lookup, text.len());
 
         TextSelectionBinding {
@@ -966,13 +937,10 @@ impl<'a> SelectionRenderContext<'a> {
         find_lookup: Option<FindSegmentLookup>,
     ) -> SelectableTextElement {
         let segment_index = self.next_segment.get();
-
         self.next_segment.set(segment_index + 1);
-
         let selection_range = self
             .selection
             .and_then(|sel| sel.range_for_segment(self.row_index, segment_index, text.len()));
-
         let find_paint = self.collect_find_paint(find_lookup, text.len());
 
         SelectableTextElement {
@@ -1042,13 +1010,10 @@ impl<'a> SelectionRenderContext<'a> {
         find_lookup: Option<FindSegmentLookup>,
     ) -> SelectableTextElement {
         let segment_index = self.next_segment.get();
-
         self.next_segment.set(segment_index + 1);
-
         let selection_range = self
             .selection
             .and_then(|sel| sel.range_for_segment(self.row_index, segment_index, text.len()));
-
         let find_paint = self.collect_find_paint(find_lookup, text.len());
 
         let resolved_fade = stream_fade.map(|spec| match spec {
@@ -1179,7 +1144,6 @@ impl Element for SelectableTextElement {
             let now = cx.background_executor().now();
             let text = self.text.as_ref();
             let params = cfg.params;
-
             let frame =
                 cfg.states
                     .borrow_mut()
@@ -1202,7 +1166,6 @@ impl Element for SelectableTextElement {
 
                 let base = self.base_highlights.take().unwrap_or_default();
                 let merged = apply_stream_fade_to_highlights(text, base, &frame.ranges);
-
                 self.styled_text = StyledText::new(self.text.clone()).with_highlights(merged);
             } else if let Some(base) = self.base_highlights.take()
                 && !base.is_empty()
@@ -1230,7 +1193,6 @@ impl Element for SelectableTextElement {
     ) -> Self::PrepaintState {
         self.styled_text
             .prepaint(None, inspector_id, bounds, layout_state, window, cx);
-
         let layout = self.styled_text.layout().clone();
 
         let (visible_bounds, clipped) = match self.max_visible_height {
@@ -1242,7 +1204,6 @@ impl Element for SelectableTextElement {
         };
 
         let text_hitbox = window.insert_hitbox(visible_bounds, HitboxBehavior::Normal);
-
         let mut link_hitboxes = Vec::new();
 
         if !self.links.is_empty() {
@@ -1250,11 +1211,9 @@ impl Element for SelectableTextElement {
                 for rect in compute_range_rects(&layout, self.text.as_ref(), range.clone()) {
                     let rect = if clipped {
                         let c = rect.intersect(&visible_bounds);
-
                         if c.size.width <= px(0.0) || c.size.height <= px(0.0) {
                             continue;
                         }
-
                         c
                     } else {
                         rect
@@ -1282,11 +1241,9 @@ impl Element for SelectableTextElement {
                 for rect in rects {
                     let rect = if clipped {
                         let c = rect.intersect(&visible_bounds);
-
                         if c.size.width <= px(0.0) || c.size.height <= px(0.0) {
                             continue;
                         }
-
                         c
                     } else {
                         rect
@@ -1294,7 +1251,6 @@ impl Element for SelectableTextElement {
 
                     if *is_active && !active_recorded {
                         cfg.active_rect_out.set(Some(rect));
-
                         active_recorded = true;
                     }
 
@@ -1312,7 +1268,6 @@ impl Element for SelectableTextElement {
                 if clipped {
                     rects.retain_mut(|rect| {
                         *rect = rect.intersect(&visible_bounds);
-
                         rect.size.width > px(0.0) && rect.size.height > px(0.0)
                     });
                 }
@@ -1407,7 +1362,6 @@ pub fn compute_range_rects(
     let bounds = layout.bounds();
     let line_height = layout.line_height();
     let line_layouts = layout.line_layouts();
-
     let mut rects = Vec::new();
     let mut logical_origin_y = bounds.origin.y;
     let mut logical_start_byte = 0usize;
@@ -1469,7 +1423,6 @@ pub fn compute_range_rects(
                     };
 
                     let width = (end_x - start_x).max(px(2.0));
-
                     rects.push(Bounds::new(
                         point(bounds.origin.x + start_x, vis_y),
                         Size::new(width, line_height),
@@ -1492,7 +1445,6 @@ pub fn compute_range_rects(
 
 fn union_bounds(rects: &[Bounds<Pixels>]) -> Option<Bounds<Pixels>> {
     let first = *rects.first()?;
-
     let mut left = f32::from(first.left());
     let mut top = f32::from(first.top());
     let mut right = f32::from(first.right());
@@ -1548,7 +1500,6 @@ pub fn expand_word_range(text: &str, byte_offset: usize) -> (usize, usize) {
     }
 
     let offset = text.floor_char_boundary(byte_offset.min(text.len()));
-
     let pivot_char = text[offset..]
         .chars()
         .next()
@@ -1560,7 +1511,6 @@ pub fn expand_word_range(text: &str, byte_offset: usize) -> (usize, usize) {
 
     let target_word = is_word_char(pivot);
     let target_cjk = is_cjk(pivot);
-
     let mut start = offset;
 
     if text[offset..].is_empty()
@@ -1609,7 +1559,6 @@ pub fn expand_word_range(text: &str, byte_offset: usize) -> (usize, usize) {
 
     if start == end && offset < text.len() {
         let ch_len = text[offset..].chars().next().map_or(0, char::len_utf8);
-
         return (offset, offset + ch_len);
     }
 
@@ -1623,7 +1572,6 @@ pub fn expand_line_range(text: &str, byte_offset: usize) -> (usize, usize) {
 
     let offset = text.floor_char_boundary(byte_offset.min(text.len()));
     let start = text[..offset].rfind('\n').map_or(0, |pos| pos + 1);
-
     let end = text[offset..]
         .find('\n')
         .map_or(text.len(), |rel| offset + rel);
@@ -1663,7 +1611,6 @@ pub fn selection_row_span(selection: &TranscriptSelection, row_count: usize) -> 
     let (start, end) = selection.ordered();
     let row_from = start.row_index.min(row_count - 1);
     let row_to = end.row_index.min(row_count - 1);
-
     row_to.saturating_sub(row_from) + 1
 }
 
@@ -1704,7 +1651,6 @@ fn visit_selected_row_slices<'a, R, D1, D2, D3, F>(
             let slice_start = piece
                 .text
                 .floor_char_boundary(range.start.min(piece.text.len()));
-
             let slice_end = piece
                 .text
                 .floor_char_boundary(range.end.min(piece.text.len()));
@@ -1750,7 +1696,6 @@ pub fn has_non_whitespace_selection(
     let (start, end) = selection.ordered();
     let row_from = start.row_index.min(rows.len() - 1);
     let row_to = end.row_index.min(rows.len() - 1);
-
     let mut found = false;
 
     visit_selected_row_slices(
@@ -1767,7 +1712,6 @@ pub fn has_non_whitespace_selection(
         |_sep, slice| {
             if slice.chars().any(|ch| !ch.is_whitespace()) {
                 found = true;
-
                 ControlFlow::Break(())
             } else {
                 ControlFlow::Continue(())
@@ -1797,7 +1741,6 @@ pub fn extract_selected_text_prefix(
     let (start, end) = selection.ordered();
     let row_from = start.row_index.min(rows.len() - 1);
     let row_to = end.row_index.min(rows.len() - 1);
-
     let mut output = String::new();
     let mut output_chars = 0usize;
     let mut pending_ws = String::new();
@@ -1822,13 +1765,11 @@ pub fn extract_selected_text_prefix(
                     if output_chars == 0 {
                         continue;
                     }
-
                     if ch == '\n' || ch == '\r' {
                         pending_ws_has_newline = true;
                     }
 
                     pending_ws.push(ch);
-
                     pending_ws_chars += 1;
 
                     // Any non-whitespace following a too-long whitespace gap would exceed `max_chars`.
@@ -1839,23 +1780,18 @@ pub fn extract_selected_text_prefix(
                 } else {
                     if pending_ws_has_newline || output_chars + pending_ws_chars + 1 > max_chars {
                         aborted = true;
-
                         return ControlFlow::Break(());
                     }
 
                     if pending_ws_chars > 0 {
                         output.push_str(&pending_ws);
-
                         output_chars += pending_ws_chars;
-
                         pending_ws.clear();
-
                         pending_ws_chars = 0;
                         pending_ws_has_newline = false;
                     }
 
                     output.push(ch);
-
                     output_chars += 1;
                 }
             }
@@ -1893,7 +1829,6 @@ impl SelectionExtractionJob {
         let (start, end) = selection.ordered();
         let row_from = start.row_index.min(rows.len() - 1);
         let row_to = end.row_index.min(rows.len() - 1);
-
         let mut captured = Vec::with_capacity(row_to - row_from + 1);
 
         for (row_idx, row) in rows.iter().enumerate().take(row_to + 1).skip(row_from) {
@@ -1934,7 +1869,6 @@ impl SelectionExtractionJob {
             |sep, slice| {
                 output.push_str(sep);
                 output.push_str(slice);
-
                 ControlFlow::<()>::Continue(())
             },
         );
@@ -1960,7 +1894,6 @@ pub fn extract_selected_text(
     let (start, end) = selection.ordered();
     let row_from = start.row_index.min(rows.len() - 1);
     let row_to = end.row_index.min(rows.len() - 1);
-
     let mut output = String::new();
 
     visit_selected_row_slices(
@@ -1977,7 +1910,6 @@ pub fn extract_selected_text(
         |sep, slice| {
             output.push_str(sep);
             output.push_str(slice);
-
             ControlFlow::<()>::Continue(())
         },
     );
@@ -2152,7 +2084,6 @@ fn collect_markdown_block_pieces(
                             .take(INITIAL_VISIBLE_CODE_LINES)
                             .collect::<Vec<_>>()
                             .join("\n");
-
                         SharedString::from(truncated)
                     })
                 } else if !*is_closed && *line_count > INITIAL_VISIBLE_CODE_LINES {
@@ -2343,7 +2274,6 @@ pub fn classify_markdown_href(raw_href: &str) -> Option<DetectedTarget> {
     if trimmed.is_empty() || trimmed.starts_with('#') {
         return None;
     }
-
     if starts_with_ignore_ascii_case(trimmed, "http://")
         || starts_with_ignore_ascii_case(trimmed, "https://")
     {
@@ -2352,7 +2282,6 @@ pub fn classify_markdown_href(raw_href: &str) -> Option<DetectedTarget> {
             is_mailto: false,
         });
     }
-
     if starts_with_ignore_ascii_case(trimmed, "mailto:") {
         return Some(DetectedTarget::ExternalUrl {
             url: SharedString::from(trimmed.to_string()),
@@ -2374,7 +2303,6 @@ pub fn detect_target_from_selection(raw_text: &str) -> Option<DetectedTarget> {
     {
         return None;
     }
-
     if (starts_with_ignore_ascii_case(candidate, "http://")
         || starts_with_ignore_ascii_case(candidate, "https://"))
         && !candidate.chars().any(char::is_whitespace)
@@ -2384,7 +2312,6 @@ pub fn detect_target_from_selection(raw_text: &str) -> Option<DetectedTarget> {
             is_mailto: false,
         });
     }
-
     if starts_with_ignore_ascii_case(candidate, "mailto:")
         && !candidate.chars().any(char::is_whitespace)
     {
@@ -2393,7 +2320,6 @@ pub fn detect_target_from_selection(raw_text: &str) -> Option<DetectedTarget> {
             is_mailto: true,
         });
     }
-
     if looks_like_email(candidate) {
         return Some(DetectedTarget::ExternalUrl {
             url: SharedString::from(format!("mailto:{candidate}")),
@@ -2417,7 +2343,6 @@ fn strip_selection_wrappers(raw: &str) -> &str {
     ] {
         if value.len() > 2 && value.starts_with(open) && value.ends_with(close) {
             value = value[1..value.len() - 1].trim();
-
             break;
         }
     }
@@ -2431,7 +2356,6 @@ fn looks_like_email(candidate: &str) -> bool {
     if candidate.chars().any(char::is_whitespace) || candidate.contains('/') {
         return false;
     }
-
     let Some((local, domain)) = candidate.split_once('@') else {
         return false;
     };
@@ -2455,7 +2379,6 @@ fn parse_local_file_target(candidate: &str, from_href: bool) -> Option<DetectedT
         let (raw_base, line, column) = split_location_suffix(candidate);
         let uri_clean = raw_base.split(['?', '#']).next().unwrap_or(raw_base);
         let decoded = parse_file_uri_to_local_path(uri_clean)?;
-
         (decoded, line, column)
     } else {
         // Reject other URI schemes (e.g. javascript:, data:) while keeping Windows drive letters.
@@ -2483,7 +2406,6 @@ fn parse_local_file_target(candidate: &str, from_href: bool) -> Option<DetectedT
 
         let (raw_base, line, column) = split_location_suffix(candidate);
         let cleaned = strip_windows_drive_leading_slash(raw_base);
-
         (cleaned.to_string(), line, column)
     };
 
@@ -2526,12 +2448,10 @@ fn split_location_suffix(input: &str) -> (&str, Option<u32>, Option<u32>) {
             if let Ok(line) = line_part.parse::<u32>() {
                 let col_str = rest.split('-').next().unwrap_or(rest);
                 let col = col_str.parse::<u32>().ok();
-
                 return (base, Some(line), col);
             }
         } else {
             let line_str = clean.split('-').next().unwrap_or(clean);
-
             if let Ok(line) = line_str.parse::<u32>() {
                 return (base, Some(line), None);
             }
@@ -2572,7 +2492,6 @@ fn looks_like_local_path(base_path: &str, has_location: bool) -> bool {
     if is_win_abs {
         return true;
     }
-
     if base_path.chars().any(char::is_whitespace) {
         return false;
     }
@@ -2608,7 +2527,6 @@ fn looks_like_local_path(base_path: &str, has_location: bool) -> bool {
         for seg in base_path.split(['/', '\\']).filter(|s| !s.is_empty()) {
             count += 1;
             last = seg;
-
             if all_numeric && !seg.bytes().all(|b| b.is_ascii_digit()) {
                 all_numeric = false;
             }
@@ -2656,7 +2574,6 @@ fn has_known_extension(filename: &str) -> bool {
     let Some((stem, ext)) = filename.rsplit_once('.') else {
         return false;
     };
-
     if stem.is_empty() || ext.is_empty() || ext.len() > 12 {
         return false;
     }
@@ -2679,17 +2596,12 @@ mod tests {
         let text = "hello_world 你好世界\nsecond line here";
 
         let (s, e) = expand_word_range(text, 3);
-
         assert_eq!(&text[s..e], "hello_world");
-
         let cjk_pos = text.find('好').expect("cjk char");
         let (cs, ce) = expand_word_range(text, cjk_pos);
-
         assert_eq!(&text[cs..ce], "你好世界");
-
         let line2_pos = text.find("line").expect("second line");
         let (ls, le) = expand_line_range(text, line2_pos);
-
         assert_eq!(&text[ls..le], "second line here");
     }
 
@@ -2821,7 +2733,6 @@ mod tests {
         }));
 
         let md = "First paragraph.\n\n```rust\nfn foo() {}\n```\n\nClosing note.";
-
         let blocks = parse_markdown_blocks(md, false)
             .into_iter()
             .map(Arc::new)
@@ -2839,7 +2750,6 @@ mod tests {
             streaming: false,
             created_at_ms: 1500,
         }));
-
         let rows = vec![user_row, assistant_row];
 
         let selection = TranscriptSelection {
@@ -2875,7 +2785,6 @@ mod tests {
     #[test]
     fn extract_selected_text_preserves_display_and_inline_math() {
         let md = "Energy $E = mc^2$ satisfies\n\n$$\n\\sum_{i=1}^n i\n$$\n\nEnd.";
-
         let blocks = parse_markdown_blocks(md, false)
             .into_iter()
             .map(Arc::new)
@@ -2893,7 +2802,6 @@ mod tests {
             streaming: false,
             created_at_ms: 1500,
         }));
-
         let rows = vec![assistant_row];
 
         let selection = TranscriptSelection {
@@ -2977,7 +2885,6 @@ mod tests {
         );
 
         let rects = layout.compute_range_rects(text, 2..10);
-
         assert_eq!(rects.len(), 1, "adjacent rects on one line should merge");
         assert_eq!(rects[0].left(), px(20.0));
         assert_eq!(rects[0].right(), px(86.5));
@@ -3221,7 +3128,6 @@ mod tests {
                 byte_offset: 7,
             },
         };
-
         assert!(selection_row_span(&selection, rows.len()) > ASYNC_SELECTION_EXTRACT_ROW_THRESHOLD);
 
         let expected = extract_selected_text(
@@ -3242,7 +3148,6 @@ mod tests {
             &tool_steps,
         )
         .expect("large selection should build a background job");
-
         let actual = job.run();
 
         assert_eq!(actual, expected);

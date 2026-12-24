@@ -93,7 +93,6 @@ pub fn sanitize_item_question(mut question: BotItemQuestion) -> BotResult<BotIte
                 .any(|existing: &String| existing.eq_ignore_ascii_case(trimmed))
         {
             clean_options.push(trimmed.to_string());
-
             if clean_options.len() >= MAX_QUESTION_OPTIONS {
                 break;
             }
@@ -170,7 +169,6 @@ pub fn should_emit_needs_you_attention(
     if updated.status != BotItemStatus::NeedsYou {
         return false;
     }
-
     if prev_status != Some(BotItemStatus::NeedsYou) {
         return true;
     }
@@ -182,7 +180,6 @@ pub fn should_emit_needs_you_attention(
         .filter(|text| !text.is_empty());
 
     let old_ask = prev_ask.map(str::trim).filter(|text| !text.is_empty());
-
     next_ask.is_some() && next_ask != old_ask
 }
 
@@ -207,7 +204,6 @@ pub fn build_needs_you_attention_event(
         .map(|q| q.ask.trim())
         .filter(|text| !text.is_empty())
         .unwrap_or(item.title.trim());
-
     let body = truncate_chars_ascii_ellipsis(raw_body, MAX_ATTENTION_BODY_CHARS);
 
     HostAttentionEvent {

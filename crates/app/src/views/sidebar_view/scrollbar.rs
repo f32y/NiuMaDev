@@ -46,7 +46,6 @@ impl SidebarScrollbarView {
     pub(super) fn sync_viewport(&mut self, top: Pixels, height: Pixels, cx: &mut Context<Self>) {
         self.viewport_top = top;
         self.viewport_height = height;
-
         cx.notify();
     }
 }

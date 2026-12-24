@@ -148,8 +148,6 @@ use gpui::{App, WindowAppearance};
 pub fn init(cx: &mut App, appearance: WindowAppearance) {
     Theme::init(cx, appearance);
     UiLabels::init(cx);
-
     cx.set_global(font_select::SystemFontCatalogStore::default());
-
     bind_input_keys(cx);
 }

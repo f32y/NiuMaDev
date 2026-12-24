@@ -112,10 +112,8 @@ pub(crate) async fn run_bounded_command(
     let max_stdout_bytes = spec.max_stdout_bytes;
     let max_stderr_bytes = spec.max_stderr_bytes;
     let timeout_duration = spec.timeout;
-
     let (program, final_args) =
         LoginShellEnv::prepare_command_with_windows_shim(spec.executable, spec.args, spec.env);
-
     let mut command = Command::new(&program);
 
     command
@@ -129,7 +127,6 @@ pub(crate) async fn run_bounded_command(
         .envs(spec.env);
 
     configure_no_window(command.as_std_mut());
-
     #[cfg(unix)]
     command.process_group(0);
 
@@ -146,7 +143,6 @@ pub(crate) async fn run_bounded_command(
     };
 
     let mut tree_guard = ChildTreeGuard::attach(&child);
-
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
@@ -156,7 +152,6 @@ pub(crate) async fn run_bounded_command(
 
             if let Some(mut reader) = stdout_pipe {
                 let mut limited = (&mut reader).take((max_stdout_bytes + 1) as u64);
-
                 limited.read_to_end(&mut buf).await?;
 
                 if buf.len() > max_stdout_bytes {
@@ -171,19 +166,14 @@ pub(crate) async fn run_bounded_command(
 
         let stderr_task = async {
             let mut buf = Vec::new();
-
             if let Some(mut reader) = stderr_pipe {
                 let mut limited = (&mut reader).take(max_stderr_bytes as u64);
-
                 let _ = limited.read_to_end(&mut buf).await;
             }
-
             String::from_utf8_lossy(&buf).into_owned()
         };
-
         let (stdout_res, stderr_str, status_res) =
             tokio::join!(stdout_task, stderr_task, child.wait());
-
         let stdout_str = stdout_res
             .map_err(|err| ChatError::internal(format!("{label} stdout error: {err}")))?;
 
@@ -200,13 +190,11 @@ pub(crate) async fn run_bounded_command(
     match timeout(timeout_duration, run_fut).await {
         Ok(Ok(output)) => {
             tree_guard.disarm();
-
             Ok(output)
         }
         Ok(Err(err)) => Err(BoundedCommandError::Failed(err)),
         Err(_) => {
             let _ = child.kill().await;
-
             Err(BoundedCommandError::Failed(ChatError::internal(format!(
                 "{label} command timed out after {}ms",
                 timeout_duration.as_millis()
@@ -247,7 +235,6 @@ pub(crate) fn parse_embedded_json_object(stdout: &str) -> Option<Map<String, Val
     if trimmed.is_empty() {
         return None;
     }
-
     if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(trimmed) {
         return Some(obj);
     }

@@ -121,7 +121,6 @@ pub fn extract_recap_item_stats(item: &TranscriptItem) -> Option<ExtractedRecapI
 /// Decodes a persisted `transcript_items.payload_json` row and extracts its recap statistics.
 pub fn extract_recap_item_stats_from_json(payload_json: &str) -> Option<ExtractedRecapItemStats> {
     let item: TranscriptItem = serde_json::from_str(payload_json).ok()?;
-
     extract_recap_item_stats(&item)
 }
 
@@ -133,7 +132,6 @@ fn count_text_lines(text: &str) -> u64 {
     if text.is_empty() {
         return 0;
     }
-
     text.lines().count() as u64
 }
 
@@ -180,24 +178,19 @@ fn estimate_diff_line_counts(diff: &ToolDiff) -> (u64, u64) {
     let Some(old_text) = diff.old_text.as_deref() else {
         return (count_text_lines(&diff.new_text), 0);
     };
-
     if old_text == diff.new_text {
         return (0, 0);
     }
-
     if diff.new_text.is_empty() {
         return (0, count_text_lines(old_text));
     }
-
     if old_text.is_empty() {
         return (count_text_lines(&diff.new_text), 0);
     }
 
     let old_lines: Vec<&str> = old_text.lines().collect();
     let new_lines: Vec<&str> = diff.new_text.lines().collect();
-
     let mut prefix = 0usize;
-
     let min_len = old_lines.len().min(new_lines.len());
 
     while prefix < min_len && old_lines[prefix] == new_lines[prefix] {
@@ -214,7 +207,6 @@ fn estimate_diff_line_counts(diff: &ToolDiff) -> (u64, u64) {
 
     let deleted = old_lines.len().saturating_sub(prefix + suffix) as u64;
     let added = new_lines.len().saturating_sub(prefix + suffix) as u64;
-
     (added, deleted)
 }
 
@@ -244,7 +236,6 @@ mod tests {
             }]),
             created_at_ms: 1_700_000_000_000,
         }));
-
         let u_stats = extract_recap_item_stats(&user).expect("user stats");
 
         assert_eq!(u_stats.kind, "user_message");
@@ -260,9 +251,7 @@ mod tests {
             streaming: false,
             created_at_ms: 1_700_000_001_000,
         }));
-
         let a_stats = extract_recap_item_stats(&assistant).expect("assistant stats");
-
         assert_eq!(a_stats.kind, "assistant_message");
         assert_eq!(a_stats.char_count, 7);
 
@@ -273,9 +262,7 @@ mod tests {
             streaming: false,
             created_at_ms: 1_700_000_000_500,
         }));
-
         let t_stats = extract_recap_item_stats(&thought).expect("thought stats");
-
         assert_eq!(t_stats.kind, "thought");
         assert_eq!(t_stats.char_count, 4);
     }
@@ -321,7 +308,6 @@ mod tests {
             exit_code: None,
             created_at_ms: 1_700_000_002_000,
         }));
-
         let stats = extract_recap_item_stats(&item).expect("tool stats");
 
         assert_eq!(stats.tool_name.as_deref(), Some("edit_file"));
@@ -415,7 +401,6 @@ mod tests {
             },
             created_at_ms: 1_700_000_000_000,
         }));
-
         let s_stats = extract_recap_item_stats(&subagent).expect("subagent stats");
 
         assert_eq!(s_stats.kind, "subagent");
@@ -431,7 +416,6 @@ mod tests {
             plan: None,
             created_at_ms: 1_700_000_012_000,
         }));
-
         let ts_stats = extract_recap_item_stats(&turn_status).expect("turn status stats");
 
         assert_eq!(ts_stats.turn_outcome, Some("completed"));

@@ -119,7 +119,6 @@ pub fn decode_graphic_to_render_image(data: &GraphicData) -> Option<Arc<RenderIm
     }
 
     let pixel_count = data.width.checked_mul(data.height)?;
-
     let mut bgra = Vec::with_capacity(pixel_count.checked_mul(4)?);
 
     match data.format {
@@ -127,7 +126,6 @@ pub fn decode_graphic_to_render_image(data: &GraphicData) -> Option<Arc<RenderIm
             if data.pixels.len() < pixel_count * 4 {
                 return None;
             }
-
             for &[r, g, b, a] in data.pixels[..pixel_count * 4].as_chunks::<4>().0 {
                 bgra.extend_from_slice(&[b, g, r, a]);
             }
@@ -136,7 +134,6 @@ pub fn decode_graphic_to_render_image(data: &GraphicData) -> Option<Arc<RenderIm
             if data.pixels.len() < pixel_count * 3 {
                 return None;
             }
-
             for &[r, g, b] in data.pixels[..pixel_count * 3].as_chunks::<3>().0 {
                 bgra.extend_from_slice(&[b, g, r, 255]);
             }
@@ -145,7 +142,6 @@ pub fn decode_graphic_to_render_image(data: &GraphicData) -> Option<Arc<RenderIm
 
     let rgba_image = RgbaImage::from_raw(width, height, bgra)?;
     let frame = Frame::new(rgba_image);
-
     Some(Arc::new(RenderImage::new(SmallVec::from_elem(frame, 1))))
 }
 
@@ -206,7 +202,6 @@ impl GenerationStore {
             decoded.height,
             Rc::clone(&self.release),
         ));
-
         let next_bytes = generation.rgba_bytes();
 
         if let Some(prev) = self.generations.insert(decoded.id, generation) {
@@ -228,7 +223,6 @@ impl GenerationStore {
         if !self.has_live_images() {
             return None;
         }
-
         self.generations.get(&image_id).cloned()
     }
 }
@@ -274,7 +268,6 @@ impl FrozenImageCache {
             decoded.height,
             Rc::clone(&self.release),
         ));
-
         self.cache.insert((block_id, decoded.id), generation);
     }
 
@@ -305,7 +298,6 @@ pub fn expanded_full_bounds(dest: [f32; 4], source: [f32; 4]) -> Option<[f32; 4]
     let full_h = dh / sv;
     let full_x = dx - u0 * full_w;
     let full_y = dy - v0 * full_h;
-
     Some([full_x, full_y, full_w, full_h])
 }
 
@@ -318,7 +310,6 @@ mod tests {
     #[test]
     fn uploaded_generation_enqueues_atlas_release_on_last_drop() {
         let queue: ReleaseQueue = Rc::new(RefCell::new(ImageReleases::default()));
-
         let mut store = GenerationStore::new(Rc::clone(&queue));
 
         let added = vec![(
@@ -337,17 +328,11 @@ mod tests {
         }
 
         assert!(store.has_live_images());
-
         let generation = store.get(7).expect("image 7 should be stored");
-
         generation.mark_uploaded();
-
         drop(generation);
-
         assert_eq!(queue.borrow().pending_count(), 0);
-
         store.remove_ids(&[7]);
-
         assert!(!store.has_live_images());
         assert_eq!(queue.borrow().pending_count(), 1);
     }
@@ -355,9 +340,7 @@ mod tests {
     #[test]
     fn frozen_image_cache_is_non_blocking_on_miss_and_returns_inserted_decoded_image() {
         let queue: ReleaseQueue = Rc::new(RefCell::new(ImageReleases::default()));
-
         let mut cache = FrozenImageCache::new(Rc::clone(&queue));
-
         assert!(cache.get(42, 7).is_none());
 
         let decoded = decode_delta_added(&[(
@@ -373,27 +356,20 @@ mod tests {
         .into_iter()
         .next()
         .expect("valid RGBA image should decode");
-
         cache.insert_decoded(42, decoded);
 
         let generation = cache.get(42, 7).expect("inserted image should hit cache");
-
         assert_eq!(generation.width(), 2);
         assert_eq!(generation.height(), 2);
-
         generation.mark_uploaded();
-
         drop(generation);
-
         cache.clear();
-
         assert_eq!(queue.borrow().pending_count(), 1);
     }
 
     #[test]
     fn expanded_bounds_maps_normalized_crop_cleanly() {
         let full = expanded_full_bounds([10.0, 20.0, 50.0, 25.0], [0.5, 0.0, 1.0, 0.5]).unwrap();
-
         assert!((full[0] - (-40.0)).abs() < 1e-3);
         assert!((full[1] - 20.0).abs() < 1e-3);
         assert!((full[2] - 100.0).abs() < 1e-3);

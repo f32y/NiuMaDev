@@ -112,21 +112,16 @@ async fn start_test_bot_stack() -> (
 
     db.write(|db| {
         ensure_default_providers_in_db(db)?;
-
         Ok(())
     })
     .await
     .expect("seed default providers");
 
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
-
     let html_renders =
         Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
-
     let mut cfg = ChatRuntimeConfig::new(db.clone(), blobs, html_renders);
-
     cfg.cipher = cipher;
-
     let chat_runtime = ChatRuntime::start(cfg).await.expect("start chat runtime");
 
     let service = BotRuntimeService::start(BotServiceConfig {
@@ -154,21 +149,16 @@ fn slug_validation_allocation_and_path_traversal_guards() {
 
     assert_eq!(slugify_bot_name("Release Scout!!"), "release-scout");
     assert_eq!(slugify_bot_name("   "), "bot");
-
     let taken = ["scout", "scout-2"];
 
     let allocated = allocate_unique_slug("Scout", |slug| taken.contains(&slug));
-
     assert_eq!(allocated, "scout-3");
 
     let dir = TempDir::new().expect("temp dir");
     let bots_root = dir.path().join("bots");
     let home_dir = resolve_bot_home_dir(&bots_root, "scout").expect("valid home dir");
-
     assert!(resolve_bot_home_dir(&bots_root, "../outside").is_err());
-
     initialize_bot_home(&home_dir, "Scout", None).expect("init home");
-
     assert!(home_dir.join(SOUL_FILE_NAME).is_file());
     assert!(home_dir.join(MEMORY_FILE_NAME).is_file());
     assert!(home_dir.join(AGENTS_FILE_NAME).is_file());
@@ -180,14 +170,11 @@ fn slug_validation_allocation_and_path_traversal_guards() {
     assert!(resolve_home_subpath(&home_dir, "../escape.txt").is_err());
     assert!(resolve_home_subpath(&home_dir, "memory/../../escape.txt").is_err());
     assert!(resolve_home_subpath(&home_dir, "").is_err());
-
     let starter = fs::read_to_string(home_dir.join(SOUL_FILE_NAME)).expect("read starter soul");
-
     assert!(is_starter_soul(&starter));
     assert_eq!(extract_specialty_preview(&starter), None);
 
     let custom_soul = "# Scout\n\nWatches CI builds and summarizes flaky tests.\n";
-
     assert!(!is_starter_soul(custom_soul));
     assert_eq!(
         extract_specialty_preview(custom_soul).as_deref(),
@@ -198,18 +185,14 @@ fn slug_validation_allocation_and_path_traversal_guards() {
 #[test]
 fn memory_guard_restores_unauthorized_deletions_accepts_additions_and_forgets() {
     let mut guard = BotMemoryGuard::new();
-
     let bot_id = BotId::from("bot-mem");
-
     assert_eq!(
         normalize_memory_line_key("  -  Prefers   Rust  "),
         Some("prefers rust".to_string())
     );
     assert_eq!(normalize_memory_line_key("# Heading"), None);
     assert_eq!(normalize_memory_line_key("> Quote"), None);
-
     let initial = "# Memory\n\n- Prefers Rust over Python\n- Release branch is main\n";
-
     guard.seed(bot_id.clone(), initial);
 
     // Model deletes one line and adds a new line directly in MEMORY.md.
@@ -231,13 +214,10 @@ fn memory_guard_restores_unauthorized_deletions_accepts_additions_and_forgets() 
 
     // Controlled forget removes matching line without restoration on next turn.
     let too_short = guard.apply_forget(&bot_id, &outcome.final_text, "is");
-
     assert!(too_short.is_err());
-
     let forgot = guard
         .apply_forget(&bot_id, &outcome.final_text, "release branch")
         .expect("forget line");
-
     assert_eq!(
         forgot.removed_lines,
         vec!["- Release branch is main".to_string()]
@@ -246,17 +226,13 @@ fn memory_guard_restores_unauthorized_deletions_accepts_additions_and_forgets() 
 
     // Next turn sees no missing lines because baseline advanced on forget.
     let follow_up = guard.reconcile_after_turn(&bot_id, &forgot.after_text);
-
     assert!(!follow_up.needs_write_back);
     assert!(follow_up.restored_lines.is_empty());
 
     // Owner save can freely delete lines without restoration.
     let owner_diff = guard.apply_owner_save(&bot_id, &forgot.after_text, "# Memory\n");
-
     assert!(owner_diff.is_some());
-
     let after_owner = guard.reconcile_after_turn(&bot_id, "# Memory\n");
-
     assert!(!after_owner.needs_write_back);
 }
 
@@ -270,12 +246,10 @@ fn preamble_and_incremental_context_update_builders() {
 
     let fenced =
         build_fenced_memory_block(&long_memory, &["deploy.md".to_string()]).expect("fenced memory");
-
     assert!(fenced.contains(MEMORY_FENCE_START));
     assert!(fenced.contains(MEMORY_FENCE_END));
     assert!(fenced.contains("Showing first"));
     assert!(fenced.contains("memory/deploy.md"));
-
     let bot = sample_bot_record(true);
 
     let files = BotHomeFiles {
@@ -283,9 +257,7 @@ fn preamble_and_incremental_context_update_builders() {
         memory: "- Prefers concise updates\n".to_string(),
         memory_topics: vec!["ci.md".to_string()],
     };
-
     let preamble = build_bot_preamble(&bot, &files, BotSessionMode::Normal, &[], &[]);
-
     assert!(preamble.contains("You are Scout"));
     assert!(preamble.contains("<bot-soul>"));
     assert!(preamble.contains(MEMORY_FENCE_START));
@@ -293,13 +265,10 @@ fn preamble_and_incremental_context_update_builders() {
     assert!(preamble.contains("bot_memory_forget"));
 
     let ro_preamble = build_bot_preamble(&bot, &files, BotSessionMode::ReadOnly, &[], &[]);
-
     assert!(ro_preamble.contains("read-only mode"));
 
     let no_change = build_bot_context_update(BotContextUpdateInput::default());
-
     assert!(no_change.is_none());
-
     let restored = vec!["- Keep me".to_string()];
 
     let update = build_bot_context_update(BotContextUpdateInput {
@@ -308,7 +277,6 @@ fn preamble_and_incremental_context_update_builders() {
         ..BotContextUpdateInput::default()
     })
     .expect("context update");
-
     assert!(update.contains("<bot-soul-updated>"));
     assert!(update.contains("[NiuMaDev Memory Guard]"));
     assert!(update.contains("- Keep me"));
@@ -349,7 +317,6 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
     );
 
     let catalog = service.catalog_snapshot();
-
     assert_eq!(catalog.bots.len(), 1);
     assert_eq!(catalog.bots[0].bot.id, created.bot.id);
 
@@ -370,7 +337,6 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
         .prepare_prompt_prefix(&chat_id, &ws_id, "Hello")
         .await
         .expect("first turn preamble");
-
     assert!(first_attempt.contains("You are Scout"));
     assert!(first_attempt.contains("<bot-first-run>"));
 
@@ -378,14 +344,11 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
     injector
         .on_turn_finished(&chat_id, &ws_id, TurnOutcome::Error)
         .await;
-
     let retry_attempt = injector
         .prepare_prompt_prefix(&chat_id, &ws_id, "Hello again")
         .await
         .expect("retry preamble after error");
-
     assert!(retry_attempt.contains("You are Scout"));
-
     injector
         .on_turn_finished(&chat_id, &ws_id, TurnOutcome::Completed)
         .await;
@@ -407,17 +370,14 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
         .await
         .expect("owner memory save")
         .expect("history entry created");
-
     assert_eq!(owner_entry.author_type, BotActorType::Owner);
 
     let incremental = injector
         .prepare_prompt_prefix(&chat_id, &ws_id, "Check theme")
         .await
         .expect("incremental memory update");
-
     assert!(incremental.contains("[NiuMaDev Bot Context Update]"));
     assert!(incremental.contains("- Prefers dark theme"));
-
     injector
         .on_turn_finished(&chat_id, &ws_id, TurnOutcome::Completed)
         .await;
@@ -446,7 +406,6 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
             .read_home_files(created.bot.id.clone())
             .await
             .expect("read home");
-
         let refreshed_bot = service.catalog_snapshot().bots[0].bot.clone();
 
         if files.memory.contains("- Uses pnpm on Windows")
@@ -454,7 +413,6 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
             && !refreshed_bot.first_run
         {
             reconciled_ok = true;
-
             break;
         }
 
@@ -471,10 +429,8 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
         .prepare_prompt_prefix(&chat_id, &ws_id, "Next task")
         .await
         .expect("restored memory receipt");
-
     assert!(receipt_prefix.contains("[NiuMaDev Memory Guard]"));
     assert!(receipt_prefix.contains("- Uses pnpm on Windows"));
-
     injector
         .on_turn_finished(&chat_id, &ws_id, TurnOutcome::Completed)
         .await;
@@ -534,9 +490,7 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
     let std_tools = post_mcp_loopback_request(&std_ep.url, &std_ep.token, &list_req)
         .await
         .expect("std list");
-
     assert_eq!(tool_names(&std_tools), vec![HTML_RENDER_TOOL_NAME]);
-
     let ro_tools = post_mcp_loopback_request(&ro_ep.url, &ro_ep.token, &list_req)
         .await
         .expect("ro list");
@@ -590,16 +544,13 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
         forget_resp["result"]["structuredContent"]["removed"],
         json!(true)
     );
-
     let history_id = forget_resp["result"]["structuredContent"]["historyEntryId"]
         .as_i64()
         .expect("history id");
-
     let after_forget = service
         .read_home_files(created.bot.id.clone())
         .await
         .expect("read after forget");
-
     assert!(!after_forget.memory.contains("Uses pnpm on Windows"));
 
     // 4. Undo the forget history entry -> restores the forgotten line and appends Undo audit row.
@@ -607,21 +558,17 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
         .undo_memory_history(created.bot.id.clone(), history_id)
         .await
         .expect("undo forget");
-
     assert!(undo_entry.summary.starts_with("Undo:"));
 
     let after_undo = service
         .read_home_files(created.bot.id.clone())
         .await
         .expect("read after undo");
-
     assert!(after_undo.memory.contains("- Uses pnpm on Windows"));
-
     let history = service
         .list_memory_history(created.bot.id.clone(), 20)
         .await
         .expect("list history");
-
     assert!(history.len() >= 3);
 
     // 5. Save SOUL.md and update Bot name -> refreshes specialty_preview & managed AGENTS.md.
@@ -643,7 +590,6 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
         )
         .await
         .expect("rename bot");
-
     assert_eq!(updated_summary.bot.name, "CI Scout");
     assert_eq!(
         updated_summary.specialty_preview.as_deref(),
@@ -651,7 +597,6 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
     );
 
     let agents_md = fs::read_to_string(home_dir.join(AGENTS_FILE_NAME)).expect("read AGENTS.md");
-
     assert!(agents_md.contains("# CI Scout"));
 
     // 6. Delete bot with `remove_home_dir = true`.
@@ -659,10 +604,8 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
         .delete_bot(created.bot.id.clone(), true)
         .await
         .expect("delete bot");
-
     assert!(service.catalog_snapshot().bots.is_empty());
     assert!(!home_dir.exists());
-
     service.shutdown().await;
     chat_runtime.shutdown().await;
 }
@@ -684,7 +627,6 @@ fn item_validation_and_option_sanitization() {
         answered_at_ms: None,
     })
     .expect("valid question");
-
     assert_eq!(sanitized.ask, "Ship release?");
     assert_eq!(sanitized.options, vec!["Yes", "No"]);
 }
@@ -708,7 +650,6 @@ impl TestAgentClient for WakeRecordingClient {
         Box::pin(async move {
             submissions.lock().push(submission.text);
             prompt_notify.notify_one();
-
             let _ = events_tx.send(ClientEvent::AssistantTextDelta {
                 delta: "Resuming task".to_string(),
             });
@@ -738,8 +679,8 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
         })
         .await
         .expect("create bot");
-
     let bot_id = created.bot.id.clone();
+
     let home_dir = service.bot_home_dir(&created.bot.slug).expect("home dir");
     let chat_id = ChatId::from("chat-bot-items-live");
 
@@ -778,9 +719,7 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
         last_activity_at_ms: None,
         archived_at_ms: None,
     };
-
     let chat_write = chat_record.clone();
-
     db.write(move |db| db.upsert_chat(&chat_write))
         .await
         .expect("upsert chat");
@@ -873,7 +812,6 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
     )
     .await
     .expect("ro bot_item_list");
-
     assert_eq!(ro_list["result"]["structuredContent"]["count"], json!(1));
 
     let ro_add = post_mcp_loopback_request(
@@ -891,7 +829,6 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
     )
     .await
     .expect("ro bot_item_add");
-
     assert_eq!(ro_add["result"]["isError"], json!(true));
 
     // 2. Move item #1 to `needs_you` with `ask` + `options` -> emits HostAttentionType::QuestionAsked!
@@ -916,7 +853,6 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
     )
     .await
     .expect("bot_item_update needs_you");
-
     assert_ne!(ask_resp["result"]["isError"], json!(true));
     assert_eq!(ask_resp["result"]["structuredContent"]["version"], json!(2));
 
@@ -959,7 +895,6 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
     )
     .await
     .expect("stale update");
-
     assert_eq!(stale_resp["result"]["isError"], json!(true));
 
     let direct_conflict = service
@@ -984,7 +919,6 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
             actor_type: BotActorType::Owner,
         })
         .await;
-
     assert!(matches!(direct_conflict, Err(BotError::Conflict(_))));
 
     // Adding a comment to an already-`needs_you` item with unchanged question must NOT duplicate attention.
@@ -1056,7 +990,6 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
 
     {
         let sent = submissions.lock();
-
         assert_eq!(sent.len(), 1);
         assert!(sent[0].contains("Answer to Bot Item #1"));
         assert!(sent[0].contains("Approve"));
@@ -1153,7 +1086,6 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
         .answer_item(BotItemRef::Id(item2.id), "Go".to_string(), Some(1))
         .await
         .expect("answer dormant item");
-
     assert!(!dormant_answer.woke_live_chat);
     assert_eq!(dormant_answer.wake_chat_id.as_ref(), Some(&dormant_chat_id));
 
@@ -1162,10 +1094,8 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
         .prepare_prompt_prefix(&dormant_chat_id, &created.bot.workspace_id, "Continue")
         .await
         .expect("dormant chat prefix includes queued answer note");
-
     assert!(next_prefix.contains("Owner answered Bot Item #2"));
     assert!(next_prefix.contains("Answer: Go"));
-
     service.shutdown().await;
     chat_runtime.shutdown().await;
 }
@@ -1220,13 +1150,10 @@ fn schedule_cron_presets_once_leap_year_and_deterministic_jitter() {
     let leap_sched = BotAutomationSchedule::Cron {
         expression: "0 9 29 2 *".to_string(),
     };
-
     let next_leap = compute_next_run_at_ms(&auto_id, &leap_sched, Some("UTC"), after_ms)
         .expect("compute leap")
         .expect("some leap occurrence");
-
     let jitter = next_leap.saturating_sub(expected_base);
-
     assert!(jitter <= MAX_JITTER_SECS * 1000);
     assert_eq!(jitter % 1000, 0);
 
@@ -1234,23 +1161,19 @@ fn schedule_cron_presets_once_leap_year_and_deterministic_jitter() {
     let next_leap_again = compute_next_run_at_ms(&auto_id, &leap_sched, Some("UTC"), after_ms)
         .expect("compute leap again")
         .expect("some");
-
     assert_eq!(next_leap, next_leap_again);
 
     // Frequent schedules (< 15m interval) and Once reminders use 0 jitter.
     let fast_sched = BotAutomationSchedule::Cron {
         expression: "*/5 * * * *".to_string(),
     };
-
     let fast_jitter =
         compute_deterministic_jitter_ms(&auto_id, &fast_sched, 1_000_000, Some(1_300_000));
-
     assert_eq!(fast_jitter, 0);
 
     let once_sched = BotAutomationSchedule::Once {
         run_at_ms: after_ms + 60_000,
     };
-
     assert_eq!(
         compute_next_run_at_ms(&auto_id, &once_sched, Some("UTC"), after_ms).expect("once future"),
         Some(after_ms + 60_000)
@@ -1282,7 +1205,6 @@ async fn precheck_runner_handles_pass_fail_tail_truncation_and_timeout_kill() {
         dir.path(),
     )
     .await;
-
     assert!(precheck_passed(&ok_res));
     assert!(ok_res.stdout.contains("precheck-ready"));
 
@@ -1294,13 +1216,11 @@ async fn precheck_runner_handles_pass_fail_tail_truncation_and_timeout_kill() {
         dir.path(),
     )
     .await;
-
     assert!(!precheck_passed(&fail_res));
     assert_eq!(fail_res.exit_code, Some(3));
 
     // Produce > 8 KiB of stdout via a temp file to verify bounded tail capture cleanly.
     let big_file = dir.path().join("big.txt");
-
     fs::write(&big_file, format!("{}TAIL_MARKER\n", "A".repeat(12_000))).expect("write big file");
 
     let big_cmd = if cfg!(windows) {
@@ -1317,7 +1237,6 @@ async fn precheck_runner_handles_pass_fail_tail_truncation_and_timeout_kill() {
         dir.path(),
     )
     .await;
-
     assert!(precheck_passed(&trunc_res));
     assert!(trunc_res.truncated);
     assert!(trunc_res.stdout.len() <= MAX_PRECHECK_OUTPUT_BYTES);
@@ -1338,7 +1257,6 @@ async fn precheck_runner_handles_pass_fail_tail_truncation_and_timeout_kill() {
         dir.path(),
     )
     .await;
-
     assert!(!precheck_passed(&timeout_res));
     assert!(timeout_res.timed_out);
 }
@@ -1413,10 +1331,8 @@ impl AutomationRunDispatcher for MockAutomationDispatcher {
 
         Box::pin(async move {
             let chat_id = ChatId::from(format!("chat-run-{}", run_id.as_str()));
-
             dispatched.lock().push((auto_id, run_id, chat_id.clone()));
             notify.notify_one();
-
             Ok(chat_id)
         })
     }
@@ -1439,20 +1355,17 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
         })
         .await
         .expect("create bot");
-
     let bot_id = created.bot.id.clone();
+
     let ws_id = created.bot.workspace_id.clone();
     let base_now = 1_767_225_600_000u64; // 2026-01-01 00:00:00 UTC
 
     let clock = Arc::new(ManualClock::new(base_now));
-
     let precheck_runner = Arc::new(TogglePrecheckRunner {
         should_pass: AtomicBool::new(false),
     });
-
     let dispatched = Arc::new(Mutex::new(Vec::new()));
     let dispatch_notify = Arc::new(Notify::new());
-
     let dispatcher = Arc::new(MockAutomationDispatcher {
         dispatched: Arc::clone(&dispatched),
         notify: Arc::clone(&dispatch_notify),
@@ -1553,7 +1466,6 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
             db.upsert_bot_automation(&a2)?;
             db.upsert_bot_automation(&a3)?;
             db.create_bot_automation_run(&sr, DEFAULT_BOT_AUTOMATION_RUNS_RETENTION)?;
-
             Ok(())
         })
         .await
@@ -1586,7 +1498,6 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
             .any(|r| r.status == BotAutomationRunStatus::SkippedPrecheck)
         {
             catchup_skipped = true;
-
             break;
         }
 
@@ -1628,7 +1539,6 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
 
     for id in [&auto_catchup_id, &auto_missed_id] {
         let rec = autos.iter().find(|a| &a.id == id).expect("auto exists");
-
         assert!(rec.next_run_at_ms.is_some_and(|t| t > base_now));
     }
 
@@ -1637,18 +1547,14 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
         .run_now(auto_catchup_id.clone())
         .await
         .expect("manual run_now");
-
     assert_eq!(manual_run.trigger_type, BotAutomationTriggerType::Manual);
 
     // Concurrent second `run_now` on the same automation is rejected by serial lane.
     let conflict = scheduler.run_now(auto_catchup_id.clone()).await;
-
     assert!(matches!(conflict, Err(BotError::Conflict(_))));
-
     timeout(Duration::from_secs(2), dispatch_notify.notified())
         .await
         .expect("manual run dispatched");
-
     let run_chat_id = dispatched.lock()[0].2.clone();
 
     // Wait briefly so SchedulerActor handles WorkerOutcome::Dispatched and registers `chat_id`.
@@ -1690,7 +1596,6 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
                 && r.summary_text.as_deref() == Some("All 12 checks passed.")
         }) {
             succeeded = true;
-
             break;
         }
 
@@ -1702,7 +1607,6 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
     // 3. Advance clock to trigger Once reminder -> runs once and auto-disables!
     clock.set(base_now + 60_000);
     scheduler.tick_now().await.expect("tick once");
-
     timeout(Duration::from_secs(2), dispatch_notify.notified())
         .await
         .expect("once reminder dispatched");
@@ -1714,7 +1618,6 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
         .into_iter()
         .find(|a| a.id == auto_once_id)
         .expect("once auto");
-
     assert!(!once_after.enabled);
     assert_eq!(once_after.next_run_at_ms, None);
 
@@ -1738,7 +1641,6 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
         .find(|a| a.id == auto_catchup_id)
         .and_then(|a| a.next_run_at_ms)
         .expect("next due");
-
     clock.set(next_catchup_due + 1_000);
     scheduler.tick_now().await.expect("tick paused");
 
@@ -1790,9 +1692,7 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
     )
     .await
     .expect("mcp create automation");
-
     assert_ne!(mcp_create["result"]["isError"], json!(true));
-
     let mcp_auto_id = mcp_create["result"]["structuredContent"]["id"]
         .as_str()
         .expect("auto id")
@@ -1869,7 +1769,6 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
         mcp_delete["result"]["structuredContent"]["deleted"],
         json!(true)
     );
-
     scheduler.shutdown().await;
     service.shutdown().await;
     chat_runtime.shutdown().await;

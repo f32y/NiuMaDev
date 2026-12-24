@@ -33,7 +33,6 @@ enum ShellType {
 /// Encodes a PowerShell script as UTF-16LE Base64 for `-EncodedCommand`.
 pub fn encode_powershell_command(script: &str) -> String {
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
-
     STANDARD.encode(bytes)
 }
 
@@ -75,7 +74,6 @@ pub fn resolve_shell_integration_for_platform(
             static ENCODED: OnceLock<String> = OnceLock::new();
 
             let mut launch_args = args.to_vec();
-
             launch_args.push("-NoExit".to_string());
             launch_args.push("-EncodedCommand".to_string());
 
@@ -142,7 +140,6 @@ pub fn resolve_shell_integration_for_platform(
 
             launch_args.push("--norc".to_string());
             launch_args.push("--noprofile".to_string());
-
             let mut launch_env = vec![("HISTCONTROL".to_string(), "ignorespace".to_string())];
 
             if let Some(saved) = env_map.get("HISTCONTROL") {
@@ -183,7 +180,6 @@ fn is_login_requested(args: &[String]) -> bool {
 
 fn bootstrap_line(script: &Path) -> String {
     let quoted = format!("'{}'", script.to_string_lossy().replace('\'', "'\\''"));
-
     format!(" source {quoted}\n")
 }
 
@@ -196,13 +192,11 @@ fn materialize_script(
     let base_dir = data_dir
         .map(Path::to_path_buf)
         .unwrap_or_else(|| env::temp_dir().join("niumadev-shell-integration"));
-
     let target_dir = base_dir.join("shell-integration").join(shell);
     let target_path = target_dir.join(file_name);
 
     if let Err(error) = write_file_atomically(&target_dir, &target_path, contents.as_bytes()) {
         warn!(shell, "shell integration script write failed: {error}");
-
         return None;
     }
 
@@ -242,7 +236,6 @@ mod tests {
             None,
         )
         .expect("pwsh with -NoLogo should activate integration");
-
         assert_eq!(resolved.args[0], "-NoLogo");
         assert_eq!(resolved.args[1], "-NoExit");
         assert_eq!(resolved.args[2], "-EncodedCommand");
@@ -255,16 +248,13 @@ mod tests {
             &env_map,
             None,
         );
-
         assert!(skipped.is_none());
     }
 
     #[test]
     fn zsh_and_bash_integration_write_scripts_and_preserve_login_flag() {
         let dir = tempfile::tempdir().unwrap();
-
         let mut env_map = BTreeMap::new();
-
         env_map.insert("HISTCONTROL".to_string(), "ignoredups".to_string());
 
         let zsh = resolve_shell_integration_for_platform(
@@ -312,7 +302,6 @@ mod tests {
             &env_map,
             Some(dir.path()),
         );
-
         assert!(custom_bash.is_none());
     }
 }

@@ -27,7 +27,6 @@ extension View {
     func glassCapsule(tint: Color? = nil, interactive: Bool = false) -> some View {
         if #available(iOS 26, *) {
             let base: Glass = tint.map { .regular.tint($0) } ?? .regular
-
             self.glassEffect(interactive ? base.interactive() : base, in: .capsule)
         } else {
             if let tint {
@@ -42,7 +41,6 @@ extension View {
     func glassCircle(tint: Color? = nil, interactive: Bool = false) -> some View {
         if #available(iOS 26, *) {
             let base: Glass = tint.map { .regular.tint($0) } ?? .regular
-
             self.glassEffect(interactive ? base.interactive() : base, in: .circle)
         } else {
             if let tint {
@@ -57,7 +55,6 @@ extension View {
     func glassRounded(_ radius: CGFloat, tint: Color? = nil, interactive: Bool = false) -> some View {
         if #available(iOS 26, *) {
             let base: Glass = tint.map { .regular.tint($0) } ?? .regular
-
             self.glassEffect(
                 interactive ? base.interactive() : base,
                 in: .rect(cornerRadius: radius)
@@ -153,7 +150,6 @@ struct StatusBadge: View {
             Circle()
                 .fill(color)
                 .frame(width: 7, height: 7)
-
             Text(text)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(color)

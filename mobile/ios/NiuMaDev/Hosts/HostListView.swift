@@ -36,9 +36,7 @@ struct HostListView: View {
                                 Text(actionError)
                                     .font(.footnote)
                                     .foregroundStyle(Theme.danger)
-
                                 Spacer()
-
                                 Button(tr("Dismiss")) {
                                     self.actionError = nil
                                 }
@@ -120,7 +118,6 @@ struct HostListView: View {
                                         workspaceId: workspace.id,
                                         providerId: provider.id
                                     )
-
                                     onSelectChat(ChatRoute(hostId: host.hostId, chatId: created.chatId))
                                 }
                             }
@@ -186,7 +183,6 @@ struct HostListView: View {
             )
         ) {
             TextField(tr("Session Title"), text: $renameDraft)
-
             Button(tr("Cancel"), role: .cancel) {
                 renamingChat = nil
             }
@@ -194,7 +190,6 @@ struct HostListView: View {
             Button(tr("Save")) {
                 if let chat = renamingChat {
                     let title = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-
                     renamingChat = nil
 
                     if !title.isEmpty {
@@ -216,7 +211,6 @@ struct HostListView: View {
             if let chat = deletingChat {
                 Button(tr("Delete"), role: .destructive) {
                     deletingChat = nil
-
                     performChatAction {
                         try await model.deleteChat(hostId: chat.hostId, chatId: chat.chatId)
                     }
@@ -247,7 +241,6 @@ struct HostListView: View {
 
     private func respondPermission(entry: FeedEntryRecord, requestId: String, optionId: String?) {
         busyEntryIds.insert(entry.id)
-
         actionError = nil
 
         Task {
@@ -270,7 +263,6 @@ struct HostListView: View {
 
     private func reviewArtifact(entry: FeedEntryRecord, artifactId: String, action: ArtifactAction) {
         busyEntryIds.insert(entry.id)
-
         actionError = nil
 
         Task {
@@ -321,7 +313,6 @@ private struct HostSectionView: View {
                     Text(statusHint)
                         .font(.subheadline)
                         .foregroundStyle(Theme.secondary)
-
                     Spacer()
 
                     if host.status.needsRetry {
@@ -337,7 +328,6 @@ private struct HostSectionView: View {
                     ProgressView()
                         .controlSize(.small)
                         .tint(Theme.accent)
-
                     Text(tr("Loading workspaces..."))
                         .font(.subheadline)
                         .foregroundStyle(Theme.secondary)
@@ -476,7 +466,6 @@ private struct HostSectionView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Theme.ink)
                     .textCase(nil)
-
                 StatusBadge(text: host.status.label, color: host.status.color)
                     .textCase(nil)
 
@@ -558,7 +547,6 @@ private struct WorkspaceGroupRow: View {
                     Image(systemName: workspace.temporary ? "clock.arrow.circlepath" : "folder.fill")
                         .font(.caption)
                         .foregroundStyle(workspace.temporary ? Theme.attention : Theme.directory)
-
                     Text(workspace.name)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Theme.ink)
@@ -585,7 +573,6 @@ private struct WorkspaceGroupRow: View {
                     Text("\(totalCount)")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(Theme.tertiary)
-
                     Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())
@@ -629,9 +616,7 @@ private struct ChatSummaryRow: View {
                             .font(.system(size: 15, weight: chat.hasUnread ? .semibold : .medium))
                             .foregroundStyle(chat.isHibernated ? Theme.secondary : Theme.ink)
                             .lineLimit(1)
-
                         Spacer()
-
                         Text(RelativeTime.format(ms: chat.updatedAtMs))
                             .font(.caption2)
                             .foregroundStyle(Theme.tertiary)

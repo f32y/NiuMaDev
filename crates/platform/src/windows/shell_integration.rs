@@ -16,11 +16,9 @@ use crate::shell_integration::{
 pub(crate) fn register_shell_integration(spec: &ShellIntegrationSpec) -> Result<()> {
     let exe_path = env::current_exe().context("failed to resolve current executable path")?;
     let dll_path = shell_extension_path(spec, &exe_path);
-
     if !dll_path.is_file() {
         bail!("{} not found at {}", spec.dll_name, dll_path.display());
     }
-
     register_shell_integration_under(spec, CLASSES_ROOT, &exe_path, &dll_path)
 }
 
@@ -32,7 +30,6 @@ pub(crate) fn is_shell_integration_registered(spec: &ShellIntegrationSpec) -> bo
     let Ok(exe_path) = env::current_exe() else {
         return false;
     };
-
     is_shell_integration_registered_under(spec, CLASSES_ROOT, &exe_path)
 }
 
@@ -46,11 +43,9 @@ fn is_shell_integration_registered_under(
     let Ok(inproc_key) = CURRENT_USER.open(inproc_server_key_path(spec, root)) else {
         return false;
     };
-
     let Ok(registered_dll) = inproc_key.get_string("") else {
         return false;
     };
-
     if !dll_path_matches(&registered_dll, &expected_dll) {
         return false;
     }
@@ -89,7 +84,6 @@ fn register_shell_integration_under(
     let clsid_key = CURRENT_USER
         .create(clsid_key_path(spec, root))
         .context("failed to create shell extension CLSID registry key")?;
-
     clsid_key
         .set_string("", spec.verb_title)
         .context("failed to set CLSID description")?;
@@ -97,11 +91,9 @@ fn register_shell_integration_under(
     let inproc_key = clsid_key
         .create("InprocServer32")
         .context("failed to create InprocServer32 registry key")?;
-
     inproc_key
         .set_string("", &dll_str)
         .context("failed to set InprocServer32 DLL path")?;
-
     inproc_key
         .set_string("ThreadingModel", "Apartment")
         .context("failed to set InprocServer32 ThreadingModel")?;
@@ -112,17 +104,13 @@ fn register_shell_integration_under(
         // Recreate the verb key cleanly so any earlier `command` subkey or extra values are removed
         // and the entry stays in the ExplorerCommandHandler group alongside Open in Terminal.
         remove_registry_tree(&key_path)?;
-
         let key = CURRENT_USER
             .create(&key_path)
             .with_context(|| format!("failed to create context menu key {key_path}"))?;
-
         key.set_string("MUIVerb", spec.verb_title)
             .with_context(|| format!("failed to set MUIVerb on {key_path}"))?;
-
         key.set_string("Icon", &icon)
             .with_context(|| format!("failed to set Icon on {key_path}"))?;
-
         key.set_string("ExplorerCommandHandler", spec.clsid)
             .with_context(|| format!("failed to set ExplorerCommandHandler on {key_path}"))?;
     }
@@ -134,7 +122,6 @@ fn unregister_shell_integration_under(spec: &ShellIntegrationSpec, root: &str) -
     for path in owned_registry_roots(spec, root) {
         remove_registry_tree(&path)?;
     }
-
     Ok(())
 }
 
@@ -188,13 +175,11 @@ mod tests {
             r"Software\NmdPlatformTests\ShellIntegration\{}",
             Uuid::new_v4().simple()
         ));
-
         let exe_a = Path::new(r"C:\Demo\InstallA\Demo.exe");
         let dll_a = shell_extension_path(&TEST_SPEC, exe_a);
         let exe_b = Path::new(r"D:\Demo\InstallB\Demo.exe");
 
         let legacy_key = format!(r"{}\Directory\shell\LegacyNewTab", root.0);
-
         CURRENT_USER.create(&legacy_key).unwrap();
 
         let stale_cmd = CURRENT_USER
@@ -208,7 +193,6 @@ mod tests {
         stale_cmd
             .set_string("DelegateExecute", TEST_SPEC.clsid)
             .unwrap();
-
         assert!(!is_shell_integration_registered_under(
             &TEST_SPEC, &root.0, exe_a
         ));
@@ -235,17 +219,14 @@ mod tests {
         let inproc = CURRENT_USER
             .create(inproc_server_key_path(&TEST_SPEC, &root.0))
             .unwrap();
-
         inproc
             .set_string("", r"C:\Demo\InstallA\OtherShellExt.dll")
             .unwrap();
-
         assert!(!is_shell_integration_registered_under(
             &TEST_SPEC, &root.0, exe_a
         ));
 
         unregister_shell_integration_under(&TEST_SPEC, &root.0).unwrap();
-
         assert!(!is_shell_integration_registered_under(
             &TEST_SPEC, &root.0, exe_a
         ));

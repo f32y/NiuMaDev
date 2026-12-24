@@ -23,9 +23,7 @@ fn normalizes_acp_plan_update_items_markdown_and_plan_removed() {
             }
         }
     });
-
     let events = normalize_session_update_params(&items_payload);
-
     assert_eq!(events.len(), 1);
 
     match &events[0] {
@@ -48,7 +46,6 @@ fn normalizes_acp_plan_update_items_markdown_and_plan_removed() {
             }
         }
     });
-
     let md_events = normalize_session_update_params(&md_payload);
 
     match &md_events[0] {
@@ -67,9 +64,7 @@ fn normalizes_acp_plan_update_items_markdown_and_plan_removed() {
             "planId": "p-2"
         }
     });
-
     let removed_events = normalize_session_update_params(&removed_payload);
-
     assert!(matches!(
         removed_events.as_slice(),
         [ClientEvent::PlanUpdated(steps)] if steps.is_empty()
@@ -90,7 +85,6 @@ fn normalizes_update_focus_and_update_steps_tool_calls() {
             }
         }
     });
-
     let focus_events = normalize_session_update_params(&focus_payload);
 
     assert!(matches!(
@@ -114,7 +108,6 @@ fn normalizes_update_focus_and_update_steps_tool_calls() {
             }
         }
     });
-
     let steps_events = normalize_session_update_params(&steps_payload);
 
     match steps_events.as_slice() {
@@ -139,7 +132,6 @@ fn normalizes_assistant_and_tool_inline_images() {
             }
         }
     });
-
     let msg_events = normalize_session_update_params(&msg_payload);
 
     assert!(matches!(
@@ -171,7 +163,6 @@ fn normalizes_assistant_and_tool_inline_images() {
             ]
         }
     });
-
     let tool_events = normalize_session_update_params(&tool_payload);
 
     match tool_events.as_slice() {
@@ -213,7 +204,6 @@ fn normalizes_available_commands_update_with_input_hint() {
             ]
         }
     });
-
     let events = normalize_session_update_params(&payload);
 
     match events.as_slice() {
@@ -360,11 +350,8 @@ fn normalize_diff_entry_precomputes_hunks_past_old_96k_limit() {
     }
 
     let old_text = lines.join("\n");
-
     assert!(old_text.len() > 150_000);
-
     lines[2_990] = "let row_2991 = \"edited_near_eof\";".to_string();
-
     let new_text = lines.join("\n");
 
     let raw = json!({
@@ -372,15 +359,12 @@ fn normalize_diff_entry_precomputes_hunks_past_old_96k_limit() {
         "oldText": old_text,
         "newText": new_text
     });
-
     let diff = normalize_diff_entry(raw.as_object().unwrap()).expect("diff must normalize");
-
     assert_eq!(diff.old_text, None);
     assert!(diff.new_text.is_empty());
     assert_eq!(diff.truncated, None);
 
     let pre = diff.precomputed.expect("precomputed hunks must exist");
-
     assert_eq!(pre.added, 1);
     assert_eq!(pre.deleted, 1);
     assert_eq!(pre.hunks.len(), 1);
@@ -400,9 +384,7 @@ fn acp_paths_normalize_windows_file_uris_and_leading_slashes() {
         "oldText": "old\n",
         "newText": "new\n"
     });
-
     let diff = normalize_diff_entry(diff_raw.as_object().unwrap()).unwrap();
-
     assert_eq!(
         diff.path,
         "C:/Projects/Demo/crates/chat_ui/src/diff_stats.rs"
@@ -413,9 +395,7 @@ fn acp_paths_normalize_windows_file_uris_and_leading_slashes() {
         "oldText": "old\n",
         "newText": "new\n"
     });
-
     let slash_diff = normalize_diff_entry(slash_diff_raw.as_object().unwrap()).unwrap();
-
     assert_eq!(
         slash_diff.path,
         "C:/Projects/Demo/crates/chat_ui/src/diff_card.rs"
@@ -424,7 +404,6 @@ fn acp_paths_normalize_windows_file_uris_and_leading_slashes() {
     let locs = normalize_tool_locations(Some(&json!([
         { "path": "file:///c%3A/Projects/My%20Repo/src/lib.rs", "line": 42 }
     ])));
-
     assert_eq!(locs.len(), 1);
     assert_eq!(locs[0].path, "c:/Projects/My Repo/src/lib.rs");
     assert_eq!(locs[0].line, Some(42));
@@ -455,7 +434,6 @@ fn normalize_permission_request_extracts_antigravity_mcp_target() {
         ]
     }))
     .expect("deserialize RequestPermissionRequest");
-
     let prompt = normalize_permission_request(&req);
 
     assert_eq!(
@@ -481,7 +459,6 @@ fn normalize_permission_request_extracts_antigravity_mcp_target() {
         ]
     }))
     .expect("deserialize non-MCP RequestPermissionRequest");
-
     assert_eq!(normalize_permission_request(&non_mcp).mcp_target, None);
 }
 
@@ -493,7 +470,6 @@ fn normalize_session_update_handles_compaction_variants() {
             "summary": "Trimmed older turns"
         }
     }));
-
     assert_eq!(compacted.len(), 1);
     assert!(matches!(
         &compacted[0],
@@ -506,7 +482,6 @@ fn normalize_session_update_handles_compaction_variants() {
             "status": "in_progress"
         }
     }));
-
     assert!(in_progress.is_empty());
 
     let completed = normalize_session_update_params(&json!({
@@ -515,7 +490,6 @@ fn normalize_session_update_handles_compaction_variants() {
             "status": "completed"
         }
     }));
-
     assert_eq!(completed.len(), 1);
     assert!(matches!(
         &completed[0],
@@ -543,7 +517,6 @@ fn normalize_acp_mcp_tool_call_enriches_title_and_input_text() {
             }
         }
     }));
-
     assert_eq!(events.len(), 1);
     assert!(matches!(
         &events[0],
@@ -571,7 +544,6 @@ fn normalize_acp_mcp_tool_call_enriches_title_and_input_text() {
             }
         }
     }));
-
     assert_eq!(batch_events.len(), 1);
     assert!(matches!(
         &batch_events[0],

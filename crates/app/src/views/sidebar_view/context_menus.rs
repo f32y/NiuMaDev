@@ -91,7 +91,6 @@ impl SidebarView {
         cx: &Context<Self>,
     ) -> ContextMenuItem {
         let entity = cx.entity().clone();
-
         ContextMenuItem::action(label, move |window, cx| {
             entity.update(cx, |this, cx| handler(this, window, cx));
         })
@@ -301,7 +300,6 @@ impl SidebarView {
                         "sidebar-terminal-menu-restart",
                         {
                             let id = terminal_id.clone();
-
                             move |this, _window, cx| {
                                 this.overlays.update(cx, |overlays, cx| {
                                     overlays.request_terminal_restart(id.clone(), cx);
@@ -342,7 +340,6 @@ impl SidebarView {
                         {
                             let id = terminal_id.clone();
                             let title = display_title.clone();
-
                             move |this, _window, cx| {
                                 this.request_close_terminal(id.clone(), title.clone(), cx);
                             }
@@ -382,7 +379,6 @@ impl SidebarView {
                     .workspaces
                     .iter()
                     .find(|ws| &ws.id == workspace_id);
-
                 let is_temporary = ws_meta.is_some_and(|ws| ws.temporary);
                 let is_pinned = ws_meta.is_some_and(|ws| ws.pinned);
 
@@ -408,13 +404,11 @@ impl SidebarView {
                             {
                                 Ok(true) => {
                                     let title = tr!(cx, "workspace.activated");
-
                                     this.overlays.toast_ok(title, None, cx);
                                 }
                                 Ok(false) => {}
                                 Err(err) => {
                                     let title = tr!(cx, "workspace.activate");
-
                                     this.overlays.toast_err(
                                         title,
                                         Some(err.to_string().into()),
@@ -438,7 +432,6 @@ impl SidebarView {
                         "sidebar-ws-menu-new-chat",
                         {
                             let id = workspace_id.clone();
-
                             move |this, _window, cx| {
                                 this.create_chat_or_prompt_workspace(Some(id.clone()), None, cx);
                             }
@@ -468,7 +461,6 @@ impl SidebarView {
                         "sidebar-ws-menu-history",
                         {
                             let id = workspace_id.clone();
-
                             move |this, _window, cx| {
                                 this.overlays.update(cx, |overlays, cx| {
                                     overlays.open_project_history(id.clone(), cx);
@@ -489,12 +481,9 @@ impl SidebarView {
                         "sidebar-ws-menu-copy-path",
                         {
                             let root = root_path.clone();
-
                             move |this, _window, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(root.clone()));
-
                                 let title = tr!(cx, "workspace.path_copied");
-
                                 this.overlays.toast_ok(title, None, cx);
                             }
                         },
@@ -531,7 +520,6 @@ impl SidebarView {
                         {
                             let id = workspace_id.clone();
                             let ws_name = name.clone();
-
                             move |this, window, cx| {
                                 this.start_workspace_rename(id.clone(), &ws_name, window, cx);
                             }
@@ -544,7 +532,6 @@ impl SidebarView {
                         "sidebar-ws-menu-settings",
                         {
                             let id = workspace_id.clone();
-
                             move |this, _window, cx| {
                                 this.overlays.update(cx, |overlays, cx| {
                                     overlays.open_workspace_settings(id.clone(), cx);
@@ -580,7 +567,6 @@ impl SidebarView {
                         {
                             let id = workspace_id.clone();
                             let ws_name = name.clone();
-
                             move |this, _window, cx| {
                                 this.request_close_workspace_tabs(id.clone(), ws_name.clone(), cx);
                             }

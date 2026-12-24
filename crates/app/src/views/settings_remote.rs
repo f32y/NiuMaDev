@@ -49,10 +49,8 @@ impl QrMatrixCache {
         let matrix = QrCode::new(payload.as_bytes()).ok().map(|code| {
             let width = code.width();
             let colors = code.to_colors();
-
             Rc::new((width, colors))
         });
-
         self.entry = Some((payload.to_string(), matrix.clone()));
 
         matrix
@@ -141,7 +139,6 @@ impl RemoteSettingsPanel {
             }
 
             last_data_revision = data_rev;
-
             this.refresh_status(cx);
         });
 
@@ -171,7 +168,6 @@ impl RemoteSettingsPanel {
 
     pub fn on_activated(&mut self, cx: &mut Context<Self>) {
         self.inputs_hydrated = false;
-
         self.start_status_poller(cx);
         self.refresh_status(cx);
     }
@@ -179,7 +175,6 @@ impl RemoteSettingsPanel {
     pub fn on_deactivated(&mut self) {
         self.poll_task = None;
         self.status_task = None;
-
         self.qr_cache.clear();
     }
 
@@ -221,12 +216,10 @@ impl RemoteSettingsPanel {
 
             let _ = this.update(cx, |this, cx| {
                 this.status_task = None;
-
                 if this.status != next || next.as_ref().is_some_and(|s| s.active_pairing.is_some())
                 {
                     cx.notify();
                 }
-
                 this.apply_refreshed_status(next, cx);
             });
         }));
@@ -238,7 +231,6 @@ impl RemoteSettingsPanel {
             && let Some(ref status) = next
         {
             self.inputs_hydrated = true;
-
             let name = status.device_name.clone();
             let port = status.lan_port.to_string();
             let lan_wss = status.lan_wss_urls.join(", ");
@@ -249,19 +241,14 @@ impl RemoteSettingsPanel {
 
             self.device_name_input
                 .update(cx, |input, cx| input.set_value(&name, cx));
-
             self.lan_port_input
                 .update(cx, |input, cx| input.set_value(&port, cx));
-
             self.lan_wss_input
                 .update(cx, |input, cx| input.set_value(&lan_wss, cx));
-
             self.web_app_url_input
                 .update(cx, |input, cx| input.set_value(&web_app_url, cx));
-
             self.relay_url_input
                 .update(cx, |input, cx| input.set_value(&relay_url, cx));
-
             self.relay_fallback_url_input
                 .update(cx, |input, cx| input.set_value(&relay_fallback_url, cx));
 
@@ -287,9 +274,7 @@ impl RemoteSettingsPanel {
 
         self.busy = true;
         self.status_task = None;
-
         cx.notify();
-
         let bridge = self.store.read(cx).runtime().clone();
         let entity = cx.entity().downgrade();
 
@@ -327,15 +312,12 @@ impl RemoteSettingsPanel {
         cx: &mut Context<Self>,
     ) {
         let mut patch = RemoteHostConfigPatch::default();
-
         configure(&mut patch);
-
         self.apply_patch(patch, cx);
     }
 
     fn save_device_name(&mut self, cx: &mut Context<Self>) {
         let name = self.device_name_input.read(cx).text().trim().to_string();
-
         if !name.is_empty() {
             self.patch_remote(|p| p.device_name = Some(name), cx);
         }
@@ -343,13 +325,10 @@ impl RemoteSettingsPanel {
 
     fn save_lan_port(&mut self, cx: &mut Context<Self>) {
         let raw = self.lan_port_input.read(cx).text().trim().to_string();
-
         let Ok(port) = raw.parse::<u16>() else {
             self.overlays.toast_err("Invalid port (1–65535)", None, cx);
-
             return;
         };
-
         self.patch_remote(|p| p.lan_port = Some(port), cx);
     }
 
@@ -363,13 +342,11 @@ impl RemoteSettingsPanel {
             .filter(|entry| !entry.is_empty())
             .map(ToString::to_string)
             .collect();
-
         self.patch_remote(|p| p.lan_wss_urls = Some(urls), cx);
     }
 
     fn save_web_app_url(&mut self, cx: &mut Context<Self>) {
         let raw = self.web_app_url_input.read(cx).text().trim().to_string();
-
         self.patch_remote(
             |p| p.web_app_url = FieldPatch::from_option((!raw.is_empty()).then_some(raw)),
             cx,
@@ -391,7 +368,6 @@ impl RemoteSettingsPanel {
         self.patch_remote(
             |p| {
                 p.relay_url = FieldPatch::from_option((!url.is_empty()).then_some(url));
-
                 p.relay_fallback_url =
                     FieldPatch::from_option((!fallback_url.is_empty()).then_some(fallback_url));
 
@@ -410,7 +386,6 @@ impl RemoteSettingsPanel {
 
         cx.spawn(async move |this, cx| {
             let res = task.await;
-
             let _ = this.update(cx, |this, cx| match res {
                 Ok(_) => this.refresh_status(cx),
                 Err(err) => this.overlays.toast_err(err, None, cx),
@@ -424,7 +399,6 @@ impl RemoteSettingsPanel {
 
         cx.spawn(async move |this, cx| {
             cancel_fut.await;
-
             let _ = this.update(cx, |this, cx| {
                 this.refresh_status(cx);
             });
@@ -441,7 +415,6 @@ impl RemoteSettingsPanel {
 
         cx.spawn(async move |this, cx| {
             let res = revoke_fut.await;
-
             let _ = this.update(cx, |this, cx| match res {
                 Ok(_) => this.refresh_status(cx),
                 Err(err) => this.overlays.toast_err(err, None, cx),
@@ -510,7 +483,6 @@ impl RemoteSettingsPanel {
     pub(crate) fn set_status_for_test(&mut self, status: RemoteHostStatus, cx: &mut Context<Self>) {
         self.status_task = None;
         self.status = Some(status);
-
         cx.notify();
     }
 }
@@ -576,11 +548,9 @@ impl Render for RemoteSettingsPanel {
                 .child(tr!(cx, "settings.remote_lan_none"))
         } else {
             let mut row = div().flex().flex_wrap().gap(px(6.0));
-
             for addr in &status.lan_addresses {
                 row = row.child(Badge::new(addr.clone()).tone(UiTone::Ok));
             }
-
             row
         };
 
@@ -656,7 +626,6 @@ impl Render for RemoteSettingsPanel {
             }
             RemoteRelayStatus::Error => (tr!(cx, "settings.remote_relay_error"), UiTone::Danger),
         };
-
         let (relay_label, relay_tone) = relay_badge(status.relay.status);
         let (fallback_label, fallback_tone) = relay_badge(status.relay.fallback_status);
 
@@ -840,7 +809,6 @@ impl Render for RemoteSettingsPanel {
                                         |this, _event, _window, cx| {
                                             if this.show_web_qr {
                                                 this.show_web_qr = false;
-
                                                 cx.notify();
                                             }
                                         },
@@ -858,7 +826,6 @@ impl Render for RemoteSettingsPanel {
                                             cx.listener(|this, _event, _window, cx| {
                                                 if !this.show_web_qr {
                                                     this.show_web_qr = true;
-
                                                     cx.notify();
                                                 }
                                             }),
@@ -1117,7 +1084,6 @@ fn render_qr_code(matrix: Option<CachedQrMatrix>, side: Pixels) -> impl IntoElem
                         while x < width {
                             if colors[y * width + x] != Color::Dark {
                                 x += 1;
-
                                 continue;
                             }
 
@@ -1138,7 +1104,6 @@ fn render_qr_code(matrix: Option<CachedQrMatrix>, side: Pixels) -> impl IntoElem
                                 ),
                                 size(px(run_len * module_px + 0.35), px(module_px + 0.35)),
                             );
-
                             window.paint_quad(fill(quad_bounds, dark));
                         }
                     }
@@ -1178,36 +1143,27 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         init_test_app(cx);
-
         let dir = TempDir::new().expect("temp dir");
         let runtime = AppRuntime::open_in_memory(dir.path()).expect("in-memory runtime");
         let (view, visual_cx) = mount_main_view(runtime.clone(), cx);
-
         wait_for_runtime(&runtime, visual_cx).await;
 
         let (overlays, dialog) = view.read_with(visual_cx, |v, _| {
             (v.overlays().clone(), v.settings_dialog().clone())
         });
-
         overlays.update(visual_cx, |o, cx| o.open_settings(cx));
-
         let panel = dialog.update(visual_cx, |d, cx| {
             d.set_section_for_test(SettingsSection::Remote, cx);
-
             d.remote_panel_for_test().clone()
         });
 
         panel.update(visual_cx, |panel, cx| {
             panel.refresh_status(cx);
-
             assert!(panel.status_task.is_some());
-
             panel
                 .device_name_input
                 .update(cx, |i, cx| i.set_value("  Test host  ", cx));
-
             panel.save_device_name(cx);
-
             assert!(panel.busy && panel.status_task.is_none());
         });
 
@@ -1217,12 +1173,10 @@ mod tests {
             assert_eq!(panel.status.as_ref().unwrap().device_name, "Test host");
             assert_eq!(panel.device_name_input.read(cx).text(), "Test host");
             assert!(panel.status_task.is_none());
-
             panel.refresh_status(cx);
         });
 
         overlays.update(visual_cx, |o, cx| o.dismiss_dialogs(cx));
-
         panel.read_with(visual_cx, |panel, _| {
             assert!(panel.poll_task.is_none() && panel.status_task.is_none());
         });
@@ -1231,29 +1185,22 @@ mod tests {
     #[test]
     fn qr_matrix_cache_reuses_rc_for_same_payload_and_recomputes_on_change() {
         let mut cache = super::QrMatrixCache::default();
-
         let first = cache
             .get_or_encode("niumadev://pair?token=abc")
             .expect("valid QR payload");
-
         let second = cache
             .get_or_encode("niumadev://pair?token=abc")
             .expect("cached QR payload");
-
         assert!(Rc::ptr_eq(&first, &second));
 
         let third = cache
             .get_or_encode("https://example.com/pair?token=xyz")
             .expect("updated QR payload");
-
         assert!(!Rc::ptr_eq(&first, &third));
-
         cache.clear();
-
         let fourth = cache
             .get_or_encode("https://example.com/pair?token=xyz")
             .expect("recomputed after clear");
-
         assert!(!Rc::ptr_eq(&third, &fourth));
     }
 }

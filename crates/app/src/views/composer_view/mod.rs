@@ -199,7 +199,6 @@ impl ComposerSessionState {
 
     pub fn with_chat_id(mut self, chat_id: ChatId) -> Self {
         self.chat_id = Some(chat_id);
-
         self
     }
 
@@ -395,9 +394,7 @@ impl ComposerView {
 
         let prompt_cards = cx.new(|cx| {
             let mut panel = PromptCardsPanel::new(PromptCardsPanelStyle::Composer, cx);
-
             panel.set_image_loader(bridge.image_byte_loader(cx));
-
             panel
         });
 
@@ -456,9 +453,7 @@ impl ComposerView {
                         this.refresh_completion_trigger(cx);
                         this.report_height_if_changed(cx);
                         this.schedule_draft_persist(cx);
-
                         let has_text = !text.trim().is_empty();
-
                         let is_client_command =
                             parse_client_command(text.as_ref(), this.client_command_capabilities())
                                 .is_some();
@@ -468,7 +463,6 @@ impl ComposerView {
                         {
                             this.last_input_has_text = has_text;
                             this.last_input_is_client_command = is_client_command;
-
                             cx.notify();
                         }
                     }
@@ -536,13 +530,11 @@ impl ComposerView {
             }
 
             this.last_settings_revision = settings_rev;
-
             let next = s.composer_prefs_slice();
 
             if this.prefs != next {
                 let shortcut_changed = this.prefs.send_shortcut != next.send_shortcut;
                 let providers_changed = this.prefs.providers_revision != next.providers_revision;
-
                 let merge_skills_changed = this.prefs.merge_provider_skills_in_slash
                     != next.merge_provider_skills_in_slash;
 
@@ -555,7 +547,6 @@ impl ComposerView {
                 if shortcut_changed {
                     let mapped = map_submit_shortcut(this.prefs.send_shortcut);
                     let ph = composer_placeholder(this.prefs.send_shortcut, cx);
-
                     this.input.update(cx, |input, cx| {
                         input.set_submit_shortcut(mapped, cx);
                         input.set_placeholder(ph, cx);
@@ -584,11 +575,9 @@ impl ComposerView {
 
         let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
             let ph = composer_placeholder(this.prefs.send_shortcut, cx);
-
             this.input.update(cx, |input, cx| {
                 input.set_placeholder(ph, cx);
             });
-
             cx.notify();
         });
 
@@ -610,7 +599,6 @@ impl ComposerView {
         );
 
         let context_usage = cx.new(ContextUsagePopover::new);
-
         cx.on_release(|this, cx| {
             this.flush_pending_draft(cx);
         })
@@ -677,13 +665,11 @@ impl ComposerView {
     pub fn desired_height(&self, cx: &App) -> Pixels {
         let (question_collapsed, question_body_height_px) = {
             let panel = self.prompt_cards.read(cx);
-
             (panel.question_collapsed(), panel.question_body_height_px())
         };
 
         let (show_all_queued, expanded_queued_ids) = {
             let panel = self.queued_panel.read(cx);
-
             (panel.show_all(), panel.expanded_ids())
         };
 
@@ -705,10 +691,8 @@ impl ComposerView {
 
     fn report_height_if_changed(&mut self, cx: &mut Context<Self>) {
         let next = self.desired_height(cx);
-
         if (f32::from(self.last_reported_height) - f32::from(next)).abs() > 0.5 {
             self.last_reported_height = next;
-
             cx.emit(ComposerEvent::HeightChanged(next));
         }
     }
@@ -735,7 +719,6 @@ impl ComposerView {
     ) {
         if let Some(item_id) = self.editing_queued_id.take() {
             self.stashed_draft = None;
-
             cx.emit(ComposerEvent::SetQueuedPromptEditing {
                 chat_id: self.session.chat_id.clone(),
                 item_id,
@@ -764,19 +747,14 @@ impl ComposerView {
         cx: &mut Context<Self>,
     ) {
         self.bump_draft_generation();
-
         let prev_suppress = self.suppress_draft_persist;
-
         self.suppress_draft_persist = true;
-
         self.input.update(cx, |input, cx| {
             input.set_text_and_emit(text, window, cx);
         });
-
         self.suppress_draft_persist = prev_suppress;
 
         self.references = references.to_vec();
-
         self.attachments.clear();
 
         for blob_ref in attachments {
@@ -791,7 +769,6 @@ impl ComposerView {
         self.sync_input_flags(cx);
         self.refresh_completion_trigger(cx);
         self.report_height_if_changed(cx);
-
         cx.notify();
     }
 
@@ -820,7 +797,6 @@ impl ComposerView {
                         if let Some(stored) = blobs.get(&blob_ref.blob_id) {
                             let format = image_format_from_media_type(&blob_ref.media_type)
                                 .unwrap_or(ImageFormat::Png);
-
                             loaded.push((
                                 blob_ref.blob_id,
                                 Arc::new(Image::from_bytes(format, stored.bytes)),
@@ -858,10 +834,8 @@ impl ComposerView {
 
                 if !missing.is_empty() {
                     let before = this.attachments.len();
-
                     this.attachments
                         .retain(|attachment| !missing.contains(&attachment.blob.blob_id));
-
                     pruned = this.attachments.len() != before;
                 }
 
@@ -869,7 +843,6 @@ impl ComposerView {
                     this.report_height_if_changed(cx);
                     this.persist_active_draft_now(cx);
                 }
-
                 if updated || pruned {
                     cx.notify();
                 }
@@ -900,9 +873,7 @@ impl ComposerView {
 
     fn sync_input_flags(&mut self, cx: &App) {
         let text = self.input.read(cx).text();
-
         self.last_input_has_text = !text.trim().is_empty();
-
         self.last_input_is_client_command =
             parse_client_command(text, self.client_command_capabilities()).is_some();
     }
@@ -922,16 +893,13 @@ impl ComposerView {
             && self.references.is_empty()
         {
             self.flush_pending_draft(cx);
-
             return;
         }
 
         self.draft_save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DRAFT_SAVE_DEBOUNCE).await;
-
             let _ = this.update(cx, |this, cx| {
                 this.draft_save_task = None;
-
                 this.flush_pending_draft(cx);
             });
         }));
@@ -946,7 +914,6 @@ impl ComposerView {
         }
 
         self.draft_dirty = true;
-
         self.flush_pending_draft(cx);
     }
 
@@ -965,7 +932,6 @@ impl ComposerView {
         };
 
         let stored = self.capture_stored_draft(cx);
-
         self.store.update(cx, |store, _| {
             store.save_chat_draft(&chat_id, stored);
         });
@@ -973,12 +939,9 @@ impl ComposerView {
 
     fn restore_persisted_draft(&mut self, draft: &StoredComposerDraft, cx: &mut Context<Self>) {
         let prev_suppress = self.suppress_draft_persist;
-
         self.suppress_draft_persist = true;
         self.draft_dirty = false;
-
         self.load_draft_content(&draft.text, &draft.attachments, &draft.references, None, cx);
-
         self.suppress_draft_persist = prev_suppress;
     }
 
@@ -989,28 +952,22 @@ impl ComposerView {
         cx: &mut Context<Self>,
     ) {
         self.bump_draft_generation();
-
         self.suppress_next_completion_refresh = false;
-
         self.input.update(cx, |input, cx| {
             input.restore_snapshot(draft.input, window, cx);
         });
-
         self.attachments = draft.attachments;
         self.references = draft.references;
-
         self.load_missing_attachment_previews(cx);
         self.sync_input_flags(cx);
     }
 
     fn restore_stashed_draft(&mut self, window: Option<&Window>, cx: &mut Context<Self>) {
         let draft = self.stashed_draft.take().unwrap_or_default();
-
         self.apply_draft(draft, window, cx);
         self.dismiss_completion(cx);
         self.refresh_completion_trigger(cx);
         self.report_height_if_changed(cx);
-
         cx.notify();
     }
 
@@ -1029,10 +986,8 @@ impl ComposerView {
         else {
             return;
         };
-
         if self.editing_queued_id.as_deref() == Some(item_id.as_str()) {
             window.focus(&self.input.focus_handle(cx), cx);
-
             return;
         }
 
@@ -1044,12 +999,10 @@ impl ComposerView {
             // Persist the real unsent draft before stashing so quitting while editing a queued
             // prompt never loses the user's draft or overwrites it with the queued item.
             self.flush_pending_draft(cx);
-
             self.stashed_draft = Some(self.capture_draft(cx));
         }
 
         let previous_id = self.editing_queued_id.replace(item_id.clone());
-
         self.sync_history_navigation_capture(cx);
         self.sync_queued_panel(cx);
 
@@ -1068,7 +1021,6 @@ impl ComposerView {
         }
 
         let refs = item.references.unwrap_or_default();
-
         self.load_draft_content(&item.text, &item.attachments, &refs, Some(window), cx);
 
         window.focus(&self.input.focus_handle(cx), cx);
@@ -1113,9 +1065,7 @@ impl ComposerView {
             .collect();
 
         let references = self.references.clone();
-
         self.editing_queued_id = None;
-
         self.sync_history_navigation_capture(cx);
         self.sync_queued_panel(cx);
 
@@ -1142,12 +1092,10 @@ impl ComposerView {
         self.input.update(cx, |input, cx| {
             input.set_text(text, window, cx);
         });
-
         self.sync_input_flags(cx);
         self.refresh_completion_trigger(cx);
         self.report_height_if_changed(cx);
         self.schedule_draft_persist(cx);
-
         cx.notify();
     }
 
@@ -1185,13 +1133,10 @@ impl ComposerView {
     ) {
         if !self.images_supported() {
             self.emit_images_unsupported(cx);
-
             return;
         }
-
         if self.attachments.len() + self.pending_image_slots >= MAX_ATTACHMENTS_PER_MESSAGE {
             self.emit_attachment_limit(cx);
-
             return;
         }
 
@@ -1237,29 +1182,21 @@ impl ComposerView {
 
     pub fn clear_draft(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.bump_draft_generation();
-
         self.draft_save_task = None;
         self.draft_dirty = false;
 
         self.suppress_next_completion_refresh = false;
-
         self.prompt_history.on_user_edit();
-
         let prev_suppress = self.suppress_draft_persist;
-
         self.suppress_draft_persist = true;
-
         self.input.update(cx, |input, cx| {
             input.clear(window, cx);
         });
-
         self.suppress_draft_persist = prev_suppress;
-
         self.sync_history_navigation_capture(cx);
 
         self.attachments.clear();
         self.references.clear();
-
         self.last_input_has_text = false;
         self.last_input_is_client_command = false;
 
@@ -1273,7 +1210,6 @@ impl ComposerView {
 
         self.dismiss_completion(cx);
         self.report_height_if_changed(cx);
-
         cx.notify();
     }
 
@@ -1299,7 +1235,6 @@ impl ComposerView {
         }
 
         self.report_height_if_changed(cx);
-
         cx.notify();
 
         true
@@ -1340,7 +1275,6 @@ impl ComposerView {
         }
 
         self.report_height_if_changed(cx);
-
         cx.notify();
 
         true
@@ -1361,7 +1295,6 @@ impl ComposerView {
             if let Some(window) = window {
                 window.focus(&self.input.focus_handle(cx), cx);
             }
-
             return false;
         }
 
@@ -1373,7 +1306,6 @@ impl ComposerView {
 
         self.report_height_if_changed(cx);
         self.persist_active_draft_now(cx);
-
         cx.notify();
 
         true
@@ -1454,7 +1386,6 @@ impl ComposerView {
     pub fn retain_drafts(&mut self, open_chat_ids: &HashSet<ChatId>) {
         self.drafts_by_chat
             .retain(|chat_id, _| open_chat_ids.contains(chat_id));
-
         self.history_by_chat
             .retain(|chat_id, _| open_chat_ids.contains(chat_id));
     }
@@ -1476,11 +1407,8 @@ impl ComposerView {
         if self.session.models_refreshing == refreshing {
             return;
         }
-
         self.session.models_refreshing = refreshing;
-
         self.sync_model_picker(cx);
-
         cx.notify();
     }
 
@@ -1495,11 +1423,9 @@ impl ComposerView {
                 self.session.usage = next.usage;
                 self.session.context_composition = next.context_composition;
                 self.session.session_stats = next.session_stats;
-
                 let usage = self.session.usage;
                 let composition = self.session.context_composition.clone();
                 let session_stats = self.session.session_stats;
-
                 self.context_usage.update(cx, |popover, cx| {
                     popover.sync(usage, composition, session_stats, false, cx);
                 });
@@ -1519,12 +1445,10 @@ impl ComposerView {
 
             let config_changed = self.session.config_options != next.config_options
                 || self.session.models_refreshing != next.models_refreshing;
-
             self.session = next;
 
             if chat_changed {
                 self.draft_save_task = None;
-
                 self.queued_panel.update(cx, |panel, cx| {
                     panel.reset_for_chat_switch(cx);
                 });
@@ -1533,7 +1457,6 @@ impl ComposerView {
                 // prompt or browsing input history never overwrites the tab's unsent draft.
                 if let Some(item_id) = self.editing_queued_id.take() {
                     let restored = self.stashed_draft.take().unwrap_or_default();
-
                     self.apply_draft(restored, None, cx);
 
                     cx.emit(ComposerEvent::SetQueuedPromptEditing {
@@ -1593,7 +1516,6 @@ impl ComposerView {
                     .any(|item| item.id == editing_id)
             {
                 self.editing_queued_id = None;
-
                 self.restore_stashed_draft(None, cx);
                 self.sync_history_navigation_capture(cx);
             }
@@ -1614,18 +1536,15 @@ impl ComposerView {
             }
 
             self.sync_prompt_cards(cx);
-
             let usage = self.session.usage;
             let composition = self.session.context_composition.clone();
             let session_stats = self.session.session_stats;
-
             self.context_usage.update(cx, |popover, cx| {
                 popover.sync(usage, composition, session_stats, chat_changed, cx);
             });
 
             if self.session.plan.is_empty() || !self.session.plan_docked {
                 self.plan_disclosure.clear();
-
                 self.plan_steps_height_px = 0.0;
             }
 
@@ -1642,7 +1561,6 @@ impl ComposerView {
 
             self.sync_cache_expiry_timer(cx);
             self.report_height_if_changed(cx);
-
             cx.notify();
         }
     }
@@ -1653,13 +1571,11 @@ impl ComposerView {
 
             if !docked {
                 self.plan_disclosure.clear();
-
                 self.plan_steps_height_px = 0.0;
             }
 
             self.sync_cache_expiry_timer(cx);
             self.report_height_if_changed(cx);
-
             cx.notify();
         }
     }
@@ -1668,7 +1584,6 @@ impl ComposerView {
         let permissions = self.session.pending_permissions.clone();
         let questions = self.session.pending_questions.clone();
         let urls = self.session.pending_url_elicitations.clone();
-
         self.prompt_cards.update(cx, |panel, cx| {
             panel.sync(permissions, questions, urls, cx);
         });
@@ -1683,7 +1598,6 @@ impl ComposerView {
         cx: &mut Context<Self>,
     ) -> bool {
         let host_input_focused = self.input.focus_handle(cx).is_focused(window);
-
         self.prompt_cards.update(cx, |panel, cx| {
             panel.handle_question_key_down(event, host_input_focused, window, cx)
         })
@@ -1721,7 +1635,6 @@ impl ComposerView {
             |this| &mut this.plan_disclosure,
             |this, _key, cx| {
                 this.plan_steps_height_px = 0.0;
-
                 this.report_height_if_changed(cx);
             },
             cx,
@@ -1735,16 +1648,13 @@ impl ComposerView {
         }
 
         self.report_height_if_changed(cx);
-
         cx.notify();
     }
 
     fn update_plan_steps_height(&mut self, height: Pixels, cx: &mut Context<Self>) {
         let next = f32::from(height).max(0.0);
-
         if (self.plan_steps_height_px - next).abs() > 0.5 {
             self.plan_steps_height_px = next;
-
             self.report_height_if_changed(cx);
         }
     }
@@ -1754,10 +1664,8 @@ impl ComposerView {
 
         if self.editing_queued_id.is_some() {
             self.save_edit_queued_prompt(&text, Some(window), cx);
-
             return;
         }
-
         if self.handle_submit_text_with_steer(&text, Some(window), None, cx) {
             self.clear_draft(window, cx);
         }
@@ -1772,19 +1680,15 @@ impl ComposerView {
     ) -> bool {
         if self.editing_queued_id.is_some() {
             self.save_edit_queued_prompt(raw, window, cx);
-
             return false;
         }
 
         if let Some(command) = parse_client_command(raw, self.client_command_capabilities()) {
             self.dismiss_completion(cx);
-
             if let Some(window) = window {
                 self.clear_draft(window, cx);
             }
-
             cx.emit(ComposerEvent::ExecuteClientCommand(command));
-
             return false;
         }
 
@@ -1805,9 +1709,7 @@ impl ComposerView {
             .collect();
 
         let references = self.references.clone();
-
         self.dismiss_completion(cx);
-
         let check_now = now_ms();
 
         if !self.is_running()
@@ -1816,7 +1718,6 @@ impl ComposerView {
             && live_check.expired
         {
             self.cache_clock_ms = check_now;
-
             self.report_height_if_changed(cx);
             self.sync_cache_expiry_timer(cx);
 
@@ -1849,16 +1750,13 @@ impl ComposerView {
     fn handle_alternate_submit(&mut self, raw: &str, window: &Window, cx: &mut Context<Self>) {
         if self.editing_queued_id.is_some() {
             self.save_edit_queued_prompt(raw, Some(window), cx);
-
             return;
         }
 
         if let Some(command) = parse_client_command(raw, self.client_command_capabilities()) {
             self.dismiss_completion(cx);
             self.clear_draft(window, cx);
-
             cx.emit(ComposerEvent::ExecuteClientCommand(command));
-
             return;
         }
 
@@ -1868,7 +1766,6 @@ impl ComposerView {
         if self.is_running() {
             if has_content {
                 let opposite_steer = self.prefs.busy_submit_behavior != BusySubmitBehavior::Steer;
-
                 self.handle_submit_text_with_steer(raw, Some(window), Some(opposite_steer), cx);
             } else if self.session.phase != ChatPhase::Cancelling
                 && let Some(first) = self
@@ -1882,7 +1779,6 @@ impl ComposerView {
 
             return;
         }
-
         if has_content {
             self.handle_submit_text_with_steer(raw, Some(window), None, cx);
         }
@@ -1901,7 +1797,6 @@ impl ComposerView {
         {
             return false;
         }
-
         let Some(last_id) = self
             .session
             .queued_prompts
@@ -1924,7 +1819,6 @@ impl ComposerView {
         let editing_id = self.editing_queued_id.clone();
         let running = self.is_running();
         let cancelling = self.session.phase == ChatPhase::Cancelling;
-
         self.queued_panel.update(cx, |panel, cx| {
             panel.sync(items, paused_reason, editing_id, running, cancelling, cx);
         });
@@ -1943,7 +1837,6 @@ impl ComposerView {
         let model = partitioned.model.cloned();
         let extras: Vec<ChatConfigOption> = partitioned.extras.into_iter().cloned().collect();
         let refreshing = self.session.models_refreshing;
-
         self.model_picker.update(cx, |picker, cx| {
             picker.sync(model, extras, refreshing, cx);
         });
@@ -1978,7 +1871,6 @@ impl ComposerView {
             self.model_picker.update(cx, |picker, cx| {
                 picker.close(None, cx);
             });
-
             self.dropdown.open(target, cx);
         } else if self
             .dropdown
@@ -1996,19 +1888,14 @@ impl ComposerView {
     ) -> bool {
         if self.completion.is_some() {
             self.dismiss_completion(cx);
-
             return true;
         }
-
         if self.dropdown.is_open() || self.model_picker.read(cx).is_open() {
             self.close_dropdown(window, cx);
-
             return true;
         }
-
         if self.editing_queued_id.is_some() {
             self.cancel_edit_queued_prompt(window.as_deref(), cx);
-
             return true;
         }
 
@@ -2019,7 +1906,6 @@ impl ComposerView {
         if !self.model_picker.read(cx).is_visible() {
             return false;
         }
-
         if self.completion.is_some() {
             self.dismiss_completion(cx);
         }
@@ -2056,20 +1942,15 @@ impl ComposerView {
 impl Render for ComposerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_count.set(self.render_count.get() + 1);
-
         let host_input_empty = self.input.read(cx).is_empty();
         let host_input_focus = self.input.focus_handle(cx);
-
         self.prompt_cards.update(cx, |panel, cx| {
             panel.apply_pending_focus(host_input_empty, Some(&host_input_focus), window, cx);
         });
-
         let theme = cx.theme();
         let is_focused = self.input.focus_handle(cx).is_focused(window);
         let has_text = !self.input.read(cx).text().trim().is_empty();
-
         self.last_input_has_text = has_text;
-
         let has_content = has_text || !self.attachments.is_empty() || !self.references.is_empty();
         let running = self.is_running();
 
@@ -2143,7 +2024,6 @@ impl Render for ComposerView {
         if self.model_picker.read(cx).is_visible() {
             right_toolbar = right_toolbar.child(self.model_picker.clone());
         }
-
         if self.context_usage.read(cx).is_visible() {
             right_toolbar = right_toolbar.child(self.context_usage.clone());
         }
@@ -2202,7 +2082,6 @@ impl Render for ComposerView {
                 self.client_command_capabilities(),
             )
             .is_some();
-
             self.last_input_is_client_command = is_client_command;
 
             let (tip, action_icon) = if is_editing_queued {
@@ -2259,7 +2138,6 @@ impl Render for ComposerView {
         };
 
         right_toolbar = right_toolbar.child(action_btn);
-
         let drop_border = theme.accent;
         let drop_bg = theme.accent_soft;
 
@@ -2315,7 +2193,6 @@ impl Render for ComposerView {
         if let Some(max_w) = self.prefs.chat_width.max_width_px() {
             column = column.max_w(px(max_w as f32));
         }
-
         if !self.prompt_cards.read(cx).is_empty() {
             column = column.child(self.prompt_cards.clone());
         }
@@ -2331,7 +2208,6 @@ impl Render for ComposerView {
                 self.plan_disclosure.initial_open(&plan_key),
                 {
                     let entity = cx.entity().clone();
-
                     Rc::new(move |_window, cx| {
                         entity.update(cx, |this, cx| {
                             this.toggle_plan_expanded(cx);
@@ -2343,7 +2219,6 @@ impl Render for ComposerView {
 
                     Rc::new(move |height, _window, cx| {
                         let weak = weak_self.clone();
-
                         cx.defer(move |cx| {
                             let _ = weak.update(cx, |this, cx| {
                                 this.update_plan_steps_height(height, cx);
@@ -2374,7 +2249,6 @@ impl Render for ComposerView {
 
             let on_open_settings = self.session.provider_id.clone().map(|provider_id| {
                 let entity_settings = cx.entity().clone();
-
                 Rc::new(move |_window: &mut Window, cx: &mut App| {
                     entity_settings.update(cx, |_this, cx| {
                         cx.emit(ComposerEvent::OpenProviderSettings(provider_id.clone()));
@@ -2395,7 +2269,6 @@ impl Render for ComposerView {
                     });
                 }),
             };
-
             column = column.child(render_auth_required_card(&card_model, handlers, cx));
         }
 
@@ -2422,7 +2295,6 @@ impl Render for ComposerView {
                             && popup.selected_index != idx
                         {
                             popup.selected_index = idx;
-
                             cx.notify();
                         }
                     });
@@ -2449,7 +2321,6 @@ impl Render for ComposerView {
                     if window.default_prevented() {
                         return;
                     }
-
                     window.prevent_default();
                     window.focus(&this.input.focus_handle(cx), cx);
                 }),

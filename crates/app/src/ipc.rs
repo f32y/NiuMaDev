@@ -46,14 +46,12 @@ pub fn enqueue_cli_action(action: CliAction) {
     }
 
     state.sender = None;
-
     state.pending.push(action);
 }
 
 /// Subscribes the root view to incoming CLI/IPC actions and drains any actions queued during boot.
 pub fn subscribe_cli_actions() -> UnboundedReceiver<CliAction> {
     let (sender, receiver) = unbounded_channel();
-
     let mut state = channel_slot().lock();
 
     for action in state.pending.drain(..) {
@@ -68,7 +66,6 @@ pub fn subscribe_cli_actions() -> UnboundedReceiver<CliAction> {
 /// Sends one action to the running primary instance over the platform IPC transport.
 pub fn forward_cli_action_to_primary(action: &CliAction) -> io::Result<()> {
     let line = format_action_url(action);
-
     ipc::send_ipc_line(&APP_SINGLE_INSTANCE_SPEC, &line)
 }
 
@@ -98,15 +95,10 @@ mod tests {
         let target = CliAction::Open {
             path: PathBuf::from("startup-workspace"),
         };
-
         enqueue_cli_action(target.clone());
-
         let mut rx = subscribe_cli_actions();
-
         assert_eq!(rx.try_recv().ok(), Some(target));
-
         enqueue_cli_action(CliAction::Activate);
-
         assert_eq!(rx.try_recv().ok(), Some(CliAction::Activate));
     }
 }

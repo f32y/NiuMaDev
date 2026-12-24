@@ -29,7 +29,6 @@ impl DeviceKey {
     pub fn generate() -> Result<Self, RemoteCoreError> {
         let params = NOISE_PATTERN_IK.parse()?;
         let pair = Builder::new(params).generate_keypair()?;
-
         Ok(Self {
             private: slice_to_key(&pair.private)?,
             public: slice_to_key(&pair.public)?,
@@ -51,17 +50,14 @@ impl DeviceKey {
 
         let private = slice_to_key(&bytes[..32])?;
         let public = slice_to_key(&bytes[32..64])?;
-
         Ok(Self { private, public })
     }
 
     /// Serializes both halves into a 64-byte `[private || public]` buffer for sealed storage.
     pub fn to_combined_bytes(&self) -> [u8; 64] {
         let mut combined = [0u8; 64];
-
         combined[..32].copy_from_slice(&self.private);
         combined[32..64].copy_from_slice(&self.public);
-
         combined
     }
 
@@ -93,7 +89,6 @@ impl fmt::Debug for DeviceKey {
 /// Derives the 16-character lowercase Crockford Base32 device ID from a 32-byte public key.
 pub fn derive_device_id(public: &[u8; 32]) -> DeviceId {
     let digest = Sha256::digest(public);
-
     DeviceId::from(encode_crockford_lower(&digest[..10]))
 }
 
@@ -105,7 +100,6 @@ pub fn decode_public_key_b64(encoded: &str) -> Result<[u8; 32], RemoteCoreError>
     let raw = STANDARD
         .decode(encoded.trim())
         .map_err(|_| RemoteCoreError::Malformed("invalid base64 public key"))?;
-
     slice_to_key(&raw)
 }
 
@@ -124,18 +118,13 @@ mod tests {
     fn generated_device_key_produces_valid_id_and_roundtrips() {
         let key = DeviceKey::generate().unwrap();
         let id = key.device_id();
-
         assert!(is_valid_remote_device_id(id.as_str()));
-
         let combined = key.to_combined_bytes();
         let restored = DeviceKey::from_combined_bytes(&combined).unwrap();
-
         assert_eq!(restored.public_bytes(), key.public_bytes());
         assert_eq!(restored.private_bytes(), key.private_bytes());
         assert_eq!(restored.device_id(), id);
-
         let b64 = key.public_key_b64();
-
         assert_eq!(decode_public_key_b64(&b64).unwrap(), *key.public_bytes());
     }
 }

@@ -67,7 +67,6 @@ where
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind loopback");
-
     let addr = listener.local_addr().expect("local addr");
     let handler = Arc::new(handler);
 
@@ -87,7 +86,6 @@ where
                         io,
                         service_fn(move |req| {
                             let resp = handler(req);
-
                             async move { Ok::<_, Infallible>(resp) }
                         }),
                     )
@@ -180,14 +178,11 @@ fn strict_thought_parser_never_fabricates_levels_from_booleans_or_names() {
             "thinking": { "supported": true }
         }
     });
-
     assert!(extract_strict_thought_options(boolean_only.as_object().unwrap()).is_none());
-
     let param_hint_only = json!({
         "id": "openai/o3-pro",
         "supported_parameters": ["reasoning", "reasoning_effort"]
     });
-
     assert!(extract_strict_thought_options(param_hint_only.as_object().unwrap()).is_none());
 
     let anthropic_efforts = json!({
@@ -202,10 +197,8 @@ fn strict_thought_parser_never_fabricates_levels_from_booleans_or_names() {
             }
         }
     });
-
     let parsed = extract_strict_thought_options(anthropic_efforts.as_object().unwrap())
         .expect("anthropic efforts");
-
     assert_eq!(
         thought_choice_values(Some(&parsed)),
         vec!["low", "medium", "high"]
@@ -220,10 +213,8 @@ fn strict_thought_parser_never_fabricates_levels_from_booleans_or_names() {
             { "reasoningEffort": "medium" }
         ]
     });
-
     let parsed_codex =
         extract_strict_thought_options(codex_efforts.as_object().unwrap()).expect("codex efforts");
-
     assert_eq!(
         thought_choice_values(Some(&parsed_codex)),
         vec!["low", "medium", "high"]
@@ -250,7 +241,6 @@ fn protocol_parsers_filter_non_chat_models_and_extract_metadata() {
             }
         ]
     });
-
     let openai_models = parse_openai_models_response(&openai_payload).expect("openai models");
 
     assert_eq!(openai_models.len(), 2);
@@ -280,7 +270,6 @@ fn protocol_parsers_filter_non_chat_models_and_extract_metadata() {
         ],
         "nextPageToken": "page-2"
     });
-
     let (gemini_models, next_token) =
         parse_gemini_models_page(&gemini_payload).expect("gemini page");
 
@@ -303,7 +292,6 @@ fn protocol_parsers_filter_non_chat_models_and_extract_metadata() {
         "has_more": true,
         "last_id": "claude-sonnet-4-6"
     });
-
     let (anthropic_models, cursor) =
         parse_anthropic_models_page(&anthropic_payload).expect("anthropic page");
 
@@ -327,7 +315,6 @@ fn protocol_parsers_filter_non_chat_models_and_extract_metadata() {
             }
         }
     });
-
     let cc_models = parse_cloud_code_models_response(&cloud_code_payload).expect("cloud code");
 
     assert_eq!(cc_models.len(), 1);
@@ -354,24 +341,19 @@ fn resolve_endpoint_target_defaults_protocol_by_driver_and_honors_override() {
 
     let env = EffectiveProviderEnv::default();
     let shell = BTreeMap::new();
-
     let target =
         resolve_endpoint_target(&claude, &env, Some("sk-ant-1"), &shell).expect("claude target");
-
     assert_eq!(target.protocol, ProviderApiProtocol::Anthropic);
     assert_eq!(
         target.auth,
         EndpointAuth::AnthropicKeyWithBearerFallback("sk-ant-1".to_string())
     );
-
     let mut claude_bedrock = claude.clone();
 
     let mut bedrock_env = EffectiveProviderEnv::default();
-
     bedrock_env
         .overrides
         .insert("CLAUDE_CODE_USE_BEDROCK".to_string(), "1".to_string());
-
     assert!(
         resolve_endpoint_target(&claude_bedrock, &bedrock_env, Some("sk-ant-1"), &shell).is_none()
     );
@@ -381,11 +363,9 @@ fn resolve_endpoint_target_defaults_protocol_by_driver_and_honors_override() {
         ProviderApiConfig::with_plaintext_key("https://proxy.example", "sk-ant-1")
             .with_protocol(Some(ProviderApiProtocol::OpenAi)),
     ));
-
     let override_target =
         resolve_endpoint_target(&claude_bedrock, &bedrock_env, Some("sk-ant-1"), &shell)
             .expect("override target");
-
     assert_eq!(override_target.protocol, ProviderApiProtocol::OpenAi);
     assert_eq!(
         override_target.auth,
@@ -403,10 +383,8 @@ fn resolve_endpoint_target_defaults_protocol_by_driver_and_honors_override() {
             ..Default::default()
         }),
     );
-
     let gemini_target =
         resolve_endpoint_target(&gemini_acp, &env, Some("gm-key"), &shell).expect("gemini target");
-
     assert_eq!(gemini_target.protocol, ProviderApiProtocol::Gemini);
 
     let agy = make_provider(
@@ -419,7 +397,6 @@ fn resolve_endpoint_target_defaults_protocol_by_driver_and_honors_override() {
             ..Default::default()
         }),
     );
-
     let agy_target = resolve_endpoint_target(&agy, &env, None, &shell).expect("agy target");
 
     assert_eq!(agy_target.protocol, ProviderApiProtocol::CloudCode);
@@ -441,18 +418,14 @@ fn resolve_endpoint_target_defaults_protocol_by_driver_and_honors_override() {
     });
 
     let mut dsh_env = EffectiveProviderEnv::default();
-
     dsh_env.overrides.insert(
         "DEEPSEEK_BASE_URL".to_string(),
         "https://ds-proxy.example/v1".to_string(),
     );
-
     dsh_env
         .overrides
         .insert("DEEPSEEK_API_KEY".to_string(), "sk-ds".to_string());
-
     let dsh_target = resolve_endpoint_target(&dsh, &dsh_env, None, &shell).expect("dsh target");
-
     assert_eq!(dsh_target.protocol, ProviderApiProtocol::OpenAi);
     assert_eq!(dsh_target.base_url, "https://ds-proxy.example/v1");
     assert_eq!(dsh_target.auth, EndpointAuth::Bearer("sk-ds".to_string()));
@@ -461,7 +434,6 @@ fn resolve_endpoint_target_defaults_protocol_by_driver_and_honors_override() {
         "codex",
         ProviderOptions::Codex(CodexProviderOptions::default()),
     );
-
     assert!(resolve_endpoint_target(&codex_no_endpoint, &env, None, &shell).is_none());
 }
 
@@ -472,7 +444,6 @@ async fn anthropic_fetcher_paginates_and_retries_bearer_on_401() {
 
     let (base_url, server_task) = spawn_mock_http_server(move |req| {
         calls_ref.fetch_add(1, Ordering::SeqCst);
-
         let uri = req.uri().to_string();
 
         let auth_hdr = req
@@ -522,7 +493,6 @@ async fn anthropic_fetcher_paginates_and_retries_bearer_on_401() {
         .expect("anthropic models");
 
     server_task.abort();
-
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     assert_eq!(models.len(), 2);
     assert_eq!(models[0].slug, "m1");
@@ -560,9 +530,7 @@ async fn openai_fetcher_falls_back_from_v1_models_to_models_and_classifies_404_a
     let models = fetch_models_from_endpoint(&target)
         .await
         .expect("fallback /models");
-
     server_task.abort();
-
     assert_eq!(models.len(), 1);
     assert_eq!(models[0].slug, "custom-llm");
 
@@ -584,7 +552,6 @@ async fn openai_fetcher_falls_back_from_v1_models_to_models_and_classifies_404_a
     let err = fetch_models_from_endpoint(&missing_target)
         .await
         .expect_err("404 unsupported");
-
     missing_task.abort();
 
     assert!(matches!(
@@ -648,9 +615,7 @@ async fn gemini_fetcher_sends_header_key_and_paginates() {
     let models = fetch_models_from_endpoint(&target)
         .await
         .expect("gemini models");
-
     server_task.abort();
-
     assert_eq!(models.len(), 2);
     assert_eq!(models[0].slug, "gemini-2.5-pro");
     assert_eq!(models[1].slug, "gemini-2.5-flash");
@@ -746,16 +711,12 @@ async fn runtime_refresh_uses_endpoint_falls_back_on_404_and_preserves_cache_acr
 
     let factory = fn_client_factory(move |_req| {
         cli_spawns_ref.fetch_add(1, Ordering::SeqCst);
-
         let (_tx, rx) = unbounded_channel();
-
         Ok((Arc::new(MockDiscoveryClient) as SharedAgentClient, rx))
     });
 
     let mut cfg = ChatRuntimeConfig::new(db, blobs, html);
-
     cfg.client_factory = Some(factory);
-
     let runtime = ChatRuntime::new(cfg);
 
     // 1. Custom endpoint returning 200 uses HTTP directly without spawning CLI.
@@ -798,7 +759,6 @@ async fn runtime_refresh_uses_endpoint_falls_back_on_404_and_preserves_cache_acr
         .expect("refresh endpoint");
 
     ok_server.abort();
-
     assert_eq!(ok_outcome.source, ModelDiscoverySource::CustomEndpoint);
     assert_eq!(ok_outcome.endpoint_error, None);
     assert_eq!(cli_spawns.load(Ordering::SeqCst), 0);
@@ -858,7 +818,6 @@ async fn runtime_refresh_uses_endpoint_falls_back_on_404_and_preserves_cache_acr
         .into_iter()
         .map(|m| m.slug)
         .collect();
-
     assert_eq!(cached_slugs, vec!["ep-model-1", "ep-model-2"]);
 
     // 2. Custom endpoint returning 404 falls back to CLI with warning and per-model probing.

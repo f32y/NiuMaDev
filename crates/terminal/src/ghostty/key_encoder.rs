@@ -202,16 +202,13 @@ impl Drop for KeyEncoder {
 impl KeyEncoder {
     pub fn new() -> VtResult<Self> {
         let mut encoder = ptr::null_mut();
-
         VtError::from_code(unsafe { ghostty_key_encoder_new(ptr::null(), &mut encoder) })?;
-
         let mut event = ptr::null_mut();
 
         if let Err(err) =
             VtError::from_code(unsafe { ghostty_key_event_new(ptr::null(), &mut event) })
         {
             unsafe { ghostty_key_encoder_free(encoder) };
-
             return Err(err);
         }
 
@@ -231,7 +228,6 @@ impl KeyEncoder {
             #[cfg(target_os = "macos")]
             {
                 let opt_alt = option_as_alt.to_vt();
-
                 ghostty_key_encoder_set(
                     self.encoder,
                     VtKeyEncoderOption::MACOS_OPTION_AS_ALT,
@@ -265,12 +261,9 @@ impl KeyEncoder {
             let _ = ghostty_key_event_set_action(self.event, vt_action);
             let _ = ghostty_key_event_set_key(self.event, input.key.to_vt());
             let _ = ghostty_key_event_set_mods(self.event, input.modifiers.bits());
-
             let _ =
                 ghostty_key_event_set_consumed_mods(self.event, input.consumed_modifiers.bits());
-
             let _ = ghostty_key_event_set_composing(self.event, input.composing);
-
             let _ = ghostty_key_event_set_unshifted_codepoint(
                 self.event,
                 input.unshifted_codepoint.map_or(0, u32::from),
@@ -321,7 +314,6 @@ impl KeyEncoder {
 
                 if rc2 == VtResultCode::SUCCESS && actual > 0 {
                     dynamic.truncate(actual);
-
                     Some(dynamic)
                 } else {
                     None

@@ -26,7 +26,6 @@ async fn wait_for_event(
     timeout(Duration::from_secs(5), async {
         loop {
             let event = rx.recv().await.expect("event stream closed unexpectedly");
-
             if predicate(&event) {
                 return event;
             }
@@ -47,9 +46,7 @@ fn ghostty_native_encoders_callbacks_and_paste_safety() {
 
     // XTVERSION query (CSI > q) replies with NiuMaDev 3.
     term.write_vt(b"\x1b[>q");
-
     let reply = String::from_utf8_lossy(&term.take_pty_writes()).into_owned();
-
     assert!(
         reply.contains("NiuMaDev 3"),
         "unexpected XTVERSION: {reply:?}"
@@ -64,7 +61,6 @@ fn ghostty_native_encoders_callbacks_and_paste_safety() {
          \x1b]52;c;{clip_b64}\x07\
          \x1b]9;4;1;65\x07\x07"
     );
-
     term.write_vt(seq.as_bytes());
 
     assert_eq!(term.take_title_change().as_deref(), Some("Build Tab"));
@@ -80,7 +76,6 @@ fn ghostty_native_encoders_callbacks_and_paste_safety() {
     let progress = term
         .take_progress_report()
         .expect("expected OSC 9;4 report");
-
     assert_eq!(progress.state, ProgressState::Set);
     assert_eq!(progress.progress, Some(65));
     assert_eq!(term.take_bell(), 1);
@@ -100,9 +95,7 @@ fn ghostty_native_encoders_callbacks_and_paste_safety() {
         term.encode_key(OptionAsAlt::False, &up_key).as_deref(),
         Some(b"\x1b[A".as_slice())
     );
-
     term.write_vt(b"\x1b[?1h");
-
     assert_eq!(
         term.encode_key(OptionAsAlt::False, &up_key).as_deref(),
         Some(b"\x1bOA".as_slice())
@@ -138,11 +131,8 @@ fn ghostty_native_encoders_callbacks_and_paste_safety() {
 
     // Multiline Send-to-Terminal formatting never appends trailing CR/LF.
     let formatted_plain = format_shell_command_for_input("echo a \\\n  b\necho c\n", false);
-
     assert_eq!(formatted_plain, b"echo a b; echo c");
-
     let formatted_bracketed = format_shell_command_for_input("echo a\necho b\n", true);
-
     assert_eq!(
         formatted_bracketed,
         b"\x1b[200~echo a\necho b\x1b[201~".to_vec()
@@ -157,7 +147,6 @@ fn ghostty_native_encoders_callbacks_and_paste_safety() {
 
     // Enabling bracketed paste mode 2004 allows multiline paste framed safely.
     term.write_vt(b"\x1b[?2004h");
-
     assert_eq!(
         term.paste("line1\nline2", true, false),
         PasteOutcome::Written
@@ -177,20 +166,17 @@ fn dual_axis_resize_reflow_trims_trailing_blanks_and_preserves_cursor_on_grow() 
     // Write lines padded with trailing spaces (simulating ConPTY / Zsh RPROMPT).
     for i in 0..20 {
         let line = format!("row-{i:02} content{}\r\n", " ".repeat(40));
-
         term.write_vt(line.as_bytes());
     }
 
     // Shrink both columns and rows simultaneously (exercises cols-first, rows-second split).
     term.resize(40, 12, 8, 16)
         .expect("simultaneous cols+rows shrink must not panic or fail");
-
     assert_eq!(term.cols(), 40);
     assert_eq!(term.rows(), 12);
 
     // No ghost blank rows should be produced from trimmed trailing whitespace.
     let text = term.format_text(None, false, true).unwrap();
-
     assert!(text.contains("row-19 content"));
     assert!(
         !text.lines().any(|line| line.is_empty()),
@@ -210,9 +196,7 @@ fn dual_axis_resize_reflow_trims_trailing_blanks_and_preserves_cursor_on_grow() 
     }
 
     let cursor_before = grow_term.active_cursor_row().unwrap();
-
     grow_term.resize(80, 20, 8, 16).unwrap();
-
     let cursor_after = grow_term.active_cursor_row().unwrap();
 
     #[cfg(windows)]
@@ -234,9 +218,7 @@ fn blockset_freeze_cross_thread_read_and_budget_eviction() {
         ..TerminalInitConfig::default()
     })
     .unwrap();
-
     let reader = term.block_reader();
-
     let mut handles = Vec::new();
 
     for block_idx in 0..8 {
@@ -267,10 +249,8 @@ fn blockset_freeze_cross_thread_read_and_budget_eviction() {
         let block_ref = reader_clone
             .acquire(newest)
             .expect("newest block must be acquirable from worker thread");
-
         let palette = reader_clone.palette();
         let row0 = block_ref.read_row(0, &palette).unwrap().unwrap();
-
         assert!(
             row0.plain_text(block_ref.cols())
                 .contains("block-7-line-000")
@@ -280,7 +260,6 @@ fn blockset_freeze_cross_thread_read_and_budget_eviction() {
     })
     .join()
     .unwrap();
-
     assert!(plain.contains("block-7-line-079"));
 
     // Evicted oldest handle returns None cleanly.
@@ -288,7 +267,6 @@ fn blockset_freeze_cross_thread_read_and_budget_eviction() {
 
     // Dropping terminal closes BlockReader cleanly.
     drop(term);
-
     assert!(reader.acquire(newest).is_none());
 }
 
@@ -327,9 +305,7 @@ async fn mock_session_dirty_row_reuse_cross_block_selection_and_search() {
          \x1b]133;D;7\x07\
          \x1b]133;A\x07$ \x1b]133;B\x07live-needle-three"
     );
-
     ctrl.push_output(stream.as_bytes());
-
     wait_for_event(&mut events, |event| {
         matches!(event, TerminalEvent::FrameReady)
     })
@@ -339,11 +315,9 @@ async fn mock_session_dirty_row_reuse_cross_block_selection_and_search() {
     let frame1 = timeout(Duration::from_secs(2), async {
         loop {
             let f = session.latest_frame();
-
             if f.plain_text().contains("live-needle-three") {
                 return f;
             }
-
             let _ = events.recv().await;
         }
     })
@@ -355,17 +329,14 @@ async fn mock_session_dirty_row_reuse_cross_block_selection_and_search() {
     // Dirty-row skip test: row 2 has neither cursor nor edits, so writing to row 5
     // must keep row 2's `Arc<SnapshotRow>` pointer identical across frames.
     let row2_before = Arc::clone(&frame1.rows_data[2]);
-
     ctrl.push_output(b"\x1b[6;1Hbottom-only-update");
 
     let frame2 = timeout(Duration::from_secs(2), async {
         loop {
             let f = session.latest_frame();
-
             if f.plain_text().contains("bottom-only-update") {
                 return f;
             }
-
             let _ = events.recv().await;
         }
     })
@@ -379,7 +350,6 @@ async fn mock_session_dirty_row_reuse_cross_block_selection_and_search() {
 
     // Verify 2 frozen command blocks with accurate metadata & exit codes.
     let store = session.block_snapshot();
-
     assert_eq!(store.entries().len(), 2);
     assert_eq!(
         store.entries()[0].meta.command.as_deref(),
@@ -431,9 +401,7 @@ async fn mock_session_dirty_row_reuse_cross_block_selection_and_search() {
         SelectionPoint::new(surface.frozen_line_count(), 59),
         SelectionMode::Char,
     );
-
     let selected = extract_selected_text(&surface, full_range);
-
     assert!(selected.contains("alpha-needle-one"));
     assert!(selected.contains("beta-needle-two"));
     assert!(selected.contains("live-needle-three"));
@@ -457,7 +425,6 @@ async fn mock_session_dirty_row_reuse_cross_block_selection_and_search() {
             if ctrl.written_input() == b"\r" {
                 return;
             }
-
             sleep(Duration::from_millis(10)).await;
         }
     })
@@ -466,12 +433,10 @@ async fn mock_session_dirty_row_reuse_cross_block_selection_and_search() {
 
     // Simulate child exit and verify Exited(code) event arrives.
     ctrl.exit(Some(0));
-
     let exited = wait_for_event(&mut events, |event| {
         matches!(event, TerminalEvent::Exited(_))
     })
     .await;
-
     assert!(matches!(exited, TerminalEvent::Exited(Some(0))));
     assert!(ctrl.is_closed());
 }
@@ -508,17 +473,14 @@ async fn block_mode_live_scrollback_window_reuses_rows_under_continuous_output()
     let frame1 = timeout(Duration::from_secs(3), async {
         loop {
             let f = session.latest_frame();
-
             if f.plain_text().contains("running-line-119") && f.live_scrollback_rows() >= 100 {
                 return f;
             }
-
             let _ = events.recv().await;
         }
     })
     .await
     .expect("live scrollback should populate during long-running output");
-
     let sb1 = &frame1.live_scrollback;
     let total_sb1 = frame1.live_scrollback_rows();
 
@@ -539,11 +501,9 @@ async fn block_mode_live_scrollback_window_reuses_rows_under_continuous_output()
     let frame2 = timeout(Duration::from_secs(3), async {
         loop {
             let f = session.latest_frame();
-
             if f.live_scrollback.start_row == 0 && f.live_scrollback.end_row() >= 40 {
                 return f;
             }
-
             let _ = events.recv().await;
         }
     })
@@ -567,7 +527,6 @@ async fn block_mode_live_scrollback_window_reuses_rows_under_continuous_output()
 
     // Search finds matches inside both the live scrollback window and the active viewport.
     let blocks = session.block_snapshot();
-
     let mut search = SearchCache::default();
 
     let hits = search.search(
@@ -579,7 +538,6 @@ async fn block_mode_live_scrollback_window_reuses_rows_under_continuous_output()
         session.block_reader(),
         &frame2,
     );
-
     assert_eq!(hits.len(), 1, "expected match in live scrollback: {hits:?}");
     assert!(matches!(
         hits[0].location,
@@ -611,7 +569,6 @@ async fn block_mode_live_scrollback_window_reuses_rows_under_continuous_output()
     // Stream additional output while scrolled up at 0..40: cached window rows should be reused
     // (same Arc pointer) and total_scrollback_rows should grow smoothly.
     let row0_before = Arc::clone(frame2.live_scrollback.row_arc(0).unwrap());
-
     let mut more = String::new();
 
     for i in 120..150 {
@@ -635,7 +592,6 @@ async fn block_mode_live_scrollback_window_reuses_rows_under_continuous_output()
     })
     .await
     .expect("continuous output should advance scrollback while scrolled up");
-
     assert_eq!(frame3.live_scrollback.start_row, 0);
     assert!(
         Arc::ptr_eq(&row0_before, frame3.live_scrollback.row_arc(0).unwrap()),
@@ -649,17 +605,14 @@ async fn block_mode_live_scrollback_window_reuses_rows_under_continuous_output()
         loop {
             let f = session.latest_frame();
             let b = session.block_snapshot();
-
             if b.entries().len() == 2 && f.live_scrollback_rows() == 0 {
                 return f;
             }
-
             let _ = events.recv().await;
         }
     })
     .await
     .expect("finishing command should freeze block and clear live scrollback");
-
     assert_eq!(frame4.live_scrollback_rows(), 0);
     assert!(frame4.live_scrollback.is_empty());
 
@@ -670,13 +623,11 @@ async fn block_mode_live_scrollback_window_reuses_rows_under_continuous_output()
             .block_reader()
             .acquire(frozen.entries()[1].handle)
             .expect("newly frozen block should be readable");
-
         block_ref.format_plain().unwrap()
     };
 
     assert!(frozen_plain.contains("running-line-000"));
     assert!(frozen_plain.contains("running-line-149"));
-
     session.shutdown_and_wait().await;
 }
 
@@ -686,17 +637,13 @@ async fn registry_spawn_token_prevents_stale_session_leak() {
     let id = TerminalId::from("term-race");
     let _token1 = registry.begin_spawn(&id);
     let token2 = registry.begin_spawn(&id);
-
     assert!(token2 > 1);
     assert_eq!(registry.active_count(), 0);
 
     let (pty, ctrl) = MockPty::pair();
-
     let (session, _events) =
         TerminalSession::from_pty(&Handle::current(), pty, SessionConfig::default()).unwrap();
-
     registry.insert_session(id.clone(), session);
-
     assert_eq!(registry.active_count(), 1);
     assert!(registry.remove_and_shutdown(&id));
     assert_eq!(registry.active_count(), 0);
@@ -742,7 +689,6 @@ async fn windows_conpty_passthrough_and_job_object_cleanup() {
         },
     )
     .expect("bundled ConPTY must load and spawn powershell.exe");
-
     assert!(session.uses_conpty());
 
     let mut saw_title = false;
@@ -766,7 +712,6 @@ async fn windows_conpty_passthrough_and_job_object_cleanup() {
                 }
                 TerminalEvent::Exited(code) => {
                     saw_exit = Some(code);
-
                     break;
                 }
                 _ => {}
@@ -829,7 +774,6 @@ async fn windows_conpty_passthrough_and_job_object_cleanup() {
             if tree.process_count().unwrap_or(0) >= 2 {
                 return;
             }
-
             sleep(Duration::from_millis(50)).await;
         }
     })
@@ -849,7 +793,6 @@ async fn windows_conpty_passthrough_and_job_object_cleanup() {
             if tree.process_count().unwrap_or(0) == 0 {
                 return;
             }
-
             sleep(Duration::from_millis(50)).await;
         }
     })
@@ -878,12 +821,10 @@ async fn output_coalesce_merges_fragmented_git_progress_and_restores_cursor_afte
     //    followed immediately by the rest of the line ending in `\r`.
     controller.push_output(b"C");
     controller.push_output(b"ounting objects:   1% (505/50431)\r");
-
     wait_for_event(&mut events, |event| {
         matches!(event, TerminalEvent::FrameReady)
     })
     .await;
-
     let coalesced = session.latest_frame();
 
     assert!(
@@ -905,9 +846,7 @@ async fn output_coalesce_merges_fragmented_git_progress_and_restores_cursor_afte
         matches!(event, TerminalEvent::FrameReady) && session.latest_frame().cursor.visible
     })
     .await;
-
     let restored = session.latest_frame();
-
     assert!(restored.cursor.visible);
     assert_eq!(restored.cursor.col, 0);
 
@@ -923,12 +862,10 @@ async fn output_coalesce_merges_fragmented_git_progress_and_restores_cursor_afte
     .expect("typed input should reach PTY");
 
     controller.push_output(b"a");
-
     wait_for_event(&mut events, |event| {
         matches!(event, TerminalEvent::FrameReady) && session.latest_frame().cursor.col == 1
     })
     .await;
-
     assert!(
         session.latest_frame().cursor.visible,
         "interactive typing echo should keep cursor visible"
@@ -957,14 +894,12 @@ async fn output_coalesce_merges_fragmented_git_progress_and_restores_cursor_afte
         session.latest_frame().cursor.visible,
         "OSC 133 prompt return should immediately keep cursor visible"
     );
-
     session.shutdown_and_wait().await;
 }
 
 #[tokio::test]
 async fn primary_screen_tui_controls_its_cursor_during_background_redraws() {
     let (pty, controller) = MockPty::pair();
-
     let (session, mut events) =
         TerminalSession::from_pty(&Handle::current(), pty, SessionConfig::default()).unwrap();
 
@@ -981,14 +916,11 @@ async fn primary_screen_tui_controls_its_cursor_during_background_redraws() {
         (b"\x1b[<uCounting objects: 1%\r", false),
     ] {
         controller.push_output(output);
-
         wait_for_event(&mut events, |event| {
             matches!(event, TerminalEvent::FrameReady)
         })
         .await;
-
         let frame = session.latest_frame();
-
         assert!(!frame.alt_screen);
         assert_eq!(frame.cursor.visible, visible, "{:?}", output.escape_ascii());
     }

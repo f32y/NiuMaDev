@@ -142,7 +142,6 @@ impl Element for InlineMathTextElement {
         let text_style = window.text_style();
         let rem_size = window.rem_size();
         let font_size = text_style.font_size.to_pixels(rem_size);
-
         let base_line_height = text_style
             .line_height
             .to_pixels(font_size.into(), rem_size)
@@ -160,12 +159,9 @@ impl Element for InlineMathTextElement {
 
         let measured: Rc<RefCell<Option<(Pixels, WrappedInlineFlow)>>> =
             Rc::new(RefCell::new(None));
-
         let input_for_measure = Rc::clone(&input);
         let measured_for_cb = Rc::clone(&measured);
-
         let mut style = Style::default();
-
         style.size.width = relative(1.0).into();
 
         let layout_id = window.request_measured_layout(
@@ -186,18 +182,14 @@ impl Element for InlineMathTextElement {
                     let out_w = known_dims
                         .width
                         .unwrap_or_else(|| flow.content_width.min(wrap_width));
-
                     return size(out_w, flow.total_height);
                 }
 
                 let flow = layout_inline_math_flow(&input_for_measure, wrap_width, window);
-
                 let out_w = known_dims
                     .width
                     .unwrap_or_else(|| flow.content_width.min(wrap_width));
-
                 let out_h = flow.total_height;
-
                 *slot = Some((wrap_width, flow));
 
                 size(out_w, out_h)
@@ -225,12 +217,10 @@ impl Element for InlineMathTextElement {
             .filter(|(cached_w, _)| widths_match(*cached_w, wrap_width))
             .map(|(_, flow)| flow)
             .unwrap_or_else(|| layout_inline_math_flow(&layout_state.input, wrap_width, window));
-
         let mut layout_lines = Vec::with_capacity(flow.lines.len());
 
         for line in &flow.lines {
             let abs_top = bounds.origin.y + line.top;
-
             let mut pieces = Vec::with_capacity(line.items.len());
 
             for item in &line.items {
@@ -263,7 +253,6 @@ impl Element for InlineMathTextElement {
         let math_layout = InlineMathLayout {
             lines: layout_lines,
         };
-
         let mut text_hitbox = None;
         let mut link_hitboxes = Vec::new();
         let mut find_rects = Vec::new();
@@ -439,7 +428,6 @@ impl Element for InlineMathTextElement {
 fn widths_match(a: Pixels, b: Pixels) -> bool {
     let af = f32::from(a);
     let bf = f32::from(b);
-
     (af.is_infinite() && bf.is_infinite()) || (af - bf).abs() < 0.5
 }
 
@@ -463,13 +451,11 @@ fn tokenize_flow_items(
         if start < cursor || start >= end {
             continue;
         }
-
         if start > cursor {
             push_text_tokens(text, cursor..start, &mut tokens);
         }
 
         tokens.push(FlowToken::Math(start..end, rendered.clone()));
-
         cursor = end;
     }
 
@@ -486,13 +472,11 @@ fn tokenize_flow_items(
 fn push_text_tokens(text: &str, range: Range<usize>, out: &mut Vec<FlowToken>) {
     let slice = &text[range.clone()];
     let base = range.start;
-
     let mut iter = slice.char_indices().peekable();
 
     while let Some((rel_start, ch)) = iter.next() {
         if ch == '\n' {
             out.push(FlowToken::HardBreak);
-
             continue;
         }
 
@@ -503,9 +487,7 @@ fn push_text_tokens(text: &str, range: Range<usize>, out: &mut Vec<FlowToken>) {
                 if next_ch == '\n' || !next_ch.is_whitespace() {
                     break;
                 }
-
                 iter.next();
-
                 rel_end = next_rel + next_ch.len_utf8();
             }
 
@@ -522,7 +504,6 @@ fn push_text_tokens(text: &str, range: Range<usize>, out: &mut Vec<FlowToken>) {
                 && is_closing_cjk_punct(next_ch)
             {
                 iter.next();
-
                 rel_end = next_rel + next_ch.len_utf8();
             }
 
@@ -537,9 +518,7 @@ fn push_text_tokens(text: &str, range: Range<usize>, out: &mut Vec<FlowToken>) {
             if next_ch == '\n' || next_ch.is_whitespace() || is_cjk_breakable(next_ch) {
                 break;
             }
-
             iter.next();
-
             rel_end = next_rel + next_ch.len_utf8();
         }
 
@@ -548,9 +527,7 @@ fn push_text_tokens(text: &str, range: Range<usize>, out: &mut Vec<FlowToken>) {
             if next_ch == '\n' || !next_ch.is_whitespace() {
                 break;
             }
-
             iter.next();
-
             rel_end = next_rel + next_ch.len_utf8();
         }
 
@@ -591,7 +568,6 @@ fn slice_highlights_for_range(
         if range.end <= sub.start {
             continue;
         }
-
         if range.start >= sub.end {
             break;
         }
@@ -646,17 +622,13 @@ fn layout_inline_math_flow(
         &[sample_run],
         None,
     );
-
     let text_ascent = f32::from(sample.ascent);
     let text_descent = f32::from(sample.descent);
-
     let text_baseline_in_box =
         ((f32::from(base_lh) - text_ascent - text_descent) * 0.5 + text_ascent).max(text_ascent);
-
     let text_below_baseline = (f32::from(base_lh) - text_baseline_in_box).max(text_descent);
 
     let tokens = tokenize_flow_items(input.text.as_ref(), &input.resolved_maths);
-
     let mut raw_lines: Vec<Vec<LineSlot>> = vec![Vec::new()];
     let mut cur_x: f32 = 0.0;
 
@@ -664,7 +636,6 @@ fn layout_inline_math_flow(
         match token {
             FlowToken::HardBreak => {
                 raw_lines.push(Vec::new());
-
                 cur_x = 0.0;
             }
             FlowToken::Math(range, rendered) => {
@@ -672,7 +643,6 @@ fn layout_inline_math_flow(
 
                 if cur_x > 0.0 && cur_x + box_w > max_w {
                     raw_lines.push(Vec::new());
-
                     cur_x = 0.0;
                 }
 
@@ -680,7 +650,6 @@ fn layout_inline_math_flow(
                     .last_mut()
                     .expect("non-empty raw_lines")
                     .push(LineSlot::Math(range, rendered));
-
                 cur_x += box_w;
             }
             FlowToken::Text(range) => {
@@ -698,7 +667,6 @@ fn layout_inline_math_flow(
 
                 if cur_x > 0.0 && cur_x + core_w > max_w {
                     raw_lines.push(Vec::new());
-
                     cur_x = 0.0;
                 }
 
@@ -715,9 +683,7 @@ fn layout_inline_math_flow(
                                 raw_lines.last_mut().expect("non-empty raw_lines"),
                                 sub,
                             );
-
                             cur_x = f32::from(sub_shaped.width);
-
                             break;
                         }
 
@@ -725,7 +691,6 @@ fn layout_inline_math_flow(
 
                         // Advance at least one full UTF-8 char to guarantee forward progress.
                         let slice_str = &input.text[split_start..range.end];
-
                         let mut char_cut = slice_str.floor_char_boundary(cut.min(slice_str.len()));
 
                         if char_cut == 0 {
@@ -733,17 +698,14 @@ fn layout_inline_math_flow(
                         }
 
                         cut = split_start + char_cut;
-
                         push_merged_text_slot(
                             raw_lines.last_mut().expect("non-empty raw_lines"),
                             split_start..cut,
                         );
-
                         split_start = cut;
 
                         if split_start < range.end {
                             raw_lines.push(Vec::new());
-
                             cur_x = 0.0;
                         }
                     }
@@ -752,7 +714,6 @@ fn layout_inline_math_flow(
                 }
 
                 push_merged_text_slot(raw_lines.last_mut().expect("non-empty raw_lines"), range);
-
                 cur_x += token_w;
             }
         }
@@ -775,7 +736,6 @@ fn layout_inline_math_flow(
 
         let line_height = (line_ascent + line_descent).max(f32::from(base_lh));
         let text_paint_y_offset = line_ascent - text_baseline_in_box;
-
         let mut items = Vec::with_capacity(slots.len());
         let mut x_cursor: f32 = 0.0;
 
@@ -850,12 +810,9 @@ mod tests {
         let text = "中文公式 E = mc^2 与 next word";
         let math_start = text.find("E = mc^2").expect("math span");
         let math_end = math_start + "E = mc^2".len();
-
         let rendered =
             render_math_blocking("E = mc^2", false, 14.0, 0x1a1a_1aff).expect("inline math");
-
         let tokens = tokenize_flow_items(text, &[(math_start..math_end, rendered)]);
-
         let mut reconstructed = String::new();
         let mut math_count = 0usize;
 
@@ -864,7 +821,6 @@ mod tests {
                 FlowToken::Text(r) => reconstructed.push_str(&text[r.clone()]),
                 FlowToken::Math(r, _) => {
                     math_count += 1;
-
                     reconstructed.push_str(&text[r.clone()]);
                 }
                 FlowToken::HardBreak => reconstructed.push('\n'),

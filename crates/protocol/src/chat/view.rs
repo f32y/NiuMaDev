@@ -221,7 +221,6 @@ pub fn derive_view_slots_activity(slots: &ViewSlots) -> ViewSlotsActivity {
     let has_pending_permission = !slots.pending_permissions.is_empty();
 
     let has_pending_question = slots.first_blocking_question().is_some();
-
     let has_pending_url_elicitation = slots
         .pending_url_elicitations
         .as_deref()

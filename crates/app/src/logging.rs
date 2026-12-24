@@ -71,7 +71,6 @@ impl Drop for LogGuard {
         if let Some(writer) = self.writer.take() {
             let _ = writer.tx.send(LogCommand::Shutdown);
         }
-
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
@@ -90,7 +89,6 @@ pub fn init_logging(data_dir: &Path) -> Option<LogGuard> {
         Ok(pair) => pair,
         Err(err) => {
             eprintln!("NiuMaDev: failed to spawn log writer thread: {err}");
-
             return None;
         }
     };
@@ -110,11 +108,9 @@ pub fn init_logging(data_dir: &Path) -> Option<LogGuard> {
 
     if let Err(err) = registry().with(filter).with(fmt_layer).try_init() {
         eprintln!("NiuMaDev: failed to install tracing subscriber: {err}");
-
         let _ = writer.tx.send(LogCommand::Shutdown);
 
         let _ = thread.join();
-
         return None;
     }
 
@@ -140,7 +136,6 @@ pub fn init_logging(data_dir: &Path) -> Option<LogGuard> {
 /// `log-pid-{pid}.log` so the active instance's log is neither corrupted nor blocked.
 pub fn rotate_and_open_log_file(logs_dir: &Path, max_files: usize) -> io::Result<(PathBuf, File)> {
     fs::create_dir_all(logs_dir)?;
-
     let max_prev = max_files.saturating_sub(1);
     let active_path = logs_dir.join(ACTIVE_LOG_FILE_NAME);
 
@@ -178,7 +173,6 @@ pub fn rotate_and_open_log_file(logs_dir: &Path, max_files: usize) -> io::Result
 
             let fallback_path = logs_dir.join(format!("log-pid-{}.log", process::id()));
             let fallback_file = open_fresh_log_file(&fallback_path)?;
-
             return Ok((fallback_path, fallback_file));
         }
     }
@@ -190,10 +184,8 @@ pub fn rotate_and_open_log_file(logs_dir: &Path, max_files: usize) -> io::Result
                 "NiuMaDev: failed to open {}: {err}; falling back to PID log",
                 active_path.display()
             );
-
             let fallback_path = logs_dir.join(format!("log-pid-{}.log", process::id()));
             let fallback_file = open_fresh_log_file(&fallback_path)?;
-
             Ok((fallback_path, fallback_file))
         }
     }
@@ -329,7 +321,6 @@ impl BackgroundLogWriter {
                     Ok(file) => Some(BufWriter::new(file)),
                     Err(err) => {
                         eprintln!("NiuMaDev: failed to open log file: {err}");
-
                         None
                     }
                 };
@@ -353,14 +344,12 @@ impl BackgroundLogWriter {
                             Ok(cmd) => {
                                 if !handle_log_command(cmd, writer.as_mut(), &worker_dropped) {
                                     should_stop = true;
-
                                     break;
                                 }
                             }
                             Err(TryRecvError::Empty) => break,
                             Err(TryRecvError::Disconnected) => {
                                 should_stop = true;
-
                                 break;
                             }
                         }
@@ -368,10 +357,8 @@ impl BackgroundLogWriter {
 
                     if let Some(writer) = writer.as_mut() {
                         flush_dropped_notice(writer, &worker_dropped);
-
                         let _ = writer.flush();
                     }
-
                     if should_stop {
                         break;
                     }
@@ -379,7 +366,6 @@ impl BackgroundLogWriter {
 
                 if let Some(writer) = writer.as_mut() {
                     flush_dropped_notice(writer, &worker_dropped);
-
                     let _ = writer.flush();
                 }
             })?;
@@ -403,7 +389,6 @@ impl BackgroundLogWriter {
 
     fn flush_sync(&self) {
         let (ack_tx, ack_rx) = mpsc::sync_channel(1);
-
         if self.tx.send(LogCommand::Flush(ack_tx)).is_ok() {
             let _ = ack_rx.recv_timeout(FLUSH_TIMEOUT);
         }
@@ -419,21 +404,16 @@ fn handle_log_command(
         LogCommand::Write(bytes) => {
             if let Some(writer) = writer {
                 flush_dropped_notice(writer, dropped);
-
                 let _ = writer.write_all(&bytes);
             }
-
             true
         }
         LogCommand::Flush(ack) => {
             if let Some(writer) = writer {
                 flush_dropped_notice(writer, dropped);
-
                 let _ = writer.flush();
             }
-
             let _ = ack.send(());
-
             true
         }
         LogCommand::Shutdown => false,
@@ -445,7 +425,6 @@ fn flush_dropped_notice(writer: &mut BufWriter<File>, dropped: &AtomicUsize) {
 
     if count > 0 {
         let ts = Local::now().format("%Y-%m-%d %H:%M:%S%.6f");
-
         let _ = writeln!(
             writer,
             "{ts}  WARN NiuMaDev::logging: dropped {count} log event(s) due to writer backpressure"
@@ -475,10 +454,8 @@ impl Write for EventBufferWriter {
     fn flush(&mut self) -> io::Result<()> {
         if !self.buffer.is_empty() {
             let bytes = mem::take(&mut self.buffer);
-
             self.target.send_bytes(bytes);
         }
-
         Ok(())
     }
 }
@@ -487,7 +464,6 @@ impl Drop for EventBufferWriter {
     fn drop(&mut self) {
         if !self.buffer.is_empty() {
             let bytes = mem::take(&mut self.buffer);
-
             self.target.send_bytes(bytes);
         }
     }
@@ -522,17 +498,13 @@ mod tests {
 
         // Provider debug log in the same directory must never be touched by rotation.
         fs::create_dir_all(&logs_dir).expect("create logs dir");
-
         let provider_log = logs_dir.join("antigravity-1700000000000.log");
-
         fs::write(&provider_log, "provider-debug-data").expect("write provider log");
 
         for launch in 1..=7 {
             let (path, mut file) =
                 rotate_and_open_log_file(&logs_dir, MAX_LOG_FILES).expect("rotate and open");
-
             assert_eq!(path, logs_dir.join(ACTIVE_LOG_FILE_NAME));
-
             write!(file, "launch-{launch}").expect("write launch content");
             file.flush().expect("flush");
         }
@@ -568,26 +540,18 @@ mod tests {
     fn rotation_handles_fresh_directory_and_first_few_launches() {
         let dir = tempdir().expect("temp dir");
         let logs_dir = logs_dir_for(dir.path());
-
         let (path1, mut f1) =
             rotate_and_open_log_file(&logs_dir, MAX_LOG_FILES).expect("first launch");
-
         assert_eq!(path1, logs_dir.join("log.log"));
-
         write!(f1, "first").expect("write first");
-
         drop(f1);
 
         assert!(logs_dir.join("log.log").exists());
         assert!(!logs_dir.join("log-prev1.log").exists());
-
         let (path2, mut f2) =
             rotate_and_open_log_file(&logs_dir, MAX_LOG_FILES).expect("second launch");
-
         assert_eq!(path2, logs_dir.join("log.log"));
-
         write!(f2, "second").expect("write second");
-
         drop(f2);
 
         assert_eq!(
@@ -605,12 +569,9 @@ mod tests {
     fn background_writer_writes_formatted_tracing_events_and_flushes_on_drop() {
         let dir = tempdir().expect("temp dir");
         let logs_dir = logs_dir_for(dir.path());
-
         let (log_path, file) =
             rotate_and_open_log_file(&logs_dir, MAX_LOG_FILES).expect("open log file");
-
         let (writer, thread) = BackgroundLogWriter::spawn(file).expect("spawn writer");
-
         let guard = LogGuard {
             writer: Some(writer.clone()),
             thread: Some(thread),
@@ -632,11 +593,8 @@ mod tests {
             tracing::info!(turn = 2, "sample info record");
             tracing::debug!("sample debug record");
         });
-
         drop(guard);
-
         let contents = fs::read_to_string(&log_path).expect("read written log");
-
         assert!(contents.contains("INFO"));
         assert!(contents.contains("DEBUG"));
         assert!(contents.contains("sample info record"));
@@ -648,15 +606,10 @@ mod tests {
     #[test]
     fn env_filter_prefers_nmd_log_over_rust_log_and_falls_back_cleanly() {
         let preferred = build_env_filter(Some("NiuMaDev=debug"), Some("NiuMaDev=error"));
-
         assert_eq!(preferred.to_string(), "NiuMaDev=debug");
-
         let fallback_rust = build_env_filter(None, Some("nmd_chat=trace"));
-
         assert_eq!(fallback_rust.to_string(), "nmd_chat=trace");
-
         let fallback_default = build_env_filter(Some("not===valid["), None);
-
         assert!(fallback_default.to_string().contains("NiuMaDev=info"));
     }
 
@@ -664,12 +617,9 @@ mod tests {
     fn background_writer_strips_embedded_nul_bytes() {
         let dir = tempdir().expect("temp dir");
         let logs_dir = logs_dir_for(dir.path());
-
         let (log_path, file) =
             rotate_and_open_log_file(&logs_dir, MAX_LOG_FILES).expect("open log file");
-
         let (writer, thread) = BackgroundLogWriter::spawn(file).expect("spawn writer");
-
         let guard = LogGuard {
             writer: Some(writer.clone()),
             thread: Some(thread),
@@ -687,18 +637,13 @@ mod tests {
         subscriber::with_default(subscriber, || {
             tracing::warn!("No localised string for en-US\0\0 trailing");
         });
-
         drop(guard);
-
         let raw = fs::read(&log_path).expect("read raw log bytes");
-
         assert!(
             !raw.contains(&0),
             "log output must not contain embedded NUL bytes"
         );
-
         let text = String::from_utf8(raw).expect("valid utf-8 log output");
-
         assert!(text.contains("No localised string for en-US trailing"));
     }
 
@@ -706,20 +651,15 @@ mod tests {
     fn background_writer_spawn_for_dir_rotates_and_flushes_off_main_thread() {
         let dir = tempdir().expect("temp dir");
         let logs_dir = logs_dir_for(dir.path());
-
         fs::create_dir_all(&logs_dir).expect("create logs dir");
         fs::write(logs_dir.join(ACTIVE_LOG_FILE_NAME), "previous launch").expect("seed prior log");
-
         let (writer, thread) = BackgroundLogWriter::spawn_for_dir(logs_dir.clone(), MAX_LOG_FILES)
             .expect("spawn dir writer");
-
         writer.send_bytes(b"fresh launch line\n".to_vec());
-
         let guard = LogGuard {
             writer: Some(writer),
             thread: Some(thread),
         };
-
         drop(guard);
 
         assert_eq!(

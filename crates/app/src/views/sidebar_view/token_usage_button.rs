@@ -74,7 +74,6 @@ impl SidebarTokenUsageButton {
     ) -> Self {
         let (initial_rev, initial_label) = {
             let state = store.read(cx);
-
             (state.token_usage_revision(), compute_compact_label(state))
         };
 
@@ -87,10 +86,8 @@ impl SidebarTokenUsageButton {
             }
 
             this.last_revision = rev;
-
             let next_label = compute_compact_label(state);
             let label_changed = next_label != this.last_label;
-
             this.last_label = next_label;
 
             if label_changed || this.popover_presence.is_mounted() {
@@ -124,10 +121,8 @@ impl SidebarTokenUsageButton {
         let Some(bounds) = self.trigger_bounds.get() else {
             return;
         };
-
         if !self.popover_presence.is_open() {
             self.popover_presence.open(bounds, cx);
-
             cx.notify();
         }
     }
@@ -137,10 +132,8 @@ impl SidebarTokenUsageButton {
 
         self.close_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(HOVER_CLOSE_DELAY).await;
-
             let _ = this.update(cx, |this, cx| {
                 this.close_task = None;
-
                 this.close_popover(cx);
             });
         }));
@@ -162,7 +155,6 @@ impl SidebarTokenUsageButton {
         self.cancel_close_timer();
 
         self.popover_presence.close_immediately(cx);
-
         self.overlays.update(cx, |overlays, cx| {
             overlays.open_token_stats_settings(cx);
         });
@@ -172,7 +164,6 @@ impl SidebarTokenUsageButton {
         let state = self.store.read(cx);
         let rev = state.token_usage_revision();
         let anchor_date = Local::now().date_naive();
-
         let is_valid = self
             .popover_cache
             .as_ref()
@@ -188,20 +179,15 @@ impl SidebarTokenUsageButton {
                     let cache_tokens = entry
                         .cache_read_tokens
                         .saturating_add(entry.cache_creation_tokens);
-
                     let known_parts = entry
                         .input_tokens
                         .saturating_add(entry.output_tokens)
                         .saturating_add(cache_tokens);
-
                     let other_tokens = entry.total_tokens.saturating_sub(known_parts);
-
                     let mut sorted_agents = entry.agents.clone();
-
                     sorted_agents.sort_by_key(|agent| Reverse(agent.total_tokens));
 
                     let mut top_models = entry.model_breakdowns.clone();
-
                     top_models.sort_by_key(|model| Reverse(model.total_tokens));
                     top_models.truncate(4);
 
@@ -232,19 +218,16 @@ impl SidebarTokenUsageButton {
 
     fn render_popover_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         self.ensure_popover_cache(cx);
-
         let cache = self
             .popover_cache
             .as_ref()
             .expect("popover cache populated above");
-
         let theme = cx.theme();
         let state = self.store.read(cx);
         let snapshot = state.token_usage();
         let has_snapshot_data = snapshot.updated_at_ms.is_some();
         let is_fetching = state.is_refreshing_token_usage();
         let today_key = cache.today_key.clone();
-
         let mut header_status = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
 
         if snapshot.status == TokenUsageStatus::Error && has_snapshot_data {
@@ -734,7 +717,6 @@ impl Render for SidebarTokenUsageButton {
             }))
             .child(bounds_probe)
             .child(label);
-
         let mut container = div().flex().items_center().flex_shrink_0().child(trigger);
 
         if let Some((&bounds, is_open)) = self.popover_presence.current() {
@@ -774,6 +756,5 @@ fn compute_compact_label(state: &AppState) -> String {
 
     let today_tokens = get_today_day_entry(snapshot, Local::now().date_naive())
         .map_or(0, |entry| entry.total_tokens);
-
     format_compact_token_count(today_tokens)
 }

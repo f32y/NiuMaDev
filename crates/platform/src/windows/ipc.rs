@@ -30,10 +30,8 @@ pub(crate) fn try_become_primary_instance(spec: &SingleInstanceSpec) -> bool {
         let Ok(handle) = CreateMutexW(None, true, PCWSTR(wide.as_ptr())) else {
             return true;
         };
-
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let _ = CloseHandle(handle);
-
             return false;
         }
 
@@ -86,7 +84,6 @@ async fn serve_named_pipe(pipe_name: String, on_line: &mut impl FnMut(String)) {
             Ok(server) => server,
             Err(error) => {
                 warn!(?error, "creating IPC named pipe failed; IPC disabled");
-
                 return;
             }
         };
@@ -94,7 +91,6 @@ async fn serve_named_pipe(pipe_name: String, on_line: &mut impl FnMut(String)) {
         if server.connect().await.is_err() {
             continue;
         }
-
         let Some(bytes) = read_pipe_message(server).await else {
             continue;
         };
@@ -112,11 +108,9 @@ where
 {
     let mut bytes = Vec::new();
     let mut limited = reader.take((MAX_MESSAGE_BYTES + 1) as u64);
-
     if limited.read_to_end(&mut bytes).await.is_err() {
         return None;
     }
-
     Some(bytes)
 }
 
@@ -131,7 +125,6 @@ pub(crate) fn parse_ipc_line(bytes: &[u8]) -> Result<String, String> {
     if trimmed.is_empty() {
         return Err("IPC message is empty".into());
     }
-
     if trimmed.contains(['\r', '\n']) {
         return Err("IPC connection contains multiple messages".into());
     }
@@ -167,20 +160,15 @@ mod tests {
 
             let pipe_for_client = pipe_name.clone();
             let line_for_client = ipc_line.clone();
-
             let sender = thread::spawn(move || {
                 send_line_to_pipe(&pipe_for_client, &line_for_client, Duration::from_secs(2))
             });
-
             server.connect().await.unwrap();
-
             let bytes = read_pipe_message(server).await.unwrap();
-
             sender.join().unwrap().unwrap();
 
             parse_ipc_line(&bytes).unwrap()
         });
-
         assert_eq!(received, ipc_line);
     }
 }

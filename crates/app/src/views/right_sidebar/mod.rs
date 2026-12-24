@@ -119,7 +119,6 @@ impl RightSidebarPane {
         let store_sub = cx.observe(&store, |this, _store, cx| {
             this.sync_from_store_if_needed(cx);
         });
-
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
         let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
 
@@ -150,7 +149,6 @@ impl RightSidebarPane {
                     }
                 }
             });
-
             subscriptions.push(bounds_sub);
 
             is_fullscreen
@@ -216,22 +214,18 @@ impl RightSidebarPane {
 
         if next_state.maximized {
             let s = self.store.read(cx);
-
             self.sidebar_open = s.sidebar_open();
             self.sidebar_width_px = s.sidebar_width().round() as u32;
             self.last_sidebar_width_revision = s.sidebar_width_revision();
         }
 
         self.animate_left_inset = false;
-
         self.reset_tabs_scroll_state();
 
         if self.panel_state != next_state {
             self.panel_state = next_state;
-
             self.reconcile_hosted_panes(cx);
             self.scroll_active_tab_into_view();
-
             cx.notify();
         } else {
             self.scroll_active_tab_into_view();
@@ -302,23 +296,19 @@ impl RightSidebarPane {
         if prompt.trim().is_empty() {
             if let Some(hosted) = self.side_panes.get(&side_chat_id) {
                 let handle = hosted.pane.read(cx).input_focus_handle(cx);
-
                 window.focus(&handle, cx);
             }
-
             return;
         }
 
         if let Some(hosted) = self.side_panes.get(&side_chat_id) {
             let pane = hosted.pane.clone();
-
             pane.update(cx, |pane, cx| {
                 pane.submit_prompt(prompt, None, cx);
                 pane.focus_input(window, cx);
             });
         } else {
             self.pending_prompts.insert(side_chat_id, prompt);
-
             cx.notify();
         }
     }
@@ -334,9 +324,7 @@ impl RightSidebarPane {
             && let Some(hosted) = self.side_panes.get(active_id)
         {
             let handle = hosted.pane.read(cx).input_focus_handle(cx);
-
             window.focus(&handle, cx);
-
             return true;
         }
 
@@ -353,13 +341,11 @@ impl RightSidebarPane {
         let Some(active_id) = self.panel_state.active_side_chat_id().cloned() else {
             return false;
         };
-
         let Some(hosted) = self.side_panes.get(&active_id) else {
             return false;
         };
 
         let pane = hosted.pane.clone();
-
         pane.update(cx, |pane, cx| {
             pane.open_find(window, cx);
         });
@@ -385,7 +371,6 @@ impl RightSidebarPane {
         cx: &mut Context<Self>,
     ) -> bool {
         self.sync_from_store_if_needed(cx);
-
         let normalized_quote = quote.filter(|text| !text.trim().is_empty());
 
         if let Some(hosted) = self.side_panes.get(&side_chat_id) {
@@ -397,23 +382,18 @@ impl RightSidebarPane {
                 }
                 (Some(text), None) => {
                     let inserted = pane.update(cx, |pane, cx| pane.insert_quote(&text, None, cx));
-
                     if inserted {
                         self.defer_focus_side_input(pane.read(cx).input_focus_handle(cx), true, cx);
                     }
-
                     inserted
                 }
                 (None, Some(window)) => {
                     let handle = pane.read(cx).input_focus_handle(cx);
-
                     window.focus(&handle, cx);
-
                     false
                 }
                 (None, None) => {
                     self.defer_focus_side_input(pane.read(cx).input_focus_handle(cx), false, cx);
-
                     false
                 }
             }
@@ -423,7 +403,6 @@ impl RightSidebarPane {
                     .entry(side_chat_id)
                     .or_default()
                     .push(text);
-
                 true
             } else {
                 false
@@ -448,7 +427,6 @@ impl RightSidebarPane {
                 if notify_ime {
                     window.notify_text_input_changed(&focus_handle);
                 }
-
                 window.focus(&focus_handle, cx);
             });
         });
@@ -456,9 +434,7 @@ impl RightSidebarPane {
 
     fn reset_tabs_scroll_state(&mut self) {
         self.tabs_scroll_handle.set_offset(point(px(0.0), px(0.0)));
-
         self.tabs_fade_edges = (false, false);
-
         self.tabs_fade_edges_painted.set((false, false));
     }
 
@@ -482,11 +458,9 @@ impl RightSidebarPane {
         if f32::from(self.tabs_scroll_handle.max_offset().x) <= 0.5 {
             return false;
         }
-
         let Some(active_id) = self.panel_state.active_tab.as_ref() else {
             return false;
         };
-
         let Some(idx) = self
             .panel_state
             .open_tabs
@@ -517,12 +491,10 @@ impl RightSidebarPane {
     fn sync_from_store_if_needed(&mut self, cx: &mut Context<Self>) {
         let (rev, bots_rev) = {
             let s = self.store.read(cx);
-
             (s.right_panel_revision(), s.bots_revision())
         };
 
         let was_maximized = self.panel_state.maximized;
-
         let mut changed = false;
 
         if bots_rev != self.last_bots_revision {
@@ -530,7 +502,6 @@ impl RightSidebarPane {
 
             if self.panel_state.open {
                 let next_badges = self.capture_bot_tab_badges(cx);
-
                 if self.bot_tab_badges != next_badges {
                     self.bot_tab_badges = next_badges;
                     changed = true;
@@ -550,9 +521,7 @@ impl RightSidebarPane {
             if self.panel_state != next_state {
                 let should_scroll_active = self.panel_state.active_tab != next_state.active_tab
                     || self.panel_state.open_tabs.len() != next_state.open_tabs.len();
-
                 self.panel_state = next_state;
-
                 self.reconcile_hosted_panes(cx);
 
                 if should_scroll_active {
@@ -566,7 +535,6 @@ impl RightSidebarPane {
         if self.panel_state.maximized {
             let (sidebar_open, sidebar_width_px, sidebar_width_rev) = {
                 let s = self.store.read(cx);
-
                 (
                     s.sidebar_open(),
                     s.sidebar_width().round() as u32,
@@ -614,11 +582,9 @@ impl RightSidebarPane {
         let Some(active_id) = self.panel_state.active_side_chat_id().cloned() else {
             return false;
         };
-
         let Some(hosted) = self.side_panes.get(&active_id) else {
             return false;
         };
-
         if !hosted.pane.read(cx).contains_focused(window, cx) {
             return false;
         }
@@ -638,7 +604,6 @@ impl RightSidebarPane {
     ) -> Option<Entity<nmd_chat_ui::ChatView>> {
         let active_id = self.panel_state.active_side_chat_id()?;
         let hosted = self.side_panes.get(active_id)?;
-
         Some(hosted.pane.read(cx).chat_view().clone())
     }
 
@@ -649,7 +614,6 @@ impl RightSidebarPane {
     ) -> Option<gpui::FocusHandle> {
         let active_id = self.panel_state.active_side_chat_id()?;
         let hosted = self.side_panes.get(active_id)?;
-
         Some(hosted.pane.read(cx).input_focus_handle(cx))
     }
 
@@ -660,7 +624,6 @@ impl RightSidebarPane {
     ) -> Option<Entity<nmd_ui::TextAreaView>> {
         let active_id = self.panel_state.active_side_chat_id()?;
         let hosted = self.side_panes.get(active_id)?;
-
         Some(hosted.pane.read(cx).input_view().clone())
     }
 
@@ -669,7 +632,6 @@ impl RightSidebarPane {
         let Some(active_id) = self.panel_state.active_side_chat_id() else {
             return 0;
         };
-
         self.side_panes.get(active_id).map_or(0, |hosted| {
             hosted.pane.read(cx).prompt_history_len_for_test()
         })
@@ -679,7 +641,6 @@ impl RightSidebarPane {
         let Some(active_id) = self.panel_state.active_side_chat_id() else {
             return false;
         };
-
         self.side_panes
             .get(active_id)
             .is_some_and(|hosted| hosted.pane.read(cx).is_working())
@@ -693,7 +654,6 @@ impl RightSidebarPane {
         let task = self
             .store
             .update(cx, |store, cx| store.create_side_chat(&parent_id, None, cx));
-
         let window_handle = window.window_handle();
 
         cx.spawn(async move |this, cx| match task.await {
@@ -708,7 +668,6 @@ impl RightSidebarPane {
             Err(err) => {
                 let _ = this.update(cx, |this, cx| {
                     let msg = tr!(cx, "side_chat.create_failed");
-
                     this.overlays
                         .toast_err(msg, Some(SharedString::from(err.to_string())), cx);
                 });
@@ -764,7 +723,6 @@ impl RightSidebarPane {
                     }
 
                     let msg = tr!(cx, "side_chat.promote_failed");
-
                     this.overlays
                         .toast_err(msg, Some(SharedString::from(err.to_string())), cx);
                 });
@@ -786,7 +744,6 @@ impl RightSidebarPane {
 
         self.pending_prompts.remove(&side_chat_id);
         self.pending_quotes.remove(&side_chat_id);
-
         self.store.update(cx, |store, cx| {
             store.delete_side_chat(&parent_id, &side_chat_id, cx);
         });
@@ -805,12 +762,10 @@ impl RightSidebarPane {
             if &hosted.parent_chat_id != parent_id {
                 return true;
             }
-
             if let Some(entry) = self.panel_state.side_chat(chat_id) {
                 hosted.pane.update(cx, |pane, cx| {
                     pane.sync_entry(entry, cx);
                 });
-
                 return true;
             }
 
@@ -841,7 +796,6 @@ impl RightSidebarPane {
         });
 
         self.bot_tab_badges = self.capture_bot_tab_badges(cx);
-
         self.sync_bot_panes_active(cx);
     }
 
@@ -876,7 +830,6 @@ impl RightSidebarPane {
 
         for (bot_id, pane) in &self.bot_panes {
             let is_active = active_bot_id == Some(bot_id);
-
             pane.update(cx, |pane, cx| {
                 pane.set_active(is_active, cx);
             });
@@ -898,7 +851,6 @@ impl RightSidebarPane {
         let id = bot_id.clone();
 
         let pane = cx.new(|cx| BotPanelView::new(id, store, overlays, window_handle, cx));
-
         self.bot_panes.insert(bot_id.clone(), pane.clone());
 
         pane
@@ -912,7 +864,6 @@ impl RightSidebarPane {
         if let Some(hosted) = self.side_panes.get(&entry.chat_id) {
             return hosted.pane.clone();
         }
-
         let Some(parent) = self.parent_chat.clone() else {
             unreachable!("cannot mount side chat pane without parent chat context");
         };
@@ -932,9 +883,7 @@ impl RightSidebarPane {
             display_refresh_interval: self.display_refresh_interval,
             frame_rate_limit: self.frame_rate_limit,
         };
-
         let pane = cx.new(|cx| SideChatPane::new(store, overlays, init, cx));
-
         let sub = cx.subscribe(&pane, |this, _pane, event, cx| {
             this.handle_side_pane_event(event, cx);
         });
@@ -1036,10 +985,8 @@ impl RightSidebarPane {
                 |_, _, _| {},
                 move |_bounds, _, _window, cx| {
                     let max_x = f32::from(edge_handle.max_offset().x);
-
                     let scrolled_px =
                         (-f32::from(edge_handle.offset().x)).clamp(0.0, max_x.max(0.0));
-
                     let next_edges = (
                         max_x > 0.5 && scrolled_px > 1.0,
                         max_x > 0.5 && (max_x - scrolled_px) > 1.0,
@@ -1050,14 +997,12 @@ impl RightSidebarPane {
                     }
 
                     edge_painted.set(next_edges);
-
                     let weak = weak_edges.clone();
 
                     cx.defer(move |cx| {
                         let _ = weak.update(cx, |this, cx| {
                             if this.tabs_fade_edges != next_edges {
                                 this.tabs_fade_edges = next_edges;
-
                                 cx.notify();
                             }
                         });
@@ -1070,7 +1015,6 @@ impl RightSidebarPane {
             let tabs_scrollbar = Scrollbar::horizontal(self.tabs_scroll_handle.clone())
                 .id("right-sidebar-tabs-scrollbar")
                 .thin();
-
             tabs_viewport = tabs_viewport.child(tabs_row).child(edge_sync);
 
             if show_left_fade {
@@ -1167,7 +1111,6 @@ impl RightSidebarPane {
 
                     items
                 });
-
             right_actions = right_actions.child(history_menu);
         }
 
@@ -1198,7 +1141,6 @@ impl RightSidebarPane {
                             .tooltip(tooltip_text(max_tip))
                             .on_click(move |_ev, _window, cx| {
                                 cx.stop_propagation();
-
                                 store_max.update(cx, |store, cx| {
                                     store.toggle_right_panel_maximized(&parent_id_max, cx);
                                 });
@@ -1274,11 +1216,9 @@ impl RightSidebarPane {
         let (title, is_working, tab_icon, badge_count, tab_dom_id) = match &tab.ty {
             AuxTabType::SideChat { side_chat_id } => {
                 let entry = self.panel_state.side_chat(side_chat_id);
-
                 let title = entry
                     .map(|e| display_side_chat_title(e, cx))
                     .unwrap_or_else(|| tr!(cx, "side_chat.default_tab_title"));
-
                 let working = entry.is_some_and(|e| e.phase.is_working());
 
                 (
@@ -1291,12 +1231,10 @@ impl RightSidebarPane {
             }
             AuxTabType::BotPanel { bot_id } => {
                 let summary = self.store.read(cx).bot_summary(bot_id).cloned();
-
                 let title = summary
                     .as_ref()
                     .map(|s| SharedString::from(s.bot.name.clone()))
                     .unwrap_or_else(|| tr!(cx, "bot.section_title"));
-
                 let working = summary.as_ref().is_some_and(|s| s.active_run_count > 0);
                 let needs_you = summary.as_ref().map_or(0, |s| s.needs_you_count);
 
@@ -1347,7 +1285,6 @@ impl RightSidebarPane {
             )))
             .debug_selector({
                 let dom_id = tab_dom_id.clone();
-
                 move || format!("right-sidebar-tab-{dom_id}")
             })
             .flex()
@@ -1382,7 +1319,6 @@ impl RightSidebarPane {
             .on_click(cx.listener(move |this, _ev, _window, cx| {
                 if let Some(pid) = parent_select.as_ref() {
                     let was_active = this.panel_state.active_tab.as_ref() == Some(&tab_id_select);
-
                     store_select.update(cx, |store, cx| {
                         store.select_right_panel_tab(pid, tab_id_select.clone(), cx);
                     });
@@ -1565,7 +1501,6 @@ impl RightSidebarPane {
                         )))
                         .debug_selector({
                             let id = side_id.as_str().to_string();
-
                             move || format!("right-sidebar-hidden-row-{id}")
                         })
                         .flex()

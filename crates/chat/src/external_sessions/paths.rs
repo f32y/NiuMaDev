@@ -72,7 +72,6 @@ pub fn is_path_in_workspace(candidate_cwd: Option<&str>, workspace: &WorkspaceCo
     }
 
     let mut roots = Vec::with_capacity(1 + workspace.additional_dirs.len());
-
     roots.push(workspace.root_path.as_str());
 
     for dir in &workspace.additional_dirs {
@@ -85,7 +84,6 @@ pub fn is_path_in_workspace(candidate_cwd: Option<&str>, workspace: &WorkspaceCo
         if base.is_empty() {
             continue;
         }
-
         if candidate == base {
             return true;
         }
@@ -108,11 +106,9 @@ pub fn is_path_in_workspace(candidate_cwd: Option<&str>, workspace: &WorkspaceCo
 /// and percent-encoded UTF-8 sequences.
 pub fn file_uri_to_local_path(uri: &str) -> Option<String> {
     let decoded = parse_file_uri_to_local_path(uri)?;
-
     if cfg!(windows) && is_windows_drive_path(&decoded) {
         return Some(decoded.replace('/', "\\"));
     }
-
     Some(decoded)
 }
 
@@ -120,7 +116,6 @@ fn provider_env_value<'a>(provider: &'a ProviderConfig, key: &str) -> Option<&'a
     provider.env.iter().find_map(|entry| {
         if entry.enabled && entry.name.eq_ignore_ascii_case(key) {
             let trimmed = entry.value.trim();
-
             (!trimmed.is_empty()).then_some(trimmed)
         } else {
             None
@@ -139,7 +134,6 @@ fn push_root(
     if key.is_empty() {
         return;
     }
-
     if let Some(&existing_idx) = map.get(&key) {
         if let Some(pid) = provider_id
             && !roots[existing_idx].provider_ids.contains(pid)
@@ -285,7 +279,6 @@ pub fn resolve_antigravity_scan_roots(
 
     let mut map = HashMap::new();
     let mut roots = Vec::new();
-
     let default_home = default_home_dir();
 
     let push_ag_home = |map: &mut HashMap<String, usize>,
@@ -293,7 +286,6 @@ pub fn resolve_antigravity_scan_roots(
                         home: &Path,
                         provider_id: Option<&ProviderId>| {
         let gemini_dir = home.join(".gemini");
-
         push_root(map, roots, gemini_dir.join("antigravity-cli"), provider_id);
         push_root(map, roots, gemini_dir.join("antigravity"), provider_id);
     };
@@ -303,7 +295,6 @@ pub fn resolve_antigravity_scan_roots(
             let env_home = resolve_home_dir_from_lookup(|key| {
                 provider_env_value(provider, key).map(str::to_string)
             });
-
             let home = env_home.or_else(|| default_home.clone());
 
             if let Some(home_dir) = home {
@@ -334,13 +325,11 @@ pub fn parse_timestamp_ms(value: &Value) -> Option<u64> {
     if let Some(num) = value.as_u64() {
         return Some(normalize_epoch_ms(num));
     }
-
     if let Some(num) = value.as_i64()
         && num > 0
     {
         return Some(normalize_epoch_ms(num as u64));
     }
-
     if let Some(num) = value.as_f64()
         && num.is_finite()
         && num > 0.0
@@ -353,7 +342,6 @@ pub fn parse_timestamp_ms(value: &Value) -> Option<u64> {
     if raw.is_empty() {
         return None;
     }
-
     if let Ok(num) = raw.parse::<u64>() {
         return Some(normalize_epoch_ms(num));
     }
@@ -447,7 +435,6 @@ pub fn parse_rfc3339_ms(raw: &str) -> Option<u64> {
     let days = days_from_civil(year, month, day);
     let secs = days * 86_400 + hour * 3_600 + minute * 60 + second - offset_seconds;
     let total_ms = secs * 1_000 + millis;
-
     u64::try_from(total_ms).ok()
 }
 
@@ -458,7 +445,6 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let mp = month + if month > 2 { -3 } else { 9 };
     let doy = (153 * mp + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-
     era * 146_097 + doe - 719_468
 }
 
@@ -575,7 +561,6 @@ fn extract_tool_title_detail(input: &Value) -> Option<String> {
     ] {
         if let Some(val) = obj.get(key).and_then(Value::as_str) {
             let trimmed = val.trim();
-
             if !trimmed.is_empty() {
                 return Some(single_line_truncate(trimmed, 80));
             }
@@ -610,7 +595,6 @@ pub fn extract_tool_locations(input: Option<&Value>) -> Vec<ToolLocation> {
                     .or_else(|| obj.get("StartLine"))
                     .and_then(Value::as_u64)
                     .and_then(|val| u32::try_from(val).ok());
-
                 seen.entry(normalized).or_insert(line);
             }
         }

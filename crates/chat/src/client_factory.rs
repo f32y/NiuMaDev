@@ -49,13 +49,11 @@ pub(crate) async fn discover_per_model_options_via_client(
     let Some(model_opt) = started.config_options.iter().find(|opt| opt.is_model()) else {
         return Vec::new();
     };
-
     if model_opt.options.is_empty() {
         return Vec::new();
     }
 
     let mut thought_by_slug: HashMap<String, Option<Vec<ModelOptionDescriptor>>> = HashMap::new();
-
     let initial_thought = extract_thought_descriptor_from_config_options(&started.config_options);
 
     if !model_opt.current_value.trim().is_empty() {
@@ -63,20 +61,17 @@ pub(crate) async fn discover_per_model_options_via_client(
     }
 
     let deadline = Instant::now() + PER_MODEL_PROBE_TOTAL_BUDGET;
-
     let mut probed_count = 0usize;
 
     for choice in &model_opt.options {
         if choice.value == model_opt.current_value || probed_count >= MAX_PER_MODEL_PROBES {
             continue;
         }
-
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
             break;
         };
 
         let step_budget = remaining.min(PER_MODEL_PROBE_STEP_TIMEOUT);
-
         probed_count += 1;
 
         match timeout(
@@ -92,7 +87,6 @@ pub(crate) async fn discover_per_model_options_via_client(
             Ok(Ok(updated_options)) => {
                 let model_thought =
                     extract_thought_descriptor_from_config_options(&updated_options);
-
                 thought_by_slug.insert(choice.value.clone(), model_thought);
             }
             Ok(Err(_)) | Err(_) => {
@@ -145,7 +139,6 @@ pub trait AgentClientFactory: Send + Sync {
 
             let started = timeout(MODEL_DISCOVERY_TIMEOUT, async {
                 client.initialize().await?;
-
                 client.start_chat(cwd, Vec::new(), Vec::new()).await
             })
             .await;
@@ -229,7 +222,6 @@ impl DefaultAgentClientFactory {
 
     pub fn with_codex_pool(codex_pool: Arc<CodexProcessPool>) -> Self {
         let client_identity = codex_pool.client_identity().clone();
-
         Self::with_pools_and_identity(
             codex_pool,
             DshProcessPool::new(Arc::new(ProcessDshConnector)),
@@ -246,7 +238,6 @@ impl DefaultAgentClientFactory {
 
     pub fn with_pools(codex_pool: Arc<CodexProcessPool>, dsh_pool: Arc<DshProcessPool>) -> Self {
         let client_identity = codex_pool.client_identity().clone();
-
         Self::with_pools_and_identity(codex_pool, dsh_pool, client_identity)
     }
 
@@ -318,9 +309,7 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                     let server = self
                         .codex_pool
                         .acquire_with_debug_log(key, request.debug_log_path);
-
                     let (client, events_rx) = CodexClient::new(server);
-
                     Ok((client as SharedAgentClient, events_rx))
                 }
                 ProviderOptions::Dsh(opts) => {
@@ -331,7 +320,6 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                         &request.env_overrides,
                         &request.discovered_models,
                     );
-
                     let custom_endpoint_fingerprint =
                         compute_dsh_custom_endpoint_fingerprint(custom_endpoint.as_ref());
 
@@ -354,15 +342,12 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                         custom_endpoint,
                         request.debug_log_path,
                     );
-
                     let (client, events_rx) = DshClient::new(server);
-
                     Ok((client as SharedAgentClient, events_rx))
                 }
                 ProviderOptions::Antigravity(_) | ProviderOptions::Acp(_) => {
                     let launch = build_acp_launch_config(&request, self.client_identity.clone())?;
                     let (client, events_rx) = AcpClient::spawn(launch).await?;
-
                     Ok((client as SharedAgentClient, events_rx))
                 }
             }
@@ -390,7 +375,6 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                     let server = self
                         .codex_pool
                         .acquire_with_debug_log(key, request.debug_log_path);
-
                     let catalog = timeout(MODEL_DISCOVERY_TIMEOUT, server.ensure_ready())
                         .await
                         .map_err(|_| ChatError::internal("Timed out discovering Codex models"))??;
@@ -437,7 +421,6 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                 }
                 ProviderOptions::Claude(opts) => {
                     let cwd = request.cwd.to_string_lossy().into_owned();
-
                     let config_dir =
                         (!opts.config_dir.trim().is_empty()).then(|| opts.config_dir.clone());
 
@@ -455,11 +438,9 @@ impl AgentClientFactory for DefaultAgentClientFactory {
 
                     let discovered = timeout(MODEL_DISCOVERY_TIMEOUT, async {
                         claude_client.initialize().await?;
-
                         let started = claude_client
                             .start_chat(cwd, Vec::new(), Vec::new())
                             .await?;
-
                         let per_model = claude_client.discovered_models();
 
                         if !per_model.is_empty() {
@@ -485,7 +466,6 @@ impl AgentClientFactory for DefaultAgentClientFactory {
 
                     let started = timeout(MODEL_DISCOVERY_TIMEOUT, async {
                         client.initialize().await?;
-
                         client.start_chat(cwd, Vec::new(), Vec::new()).await
                     })
                     .await;
@@ -597,9 +577,7 @@ pub(crate) fn build_acp_launch_config(
     match &request.provider.options {
         ProviderOptions::Antigravity(_) => {
             let spec = driver_for_kind(ty).build_launch_spec(&request.provider.options);
-
             let mut args = spec.args;
-
             let cwd_str = request.cwd.to_string_lossy();
 
             for dir in sanitize_additional_dirs(&cwd_str, &request.additional_dirs) {

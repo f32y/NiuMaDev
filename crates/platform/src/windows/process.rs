@@ -45,7 +45,6 @@ impl KillOnCloseJob {
         }
 
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { mem::zeroed() };
-
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
 
         // SAFETY: `info` is properly initialized and lives for the duration of the call.
@@ -65,7 +64,6 @@ impl KillOnCloseJob {
             unsafe {
                 CloseHandle(job);
             }
-
             return Err(error);
         }
 
@@ -160,12 +158,10 @@ fn query_process_count(job: HANDLE) -> io::Result<usize> {
 fn query_process_ids(job: HANDLE) -> io::Result<Vec<u32>> {
     let header_words = mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList)
         .div_ceil(mem::size_of::<usize>());
-
     let mut capacity = 32usize;
 
     loop {
         let mut storage = vec![0usize; header_words + capacity];
-
         let byte_len = u32::try_from(storage.len() * mem::size_of::<usize>())
             .map_err(|_| io::Error::other("job process list buffer exceeds u32"))?;
 
@@ -185,7 +181,6 @@ fn query_process_ids(job: HANDLE) -> io::Result<Vec<u32>> {
         if result != 0 {
             let count = (header.NumberOfProcessIdsInList as usize).min(capacity);
             let list_ptr = ptr::addr_of!(header.ProcessIdList) as *const usize;
-
             let mut pids = Vec::with_capacity(count);
 
             for idx in 0..count {
@@ -204,9 +199,7 @@ fn query_process_ids(job: HANDLE) -> io::Result<Vec<u32>> {
 
         if unsafe { GetLastError() } == ERROR_MORE_DATA {
             let needed = (header.NumberOfAssignedProcesses as usize).saturating_add(8);
-
             capacity = needed.max(capacity * 2);
-
             continue;
         }
 

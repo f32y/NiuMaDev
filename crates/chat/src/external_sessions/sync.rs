@@ -69,7 +69,6 @@ pub fn inspect_chat_external_sync(
             size_delta_bytes: None,
         };
     };
-
     let Some(file_path) = import_meta.file_path.as_deref() else {
         return ExternalChatSyncStatus {
             chat_id: record.chat_id.clone(),
@@ -84,7 +83,6 @@ pub fn inspect_chat_external_sync(
             size_delta_bytes: None,
         };
     };
-
     let Some(disk) = read_file_watermark(Path::new(file_path)) else {
         return ExternalChatSyncStatus {
             chat_id: record.chat_id.clone(),
@@ -103,10 +101,8 @@ pub fn inspect_chat_external_sync(
     let within_local_suppression = import_meta
         .last_local_write_at_ms
         .is_some_and(|written| check_now_ms.saturating_sub(written) <= LOCAL_WRITE_SUPPRESSION_MS);
-
     let matches_dismissed = import_meta.dismissed_mtime_ms == Some(disk.mtime_ms)
         && import_meta.dismissed_size_bytes == Some(disk.size_bytes);
-
     let size_delta_bytes = import_meta
         .synced_size_bytes
         .map(|synced| disk.size_bytes as i64 - synced as i64);
@@ -172,7 +168,6 @@ async fn refresh_chat_sync_watermark_inner(
     let Some(record) = db.read(move |db| db.get_chat(&chat_id_read)).await? else {
         return Ok(false);
     };
-
     let Some(import_meta) = record.backend_meta.external_import.as_ref() else {
         return Ok(false);
     };
@@ -180,7 +175,6 @@ async fn refresh_chat_sync_watermark_inner(
     let disk = match import_meta.file_path.as_deref() {
         Some(file_path) => {
             let path = PathBuf::from(file_path);
-
             spawn_blocking(move || read_file_watermark(&path))
                 .await
                 .unwrap_or(None)
@@ -204,11 +198,9 @@ async fn refresh_chat_sync_watermark_inner(
             let Some(mut fresh) = db.read().get_chat(&chat_id_write)? else {
                 return Ok(false);
             };
-
             let Some(meta) = fresh.backend_meta.external_import.as_mut() else {
                 return Ok(false);
             };
-
             if mark_local_write || disk_changed {
                 meta.last_local_write_at_ms = Some(now_ms());
             }
@@ -254,7 +246,6 @@ pub async fn dismiss_chat_external_sync(
     let Some(record) = db.read(move |db| db.get_chat(&chat_id_read)).await? else {
         return Ok(None);
     };
-
     let Some(import_meta) = record.backend_meta.external_import.as_ref() else {
         return Ok(Some(inspect_chat_external_sync(&record, now_ms())));
     };
@@ -262,7 +253,6 @@ pub async fn dismiss_chat_external_sync(
     let disk = match import_meta.file_path.as_deref() {
         Some(file_path) => {
             let path = PathBuf::from(file_path);
-
             spawn_blocking(move || read_file_watermark(&path))
                 .await
                 .unwrap_or(None)

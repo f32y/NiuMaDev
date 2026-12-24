@@ -290,7 +290,6 @@ pub fn render_user_bubble(
 
                     if let Some(handler) = on_copy.as_ref().map(Rc::clone) {
                         let copy_text = copy_text.clone();
-
                         copy_item = copy_item.with_on_click(move |_event, window, cx| {
                             handler(copy_text.clone(), window, cx);
                         });
@@ -301,7 +300,6 @@ pub fn render_user_bubble(
 
                 items
             });
-
         column = column.child(action_bar);
     }
 
@@ -346,7 +344,6 @@ fn render_user_media_block(
     match gallery.len() {
         1 => {
             let item = &gallery[0];
-
             let cached =
                 peek_or_queue_image(&item.source, ImageLoadTier::Inline, 0, pending_images);
 
@@ -493,7 +490,6 @@ fn render_user_media_block(
                 .bg(theme.border_subtle);
 
             let total = gallery.len();
-
             let mut idx = 0;
 
             while idx < total {
@@ -548,7 +544,6 @@ fn render_user_media_block(
                     )
                     .w_full()
                     .h(px(USER_COLLAGE_LONE_ROW_HEIGHT));
-
                     grid = grid.child(lone);
 
                     idx += 1;
@@ -722,7 +717,6 @@ impl UserTextMeasureKey {
 
 fn shared_str_eq(a: &SharedString, b: &SharedString) -> bool {
     let (a_str, b_str) = (a.as_ref(), b.as_ref());
-
     (a_str.as_ptr() == b_str.as_ptr() && a_str.len() == b_str.len()) || a_str == b_str
 }
 
@@ -761,7 +755,6 @@ impl UserTextMeasureCache {
         }
 
         let preview = SharedString::from(text[..byte_end].to_string());
-
         self.collapsed_preview = Some((byte_end, preview.clone()));
 
         preview
@@ -772,7 +765,6 @@ impl UserTextMeasureCache {
             if need_full && !entry.is_full {
                 continue;
             }
-
             if opt_widths_match(entry.wrap_width, wrap_width) {
                 return Some(entry.result);
             }
@@ -922,7 +914,6 @@ fn para_width_bounds(para: &str, font_px: f32) -> (f32, f32) {
     if para.is_ascii() {
         for &b in para.as_bytes() {
             let (u, e) = ascii_char_em(b);
-
             upper_em += u;
             est_em += e;
         }
@@ -975,12 +966,10 @@ fn shape_paragraph(
     }
 
     let run = text_style.to_run(para.len());
-
     let shaped = window
         .text_system()
         .shape_text(SharedString::new(para), font_size, &[run], wrap_width, None)
         .unwrap_or_default();
-
     let mut width = Pixels::ZERO;
     let mut vlines = 0usize;
     let mut wrapped = false;
@@ -989,9 +978,7 @@ fn shape_paragraph(
         if !line.wrap_boundaries.is_empty() {
             wrapped = true;
         }
-
         let line_size = line.size(line_height);
-
         width = width.max(line_size.width).ceil();
         vlines += line.wrap_boundaries.len() + 1;
     }
@@ -1038,7 +1025,6 @@ fn probe_hidden_paragraphs_width(
     if remaining.is_empty() {
         return true;
     }
-
     if wrap_width.is_some_and(|w| *content_width >= w) {
         return false;
     }
@@ -1067,7 +1053,6 @@ fn probe_hidden_paragraphs_width(
                 wrap_width,
                 window,
             );
-
             *content_width = (*content_width).max(para_w);
             *any_wrapped |= wrapped;
 
@@ -1111,7 +1096,6 @@ fn probe_hidden_paragraphs_width(
         {
             if shapes_used >= HIDDEN_WIDTH_PROBE_BUDGET {
                 checked_all = false;
-
                 break;
             }
 
@@ -1125,7 +1109,6 @@ fn probe_hidden_paragraphs_width(
                 wrap_width,
                 window,
             );
-
             *content_width = (*content_width).max(para_w);
             *any_wrapped |= wrapped;
 
@@ -1138,7 +1121,6 @@ fn probe_hidden_paragraphs_width(
 
         if candidates.len() < HIDDEN_WIDTH_PROBE_BUDGET {
             candidates.push((est_px, upper_px, probe));
-
             if candidates.len() == HIDDEN_WIDTH_PROBE_BUDGET {
                 min_slot = Some(find_min_candidate(&candidates));
             }
@@ -1160,10 +1142,8 @@ fn probe_hidden_paragraphs_width(
         if upper_px <= f32::from(*content_width) {
             continue;
         }
-
         if shapes_used >= HIDDEN_WIDTH_PROBE_BUDGET {
             checked_all = false;
-
             break;
         }
 
@@ -1177,7 +1157,6 @@ fn probe_hidden_paragraphs_width(
             wrap_width,
             window,
         );
-
         *content_width = (*content_width).max(para_w);
         *any_wrapped |= wrapped;
 
@@ -1222,21 +1201,17 @@ fn measure_user_text(
     // with `StyledText`.
     if !raw.contains('\n') {
         let run = text_style.to_run(raw.len());
-
         let lines = window
             .text_system()
             .shape_text(text.clone(), font_size, &[run], wrap_width, None)
             .unwrap_or_default();
-
         let mut any_wrapped = false;
 
         for line in &lines {
             if !line.wrap_boundaries.is_empty() {
                 any_wrapped = true;
             }
-
             let line_size = line.size(line_height);
-
             content_width = content_width.max(line_size.width).ceil();
             total_visual_lines += line.wrap_boundaries.len() + 1;
         }
@@ -1263,10 +1238,8 @@ fn measure_user_text(
 
     while let Some(para) = paragraphs.next() {
         let para_end = byte_offset + para.len();
-
         let (para_w, para_visual_lines, wrapped) =
             shape_paragraph(para, text_style, font_size, line_height, wrap_width, window);
-
         content_width = content_width.max(para_w);
         any_wrapped |= wrapped;
         total_visual_lines += para_visual_lines;
@@ -1280,7 +1253,6 @@ fn measure_user_text(
             {
                 overflows = true;
                 collapsed_byte_end = para_end;
-
                 if !measure_all {
                     total_visual_lines += 1;
                 }
@@ -1377,7 +1349,6 @@ fn build_user_bubble_toggle_button(
             })
             .on_click(move |_event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-
                 handler(toggle_key.clone(), window, cx);
             });
     }
@@ -1418,15 +1389,12 @@ impl Element for CollapsibleUserTextElement {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let target = if self.is_expanded { 1.0 } else { 0.0 };
-
         let animate = self.animate_transitions && !cx.reduce_motion();
         let text_style = window.text_style();
         let rem_size = window.rem_size();
         let font_size = text_style.font_size.to_pixels(rem_size);
-
         let line_height =
             window.pixel_snap(text_style.line_height.to_pixels(font_size.into(), rem_size));
-
         let scale_factor_bits = window.scale_factor().to_bits();
 
         let measure_key = UserTextMeasureKey {
@@ -1438,7 +1406,6 @@ impl Element for CollapsibleUserTextElement {
         };
 
         let mut toggle_font = text_style.font();
-
         toggle_font.family = self.toggle_style.ui_font_family.clone();
         toggle_font.weight = FontWeight::MEDIUM;
 
@@ -1505,7 +1472,6 @@ impl Element for CollapsibleUserTextElement {
                 };
 
                 let progress = state.spring.position.clamp(0.0, 1.0);
-
                 state
                     .measure_cache
                     .borrow_mut()
@@ -1583,11 +1549,9 @@ impl Element for CollapsibleUserTextElement {
                 };
 
                 let measure_cache = Rc::clone(&state.measure_cache);
-
                 ((progress, done, measure_cache, min_toggle_width), state)
             },
         );
-
         let need_full_measure = self.is_expanded || progress > 0.0;
 
         let input = Rc::new(UserTextMeasureInput {
@@ -1599,7 +1563,6 @@ impl Element for CollapsibleUserTextElement {
             progress,
             min_toggle_width,
         });
-
         let input_cb = Rc::clone(&input);
         let cache_cb = Rc::clone(&measure_cache);
 
@@ -1662,11 +1625,9 @@ impl Element for CollapsibleUserTextElement {
 
                 if result.overflows {
                     out_w = out_w.max(input_cb.min_toggle_width);
-
                     if let Some(w) = wrap_width {
                         out_w = out_w.min(w);
                     }
-
                     out_h += px(USER_TOGGLE_FOOTER_TOTAL_PX);
                 }
 
@@ -1794,7 +1755,6 @@ impl Element for CollapsibleUserTextElement {
                 bounds.origin.x,
                 text_bounds.bottom() + px(USER_TOGGLE_TOP_GAP_PX),
             );
-
             let toggle_size = size(bounds.size.width, px(USER_TOGGLE_BAR_HEIGHT_PX));
 
             let toggle_label = if self.is_expanded {
@@ -1871,7 +1831,6 @@ impl Element for CollapsibleUserTextElement {
                         linear_color_stop(surface.opacity(prepaint.scrim_alpha), 0.0),
                         linear_color_stop(surface.opacity(0.0), 1.0),
                     );
-
                     window.paint_quad(fill(fade_bounds, gradient));
                 }
             }

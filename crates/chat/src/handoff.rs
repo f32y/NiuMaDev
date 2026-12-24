@@ -25,13 +25,11 @@ pub fn strip_fork_handoff_prefix(text: &str) -> &str {
     let Some(rest) = text.strip_prefix(FORK_HANDOFF_OPEN_TAG) else {
         return text;
     };
-
     let Some(close_idx) = rest.find(FORK_HANDOFF_CLOSE_TAG) else {
         return text;
     };
 
     let after_close = close_idx + FORK_HANDOFF_CLOSE_TAG.len();
-
     rest[after_close..].trim_start()
 }
 
@@ -79,14 +77,11 @@ pub fn build_fork_handoff_digest(
 
     let header_block = header_lines.join("\n");
     let footer_block = FORK_HANDOFF_CLOSE_TAG;
-
     let mut remaining = budget
         .saturating_sub(header_block.chars().count())
         .saturating_sub(footer_block.chars().count())
         .saturating_sub(4);
-
     let first_user_index = dialogue.iter().position(|entry| entry.role == "User");
-
     let mut selected_tail_indices: Vec<usize> = Vec::new();
     let mut rendered_blocks: HashMap<usize, String> = HashMap::new();
 
@@ -102,14 +97,11 @@ pub fn build_fork_handoff_digest(
 
         selected_tail_indices.push(idx);
         rendered_blocks.insert(idx, block);
-
         remaining = remaining.saturating_sub(cost);
     }
 
     selected_tail_indices.reverse();
-
     let first_tail_index = selected_tail_indices.first().copied().unwrap_or(0);
-
     let mut output_sections = vec![header_block];
 
     if let Some(first_idx) = first_user_index
@@ -117,7 +109,6 @@ pub fn build_fork_handoff_digest(
         && remaining > 180
     {
         let first_user = &dialogue[first_idx];
-
         let goal_budget = remaining
             .saturating_sub(64)
             .clamp(120, MAX_FIRST_USER_CHARS);
@@ -130,7 +121,6 @@ pub fn build_fork_handoff_digest(
 
         if first_idx + 1 < first_tail_index {
             let omitted = first_tail_index - first_idx - 1;
-
             output_sections.push(format!("[... {omitted} earlier messages omitted ...]"));
         }
     } else if first_tail_index > 0 {
@@ -261,7 +251,6 @@ fn clip_chars(text: &str, max_chars: usize) -> String {
 
     let keep = max_chars.saturating_sub(16);
     let prefix: String = trimmed.chars().take(keep).collect();
-
     format!("{}\n...[truncated]", prefix.trim_end())
 }
 

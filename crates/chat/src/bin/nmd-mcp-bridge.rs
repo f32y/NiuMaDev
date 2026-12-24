@@ -13,19 +13,14 @@ async fn main() -> ExitCode {
 
     let Some(endpoint_url) = endpoint_url else {
         eprintln!("nmd-mcp-bridge: missing --url <http://127.0.0.1:PORT/mcp>");
-
         return ExitCode::FAILURE;
     };
-
     let Ok(bearer_token) = env::var(MCP_BRIDGE_TOKEN_ENV) else {
         eprintln!("nmd-mcp-bridge: missing {MCP_BRIDGE_TOKEN_ENV} environment variable");
-
         return ExitCode::FAILURE;
     };
-
     if let Err(error) = run_mcp_stdio_bridge(endpoint_url, bearer_token).await {
         eprintln!("nmd-mcp-bridge: {error}");
-
         return ExitCode::FAILURE;
     }
 

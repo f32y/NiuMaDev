@@ -70,9 +70,7 @@ impl ModelOptionsPicker {
                     if this.search_query != next_query {
                         this.search_query = next_query;
                         this.highlight_index = 0;
-
                         this.recompute_filtered_models();
-
                         cx.notify();
                     }
                 }
@@ -89,11 +87,9 @@ impl ModelOptionsPicker {
 
         let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
             let ph = tr!(cx, "composer.model_search_placeholder");
-
             this.search_input.update(cx, |input, cx| {
                 input.set_placeholder(ph, cx);
             });
-
             cx.notify();
         });
 
@@ -128,7 +124,6 @@ impl ModelOptionsPicker {
 
         let model_options_changed = self.model.as_ref().map(|opt| opt.options.as_slice())
             != model.as_ref().map(|opt| opt.options.as_slice());
-
         self.model = model;
         self.extras = extras;
         self.models_refreshing = models_refreshing;
@@ -168,13 +163,10 @@ impl ModelOptionsPicker {
 
         if total == 0 {
             self.filtered_indices.clear();
-
             return;
         }
-
         if total <= MODEL_SEARCH_THRESHOLD || self.search_query.trim().is_empty() {
             self.filtered_indices = (0..total).collect();
-
             return;
         }
 
@@ -197,13 +189,10 @@ impl ModelOptionsPicker {
     pub fn set_search_query(&mut self, query: &str, cx: &mut Context<Self>) {
         self.search_query = query.to_string();
         self.highlight_index = 0;
-
         self.recompute_filtered_models();
-
         self.search_input.update(cx, |input, cx| {
             input.set_value(query, cx);
         });
-
         cx.notify();
     }
 
@@ -217,11 +206,8 @@ impl ModelOptionsPicker {
         if !self.is_visible() {
             return false;
         }
-
         let next_open = !self.is_open();
-
         self.set_open(next_open, Some(window), cx);
-
         true
     }
 
@@ -229,7 +215,6 @@ impl ModelOptionsPicker {
         if open {
             self.dropdown.open((), cx);
             self.reset_state(window, cx);
-
             cx.emit(ModelOptionsPickerEvent::Opened);
         } else if self.dropdown.current().is_some() {
             let restore_focus = window.is_some();
@@ -241,15 +226,11 @@ impl ModelOptionsPicker {
             );
 
             self.search_query.clear();
-
             self.highlight_index = 0;
-
             self.recompute_filtered_models();
-
             self.search_input.update(cx, |input, cx| {
                 input.set_value("", cx);
             });
-
             cx.emit(ModelOptionsPickerEvent::Closed { restore_focus });
         }
     }
@@ -258,11 +239,9 @@ impl ModelOptionsPicker {
         self.search_query.clear();
 
         self.recompute_filtered_models();
-
         self.search_input.update(cx, |input, cx| {
             input.set_value("", cx);
         });
-
         let model_opt = self.model.as_ref().filter(|opt| !opt.options.is_empty());
 
         self.highlight_index = model_opt
@@ -294,7 +273,6 @@ impl ModelOptionsPicker {
 
         if count == 0 {
             self.highlight_index = 0;
-
             return;
         }
 
@@ -308,7 +286,6 @@ impl ModelOptionsPicker {
 
         if self.highlight_index != next {
             self.highlight_index = next;
-
             cx.notify();
         }
     }
@@ -317,7 +294,6 @@ impl ModelOptionsPicker {
         let Some(model) = self.model.as_ref().filter(|opt| !opt.options.is_empty()) else {
             return;
         };
-
         if self.filtered_indices.is_empty() {
             return;
         }
@@ -360,24 +336,19 @@ impl ModelOptionsPicker {
             }
             "home" if !search_focused => {
                 cx.stop_propagation();
-
                 if self.highlight_index != 0 {
                     self.highlight_index = 0;
-
                     cx.notify();
                 }
             }
             "end" if !search_focused => {
                 cx.stop_propagation();
-
                 let count = self.filtered_model_count();
 
                 if count > 0 {
                     let last = count - 1;
-
                     if self.highlight_index != last {
                         self.highlight_index = last;
-
                         cx.notify();
                     }
                 }
@@ -493,7 +464,6 @@ impl Render for ModelOptionsPicker {
             .iter()
             .filter_map(summarize_extra_option)
             .collect();
-
         let secondary_summary = (!secondary_parts.is_empty()).then(|| secondary_parts.join(" · "));
 
         let hover_bg = theme.bg_control;
@@ -560,7 +530,6 @@ impl Render for ModelOptionsPicker {
 
             trigger = trigger.on_mouse_down(MouseButton::Left, move |_event, window, cx| {
                 cx.stop_propagation();
-
                 this_open.update(cx, |this, cx| {
                     this.set_open(true, Some(window), cx);
                 });
@@ -647,10 +616,8 @@ impl Render for ModelOptionsPicker {
                         .any(|&i| model.options[i].is_favorite == Some(true));
 
                 let mut seen_non_favorite = false;
-
                 let row_hover_bg = theme.bg_control_hover;
                 let has_extras = !self.extras.is_empty();
-
                 let mut list = ScrollArea::keyed("composer-model-list")
                     .gap(px(2.0))
                     .max_h(px(240.0))
@@ -822,7 +789,6 @@ impl Render for ModelOptionsPicker {
                                         this_hover.update(cx, |this, cx| {
                                             if this.highlight_index != idx {
                                                 this.highlight_index = idx;
-
                                                 cx.notify();
                                             }
                                         });
@@ -908,7 +874,6 @@ impl Render for ModelOptionsPicker {
                                         },
                                     ),
                                 );
-
                             footer = footer.child(toggle_row);
                         }
                         ChatConfigOptionType::Select => {
@@ -988,7 +953,6 @@ impl Render for ModelOptionsPicker {
                                         })
                                         .child(segmented),
                                 );
-
                             footer = footer.child(row);
                         }
                     }
@@ -1052,7 +1016,6 @@ pub fn summarize_extra_option(opt: &ChatConfigOption) -> Option<String> {
             }
 
             let label = selected_option_label(opt);
-
             (!label.trim().is_empty()).then_some(label)
         }
     }
@@ -1161,12 +1124,10 @@ mod tests {
                 .into_iter()
                 .map(|c| c.value.as_str())
                 .collect();
-
             let actual: Vec<&str> = filter_indexed_model_options(&indexed, query)
                 .into_iter()
                 .map(|i| options[i].value.as_str())
                 .collect();
-
             assert_eq!(actual, expected);
         }
     }

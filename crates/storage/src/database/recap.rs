@@ -346,7 +346,6 @@ pub(super) fn upsert_recap_stats_for_item(
     let Some(stats) = extract_recap_item_stats(item) else {
         conn.prepare_cached("DELETE FROM transcript_item_stats WHERE chat_id = ?1 AND seq = ?2")?
             .execute(params![chat_id.as_str(), seq as i64])?;
-
         return Ok(());
     };
 
@@ -369,7 +368,6 @@ pub(super) fn replace_recap_stats_for_chat(
 ) -> Result<(), StorageError> {
     conn.prepare_cached("DELETE FROM transcript_item_stats WHERE chat_id = ?1")?
         .execute([chat_id.as_str()])?;
-
     let (chat_created_ms, fork_cutoff_seq) = resolve_chat_fork_cutoff_seq(conn, chat_id.as_str())?;
 
     for (seq, raw_item) in items.iter().enumerate() {
@@ -405,7 +403,6 @@ pub(super) fn delete_recap_stats_from_seq(
 ) -> Result<(), StorageError> {
     conn.prepare_cached("DELETE FROM transcript_item_stats WHERE chat_id = ?1 AND seq >= ?2")?
         .execute(params![chat_id.as_str(), from_seq])?;
-
     Ok(())
 }
 
@@ -468,7 +465,6 @@ fn read_backfill_state(conn: &Connection) -> Result<RecapBackfillState, StorageE
             before_rowid: None,
         });
     }
-
     if trimmed == "false" {
         return Ok(RecapBackfillState {
             done: false,
@@ -542,7 +538,6 @@ fn load_workspaces_map(
     let mut stmt = conn.prepare_cached(
         "SELECT id, name, root_path, workspace_type, removed_at_ms FROM workspaces",
     )?;
-
     let mut rows = stmt.query([])?;
     let mut map = HashMap::new();
 
@@ -577,7 +572,6 @@ fn load_chats_map(
                 title, custom_title, lifecycle, chat_kind, last_model_id, created_at_ms
          FROM chats",
     )?;
-
     let mut rows = stmt.query([])?;
     let mut map = HashMap::new();
 
@@ -722,7 +716,6 @@ fn find_bucket_index(buckets: &[RecapBucketRange], ts: u64) -> Option<usize> {
     }
 
     let idx = buckets.partition_point(|bucket| bucket.end_ms <= ts);
-
     buckets
         .get(idx)
         .filter(|bucket| ts >= bucket.start_ms && ts < bucket.end_ms)
@@ -735,7 +728,6 @@ fn compute_median(values: &mut [u64]) -> Option<u64> {
     }
 
     values.sort_unstable();
-
     let mid = values.len() / 2;
 
     if values.len() % 2 == 1 {
@@ -789,7 +781,6 @@ fn query_previous_summary(
         u64_to_i64(query.prev_start_ms),
         u64_to_i64(query.prev_end_ms)
     ])?;
-
     let mut prev = RecapPreviousSummary::default();
     let mut active_sessions: HashSet<String> = HashSet::new();
 
@@ -799,17 +790,14 @@ fn query_previous_summary(
         let Some(chat) = chats.get(&chat_id) else {
             continue;
         };
-
         if !query.include_bots && chat.workspace_type.is_bot_home() {
             continue;
         }
-
         if let Some(ws_filter) = &query.workspace_id
             && &chat.workspace_id != ws_filter
         {
             continue;
         }
-
         if let Some(harness_filter) = query.harness_filter.as_deref()
             && chat.harness_filter_key != harness_filter
         {
@@ -825,19 +813,16 @@ fn query_previous_summary(
             "user_message" => {
                 prev.prompt_count = prev.prompt_count.saturating_add(1);
                 prev.input_chars = prev.input_chars.saturating_add(char_count);
-
                 active_sessions.insert(chat_id);
             }
             "assistant_message" => {
                 prev.output_chars = prev.output_chars.saturating_add(char_count);
-
                 active_sessions.insert(chat_id);
             }
             "tool_call" => {
                 prev.tool_call_count = prev.tool_call_count.saturating_add(1);
                 prev.diff_added_lines = prev.diff_added_lines.saturating_add(diff_added);
                 prev.diff_deleted_lines = prev.diff_deleted_lines.saturating_add(diff_deleted);
-
                 active_sessions.insert(chat_id);
             }
             "thought" => {
@@ -903,7 +888,6 @@ impl DbRead<'_> {
         let chats = load_chats_map(conn, &providers, &workspaces_meta)?;
         let stat_rows = load_stat_rows_in_range(conn, query.start_ms, query.end_ms)?;
         let previous = query_previous_summary(conn, query, &chats)?;
-
         let mut summary = RecapCoreSummary::default();
         let mut active_session_ids: HashSet<&str> = HashSet::new();
         let mut turn_durations: Vec<u64> = Vec::new();
@@ -917,7 +901,6 @@ impl DbRead<'_> {
                 ..RecapBucketPoint::default()
             })
             .collect();
-
         let mut bucket_sessions: Vec<HashSet<&str>> =
             (0..buckets.len()).map(|_| HashSet::new()).collect();
 
@@ -935,7 +918,6 @@ impl DbRead<'_> {
             let Some(chat) = chats.get(&row.chat_id) else {
                 continue;
             };
-
             if !query.include_bots && chat.workspace_type.is_bot_home() {
                 continue;
             }
@@ -979,21 +961,17 @@ impl DbRead<'_> {
                 "user_message" => {
                     h_entry.prompt_count = h_entry.prompt_count.saturating_add(1);
                     h_entry.input_chars = h_entry.input_chars.saturating_add(row.char_count);
-
                     h_entry.sessions.insert(row.chat_id.clone());
-
                     if let Some(model) = &chat.last_model_id {
                         *h_entry.model_prompts.entry(model.clone()).or_insert(0) += 1;
                     }
                 }
                 "assistant_message" => {
                     h_entry.output_chars = h_entry.output_chars.saturating_add(row.char_count);
-
                     h_entry.sessions.insert(row.chat_id.clone());
                 }
                 "tool_call" => {
                     h_entry.tool_call_count = h_entry.tool_call_count.saturating_add(1);
-
                     h_entry.sessions.insert(row.chat_id.clone());
                 }
                 "thought" => {
@@ -1039,21 +1017,16 @@ impl DbRead<'_> {
                 "user_message" => {
                     summary.prompt_count = summary.prompt_count.saturating_add(1);
                     summary.input_chars = summary.input_chars.saturating_add(row.char_count);
-
                     summary.attachment_count = summary
                         .attachment_count
                         .saturating_add(row.attachment_count);
-
                     summary.file_ref_count =
                         summary.file_ref_count.saturating_add(row.file_ref_count);
 
                     active_session_ids.insert(row.chat_id.as_str());
-
                     ws_entry.prompt_count = ws_entry.prompt_count.saturating_add(1);
                     ws_entry.input_chars = ws_entry.input_chars.saturating_add(row.char_count);
-
                     ws_entry.sessions.insert(row.chat_id.clone());
-
                     sess_entry.prompt_count = sess_entry.prompt_count.saturating_add(1);
                     sess_entry.input_chars = sess_entry.input_chars.saturating_add(row.char_count);
 
@@ -1064,30 +1037,22 @@ impl DbRead<'_> {
                                 model_id: model_id.clone(),
                                 ..ModelAgg::default()
                             });
-
                         m.prompt_count = m.prompt_count.saturating_add(1);
-
                         m.sessions.insert(row.chat_id.clone());
                     }
 
                     if let Some(idx) = bucket_idx {
                         buckets[idx].prompt_count = buckets[idx].prompt_count.saturating_add(1);
-
                         buckets[idx].input_chars =
                             buckets[idx].input_chars.saturating_add(row.char_count);
-
                         bucket_sessions[idx].insert(row.chat_id.as_str());
                     }
                 }
                 "assistant_message" => {
                     summary.output_chars = summary.output_chars.saturating_add(row.char_count);
-
                     active_session_ids.insert(row.chat_id.as_str());
-
                     ws_entry.output_chars = ws_entry.output_chars.saturating_add(row.char_count);
-
                     ws_entry.sessions.insert(row.chat_id.clone());
-
                     sess_entry.output_chars =
                         sess_entry.output_chars.saturating_add(row.char_count);
 
@@ -1098,45 +1063,36 @@ impl DbRead<'_> {
                                 model_id: model_id.clone(),
                                 ..ModelAgg::default()
                             });
-
                         m.output_chars = m.output_chars.saturating_add(row.char_count);
-
                         m.sessions.insert(row.chat_id.clone());
                     }
 
                     if let Some(idx) = bucket_idx {
                         buckets[idx].output_chars =
                             buckets[idx].output_chars.saturating_add(row.char_count);
-
                         bucket_sessions[idx].insert(row.chat_id.as_str());
                     }
                 }
                 "thought" => {
                     summary.thought_chars = summary.thought_chars.saturating_add(row.char_count);
-
                     active_session_ids.insert(row.chat_id.as_str());
 
                     if let Some(idx) = bucket_idx {
                         buckets[idx].thought_chars =
                             buckets[idx].thought_chars.saturating_add(row.char_count);
-
                         bucket_sessions[idx].insert(row.chat_id.as_str());
                     }
                 }
                 "tool_call" => {
                     summary.tool_call_count = summary.tool_call_count.saturating_add(1);
-
                     summary.diff_added_lines = summary
                         .diff_added_lines
                         .saturating_add(row.diff_added_lines);
-
                     summary.diff_deleted_lines = summary
                         .diff_deleted_lines
                         .saturating_add(row.diff_deleted_lines);
-
                     summary.diff_file_count =
                         summary.diff_file_count.saturating_add(row.diff_file_count);
-
                     active_session_ids.insert(row.chat_id.as_str());
 
                     let status = row
@@ -1144,7 +1100,6 @@ impl DbRead<'_> {
                         .as_deref()
                         .map(ToolCallStatus::parse)
                         .unwrap_or(ToolCallStatus::Pending);
-
                     let is_failed = matches!(status, ToolCallStatus::Failed);
 
                     match status {
@@ -1167,9 +1122,7 @@ impl DbRead<'_> {
                         .as_deref()
                         .map(ToolCallType::parse)
                         .unwrap_or(ToolCallType::Other);
-
                     let type_slot = tool_type_agg.entry(tool_type).or_insert((0, 0));
-
                     type_slot.0 = type_slot.0.saturating_add(1);
 
                     if is_failed {
@@ -1185,7 +1138,6 @@ impl DbRead<'_> {
                         let name_slot = tool_name_agg
                             .entry((name.to_string(), tool_type))
                             .or_insert((0, 0));
-
                         name_slot.0 = name_slot.0.saturating_add(1);
 
                         if is_failed {
@@ -1194,23 +1146,18 @@ impl DbRead<'_> {
                     }
 
                     ws_entry.tool_call_count = ws_entry.tool_call_count.saturating_add(1);
-
                     ws_entry.diff_added_lines = ws_entry
                         .diff_added_lines
                         .saturating_add(row.diff_added_lines);
-
                     ws_entry.diff_deleted_lines = ws_entry
                         .diff_deleted_lines
                         .saturating_add(row.diff_deleted_lines);
-
                     ws_entry.sessions.insert(row.chat_id.clone());
 
                     sess_entry.tool_call_count = sess_entry.tool_call_count.saturating_add(1);
-
                     sess_entry.diff_added_lines = sess_entry
                         .diff_added_lines
                         .saturating_add(row.diff_added_lines);
-
                     sess_entry.diff_deleted_lines = sess_entry
                         .diff_deleted_lines
                         .saturating_add(row.diff_deleted_lines);
@@ -1218,7 +1165,6 @@ impl DbRead<'_> {
                     if let Some(idx) = bucket_idx {
                         buckets[idx].tool_call_count =
                             buckets[idx].tool_call_count.saturating_add(1);
-
                         bucket_sessions[idx].insert(row.chat_id.as_str());
                     }
                 }
@@ -1240,18 +1186,14 @@ impl DbRead<'_> {
 
                     if row.turn_duration_ms > 0 {
                         let clamped = row.turn_duration_ms.min(MAX_COUNTED_TURN_DURATION_MS);
-
                         summary.total_turn_duration_ms =
                             summary.total_turn_duration_ms.saturating_add(clamped);
-
                         summary.timed_turn_count = summary.timed_turn_count.saturating_add(1);
-
                         turn_durations.push(clamped);
                     }
                 }
                 "subagent" => {
                     summary.subagent_count = summary.subagent_count.saturating_add(1);
-
                     summary.subagent_tool_call_count = summary
                         .subagent_tool_call_count
                         .saturating_add(row.subagent_tool_count);
@@ -1286,7 +1228,6 @@ impl DbRead<'_> {
         let (active_days, longest_streak_days) = match query.granularity {
             RecapGranularity::Day => {
                 let active = u32::from(summary.has_activity());
-
                 (active, active)
             }
             RecapGranularity::Week | RecapGranularity::Month => compute_longest_streak(&buckets),
@@ -1597,9 +1538,7 @@ impl DbWrite<'_> {
                     Some(&cached) => cached,
                     None => {
                         let resolved = resolve_chat_fork_cutoff_seq(tx.raw(), &item.chat_id)?;
-
                         chat_meta_cache.insert(item.chat_id.clone(), resolved);
-
                         resolved
                     }
                 };
@@ -1635,7 +1574,6 @@ impl DbWrite<'_> {
                     .raw()
                     .prepare_cached("SELECT COUNT(*) FROM transcript_items WHERE rowid < ?1")?
                     .query_row([min_rowid], |row| row.get(0))?;
-
                 count.max(0) as usize
             };
 

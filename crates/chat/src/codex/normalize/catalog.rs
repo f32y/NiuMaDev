@@ -106,15 +106,12 @@ pub fn infer_codex_mode_id(
     if collaboration_mode == Some("plan") {
         return "plan";
     }
-
     if sandbox_type == Some("dangerFullAccess") && approval_policy == Some("never") {
         return CODEX_FULL_ACCESS_UI_MODE;
     }
-
     if sandbox_type == Some("readOnly") {
         return "read-only";
     }
-
     if approvals_reviewer == Some("user") {
         return "ask";
     }
@@ -147,11 +144,9 @@ pub fn parse_codex_models(response: &Value) -> Vec<CodexModelDescriptor> {
         let Some(obj) = entry.as_object() else {
             continue;
         };
-
         if obj.get("hidden").and_then(Value::as_bool) == Some(true) {
             continue;
         }
-
         let Some(slug) = obj
             .get("model")
             .or_else(|| obj.get("id"))
@@ -195,7 +190,6 @@ pub fn parse_codex_models(response: &Value) -> Vec<CodexModelDescriptor> {
             .get("defaultReasoningEffort")
             .and_then(Value::as_str)
             .map(str::to_string);
-
         let is_default = obj
             .get("isDefault")
             .and_then(Value::as_bool)
@@ -279,7 +273,6 @@ pub fn build_codex_config_options(snapshot: &CodexConfigSnapshot) -> Vec<ChatCon
         ));
 
         let active_model = matched_model.or(fallback_model);
-
         let supported_efforts: &[String] = active_model
             .map(|m| m.supported_efforts.as_slice())
             .unwrap_or(&[]);

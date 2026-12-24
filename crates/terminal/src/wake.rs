@@ -29,7 +29,6 @@ impl WakeSignal {
     pub fn signal(&self) -> bool {
         if !self.pending.swap(true, Ordering::AcqRel) {
             let _ = self.tx.unbounded_send(());
-
             true
         } else {
             false
@@ -51,16 +50,13 @@ mod tests {
     #[test]
     fn coalesces_burst_content_wakes_and_resignals_after_ack() {
         let (signal, mut rx) = wake_channel();
-
         assert!(signal.signal());
         assert!(!signal.signal());
         assert!(!signal.signal());
 
         assert_eq!(rx.try_recv().ok(), Some(()));
         assert!(rx.try_recv().is_err());
-
         signal.ack_before_read();
-
         assert!(signal.signal());
         assert_eq!(rx.try_recv().ok(), Some(()));
         assert!(rx.try_recv().is_err());

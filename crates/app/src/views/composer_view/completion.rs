@@ -41,15 +41,12 @@ impl ComposerView {
 
     pub(super) fn dismiss_completion(&mut self, cx: &mut Context<Self>) {
         self.mention_search_gen = self.mention_search_gen.wrapping_add(1);
-
         self.set_input_completion_active(false, cx);
 
         if self.completion.take().is_some() {
             self.slash_popup_cache_key = None;
             self.skill_popup_cache_rev = None;
-
             self.completion_scroll.scroll_to_item(0);
-
             cx.notify();
         }
     }
@@ -117,7 +114,6 @@ impl ComposerView {
 
     fn ensure_skill_command_index(&mut self) -> u64 {
         let rev = self.commands_rev;
-
         let cache_hit = self
             .skill_index_cache
             .as_ref()
@@ -144,19 +140,16 @@ impl ComposerView {
     pub(super) fn refresh_completion_trigger(&mut self, cx: &mut Context<Self>) {
         if self.suppress_next_completion_refresh {
             self.suppress_next_completion_refresh = false;
-
             return;
         }
 
         let (text, cursor) = {
             let input = self.input.read(cx);
-
             (input.text().to_string(), input.cursor_offset())
         };
 
         let Some(trigger) = detect_completion_trigger(&text, cursor) else {
             self.dismiss_completion(cx);
-
             return;
         };
 
@@ -172,7 +165,6 @@ impl ComposerView {
 
                 if indexed.is_empty() {
                     self.dismiss_completion(cx);
-
                     return;
                 }
 
@@ -185,9 +177,7 @@ impl ComposerView {
                     if let Some(popup) = self.completion.as_mut() {
                         popup.trigger = trigger;
                     }
-
                     self.set_input_completion_active(true, cx);
-
                     return;
                 }
 
@@ -196,7 +186,6 @@ impl ComposerView {
                         .into_iter()
                         .map(|idx| {
                             let entry = &indexed[idx].entry;
-
                             CompletionItem::Command {
                                 command: entry.command.clone(),
                                 is_builtin: entry.is_builtin,
@@ -211,9 +200,7 @@ impl ComposerView {
                 };
 
                 let mut popup = CompletionPopupState::new(trigger, matches, false);
-
                 popup.selected_index = prev_selected;
-
                 popup.clamp_selection();
 
                 if !same_query || popup.selected_index != prev_selected {
@@ -223,9 +210,7 @@ impl ComposerView {
                 self.completion = Some(popup);
                 self.slash_popup_cache_key = Some(cache_key);
                 self.skill_popup_cache_rev = None;
-
                 self.set_input_completion_active(true, cx);
-
                 cx.notify();
             }
             CompletionTrigger::Skill { ref query, .. } => {
@@ -239,7 +224,6 @@ impl ComposerView {
 
                 if indexed.is_empty() {
                     self.dismiss_completion(cx);
-
                     return;
                 }
 
@@ -252,9 +236,7 @@ impl ComposerView {
                     if let Some(popup) = self.completion.as_mut() {
                         popup.trigger = trigger;
                     }
-
                     self.set_input_completion_active(true, cx);
-
                     return;
                 }
 
@@ -269,7 +251,6 @@ impl ComposerView {
 
                 if matches.is_empty() && !query.is_empty() {
                     self.dismiss_completion(cx);
-
                     return;
                 }
 
@@ -280,9 +261,7 @@ impl ComposerView {
                 };
 
                 let mut popup = CompletionPopupState::new(trigger, matches, false);
-
                 popup.selected_index = prev_selected;
-
                 popup.clamp_selection();
 
                 if !same_query || popup.selected_index != prev_selected {
@@ -292,15 +271,12 @@ impl ComposerView {
                 self.completion = Some(popup);
                 self.skill_popup_cache_rev = Some(rev);
                 self.slash_popup_cache_key = None;
-
                 self.set_input_completion_active(true, cx);
-
                 cx.notify();
             }
             CompletionTrigger::Mention { ref query, .. } => {
                 let Some(workspace) = self.session.workspace.clone() else {
                     self.dismiss_completion(cx);
-
                     return;
                 };
 
@@ -314,17 +290,12 @@ impl ComposerView {
                     .unwrap_or_default();
 
                 self.mention_search_gen = self.mention_search_gen.wrapping_add(1);
-
                 let expected_gen = self.mention_search_gen;
-
                 self.completion = Some(CompletionPopupState::new(trigger, prev_items, true));
-
                 self.completion_scroll.scroll_to_item(0);
 
                 self.set_input_completion_active(true, cx);
-
                 cx.notify();
-
                 let weak_self = cx.weak_entity();
 
                 self.bridge.search_workspace_files(
@@ -343,11 +314,8 @@ impl ComposerView {
                             {
                                 popup.items =
                                     result.files.into_iter().map(CompletionItem::File).collect();
-
                                 popup.loading = false;
-
                                 popup.clamp_selection();
-
                                 cx.notify();
                             }
                         });
@@ -369,7 +337,6 @@ impl ComposerView {
         }
 
         self.completion_scroll.scroll_to_item(popup.selected_index);
-
         cx.notify();
     }
 
@@ -382,7 +349,6 @@ impl ComposerView {
         let Some(idx) = self.completion.as_ref().map(|c| c.selected_index) else {
             return;
         };
-
         self.confirm_completion_at(idx, execute, window, cx);
     }
 
@@ -398,14 +364,11 @@ impl ComposerView {
         };
 
         self.completion_scroll.scroll_to_item(0);
-
         self.mention_search_gen = self.mention_search_gen.wrapping_add(1);
-
         self.set_input_completion_active(false, cx);
 
         let Some(item) = popup.items.get(index).cloned() else {
             cx.notify();
-
             return;
         };
 
@@ -414,16 +377,12 @@ impl ComposerView {
         match item {
             CompletionItem::File(file_ref) => {
                 let current_text = self.input.read(cx).text().to_string();
-
                 let (replace_range, replacement) =
                     format_mention_replacement(&current_text, range, &file_ref.relative_path);
-
                 self.suppress_next_completion_refresh = true;
-
                 self.input.update(cx, |input, cx| {
                     input.replace_byte_range(replace_range, &replacement, window, cx);
                 });
-
                 self.push_file_reference(file_ref, cx);
             }
             CompletionItem::Command {
@@ -441,12 +400,9 @@ impl ComposerView {
 
                 if use_dollar_skill {
                     let current_text = self.input.read(cx).text().to_string();
-
                     let (replace_range, replacement) =
                         format_skill_replacement(&current_text, range, trimmed_name);
-
                     self.suppress_next_completion_refresh = true;
-
                     self.input.update(cx, |input, cx| {
                         input.replace_byte_range(replace_range, &replacement, window, cx);
                     });
@@ -458,23 +414,18 @@ impl ComposerView {
                             parse_client_command(&candidate, self.client_command_capabilities())
                         {
                             self.clear_draft(window, cx);
-
                             cx.emit(ComposerEvent::ExecuteClientCommand(parsed));
                         }
                     } else {
                         let replacement = format!("/{trimmed_name}");
-
                         self.suppress_next_completion_refresh = true;
-
                         self.input.update(cx, |input, cx| {
                             input.replace_byte_range(range, &replacement, window, cx);
                         });
                     }
                 } else {
                     let replacement = format!("/{trimmed_name} ");
-
                     self.suppress_next_completion_refresh = true;
-
                     self.input.update(cx, |input, cx| {
                         input.replace_byte_range(range, &replacement, window, cx);
                     });
@@ -483,7 +434,6 @@ impl ComposerView {
         }
 
         window.focus(&self.input.focus_handle(cx), cx);
-
         cx.notify();
     }
 }

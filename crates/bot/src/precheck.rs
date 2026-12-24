@@ -51,7 +51,6 @@ pub async fn run_precheck(
     let timeout_secs = precheck
         .timeout_secs
         .clamp(MIN_PRECHECK_TIMEOUT_SECS, MAX_PRECHECK_TIMEOUT_SECS);
-
     let mut cmd = build_shell_command(&command_text);
 
     cmd.current_dir(cwd)
@@ -61,7 +60,6 @@ pub async fn run_precheck(
         .kill_on_drop(true);
 
     configure_no_window(cmd.as_std_mut());
-
     #[cfg(unix)]
     cmd.process_group(0);
 
@@ -83,10 +81,8 @@ pub async fn run_precheck(
 
     #[cfg(windows)]
     let _job_guard = attach_windows_kill_job(&child);
-
     #[cfg(unix)]
     let child_pid = child.id();
-
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
@@ -160,18 +156,14 @@ fn build_shell_command(command: &str) -> Command {
     #[cfg(windows)]
     {
         let mut cmd = Command::new("cmd.exe");
-
         cmd.arg("/D").arg("/S").arg("/C").arg(command);
-
         cmd
     }
 
     #[cfg(not(windows))]
     {
         let mut cmd = Command::new("sh");
-
         cmd.arg("-c").arg(command);
-
         cmd
     }
 }
@@ -194,7 +186,6 @@ async fn terminate_process_tree(child: &mut Child, #[cfg(unix)] child_pid: Optio
     if let Some(pid) = child_pid {
         send_process_group_signal(pid, libc::SIGKILL);
     }
-
     let _ = child.kill().await;
     let _ = timeout(Duration::from_secs(1), child.wait()).await;
 }
@@ -214,10 +205,8 @@ async fn read_tail_bounded<R: AsyncRead + Unpin>(
                 for &byte in &buf[..read] {
                     if ring.len() == max_bytes {
                         ring.pop_front();
-
                         truncated = true;
                     }
-
                     ring.push_back(byte);
                 }
             }
@@ -225,6 +214,5 @@ async fn read_tail_bounded<R: AsyncRead + Unpin>(
     }
 
     let bytes: Vec<u8> = ring.into_iter().collect();
-
     (String::from_utf8_lossy(&bytes).into_owned(), truncated)
 }

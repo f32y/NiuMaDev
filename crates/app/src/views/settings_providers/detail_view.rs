@@ -43,7 +43,6 @@ impl ProvidersSettingsPanel {
         let checked_label = match store.providers_last_checked_ms() {
             Some(ts) => {
                 let rel = format_relative_time(ts, now_ms());
-
                 tr!(cx, "providers_page.checked_ago", time = rel)
             }
             None => tr!(cx, "providers_page.checked_never"),
@@ -144,7 +143,6 @@ impl ProvidersSettingsPanel {
                             .as_ref()
                             .map(|ver| SharedString::from(format!("v{ver}")))
                             .unwrap_or_else(|| tr!(cx, "providers_page.status_ready"));
-
                         (UiTone::Ok, label)
                     }
                     ProviderStatus::NotFound => {
@@ -168,7 +166,6 @@ impl ProvidersSettingsPanel {
             let mut row = RailItem::new(("provider-rail-row", index), provider.name.clone())
                 .debug_selector({
                     let id = provider.id.clone();
-
                     move || format!("provider-rail-row:{}", id.as_str())
                 })
                 .selected(selected)
@@ -274,7 +271,6 @@ impl ProvidersSettingsPanel {
 
         let logo = resolve_provider_logo(Some(draft.base.ty()), Some(draft.base.icon.as_str()));
         let driver_label = driver_display_label(draft.base.ty());
-
         let mut left_actions = div().flex().items_center().gap(px(6.0));
 
         if !is_default && draft.base.enabled {
@@ -328,7 +324,6 @@ impl ProvidersSettingsPanel {
                         provider_id: id_reset.clone(),
                         name: name_reset.clone(),
                     });
-
                     cx.notify();
                 })),
             );
@@ -345,7 +340,6 @@ impl ProvidersSettingsPanel {
                             provider_id: id_del.clone(),
                             name: name_del.clone(),
                         });
-
                         cx.notify();
                     })),
             );
@@ -401,7 +395,6 @@ impl ProvidersSettingsPanel {
             .border_color(theme.border_subtle)
             .child(title_row)
             .child(left_actions);
-
         let mut body = div().flex().flex_col().gap(px(18.0)).w_full().child(header);
 
         if let Some(verify_snap) = &draft.verify_result {
@@ -451,7 +444,6 @@ impl ProvidersSettingsPanel {
                             && draft.base.icon != key
                         {
                             draft.base.icon = key.to_string();
-
                             this.save_discrete_provider_change(cx);
                         }
                     }),
@@ -522,7 +514,6 @@ impl ProvidersSettingsPanel {
 
         let (protocol_values, protocol_options) =
             build_api_protocol_select_options(&draft.base.options, cx);
-
         let protocol_select_open = self.active_select == Some(ActiveSelectMenu::ApiProtocol);
 
         group = group.row(
@@ -544,7 +535,6 @@ impl ProvidersSettingsPanel {
                         }),
                         cx.listener(|this, &chosen: &Option<ProviderApiProtocol>, _window, cx| {
                             let was_open = this.active_select.take().is_some();
-
                             if !this.set_draft_api_protocol(chosen, cx) && was_open {
                                 cx.notify();
                             }
@@ -580,14 +570,11 @@ impl ProvidersSettingsPanel {
                 .on_click(cx.listener(|this, _event, _window, cx| {
                     if let Some(draft) = &mut this.provider_draft {
                         draft.api_key_revealed = !draft.api_key_revealed;
-
                         let masked = !draft.api_key_revealed;
                         let input = draft.api_key_input.clone();
-
                         input.update(cx, |view, cx| {
                             view.set_masked(masked, cx);
                         });
-
                         cx.notify();
                     }
                 })),
@@ -605,9 +592,7 @@ impl ProvidersSettingsPanel {
                 .on_click(cx.listener(|this, _event, _window, cx| {
                     if let Some(draft) = &mut this.provider_draft {
                         draft.sync_api_key_redaction(false, true, cx);
-
                         draft.text_dirty = true;
-
                         draft.bump_preview_rev();
                     }
 
@@ -635,16 +620,13 @@ impl ProvidersSettingsPanel {
         );
 
         let mode_opt = default_mode_option_for_provider(&draft.base);
-
         let has_native_auto = mode_opt
             .options
             .iter()
             .any(|choice| choice.value.eq_ignore_ascii_case("auto"));
-
         let has_implicit_default = driver_for_kind(draft.base.ty())
             .implicit_default_mode()
             .is_some();
-
         let mut perm_options: Vec<SelectOption> = Vec::new();
         let mut perm_values: Vec<Option<String>> = Vec::new();
 
@@ -711,7 +693,6 @@ impl ProvidersSettingsPanel {
                         && let ProviderOptions::Antigravity(opts) = &mut draft.base.options
                     {
                         opts.auto_allow_mcp_in_auto_mode = checked;
-
                         this.save_discrete_provider_change(cx);
                     }
                 }),
@@ -739,7 +720,6 @@ impl ProvidersSettingsPanel {
             .as_ref()
             .map(|cache| cache.preview_text.clone())
             .unwrap_or_default();
-
         let copy_preview = preview_text.clone();
 
         group = group.row(
@@ -872,7 +852,6 @@ impl ProvidersSettingsPanel {
                         .on_cancel(move |_window, cx| {
                             entity_cancel.update(cx, |this, cx| {
                                 this.submodal = None;
-
                                 cx.notify();
                             });
                         })

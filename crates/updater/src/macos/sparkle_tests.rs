@@ -16,10 +16,7 @@ fn ask_for_channels(delegate: &UpdaterDelegate) -> Retained<NSSet<NSString>> {
 #[test]
 fn changing_the_channel_is_visible_to_the_next_check() {
     let delegate = UpdaterDelegate::new(Channel::Stable);
-
     assert!(ask_for_channels(&delegate).is_empty());
-
     delegate.ivars().swap_channel(Channel::Nightly);
-
     assert!(ask_for_channels(&delegate).containsObject(ns_string!("nightly")));
 }

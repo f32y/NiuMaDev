@@ -87,7 +87,6 @@ pub fn normalize_generic_acp_subagent_update(
         .and_then(Value::as_str)
         .map(SubagentStatus::parse)
         .or(default_status);
-
     let is_terminal = status.is_some_and(SubagentStatus::is_terminal);
     let now = now_ms();
 
@@ -95,7 +94,6 @@ pub fn normalize_generic_acp_subagent_update(
     let agent_type = extract_str_any(update, &["agentType", "agent_type", "typeName"]);
     let model = extract_str_any(update, &["model"]);
     let effort = extract_str_any(update, &["effort", "reasoningEffort"]);
-
     let error = extract_str_any(update, &["error", "errorMessage", "error_message"])
         .map(|val| truncate_chars(&val, MAX_SUMMARY_CHARS));
 
@@ -120,7 +118,6 @@ pub fn normalize_generic_acp_subagent_update(
         } else {
             let op_kind = extract_str_any(op_obj, &["kind", "tool", "name"])
                 .unwrap_or_else(|| "tool".to_string());
-
             FieldPatch::Set(SubagentOperation {
                 tool_name: op_kind,
                 summary: Some(truncate_chars(&summary, MAX_OPERATION_CHARS)),
@@ -255,7 +252,6 @@ pub fn extract_meta_subagent_delta(meta: Option<&Map<String, Value>>) -> Option<
         obj,
         &["cognition.ai/subagent_type", "subagentType", "agentType"],
     );
-
     let status = extract_str_any(obj, &["cognition.ai/subagent_status", "subagentStatus"])
         .map(|raw| SubagentStatus::parse(&raw));
 
@@ -279,7 +275,6 @@ pub fn normalize_opencode_child_update(
     let Some(obj) = params.as_object() else {
         return Vec::new();
     };
-
     let Some(child_id_str) = extract_str_any(
         obj,
         &[
@@ -294,12 +289,9 @@ pub fn normalize_opencode_child_update(
     };
 
     let subagent_id = SubagentId::from(child_id_str);
-
     let parent_subagent_id =
         extract_str_any(obj, &["parentSubagentId", "parent_subagent_id"]).map(SubagentId::from);
-
     let mut out = Vec::new();
-
     let label = extract_str_any(obj, &["title", "label", "name"]);
     let agent_type = extract_str_any(obj, &["agentType", "agent_type", "agent"]);
     let model = extract_str_any(obj, &["model"]);

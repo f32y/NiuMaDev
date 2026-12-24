@@ -60,7 +60,6 @@ pub fn normalize_mcp_key_value_entries(entries: &[McpKeyValueEntry]) -> Vec<McpK
         if name.is_empty() {
             continue;
         }
-
         if !by_name.contains_key(name) {
             order.push(name.to_string());
         }
@@ -95,7 +94,6 @@ pub fn validate_mcp_http_url(raw_url: &str) -> Result<String, ChatError> {
                 "MCP server URL must use http:// or https:// (received '{trimmed}')"
             ))
         })?;
-
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
 
     if authority.is_empty() || authority.contains(char::is_whitespace) {
@@ -113,7 +111,6 @@ pub fn extract_http_host_port(url: &str) -> Option<String> {
         (443_u16, after)
     } else {
         let after = url.strip_prefix("http://")?;
-
         (80_u16, after)
     };
 
@@ -151,7 +148,6 @@ pub fn sort_mcp_servers(servers: &[McpServerConfig]) -> Vec<McpServerConfig> {
             .then_with(|| {
                 let ws_a = a.workspace_id.as_ref().map_or("", WorkspaceId::as_str);
                 let ws_b = b.workspace_id.as_ref().map_or("", WorkspaceId::as_str);
-
                 ws_a.cmp(ws_b)
             })
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
@@ -168,7 +164,6 @@ pub fn resolve_effective_mcp_servers(
     workspace_id: &WorkspaceId,
 ) -> Vec<McpServerConfig> {
     let ordered = sort_mcp_servers(all_servers);
-
     let mut order_keys = Vec::new();
     let mut by_name: HashMap<String, McpServerConfig> = HashMap::new();
 
@@ -240,7 +235,6 @@ pub fn parse_mcp_config_json(
 
     let mut servers = Vec::new();
     let mut warnings = Vec::new();
-
     let wrapped = root_obj
         .get("mcpServers")
         .and_then(Value::as_object)
@@ -291,7 +285,6 @@ pub fn parse_mcp_config_json(
             .first()
             .cloned()
             .unwrap_or_else(|| "No valid MCP server definitions found in JSON.".to_string());
-
         return Err(ChatError::invalid_request(detail));
     }
 
@@ -307,7 +300,6 @@ pub fn parse_codex_mcp_toml(
     now_ms: u64,
 ) -> ParsedMcpImport {
     let cleaned = raw_toml.trim_start_matches('\u{feff}');
-
     let mut servers = Vec::new();
     let mut warnings = Vec::new();
 
@@ -315,7 +307,6 @@ pub fn parse_codex_mcp_toml(
         Ok(doc) => doc,
         Err(err) => {
             warnings.push(format!("Failed to parse Codex config.toml: {err}"));
-
             return ParsedMcpImport { servers, warnings };
         }
     };
@@ -337,7 +328,6 @@ pub fn parse_codex_mcp_toml(
 
         let name = raw_name.to_string();
         let enabled = entry.get("enabled").and_then(Item::as_bool).unwrap_or(true);
-
         let command = entry
             .get("command")
             .and_then(Item::as_str)
@@ -355,7 +345,6 @@ pub fn parse_codex_mcp_toml(
 
         let url = entry.get("url").and_then(Item::as_str).map(str::to_string);
         let env_map = extract_toml_string_table(entry.get("env"));
-
         let mut headers_map = extract_toml_string_table(entry.get("http_headers"));
 
         for (key, value) in extract_toml_string_table(entry.get("headers")) {
@@ -562,7 +551,6 @@ pub fn import_mcp_servers_into_db(
     strategy: McpImportConflictStrategy,
 ) -> Result<McpImportReport, ChatError> {
     let existing = db.read().list_mcp_servers(cipher)?;
-
     let mut existing_by_key: HashMap<(McpServerScope, Option<WorkspaceId>, String), McpServerId> =
         HashMap::new();
 
@@ -591,19 +579,15 @@ pub fn import_mcp_servers_into_db(
         if let Some(existing_id) = existing_by_key.get(&key).cloned() {
             if strategy == McpImportConflictStrategy::Skip {
                 skipped_count += 1;
-
                 continue;
             }
 
             server.id = existing_id;
-
             db.upsert_mcp_server(&server, cipher)?;
-
             updated_count += 1;
         } else {
             existing_by_key.insert(key, server.id.clone());
             db.upsert_mcp_server(&server, cipher)?;
-
             imported_count += 1;
         }
     }
@@ -632,23 +616,18 @@ fn push_parsed_json_server(
 
     if trimmed_name.is_empty() {
         warnings.push("Skipped MCP server entry with empty name.".to_string());
-
         return;
     }
-
     let Some(obj) = entry.as_object() else {
         warnings.push(format!(
             "Skipped '{trimmed_name}': expected an object configuration."
         ));
-
         return;
     };
-
     let Some(transport_kind) = infer_imported_transport(obj) else {
         warnings.push(format!(
             "Skipped '{trimmed_name}': could not determine transport (missing 'command' or 'url')."
         ));
-
         return;
     };
 
@@ -670,7 +649,6 @@ fn push_parsed_json_server(
                 warnings.push(format!(
                     "Skipped '{trimmed_name}': stdio server requires a non-empty 'command'."
                 ));
-
                 return;
             }
 
@@ -705,7 +683,6 @@ fn push_parsed_json_server(
                 Ok(u) => u,
                 Err(error) => {
                     warnings.push(format!("Skipped '{trimmed_name}': {error}"));
-
                     return;
                 }
             };
@@ -788,7 +765,6 @@ fn parse_raw_key_value_map(raw: Option<&Value>) -> Vec<McpKeyValueEntry> {
     let Some(val) = raw else {
         return Vec::new();
     };
-
     if let Some(arr) = val.as_array() {
         let entries: Vec<McpKeyValueEntry> = arr
             .iter()
@@ -796,7 +772,6 @@ fn parse_raw_key_value_map(raw: Option<&Value>) -> Vec<McpKeyValueEntry> {
                 let obj = item.as_object()?;
                 let name = obj.get("name")?.as_str()?.trim();
                 let value = obj.get("value")?.as_str()?;
-
                 (!name.is_empty()).then(|| McpKeyValueEntry {
                     name: name.to_string(),
                     value: value.to_string(),
@@ -858,7 +833,6 @@ enabled = false
 [mcp_servers.remote.http_headers]
 Authorization = \"Bearer secret\"
 ";
-
         let parsed = parse_codex_mcp_toml(raw, McpServerScope::Global, None, 100);
 
         assert!(parsed.warnings.is_empty());

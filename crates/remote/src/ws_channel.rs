@@ -97,7 +97,6 @@ impl EncryptedChannel {
     pub fn send_control(&self, message: &RemoteControlMessage) -> Result<(), RemoteTransportError> {
         let json =
             serde_json::to_vec(message).map_err(|err| RemoteTransportError::Core(err.into()))?;
-
         self.send_control_preencoded(Arc::from(json))
     }
 
@@ -115,7 +114,6 @@ impl EncryptedChannel {
     ) -> Result<(), RemoteTransportError> {
         let json =
             serde_json::to_vec(message).map_err(|err| RemoteTransportError::Core(err.into()))?;
-
         self.out_tx
             .send(OutboundPacket::Control(Arc::from(json)))
             .await
@@ -236,13 +234,10 @@ async fn encrypt_and_send_raw(
     payload: &[u8],
 ) -> Result<(), RemoteTransportError> {
     let frames = encode_frames(stream, ty, payload)?;
-
     for plain in frames {
         let ciphertext = transport.encrypt(&plain)?;
-
         sock.send_binary_raw(ciphertext).await?;
     }
-
     Ok(())
 }
 
@@ -252,7 +247,6 @@ fn spawn_encrypted_socket(
     mut transport: NoiseTransport,
 ) -> (EncryptedChannel, EncryptedChannelRx) {
     let (out_tx, mut out_rx) = mpsc::channel::<OutboundPacket>(OUTBOUND_QUEUE_CAP);
-
     let (in_tx, in_rx) = mpsc::channel::<ChannelInbound>(OUTBOUND_QUEUE_CAP);
 
     tokio::spawn(async move {
@@ -276,10 +270,8 @@ fn spawn_encrypted_socket(
                 _ = sleep(wait) => {
                     if ping_sent_at.is_some() {
                         let _ = sock.send_close_raw(WS_CLOSE_KEEPALIVE_TIMEOUT, "keepalive timeout").await;
-
                         break ChannelCloseReason::KeepaliveTimeout;
                     }
-
                     if let Err(err) = encrypt_and_send_raw(&mut sock, &mut transport, 0, FrameType::Ping, &[]).await {
                         break ChannelCloseReason::Transport(err.to_string());
                     }
@@ -302,7 +294,6 @@ fn spawn_encrypted_socket(
                                     for chunk in chunks {
                                         if let Err(err) = encrypt_and_send_raw(&mut sock, &mut transport, 0, FrameType::BinaryChunk, &chunk).await {
                                             failed = Some(err);
-
                                             break;
                                         }
                                     }
@@ -318,12 +309,10 @@ fn spawn_encrypted_socket(
                         }
                         Some(OutboundPacket::Close(code, reason)) => {
                             let _ = sock.send_close_raw(code, &reason).await;
-
                             break ChannelCloseReason::Normal;
                         }
                         None => {
                             let _ = sock.send_close_raw(1000, "closed").await;
-
                             break ChannelCloseReason::Normal;
                         }
                     }
@@ -338,7 +327,6 @@ fn spawn_encrypted_socket(
                                 Ok(pt) => pt,
                                 Err(err) => {
                                     let _ = sock.send_close_raw(1002, "decrypt failed").await;
-
                                     break ChannelCloseReason::ProtocolError(err.to_string());
                                 }
                             };
@@ -347,7 +335,6 @@ fn spawn_encrypted_socket(
                                 Ok(frame) => frame,
                                 Err(err) => {
                                     let _ = sock.send_close_raw(1002, "bad frame").await;
-
                                     break ChannelCloseReason::ProtocolError(err.to_string());
                                 }
                             };
@@ -357,14 +344,12 @@ fn spawn_encrypted_socket(
                                 Ok(None) => continue,
                                 Err(err) => {
                                     let _ = sock.send_close_raw(1002, "reassembly failed").await;
-
                                     break ChannelCloseReason::ProtocolError(err.to_string());
                                 }
                             };
 
                             if stream != 0 {
                                 let _ = sock.send_close_raw(1002, "unexpected stream").await;
-
                                 break ChannelCloseReason::ProtocolError(format!("unexpected stream {stream}"));
                             }
 
@@ -386,7 +371,6 @@ fn spawn_encrypted_socket(
                                         }
                                         Err(err) => {
                                             let _ = sock.send_close_raw(1002, "invalid control json").await;
-
                                             break ChannelCloseReason::ProtocolError(err.to_string());
                                         }
                                     }
@@ -401,7 +385,6 @@ fn spawn_encrypted_socket(
                                         Ok(None) => {}
                                         Err(err) => {
                                             let _ = sock.send_close_raw(1002, "bad binary chunk").await;
-
                                             break ChannelCloseReason::ProtocolError(err.to_string());
                                         }
                                     }
@@ -410,7 +393,6 @@ fn spawn_encrypted_socket(
                         }
                         RawChannelEvent::Ping(data) => {
                             last_activity = Instant::now();
-
                             sock.send_pong_raw(data).await;
                         }
                         RawChannelEvent::Pong => {
@@ -420,7 +402,6 @@ fn spawn_encrypted_socket(
                         RawChannelEvent::Close(reason) => break reason,
                         RawChannelEvent::Text => {
                             let _ = sock.send_close_raw(1002, "unexpected text frame").await;
-
                             break ChannelCloseReason::ProtocolError("unexpected text frame".into());
                         }
                         RawChannelEvent::Ignore => {}
@@ -510,7 +491,6 @@ pub async fn read_binary_msg(
                 if after_preface {
                     return Err(RemoteTransportError::ClosedAfterPreface);
                 }
-
                 return Err(RemoteTransportError::ChannelClosed(
                     "connection closed during handshake".into(),
                 ));
@@ -557,11 +537,9 @@ pub async fn client_handshake(
         };
 
         let offer_bytes = offer.encode();
-
         ws.send(Message::Binary(offer_bytes.to_vec().into()))
             .await
             .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))?;
-
         let answer_raw = read_binary_msg(&mut ws, false).await?;
         let answer = Preface::decode(&answer_raw)?;
 
@@ -570,7 +548,6 @@ pub async fn client_handshake(
                 host_major: answer.major,
             });
         }
-
         if answer.ty != offer.ty {
             return Err(RemoteTransportError::WebSocket(
                 "preface kind mismatch".into(),
@@ -589,21 +566,15 @@ pub async fn client_handshake(
 
         let hello_bytes = serde_json::to_vec(client_hello)
             .map_err(|err| RemoteTransportError::Core(err.into()))?;
-
         let msg1 = handshake.write_message(&hello_bytes)?;
-
         ws.send(Message::Binary(msg1.into()))
             .await
             .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))?;
-
         let msg2 = read_binary_msg(&mut ws, true).await?;
         let host_hello_raw = handshake.read_message(&msg2)?;
-
         let host_hello: RemoteHostHello = serde_json::from_slice(&host_hello_raw)
             .map_err(|err| RemoteTransportError::Core(err.into()))?;
-
         let transport = handshake.into_transport()?;
-
         Ok((ws, transport, host_hello))
     })
     .await
@@ -632,7 +603,6 @@ async fn send_wt_binary(
     }
 
     let len_le = (bytes.len() as u32).to_le_bytes();
-
     wt.send
         .write_all(&len_le)
         .await
@@ -765,7 +735,6 @@ impl HostSocket {
                     if after_preface {
                         return Err(RemoteTransportError::ClosedAfterPreface);
                     }
-
                     return Err(RemoteTransportError::ChannelClosed(
                         "connection closed during handshake".into(),
                     ));
@@ -786,22 +755,17 @@ impl HostSocket {
                 Err(err) => {
                     let rejected = Preface::rejected().encode();
                     let _ = self.send_binary(rejected.to_vec()).await;
-
                     let _ = self
                         .send_close(WS_CLOSE_VERSION_MISMATCH, "version mismatch")
                         .await;
-
                     return Err(RemoteTransportError::Core(err));
                 }
             };
 
             let offer_bytes = offer.encode();
             let answer_bytes = answer.encode();
-
             self.send_binary(answer_bytes.to_vec()).await?;
-
             let prologue = build_noise_prologue(offer.ty, &offer_bytes, &answer_bytes)?;
-
             Ok(NegotiatedHostPreface {
                 ty: offer.ty,
                 prologue,

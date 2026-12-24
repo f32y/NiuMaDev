@@ -38,9 +38,7 @@ enum Direction {
 /// IOCP on our side, synchronous write handle passed to ConPTY.
 pub(crate) fn conout_pair() -> io::Result<(ConoutPipe, OwnedHandle)> {
     let (ours, theirs) = pipe_pair(Direction::Inbound)?;
-
     let pipe = unsafe { NamedPipeServer::from_raw_handle(ours.into_raw_handle()) }?;
-
     Ok((ConoutPipe { pipe }, theirs))
 }
 
@@ -48,7 +46,6 @@ pub(crate) fn conout_pair() -> io::Result<(ConoutPipe, OwnedHandle)> {
 /// overlapped writer driven by an auto-reset event on our side.
 pub(crate) fn conin_pair() -> io::Result<(OwnedHandle, ConinPipe)> {
     let (ours, theirs) = pipe_pair(Direction::Outbound)?;
-
     Ok((theirs, ConinPipe::new(ours)?))
 }
 
@@ -110,7 +107,6 @@ fn pipe_pair(direction: Direction) -> io::Result<(OwnedHandle, OwnedHandle)> {
 
 unsafe extern "system" fn operation_completed(ctx: *mut c_void, _timed_out: u8) {
     let waker = unsafe { &*(ctx as *const AtomicWaker) };
-
     waker.wake();
 }
 
@@ -134,9 +130,7 @@ impl PipeEnd {
         }
 
         let event = unsafe { OwnedHandle::from_raw_handle(event) };
-
         let mut overlapped: Box<OVERLAPPED> = Box::new(unsafe { mem::zeroed() });
-
         overlapped.hEvent = event.as_raw_handle();
 
         let wait = RegisteredWait::new(
@@ -172,7 +166,6 @@ impl PipeEnd {
 
         if succeeded == 0 {
             let error = io::Error::last_os_error();
-
             if error.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
                 return Err(error);
             }
@@ -197,7 +190,6 @@ impl PipeEnd {
 
         if done != 0 {
             self.in_flight = false;
-
             return Poll::Ready(Ok(transferred as usize));
         }
 
@@ -225,7 +217,6 @@ impl Drop for PipeEnd {
 
         unsafe {
             CancelIoEx(self.handle.as_raw_handle(), &*self.overlapped);
-
             let mut transferred = 0;
 
             GetOverlappedResult(
@@ -300,7 +291,6 @@ impl ConinPipe {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         self.end.register_task_waker(cx);
-
         ready!(self.settle())?;
 
         // Zero-length byte-pipe writes look like EOF to some readers.
@@ -309,12 +299,9 @@ impl ConinPipe {
         }
 
         let accepted = buf.len().min(WRITE_CHUNK);
-
         self.buf.clear();
         self.buf.extend_from_slice(&buf[..accepted]);
-
         self.sent = 0;
-
         self.end.submit(&self.buf)?;
 
         if let Poll::Ready(Err(error)) = self.settle() {
@@ -326,21 +313,18 @@ impl ConinPipe {
 
     pub(crate) fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.end.register_task_waker(cx);
-
         self.settle()
     }
 
     fn settle(&mut self) -> Poll<io::Result<()>> {
         while self.end.in_flight {
             let transferred = ready!(self.end.result())?;
-
             self.sent += transferred;
 
             if self.sent < self.buf.len() {
                 if transferred == 0 {
                     return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
                 }
-
                 self.end.submit(&self.buf[self.sent..])?;
             }
         }

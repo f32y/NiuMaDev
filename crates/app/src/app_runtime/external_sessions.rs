@@ -40,19 +40,15 @@ impl AppRuntime {
         on_result: impl FnOnce(Vec<ExternalChatCandidate>, &mut AsyncApp) + 'static,
     ) {
         let db = self.inner.db.clone();
-
         #[cfg(test)]
         let overrides = self.inner.external_scan_roots_override.lock().clone();
-
         #[cfg(not(test))]
         let overrides = None;
-
         let bridge = self.clone();
 
         let task = cx.background_spawn(async move {
             let scan_now = now_ms();
             let _ = db.flush().await;
-
             let snapshot = db
                 .read(|db| Ok(load_external_scan_db_snapshot(db)))
                 .await
@@ -93,7 +89,6 @@ impl AppRuntime {
             let _ = db
                 .write(move |db| {
                     commit_external_scan_cache_updates(db, &cache_updates);
-
                     Ok(())
                 })
                 .await;
@@ -103,7 +98,6 @@ impl AppRuntime {
 
         cx.spawn(async move |cx| {
             let candidates = task.await;
-
             on_result(candidates, cx);
         })
         .detach();
@@ -192,7 +186,6 @@ impl AppRuntime {
             "External chat import failed",
             async move {
                 let _ = db.flush().await;
-
                 import_external_chat(&db, blobs, workspace, provider, candidate)
                     .await
                     .map_err(|err| err.to_string())
@@ -214,7 +207,6 @@ impl AppRuntime {
 
         let tokio_task = Tokio::spawn(cx, async move {
             let _ = db.flush().await;
-
             let mut records = Vec::new();
             let mut batch = ExternalChatBatchImportOutcome::default();
 
@@ -267,7 +259,6 @@ impl AppRuntime {
     /// Returns the number of deleted external session tombstones recorded in SQLite.
     pub async fn deleted_tombstone_count(&self) -> u64 {
         let _ = self.inner.db.flush().await;
-
         self.inner
             .db
             .read(|db| db.count_deleted_tombstones())
@@ -358,7 +349,6 @@ impl AppRuntime {
 
         cx.spawn(async move |cx| {
             let statuses = task.await;
-
             on_result(statuses, cx);
         })
         .detach();

@@ -24,9 +24,7 @@ impl ContentDigest {
 
     pub fn of_str(text: &str) -> Self {
         let mut sip = DefaultHasher::new();
-
         text.hash(&mut sip);
-
         Self {
             sip_hash: sip.finish(),
             fnv_hash: fnv_hash(text.as_bytes()),
@@ -70,12 +68,10 @@ pub(crate) fn rgba_bytes(rgba: Rgba) -> [u8; 4] {
     let r = (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u8;
     let g = (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u8;
     let b = (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u8;
-
     [r, g, b, 255]
 }
 
 pub(crate) fn rgba_hex(rgba: Rgba) -> String {
     let [r, g, b, _] = rgba_bytes(rgba);
-
     format!("#{r:02x}{g:02x}{b:02x}")
 }

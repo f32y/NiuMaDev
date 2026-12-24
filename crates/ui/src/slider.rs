@@ -52,25 +52,21 @@ impl Slider {
         if step > 0.0 {
             self.step = Some(step);
         }
-
         self
     }
 
     pub fn width(mut self, width: Pixels) -> Self {
         self.width = width.max(px(48.0));
-
         self
     }
 
     pub fn value_label(mut self, label: impl Into<SharedString>) -> Self {
         self.value_label = Some(label.into());
-
         self
     }
 
     pub fn on_change(mut self, handler: impl Fn(&f32, &mut Window, &mut App) + 'static) -> Self {
         self.on_change = Some(Rc::new(handler));
-
         self
     }
 }
@@ -78,7 +74,6 @@ impl Slider {
 impl Disableable for Slider {
     fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
-
         self
     }
 }
@@ -114,7 +109,6 @@ impl RenderOnce for Slider {
                 let center_y = bounds.center().y;
                 let track_top = center_y - track_height * 0.5;
                 let thumb_center_x = bounds.left() + thumb_radius + usable_width * ratio;
-
                 let full_track = Bounds::new(
                     point(bounds.left() + thumb_radius, track_top),
                     size(usable_width, track_height),
@@ -173,7 +167,6 @@ impl RenderOnce for Slider {
 
                     if let Some(step_size) = step {
                         let steps = ((raw - min) / step_size).round();
-
                         (min + steps * step_size).clamp(min, max)
                     } else {
                         raw
@@ -193,9 +186,7 @@ impl RenderOnce for Slider {
                     }
 
                     cx.stop_propagation();
-
                     let next = compute_value(event.position.x);
-
                     drag_down.update(cx, |state, _| {
                         state.dragging = true;
                         state.last_value = Some(next);
@@ -216,7 +207,6 @@ impl RenderOnce for Slider {
 
                     let (dragging, last_value) = {
                         let state = drag_move.read(cx);
-
                         (state.dragging, state.last_value)
                     };
 

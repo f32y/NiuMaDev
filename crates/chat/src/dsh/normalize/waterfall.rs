@@ -55,7 +55,6 @@ pub fn normalize_dsh_waterfall_request(
             let tool_kind = cached_tool_call
                 .map(|tc| tc.tool_type)
                 .unwrap_or_else(|| classify_dsh_tool_kind(&tool_name.to_ascii_lowercase()));
-
             let base_title = cached_tool_call
                 .map(|tc| tc.title.as_str())
                 .unwrap_or(tool_name);
@@ -137,7 +136,6 @@ pub fn build_dsh_user_question_outcome(
 
             for spec in specs {
                 let raw = answers.get(&spec.id);
-
                 let mut selected_labels = Vec::new();
                 let mut custom: Option<String> = None;
 
@@ -187,9 +185,7 @@ pub fn build_dsh_user_question_outcome(
                 }
 
                 let mut entry = Map::new();
-
                 entry.insert("id".to_string(), Value::String(spec.id.clone()));
-
                 entry.insert(
                     "selected".to_string(),
                     Value::Array(selected_labels.into_iter().map(Value::String).collect()),
@@ -231,7 +227,6 @@ pub(super) fn parse_dsh_user_questions_request(obj: &Map<String, Value>) -> DshN
         let Some(item) = raw.as_object() else {
             continue;
         };
-
         let Some(id) = item
             .get("id")
             .and_then(Value::as_str)
@@ -298,7 +293,6 @@ pub(super) fn parse_dsh_user_questions_request(obj: &Map<String, Value>) -> DshN
                 let Some(opt_obj) = opt.as_object() else {
                     continue;
                 };
-
                 let Some(label) = opt_obj
                     .get("label")
                     .and_then(Value::as_str)
@@ -331,7 +325,6 @@ pub(super) fn parse_dsh_user_questions_request(obj: &Map<String, Value>) -> DshN
         let multi_select = !is_approval
             && item.get("multiSelect").and_then(Value::as_bool) == Some(true)
             && !question_options.is_empty();
-
         let allow_other = !is_approval || question_options.is_empty();
 
         let input_kind = if question_options.is_empty() {

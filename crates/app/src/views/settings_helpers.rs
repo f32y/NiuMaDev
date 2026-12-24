@@ -89,22 +89,18 @@ pub(super) trait OverlayToastExt {
         match notice {
             ImageActionNotice::Copied => {
                 let title = tr!(cx, "lightbox.image_copied");
-
                 self.toast_ok(title, None, cx);
             }
             ImageActionNotice::CopyFailed(err) => {
                 let title = tr!(cx, "lightbox.image_copy_failed");
-
                 self.toast_err(title, Some(err.clone()), cx);
             }
             ImageActionNotice::Saved(filename) => {
                 let title = tr!(cx, "lightbox.image_saved", filename = filename.as_ref());
-
                 self.toast_ok(title, None, cx);
             }
             ImageActionNotice::SaveFailed(err) => {
                 let title = tr!(cx, "lightbox.image_save_failed");
-
                 self.toast_err(title, Some(err.clone()), cx);
             }
         }
@@ -120,7 +116,6 @@ impl OverlayToastExt for Entity<ShellOverlayState> {
         cx: &mut App,
     ) {
         let title = title.into();
-
         self.update(cx, |overlays, cx| {
             overlays.push_toast(tone, title, detail, cx);
         });
@@ -134,7 +129,6 @@ impl OverlayToastExt for Entity<ShellOverlayState> {
         cx: &mut AsyncApp,
     ) {
         let title = title.into();
-
         self.update(cx, |overlays, cx| {
             overlays.push_toast(tone, title, detail, cx);
         });
@@ -150,7 +144,6 @@ impl OverlayToastExt for WeakEntity<ShellOverlayState> {
         cx: &mut App,
     ) {
         let title = title.into();
-
         let _ = self.update(cx, |overlays, cx| {
             overlays.push_toast(tone, title, detail, cx);
         });
@@ -164,7 +157,6 @@ impl OverlayToastExt for WeakEntity<ShellOverlayState> {
         cx: &mut AsyncApp,
     ) {
         let title = title.into();
-
         let _ = self.update(cx, |overlays, cx| {
             overlays.push_toast(tone, title, detail, cx);
         });
@@ -183,12 +175,10 @@ pub(super) fn enum_segmented_control<T: Copy + PartialEq + 'static>(
         .iter()
         .position(|(value, _)| *value == current)
         .unwrap_or(0);
-
     let options: Vec<SegmentOption> = items
         .iter()
         .map(|(_, label)| SegmentOption::text(label.clone()))
         .collect();
-
     let values: Vec<T> = items.iter().map(|(value, _)| *value).collect();
 
     SegmentedControl::new(id, options, selected).on_select(move |&index, window, cx| {
@@ -345,7 +335,6 @@ pub(super) fn pick_path_into_input<V: 'static>(
         cx,
         move |_this, path, cx| {
             let text = path.to_string_lossy().into_owned();
-
             input.update(cx, |input, cx| input.set_value(text, cx));
         },
     );
@@ -430,7 +419,6 @@ pub(super) fn observe_settings_section<V: 'static>(
     mut on_settings_change: impl FnMut(&mut V, &Entity<AppState>, &mut Context<V>) + 'static,
 ) -> Vec<Subscription> {
     let overlays_for_store = overlays.clone();
-
     let mut last_revision = store.read(cx).settings_revision();
 
     let store_sub = cx.observe(store, move |this, store, cx| {
@@ -448,14 +436,11 @@ pub(super) fn observe_settings_section<V: 'static>(
         }
 
         last_revision = revision;
-
         on_settings_change(this, &store, cx);
-
         cx.notify();
     });
 
     let [theme_sub, locale_sub] = observe_section_theme_and_locale(overlays, section, cx);
-
     vec![store_sub, theme_sub, locale_sub]
 }
 
@@ -494,9 +479,7 @@ pub(super) fn patch_terminal_prefs(
     configure: impl FnOnce(&mut TerminalPreferencesPatch),
 ) {
     let mut patch = TerminalPreferencesPatch::default();
-
     configure(&mut patch);
-
     store.update(cx, |store, cx| store.patch_terminal_preferences(patch, cx));
 }
 
@@ -509,7 +492,6 @@ pub(super) fn refresh_provider_models_silently(
     let bridge = store.read(cx).runtime().clone();
     let store_ref = store.clone();
     let target_id = provider_id.clone();
-
     store.update(cx, |store, cx| {
         store.set_provider_models_refreshing(provider_id.clone(), true, cx);
     });
@@ -558,7 +540,6 @@ pub(super) fn probe_provider_and_warm_models(
 
         let ready_id = (warm_if_ready && snap.installed && snap.status == ProviderStatus::Ready)
             .then(|| snap.provider_id.clone());
-
         store_ref.update(async_cx, |store, cx| {
             store.apply_provider_status(snap, cx);
         });
@@ -638,9 +619,7 @@ pub(super) fn wrap_selection_index(current: usize, count: usize, delta: isize) -
     if count == 0 {
         return 0;
     }
-
     let clamped = current.min(count - 1) as isize;
-
     (clamped + delta).rem_euclid(count as isize) as usize
 }
 
@@ -655,14 +634,11 @@ pub(super) fn new_search_input_with_locale<V: 'static>(
             .search()
             .placeholder(translate_in_app(cx, placeholder_key))
     });
-
     let input_for_locale = search_input.clone();
 
     let locale_sub = cx.observe_global::<UiLocale>(move |_this, cx| {
         let placeholder = translate_in_app(cx, placeholder_key);
-
         input_for_locale.update(cx, |input, cx| input.set_placeholder(placeholder, cx));
-
         cx.notify();
     });
 
@@ -677,9 +653,7 @@ pub(super) fn reset_and_focus_search_input(
 ) {
     input.update(cx, |input, cx| {
         input.clear(window, cx);
-
         let handle = input.focus_handle(cx);
-
         window.focus(&handle, cx);
     });
 }
@@ -691,7 +665,6 @@ pub(super) fn resolve_chat_provider_meta(
     provider_kind: ProviderType,
 ) -> (String, Option<ProviderLogo>, Option<String>) {
     let provider = provider_id.and_then(|id| store.provider_by_id(id));
-
     let name = provider
         .map(|p| p.name.clone())
         .unwrap_or_else(|| provider_kind.as_str().to_string());
@@ -704,7 +677,6 @@ pub(super) fn resolve_chat_provider_meta(
         .or_else(|| resolve_provider_logo(Some(provider_kind), None));
 
     let accent = provider.and_then(|p| p.accent_color.clone());
-
     (name, logo, accent)
 }
 
@@ -780,7 +752,6 @@ pub(super) fn picker_modal_dialog(
 /// Checks whether `raw.trim()` matches `cached_lower` ASCII case-insensitively without allocating.
 pub(super) fn eq_trimmed_ascii_lower(raw: &str, cached_lower: &str) -> bool {
     let trimmed = raw.trim();
-
     trimmed.len() == cached_lower.len()
         && trimmed
             .bytes()

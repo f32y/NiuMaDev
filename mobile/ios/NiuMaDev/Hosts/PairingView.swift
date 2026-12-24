@@ -34,7 +34,6 @@ struct PairingView: View {
                                     Text(tr("Pairing Link Detected in Clipboard"))
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(Theme.ink)
-
                                     Text(clipboardUri)
                                         .font(.caption)
                                         .foregroundStyle(Theme.secondary)
@@ -42,7 +41,6 @@ struct PairingView: View {
                                 }
 
                                 Spacer()
-
                                 Text(tr("Pair"))
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(Theme.accent)
@@ -100,10 +98,8 @@ struct PairingView: View {
             }
             .onAppear {
                 checkClipboard()
-
                 if let initialUri, !initialUri.isEmpty {
                     manualUri = initialUri
-
                     submitPairing(uri: initialUri)
                 }
             }
@@ -117,7 +113,6 @@ struct PairingView: View {
                 QRScannerRepresentable { scanned in
                     if !isPairing {
                         manualUri = scanned
-
                         submitPairing(uri: scanned)
                     }
                 } onUnavailable: { reason in
@@ -139,7 +134,6 @@ struct PairingView: View {
                 Image(systemName: "qrcode.viewfinder")
                     .font(.system(size: 38))
                     .foregroundStyle(Theme.secondary)
-
                 Text(scannerUnavailableReason ?? tr("Camera QR scanner is unavailable on this device. Paste the nmd://pair link below."))
                     .font(.footnote)
                     .foregroundStyle(Theme.secondary)
@@ -157,7 +151,6 @@ struct PairingView: View {
               AppModel.isSupportedPairingURI(raw)
         else {
             clipboardUri = nil
-
             return
         }
 
@@ -166,16 +159,13 @@ struct PairingView: View {
 
     private func submitPairing(uri: String) {
         let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
-
         guard !trimmed.isEmpty else { return }
-
         isPairing = true
         errorMessage = nil
 
         Task {
             do {
                 _ = try await model.pair(uri: trimmed)
-
                 dismiss()
             } catch let error as MobileError {
                 errorMessage = error.friendlyMessage
@@ -206,7 +196,6 @@ private struct QRScannerRepresentable: UIViewControllerRepresentable {
             isGuidanceEnabled: false,
             isHighlightingEnabled: true
         )
-
         controller.delegate = context.coordinator
 
         do {
@@ -243,9 +232,7 @@ private struct QRScannerRepresentable: UIViewControllerRepresentable {
                    AppModel.isSupportedPairingURI(payload),
                    payload != lastPayload {
                     lastPayload = payload
-
                     onScanned(payload)
-
                     return
                 }
             }

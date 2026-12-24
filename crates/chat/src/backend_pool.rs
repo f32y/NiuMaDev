@@ -50,7 +50,6 @@ impl<K, S> SharedBackendPool<K, S> {
         }
 
         let server = create(&key);
-
         guard.insert(key, Arc::clone(&server));
 
         server
@@ -161,11 +160,9 @@ impl<M> SubscriberLifecycle<M> {
 
     pub(crate) fn attach(&mut self, subscriber_id: u64, tx: mpsc::UnboundedSender<M>) {
         self.idle_generation = self.idle_generation.saturating_add(1);
-
         if let Some(timer) = self.idle_task.take() {
             timer.abort();
         }
-
         self.subscribers.insert(subscriber_id, tx);
     }
 
@@ -176,7 +173,6 @@ impl<M> SubscriberLifecycle<M> {
 
         if self.subscribers.is_empty() && backend_live && !self.disposed {
             self.idle_generation = self.idle_generation.saturating_add(1);
-
             Some(self.idle_generation)
         } else {
             None
@@ -188,10 +184,8 @@ impl<M> SubscriberLifecycle<M> {
     pub(crate) fn install_idle_task(&mut self, expected_gen: u64, handle: JoinHandle<()>) {
         if self.disposed || self.idle_generation != expected_gen {
             handle.abort();
-
             return;
         }
-
         if let Some(old) = self.idle_task.replace(handle) {
             old.abort();
         }
@@ -203,9 +197,7 @@ impl<M> SubscriberLifecycle<M> {
         if self.disposed || !self.subscribers.is_empty() || self.idle_generation != expected_gen {
             return false;
         }
-
         self.idle_task = None;
-
         true
     }
 
@@ -216,11 +208,9 @@ impl<M> SubscriberLifecycle<M> {
         mut make_closed: impl FnMut() -> M,
     ) -> Option<JoinHandle<()>> {
         self.disposed = true;
-
         for (_, tx) in self.subscribers.drain() {
             let _ = tx.send(make_closed());
         }
-
         self.idle_task.take()
     }
 }
@@ -259,7 +249,6 @@ mod tests {
     impl PooledServer for DummyServer {
         fn shutdown_pooled(&self) -> BoxFuture<'_, ()> {
             self.shutdown_calls.fetch_add(1, Ordering::AcqRel);
-
             Box::pin(async {})
         }
     }
@@ -267,12 +256,10 @@ mod tests {
     #[tokio::test]
     async fn shared_backend_pool_deduplicates_invalidates_by_provider_and_shuts_down() {
         let pool = SharedBackendPool::<TestKey, DummyServer>::new();
-
         let key_a1 = TestKey {
             provider_id: ProviderId::from("prov-a"),
             slot: 1,
         };
-
         let key_a2 = TestKey {
             provider_id: ProviderId::from("prov-a"),
             slot: 2,
@@ -282,15 +269,12 @@ mod tests {
             provider_id: ProviderId::from("prov-b"),
             slot: 1,
         };
-
         let srv_a1 = pool.acquire_or_insert_with(key_a1.clone(), |_| DummyServer::new());
         let srv_a1_again = pool.acquire_or_insert_with(key_a1, |_| DummyServer::new());
-
         assert!(Arc::ptr_eq(&srv_a1, &srv_a1_again));
 
         let srv_a2 = pool.acquire_or_insert_with(key_a2, |_| DummyServer::new());
         let srv_b1 = pool.acquire_or_insert_with(key_b1, |_| DummyServer::new());
-
         assert_eq!(pool.len(), 3);
         assert_eq!(
             pool.servers_for_provider(&ProviderId::from("prov-a")).len(),
@@ -298,14 +282,11 @@ mod tests {
         );
 
         pool.invalidate(Some(&ProviderId::from("prov-a"))).await;
-
         assert_eq!(pool.len(), 1);
         assert_eq!(srv_a1.shutdown_calls.load(Ordering::Acquire), 1);
         assert_eq!(srv_a2.shutdown_calls.load(Ordering::Acquire), 1);
         assert_eq!(srv_b1.shutdown_calls.load(Ordering::Acquire), 0);
-
         pool.shutdown().await;
-
         assert_eq!(pool.len(), 0);
         assert_eq!(srv_b1.shutdown_calls.load(Ordering::Acquire), 1);
     }
@@ -313,26 +294,17 @@ mod tests {
     #[tokio::test]
     async fn subscriber_lifecycle_aborts_stale_idle_task_after_reattach_or_dispose() {
         let mut lifecycle = SubscriberLifecycle::<&'static str>::new();
-
         let (tx1, _rx1) = mpsc::unbounded_channel();
-
         lifecycle.attach(1, tx1);
-
         let idle_gen = lifecycle.detach(1, true).expect("should schedule idle");
 
         // Re-attach before the spawned idle task is installed: install must abort it immediately.
         let (tx2, mut rx2) = mpsc::unbounded_channel();
-
         lifecycle.attach(2, tx2);
-
         let stale_handle = tokio::spawn(pending::<()>());
-
         lifecycle.install_idle_task(idle_gen, stale_handle);
-
         assert!(!lifecycle.begin_idle_teardown(idle_gen));
-
         let pending_timer = lifecycle.dispose_and_notify(|| "closed");
-
         assert!(pending_timer.is_none());
         assert!(lifecycle.is_disposed());
         assert_eq!(rx2.try_recv().ok(), Some("closed"));

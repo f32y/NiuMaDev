@@ -19,16 +19,13 @@ fn normalize_single_chord(chord: &str) -> Option<String> {
     }
 
     let lower = trimmed.to_ascii_lowercase();
-
     let mut parts: Vec<&str> = Vec::new();
     let mut start = 0usize;
-
     let bytes = lower.as_bytes();
 
     for (index, &byte) in bytes.iter().enumerate() {
         if (byte == b'+' || byte == b'-') && index > start && index + 1 < bytes.len() {
             parts.push(&lower[start..index]);
-
             start = index + 1;
         }
     }
@@ -36,13 +33,11 @@ fn normalize_single_chord(chord: &str) -> Option<String> {
     if start < lower.len() {
         parts.push(&lower[start..]);
     }
-
     if parts.is_empty() {
         return None;
     }
 
     let key = *parts.last()?;
-
     let mut normalized = Vec::with_capacity(parts.len());
 
     for &modifier in &parts[..parts.len() - 1] {
@@ -76,7 +71,6 @@ pub fn format_shortcut_for_os(spec: &str, os: OperatingSystem) -> Option<String>
 
     for chord in normalized.split_whitespace() {
         let keystroke = Keystroke::parse_with_os(chord, os).ok()?;
-
         formatted_chords.push(format_single_keystroke(&keystroke, os));
     }
 
@@ -91,19 +85,15 @@ pub fn format_single_keystroke(keystroke: &Keystroke, os: OperatingSystem) -> St
         if keystroke.modifiers.function {
             out.push_str("fn");
         }
-
         if keystroke.modifiers.control {
             out.push('⌃');
         }
-
         if keystroke.modifiers.alt {
             out.push('⌥');
         }
-
         if keystroke.modifiers.shift {
             out.push('⇧');
         }
-
         if keystroke.modifiers.platform {
             out.push('⌘');
         }
@@ -118,11 +108,9 @@ pub fn format_single_keystroke(keystroke: &Keystroke, os: OperatingSystem) -> St
     if keystroke.modifiers.control {
         parts.push("Ctrl".to_string());
     }
-
     if keystroke.modifiers.alt {
         parts.push("Alt".to_string());
     }
-
     if keystroke.modifiers.shift {
         parts.push("Shift".to_string());
     }
@@ -215,7 +203,6 @@ pub fn keystroke_to_shortcut_spec(keystroke: &Keystroke, os: OperatingSystem) ->
     if keystroke.modifiers.function {
         parts.push("fn");
     }
-
     if has_secondary {
         parts.push("secondary");
     }
@@ -229,15 +216,12 @@ pub fn keystroke_to_shortcut_spec(keystroke: &Keystroke, os: OperatingSystem) ->
     if keystroke.modifiers.alt {
         parts.push("alt");
     }
-
     if keystroke.modifiers.shift {
         parts.push("shift");
     }
 
     parts.push(&key);
-
     let spec = parts.join("-");
-
     Keystroke::parse_with_os(&spec, os).ok()?;
 
     Some(spec)
@@ -279,28 +263,22 @@ mod tests {
     #[test]
     fn keystroke_capture_rejects_bare_modifiers_and_normalizes_portable_specs() {
         let bare = Keystroke::parse_with_os("shift", OperatingSystem::Mac).unwrap();
-
         assert_eq!(
             keystroke_to_shortcut_spec(&bare, OperatingSystem::Mac),
             None
         );
-
         let mac_cmd_k = Keystroke::parse_with_os("cmd-k", OperatingSystem::Mac).unwrap();
-
         assert_eq!(
             keystroke_to_shortcut_spec(&mac_cmd_k, OperatingSystem::Mac).as_deref(),
             Some("secondary-k")
         );
 
         let win_ctrl_k = Keystroke::parse_with_os("ctrl-k", OperatingSystem::Windows).unwrap();
-
         assert_eq!(
             keystroke_to_shortcut_spec(&win_ctrl_k, OperatingSystem::Windows).as_deref(),
             Some("secondary-k")
         );
-
         let f5 = Keystroke::parse_with_os("f5", OperatingSystem::Linux).unwrap();
-
         assert_eq!(
             keystroke_to_shortcut_spec(&f5, OperatingSystem::Linux).as_deref(),
             Some("f5")

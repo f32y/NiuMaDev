@@ -263,7 +263,6 @@ pub fn render_subagent_tree_switcher(
             {
                 let req_id_approve = perm.permission_request_id.clone();
                 let req_id_deny = perm.permission_request_id.clone();
-
                 let submitting = props
                     .submitting_permissions
                     .contains(&perm.permission_request_id);
@@ -461,7 +460,6 @@ pub fn group_subagent_tree(
     has_attention: impl Fn(&SubagentId) -> bool,
 ) -> Vec<(SubagentTreeGroup, Vec<(&SubagentSummary, usize)>)> {
     let flat = flatten_subagent_tree(all_subagents);
-
     let mut needs_attention = Vec::new();
     let mut working = Vec::new();
     let mut completed = Vec::new();
@@ -501,7 +499,6 @@ pub fn group_subagent_tree(
 /// guarding against cycles and capping depth at `MAX_SWITCHER_DEPTH`.
 pub fn flatten_subagent_tree(all_subagents: &[SubagentSummary]) -> Vec<(&SubagentSummary, usize)> {
     let known_ids: HashSet<&SubagentId> = all_subagents.iter().map(|s| &s.subagent_id).collect();
-
     let mut children_by_parent: HashMap<&SubagentId, Vec<&SubagentSummary>> = HashMap::new();
     let mut roots = Vec::new();
 
@@ -619,26 +616,17 @@ mod tests {
     #[test]
     fn group_subagent_tree_partitions_attention_working_completed_and_cancelled() {
         let mut att = mk_summary("sa-att", None, "Needs approval");
-
         att.status = SubagentStatus::Running;
-
         let mut work = mk_summary("sa-work", None, "Working");
-
         work.status = SubagentStatus::Running;
-
         let mut done = mk_summary("sa-done", None, "Completed");
-
         done.status = SubagentStatus::Completed;
-
         let mut stopped = mk_summary("sa-stop", None, "Stopped");
-
         stopped.status = SubagentStatus::Stopped;
-
         let items = vec![done, stopped, work, att];
         let att_id = SubagentId::from("sa-att");
 
         let grouped = group_subagent_tree(&items, |id| id == &att_id);
-
         assert_eq!(grouped.len(), 4);
         assert_eq!(grouped[0].0, SubagentTreeGroup::NeedsAttention);
         assert_eq!(grouped[0].1.len(), 1);

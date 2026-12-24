@@ -68,7 +68,6 @@ pub struct AntigravityCwdIndex {
 impl AntigravityCwdIndex {
     pub fn load(root: &Path) -> Self {
         let mut index = Self::default();
-
         index.load_conversation_meta_files(root);
         index.load_conversation_metadata_cache(root);
         index.load_conversation_summaries_db(root);
@@ -157,11 +156,9 @@ impl AntigravityCwdIndex {
             if path.extension().and_then(|ext| ext.to_str()) != Some("meta") {
                 continue;
             }
-
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-
             let Ok(raw) = fs::read_to_string(&path) else {
                 continue;
             };
@@ -185,11 +182,9 @@ impl AntigravityCwdIndex {
         let Ok(raw) = fs::read_to_string(path) else {
             return;
         };
-
         let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
             return;
         };
-
         let Some(map) = parsed
             .get("conversations")
             .and_then(Value::as_object)
@@ -200,10 +195,8 @@ impl AntigravityCwdIndex {
 
         for (conv_id, entry) in map {
             let summary = entry.get("summary").unwrap_or(entry);
-
             let is_internal = entry.get("is_internal").and_then(Value::as_bool) == Some(true)
                 || summary.get("Internal").and_then(Value::as_bool) == Some(true);
-
             let meta = self.by_id.entry(conv_id.clone()).or_default();
 
             if is_internal {
@@ -216,7 +209,6 @@ impl AntigravityCwdIndex {
                 .and_then(Value::as_str)
             {
                 let clean = single_line_truncate(title, 120);
-
                 if !clean.is_empty() {
                     meta.title = Some(clean);
                 }
@@ -245,7 +237,6 @@ impl AntigravityCwdIndex {
         let Some(last_convs_raw) = last_convs_raw else {
             return;
         };
-
         let Ok(last_convs_val) = serde_json::from_str::<Value>(&last_convs_raw) else {
             return;
         };
@@ -311,7 +302,6 @@ impl AntigravityCwdIndex {
 
     fn load_conversation_summaries_db(&mut self, root: &Path) {
         let db_path = root.join("conversation_summaries.db");
-
         let rows = read_antigravity_summaries_db(
             &db_path,
             Duration::from_millis(AG_SUMMARY_DB_BUSY_TIMEOUT_MS),
@@ -335,7 +325,6 @@ impl AntigravityCwdIndex {
 
             if is_internal {
                 self.by_id.entry(conv_id).or_default().internal = true;
-
                 continue;
             }
 
@@ -380,7 +369,6 @@ impl AntigravityCwdIndex {
 
     fn load_history_index(&mut self, root: &Path) {
         let history_path = root.join("history.jsonl");
-
         let mut count = 0usize;
 
         let _ = for_each_jsonl_value(&history_path, |record| {
@@ -401,7 +389,6 @@ impl AntigravityCwdIndex {
                 .get("cwd")
                 .or_else(|| record.get("workspace"))
                 .and_then(Value::as_str);
-
             let ts = record
                 .get("timestamp")
                 .or_else(|| record.get("timestampMs"))
@@ -439,7 +426,6 @@ pub fn collect_antigravity_files(root: &Path, max_files: usize) -> Vec<(PathBuf,
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
-
         if !file_type.is_dir() {
             continue;
         }
@@ -449,7 +435,6 @@ pub fn collect_antigravity_files(root: &Path, max_files: usize) -> Vec<(PathBuf,
 
         if let Some(watermark) = read_file_watermark(&full_path) {
             files.push((full_path, watermark));
-
             continue;
         }
 
@@ -521,7 +506,6 @@ pub fn collect_antigravity_db_only_summaries(
         if covered_ids.contains(&entry.conversation_id) {
             continue;
         }
-
         let Some(&watermark) = conv_watermarks.get(&entry.conversation_id) else {
             continue;
         };
@@ -565,7 +549,6 @@ fn parse_workspace_uris_json(raw: &str) -> Option<String> {
 
     let parsed = serde_json::from_str::<Value>(trimmed).ok()?;
     let uris = parsed.as_array()?;
-
     uris.iter()
         .filter_map(Value::as_str)
         .find_map(file_uri_to_local_path)
@@ -578,7 +561,6 @@ fn resolve_ag_compact_read_path(path: &Path) -> PathBuf {
         && let Some(parent) = path.parent()
     {
         let compact = parent.join("transcript.jsonl");
-
         if compact.is_file() {
             return compact;
         }
@@ -597,7 +579,6 @@ fn ag_line_may_match_summary(line: &[u8], need_model: bool) -> bool {
     {
         return false;
     }
-
     if need_model && contains_bytes(line, b"\"model\"") {
         return true;
     }
@@ -633,7 +614,6 @@ fn apply_ag_summary_record(acc: &mut AgSummaryAcc, record: &Value, count_message
         acc.created_at_ms = Some(acc.created_at_ms.map_or(ts, |prev| prev.min(ts)));
         acc.updated_at_ms = Some(acc.updated_at_ms.map_or(ts, |prev| prev.max(ts)));
     }
-
     if let Some(raw_model) = extract_ag_model(record) {
         acc.model = Some(raw_model);
     }
@@ -644,13 +624,11 @@ fn apply_ag_summary_record(acc: &mut AgSummaryAcc, record: &Value, count_message
         if count_messages {
             acc.message_count += 1;
         }
-
         if acc.first_user_prompt.is_none() {
             acc.first_user_prompt = Some(user_text);
         }
     } else if extract_ag_assistant_text(record).is_some() {
         acc.saw_any_message = true;
-
         if count_messages {
             acc.message_count += 1;
         }
@@ -663,7 +641,6 @@ pub fn extract_antigravity_conv_id(path: &Path) -> Option<String> {
     let sys_dir = logs_dir.parent()?;
     let conv_dir = sys_dir.parent()?;
     let name = conv_dir.file_name()?.to_str()?.trim();
-
     (!name.is_empty()).then(|| name.to_string())
 }
 
@@ -695,10 +672,8 @@ pub fn parse_antigravity_summary(
     }
 
     let read_path = resolve_ag_compact_read_path(path);
-
     let read_size =
         read_file_watermark(&read_path).map_or(watermark.size_bytes, |meta| meta.size_bytes);
-
     let mut acc = AgSummaryAcc::default();
 
     if read_size <= FAST_FULL_SCAN_MAX_BYTES {
@@ -706,7 +681,6 @@ pub fn parse_antigravity_summary(
             if !ag_line_may_match_summary(line, true) {
                 return true;
             }
-
             if let Some(record) = parse_jsonl_bytes(line) {
                 apply_ag_summary_record(&mut acc, &record, true);
             }
@@ -790,7 +764,6 @@ pub fn preview_antigravity_file(
     max_messages: usize,
 ) -> Option<ExternalChatPreview> {
     let read_path = resolve_ag_compact_read_path(path);
-
     let mut first_user_prompt: Option<String> = None;
     let mut created_at_ms: Option<u64> = None;
     let mut messages = Vec::new();
@@ -801,7 +774,6 @@ pub fn preview_antigravity_file(
         if !ag_line_may_match_summary(line, false) {
             return true;
         }
-
         let Some(record) = parse_jsonl_bytes(line) else {
             return true;
         };
@@ -827,7 +799,6 @@ pub fn preview_antigravity_file(
                 });
             } else {
                 stopped_early = true;
-
                 return false;
             }
         } else if let Some(asst_text) = extract_ag_assistant_text(&record) {
@@ -841,7 +812,6 @@ pub fn preview_antigravity_file(
                 });
             } else {
                 stopped_early = true;
-
                 return false;
             }
         }
@@ -878,10 +848,8 @@ pub fn hydrate_antigravity_file(path: &Path, blobs: &BlobStore) -> Vec<Transcrip
     let mut image_importer = ExternalImageImporter::new(blobs);
     let mut current_turn: u32 = 0;
     let mut seq: u64 = 0;
-
     let mut next_id = |prefix: &str| {
         seq += 1;
-
         TranscriptItemId::from(format!("imp-ag-{prefix}-{seq}"))
     };
 
@@ -890,7 +858,6 @@ pub fn hydrate_antigravity_file(path: &Path, blobs: &BlobStore) -> Vec<Transcrip
 
         if let Some(user_text) = extract_ag_user_request(&record) {
             current_turn = current_turn.saturating_add(1);
-
             let attachments = import_ag_media_images(&record, &mut image_importer);
 
             items.push(TranscriptItem::UserMessage(Box::new(UserMessageItem {
@@ -960,7 +927,6 @@ pub fn hydrate_antigravity_file(path: &Path, blobs: &BlobStore) -> Vec<Transcrip
                 if result.is_error {
                     tool.status = ToolCallStatus::Failed;
                 }
-
                 if !result.output.is_empty() {
                     tool.output_text = Some(truncate_chars(&result.output, MAX_TOOL_OUTPUT_CHARS));
                 }
@@ -1012,9 +978,7 @@ fn extract_ag_model(record: &Value) -> Option<String> {
         .get("model")
         .or_else(|| record.get("metadata").and_then(|m| m.get("model")))
         .and_then(Value::as_str)?;
-
     let trimmed = raw.trim();
-
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
@@ -1060,15 +1024,12 @@ fn extract_ag_user_request(record: &Value) -> Option<String> {
     if raw_text.is_empty() {
         return None;
     }
-
     if let Some(extracted) = extract_xml_tag(&raw_text, "USER_REQUEST") {
         let trimmed = extracted.trim();
-
         return (!trimmed.is_empty()).then(|| trimmed.to_string());
     }
 
     let trimmed = raw_text.trim();
-
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
@@ -1094,7 +1055,6 @@ fn extract_ag_assistant_text(record: &Value) -> Option<String> {
 
     let text = collect_ag_text_fields(record);
     let trimmed = text.trim();
-
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
@@ -1102,7 +1062,6 @@ fn extract_ag_thought_text(record: &Value) -> Option<String> {
     if !ag_role_is_model(record) {
         return None;
     }
-
     if let Some(thought) = record
         .get("thought")
         .or_else(|| record.get("thinking"))
@@ -1116,7 +1075,6 @@ fn extract_ag_thought_text(record: &Value) -> Option<String> {
         .get("parts")
         .or_else(|| record.get("content").and_then(|c| c.get("parts")))
         .and_then(Value::as_array)?;
-
     let mut out = Vec::new();
 
     for part in parts {
@@ -1225,7 +1183,6 @@ fn extract_ag_tool_results(record: &Value) -> Vec<AgToolResult> {
                         .get("response")
                         .map(value_to_preview_string)
                         .unwrap_or_default();
-
                     let is_error = fr.get("response").and_then(|r| r.get("error")).is_some();
 
                     results.push(AgToolResult {
@@ -1248,7 +1205,6 @@ fn value_to_preview_string(value: &Value) -> String {
             if let Some(output) = map.get("output").and_then(Value::as_str) {
                 return output.to_string();
             }
-
             if let Some(error) = map.get("error").and_then(Value::as_str) {
                 return error.to_string();
             }
@@ -1273,7 +1229,6 @@ fn collect_ag_text_fields(record: &Value) -> String {
         if let Some(text) = content.as_str() {
             return text.to_string();
         }
-
         if let Some(parts) = content.get("parts").and_then(Value::as_array) {
             return join_non_thought_parts(parts);
         }

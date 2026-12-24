@@ -230,7 +230,6 @@ pub fn estimate_auth_required_card_height(has_login_command: bool, has_error_det
     if has_login_command {
         height += 38.0;
     }
-
     if has_error_detail {
         height += 38.0;
     }

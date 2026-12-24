@@ -112,10 +112,8 @@ impl DiffShapedLineCache {
     ) -> &ShapedLine {
         self.code.get_or_insert_with(key, || {
             let display_text = cap_code_line_text(text);
-
             let runs =
                 build_code_text_runs(display_text.as_ref(), highlights, base_font, default_fg);
-
             window
                 .text_system()
                 .shape_line(display_text, font_size, &runs, None)
@@ -162,7 +160,6 @@ impl DiffShapedLineCache {
                 color,
                 window,
             );
-
             self.markers[slot] = Some((key, shaped));
         }
 
@@ -179,7 +176,6 @@ impl DiffShapedLineCache {
         if self.separators.contains_key(&key) {
             return self.separators.get(&key).expect("verified separator hit");
         }
-
         if self.separators.len() >= DIFF_SEPARATOR_CACHE_LIMIT {
             self.separators.clear();
         }
@@ -199,7 +195,6 @@ impl DiffShapedLineCache {
         self.code.clear();
         self.gutter.clear();
         self.separators.clear();
-
         self.markers = [None, None];
     }
 
@@ -269,14 +264,12 @@ pub fn compute_visible_row_range(
 /// Estimates gutter column width in `O(1)` from the largest trailing line number.
 pub fn compute_gutter_width(lines: &[DiffPreviewLine], visible_limit: usize) -> f32 {
     let count = lines.len().min(visible_limit);
-
     let mut max_num = 0usize;
 
     for line in lines[..count].iter().rev().take(16) {
         if let Some(n) = line.old_line {
             max_num = max_num.max(n);
         }
-
         if let Some(n) = line.new_line {
             max_num = max_num.max(n);
         }
@@ -313,19 +306,14 @@ impl DiffBodyTheme {
     fn from_theme(theme: &Theme, diff_theme: DiffThemeColors) -> Self {
         let code_font_size = theme.typography.code_font_size.min(12.0);
         let syntax_theme = resolve_syntax_theme(theme);
-
         let mut theme_hasher = DefaultHasher::new();
-
         hash_hsla(theme.fg_primary, &mut theme_hasher);
         hash_hsla(theme.fg_secondary, &mut theme_hasher);
         hash_hsla(theme.fg_muted, &mut theme_hasher);
         hash_hsla(diff_theme.add_fg, &mut theme_hasher);
         hash_hsla(diff_theme.del_fg, &mut theme_hasher);
-
         syntax_theme.hash(&mut theme_hasher);
-
         let mut font_hasher = DefaultHasher::new();
-
         theme.mono_font_family.hash(&mut font_hasher);
 
         Self {
@@ -460,7 +448,6 @@ impl Element for DiffBodyElement {
 
         let clip_top = f32::from(visible.origin.y);
         let clip_bottom = f32::from(visible.origin.y + visible.size.height);
-
         let row_range =
             compute_visible_row_range(origin_y, clip_top, clip_bottom, self.visible_limit);
 
@@ -474,7 +461,6 @@ impl Element for DiffBodyElement {
         if self.enable_chunked_highlight {
             let first_chunk = row_range.start / DIFF_HIGHLIGHT_CHUNK_LINES;
             let last_chunk = (row_range.end - 1) / DIFF_HIGHLIGHT_CHUNK_LINES;
-
             let mut chunk_reqs: Vec<HighlightRequest> = Vec::new();
 
             for chunk_idx in first_chunk..=last_chunk {
@@ -566,9 +552,7 @@ impl Element for DiffBodyElement {
                             gutter_color,
                             window,
                         );
-
                         let header_w = f32::from(header_shaped.width);
-
                         let header_x =
                             (origin_x + width - DIFF_SEPARATOR_PAD_X_PX - header_w).max(origin_x);
 
@@ -670,7 +654,6 @@ impl Element for DiffBodyElement {
                                 gutter_color,
                                 window,
                             );
-
                             let x =
                                 (old_gutter_right - f32::from(shaped.width)).max(old_gutter_left);
 
@@ -700,7 +683,6 @@ impl Element for DiffBodyElement {
                                 gutter_color,
                                 window,
                             );
-
                             let x =
                                 (new_gutter_right - f32::from(shaped.width)).max(new_gutter_left);
 
@@ -728,7 +710,6 @@ impl Element for DiffBodyElement {
                                 font_size_bits: code_size_bits,
                                 scale_bits,
                             };
-
                             let shaped = cache
                                 .get_or_shape_marker(slot, key, symbol, &base_font, fg, window);
 
@@ -747,7 +728,6 @@ impl Element for DiffBodyElement {
 
             let final_y =
                 origin_y + DIFF_BODY_PADDING_Y_PX + row_range.end as f32 * DIFF_ROW_HEIGHT_PX;
-
             flush_divider_run(&mut divider_run_start, final_y, window);
 
             // Pass 2: paint visible code lines under one shared horizontal clip mask.
@@ -789,7 +769,6 @@ impl Element for DiffBodyElement {
                                     .and_then(|offset| runs.get(offset).map(Vec::as_slice))
                             })
                         });
-
                     let has_highlights = line_runs.is_some_and(|runs| !runs.is_empty());
 
                     let cache_key = DiffShapedLineKey {
@@ -883,7 +862,6 @@ fn cap_code_line_text(text: &SharedString) -> SharedString {
     }
 
     let raw = text.as_ref();
-
     let mut end = MAX_SHAPED_CODE_LINE_BYTES;
 
     while end > 0 && !raw.is_char_boundary(end) {
@@ -904,7 +882,6 @@ pub(crate) fn build_code_text_runs(
     if total_len == 0 {
         return Vec::new();
     }
-
     let Some(hl_runs) = highlights.filter(|runs| !runs.is_empty()) else {
         return vec![TextRun {
             len: total_len,
@@ -943,7 +920,6 @@ pub(crate) fn build_code_text_runs(
         if let Some(weight) = hl.font_weight {
             font.weight = weight;
         }
-
         if let Some(style) = hl.font_style {
             font.style = style;
         }
@@ -1003,7 +979,6 @@ mod tests {
         // Scrolled deep into middle (rows 500..520).
         let mid_top = 104.0 + 500.0 * DIFF_ROW_HEIGHT_PX;
         let mid_bottom = mid_top + 20.0 * DIFF_ROW_HEIGHT_PX;
-
         assert_eq!(
             compute_visible_row_range(body_y, mid_top, mid_bottom, total),
             500..520
@@ -1011,7 +986,6 @@ mod tests {
 
         // Clamped at end of file.
         let tail_top = 104.0 + 1_995.0 * DIFF_ROW_HEIGHT_PX;
-
         assert_eq!(
             compute_visible_row_range(body_y, tail_top, tail_top + 500.0, total),
             1_995..2_000
@@ -1026,7 +1000,6 @@ mod tests {
             ty: DiffLineType::Context,
             text: SharedString::new_static("x"),
         };
-
         assert_eq!(compute_gutter_width(&[make_line(42)], 1), 34.0);
         assert_eq!(compute_gutter_width(&[make_line(12_345)], 1), 42.0);
         assert_eq!(compute_gutter_width(&[make_line(120_000)], 1), 50.0);
@@ -1055,7 +1028,6 @@ mod tests {
                 ..HighlightStyle::default()
             },
         )];
-
         let runs = build_code_text_runs(text, Some(&highlights), &base_font, default_fg);
         let covered: usize = runs.iter().map(|r| r.len).sum();
 

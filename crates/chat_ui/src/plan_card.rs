@@ -367,16 +367,13 @@ pub fn render_plan_bar(
 
     let theme = cx.theme();
     let total = steps.len();
-
     let completed = steps
         .iter()
         .filter(|step| step.status == PlanStepStatus::Completed)
         .count();
-
     let active_step = steps
         .iter()
         .find(|step| step.status == PlanStepStatus::InProgress);
-
     let surface = theme.elevated_surface();
     let hover_bg = theme.bg_control;
 

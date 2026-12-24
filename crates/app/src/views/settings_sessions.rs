@@ -163,7 +163,6 @@ impl ExternalSessionsSettingsPanel {
     ) -> Self {
         let initial_workspace_id = {
             let store_ref = store.read(cx);
-
             store_ref
                 .active_workspace_id()
                 .cloned()
@@ -180,7 +179,6 @@ impl ExternalSessionsSettingsPanel {
             TextInputEvent::Changed(value) => {
                 this.query = value.to_string();
                 this.last_checked_anchor = None;
-
                 cx.notify();
             }
             TextInputEvent::Submit(_) | TextInputEvent::Escape => {}
@@ -188,7 +186,6 @@ impl ExternalSessionsSettingsPanel {
 
         let mut last_catalog_revs = {
             let s = store.read(cx);
-
             (s.chats_catalog_revision(), s.settings_revision())
         };
 
@@ -202,7 +199,6 @@ impl ExternalSessionsSettingsPanel {
             }
 
             let store_ref = store.read(cx);
-
             let revs = (
                 store_ref.chats_catalog_revision(),
                 store_ref.settings_revision(),
@@ -226,7 +222,6 @@ impl ExternalSessionsSettingsPanel {
             }
 
             this.refresh_tombstone_count_async(cx);
-
             cx.notify();
         });
 
@@ -252,11 +247,9 @@ impl ExternalSessionsSettingsPanel {
             }
 
             let placeholder = tr!(cx, "external_sessions.search_placeholder");
-
             search_for_locale.update(cx, |input, cx| {
                 input.set_placeholder(placeholder, cx);
             });
-
             cx.notify();
         });
 
@@ -293,7 +286,6 @@ impl ExternalSessionsSettingsPanel {
 
     fn refresh_tombstone_count_async(&mut self, cx: &mut Context<Self>) {
         self.tombstone_refresh_gen = self.tombstone_refresh_gen.wrapping_add(1);
-
         let generation = self.tombstone_refresh_gen;
         let bridge = self.store.read(cx).runtime().clone();
 
@@ -303,7 +295,6 @@ impl ExternalSessionsSettingsPanel {
             let _ = this.update(cx, |this, cx| {
                 if this.tombstone_refresh_gen == generation && this.tombstone_count != count {
                     this.tombstone_count = count;
-
                     cx.notify();
                 }
             });
@@ -320,7 +311,6 @@ impl ExternalSessionsSettingsPanel {
     ) {
         let resolved_ws = {
             let store_ref = self.store.read(cx);
-
             workspace_id
                 .filter(|id| store_ref.workspaces().iter().any(|ws| &ws.id == id))
                 .or_else(|| store_ref.active_workspace_id().cloned())
@@ -329,13 +319,11 @@ impl ExternalSessionsSettingsPanel {
 
         if !entering && self.target_workspace_id == resolved_ws {
             self.close_popovers(cx);
-
             return;
         }
 
         if entering {
             let placeholder = tr!(cx, "external_sessions.search_placeholder");
-
             self.search_input.update(cx, |input, cx| {
                 input.set_placeholder(placeholder, cx);
             });
@@ -343,7 +331,6 @@ impl ExternalSessionsSettingsPanel {
 
         self.target_workspace_id = resolved_ws;
         self.open_select = None;
-
         self.trigger_disk_scan(cx);
     }
 
@@ -355,7 +342,6 @@ impl ExternalSessionsSettingsPanel {
 
     fn current_workspace(&self, cx: &App) -> Option<WorkspaceConfig> {
         let store_ref = self.store.read(cx);
-
         self.target_workspace_id
             .as_ref()
             .and_then(|id| store_ref.workspaces().iter().find(|ws| &ws.id == id))
@@ -368,7 +354,6 @@ impl ExternalSessionsSettingsPanel {
             .iter()
             .map(CandidateSearchText::from_candidate)
             .collect();
-
         self.candidates = next;
         self.candidates_rev = self.candidates_rev.wrapping_add(1);
         self.filtered_cache = None;
@@ -379,32 +364,22 @@ impl ExternalSessionsSettingsPanel {
 
         let Some(workspace) = self.current_workspace(cx) else {
             self.set_candidates(Vec::new());
-
             self.selected_key = None;
-
             self.checked_keys.clear();
-
             self.scanning = false;
-
             cx.notify();
-
             return;
         };
 
         let (bridge, providers) = {
             let store_ref = self.store.read(cx);
-
             (store_ref.runtime().clone(), store_ref.providers().to_vec())
         };
 
         self.scan_generation = self.scan_generation.wrapping_add(1);
-
         let generation = self.scan_generation;
-
         self.scanning = true;
-
         cx.notify();
-
         let weak_self = cx.weak_entity();
 
         bridge.scan_external_chats_disk(workspace, providers, cx, move |candidates, async_cx| {
@@ -414,12 +389,10 @@ impl ExternalSessionsSettingsPanel {
                 }
 
                 this.scanning = false;
-
                 this.set_candidates(candidates);
 
                 this.refresh_tombstone_count_async(cx);
                 this.prune_selection_state(cx);
-
                 cx.notify();
             });
         });
@@ -429,24 +402,19 @@ impl ExternalSessionsSettingsPanel {
         if self.syncing_remote {
             return;
         }
-
         let Some(workspace) = self.current_workspace(cx) else {
             return;
         };
 
         let (bridge, providers) = {
             let store_ref = self.store.read(cx);
-
             (store_ref.runtime().clone(), store_ref.providers().to_vec())
         };
 
         let generation = self.scan_generation;
         let current = self.candidates.clone();
-
         self.syncing_remote = true;
-
         cx.notify();
-
         let weak_self = cx.weak_entity();
 
         bridge.sync_remote_external_chats(
@@ -460,14 +428,12 @@ impl ExternalSessionsSettingsPanel {
 
                     if this.scan_generation != generation {
                         cx.notify();
-
                         return;
                     }
 
                     this.set_candidates(merged);
 
                     this.prune_selection_state(cx);
-
                     cx.notify();
                 });
             },
@@ -476,7 +442,6 @@ impl ExternalSessionsSettingsPanel {
 
     fn prune_selection_state(&mut self, cx: &mut Context<Self>) {
         let valid_keys: HashSet<CandidateKey> = self.candidates.iter().map(candidate_key).collect();
-
         self.checked_keys.retain(|key| valid_keys.contains(key));
 
         self.ensure_filtered_cache(cx);
@@ -550,7 +515,6 @@ impl ExternalSessionsSettingsPanel {
                 if !self.source_filter.matches(candidate) {
                     continue;
                 }
-
                 if !tokens.is_empty() && !self.candidate_search_index[idx].matches_all(&tokens) {
                     continue;
                 }
@@ -588,7 +552,6 @@ impl ExternalSessionsSettingsPanel {
         if self.preview_cache.contains_key(key) || self.preview_loading_key.as_ref() == Some(key) {
             return false;
         }
-
         let Some(candidate) = self
             .candidates
             .iter()
@@ -597,13 +560,11 @@ impl ExternalSessionsSettingsPanel {
         else {
             return false;
         };
-
         let Some(file_path) = candidate.file_path.clone() else {
             return false;
         };
 
         self.preview_loading_key = Some(key.clone());
-
         let bridge = self.store.read(cx).runtime().clone();
         let weak_self = cx.weak_entity();
         let target_key = key.clone();
@@ -663,7 +624,6 @@ impl ExternalSessionsSettingsPanel {
         if matching.is_empty() {
             return None;
         }
-
         if let Some(chosen_id) =
             &self.chosen_provider_by_kind[provider_kind_index(candidate.provider_type)]
             && let Some(found) = matching.iter().find(|p| &p.id == chosen_id)
@@ -684,7 +644,6 @@ impl ExternalSessionsSettingsPanel {
         {
             return Some(found.clone());
         }
-
         if let Some(global_default) = self.store.read(cx).default_provider()
             && let Some(found) = matching.iter().find(|p| p.id == global_default.id)
         {
@@ -702,7 +661,6 @@ impl ExternalSessionsSettingsPanel {
         if changed {
             self.selected_key = Some(key);
         }
-
         if changed || closed_menu || started_preview {
             cx.notify();
         }
@@ -725,11 +683,9 @@ impl ExternalSessionsSettingsPanel {
 
         if shift && let Some(anchor) = self.last_checked_anchor {
             let start = anchor.min(filtered_idx);
-
             let end = anchor
                 .max(filtered_idx)
                 .min(filtered_indices.len().saturating_sub(1));
-
             let next_checked = !self.checked_keys.contains(&key);
 
             for &cand_idx in &filtered_indices[start..=end] {
@@ -746,7 +702,6 @@ impl ExternalSessionsSettingsPanel {
         }
 
         self.last_checked_anchor = Some(filtered_idx);
-
         cx.notify();
     }
 
@@ -817,9 +772,7 @@ impl ExternalSessionsSettingsPanel {
         let title_label = candidate.title.clone();
         let bridge = self.store.read(cx).runtime().clone();
         let weak_self = cx.weak_entity();
-
         self.importing = true;
-
         cx.notify();
 
         bridge.import_external_chat(
@@ -840,7 +793,6 @@ impl ExternalSessionsSettingsPanel {
                                     if record.lifecycle == ChatLifecycle::Open {
                                         store.integrate_imported_chats(vec![record], None, cx);
                                     }
-
                                     store.reopen_chat_from_history(&chat_id, cx).detach();
                                 });
                             } else if record.lifecycle == ChatLifecycle::Open {
@@ -859,7 +811,6 @@ impl ExternalSessionsSettingsPanel {
 
                             this.overlays.update(cx, |overlays, cx| {
                                 overlays.push_toast(ToastTone::Success, toast_text, None, cx);
-
                                 if should_open_after {
                                     overlays.dismiss_dialogs(cx);
                                 }
@@ -891,7 +842,6 @@ impl ExternalSessionsSettingsPanel {
         if self.importing {
             return;
         }
-
         let Some(workspace) = self.current_workspace(cx) else {
             return;
         };
@@ -933,9 +883,7 @@ impl ExternalSessionsSettingsPanel {
 
         let bridge = self.store.read(cx).runtime().clone();
         let weak_self = cx.weak_entity();
-
         self.importing = true;
-
         cx.notify();
 
         bridge.import_external_chats_batch(
@@ -951,10 +899,8 @@ impl ExternalSessionsSettingsPanel {
                         .iter()
                         .map(|entry| entry.external_chat_id.clone())
                         .collect();
-
                     this.checked_keys
                         .retain(|(_, external_id)| failed_ids.contains(external_id));
-
                     let open_records: Vec<_> = records
                         .into_iter()
                         .filter(|record| record.lifecycle == ChatLifecycle::Open)
@@ -996,7 +942,6 @@ impl ExternalSessionsSettingsPanel {
                     this.overlays.update(cx, |overlays, cx| {
                         overlays.push_toast(tone, message, None, cx);
                     });
-
                     this.trigger_disk_scan(cx);
                 });
             },
@@ -1034,16 +979,13 @@ impl ExternalSessionsSettingsPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-
         let ws_options: Vec<SelectOption> = workspaces
             .iter()
             .map(|ws| SelectOption::with_description(ws.name.clone(), ws.root_path.clone()))
             .collect();
-
         let ws_idx = workspace
             .and_then(|active| workspaces.iter().position(|ws| ws.id == active.id))
             .unwrap_or(0);
-
         let workspace_ids: Vec<_> = workspaces.iter().map(|ws| ws.id.clone()).collect();
 
         let ws_select = Select::new(
@@ -1058,10 +1000,8 @@ impl ExternalSessionsSettingsPanel {
         .min_width(px(176.0))
         .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
             let next = open.then_some(OpenSessionsSelect::Workspace);
-
             if this.open_select != next {
                 this.open_select = next;
-
                 cx.notify();
             }
         }))
@@ -1078,9 +1018,7 @@ impl ExternalSessionsSettingsPanel {
                     .label(tr!(cx, "external_sessions.all_folders"))
                     .on_toggle(cx.listener(|this, &checked: &bool, _window, cx| {
                         this.show_all_folders = checked;
-
                         this.prune_selection_state(cx);
-
                         cx.notify();
                     })),
             );
@@ -1328,9 +1266,7 @@ impl ExternalSessionsSettingsPanel {
                     .on_click(cx.listener(move |this, _ev, _window, cx| {
                         if this.source_filter != filter {
                             this.source_filter = filter;
-
                             this.prune_selection_state(cx);
-
                             cx.notify();
                         }
                     }))
@@ -1442,7 +1378,6 @@ impl ExternalSessionsSettingsPanel {
     ) -> AnyElement {
         let theme = cx.theme();
         let current_ms = now_ms();
-
         let mut list = div().flex().flex_col().gap(px(4.0)).p(px(10.0)).w_full();
 
         if self.scanning && cache.filtered_indices.is_empty() {
@@ -1489,17 +1424,13 @@ impl ExternalSessionsSettingsPanel {
                 let key = candidate_key(candidate);
                 let is_selected = self.selected_key.as_ref() == Some(&key);
                 let is_checked = self.checked_keys.contains(&key);
-
                 let has_provider =
                     cache.has_provider_by_kind[provider_kind_index(candidate.provider_type)];
-
                 let logo = resolve_provider_logo(
                     Some(candidate.provider_type),
                     Some(candidate.provider_type.as_str()),
                 );
-
                 let rel_time = format_relative_time(candidate.updated_at_ms, current_ms);
-
                 let mut badges = div().flex().items_center().gap(px(4.0)).flex_shrink_0();
 
                 if let Some(lifecycle) = candidate.existing_lifecycle {
@@ -1636,7 +1567,6 @@ impl ExternalSessionsSettingsPanel {
                     )))
                     .debug_selector({
                         let id = candidate.external_chat_id.clone();
-
                         move || format!("external-session-row:{}", id.as_str())
                     })
                     .flex()
@@ -1666,9 +1596,7 @@ impl ExternalSessionsSettingsPanel {
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
                                 cx.stop_propagation();
-
                                 let shift = event.modifiers().shift;
-
                                 this.toggle_checked_at(idx, shift, cx);
                             }))
                             .child(Checkbox::new(
@@ -1688,7 +1616,6 @@ impl ExternalSessionsSettingsPanel {
                         ),
                     )
                     .child(info_col);
-
                 list = list.child(row);
             }
         }
@@ -1970,12 +1897,10 @@ impl ExternalSessionsSettingsPanel {
                     .iter()
                     .map(|p| SelectOption::new(p.name.clone()))
                     .collect();
-
                 let selected_idx = chosen
                     .as_ref()
                     .and_then(|c| matching.iter().position(|p| p.id == c.id))
                     .unwrap_or(0);
-
                 let matching_clone = matching.clone();
                 let ty = candidate.provider_type;
 
@@ -2000,10 +1925,8 @@ impl ExternalSessionsSettingsPanel {
                         .min_width(px(150.0))
                         .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
                             let next = open.then_some(OpenSessionsSelect::Provider);
-
                             if this.open_select != next {
                                 this.open_select = next;
-
                                 cx.notify();
                             }
                         }))
@@ -2119,7 +2042,6 @@ impl Render for ExternalSessionsSettingsPanel {
         }
 
         self.ensure_filtered_cache(cx);
-
         let cache = self
             .filtered_cache
             .as_ref()
@@ -2169,7 +2091,6 @@ mod tests {
     #[gpui::test]
     async fn settings_sessions_scan_once_per_entry_or_workspace_change(cx: &mut TestAppContext) {
         init_test_app(cx);
-
         let dir = TempDir::new().unwrap();
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
 
@@ -2199,11 +2120,9 @@ mod tests {
             let first = s
                 .add_workspace(one.path().to_string_lossy().into_owned(), None, cx)
                 .unwrap();
-
             let second = s
                 .add_workspace(two.path().to_string_lossy().into_owned(), None, cx)
                 .unwrap();
-
             s.select_workspace(&second.id, cx);
 
             (first.id, second.id)
@@ -2212,50 +2131,36 @@ mod tests {
         let scan = |p: &ExternalSessionsSettingsPanel, _: &App| {
             (p.scan_generation, p.target_workspace_id.clone())
         };
-
         overlays.update(cx, |o, cx| {
             o.open_external_sessions_settings(Some(first.clone()), cx)
         });
-
         cx.run_until_parked();
-
         assert_eq!(panel.read_with(cx, scan), (1, Some(first.clone())));
-
         overlays.update(cx, |o, cx| {
             o.open_external_sessions_settings(Some(first.clone()), cx)
         });
 
         panel.update(cx, |p, cx| {
             p.open_select = Some(OpenSessionsSelect::Workspace);
-
             p.activate(Some(first.clone()), false, cx);
-
             assert_eq!(p.open_select, None);
         });
 
         assert_eq!(panel.read_with(cx, scan), (1, Some(first.clone())));
-
         overlays.update(cx, |o, cx| {
             o.open_external_sessions_settings(Some(active.clone()), cx)
         });
 
         assert_eq!(panel.read_with(cx, scan), (2, Some(active.clone())));
-
         panel.update(cx, |p, cx| p.trigger_disk_scan(cx));
-
         assert_eq!(panel.read_with(cx, scan), (3, Some(active.clone())));
-
         overlays.update(cx, |o, cx| o.open_terminal_settings(cx));
-
         overlays.update(cx, |o, cx| {
             o.open_external_sessions_settings(Some(first.clone()), cx)
         });
-
         assert_eq!(panel.read_with(cx, scan), (4, Some(first)));
-
         overlays.update(cx, |o, cx| o.dismiss_dialogs(cx));
         overlays.update(cx, |o, cx| o.open_settings(cx));
-
         assert_eq!(panel.read_with(cx, scan), (5, Some(active)));
 
         // A newer target in the same GPUI update supersedes an intermediate request.
@@ -2263,7 +2168,6 @@ mod tests {
             o.open_external_sessions_settings(Some(WorkspaceId::from("missing")), cx);
             o.open_terminal_settings(cx);
         });
-
         assert_eq!(panel.read_with(cx, scan).0, 5);
         assert!(overlays.read_with(cx, |o, _| {
             o.is_settings_section_active(SettingsSection::Terminal)
@@ -2275,7 +2179,6 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         init_test_app(cx);
-
         let dir = TempDir::new().unwrap();
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, cx) = mount_main_view(runtime, cx);
@@ -2289,29 +2192,20 @@ mod tests {
 
         let count = Rc::new(Cell::new(0));
         let observed = count.clone();
-
         let _sub =
             cx.update(|_, app| app.observe(&panel, move |_, _| observed.set(observed.get() + 1)));
-
         let key = (ProviderType::Codex, ExternalChatId::from("session"));
-
         panel.update(cx, |p, cx| {
             p.preview_loading_key = Some(key.clone());
-
             p.select_candidate(key.clone(), cx);
         });
-
         assert_eq!(count.get(), 1);
-
         panel.update(cx, |p, cx| p.select_candidate(key.clone(), cx));
-
         assert_eq!(count.get(), 1);
 
         panel.update(cx, |p, cx| {
             p.open_select = Some(OpenSessionsSelect::Provider);
-
             p.select_candidate(key, cx);
-
             assert!(p.open_select.is_none());
         });
 

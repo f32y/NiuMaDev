@@ -139,16 +139,12 @@ impl RemoteHostService {
     ) -> Result<Self, RemoteTransportError> {
         let host_key = load_or_create_host_identity(&runtime).await?;
         let host_id = host_key.device_id();
-
         let (lan_incoming_tx, mut lan_incoming_rx) = mpsc::channel::<IncomingLanSocket>(64);
-
         let (lan_wt_incoming_tx, mut lan_wt_incoming_rx) =
             mpsc::channel::<IncomingWebTransportStream>(64);
-
         let (relay_incoming_tx, mut relay_incoming_rx) = mpsc::channel::<IncomingRelaySocket>(64);
 
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-
         let push_dispatcher = PushDispatcher::start(Arc::clone(&runtime), host_id);
 
         let inner = Arc::new(HostInner {
@@ -179,9 +175,7 @@ impl RemoteHostService {
             _push_dispatcher: push_dispatcher,
             shutdown_tx,
         });
-
         let service = Self { inner };
-
         service.reconcile_transports().await?;
 
         // Incoming LAN (WS + WebTransport) and Relay socket dispatcher.
@@ -198,9 +192,7 @@ impl RemoteHostService {
 
                     lan_sock = lan_incoming_rx.recv() => {
                         let Some(sock) = lan_sock else { break };
-
                         let Some(inner) = accept_weak.upgrade() else { break };
-
                         let svc = Self { inner };
 
                         tokio::spawn(async move {
@@ -214,9 +206,7 @@ impl RemoteHostService {
 
                     wt_sock = lan_wt_incoming_rx.recv() => {
                         let Some(sock) = wt_sock else { break };
-
                         let Some(inner) = accept_weak.upgrade() else { break };
-
                         let svc = Self { inner };
 
                         tokio::spawn(async move {
@@ -230,9 +220,7 @@ impl RemoteHostService {
 
                     relay_sock = relay_incoming_rx.recv() => {
                         let Some(sock) = relay_sock else { break };
-
                         let Some(inner) = accept_weak.upgrade() else { break };
-
                         let svc = Self { inner };
 
                         tokio::spawn(async move {
@@ -249,7 +237,6 @@ impl RemoteHostService {
 
         // Periodic check for overlapping Day-7 pre-generation and Day-12 WebTransport cert cutover.
         let wt_rot_weak = Arc::downgrade(&service.inner);
-
         let mut wt_rot_shutdown = service.inner.shutdown_tx.subscribe();
 
         tokio::spawn(async move {
@@ -263,7 +250,6 @@ impl RemoteHostService {
 
                     _ = sleep(WT_ROTATION_CHECK_INTERVAL) => {
                         let Some(inner) = wt_rot_weak.upgrade() else { break };
-
                         Self { inner }.check_wt_cert_rotation().await;
                     }
                 }
@@ -272,7 +258,6 @@ impl RemoteHostService {
 
         // Broadcast runtime host events to all connected remote clients.
         let fanout_weak = Arc::downgrade(&service.inner);
-
         let mut host_events_rx = runtime.subscribe_host_events();
         let mut fanout_shutdown = service.inner.shutdown_tx.subscribe();
 
@@ -289,7 +274,6 @@ impl RemoteHostService {
                         match event {
                             Ok(host_event) => {
                                 let Some(inner) = fanout_weak.upgrade() else { break };
-
                                 Self { inner }.handle_host_event(host_event).await;
                             }
                             Err(broadcast::error::RecvError::Lagged(_)) => {}
@@ -319,12 +303,10 @@ impl RemoteHostService {
 
     pub fn shutdown(&self) {
         let _ = self.inner.shutdown_tx.send(true);
-
         self.disconnect_all_clients(1000, "host shutting down");
 
         let (lan_server, lan_wt_server, announcer, relay_primary, relay_fallback) = {
             let mut transport = self.inner.transport.lock();
-
             transport.announcer_key = None;
             transport.relay_primary.key = None;
             transport.relay_fallback.key = None;
@@ -351,12 +333,10 @@ impl RemoteHostService {
         match event {
             HostEvent::WorkspacesChanged => {
                 let workspaces = self.list_remote_workspaces().await;
-
                 self.broadcast_event(RemoteEvent::WorkspacesChanged { workspaces });
             }
             HostEvent::ProvidersChanged => {
                 let providers = self.list_remote_providers().await;
-
                 self.broadcast_event(RemoteEvent::ProvidersChanged { providers });
             }
             HostEvent::ProviderStatus(status) => {
@@ -378,7 +358,6 @@ impl RemoteHostService {
                     .unread_chats
                     .lock()
                     .insert(attention.chat_id.clone());
-
                 self.broadcast_chat_summary(&attention.chat_id).await;
             }
         }
@@ -410,7 +389,6 @@ impl RemoteHostService {
         };
 
         let ch = channel.clone();
-
         tokio::spawn(async move {
             let _ = ch.send_binary_transfer(transfer_id, bytes).await;
         });

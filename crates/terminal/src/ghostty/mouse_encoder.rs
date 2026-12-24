@@ -65,16 +65,13 @@ impl Drop for MouseEncoder {
 impl MouseEncoder {
     pub fn new() -> VtResult<Self> {
         let mut encoder = ptr::null_mut();
-
         VtError::from_code(unsafe { ghostty_mouse_encoder_new(ptr::null(), &mut encoder) })?;
-
         let mut event = ptr::null_mut();
 
         if let Err(err) =
             VtError::from_code(unsafe { ghostty_mouse_event_new(ptr::null(), &mut event) })
         {
             unsafe { ghostty_mouse_encoder_free(encoder) };
-
             return Err(err);
         }
 
@@ -105,7 +102,6 @@ impl MouseEncoder {
         unsafe {
             let _ = ghostty_mouse_encoder_set_from_terminal(self.encoder, terminal);
         }
-
         self.encode_common(input)
     }
 
@@ -203,7 +199,6 @@ pub fn encode_focus(focused: bool) -> Vec<u8> {
 
     let mut buf = [0u8; 16];
     let mut written = 0usize;
-
     let rc = unsafe { ghostty_focus_encode(event, buf.as_mut_ptr(), buf.len(), &mut written) };
 
     if rc == VtResultCode::SUCCESS {

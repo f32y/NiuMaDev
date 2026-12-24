@@ -36,7 +36,6 @@ pub fn parse_action_url(url: &str) -> Result<CliAction, String> {
         .strip_prefix("nmd://action/")
         .or_else(|| url.strip_prefix("nmt://action/"))
         .ok_or_else(|| format!("unsupported action url: {url}"))?;
-
     let (verb, query) = rest.split_once('?').unwrap_or((rest, ""));
 
     match verb {
@@ -51,10 +50,8 @@ pub fn parse_action_url(url: &str) -> Result<CliAction, String> {
             let decoded = percent_decode_str(encoded)
                 .decode_utf8()
                 .map_err(|err| format!("path in {url} is not valid UTF-8: {err}"))?;
-
             let resolved = path::absolute(Path::new(decoded.as_ref()))
                 .map_err(|err| format!("cannot resolve path in {url}: {err}"))?;
-
             Ok(CliAction::Open { path: resolved })
         }
         other => Err(format!("unknown action {other:?} in {url}")),
@@ -78,33 +75,25 @@ where
         if arg.is_empty() {
             continue;
         }
-
         if arg == AWAIT_EXIT_FLAG || arg == MCP_BRIDGE_URL_FLAG {
             let _ = iter.next();
-
             continue;
         }
-
         if arg.starts_with("--await-exit=") || arg.starts_with("--mcp-bridge-url=") {
             continue;
         }
-
         if arg == OPEN_FLAG {
             let Some(value) = iter.next() else {
                 return Err("missing path argument for --open".to_string());
             };
-
             return parse_directory_arg(value.as_ref()).map(Some);
         }
-
         if let Some(value) = arg.strip_prefix("--open=") {
             return parse_directory_arg(value).map(Some);
         }
-
         if arg.starts_with("nmd://") || arg.starts_with("nmt://") {
             return parse_action_url(arg).map(Some);
         }
-
         if arg.starts_with('-') {
             continue;
         }
@@ -124,7 +113,6 @@ fn parse_directory_arg(raw: &str) -> Result<CliAction, String> {
 
     let resolved = path::absolute(Path::new(trimmed))
         .map_err(|err| format!("cannot resolve path {trimmed:?}: {err}"))?;
-
     Ok(CliAction::Open { path: resolved })
 }
 
@@ -138,18 +126,13 @@ mod tests {
     #[test]
     fn round_trips_open_and_activate_action_urls() {
         let target = env::current_dir().unwrap().join("sample folder 中文");
-
         let open = CliAction::Open {
             path: target.clone(),
         };
-
         let encoded = format_action_url(&open);
-
         assert!(encoded.starts_with("nmd://action/open?path="));
         assert_eq!(parse_action_url(&encoded), Ok(open));
-
         let activate = format_action_url(&CliAction::Activate);
-
         assert_eq!(activate, "nmd://action/activate");
         assert_eq!(parse_action_url(&activate), Ok(CliAction::Activate));
     }
@@ -175,9 +158,7 @@ mod tests {
     #[test]
     fn parses_startup_cli_args_while_skipping_internal_flags() {
         let cwd = env::current_dir().unwrap();
-
         assert_eq!(parse_startup_cli_action(["--await-exit", "4242"]), Ok(None));
-
         let from_url =
             parse_startup_cli_action(["--await-exit", "4242", "nmd://action/open?path=demo"])
                 .unwrap()

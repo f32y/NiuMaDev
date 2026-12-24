@@ -48,11 +48,9 @@ pub fn translate_args_for(
     args: &[(&str, &str)],
 ) -> Cow<'static, str> {
     let template = translate_for(locale, key);
-
     if args.is_empty() || !template.contains("%{") {
         return template;
     }
-
     Cow::Owned(interpolate_template(&template, args))
 }
 
@@ -95,7 +93,6 @@ fn interpolate_template(template: &str, args: &[(&str, &str)]) -> String {
 
     while let Some(open) = rest.find("%{") {
         output.push_str(&rest[..open]);
-
         let after_open = &rest[open + 2..];
 
         if let Some(close) = after_open.find('}') {
@@ -112,7 +109,6 @@ fn interpolate_template(template: &str, args: &[(&str, &str)]) -> String {
             rest = &after_open[close + 1..];
         } else {
             output.push_str("%{");
-
             rest = after_open;
         }
     }
@@ -169,7 +165,6 @@ impl UiLocale {
 
     pub fn set(cx: &mut App, locale: ResolvedLocale) {
         set_process_locale(locale);
-
         cx.set_global(Self(locale));
     }
 }
@@ -240,7 +235,6 @@ fn translate_template_display_args(
 
     while let Some(open) = rest.find("%{") {
         output.push_str(&rest[..open]);
-
         let after_open = &rest[open + 2..];
 
         if let Some(close) = after_open.find('}') {
@@ -257,7 +251,6 @@ fn translate_template_display_args(
             rest = &after_open[close + 1..];
         } else {
             output.push_str("%{");
-
             rest = after_open;
         }
     }

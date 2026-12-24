@@ -43,15 +43,12 @@ pub fn resolve_agent_visual_status(
     if let Some(icon) = pending_interaction_icon {
         return AgentVisualStatus::PendingInteraction { icon };
     }
-
     if is_background_working {
         return AgentVisualStatus::BackgroundWorking;
     }
-
     if is_loading {
         return AgentVisualStatus::Loading;
     }
-
     if is_unread {
         return AgentVisualStatus::Unread;
     }
@@ -82,19 +79,16 @@ impl AgentStatusIcon {
 
     pub fn size(mut self, size: Pixels) -> Self {
         self.size = size;
-
         self
     }
 
     pub fn color(mut self, color: Hsla) -> Self {
         self.color = Some(color);
-
         self
     }
 
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
-
         self
     }
 }
@@ -202,7 +196,6 @@ impl ContextUsageRing {
 
     pub fn size(mut self, size: f32) -> Self {
         self.size = size.max(10.0);
-
         self
     }
 }

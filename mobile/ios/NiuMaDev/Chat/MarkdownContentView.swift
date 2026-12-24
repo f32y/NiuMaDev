@@ -29,7 +29,6 @@ struct MarkdownContentView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .environment(\.openURL, OpenURLAction { url in
             pendingExternalURL = url
-
             return .handled
         })
         .alert(
@@ -47,7 +46,6 @@ struct MarkdownContentView: View {
                 if let url = pendingExternalURL {
                     UIApplication.shared.open(url)
                 }
-
                 pendingExternalURL = nil
             }
         } message: {
@@ -199,7 +197,6 @@ struct MarkdownContentView: View {
             guard let intent = run.inlinePresentationIntent, intent.contains(.code) else {
                 return nil
             }
-
             return run.range
         }
 
@@ -207,12 +204,9 @@ struct MarkdownContentView: View {
             attributed[range].font = inlineCodeFont
             attributed[range].foregroundColor = Theme.ink
             attributed[range].backgroundColor = Theme.inlineCodeBg
-
             var spacer = AttributedString("\u{2009}")
-
             spacer.font = inlineCodeFont
             spacer.backgroundColor = Theme.inlineCodeBg
-
             attributed.insert(spacer, at: range.upperBound)
             attributed.insert(spacer, at: range.lowerBound)
         }
@@ -265,13 +259,11 @@ private struct CodeFenceView: View {
                 Text(displayLanguage)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Theme.codePrompt)
-
                 Spacer()
 
                 Button {
                     UIPasteboard.general.string = code
                     copied = true
-
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                         copied = false
                     }
@@ -329,7 +321,6 @@ private enum MarkdownBlock {
 private enum MarkdownParser {
     static func parse(_ source: String) -> [MarkdownBlock] {
         let lines = source.components(separatedBy: "\n")
-
         var blocks: [MarkdownBlock] = []
         var idx = 0
 
@@ -339,15 +330,12 @@ private enum MarkdownParser {
 
             if trimmed.isEmpty {
                 idx += 1
-
                 continue
             }
 
             if trimmed.hasPrefix("```") {
                 let language = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-
                 var codeLines: [String] = []
-
                 idx += 1
 
                 while idx < lines.count {
@@ -355,12 +343,10 @@ private enum MarkdownParser {
 
                     if current.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
                         idx += 1
-
                         break
                     }
 
                     codeLines.append(current)
-
                     idx += 1
                 }
 
@@ -371,17 +357,13 @@ private enum MarkdownParser {
 
             if trimmed == "---" || trimmed == "***" || trimmed == "___" {
                 blocks.append(.divider)
-
                 idx += 1
-
                 continue
             }
 
             if let (level, text) = parseHeading(trimmed) {
                 blocks.append(.heading(level: level, text: text))
-
                 idx += 1
-
                 continue
             }
 
@@ -393,11 +375,9 @@ private enum MarkdownParser {
 
                     if t.hasPrefix("> ") {
                         quoteLines.append(String(t.dropFirst(2)))
-
                         idx += 1
                     } else if t == ">" {
                         quoteLines.append("")
-
                         idx += 1
                     } else {
                         break
@@ -411,9 +391,7 @@ private enum MarkdownParser {
 
             if isTableHeader(lines: lines, index: idx) {
                 let headers = splitTableRow(lines[idx])
-
                 var rows: [[String]] = []
-
                 idx += 2
 
                 while idx < lines.count {
@@ -421,7 +399,6 @@ private enum MarkdownParser {
 
                     if t.contains("|") && !t.isEmpty {
                         rows.append(splitTableRow(lines[idx]))
-
                         idx += 1
                     } else {
                         break
@@ -490,7 +467,6 @@ private enum MarkdownParser {
                 }
 
                 paragraphLines.append(current)
-
                 idx += 1
             }
 
@@ -516,9 +492,7 @@ private enum MarkdownParser {
         }
 
         guard count >= 1, count <= 6 else { return nil }
-
         let rest = line.dropFirst(count)
-
         guard rest.first == " " else { return nil }
 
         return (count, String(rest.dropFirst()).trimmingCharacters(in: .whitespaces))
@@ -556,10 +530,8 @@ private enum MarkdownParser {
 
         if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ") {
             let text = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-
             return (indent, false, "", text)
         }
-
         if let (number, text) = parseOrderedItem(trimmed) {
             return (indent, true, "\(number).", text)
         }
@@ -569,28 +541,19 @@ private enum MarkdownParser {
 
     private static func parseOrderedItem(_ line: String) -> (String, String)? {
         guard let dotIndex = line.firstIndex(of: ".") else { return nil }
-
         let prefix = line[..<dotIndex]
-
         guard !prefix.isEmpty, prefix.allSatisfy(\.isNumber) else { return nil }
-
         let afterDot = line.index(after: dotIndex)
-
         guard afterDot < line.endIndex, line[afterDot] == " " else { return nil }
-
         let text = String(line[line.index(after: afterDot)...]).trimmingCharacters(in: .whitespaces)
-
         return (String(prefix), text)
     }
 
     private static func isTableHeader(lines: [String], index: Int) -> Bool {
         guard index + 1 < lines.count else { return false }
-
         let header = lines[index].trimmingCharacters(in: .whitespaces)
         let separator = lines[index + 1].trimmingCharacters(in: .whitespaces)
-
         guard header.contains("|"), separator.contains("|") else { return false }
-
         let cleaned = separator.replacingOccurrences(of: "|", with: "")
             .replacingOccurrences(of: "-", with: "")
             .replacingOccurrences(of: ":", with: "")
@@ -605,7 +568,6 @@ private enum MarkdownParser {
         if trimmed.hasPrefix("|") {
             trimmed = String(trimmed.dropFirst())
         }
-
         if trimmed.hasSuffix("|") {
             trimmed = String(trimmed.dropLast())
         }

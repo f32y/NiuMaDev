@@ -39,7 +39,6 @@ pub fn extract_searchable_doc(item: &TranscriptItem) -> Option<ExtractedSearchDo
     let (tier, raw, max_bytes) = match item {
         TranscriptItem::UserMessage(msg) => {
             let mut buf = String::new();
-
             push_segment(&mut buf, &msg.text);
 
             if let Some(refs) = &msg.references {
@@ -57,13 +56,11 @@ pub fn extract_searchable_doc(item: &TranscriptItem) -> Option<ExtractedSearchDo
         ),
         TranscriptItem::Artifact(artifact) => {
             let mut buf = String::new();
-
             push_segment(&mut buf, &artifact.title);
 
             if let Some(summary) = &artifact.summary {
                 push_segment(&mut buf, summary);
             }
-
             if let Some(path) = &artifact.path {
                 push_segment(&mut buf, path);
             }
@@ -96,7 +93,6 @@ pub fn extract_searchable_doc(item: &TranscriptItem) -> Option<ExtractedSearchDo
         ),
         TranscriptItem::ToolCall(tool) => {
             let mut buf = String::new();
-
             push_segment(&mut buf, &tool.title);
 
             if !tool.name.eq_ignore_ascii_case(&tool.title) {
@@ -122,17 +118,14 @@ pub fn extract_searchable_doc(item: &TranscriptItem) -> Option<ExtractedSearchDo
         }
         TranscriptItem::BackgroundTask(task) => {
             let mut buf = String::new();
-
             push_segment(&mut buf, &task.label);
 
             if let Some(command) = &task.command {
                 push_segment(&mut buf, command);
             }
-
             if let Some(summary) = &task.summary {
                 push_segment(&mut buf, summary);
             }
-
             if let Some(error) = &task.error {
                 push_segment(&mut buf, error);
             }
@@ -141,13 +134,11 @@ pub fn extract_searchable_doc(item: &TranscriptItem) -> Option<ExtractedSearchDo
         }
         TranscriptItem::Subagent(sub) => {
             let mut buf = String::new();
-
             push_segment(&mut buf, &sub.summary.label);
 
             if let Some(last_msg) = &sub.summary.last_message {
                 push_segment(&mut buf, last_msg);
             }
-
             if let Some(error) = &sub.summary.error {
                 push_segment(&mut buf, error);
             }
@@ -174,14 +165,12 @@ pub fn extract_searchable_doc(item: &TranscriptItem) -> Option<ExtractedSearchDo
     }
 
     let capped = truncate_utf8_bytes(trimmed, max_bytes).to_string();
-
     Some(ExtractedSearchDoc { tier, text: capped })
 }
 
 /// Decodes a persisted `transcript_items.payload_json` row and extracts its searchable document.
 pub fn extract_searchable_doc_from_json(payload_json: &str) -> Option<ExtractedSearchDoc> {
     let item: TranscriptItem = serde_json::from_str(payload_json).ok()?;
-
     extract_searchable_doc(&item)
 }
 
@@ -191,7 +180,6 @@ pub fn tokenize_query_terms(raw_query: &str) -> Vec<String> {
 
     for token in raw_query.split_whitespace() {
         let lowered = token.to_lowercase();
-
         if !lowered.is_empty() && !terms.contains(&lowered) {
             terms.push(lowered);
         }
@@ -205,9 +193,7 @@ pub fn text_matches_all_terms(text: &str, terms: &[String]) -> bool {
     if terms.is_empty() {
         return true;
     }
-
     let lowered = text.to_lowercase();
-
     terms.iter().all(|term| lowered.contains(term.as_str()))
 }
 
@@ -230,7 +216,6 @@ pub fn find_all_match_ranges(text: &str, terms: &[String]) -> Vec<Range<usize>> 
         for (orig_start, ch) in text.char_indices() {
             let orig_end = orig_start + ch.len_utf8();
             let lower_len: usize = ch.to_lowercase().map(char::len_utf8).sum();
-
             for _ in 0..lower_len {
                 map.push((orig_start, orig_end));
             }
@@ -277,7 +262,6 @@ pub fn find_all_match_ranges(text: &str, terms: &[String]) -> Vec<Range<usize>> 
                 .chars()
                 .next()
                 .map_or(1, char::len_utf8);
-
             search_from = match_end.max(match_start + step);
         }
     }
@@ -317,7 +301,6 @@ pub fn extract_highlighted_snippet(
         .char_indices()
         .map(|(byte_idx, _)| byte_idx)
         .collect();
-
     let total_chars = char_offsets.len();
 
     if total_chars <= safe_max {
@@ -367,7 +350,6 @@ pub fn extract_highlighted_snippet(
     }
 
     let match_ranges = find_all_match_ranges(&snippet, terms);
-
     HighlightedText {
         text: snippet,
         match_ranges,
@@ -377,7 +359,6 @@ pub fn extract_highlighted_snippet(
 /// Builds a clean single-line preview snippet without query highlighting.
 pub fn build_preview_snippet(text: &str, max_chars: usize) -> String {
     let normalized = collapse_whitespace(text);
-
     truncate_chars_with_ellipsis(&normalized, max_chars.max(16))
 }
 
@@ -387,7 +368,6 @@ fn push_segment(buf: &mut String, segment: &str) {
     if trimmed.is_empty() {
         return;
     }
-
     if !buf.is_empty() {
         buf.push('\n');
     }
@@ -415,7 +395,6 @@ fn merge_overlapping_ranges(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> 
     }
 
     ranges.sort_by_key(|r| (r.start, r.end));
-
     let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
 
     for range in ranges {
@@ -423,7 +402,6 @@ fn merge_overlapping_ranges(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> 
             && range.start <= last.end
         {
             last.end = last.end.max(range.end);
-
             continue;
         }
 
@@ -442,7 +420,6 @@ mod tests {
         let terms = tokenize_query_terms("Test 测试");
         let text = "运行 TestFlight 与 macOS 测试编译警告检查";
         let hl = highlight_text(text, &terms);
-
         assert_eq!(hl.match_ranges.len(), 2);
         assert_eq!(&hl.text[hl.match_ranges[0].clone()], "Test");
         assert_eq!(&hl.text[hl.match_ranges[1].clone()], "测试");
@@ -453,10 +430,8 @@ mod tests {
         let long = "a".repeat(80)
             + " Waiting for R1 clippy and `nmd_app --tests` compile check "
             + &"b".repeat(80);
-
         let terms = tokenize_query_terms("test");
         let snippet = extract_highlighted_snippet(&long, &terms, 72);
-
         assert!(snippet.text.starts_with("..."));
         assert!(snippet.text.ends_with("..."));
         assert_eq!(snippet.match_ranges.len(), 1);
@@ -472,7 +447,6 @@ mod tests {
         let text = "İstanbul test case";
         let terms = tokenize_query_terms("test");
         let hl = highlight_text(text, &terms);
-
         assert_eq!(hl.match_ranges.len(), 1);
         assert_eq!(&hl.text[hl.match_ranges[0].clone()], "test");
     }

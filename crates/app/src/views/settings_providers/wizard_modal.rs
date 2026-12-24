@@ -145,10 +145,8 @@ impl AddProviderWizard {
         }
 
         self.filter_query_lower = raw_query.trim().to_ascii_lowercase();
-
         let catalog = wizard_template_catalog();
         let query = self.filter_query_lower.as_str();
-
         self.filtered_native.clear();
 
         for (idx, item) in catalog.native.iter().enumerate() {
@@ -242,7 +240,6 @@ impl ProvidersSettingsPanel {
         let (default_name, default_cmd, default_args) = match template {
             WizardTemplate::Native(ty) => {
                 let meta = driver_for_kind(ty).metadata();
-
                 (meta.profile_default_name, meta.default_command_hint, "")
             }
             WizardTemplate::Acp(preset) => (preset.label, preset.default_command, ""),
@@ -270,7 +267,6 @@ impl ProvidersSettingsPanel {
             wizard.api_protocol_open = false;
             wizard.verifying = false;
             wizard.verify_result = None;
-
             wizard
                 .name_input
                 .update(cx, |input, cx| input.set_value(default_name, cx));
@@ -284,22 +280,18 @@ impl ProvidersSettingsPanel {
                 input.set_placeholder(cmd_placeholder, cx);
                 input.set_value(initial_binary, cx);
             });
-
             wizard
                 .dir_input
                 .update(cx, |input, cx| input.set_value("", cx));
 
             let endpoint_ph = custom_api_endpoint_placeholder(&template.default_options());
-
             wizard.api_endpoint_input.update(cx, |input, cx| {
                 input.set_placeholder(endpoint_ph, cx);
                 input.set_value("", cx);
             });
-
             wizard
                 .api_key_input
                 .update(cx, |input, cx| input.set_value("", cx));
-
             wizard
                 .args_input
                 .update(cx, |input, cx| input.set_value(args_str, cx));
@@ -433,14 +425,12 @@ impl ProvidersSettingsPanel {
         let Some(config) = self.build_wizard_provider_config(cx) else {
             return;
         };
-
         if let Some(ProvidersSubmodal::AddProvider(wizard)) = &mut self.submodal {
             wizard.verifying = true;
             wizard.verify_result = None;
         }
 
         cx.notify();
-
         let bridge = self.store.read(cx).runtime().clone();
         let panel_weak = cx.entity().downgrade();
 
@@ -449,7 +439,6 @@ impl ProvidersSettingsPanel {
                 if let Some(ProvidersSubmodal::AddProvider(wizard)) = &mut panel.submodal {
                     wizard.verifying = false;
                     wizard.verify_result = Some(snapshot);
-
                     cx.notify();
                 }
             });
@@ -460,19 +449,16 @@ impl ProvidersSettingsPanel {
         let Some(config) = self.build_wizard_provider_config(cx) else {
             return;
         };
-
         if config.name.is_empty() {
             self.push_error_toast(
                 tr!(cx, "providers_page.toast_error"),
                 Some(SharedString::from("Provider name cannot be empty")),
                 cx,
             );
-
             return;
         }
 
         self.flush_pending_saves(cx);
-
         let task = self
             .store
             .update(cx, |store, cx| store.save_provider(config, cx));
@@ -483,7 +469,6 @@ impl ProvidersSettingsPanel {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(saved) => {
                     let saved_id = saved.id.clone();
-
                     this.submodal = None;
                     this.selection = RailSelection::Provider(saved_id.clone());
                     this.provider_draft = Some(this.build_provider_draft(saved, cx));
@@ -496,7 +481,6 @@ impl ProvidersSettingsPanel {
                     );
 
                     probe_provider_and_warm_models(&this.store, saved_id, true, cx);
-
                     cx.notify();
                 }
                 Err(error) => {
@@ -522,7 +506,6 @@ impl ProvidersSettingsPanel {
         match wizard.step {
             WizardStep::ChooseTemplate => {
                 let catalog = wizard_template_catalog();
-
                 let mut native_grid = div().flex().flex_wrap().gap(px(8.0)).w_full();
 
                 for &idx in &wizard.filtered_native {
@@ -683,14 +666,12 @@ impl ProvidersSettingsPanel {
                             .ghost()
                             .on_click(cx.listener(|this, _event, _window, cx| {
                                 this.submodal = None;
-
                                 cx.notify();
                             })),
                     )
                     .on_close(move |_window, cx| {
                         entity_close.update(cx, |this, cx| {
                             this.submodal = None;
-
                             cx.notify();
                         });
                     })
@@ -705,7 +686,6 @@ impl ProvidersSettingsPanel {
                 };
 
                 let shows_dir = dir_field.is_some();
-
                 let dir_label = dir_field
                     .map(|spec| cx.t(spec.i18n_label_key))
                     .unwrap_or_default();
@@ -764,13 +744,10 @@ impl ProvidersSettingsPanel {
                 let default_opts = template
                     .map(WizardTemplate::default_options)
                     .unwrap_or_else(|| driver_for_kind(ProviderType::Acp).default_options());
-
                 let (wizard_endpoint_label, wizard_key_label) =
                     custom_api_field_labels(&default_opts, cx);
-
                 let (protocol_values, protocol_options) =
                     build_api_protocol_select_options(&default_opts, cx);
-
                 let selected_protocol_index = protocol_values
                     .iter()
                     .position(|val| *val == wizard.api_protocol)
@@ -790,7 +767,6 @@ impl ProvidersSettingsPanel {
                         && wizard.api_protocol_open != open
                     {
                         wizard.api_protocol_open = open;
-
                         cx.notify();
                     }
                 }))
@@ -803,7 +779,6 @@ impl ProvidersSettingsPanel {
                         {
                             wizard.api_protocol_open = false;
                             wizard.api_protocol = chosen;
-
                             cx.notify();
                         }
                     },
@@ -864,7 +839,6 @@ impl ProvidersSettingsPanel {
                                             &mut this.submodal
                                         {
                                             wiz.step = WizardStep::ChooseTemplate;
-
                                             cx.notify();
                                         }
                                     })),
@@ -907,7 +881,6 @@ impl ProvidersSettingsPanel {
                     .on_close(move |_window, cx| {
                         entity_close.update(cx, |this, cx| {
                             this.submodal = None;
-
                             cx.notify();
                         });
                     })

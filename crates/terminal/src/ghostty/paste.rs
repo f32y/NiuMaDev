@@ -49,7 +49,6 @@ pub fn encode_paste(text: &str, bracketed: bool) -> Vec<u8> {
     match rc {
         VtResultCode::SUCCESS => {
             out.truncate(written);
-
             out
         }
         VtResultCode::OUT_OF_SPACE => {
@@ -71,7 +70,6 @@ pub fn encode_paste(text: &str, bracketed: bool) -> Vec<u8> {
 
             if rc2 == VtResultCode::SUCCESS {
                 larger.truncate(actual);
-
                 larger
             } else {
                 Vec::new()
@@ -113,22 +111,18 @@ pub(crate) fn paste_into_terminal(
         if userdata.is_null() {
             return false;
         }
-
         let Some(write_fn) = writer.write else {
             return false;
         };
 
         let state = unsafe { &*(userdata.cast::<ReaderState<'_>>()) };
-
         unsafe { write_fn(writer.userdata, state.bytes.as_ptr(), state.bytes.len()) }
     }
 
     let mut state = ReaderState {
         bytes: text.as_bytes(),
     };
-
     let mut paste = vt_sized!(VtPaste);
-
     paste.location = VtClipboardLocation::STANDARD;
 
     paste.source = if from_clipboard {
@@ -139,16 +133,12 @@ pub(crate) fn paste_into_terminal(
 
     paste.mimes = mimes.as_ptr();
     paste.mimes_len = mimes.len();
-
     paste.reader = VtMimeReader {
         read: Some(read_plain_mime),
         userdata: (&mut state as *mut ReaderState<'_>).cast::<c_void>(),
     };
-
     paste.allow_unsafe = allow_unsafe;
-
     let mut written = false;
-
     let rc = unsafe { ghostty_terminal_paste(terminal, &paste, &mut written) };
 
     match rc {
@@ -175,7 +165,6 @@ pub fn format_shell_command_for_input(command: &str, bracketed_paste: bool) -> V
     if trimmed.is_empty() {
         return Vec::new();
     }
-
     if bracketed_paste {
         return encode_paste(trimmed, true);
     }
@@ -202,11 +191,9 @@ pub fn format_shell_command_for_input(command: &str, bracketed_paste: bool) -> V
 
         if let Some(stripped) = line.strip_suffix('\\') {
             joined.push_str(stripped.trim_end());
-
             pending_continuation = true;
         } else {
             joined.push_str(line);
-
             pending_continuation = false;
         }
     }

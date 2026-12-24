@@ -104,7 +104,6 @@ impl ClaudeStreamConnector for ProcessClaudeConnector {
 
             let resolved = LoginShellEnv::resolve_executable(command_name, &env)
                 .unwrap_or_else(|| PathBuf::from(command_name));
-
             let mut cli_args = args;
 
             if let Some(debug_path) = &launch.debug_log_path
@@ -137,7 +136,6 @@ impl ClaudeStreamConnector for ProcessClaudeConnector {
                 unset_env: launch.unset_env,
                 debug_log_path: launch.debug_log_path,
             })?;
-
             let (transport, incoming_rx) =
                 StdioLineTransport::start(stdout, stdin, launch.transport_config);
 
@@ -157,15 +155,12 @@ pub(super) fn sanitize_claude_cli_args_for_log(args: &[String]) -> Vec<String> {
     for arg in args {
         if redact_next {
             sanitized.push("<redacted>".to_string());
-
             redact_next = false;
-
             continue;
         }
 
         if arg == "--mcp-config" {
             sanitized.push(arg.clone());
-
             redact_next = true;
         } else if arg.starts_with("--mcp-config=") {
             sanitized.push("--mcp-config=<redacted>".to_string());
@@ -204,7 +199,6 @@ pub(super) fn inspect_claude_settings_json_for_log(env: &BTreeMap<String, String
     let Ok(raw) = fs::read_to_string(&settings_path) else {
         return format!("missing ({})", settings_path.display());
     };
-
     let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
         return format!("invalid-json ({})", settings_path.display());
     };
@@ -243,7 +237,6 @@ pub(super) fn summarize_claude_account_for_log(raw: Option<&Value>) -> String {
         .get("apiKeySource")
         .and_then(Value::as_str)
         .unwrap_or("<none>");
-
     let billing_type = obj
         .get("billingType")
         .and_then(Value::as_str)
@@ -253,7 +246,6 @@ pub(super) fn summarize_claude_account_for_log(raw: Option<&Value>) -> String {
         .get("subscriptionType")
         .and_then(Value::as_str)
         .unwrap_or("<none>");
-
     let token_source = obj
         .get("tokenSource")
         .and_then(Value::as_str)
@@ -278,7 +270,6 @@ pub(super) fn log_claude_process_launch(
     }
 
     let sanitized_args = sanitize_claude_cli_args_for_log(final_args);
-
     let anthropic_base_url = get_env_value(env, "ANTHROPIC_BASE_URL")
         .map(sanitize_endpoint_for_log)
         .unwrap_or_else(|| "<unset>".to_string());

@@ -34,16 +34,13 @@ async fn main() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(47495);
-
     let uri_file =
         env::var("NMD_SIM_URI_FILE").unwrap_or_else(|_| "/tmp/nmd-sim-host-uri.txt".to_string());
-
     let dir = tempdir().expect("tempdir");
 
     let db = Database::open_in_memory().expect("in-memory sqlite");
 
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
-
     let html_renders =
         Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
 
@@ -54,7 +51,6 @@ async fn main() {
     ))
     .await
     .expect("start runtime");
-
     let providers = runtime.ensure_default_providers().await.expect("providers");
     let provider = providers.first().cloned().expect("default provider");
 
@@ -92,7 +88,6 @@ async fn main() {
         .upsert_workspace(&main_ws, Some(0))
         .await
         .expect("upsert main workspace");
-
     runtime
         .upsert_workspace(&temp_ws, Some(1))
         .await
@@ -248,7 +243,6 @@ async fn main() {
     ];
 
     let showcase_chat_id = showcase.chat_id.clone();
-
     db.write(move |db| db.append_transcript_items(&showcase_chat_id, 0, &items))
         .await
         .expect("seed transcript items");
@@ -274,20 +268,15 @@ async fn main() {
     .expect("configure remote host");
 
     let pairing = host.start_pairing().await.expect("start pairing");
-
     let web_url = pairing
         .web_pairing_url
         .clone()
         .unwrap_or_else(|| pairing.pairing_uri.clone());
-
     fs::write(&uri_file, &web_url).expect("write pairing uri file");
-
     println!("PAIRING_URI={web_url}");
     println!("NATIVE_URI={}", pairing.pairing_uri);
-
     let _ = io::stdout().flush();
 
     let _ = signal::ctrl_c().await;
-
     host.shutdown();
 }

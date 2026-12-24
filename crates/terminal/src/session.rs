@@ -155,9 +155,7 @@ impl TerminalSession {
                 resolve_shell_integration(&shell, &args, config.data_dir.as_deref())
         {
             args = integration.args;
-
             env.extend(integration.env);
-
             bootstrap = integration.bootstrap;
         }
 
@@ -176,7 +174,6 @@ impl TerminalSession {
 
         let _guard = runtime.enter();
         let pty = spawn_pty(&spawn_opts)?;
-
         #[cfg(windows)]
         let powershell_compat = USES_CONPTY && is_powershell_command(&shell);
 
@@ -233,7 +230,6 @@ impl TerminalSession {
             palette: config.palette,
         })
         .map_err(|error| io::Error::other(error.to_string()))?;
-
         let _ = ghostty.set_default_cursor_shape(config.cursor_shape);
 
         let block_reader = ghostty.block_reader();
@@ -267,7 +263,6 @@ impl TerminalSession {
             powershell_compat,
             visible: config.visible,
         });
-
         runtime.spawn(actor.run());
 
         let session = Self {
@@ -453,7 +448,6 @@ impl TerminalSession {
     /// Requests actor shutdown and awaits completion of PTY teardown and `GhosttyTerminal` drop.
     pub async fn shutdown_and_wait(&self) {
         let (tx, rx) = oneshot::channel();
-
         if self.inner.cmd_tx.send(TermioCmd::ShutdownAck(tx)).is_ok() {
             let _ = rx.await;
         }
@@ -512,7 +506,6 @@ impl TerminalRuntimeRegistry {
         config: SessionConfig,
     ) -> io::Result<Option<(TerminalSession, TerminalEventReceiver)>> {
         let (session, events) = TerminalSession::spawn_local(&self.runtime, config)?;
-
         Ok(self
             .commit_spawn(id, token, session)
             .map(|committed| (committed, events)))
@@ -531,7 +524,6 @@ impl TerminalRuntimeRegistry {
                 && entry.spawn_token == Some(token)
             {
                 let previous = entry.session.replace(session.clone());
-
                 (Some(session), previous)
             } else {
                 (None, Some(session))
@@ -578,7 +570,6 @@ impl TerminalRuntimeRegistry {
 
         if let Some(session) = removed {
             session.shutdown();
-
             true
         } else {
             false
@@ -679,18 +670,15 @@ mod tests {
             .enable_all()
             .build()
             .expect("tokio runtime");
-
         let registry = TerminalRuntimeRegistry::new(rt.handle().clone());
         let id = TerminalId::from("term-race-1");
 
         // 1. Spawn cancelled before commit must shut down immediately and leave registry empty.
         let token_a = registry.begin_spawn(&id);
         let (pty_a, ctrl_a) = MockPty::pair();
-
         let (session_a, _events_a) =
             TerminalSession::from_pty(rt.handle(), pty_a, SessionConfig::default())
                 .expect("mock session A");
-
         assert!(!registry.remove_and_shutdown(&id));
         assert!(
             registry
@@ -704,7 +692,6 @@ mod tests {
                 if ctrl_a.is_closed() {
                     break;
                 }
-
                 time::sleep(Duration::from_millis(10)).await;
             }
         });
@@ -716,11 +703,9 @@ mod tests {
         let token_c = registry.begin_spawn(&id);
         let (pty_b, ctrl_b) = MockPty::pair();
         let (pty_c, ctrl_c) = MockPty::pair();
-
         let (session_b, _events_b) =
             TerminalSession::from_pty(rt.handle(), pty_b, SessionConfig::default())
                 .expect("mock session B");
-
         let (session_c, _events_c) =
             TerminalSession::from_pty(rt.handle(), pty_c, SessionConfig::default())
                 .expect("mock session C");
@@ -734,7 +719,6 @@ mod tests {
         let committed_c = registry
             .commit_spawn(id.clone(), token_c, session_c)
             .expect("latest token must commit");
-
         assert_eq!(registry.active_count(), 1);
         assert!(!ctrl_c.is_closed());
 
@@ -743,7 +727,6 @@ mod tests {
                 if ctrl_b.is_closed() {
                     break;
                 }
-
                 time::sleep(Duration::from_millis(10)).await;
             }
 
@@ -764,18 +747,13 @@ mod tests {
     #[test]
     fn git_bash_login_injects_chere_invoking() {
         let login_args = vec!["--login".to_string(), "-i".to_string()];
-
         let mut env = Vec::new();
-
         ensure_git_bash_preserves_cwd(r"C:\Program Files\Git\bin\bash.exe", &login_args, &mut env);
-
         assert_eq!(env, vec![("CHERE_INVOKING".to_string(), "1".to_string())]);
 
         // Existing CHERE_INVOKING value is preserved without duplicating.
         let mut preset = vec![("chere_invoking".to_string(), "0".to_string())];
-
         ensure_git_bash_preserves_cwd("bash", &["-li".to_string()], &mut preset);
-
         assert_eq!(
             preset,
             vec![("chere_invoking".to_string(), "0".to_string())]
@@ -783,10 +761,8 @@ mod tests {
 
         // Non-login bash and other shells are left untouched.
         let mut non_login = Vec::new();
-
         ensure_git_bash_preserves_cwd("bash.exe", &["-i".to_string()], &mut non_login);
         ensure_git_bash_preserves_cwd("pwsh.exe", &login_args, &mut non_login);
-
         assert!(non_login.is_empty());
     }
 }

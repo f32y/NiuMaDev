@@ -30,7 +30,6 @@ pub fn try_become_primary_instance(spec: &SingleInstanceSpec) -> bool {
     #[cfg(not(windows))]
     {
         let _ = spec;
-
         true
     }
 }
@@ -45,7 +44,6 @@ pub fn send_ipc_line(spec: &SingleInstanceSpec, line: &str) -> io::Result<()> {
     #[cfg(not(windows))]
     {
         let _ = (spec, line);
-
         Ok(())
     }
 }

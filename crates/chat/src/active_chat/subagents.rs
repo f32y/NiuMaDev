@@ -67,7 +67,6 @@ impl ActiveChat {
 
         let chat_id = self.chat_id.clone();
         let sub_id = subagent_id.clone();
-
         self.db
             .read(move |db| Ok(load_subagent_tail_items(db, &chat_id, &sub_id)))
             .await
@@ -119,7 +118,6 @@ impl ActiveChat {
 
         let (result, evicted) = {
             let mut core = self.core.lock();
-
             let force_refresh_unsettled = core
                 .session_policy()
                 .force_refresh_unsettled_subagents_on_open;
@@ -132,7 +130,6 @@ impl ActiveChat {
             );
 
             let evicted = core.subagents.take_pending_evicted_persists();
-
             (res, evicted)
         };
 
@@ -158,7 +155,6 @@ impl ActiveChat {
 
         {
             let mut in_flight = self.in_flight_subagent_loads.lock();
-
             if !in_flight.insert(subagent_id.clone()) {
                 return None;
             }
@@ -171,7 +167,6 @@ impl ActiveChat {
 
         let (client, external_chat_id) = {
             let core = self.core.lock();
-
             (core.client.clone(), core.external_chat_id.clone())
         };
 
@@ -186,7 +181,6 @@ impl ActiveChat {
         };
 
         drop(in_flight_guard);
-
         let mut history = result?;
 
         let raw_event_images: Vec<_> = history
@@ -252,9 +246,7 @@ impl ActiveChat {
             );
 
             publisher.flush();
-
             let dirty = subagents.take_dirty_for_persist();
-
             (snap, dirty)
         };
 
@@ -307,19 +299,16 @@ impl ActiveChat {
     ) -> Result<SubagentStopOutcome, ChatError> {
         let (client, external_chat_id, is_active) = {
             let core = self.core.lock();
-
             let active = core
                 .subagents
                 .get_summary(&subagent_id)
                 .is_some_and(|summary| summary.status.is_active());
-
             (core.client.clone(), core.external_chat_id.clone(), active)
         };
 
         if !is_active {
             return Ok(SubagentStopOutcome::NotRunning);
         }
-
         let Some(client) = client else {
             return Ok(SubagentStopOutcome::NotRunning);
         };
@@ -331,12 +320,9 @@ impl ActiveChat {
         if outcome == SubagentStopOutcome::Stopped {
             let reschedule = {
                 let mut core = self.core.lock();
-
                 let now = now_ms();
                 let main_turn = core.publisher.turn_counter();
-
                 let mut delta = SubagentDelta::new(subagent_id);
-
                 delta.status = Some(SubagentStatus::Stopped);
                 delta.settled_at_ms = Some(now);
                 delta.can_stop = Some(false);
@@ -347,7 +333,6 @@ impl ActiveChat {
                     subagents,
                     ..
                 } = &mut *core;
-
                 subagents.upsert(delta, main_turn, now, publisher, None);
                 publisher.flush();
 
@@ -383,7 +368,6 @@ impl ActiveChat {
         if !is_active {
             return Ok(SubagentStopOutcome::NotRunning);
         }
-
         let Some(client) = client else {
             return Ok(SubagentStopOutcome::NotRunning);
         };
@@ -395,7 +379,6 @@ impl ActiveChat {
         if outcome == SubagentStopOutcome::Stopped {
             let reschedule = {
                 let mut core = self.core.lock();
-
                 let now = now_ms();
 
                 if let Some(mut task) = core
@@ -406,9 +389,7 @@ impl ActiveChat {
                     task.status = BackgroundTaskStatus::Stopped;
                     task.settled_at_ms = Some(now);
                     task.can_stop = Some(false);
-
                     upsert_background_task(&mut core, task, now);
-
                     core.publisher.flush();
                 }
 

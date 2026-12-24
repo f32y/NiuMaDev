@@ -104,7 +104,6 @@ struct WorkerExitTracker {
 impl WorkerExitTracker {
     fn acquire_guard(self: &Arc<Self>) -> WorkerExitGuard {
         self.remaining.fetch_add(1, Ordering::AcqRel);
-
         WorkerExitGuard {
             tracker: Arc::clone(self),
         }
@@ -119,7 +118,6 @@ impl WorkerExitTracker {
             }
 
             let (tx, rx) = oneshot::channel();
-
             waiters.push(tx);
 
             rx
@@ -137,7 +135,6 @@ impl Drop for WorkerExitGuard {
     fn drop(&mut self) {
         if self.tracker.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
             let waiters = mem::take(&mut *self.tracker.waiters.lock());
-
             for tx in waiters {
                 let _ = tx.send(());
             }
@@ -180,19 +177,16 @@ impl Database {
 
         let hydrated = {
             let mut tx = DbWrite { conn: &mut conn };
-
             hydrate(&mut tx)?
         };
 
         let db = Self::start_actors(conn)?;
-
         Ok((db, hydrated))
     }
 
     /// Opens a file-backed WAL database without a startup hydration payload.
     pub fn open(db_path: impl AsRef<Path>) -> Result<Self, StorageError> {
         let (db, ()) = Self::open_and_hydrate(db_path, |_| Ok(()))?;
-
         Ok(db)
     }
 
@@ -205,19 +199,16 @@ impl Database {
 
         let hydrated = {
             let mut tx = DbWrite { conn: &mut conn };
-
             hydrate(&mut tx)?
         };
 
         let db = Self::start_actors(conn)?;
-
         Ok((db, hydrated))
     }
 
     /// Opens an in-memory database without a startup hydration payload.
     pub fn open_in_memory() -> Result<Self, StorageError> {
         let (db, ()) = Self::open_in_memory_and_hydrate(|_| Ok(()))?;
-
         Ok(db)
     }
 
@@ -235,10 +226,8 @@ impl Database {
         F: FnOnce(&mut DbWrite<'_>) -> Result<T, E> + Send + 'static,
     {
         let (tx, rx) = oneshot::channel();
-
         let job: BoxedOrderedJob = Box::new(move |conn: &mut SqliteConn| {
             let mut writer = DbWrite { conn };
-
             let _ = tx.send(f(&mut writer));
         });
 
@@ -285,7 +274,6 @@ impl Database {
         F: FnOnce(DbRead<'_>) -> Result<T, StorageError> + Send + 'static,
     {
         let (tx, rx) = oneshot::channel();
-
         let job: BoxedReadJob = Box::new(move |conn: &SqliteConn| {
             let _ = tx.send(f(DbRead { conn }));
         });
@@ -315,12 +303,10 @@ impl Database {
     fn write_detached_boxed(&self, f: BoxedCoalescedJob) {
         let job: BoxedOrderedJob = Box::new(move |conn: &mut SqliteConn| {
             let mut writer = DbWrite { conn };
-
             if let Err(err) = f(&mut writer) {
                 warn!(%err, "detached database write failed");
             }
         });
-
         self.enqueue_ordered_job(job);
     }
 
@@ -331,7 +317,6 @@ impl Database {
         if queue.closed || queue.shutdown_requested {
             return;
         }
-
         if queue.coalesced_jobs.insert(key.clone(), job).is_none() {
             queue.coalesced_order.push_back(key);
         }
@@ -426,7 +411,6 @@ impl Database {
                 checkpoint: false,
                 ack: tx,
             });
-
             self.inner.writer.condvar.notify_one();
         }
 
@@ -446,9 +430,7 @@ impl Database {
                     checkpoint: true,
                     ack: tx,
                 });
-
                 queue.shutdown_requested = true;
-
                 self.inner.writer.condvar.notify_one();
             } else {
                 drop(tx);
@@ -457,24 +439,19 @@ impl Database {
 
         if let Some(readers) = &self.inner.readers {
             let mut queue = readers.queue.lock();
-
             queue.shutdown_requested = true;
-
             readers.condvar.notify_all();
         }
 
         if let Some(search) = &self.inner.search {
             let mut slot = search.slot.lock();
-
             slot.shutdown_requested = true;
             slot.pending = None;
-
             search.interrupt_handle.interrupt();
             search.condvar.notify_all();
         }
 
         let _ = rx.await;
-
         self.inner.exit_tracker.wait_all().await;
 
         // Every SQLite worker has already dropped its connection and exited its loop, so
@@ -484,12 +461,10 @@ impl Database {
 
     fn start_actors(writer_conn: SqliteConn) -> Result<Self, StorageError> {
         let db_path = writer_conn.db_path().map(Path::to_path_buf);
-
         let writer = Arc::new(WriterChannel {
             queue: Mutex::new(WriterQueue::default()),
             condvar: Condvar::new(),
         });
-
         let mut threads = Vec::new();
 
         // Pre-open WAL reader and search connections on the calling thread so open errors are
@@ -503,7 +478,6 @@ impl Database {
 
             let search_conn = SqliteConn::open_readonly(path)?;
             let interrupt_handle = search_conn.raw().get_interrupt_handle();
-
             let readers = Arc::new(ReaderChannel {
                 queue: Mutex::new(ReaderQueue::default()),
                 condvar: Condvar::new(),
@@ -530,7 +504,6 @@ impl Database {
                 .name("nmd-db-writer".to_string())
                 .spawn(move || {
                     let _exit_guard = writer_exit;
-
                     run_writer_loop(writer_conn, writer_channel);
                 })
                 .map_err(StorageError::Io)?,
@@ -546,7 +519,6 @@ impl Database {
                         .name(format!("nmd-db-reader-{index}"))
                         .spawn(move || {
                             let _exit_guard = reader_exit;
-
                             run_reader_loop(reader_conn, channel);
                         })
                         .map_err(StorageError::Io)?,
@@ -563,7 +535,6 @@ impl Database {
                     .name("nmd-db-search".to_string())
                     .spawn(move || {
                         let _exit_guard = search_exit;
-
                         run_search_loop(search_conn, channel);
                     })
                     .map_err(StorageError::Io)?,
@@ -587,26 +558,20 @@ impl Drop for DatabaseInner {
     fn drop(&mut self) {
         {
             let mut queue = self.writer.queue.lock();
-
             queue.shutdown_requested = true;
-
             self.writer.condvar.notify_all();
         }
 
         if let Some(readers) = &self.readers {
             let mut queue = readers.queue.lock();
-
             queue.shutdown_requested = true;
-
             readers.condvar.notify_all();
         }
 
         if let Some(search) = &self.search {
             let mut slot = search.slot.lock();
-
             slot.shutdown_requested = true;
             slot.pending = None;
-
             search.interrupt_handle.interrupt();
             search.condvar.notify_all();
         }
@@ -641,7 +606,6 @@ fn run_writer_loop(mut conn: SqliteConn, channel: Arc<WriterChannel>) {
                 };
 
                 let is_flush = matches!(job, WriterJob::Flush { .. });
-
                 ordered_batch.push(job);
 
                 if is_flush {
@@ -688,7 +652,6 @@ fn run_writer_loop(mut conn: SqliteConn, channel: Arc<WriterChannel>) {
             if checkpoint {
                 conn.checkpoint_truncate();
             }
-
             let _ = ack.send(());
         }
 
@@ -698,9 +661,7 @@ fn run_writer_loop(mut conn: SqliteConn, channel: Arc<WriterChannel>) {
 
             {
                 let mut queue = channel.queue.lock();
-
                 drain_coalesced_queue(&mut queue, &mut final_coalesced);
-
                 queue.closed = true;
             }
 
@@ -728,11 +689,9 @@ fn execute_coalesced_batch(conn: &mut SqliteConn, batch: Vec<(CoalesceKey, Boxed
     // isolating each coalesced job inside its own savepoint so one error cannot poison siblings.
     if let Err(error) = conn.raw().execute_batch("BEGIN IMMEDIATE;") {
         warn!(%error, "failed to begin coalesced write transaction");
-
         for (key, job) in batch {
             run_single_coalesced_job(conn, &key, job);
         }
-
         return;
     }
 
@@ -742,7 +701,6 @@ fn execute_coalesced_batch(conn: &mut SqliteConn, batch: Vec<(CoalesceKey, Boxed
 
     if let Err(error) = conn.raw().execute_batch("COMMIT;") {
         warn!(%error, "failed to commit coalesced write transaction");
-
         let _ = conn.raw().execute_batch("ROLLBACK;");
     }
 }
@@ -750,7 +708,6 @@ fn execute_coalesced_batch(conn: &mut SqliteConn, batch: Vec<(CoalesceKey, Boxed
 fn run_single_coalesced_job(conn: &mut SqliteConn, key: &CoalesceKey, job: BoxedCoalescedJob) {
     let outcome = conn.savepoint(|conn| {
         let mut writer = DbWrite { conn };
-
         job(&mut writer)
     });
 
@@ -812,24 +769,20 @@ fn run_search_loop(conn: SqliteConn, channel: Arc<SearchChannel>) {
         }
 
         channel.in_flight.store(true, Ordering::Release);
-
         let _in_flight_guard = InFlightGuard(&channel.in_flight);
 
         let outcome = match catch_unwind(AssertUnwindSafe(|| {
             let reader = DbRead { conn: &conn };
-
             reader.global_search(&request.query)
         })) {
             Ok(result) => result,
             Err(_) => {
                 error!("panic inside global search worker");
-
                 Err(StorageError::Closed)
             }
         };
 
         drop(_in_flight_guard);
-
         let _ = request.reply.send(outcome);
     }
 }
@@ -874,7 +827,6 @@ mod tests {
         db.write(move |tx| tx.upsert_workspace(&ws, Some(0)))
             .await
             .expect("seed workspace");
-
         let db_writer = db.clone();
 
         let writer_task = tokio::spawn(async move {
@@ -882,7 +834,6 @@ mod tests {
                 .write(|tx| {
                     tx.transaction(|tx| {
                         thread::sleep(Duration::from_millis(250));
-
                         tx.set_workspace_temporary(&WorkspaceId::from("ws-1"), false, 2)
                     })
                 })
@@ -892,16 +843,12 @@ mod tests {
 
         // Give the writer thread a moment to enter the slow transaction.
         time::sleep(Duration::from_millis(25)).await;
-
         let started = Instant::now();
-
         let workspaces = db
             .read(|rx| rx.list_workspaces())
             .await
             .expect("concurrent wal read");
-
         let elapsed = started.elapsed();
-
         assert_eq!(workspaces.len(), 1);
         assert!(
             elapsed < Duration::from_millis(150),
@@ -909,7 +856,6 @@ mod tests {
         );
 
         let _ = writer_task.await.expect("join writer");
-
         db.shutdown().await;
     }
 
@@ -928,7 +874,6 @@ mod tests {
             barrier_db
                 .write(|_| {
                     thread::sleep(Duration::from_millis(80));
-
                     Ok(())
                 })
                 .await
@@ -939,10 +884,8 @@ mod tests {
 
         for idx in 0..100_u64 {
             let counter = Arc::clone(&executed);
-
             db.write_coalesced(CoalesceKey::AppState("coalesce_counter"), move |tx| {
                 counter.fetch_add(1, Ordering::Relaxed);
-
                 tx.set_app_state_raw("coalesce_counter", &serde_json::json!(idx), idx)
             });
         }
@@ -951,7 +894,6 @@ mod tests {
 
         for idx in 0..20_u64 {
             let key = CoalesceKey::ChatDraft(draft_chat.clone());
-
             db.write_coalesced(key, move |tx| {
                 tx.set_app_state_raw("draft_seq", &serde_json::json!(idx), idx)
             });
@@ -968,48 +910,38 @@ mod tests {
 
         // Re-open to verify the final coalesced values survived shutdown + WAL checkpoint.
         let reopened = Database::open(&db_path).expect("reopen db");
-
         let counter_val = reopened
             .read(|rx| rx.get_app_state_raw("coalesce_counter"))
             .await
             .expect("read counter");
-
         let draft_val = reopened
             .read(|rx| rx.get_app_state_raw("draft_seq"))
             .await
             .expect("read draft");
-
         assert_eq!(counter_val, Some(serde_json::json!(99)));
         assert_eq!(draft_val, Some(serde_json::json!(19)));
-
         reopened.shutdown().await;
     }
 
     #[tokio::test]
     async fn search_global_works_for_file_and_in_memory_databases() {
         let mem = Database::open_in_memory().expect("in-memory db");
-
         let resp = mem
             .search_global(GlobalSearchQuery::default())
             .await
             .expect("search in-memory");
-
         assert!(resp.conversations.is_empty());
         assert!(resp.workspaces.is_empty());
-
         mem.shutdown().await;
 
         let dir = tempdir().expect("tempdir");
         let file_db = Database::open(dir.path().join("search.sqlite")).expect("file db");
-
         let resp = file_db
             .search_global(GlobalSearchQuery::default())
             .await
             .expect("search file");
-
         assert!(resp.conversations.is_empty());
         assert!(resp.workspaces.is_empty());
-
         file_db.shutdown().await;
     }
 }

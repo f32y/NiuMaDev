@@ -192,18 +192,13 @@ fn v12_to_v13_migration_preserves_existing_workspaces_and_adds_bot_tables() {
     // Reopen and verify v12 -> v13 migration succeeds cleanly without data loss.
     let _ = Database::open_and_hydrate(&db_path, |tx| {
         let rx = tx.read();
-
         assert_eq!(rx.schema_version()?, CURRENT_SCHEMA_VERSION);
-
         let workspaces = rx.list_workspaces()?;
-
         assert_eq!(workspaces.len(), 1);
         assert_eq!(workspaces[0].id, WorkspaceId::from("ws-std"));
         assert_eq!(workspaces[0].workspace_type, WorkspaceType::Standard);
         assert_eq!(workspaces[0].bot_id, None);
-
         let chats = rx.list_chats(&ChatListFilter::default())?;
-
         assert_eq!(chats.len(), 1);
         assert_eq!(chats[0].chat_id, ChatId::from("chat-std"));
         assert!(rx.list_bots()?.is_empty());
@@ -218,7 +213,6 @@ fn bot_home_workspace_is_isolated_from_standard_workspace_views_and_cascades_on_
     let cipher = SecretCipher::ephemeral();
 
     let std_ws = make_standard_workspace("ws-std", "/repo/main");
-
     let (bot_ws, bot) =
         make_bot_and_home("bot-1", "scout", "ws-bot-1", "claude", "/data/bots/scout");
 
@@ -242,12 +236,9 @@ fn bot_home_workspace_is_isolated_from_standard_workspace_views_and_cascades_on_
         {
             let rx = tx.read();
             let std_list = rx.list_workspaces()?;
-
             assert_eq!(std_list.len(), 1);
             assert_eq!(std_list[0].id, std_ws.id);
-
             let bot_homes = rx.list_bot_home_workspaces()?;
-
             assert_eq!(bot_homes.len(), 1);
             assert_eq!(bot_homes[0].id, bot_ws.id);
             assert_eq!(bot_homes[0].name, "Scout Prime");
@@ -266,12 +257,10 @@ fn bot_home_workspace_is_isolated_from_standard_workspace_views_and_cascades_on_
                 scope: GlobalSearchScope::All,
                 ..GlobalSearchQuery::default()
             })?;
-
             assert!(search.workspaces.is_empty());
 
             // Default list_chats hides bot chats; targeted workspace_id or include_bot_homes sees them.
             let default_chats = rx.list_chats(&ChatListFilter::default())?;
-
             assert_eq!(default_chats.len(), 1);
             assert_eq!(default_chats[0].chat_id, ChatId::from("chat-std"));
 
@@ -295,17 +284,13 @@ fn bot_home_workspace_is_isolated_from_standard_workspace_views_and_cascades_on_
                 include_bot_homes: true,
                 ..ChatListFilter::default()
             })?;
-
             assert_eq!(all_chats.len(), 2);
         }
 
         // Deleting the bot cascades its workspace and chats cleanly.
         let deleted_chats = tx.delete_bot(&bot.id)?;
-
         assert_eq!(deleted_chats, vec![ChatId::from("chat-bot")]);
-
         let rx = tx.read();
-
         assert!(rx.list_bots()?.is_empty());
         assert!(rx.list_bot_home_workspaces()?.is_empty());
         assert!(rx.get_workspace(&bot_ws.id)?.is_none());
@@ -342,7 +327,6 @@ fn bot_items_enforce_per_bot_numbering_optimistic_locking_and_question_answering
             actor_type: BotActorType::Bot,
             now_ms: 1_000,
         })?;
-
         assert_eq!(item_a1.number, 1);
         assert_eq!(item_a1.version, 1);
 
@@ -360,7 +344,6 @@ fn bot_items_enforce_per_bot_numbering_optimistic_locking_and_question_answering
             actor_type: BotActorType::Bot,
             now_ms: 1_100,
         })?;
-
         assert_eq!(item_a2.number, 2);
 
         let item_b1 = tx.create_bot_item(BotItemCreateInput {
@@ -377,7 +360,6 @@ fn bot_items_enforce_per_bot_numbering_optimistic_locking_and_question_answering
             actor_type: BotActorType::Bot,
             now_ms: 1_200,
         })?;
-
         assert_eq!(item_b1.number, 1);
 
         // Transition item_a1 to NeedsYou with expected_version = 1.
@@ -418,17 +400,14 @@ fn bot_items_enforce_per_bot_numbering_optimistic_locking_and_question_answering
                 ..BotItemUpdateInput::default()
             },
         );
-
         assert!(matches!(conflict, Err(StorageError::Conflict(_))));
 
         let counts = tx.read().count_bot_needs_you_items()?;
-
         assert_eq!(counts.get(&bot_a.id), Some(&1));
         assert_eq!(counts.get(&bot_b.id), None);
 
         // Owner answers the question -> item moves back to Working and bumps version to 3.
         let answered = tx.answer_bot_item_question(&item_a1.id, "Keep retry", Some(2), 3_000)?;
-
         assert_eq!(answered.version, 3);
         assert_eq!(answered.status, BotItemStatus::Working);
         assert_eq!(
@@ -440,7 +419,6 @@ fn bot_items_enforce_per_bot_numbering_optimistic_locking_and_question_answering
         );
 
         assert!(tx.read().count_bot_needs_you_items()?.is_empty());
-
         let events = tx.read().list_bot_item_events(&item_a1.id, None)?;
         let event_types: Vec<BotItemEventType> = events.iter().map(|e| e.event_type).collect();
 
@@ -508,9 +486,7 @@ fn bot_automations_due_queries_runs_pruning_and_memory_history_retention() {
         tx.upsert_bot_automation(&due_auto)?;
         tx.upsert_bot_automation(&disabled_auto)?;
         tx.upsert_bot_automation(&future_auto)?;
-
         let due = tx.read().list_due_bot_automations(2_000)?;
-
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].id, due_auto.id);
 
@@ -539,18 +515,14 @@ fn bot_automations_due_queries_runs_pruning_and_memory_history_retention() {
                 error_text: None,
                 created_at_ms: idx * 1_000,
             };
-
             tx.create_bot_automation_run(&run, 3)?;
         }
 
         let runs = tx.read().list_bot_automation_runs(&due_auto.id, 10)?;
-
         assert_eq!(runs.len(), 3);
         assert_eq!(runs[0].id, BotAutomationRunId::from("run-5"));
         assert_eq!(runs[2].id, BotAutomationRunId::from("run-3"));
-
         let active = tx.read().list_non_terminal_bot_automation_runs()?;
-
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].id, BotAutomationRunId::from("run-5"));
 
@@ -573,7 +545,6 @@ fn bot_automations_due_queries_runs_pruning_and_memory_history_retention() {
                 ..BotAutomationRunPatch::default()
             },
         )?;
-
         assert_eq!(finished.status, BotAutomationRunStatus::SkippedPrecheck);
         assert!(
             tx.read()
@@ -590,7 +561,6 @@ fn bot_automations_due_queries_runs_pruning_and_memory_history_retention() {
             },
             5_100,
         )?;
-
         assert_eq!(updated_auto.next_run_at_ms, Some(9_000));
 
         // Append 4 memory history rows with retention_limit = 2.
@@ -608,17 +578,14 @@ fn bot_automations_due_queries_runs_pruning_and_memory_history_retention() {
         }
 
         let history = tx.read().list_bot_memory_history(&bot.id, 10)?;
-
         assert_eq!(history.len(), 2);
         assert_eq!(history[0].summary, "Edit #4");
         assert_eq!(history[0].before_text, "before-4");
         assert_eq!(history[1].summary, "Edit #3");
-
         let single = tx
             .read()
             .get_bot_memory_history_entry(history[0].id)?
             .expect("entry by id");
-
         assert_eq!(single.after_text, "after-4");
 
         Ok(())

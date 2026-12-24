@@ -56,7 +56,6 @@ impl PairingSessionManager {
             lan_wss_urls,
             relay,
         };
-
         let uri = payload.to_uri()?;
         let web_pairing_url = payload.to_web_url(web_app_origin).ok();
 
@@ -98,7 +97,6 @@ impl PairingSessionManager {
     /// Returns a copy of the active PSK if a valid unexpired session with attempts left exists.
     pub fn current_psk(&mut self) -> Option<[u8; PAIRING_PSK_LEN]> {
         self.expire_if_needed();
-
         self.active
             .as_ref()
             .filter(|state| state.remaining_attempts > 0)
@@ -116,7 +114,6 @@ impl PairingSessionManager {
 
         if let Some(state) = self.active.as_mut() {
             state.remaining_attempts = state.remaining_attempts.saturating_sub(1);
-
             if state.remaining_attempts == 0 {
                 self.active = None;
             }

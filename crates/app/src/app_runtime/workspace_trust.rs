@@ -88,7 +88,6 @@ impl AppRuntime {
 
         let env_opts = self.trust_env_options_for_provider(provider).await;
         let timestamp_ms = now_ms();
-
         let mut to_persist = None;
 
         let result = approve_workspace_scripts_and_pre_trust(
@@ -123,12 +122,9 @@ impl AppRuntime {
     ) -> WorkspaceTrustEnvOptions {
         let (agent_home, mut env_map) = if let Some(agent_home) = &self.inner.trust_agent_home {
             let home_str = agent_home.to_string_lossy().to_string();
-
             let mut map = BTreeMap::new();
-
             map.insert("HOME".to_string(), home_str.clone());
             map.insert("USERPROFILE".to_string(), home_str);
-
             (Some(agent_home.clone()), map)
         } else {
             (None, env::vars().collect())
@@ -144,7 +140,6 @@ impl AppRuntime {
                 let provider_secrets = db
                     .resolve_provider_secrets(&provider_clone, &cipher)
                     .unwrap_or_default();
-
                 let global_env = db.resolve_global_env(&cipher).unwrap_or_default();
 
                 Ok(resolve_effective_provider_env(
@@ -155,7 +150,6 @@ impl AppRuntime {
             })
             .await
             .unwrap_or_default();
-
         apply_resolved_env(&mut env_map, &effective);
 
         apply_driver_dir_env(&mut env_map, &provider.options);

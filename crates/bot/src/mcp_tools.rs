@@ -93,7 +93,6 @@ fn bot_memory_forget_tool_definition() -> Tool {
             "additionalProperties": false
         })),
     );
-
     tool.title = Some("Forget Bot Memory Entry".to_string());
 
     tool.annotations = Some(
@@ -151,7 +150,6 @@ fn bot_item_add_tool_definition() -> Tool {
             "additionalProperties": false
         })),
     );
-
     tool.title = Some("Create Bot Work Item".to_string());
 
     tool.annotations = Some(
@@ -216,7 +214,6 @@ fn bot_item_update_tool_definition() -> Tool {
             "additionalProperties": false
         })),
     );
-
     tool.title = Some("Update Bot Work Item".to_string());
 
     tool.annotations = Some(
@@ -251,7 +248,6 @@ fn bot_item_list_tool_definition() -> Tool {
             "additionalProperties": false
         })),
     );
-
     tool.title = Some("List Bot Work Items".to_string());
 
     tool.annotations = Some(
@@ -282,7 +278,6 @@ fn bot_item_show_tool_definition() -> Tool {
             "additionalProperties": false
         })),
     );
-
     tool.title = Some("Show Bot Work Item".to_string());
 
     tool.annotations = Some(
@@ -349,7 +344,6 @@ fn bot_automation_create_tool_definition() -> Tool {
             "additionalProperties": false
         })),
     );
-
     tool.title = Some("Create Bot Automation".to_string());
 
     tool.annotations = Some(
@@ -378,7 +372,6 @@ fn bot_automation_list_tool_definition() -> Tool {
             "additionalProperties": false
         })),
     );
-
     tool.title = Some("List Bot Automations".to_string());
 
     tool.annotations = Some(
@@ -423,7 +416,6 @@ fn bot_automation_update_tool_definition() -> Tool {
             "additionalProperties": false
         })),
     );
-
     tool.title = Some("Update Bot Automation".to_string());
 
     tool.annotations = Some(
@@ -447,7 +439,6 @@ fn parse_target_mode_arg(raw: &Value) -> Result<BotAutomationTargetMode, String>
             )),
         };
     }
-
     if let Some(obj) = raw.as_object()
         && obj.get("type").and_then(Value::as_str) == Some("specific_chat")
         && let Some(chat_id) = obj
@@ -470,11 +461,9 @@ fn parse_precheck_value(raw: &Value) -> Result<Option<BotAutomationPrecheck>, St
     if raw.is_null() {
         return Ok(None);
     }
-
     let Some(obj) = raw.as_object() else {
         return Err("`precheck` must be an object or null.".to_string());
     };
-
     let Some(command) = obj
         .get("command")
         .and_then(Value::as_str)
@@ -501,7 +490,6 @@ fn parse_status_arg(args: &Map<String, Value>, key: &str) -> Result<Option<BotIt
     let Some(raw) = args.get(key) else {
         return Ok(None);
     };
-
     let Some(text) = raw.as_str() else {
         return Err(format!("`{key}` must be a string."));
     };
@@ -515,7 +503,6 @@ fn parse_links_arg(args: &Map<String, Value>) -> Result<Vec<BotItemLink>, String
     let Some(raw) = args.get("links") else {
         return Ok(Vec::new());
     };
-
     let Some(array) = raw.as_array() else {
         return Err("`links` must be an array.".to_string());
     };
@@ -532,7 +519,6 @@ fn parse_links_arg(args: &Map<String, Value>) -> Result<Vec<BotItemLink>, String
             .or_else(|| obj.get("linkType"))
             .and_then(Value::as_str)
             .ok_or_else(|| "Each link requires `link_type`.".to_string())?;
-
         let link_type = BotItemLinkType::parse(link_type_raw.trim())
             .ok_or_else(|| format!("Invalid link_type `{link_type_raw}`."))?;
 
@@ -565,7 +551,6 @@ fn parse_options_arg(args: &Map<String, Value>) -> Result<Vec<String>, String> {
     let Some(raw) = args.get("options") else {
         return Ok(Vec::new());
     };
-
     let Some(array) = raw.as_array() else {
         return Err("`options` must be an array of strings.".to_string());
     };
@@ -576,7 +561,6 @@ fn parse_options_arg(args: &Map<String, Value>) -> Result<Vec<String>, String> {
         let Some(text) = value.as_str() else {
             return Err("Every option in `options` must be a string.".to_string());
         };
-
         out.push(text.to_string());
     }
 
@@ -587,7 +571,6 @@ fn parse_positive_u64(args: &Map<String, Value>, key: &str) -> Result<Option<u64
     let Some(raw) = args.get(key) else {
         return Ok(None);
     };
-
     let Some(num) = raw.as_u64().filter(|value| *value > 0) else {
         return Err(format!("`{key}` must be a positive integer."));
     };
@@ -604,7 +587,6 @@ impl BuiltinToolProvider for BotMcpToolProvider {
         let Some(ctx) = grant.bot_context.as_ref() else {
             return Vec::new();
         };
-
         if !ctx.mode.allows_any_tools() {
             return Vec::new();
         }
@@ -646,7 +628,6 @@ impl BuiltinToolProvider for BotMcpToolProvider {
                             "bot_memory_forget is not allowed in read-only or reply-only mode.",
                         ));
                     }
-
                     let Some(entry) = args
                         .get("entry")
                         .and_then(Value::as_str)
@@ -692,7 +673,6 @@ impl BuiltinToolProvider for BotMcpToolProvider {
                             "bot_item_add is not allowed in read-only or reply-only mode.",
                         ));
                     }
-
                     let Some(title) = args
                         .get("title")
                         .and_then(Value::as_str)
@@ -930,7 +910,6 @@ impl BuiltinToolProvider for BotMcpToolProvider {
                             "bot_automation_create is not allowed in read-only or reply-only mode.",
                         ));
                     }
-
                     let Some(name) = args
                         .get("name")
                         .and_then(Value::as_str)
@@ -939,7 +918,6 @@ impl BuiltinToolProvider for BotMcpToolProvider {
                     else {
                         return Some(tool_err("`name` must be a non-empty string."));
                     };
-
                     let Some(prompt) = args
                         .get("prompt")
                         .and_then(Value::as_str)
@@ -948,7 +926,6 @@ impl BuiltinToolProvider for BotMcpToolProvider {
                     else {
                         return Some(tool_err("`prompt` must be a non-empty string."));
                     };
-
                     let Some(schedule_val) = args.get("schedule") else {
                         return Some(tool_err("`schedule` is required."));
                     };
@@ -1035,7 +1012,6 @@ impl BuiltinToolProvider for BotMcpToolProvider {
                             "bot_automation_update is not allowed in read-only or reply-only mode.",
                         ));
                     }
-
                     let Some(auto_id_raw) = args
                         .get("automation_id")
                         .and_then(Value::as_str)
@@ -1060,7 +1036,6 @@ impl BuiltinToolProvider for BotMcpToolProvider {
                             "Automation `{auto_id_raw}` not found for this Bot."
                         )));
                     }
-
                     if args.get("delete").and_then(Value::as_bool).unwrap_or(false) {
                         return match self.service.delete_automation(automation_id).await {
                             Ok(deleted) => Some(CallToolResult::structured(json!({

@@ -82,7 +82,6 @@ impl CustomThemesSection {
             }
 
             last_data_revision = data_rev;
-
             cx.notify();
         });
 
@@ -103,7 +102,6 @@ impl CustomThemesSection {
         if self.theme_json_open {
             self.theme_json_open = false;
             self.theme_json_error = None;
-
             cx.notify();
         }
     }
@@ -116,9 +114,7 @@ impl CustomThemesSection {
         if self.theme_json_open {
             self.theme_json_open = false;
             self.theme_json_error = None;
-
             cx.notify();
-
             return true;
         }
 
@@ -142,7 +138,6 @@ impl CustomThemesSection {
             move |_this, path, cx| {
                 let import_task = cx.background_spawn(async move {
                     let raw = fs::read_to_string(&path).map_err(|err| err.to_string())?;
-
                     bridge
                         .import_custom_theme(&raw)
                         .map_err(|err| err.to_string())
@@ -162,12 +157,10 @@ impl CustomThemesSection {
                                 "settings.custom_theme_imported",
                                 name = theme.name.as_str()
                             );
-
                             overlays.toast_ok(title, None, cx);
                         }
                         Err(err) => {
                             let title = tr!(cx, "settings.custom_theme_import_failed");
-
                             overlays.toast_err(title, Some(SharedString::from(err)), cx);
                         }
                     });
@@ -182,14 +175,11 @@ impl CustomThemesSection {
 
         if raw.trim().is_empty() {
             self.theme_json_error = Some(tr!(cx, "settings.custom_theme_json_empty"));
-
             cx.notify();
-
             return;
         }
 
         let bridge = self.store.read(cx).runtime().clone();
-
         let import_task = cx.background_spawn(async move {
             bridge.import_custom_theme(&raw).map_err(|e| e.to_string())
         });
@@ -202,10 +192,8 @@ impl CustomThemesSection {
                     let theme = this.store.update(cx, |store, cx| {
                         store.apply_custom_theme_import(imported, cx)
                     });
-
                     this.theme_json_open = false;
                     this.theme_json_error = None;
-
                     this.theme_json_input.update(cx, |input, cx| {
                         input.set_text_and_emit("", None, cx);
                     });
@@ -215,14 +203,11 @@ impl CustomThemesSection {
                         "settings.custom_theme_imported",
                         name = theme.name.as_str()
                     );
-
                     this.overlays.toast_ok(title, None, cx);
-
                     cx.notify();
                 }
                 Err(err) => {
                     this.theme_json_error = Some(SharedString::from(err));
-
                     cx.notify();
                 }
             });
@@ -263,7 +248,6 @@ impl CustomThemesSection {
                 .on_click(cx.listener(|this, _event, _window, cx| {
                     this.theme_json_open = !this.theme_json_open;
                     this.theme_json_error = None;
-
                     cx.notify();
                 })),
             )
@@ -279,9 +263,7 @@ impl CustomThemesSection {
                     cx.write_to_clipboard(ClipboardItem::new_string(
                         CUSTOM_THEME_TEMPLATE.to_string(),
                     ));
-
                     let title = tr!(cx, "settings.custom_theme_template_copied");
-
                     this.overlays.toast_ok(title, None, cx);
                 })),
             )
@@ -295,16 +277,13 @@ impl CustomThemesSection {
                 .icon(IconName::FolderOpen)
                 .on_click(move |_event, _window, cx| {
                     let dir = themes_dir.clone();
-
                     let create_task = cx.background_spawn(async move {
                         let _ = fs::create_dir_all(&dir);
-
                         dir
                     });
 
                     cx.spawn(async move |cx| {
                         let dir = create_task.await;
-
                         cx.update(|cx| {
                             cx.reveal_path(&dir);
                         });
@@ -319,13 +298,11 @@ impl CustomThemesSection {
                     .on_click(cx.listener(|this, _event, _window, cx| {
                         let bridge = this.store.read(cx).runtime().clone();
                         let store = this.store.clone();
-
                         let list_task =
                             cx.background_spawn(async move { bridge.list_custom_themes() });
 
                         cx.spawn(async move |_weak, cx| {
                             let themes = list_task.await;
-
                             cx.update(|cx| {
                                 store.update(cx, |store, cx| {
                                     store.set_custom_themes(themes, cx);
@@ -335,7 +312,6 @@ impl CustomThemesSection {
                         .detach();
                     })),
             );
-
         let mut body = div().flex().flex_col().gap(px(10.0)).child(actions);
 
         if self.theme_json_open {
@@ -372,7 +348,6 @@ impl CustomThemesSection {
                             .on_click(cx.listener(|this, _event, _window, cx| {
                                 this.theme_json_open = false;
                                 this.theme_json_error = None;
-
                                 cx.notify();
                             })),
                     )
@@ -435,7 +410,6 @@ impl CustomThemesSection {
 
                                     let delete_task = cx.background_spawn({
                                         let delete_id = delete_id.clone();
-
                                         async move {
                                             bridge
                                                 .delete_custom_theme(&delete_id)
@@ -459,7 +433,6 @@ impl CustomThemesSection {
                                                     "settings.custom_theme_deleted",
                                                     name = deleted_name.as_str()
                                                 );
-
                                                 overlays.toast_info(title, None, cx);
                                             }
                                             Err(err) => {

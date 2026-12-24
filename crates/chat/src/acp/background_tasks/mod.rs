@@ -170,7 +170,6 @@ impl AntigravityBackgroundTaskObserver {
 
             tracked.promoted = true;
             tracked.task_id = Some(tracked.tool_call_id.clone());
-
             let is_one_shot_timer = tracked.is_one_shot_timer;
             let has_output = tracked.log_file_name.is_some() || tracked.summary.is_some();
 
@@ -203,7 +202,6 @@ impl AntigravityBackgroundTaskObserver {
                 has_output: Some(has_output),
                 is_daemon: Some(tracked.is_daemon),
             };
-
             self.record_task(task.clone(), is_one_shot_timer);
             promoted_tasks.push(task);
         }
@@ -217,7 +215,6 @@ impl AntigravityBackgroundTaskObserver {
         }
 
         let mut updates = Vec::new();
-
         let now = now_ms();
 
         if contains_ascii_case_insensitive(
@@ -317,7 +314,6 @@ impl AntigravityBackgroundTaskObserver {
             norm_status,
             Some(ToolCallStatus::Completed | ToolCallStatus::Failed | ToolCallStatus::Cancelled)
         );
-
         let existing_name = self
             .tools_by_call_id
             .get(&tool_call_id)
@@ -325,12 +321,10 @@ impl AntigravityBackgroundTaskObserver {
 
         let raw_input = update.get("rawInput");
         let raw_output = update.get("rawOutput");
-
         let effective_name = norm_name
             .or_else(|| extract_raw_tool_name(update))
             .or(existing_name)
             .unwrap_or_default();
-
         let lower_name = effective_name.trim().to_ascii_lowercase();
 
         if lower_name == "manage_task"
@@ -345,23 +339,19 @@ impl AntigravityBackgroundTaskObserver {
                 raw_output,
             );
         }
-
         if self.ignored_call_ids.contains(&tool_call_id) {
             if is_terminal_tool {
                 self.ignored_call_ids.remove(&tool_call_id);
             }
-
             return Vec::new();
         }
 
         let combined_text = stringify_payload_text(norm_output.as_deref(), raw_output);
         let announcement_text = announcement_prefix(&combined_text);
         let raw_out_obj = raw_output.and_then(Value::as_object);
-
         let structured_task_id = raw_out_obj.and_then(|obj| {
             non_empty_str(obj.get("taskId")).or_else(|| non_empty_str(obj.get("task_id")))
         });
-
         let extracted_task_id = structured_task_id
             .clone()
             .or_else(|| extract_task_id_from_text(announcement_text));
@@ -369,7 +359,6 @@ impl AntigravityBackgroundTaskObserver {
         let extracted_log_name = raw_out_obj
             .and_then(extract_log_name_from_obj)
             .or_else(|| extract_validated_log_name(announcement_text));
-
         let has_explicit_bg_phrase = has_background_announcement_phrase(announcement_text);
         let has_sync_exit = norm_exit.is_some() || parse_sync_exit_code(&combined_text).is_some();
 
@@ -383,7 +372,6 @@ impl AntigravityBackgroundTaskObserver {
                 if !is_terminal_tool {
                     self.record_ignored_call(tool_call_id);
                 }
-
                 return Vec::new();
             }
 
@@ -401,28 +389,23 @@ impl AntigravityBackgroundTaskObserver {
                 if !is_terminal_tool {
                     self.record_ignored_call(tool_call_id);
                 }
-
                 return Vec::new();
             }
         }
 
         self.ensure_tracked_tool(&tool_call_id, &lower_name, raw_input, norm_status);
-
         let daemon_announced = has_daemon_announcement_phrase(announcement_text);
 
         let (tracked_promoted, tracked_task_id) = {
             let Some(tracked) = self.tools_by_call_id.get_mut(&tool_call_id) else {
                 return Vec::new();
             };
-
             if is_terminal_tool {
                 tracked.in_progress = false;
             }
-
             if daemon_announced {
                 tracked.is_daemon = true;
             }
-
             if let Some(log_name) = &extracted_log_name {
                 tracked.log_file_name = Some(log_name.clone());
             }
@@ -444,7 +427,6 @@ impl AntigravityBackgroundTaskObserver {
                 norm_output,
             );
         }
-
         if tracked_promoted
             && let Some(task_id) = tracked_task_id
             && is_terminal_tool
@@ -509,9 +491,7 @@ impl AntigravityBackgroundTaskObserver {
             .and_then(|obj| obj.get("IsDaemon"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
-
         let task_kind = resolve_task_kind(lower_name, input_obj);
-
         let is_one_shot_timer =
             task_kind == BackgroundTaskType::Monitor && is_one_shot_schedule_input(input_obj);
 
@@ -525,23 +505,18 @@ impl AntigravityBackgroundTaskObserver {
             if tracked.command.is_none() {
                 tracked.command = command;
             }
-
             if tracked.cwd.is_none() {
                 tracked.cwd = cwd;
             }
-
             if tracked.label.is_none() {
                 tracked.label = description;
             }
-
             if tracked.summary.is_none() {
                 tracked.summary = summary;
             }
-
             if is_daemon {
                 tracked.is_daemon = true;
             }
-
             if is_one_shot_timer {
                 tracked.is_one_shot_timer = true;
             }
@@ -594,14 +569,11 @@ impl AntigravityBackgroundTaskObserver {
         };
 
         let prev_task_id = tracked.promoted.then(|| tracked.task_id.clone()).flatten();
-
         let task_id = extracted_task_id
             .or_else(|| tracked.task_id.clone())
             .unwrap_or_else(|| tracked.tool_call_id.clone());
-
         tracked.promoted = true;
         tracked.task_id = Some(task_id.clone());
-
         let is_one_shot_timer = tracked.is_one_shot_timer;
 
         let next_status = match status {
@@ -655,7 +627,6 @@ impl AntigravityBackgroundTaskObserver {
             && old_id != task_id
         {
             self.known_tasks.remove(&old_id);
-
             events.push(ClientEvent::BackgroundTaskRebound {
                 from_task_id: BackgroundTaskId::from(old_id),
                 to_task_id: BackgroundTaskId::from(task_id),
@@ -666,7 +637,6 @@ impl AntigravityBackgroundTaskObserver {
             task.clone(),
             is_one_shot_timer && is_active_status(next_status),
         );
-
         events.push(ClientEvent::BackgroundTaskUpserted(task));
 
         events
@@ -681,7 +651,6 @@ impl AntigravityBackgroundTaskObserver {
         raw_output: Option<&Value>,
     ) -> Vec<ClientEvent> {
         let input_obj = raw_input.and_then(Value::as_object);
-
         let parsed_action = input_obj
             .and_then(|obj| non_empty_str(obj.get("Action").or_else(|| obj.get("action"))))
             .map(|val| val.to_ascii_lowercase());
@@ -705,13 +674,11 @@ impl AntigravityBackgroundTaskObserver {
         if parsed_action.is_some() {
             entry.action = parsed_action;
         }
-
         if parsed_task_id.is_some() {
             entry.task_id = parsed_task_id;
         }
 
         let tracked = entry.clone();
-
         let is_terminal = matches!(
             status,
             Some(ToolCallStatus::Completed | ToolCallStatus::Failed | ToolCallStatus::Cancelled)
@@ -720,7 +687,6 @@ impl AntigravityBackgroundTaskObserver {
         if is_terminal {
             self.manage_tasks_by_call_id.remove(tool_call_id);
         }
-
         if status != Some(ToolCallStatus::Completed) {
             return Vec::new();
         }
@@ -865,9 +831,7 @@ impl AntigravityBackgroundTaskObserver {
         summary: Option<String>,
     ) -> Option<BackgroundTask> {
         let entry = self.known_tasks.get_mut(task_id)?;
-
         entry.is_one_shot_timer = false;
-
         let existing = &mut entry.task;
 
         if !is_active_status(existing.status) {
@@ -882,11 +846,9 @@ impl AntigravityBackgroundTaskObserver {
         if exit_code.is_some() {
             existing.exit_code = exit_code;
         }
-
         if existing.output_file.is_none() && output_file.is_some() {
             existing.output_file = output_file;
         }
-
         if let Some(preview) = output_preview.filter(|s| !s.trim().is_empty()) {
             existing.output_preview = Some(preview);
         }
@@ -910,7 +872,6 @@ impl AntigravityBackgroundTaskObserver {
                 .error
                 .as_deref()
                 .is_some_and(|s| !s.trim().is_empty());
-
         existing.has_output = Some(has_output);
 
         Some(existing.clone())
@@ -943,12 +904,10 @@ pub fn normalize_summary_only_acp_background_task(
         .unwrap_or(default_status);
 
     let now = now_ms();
-
     let started_at_ms = update
         .get("startedAtMs")
         .and_then(Value::as_u64)
         .unwrap_or(now);
-
     let settled_at_ms = update
         .get("settledAtMs")
         .and_then(Value::as_u64)

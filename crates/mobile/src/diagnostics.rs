@@ -30,9 +30,7 @@ impl LogRing {
     fn push_lines(&mut self, lines: Vec<String>) {
         for line in lines {
             let bytes = line.len() + 1;
-
             self.total_bytes += bytes;
-
             self.lines.push_back(line);
 
             while self.total_bytes > MAX_LOG_BYTES {
@@ -52,7 +50,6 @@ impl LogRing {
             if idx > 0 {
                 out.push('\n');
             }
-
             out.push_str(line);
         }
 
@@ -61,7 +58,6 @@ impl LogRing {
 
     fn clear(&mut self) {
         self.lines.clear();
-
         self.total_bytes = 0;
     }
 }
@@ -75,7 +71,6 @@ fn sanitize_chunk_lines(chunk: &str) -> Vec<String> {
         .lines()
         .map(|raw_line| {
             let redacted = redact_secrets(raw_line);
-
             redacted.chars().take(MAX_LINE_CHARS).collect()
         })
         .collect()
@@ -98,11 +93,9 @@ impl Write for RingWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let text = String::from_utf8_lossy(buf);
         let lines = sanitize_chunk_lines(&text);
-
         if !lines.is_empty() {
             ring().lock().push_lines(lines);
         }
-
         Ok(buf.len())
     }
 
@@ -115,7 +108,6 @@ impl Write for RingWriter {
 pub(crate) fn init_mobile_logging() {
     INIT.get_or_init(|| {
         let filter = EnvFilter::new("warn,nmd_mobile=debug,nmd_remote=debug,nmd_remote_core=info");
-
         let _ = tracing_subscriber::fmt()
             .with_env_filter(filter)
             .with_ansi(false)
@@ -147,7 +139,6 @@ fn redact_secrets(input: &str) -> String {
     ] {
         if let Some(pos) = out.find(key) {
             let prefix = &out[..pos + key.len()];
-
             out = format!("{prefix}[REDACTED]");
         }
     }
@@ -163,7 +154,6 @@ mod tests {
     fn redacts_pairing_secrets_in_diagnostic_lines() {
         let line = "pairing uri nmd://pair?v=3&h=abcd&psk=supersecret&rk=tok123";
         let clean = redact_secrets(line);
-
         assert!(!clean.contains("supersecret"));
         assert!(!clean.contains("tok123"));
         assert!(clean.contains("[REDACTED]"));
@@ -173,11 +163,8 @@ mod tests {
     fn captures_tracing_events_in_diagnostic_log() {
         init_mobile_logging();
         clear_diagnostic_log();
-
         tracing::info!("mobile diagnostic capture smoke test Bearer secret-token");
-
         let log = diagnostic_log();
-
         assert!(log.contains("mobile diagnostic capture smoke test"));
         assert!(!log.contains("secret-token"));
         assert!(log.contains("[REDACTED]"));

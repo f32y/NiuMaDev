@@ -23,7 +23,6 @@ pub fn is_inline_sigil_boundary(ch: char) -> bool {
 
 fn collapse_whitespace_bounded(text: &str, max_chars: usize) -> String {
     let bounded = collapse_whitespace_truncated(text, max_chars.saturating_add(2));
-
     truncate_chars_bounded(&bounded, max_chars)
 }
 
@@ -34,7 +33,6 @@ fn collapse_whitespace_bounded(text: &str, max_chars: usize) -> String {
 pub fn push_prompt_history_dedup(entries: &mut Vec<String>, raw: &str) -> bool {
     let display = parse_async_question_reply_message(raw)
         .map(|replies| format_async_question_reply_display(&replies));
-
     let trimmed = display.as_deref().unwrap_or(raw).trim();
 
     if trimmed.is_empty() || entries.last().is_some_and(|prev| prev == trimmed) {
@@ -52,10 +50,8 @@ pub fn push_prompt_history_entry(entries: &mut Vec<String>, raw: &str, max_entri
     if max_entries == 0 || !push_prompt_history_dedup(entries, raw) {
         return false;
     }
-
     if entries.len() > max_entries {
         let excess = entries.len() - max_entries;
-
         entries.drain(0..excess);
     }
 
@@ -142,7 +138,6 @@ pub fn extract_thought_headline(text: &str) -> Option<String> {
     for raw_line in text.lines() {
         let trimmed = raw_line.trim().trim_matches(['*', '#', '-', '`', ' ']);
         let compact = collapse_whitespace_bounded(trimmed, MAX_THOUGHT_HEADLINE_CHARS);
-
         if compact.len() >= 4 {
             return Some(compact);
         }
@@ -212,9 +207,7 @@ mod tests {
 
         // UI-thread reader skips raw JSON payloads until background normalization runs.
         assert_eq!(extract_focus_label(&tool), None);
-
         normalize_update_focus_tool(&mut tool);
-
         assert!(tool.input_text.is_none());
         assert!(tool.title.starts_with("Line one aaaaa"));
         assert!(tool.title.ends_with('…'));

@@ -268,7 +268,6 @@ fn spawn_tokio_opt<T: Send + 'static>(
     on_result: impl FnOnce(Option<T>, &mut AsyncApp) + 'static,
 ) {
     let task = Tokio::spawn(cx, fut);
-
     cx.spawn(async move |cx| {
         on_result(task.await.ok().flatten(), cx);
     })
@@ -282,7 +281,6 @@ fn spawn_tokio_or_else<T: Send + 'static>(
     on_result: impl FnOnce(T, &mut AsyncApp) + 'static,
 ) {
     let task = Tokio::spawn(cx, fut);
-
     cx.spawn(async move |cx| {
         on_result(task.await.unwrap_or_else(|_| fallback()), cx);
     })
@@ -295,7 +293,6 @@ fn spawn_bg<T: Send + 'static>(
     on_result: impl FnOnce(T, &mut AsyncApp) + 'static,
 ) {
     let task = cx.background_spawn(async move { work() });
-
     cx.spawn(async move |cx| {
         on_result(task.await, cx);
     })
@@ -402,7 +399,6 @@ fn cleanup_temporary_workspaces_in_db(
                 patch.workspace_tab_order = Some(filtered_tab_order);
                 changed = true;
             }
-
             if changed {
                 let _ = patch_persisted_app_state(db, None, Some(patch), now_ms());
             }
@@ -465,7 +461,6 @@ fn run_startup_db_hydration(
             ?err,
             "failed to purge stale temporary workspaces on startup"
         );
-
         TemporaryWorkspacePurge::default()
     });
 
@@ -499,7 +494,6 @@ impl AppRuntime {
     /// Opens persistent desktop storage at the default platform data directory (or `NMD_DATA_DIR`).
     pub fn open_default() -> Result<Self> {
         let data_dir = resolve_data_dir();
-
         Self::open_at(data_dir)
     }
 
@@ -507,7 +501,6 @@ impl AppRuntime {
     pub fn open_at(data_dir: PathBuf) -> Result<Self> {
         fs::create_dir_all(&data_dir)
             .with_context(|| format!("failed to create data directory {}", data_dir.display()))?;
-
         let db_path = data_dir.join(DATABASE_FILE_NAME);
         let legacy_db_path = data_dir.join(LEGACY_DATABASE_FILE_NAME);
 
@@ -522,10 +515,8 @@ impl AppRuntime {
         let secret_key =
             load_or_create_secret_key(&data_dir.join("secret.key"), &APP_KEYRING_IDENTITY)
                 .context("failed to load or create secret encryption key")?;
-
         let cipher = Arc::new(SecretCipher::new(&secret_key));
         let cipher_for_init = Arc::clone(&cipher);
-
         let (db, startup) = Database::open_and_hydrate(&db_path, move |db| {
             run_startup_db_hydration(db, &cipher_for_init)
         })
@@ -533,10 +524,8 @@ impl AppRuntime {
 
         let blobs = BlobStore::open(data_dir.join("blobs"))
             .context("failed to open blob store directory")?;
-
         let html_renders = HtmlRenderStore::open(data_dir.join("html-renders"))
             .context("failed to open html render store directory")?;
-
         let themes = ThemeStore::open(data_dir.join("themes"));
         let bots_root = data_dir.join("bots");
 
@@ -565,15 +554,12 @@ impl AppRuntime {
         client_factory: Option<Arc<dyn AgentClientFactory>>,
     ) -> Result<Self> {
         fs::create_dir_all(scratch_dir)?;
-
         let cipher = Arc::new(SecretCipher::ephemeral());
         let cipher_for_init = Arc::clone(&cipher);
-
         let (db, startup) = Database::open_in_memory_and_hydrate(move |db| {
             run_startup_db_hydration(db, &cipher_for_init)
         })
         .context("failed to open in-memory SQLite")?;
-
         let blobs = BlobStore::open(scratch_dir.join("blobs"))?;
         let html_renders = HtmlRenderStore::open(scratch_dir.join("html-renders"))?;
         let themes = ThemeStore::open(scratch_dir.join("themes"));
@@ -609,7 +595,6 @@ impl AppRuntime {
     /// temporary workspaces, and flushes/closes SQLite worker threads last.
     pub async fn shutdown(&self) {
         self.shutdown_all_terminals();
-
         let scheduler = self.inner.automation_scheduler.lock().take();
 
         if let Some(scheduler) = scheduler {
@@ -641,7 +626,6 @@ impl AppRuntime {
         }
 
         let _ = self.cleanup_temporary_workspaces().await;
-
         self.inner.db.shutdown().await;
     }
 
@@ -674,9 +658,7 @@ impl AppRuntime {
         let blobs = Arc::new(blobs);
         let html_renders = Arc::new(html_renders);
         let has_custom_client_factory = client_factory.is_some();
-
         startup.state.custom_themes = themes.list_custom_themes();
-
         let saved_window_bounds = startup.state.persisted_app_state.desktop_ui.window_bounds;
 
         let monitor_external_sync = startup
@@ -692,10 +674,8 @@ impl AppRuntime {
             .mcp_shared_idle_shutdown;
 
         let startup_purge_needs_blob_prune = !startup.purge.chat_ids.is_empty();
-
         let mut config =
             ChatRuntimeConfig::new(db.clone(), Arc::clone(&blobs), Arc::clone(&html_renders));
-
         config.cipher = Arc::clone(&cipher);
         config.client_identity = ClientIdentity::new(APP_NAME, APP_VERSION);
         config.client_factory = client_factory;
@@ -762,7 +742,6 @@ impl AppRuntime {
     ) -> impl Future<Output = Option<RemoteHostStatus>> + 'static {
         let host = self.remote_host();
         let task = Tokio::spawn(cx, async move { Some(host?.status().await) });
-
         async move { task.await.ok().flatten() }
     }
 
@@ -788,7 +767,6 @@ impl AppRuntime {
                 on_finished(Err("Remote host is still starting".to_string()), cx);
             })
             .detach();
-
             return;
         };
 
@@ -809,13 +787,10 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<RemoteActivePairing, String>> + 'static {
         let host = self.remote_host();
-
         let task = Tokio::spawn(cx, async move {
             let host = host.ok_or_else(|| "Remote host is still starting".to_string())?;
-
             host.start_pairing().await.map_err(|err| err.to_string())
         });
-
         async move { task.await.map_err(|err| err.to_string())? }
     }
 
@@ -843,7 +818,6 @@ impl AppRuntime {
 
         let task = Tokio::spawn(cx, async move {
             let host = host.ok_or_else(|| "Remote host is still starting".to_string())?;
-
             host.revoke_device(&device_id)
                 .await
                 .map_err(|err| err.to_string())
@@ -888,16 +862,13 @@ impl AppRuntime {
                 if is_blocked_network_or_device_path(path.as_ref()) {
                     return Err("Network or device image paths are not allowed".to_string());
                 }
-
                 let expanded = expand_leading_tilde(path.as_ref());
-
                 read_local_image_file(&expanded)
             }
             ImageSourceRef::RemoteUrl { url } => {
                 let client = inner
                     .remote_image_client
                     .get_or_init(build_remote_image_http_client);
-
                 fetch_remote_image_bytes(url.as_ref(), client, &handle)
             }
             ImageSourceRef::DataUri { .. } => {
@@ -972,7 +943,6 @@ impl AppRuntime {
         query: GlobalSearchQuery,
     ) -> Result<GlobalSearchResponse> {
         let _ = self.inner.db.flush().await;
-
         Ok(self.inner.db.search_global(query).await?)
     }
 
@@ -985,10 +955,8 @@ impl AppRuntime {
         on_result: impl FnOnce(Result<GlobalSearchResponse, String>, &mut AsyncApp) + 'static,
     ) {
         let db = self.inner.db.clone();
-
         cx.spawn(async move |cx| {
             let outcome = db.search_global(query).await.map_err(|err| err.to_string());
-
             on_result(outcome, cx);
         })
         .detach();
@@ -1003,7 +971,6 @@ impl AppRuntime {
         case_sensitive: bool,
     ) -> Result<EarlierChatFindSummary> {
         let before = i64::try_from(before_seq).unwrap_or(i64::MAX);
-
         Ok(self
             .inner
             .db
@@ -1042,7 +1009,6 @@ impl AppRuntime {
                     Ok(pending) => pending,
                     Err(error) => {
                         warn!(%error, "background chat recap backfill check failed");
-
                         break;
                     }
                 };
@@ -1061,7 +1027,6 @@ impl AppRuntime {
                     }
                     Err(error) => {
                         warn!(%error, "background chat recap backfill failed");
-
                         break;
                     }
                 }
@@ -1092,7 +1057,6 @@ impl AppRuntime {
                     Ok(pending) => pending,
                     Err(error) => {
                         warn!(%error, "background search index backfill check failed");
-
                         break;
                     }
                 };
@@ -1111,7 +1075,6 @@ impl AppRuntime {
                     }
                     Err(error) => {
                         warn!(%error, "background search index backfill failed");
-
                         break;
                     }
                 }
@@ -1132,22 +1095,18 @@ impl AppRuntime {
                 on_finished(Ok(()), cx);
             })
             .detach();
-
             return;
         }
 
         self.start_search_index_backfill(cx);
         self.start_recap_stats_backfill(cx);
-
         let bridge = self.clone();
         let runtime = Arc::clone(&self.inner.chat_runtime);
         let in_memory_mode = self.inner.data_dir.is_none();
-
         let needs_blob_prune = self
             .inner
             .startup_purge_needs_blob_prune
             .swap(false, Ordering::AcqRel);
-
         let bridge_for_prune = self.clone();
         let db_for_bots = self.inner.db.clone();
         let bots_root = self.inner.bots_root.clone();
@@ -1169,7 +1128,6 @@ impl AppRuntime {
                 Ok(service) => Some(service),
                 Err(error) => {
                     warn!(%error, "failed to start BotRuntimeService");
-
                     None
                 }
             };
@@ -1185,7 +1143,6 @@ impl AppRuntime {
                     Ok(scheduler) => Some(scheduler),
                     Err(error) => {
                         warn!(%error, "failed to start AutomationSchedulerService");
-
                         None
                     }
                 }
@@ -1217,7 +1174,6 @@ impl AppRuntime {
                     *bridge.inner.bot_service.lock() = bot_service;
                     *bridge.inner.automation_scheduler.lock() = automation_scheduler;
                     *bridge.inner.remote_host.lock() = remote_host;
-
                     bridge
                         .inner
                         .runtime_services_ready
@@ -1262,13 +1218,10 @@ impl AppRuntime {
         bg: &BackgroundExecutor,
     ) -> Result<HydratedShellState> {
         let mut state = self.rehydrate_shell_state_db().await?;
-
         let inner = Arc::clone(&self.inner);
-
         state.custom_themes = bg
             .spawn(async move { inner.themes.list_custom_themes() })
             .await;
-
         Ok(state)
     }
 
@@ -1276,9 +1229,7 @@ impl AppRuntime {
     #[cfg(test)]
     pub async fn rehydrate_state_for_test(&self) -> Result<HydratedShellState> {
         let mut state = self.rehydrate_shell_state_db().await?;
-
         state.custom_themes = self.inner.themes.list_custom_themes();
-
         Ok(state)
     }
 
@@ -1287,9 +1238,7 @@ impl AppRuntime {
     #[cfg(test)]
     pub async fn refresh_initial_hydration_for_test(&self) -> Result<()> {
         let state = self.rehydrate_state_for_test().await?;
-
         *self.inner.initial_hydration.lock() = Some(state);
-
         Ok(())
     }
 
@@ -1315,7 +1264,6 @@ impl AppRuntime {
 
     pub async fn list_repo_script_trusts(&self) -> Result<Vec<RepoScriptTrustRecord>> {
         let _ = self.inner.db.flush().await;
-
         Ok(self
             .inner
             .db
@@ -1325,11 +1273,9 @@ impl AppRuntime {
 
     pub fn delete_repo_script_trust(&self, workspace_id: &WorkspaceId) {
         let workspace_id = workspace_id.clone();
-
         self.inner.db.write_detached(move |db| {
             let _ =
                 db.delete_repo_script_trust(&workspace_id, Some(WORKSPACE_PRETRUST_TARGET_KEY))?;
-
             Ok(())
         });
     }
@@ -1349,7 +1295,6 @@ impl AppRuntime {
                 let blobs = blobs_store.get_stats();
                 let (active_terminal_ptys, terminal_blocks_bytes) = runtime.terminal_diagnostics();
                 let memory = read_process_memory();
-
                 (blobs, active_terminal_ptys, terminal_blocks_bytes, memory)
             })
             .await;
@@ -1371,7 +1316,6 @@ impl AppRuntime {
         bg: &BackgroundExecutor,
     ) -> TabMemorySnapshot {
         let runtime = self.clone();
-
         bg.spawn(async move { sample_tab_memory_blocking(&runtime, input) })
             .await
     }
@@ -1411,7 +1355,6 @@ impl AppRuntime {
 
     pub fn upsert_terminal(&self, record: &TerminalRecord) {
         let record = record.clone();
-
         self.inner
             .db
             .write_detached(move |db| db.upsert_terminal(&record));
@@ -1429,7 +1372,6 @@ impl AppRuntime {
             .db
             .write_coalesced(CoalesceKey::TerminalMeta(id_key), move |db| {
                 let _ = db.update_terminal_meta(&id_write, &title, &cwd, &shell, now)?;
-
                 Ok(())
             });
     }
@@ -1438,10 +1380,8 @@ impl AppRuntime {
         let id = id.clone();
         let custom_title = custom_title.map(str::to_string);
         let now = now_ms();
-
         self.inner.db.write_detached(move |db| {
             let _ = db.rename_terminal(&id, custom_title.as_deref(), now)?;
-
             Ok(())
         });
     }
@@ -1455,7 +1395,6 @@ impl AppRuntime {
             .db
             .write_coalesced(CoalesceKey::TerminalHibernated(id_key), move |db| {
                 let _ = db.set_terminal_hibernated(&id_write, hibernated, now)?;
-
                 Ok(())
             });
     }
@@ -1469,7 +1408,6 @@ impl AppRuntime {
             CoalesceKey::ScopedState("terminal_drawer_open", id_key.as_str().to_string()),
             move |db| {
                 let _ = db.set_terminal_drawer_open(&id_write, open, now)?;
-
                 Ok(())
             },
         );
@@ -1477,10 +1415,8 @@ impl AppRuntime {
 
     pub fn promote_drawer_to_tab(&self, id: &TerminalId, promoted_at_ms: u64) {
         let id = id.clone();
-
         self.inner.db.write_detached(move |db| {
             let _ = db.promote_drawer_to_tab(&id, promoted_at_ms)?;
-
             Ok(())
         });
     }
@@ -1489,20 +1425,16 @@ impl AppRuntime {
         let from_chat_id = from_chat_id.clone();
         let to_chat_id = to_chat_id.clone();
         let now = now_ms();
-
         self.inner.db.write_detached(move |db| {
             let _ = db.rebind_chat_drawer(&from_chat_id, &to_chat_id, now)?;
-
             Ok(())
         });
     }
 
     pub fn delete_terminal(&self, id: &TerminalId) {
         let id = id.clone();
-
         self.inner.db.write_detached(move |db| {
             let _ = db.delete_terminal(&id)?;
-
             Ok(())
         });
     }
@@ -1525,7 +1457,6 @@ impl AppRuntime {
 
     async fn load_referenced_blob_ids(&self) -> Result<HashSet<BlobId>> {
         let _ = self.inner.db.flush().await;
-
         Ok(self
             .inner
             .db
@@ -1536,28 +1467,23 @@ impl AppRuntime {
     pub async fn prune_orphan_blobs(&self) -> Result<BlobPruneResult> {
         let referenced = self.load_referenced_blob_ids().await?;
         let blobs_store = Arc::clone(&self.inner.blobs);
-
         Self::run_blocking_in_runtime(move || blobs_store.prune_unreferenced(&referenced, 0)).await
     }
 
     pub async fn prune_orphan_blobs_on(&self, bg: &BackgroundExecutor) -> Result<BlobPruneResult> {
         let referenced = self.load_referenced_blob_ids().await?;
         let blobs_store = Arc::clone(&self.inner.blobs);
-
         let result = bg
             .spawn(async move { blobs_store.prune_unreferenced(&referenced, 0) })
             .await;
-
         Ok(result)
     }
 
     pub fn upsert_workspace(&self, workspace: &WorkspaceConfig) {
         let workspace_write = workspace.clone();
-
         self.inner
             .db
             .write_detached(move |db| db.upsert_workspace(&workspace_write, None));
-
         self.inner
             .chat_runtime
             .file_index()
@@ -1581,7 +1507,6 @@ impl AppRuntime {
 
         {
             let mut pending = self.inner.pending_options.lock();
-
             for (chat_id, _) in &chats {
                 pending.remove(chat_id);
             }
@@ -1589,7 +1514,6 @@ impl AppRuntime {
 
         {
             let mut start_locks = self.inner.chat_start_locks.lock();
-
             for (chat_id, _) in &chats {
                 start_locks.remove(chat_id);
             }
@@ -1611,19 +1535,13 @@ impl AppRuntime {
             .iter()
             .map(|chat_id| (chat_id.clone(), false))
             .collect();
-
         self.teardown_workspace_runtime(workspace_id, teardown_targets, cx);
-
         let workspace_id = workspace_id.clone();
-
         self.inner.db.write_detached(move |db| {
             let _ = db.delete_workspace(&workspace_id)?;
-
             Ok(())
         });
-
         let host_events = self.inner.chat_runtime.host_events();
-
         host_events.emit(HostEvent::WorkspacesChanged);
 
         for chat_id in chat_ids {
@@ -1640,15 +1558,11 @@ impl AppRuntime {
     ) {
         // Checkpoint persisted live chats to SQLite before tearing down processes.
         self.teardown_workspace_runtime(workspace_id, chats, cx);
-
         let workspace_id = workspace_id.clone();
-
         self.inner.db.write_detached(move |db| {
             let _ = db.remove_workspace_keep_data(&workspace_id, removed_at_ms)?;
-
             Ok(())
         });
-
         self.inner
             .chat_runtime
             .host_events()
@@ -1680,10 +1594,8 @@ impl AppRuntime {
 
                 let terminals = rx.list_workspace_terminals(&ws_write.id)?;
                 let drafts = rx.list_workspace_drafts(&ws_write.id)?;
-
                 let mcp_servers =
                     sort_mcp_servers(&rx.list_workspace_mcp_servers(&ws_write.id, &cipher)?);
-
                 let repo_script_trusts = rx.list_workspace_repo_script_trusts(
                     &ws_write.id,
                     Some(WORKSPACE_PRETRUST_TARGET_KEY),
@@ -1704,7 +1616,6 @@ impl AppRuntime {
             .chat_runtime
             .file_index()
             .invalidate(Some(&workspace.id));
-
         self.inner
             .chat_runtime
             .host_events()
@@ -1715,10 +1626,8 @@ impl AppRuntime {
 
     pub fn activate_workspace(&self, workspace_id: &WorkspaceId, updated_at_ms: u64) {
         let workspace_id = workspace_id.clone();
-
         self.inner.db.write_detached(move |db| {
             let _ = db.set_workspace_temporary(&workspace_id, false, updated_at_ms)?;
-
             Ok(())
         });
     }
@@ -1726,7 +1635,6 @@ impl AppRuntime {
     pub fn cleanup_temporary_workspaces_detached(&self) {
         self.inner.db.write_detached(move |db| {
             let _ = cleanup_temporary_workspaces_in_db(db)?;
-
             Ok(())
         });
     }
@@ -1764,7 +1672,6 @@ impl AppRuntime {
 
     pub fn reorder_workspaces(&self, workspace_ids: &[WorkspaceId]) {
         let workspace_ids = workspace_ids.to_vec();
-
         self.inner
             .db
             .write_detached(move |db| db.reorder_workspaces(&workspace_ids));
@@ -1779,10 +1686,8 @@ impl AppRuntime {
     ) {
         let workspace_id = workspace_id.clone();
         let ordered_ids = ordered_ids.to_vec();
-
         self.inner.db.write_detached(move |db| {
             let _ = db.set_workspace_pinned(&workspace_id, pinned, updated_at_ms)?;
-
             db.reorder_workspaces(&ordered_ids)
         });
     }
@@ -1811,7 +1716,6 @@ impl AppRuntime {
         }
 
         let now = now_ms();
-
         self.inner.db.write_detached(move |db| {
             patch_persisted_app_state(db, preferences_patch, desktop_ui_patch, now)
         });
@@ -1859,7 +1763,6 @@ impl AppRuntime {
             let page = runtime
                 .load_history_page_before(&chat_id, before_seq as i64, page_size)
                 .await?;
-
             let start_index = page.cursor_start_index();
             let total_items = page.total_items;
             let prepared_items = PreparsedHistoryItems::new(page.items);
@@ -1883,7 +1786,6 @@ impl AppRuntime {
         let chat_id = chat_id.clone();
 
         let task = Tokio::spawn(cx, async move { Ok(runtime.outline(&chat_id).await?) });
-
         async move { task.await.context("outline task failed")? }
     }
 
@@ -1901,7 +1803,6 @@ impl AppRuntime {
             if let Some(prompts) = runtime.recent_user_prompts_if_active(&chat_id, limit) {
                 return Ok(prompts);
             }
-
             Ok(db
                 .read(move |db| db.get_recent_user_prompts(&chat_id, limit))
                 .await?)
@@ -1932,21 +1833,17 @@ impl AppRuntime {
                     while cursor > target_seq as i64 {
                         let page =
                             db.get_transcript_page_before(&chat_id, cursor, HISTORY_PAGE_SIZE)?;
-
                         total_items = total_items.max(page.total_items);
 
                         let Some(oldest_seq) = page.first_seq else {
                             break;
                         };
-
                         if page.items.is_empty() || oldest_seq >= cursor {
                             break;
                         }
 
                         cursor = oldest_seq;
-
                         let reached_start = !page.has_more_before;
-
                         pages.push(page);
 
                         if reached_start {
@@ -1969,7 +1866,6 @@ impl AppRuntime {
                     let last_seq = pages.first().and_then(|newest| newest.last_seq);
 
                     let has_more_before = pages.last().is_some_and(|oldest| oldest.has_more_before);
-
                     let mut combined = Vec::with_capacity(total_len);
 
                     for mut page in pages.into_iter().rev() {
@@ -1987,8 +1883,8 @@ impl AppRuntime {
                     })
                 })
                 .await?;
-
             let start_index = page.cursor_start_index();
+
             let total_items = page.total_items;
             let prepared_items = PreparsedHistoryItems::new(page.items);
 
@@ -2056,13 +1952,11 @@ fn fetch_remote_image_bytes(
             .send()
             .await
             .map_err(|err| format!("Failed to fetch image: {err}"))?;
-
         let status = response.status();
 
         if !status.is_success() {
             return Err(format!("Image server returned HTTP {}", status.as_u16()));
         }
-
         if let Some(declared_len) = response.content_length()
             && declared_len > MAX_REMOTE_IMAGE_FILE_BYTES
         {
@@ -2102,7 +1996,6 @@ fn fetch_remote_image_bytes(
         }
 
         let detected = detect_media_type_from_bytes_and_path(&bytes, None);
-
         let header_is_image = header_content_type
             .as_deref()
             .is_some_and(|mime| mime.to_ascii_lowercase().starts_with("image/"));
@@ -2150,7 +2043,6 @@ fn read_local_image_file(path: &Path) -> result::Result<LoadedImageBytes, String
     if !meta.is_file() {
         return Err("Target path is not a regular file".to_string());
     }
-
     if meta.len() > MAX_LOCAL_IMAGE_FILE_BYTES {
         return Err(format!(
             "Image exceeds {} MiB size limit",

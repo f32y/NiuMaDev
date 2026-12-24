@@ -103,10 +103,8 @@ struct AcpSharedState {
 impl AcpSharedState {
     fn reset_for_session(&mut self, session_id: &str, clear_baseline: bool) {
         self.active_session_id = Some(session_id.to_string());
-
         self.last_brain_subagent_snapshots.clear();
         self.tool_call_mcp_targets.clear();
-
         self.last_emitted_title = None;
         self.had_live_subagent_activity = false;
 
@@ -120,7 +118,6 @@ impl AcpSharedState {
         self.subagent_observer.clear();
         self.last_brain_subagent_snapshots.clear();
         self.tool_call_mcp_targets.clear();
-
         self.last_emitted_title = None;
     }
 
@@ -128,7 +125,6 @@ impl AcpSharedState {
         if self.tool_call_mcp_targets.len() >= 512 {
             self.tool_call_mcp_targets.clear();
         }
-
         self.tool_call_mcp_targets.insert(tool_call_id, target);
     }
 }
@@ -149,9 +145,7 @@ struct ReplayResetGuard<'a> {
 impl Drop for ReplayResetGuard<'_> {
     fn drop(&mut self) {
         let mut state = self.shared.lock();
-
         state.replaying = false;
-
         state.background_observer.clear();
         state.subagent_observer.clear();
     }
@@ -185,15 +179,11 @@ impl AcpClient {
         config: AcpLaunchConfig,
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>), ChatError> {
         let mut env = LoginShellEnv::resolve_async().await;
-
         apply_env_overrides_and_unsets(&mut env, &config.env_overrides, &config.unset_env);
-
         let resolved = LoginShellEnv::resolve_executable(&config.command, &env)
             .unwrap_or_else(|| PathBuf::from(config.command.trim()));
-
         let (program, args) =
             LoginShellEnv::prepare_command_with_windows_shim(resolved, config.args, &env);
-
         let env_overrides = config.env_overrides.clone();
 
         let spec = ProcessLaunchSpec {
@@ -204,7 +194,6 @@ impl AcpClient {
             unset_env: config.unset_env,
             debug_log_path: config.debug_log_path,
         };
-
         let (process, stdin, stdout) = ManagedProcess::spawn(&spec)?;
 
         let (client, events_rx) = Self::connect_streams_inner(
@@ -312,7 +301,6 @@ impl AcpClient {
 
                         connection.spawn(async move {
                             let decision = rx.await.unwrap_or(PermissionDecision::Cancelled);
-
                             responder.respond(build_permission_response(decision))
                         })
                     },
@@ -338,7 +326,6 @@ impl AcpClient {
 
                                 connection.spawn(async move {
                                     let decision = rx.await.unwrap_or(QuestionDecision::Cancelled);
-
                                     responder.respond(build_question_elicitation_response(decision))
                                 })
                             }
@@ -359,7 +346,6 @@ impl AcpClient {
 
                                 connection.spawn(async move {
                                     let decision = rx.await.unwrap_or(UrlDecision::Cancelled);
-
                                     responder.respond(build_url_elicitation_response(decision))
                                 })
                             }
@@ -403,14 +389,12 @@ impl AcpClient {
                     let _ = close_tx.send(ClientEvent::Disconnected {
                         reason: "ACP agent connection closed".to_string(),
                     });
-
                     Ok(())
                 })
                 .connect_with(transport, async move |connection: ConnectionTo<Agent>| {
                     if let Some(tx) = conn_tx.take() {
                         let _ = tx.send(connection);
                     }
-
                     if let Some(rx) = shutdown_rx.take() {
                         let _ = rx.await;
                     }
@@ -456,7 +440,6 @@ impl AcpClient {
 
     async fn record_session_and_capture_baseline(&self, session_id: &str, capture_baseline: bool) {
         let should_capture = capture_baseline && self.dialect == AcpDialect::Antigravity;
-
         self.shared
             .lock()
             .reset_for_session(session_id, !should_capture);
@@ -464,19 +447,16 @@ impl AcpClient {
         if let Some(task) = self.runtime.lock().antigravity_title_task.take() {
             task.abort();
         }
-
         if !should_capture {
             return;
         }
 
         let roots = resolve_antigravity_roots(&self.env_overrides);
         let parent_id = session_id.to_string();
-
         let existing =
             spawn_blocking(move || discover_antigravity_brain_subagent_ids(&roots, &parent_id))
                 .await
                 .unwrap_or_default();
-
         self.shared.lock().baseline_brain_subagents = existing;
     }
 
@@ -532,7 +512,6 @@ impl AcpClient {
 
             {
                 let mut state = self.shared.lock();
-
                 for text in &session_notifications {
                     settled_tasks.extend(state.background_observer.observe_notification_text(text));
                 }
@@ -569,7 +548,6 @@ impl AcpClient {
         let immediate = {
             let roots_clone = roots.clone();
             let sid_clone = sid.clone();
-
             spawn_blocking(move || read_antigravity_cached_session_title(&roots_clone, &sid_clone))
                 .await
                 .ok()
@@ -578,7 +556,6 @@ impl AcpClient {
 
         if let Some(title) = immediate {
             emit_antigravity_fallback_title(&self.shared, &self.events_tx, title);
-
             return;
         }
 
@@ -607,7 +584,6 @@ impl AcpClient {
 
                 if let Some(title) = found {
                     emit_antigravity_fallback_title(&shared, &events_tx, title);
-
                     return;
                 }
             }
@@ -638,7 +614,6 @@ impl AcpClient {
     fn map_mcp_servers(&self, servers: &[McpServerConfig]) -> Vec<acp::McpServer> {
         let (supports_http, supports_sse) = {
             let state = self.runtime.lock();
-
             (state.negotiated.mcp_http, state.negotiated.mcp_sse)
         };
 
@@ -685,7 +660,6 @@ fn map_mcp_servers_with_caps(
                         .iter()
                         .map(|entry| acp::HttpHeader::new(entry.name.clone(), entry.value.clone()))
                         .collect();
-
                     mapped.push(acp::McpServer::Http(
                         acp::McpServerHttp::new(server.name.clone(), url.clone())
                             .headers(acp_headers),
@@ -711,7 +685,6 @@ fn map_mcp_servers_with_caps(
                         .iter()
                         .map(|entry| acp::HttpHeader::new(entry.name.clone(), entry.value.clone()))
                         .collect();
-
                     mapped.push(acp::McpServer::Sse(
                         acp::McpServerSse::new(server.name.clone(), url.clone())
                             .headers(acp_headers),
@@ -744,12 +717,10 @@ impl AgentClient for AcpClient {
 
             if self.dialect == AcpDialect::OpenCode {
                 let mut meta = Map::new();
-
                 meta.insert(
                     "opencode/child-session-updates".to_string(),
                     Value::Bool(true),
                 );
-
                 request = request.meta(meta);
             }
 
@@ -759,7 +730,6 @@ impl AgentClient for AcpClient {
                 .block_task()
                 .await
                 .map_err(map_acp_error)?;
-
             let agent_caps = &response.agent_capabilities;
 
             let capabilities = ClientCapabilities {
@@ -786,14 +756,12 @@ impl AgentClient for AcpClient {
 
             {
                 let mut state = self.runtime.lock();
-
                 state.negotiated.capabilities = capabilities.clone();
                 state.negotiated.mcp_http = agent_caps.mcp_capabilities.http;
                 state.negotiated.mcp_sse = agent_caps.mcp_capabilities.sse;
             }
 
             let agent_name = response.agent_info.as_ref().map(|info| info.name.clone());
-
             let agent_version = response
                 .agent_info
                 .as_ref()
@@ -829,9 +797,7 @@ impl AgentClient for AcpClient {
                 response.modes.as_ref(),
                 response.config_options.as_deref(),
             );
-
             let session_id = response.session_id.to_string();
-
             self.record_session_and_capture_baseline(&session_id, false)
                 .await;
 
@@ -852,7 +818,6 @@ impl AgentClient for AcpClient {
     ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
         Box::pin(async move {
             self.shared.lock().replaying = true;
-
             let replay_guard = ReplayResetGuard {
                 shared: &self.shared,
             };
@@ -872,12 +837,9 @@ impl AgentClient for AcpClient {
                 .map_err(map_acp_error);
 
             drop(replay_guard);
-
             let response = result?;
-
             self.record_session_and_capture_baseline(external_chat_id.as_str(), true)
                 .await;
-
             let config_options = normalize_session_setup_config(
                 response.modes.as_ref(),
                 response.config_options.as_deref(),
@@ -917,7 +879,6 @@ impl AgentClient for AcpClient {
                 response.modes.as_ref(),
                 response.config_options.as_deref(),
             );
-
             self.record_session_and_capture_baseline(external_chat_id.as_str(), true)
                 .await;
 
@@ -955,9 +916,7 @@ impl AgentClient for AcpClient {
                 response.modes.as_ref(),
                 response.config_options.as_deref(),
             );
-
             let session_id = response.session_id.to_string();
-
             self.record_session_and_capture_baseline(&session_id, false)
                 .await;
 
@@ -1012,7 +971,6 @@ impl AgentClient for AcpClient {
 
             for reference in &submission.references {
                 let uri = local_path_to_file_uri(&reference.absolute_path);
-
                 blocks.push(acp::ContentBlock::ResourceLink(acp::ResourceLink::new(
                     reference.relative_path.clone(),
                     uri,
@@ -1060,7 +1018,6 @@ impl AgentClient for AcpClient {
 
             self.reconcile_antigravity_background_work(&external_chat_id)
                 .await;
-
             self.reconcile_antigravity_session_title(&external_chat_id)
                 .await;
 
@@ -1132,9 +1089,7 @@ impl AgentClient for AcpClient {
                 .block_task()
                 .await
                 .map_err(map_acp_error)?;
-
             let raw_options = serde_json::to_value(&response.config_options).unwrap_or(Value::Null);
-
             Ok(normalize_config_options_json(Some(&raw_options)))
         })
     }
@@ -1161,7 +1116,6 @@ impl AgentClient for AcpClient {
 
             let loaded = spawn_blocking(move || {
                 let roots = resolve_antigravity_roots(&env_overrides);
-
                 load_antigravity_subagent_history(&roots, &parent_session_id, &subagent_id)
             })
             .await
@@ -1206,11 +1160,9 @@ impl AgentClient for AcpClient {
                 if let Some(task) = runtime.antigravity_title_task.take() {
                     task.abort();
                 }
-
                 if let Some(tx) = runtime.shutdown_tx.take() {
                     let _ = tx.send(());
                 }
-
                 if let Some(task) = runtime.driver_task.take() {
                     task.abort();
                 }
@@ -1251,7 +1203,6 @@ fn emit_changed_brain_subagents(
             state
                 .last_brain_subagent_snapshots
                 .insert(id.to_string(), fingerprint);
-
             to_emit.push(delta);
         }
     }
@@ -1269,11 +1220,9 @@ fn trigger_antigravity_brain_scan(
 ) {
     {
         let mut state = shared.lock();
-
         if state.brain_scan_in_flight {
             return;
         }
-
         state.brain_scan_in_flight = true;
     }
 
@@ -1301,11 +1250,9 @@ fn emit_antigravity_fallback_title(
 ) {
     {
         let mut state = shared.lock();
-
         if state.last_emitted_title.is_some() {
             return;
         }
-
         state.last_emitted_title = Some(title.clone());
     }
 
@@ -1332,9 +1279,7 @@ fn handle_untyped_notification(
                 if let Some((tool_call_id, target)) = mcp_target {
                     shared.lock().record_mcp_target(tool_call_id, target);
                 }
-
                 let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(bg_task));
-
                 return false;
             }
 
@@ -1360,7 +1305,6 @@ fn handle_untyped_notification(
                     );
 
                     let observed = state.subagent_observer.observe_session_update(update);
-
                     (before, after, observed.events, observed.should_scan_brain)
                 } else {
                     (Vec::new(), Vec::new(), Vec::new(), false)
@@ -1445,7 +1389,6 @@ fn extract_bearer_token(headers: &[McpKeyValueEntry]) -> Option<String> {
         if !header.name.eq_ignore_ascii_case("authorization") {
             continue;
         }
-
         if let Some((scheme, token)) = header.value.trim().split_once(' ')
             && scheme.eq_ignore_ascii_case("bearer")
             && !token.trim().is_empty()
@@ -1461,7 +1404,6 @@ fn map_acp_error(error: AcpError) -> ChatError {
     if i32::from(error.code) == ACP_AUTH_REQUIRED_CODE {
         return ChatError::auth_required(error.message);
     }
-
     ChatError::internal(format!("ACP error ({}): {}", error.code, error.message))
 }
 
@@ -1476,7 +1418,6 @@ mod tests {
         use crate::agent_client::TranscriptEvent;
 
         let (tx, mut rx) = mpsc::unbounded_channel();
-
         let shared = Mutex::new(AcpSharedState::default());
 
         handle_untyped_notification(
@@ -1488,7 +1429,6 @@ mod tests {
         );
 
         let received = rx.try_recv().expect("UrlCompleted event");
-
         assert!(matches!(
             received,
             ClientEvent::UrlCompleted { elicitation_id } if elicitation_id == "elicit-42"
@@ -1576,7 +1516,6 @@ mod tests {
 
         // Agent without HTTP MCP support receives ONLY the bridged built-in `niumadev_ui`.
         let without_http = map_mcp_servers_with_caps(&servers, false, false, Some("/bin/bridge"));
-
         assert_eq!(without_http.len(), 1);
         assert!(matches!(
             &without_http[0],
@@ -1585,7 +1524,6 @@ mod tests {
 
         // Agent with HTTP MCP support receives both as native HTTP MCP servers.
         let with_http = map_mcp_servers_with_caps(&servers, true, false, Some("/bin/bridge"));
-
         assert_eq!(with_http.len(), 2);
         assert!(
             matches!(&with_http[0], acp::McpServer::Http(h) if h.name == HTML_RENDER_MCP_SERVER_NAME)

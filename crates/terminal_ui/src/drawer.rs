@@ -135,7 +135,6 @@ impl EventEmitter<TerminalDrawerAction> for TerminalDrawerHeaderView {}
 impl TerminalDrawerHeaderView {
     fn new(cx: &mut Context<Self>) -> Self {
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-
         Self {
             header: None,
             labels: TerminalDrawerLabels::default(),
@@ -152,10 +151,8 @@ impl TerminalDrawerHeaderView {
         if self.header == header && self.labels == labels {
             return;
         }
-
         self.header = header;
         self.labels = labels;
-
         cx.notify();
     }
 
@@ -295,11 +292,9 @@ impl EventEmitter<TerminalDrawerAction> for TerminalDrawerPane {}
 impl TerminalDrawerPane {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let header_view = cx.new(TerminalDrawerHeaderView::new);
-
         let header_sub = cx.subscribe(&header_view, |_this, _header, action, cx| {
             cx.emit(action.clone());
         });
-
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
 
         Self {
@@ -329,7 +324,6 @@ impl TerminalDrawerPane {
     ) {
         let next_has_header = header.is_some();
         let next_spawning_label = labels.spawning.clone();
-
         self.header_view.update(cx, |view, cx| {
             view.sync(header, labels, cx);
         });
@@ -344,7 +338,6 @@ impl TerminalDrawerPane {
             || self.has_header != next_has_header
             || self.spawn_error != spawn_error
             || (pane.is_none() && self.spawning_label != next_spawning_label);
-
         self.has_header = next_has_header;
         self.spawning_label = next_spawning_label;
         self.pane = pane;
@@ -359,7 +352,6 @@ impl TerminalDrawerPane {
 impl Render for TerminalDrawerPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_count.set(self.render_count.get() + 1);
-
         let theme = cx.theme();
 
         if !self.has_header {

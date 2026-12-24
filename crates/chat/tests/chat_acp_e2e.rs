@@ -108,7 +108,6 @@ impl AgentClientFactory for InMemoryAcpFactory {
             let (client_stream, agent_stream) = duplex(128 * 1024);
             let (client_read, client_write) = split(client_stream);
             let (agent_read, agent_write) = split(agent_stream);
-
             spawn_fake_acp_agent(agent_read, agent_write, state);
 
             let (client, events_rx) = AcpClient::connect_streams(
@@ -150,7 +149,6 @@ where
                         .load_session(true)
                         .prompt_capabilities(acp::PromptCapabilities::new().image(true))
                         .mcp_capabilities(acp::McpCapabilities::new().http(true));
-
                     let mut session_caps = acp::SessionCapabilities::new()
                         .resume(acp::SessionResumeCapabilities::new())
                         .list(acp::SessionListCapabilities::new());
@@ -179,15 +177,11 @@ where
                 async move |req: acp::NewSessionRequest, responder, _conn| {
                     let session_id = {
                         let mut guard = new_state.lock();
-
                         let id = format!("ext-session-{}", guard.next_session_num);
-
                         guard.next_session_num += 1;
-
                         guard
                             .new_session_additional_dirs
                             .push(req.additional_directories.clone());
-
                         capture_builtin_mcp_endpoint(&mut guard, &id, &req.mcp_servers);
 
                         id
@@ -209,7 +203,6 @@ where
                 async move |req: acp::ResumeSessionRequest, responder, _conn| {
                     {
                         let mut guard = resume_state.lock();
-
                         guard
                             .resume_session_additional_dirs
                             .push(req.additional_directories.clone());
@@ -229,9 +222,7 @@ where
                 async move |req: acp::ForkSessionRequest, responder, _conn| {
                     let result = {
                         let mut guard = fork_state.lock();
-
                         guard.fork_requests.push(req.session_id.0.to_string());
-
                         guard
                             .fork_session_additional_dirs
                             .push(req.additional_directories.clone());
@@ -240,11 +231,8 @@ where
                             Err(AcpError::new(-32001, "Simulated native fork failure"))
                         } else {
                             let id = format!("ext-fork-{}", guard.next_session_num);
-
                             guard.next_session_num += 1;
-
                             capture_builtin_mcp_endpoint(&mut guard, &id, &req.mcp_servers);
-
                             Ok(id)
                         }
                     };
@@ -261,7 +249,6 @@ where
             .on_receive_request(
                 async move |req: acp::SetSessionModeRequest, responder, _conn| {
                     mode_state.lock().last_mode = Some(req.mode_id.to_string());
-
                     responder.respond(acp::SetSessionModeResponse::new())
                 },
                 on_receive_request!(),
@@ -274,7 +261,6 @@ where
                         .map(|id| id.to_string())
                         .or_else(|| req.value.as_bool().map(|b| b.to_string()))
                         .unwrap_or_default();
-
                     config_state.lock().last_config = Some((req.config_id.to_string(), val_str));
 
                     responder.respond(acp::SetSessionConfigOptionResponse::new(Vec::new()))
@@ -315,12 +301,10 @@ where
 
                     let cancel_rx = if scenario == "slow_cancel" {
                         let (tx, rx) = oneshot::channel::<()>();
-
                         state_ref
                             .lock()
                             .cancel_waiters
                             .insert(session_id.to_string(), tx);
-
                         Some(rx)
                     } else {
                         None
@@ -468,7 +452,6 @@ async fn handle_fake_prompt(
         let mcp_reply = post_mcp_loopback_request(&url, &token, &call_payload)
             .await
             .map_err(|err| AcpError::internal_error().data(err.to_string()))?;
-
         let text_out = mcp_reply["result"]["content"][0]["text"]
             .as_str()
             .unwrap_or("")
@@ -528,7 +511,6 @@ async fn handle_fake_prompt(
                 ),
             ],
         );
-
         let perm_resp = connection.send_request(perm_req).block_task().await?;
 
         let chosen = match perm_resp.outcome {
@@ -573,7 +555,6 @@ async fn handle_fake_prompt(
                 ),
             ],
         );
-
         let perm_resp = connection.send_request(perm_req).block_task().await?;
 
         let chosen = match perm_resp.outcome {
@@ -602,7 +583,6 @@ async fn handle_fake_prompt(
             ),
             "Choose deployment target",
         );
-
         let elicit_resp = connection.send_request(elicit_req).block_task().await?;
 
         let env_answer = match elicit_resp.action {
@@ -796,7 +776,6 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
         })
         .await
         .expect("create chat");
-
     let chat_id = chat.chat_id();
 
     let (initial_snap, mut patches_rx) = harness
@@ -804,7 +783,6 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
         .attach_chat(&chat_id, None)
         .await
         .expect("attach chat");
-
     assert_eq!(initial_snap.slots.phase, ChatPhase::Ready);
     assert_eq!(initial_snap.slots.supports_images, Some(true));
     assert_eq!(initial_snap.slots.config_options.len(), 1);
@@ -823,7 +801,6 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
 
     wait_for_turn_count(&chat, 1).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
-
     let (snap1, _) = chat.attach(None);
 
     let assistant_text: String = snap1
@@ -866,7 +843,6 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
 
     wait_for_turn_count(&chat, 2).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
-
     let (snap2, _) = chat.attach(None);
 
     let html_ref = snap2
@@ -877,7 +853,6 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
             _ => None,
         })
         .expect("tool call should carry parsed HtmlRenderRef");
-
     assert_eq!(html_ref.title, "Sales Chart");
     assert_eq!(html_ref.height, 420);
 
@@ -885,7 +860,6 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
         .html_renders
         .get(&html_ref.render_id)
         .expect("html render stored in HtmlRenderStore");
-
     assert!(stored_html.html.contains("<h1>Sales</h1>"));
 
     // 3. Mode and config option updates forward cleanly to ACP agent.
@@ -988,7 +962,6 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
         })
         .await
         .expect("fork chat");
-
     assert_ne!(forked.chat_id(), chat_id);
     assert_eq!(forked.attach(None).0.items.len(), 3);
 
@@ -1012,7 +985,6 @@ async fn permission_and_form_elicitation_roundtrip() {
         })
         .await
         .expect("create chat");
-
     let chat_id = chat.chat_id();
 
     harness
@@ -1035,7 +1007,6 @@ async fn permission_and_form_elicitation_roundtrip() {
             if let Some(perm) = snap.slots.pending_permissions.first() {
                 assert_eq!(snap.slots.phase, ChatPhase::AwaitingPermission);
                 assert_eq!(perm.options[0].option_type, PermissionOptionType::AllowOnce);
-
                 break perm.permission_request_id.clone();
             }
 
@@ -1043,7 +1014,6 @@ async fn permission_and_form_elicitation_roundtrip() {
                 Instant::now() < deadline,
                 "timed out waiting for permission"
             );
-
             sleep(Duration::from_millis(10)).await;
         }
     };
@@ -1074,18 +1044,15 @@ async fn permission_and_form_elicitation_roundtrip() {
             {
                 assert_eq!(q.questions.len(), 1);
                 assert_eq!(q.questions[0].id, "env");
-
                 break q.question_request_id.clone();
             }
 
             assert!(Instant::now() < deadline, "timed out waiting for question");
-
             sleep(Duration::from_millis(10)).await;
         }
     };
 
     let mut answers = BTreeMap::new();
-
     answers.insert("env".to_string(), Value::String("prod".to_string()));
 
     harness
@@ -1100,9 +1067,7 @@ async fn permission_and_form_elicitation_roundtrip() {
 
     wait_for_turn_count(&chat, 1).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
-
     let (snap, _) = chat.attach(None);
-
     let has_receipt = snap
         .items
         .iter()
@@ -1119,7 +1084,6 @@ async fn permission_and_form_elicitation_roundtrip() {
 
     assert!(has_receipt);
     assert_eq!(assistant_reply, "perm=allow_once;env=prod");
-
     harness.runtime.shutdown().await;
 }
 
@@ -1140,7 +1104,6 @@ async fn prompt_queue_auto_drain_cancel_pause_and_resume() {
         })
         .await
         .expect("create chat");
-
     let chat_id = chat.chat_id();
 
     // Start a slow turn, wait until fake agent starts streaming, then queue a follow-up.
@@ -1148,14 +1111,11 @@ async fn prompt_queue_auto_drain_cancel_pause_and_resume() {
         .runtime
         .submit_prompt(&chat_id, "slow_cancel".to_string(), Vec::new(), Vec::new())
         .expect("start slow turn");
-
     wait_until_phase(&chat, ChatPhase::Prompting).await;
-
     let stream_deadline = Instant::now() + Duration::from_secs(5);
 
     loop {
         let (snap, _) = chat.attach(None);
-
         let started = snap.items.iter().any(|item| {
             matches!(item, TranscriptItem::AssistantMessage(msg) if msg.text.contains("working..."))
         });
@@ -1168,7 +1128,6 @@ async fn prompt_queue_auto_drain_cancel_pause_and_resume() {
             Instant::now() < stream_deadline,
             "timed out waiting for slow_cancel stream"
         );
-
         sleep(Duration::from_millis(10)).await;
     }
 
@@ -1183,7 +1142,6 @@ async fn prompt_queue_auto_drain_cancel_pause_and_resume() {
         .expect("enqueue follow-up");
 
     let (snap_busy, _) = chat.attach(None);
-
     assert_eq!(
         snap_busy.slots.queued_prompts.as_ref().map(Vec::len),
         Some(1)
@@ -1198,9 +1156,7 @@ async fn prompt_queue_auto_drain_cancel_pause_and_resume() {
 
     wait_for_turn_count(&chat, 1).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
-
     let (snap_paused, _) = chat.attach(None);
-
     assert_eq!(
         snap_paused.slots.queue_paused_reason,
         Some(QueuePauseReason::Cancelled)
@@ -1213,7 +1169,6 @@ async fn prompt_queue_auto_drain_cancel_pause_and_resume() {
     let cancelled_status = snap_paused.items.iter().any(|item| {
         matches!(item, TranscriptItem::TurnStatus(status) if status.status == TurnOutcome::Cancelled)
     });
-
     assert!(cancelled_status);
     assert_eq!(
         snap_paused.slots.usage,
@@ -1223,12 +1178,9 @@ async fn prompt_queue_auto_drain_cancel_pause_and_resume() {
 
     // Resuming the queue runs the queued follow-up turn to completion.
     chat.resume_queue().expect("resume queue");
-
     wait_for_turn_count(&chat, 2).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
-
     let (snap_done, _) = chat.attach(None);
-
     assert_eq!(snap_done.slots.queue_paused_reason, None);
     assert_eq!(
         snap_done.slots.queued_prompts.as_ref().map(Vec::len),
@@ -1243,7 +1195,6 @@ async fn prompt_queue_auto_drain_cancel_pause_and_resume() {
             _ => None,
         })
         .collect();
-
     assert!(reply.contains("echo:queued_after_cancel"));
 
     // Auth errors must move the chat into AuthRequired.
@@ -1251,10 +1202,8 @@ async fn prompt_queue_auto_drain_cancel_pause_and_resume() {
         .runtime
         .submit_prompt(&chat_id, "auth_error".to_string(), Vec::new(), Vec::new())
         .expect("submit auth error");
-
     wait_for_turn_count(&chat, 3).await;
     wait_until_phase(&chat, ChatPhase::AuthRequired).await;
-
     harness.runtime.shutdown().await;
 }
 
@@ -1290,7 +1239,6 @@ fn view_publisher_coalescing_and_byte_budget_bounds() {
     publisher.append_text(0, &item_id, "c");
     publisher.replace_slot(ViewSlotPatch::Title("Draft 1".to_string()));
     publisher.replace_slot(ViewSlotPatch::Title("Draft 2".to_string()));
-
     let patch1 = publisher.flush().expect("first coalesced patch");
 
     // Two AppendText deltas must coalesce into one "bc", and two Title slots into "Draft 2".
@@ -1319,7 +1267,6 @@ fn view_publisher_coalescing_and_byte_budget_bounds() {
 
     // Lightweight SetStreaming op.
     publisher.set_streaming(0, &item_id, false);
-
     let patch2 = publisher.flush().expect("set_streaming patch");
 
     assert!(matches!(
@@ -1350,20 +1297,14 @@ fn view_publisher_coalescing_and_byte_budget_bounds() {
 async fn builtin_mcp_security_checks_and_stdio_bridge_binary() {
     let temp = TempDir::new().expect("temp dir");
     let workspace_dir = temp.path().join("ws");
-
     fs::create_dir_all(&workspace_dir).expect("create ws");
-
     let allowed_html = workspace_dir.join("chart.html");
-
     fs::write(&allowed_html, "<html><body>Allowed Chart</body></html>").expect("write allowed");
-
     let html_renders =
         Arc::new(HtmlRenderStore::open(temp.path().join("renders")).expect("open html renders"));
-
     let server = BuiltinMcpServer::start(Arc::clone(&html_renders))
         .await
         .expect("start builtin mcp");
-
     let chat_id = ChatId::from("chat-mcp-sec");
 
     let endpoint = server
@@ -1393,7 +1334,6 @@ async fn builtin_mcp_security_checks_and_stdio_bridge_binary() {
         ),
     )
     .await;
-
     assert_eq!(status_no_auth, 401);
 
     // 2. Cross-origin Origin header -> 403.
@@ -1405,7 +1345,6 @@ async fn builtin_mcp_security_checks_and_stdio_bridge_binary() {
         ),
     )
     .await;
-
     assert_eq!(status_origin, 403);
 
     // 3. Non-loopback Host header -> 403.
@@ -1417,7 +1356,6 @@ async fn builtin_mcp_security_checks_and_stdio_bridge_binary() {
         ),
     )
     .await;
-
     assert_eq!(status_host, 403);
 
     // 4. Oversized Content-Length (> 1 MiB) -> 413.
@@ -1429,7 +1367,6 @@ async fn builtin_mcp_security_checks_and_stdio_bridge_binary() {
         ),
     )
     .await;
-
     assert_eq!(status_too_large, 413);
 
     // 5. Read-only grant rejects local file read, non-html/relative paths rejected, workspace .html allowed.
@@ -1451,7 +1388,6 @@ async fn builtin_mcp_security_checks_and_stdio_bridge_binary() {
     )
     .await
     .expect("read-only tool result");
-
     assert_eq!(ro_reply["result"]["isError"], Value::Bool(true));
 
     let relative_reply = post_mcp_loopback_request(
@@ -1472,7 +1408,6 @@ async fn builtin_mcp_security_checks_and_stdio_bridge_binary() {
     )
     .await
     .expect("relative path tool result");
-
     assert_eq!(relative_reply["result"]["isError"], Value::Bool(true));
 
     let inside_reply = post_mcp_loopback_request(
@@ -1493,14 +1428,11 @@ async fn builtin_mcp_security_checks_and_stdio_bridge_binary() {
     )
     .await
     .expect("allowed file call");
-
     assert_eq!(inside_reply["result"]["isError"], Value::Bool(false));
 
     // 6. Real `nmd-mcp-bridge` binary test over stdio powered by `rmcp` ServerHandler.
     let bridge_bin = PathBuf::from(env!("CARGO_BIN_EXE_nmd-mcp-bridge"));
-
     let mut env = BTreeMap::new();
-
     env.insert(MCP_BRIDGE_TOKEN_ENV.to_string(), endpoint.token.clone());
 
     let (process, mut stdin, stdout) = ManagedProcess::spawn(&ProcessLaunchSpec {
@@ -1512,7 +1444,6 @@ async fn builtin_mcp_security_checks_and_stdio_bridge_binary() {
         debug_log_path: None,
     })
     .expect("spawn nmd-mcp-bridge");
-
     let mut lines = BufReader::new(stdout).lines();
 
     let init_line = json!({
@@ -1531,7 +1462,6 @@ async fn builtin_mcp_security_checks_and_stdio_bridge_binary() {
         .write_all(format!("{init_line}\n").as_bytes())
         .await
         .expect("write initialize");
-
     stdin.flush().await.expect("flush initialize");
 
     let init_resp_str = timeout(Duration::from_secs(5), lines.next_line())
@@ -1539,9 +1469,7 @@ async fn builtin_mcp_security_checks_and_stdio_bridge_binary() {
         .expect("init timeout")
         .expect("read init")
         .expect("init eof");
-
     let init_resp: Value = serde_json::from_str(&init_resp_str).expect("parse init resp");
-
     assert_eq!(
         init_resp["result"]["serverInfo"]["name"],
         Value::String(HTML_RENDER_MCP_SERVER_NAME.to_string())
@@ -1570,7 +1498,6 @@ async fn builtin_mcp_security_checks_and_stdio_bridge_binary() {
         .write_all(format!("{list_req}\n").as_bytes())
         .await
         .expect("write tools/list");
-
     stdin.flush().await.expect("flush tools/list");
 
     let list_resp_str = timeout(Duration::from_secs(5), lines.next_line())
@@ -1578,9 +1505,7 @@ async fn builtin_mcp_security_checks_and_stdio_bridge_binary() {
         .expect("list timeout")
         .expect("read list")
         .expect("list eof");
-
     let list_resp: Value = serde_json::from_str(&list_resp_str).expect("parse list resp");
-
     assert_eq!(
         list_resp["result"]["tools"][0]["name"],
         Value::String(HTML_RENDER_TOOL_NAME.to_string())
@@ -1605,7 +1530,6 @@ async fn builtin_mcp_security_checks_and_stdio_bridge_binary() {
         .write_all(format!("{call_req}\n").as_bytes())
         .await
         .expect("write tools/call");
-
     stdin.flush().await.expect("flush tools/call");
 
     let call_resp_str = timeout(Duration::from_secs(5), lines.next_line())
@@ -1613,23 +1537,18 @@ async fn builtin_mcp_security_checks_and_stdio_bridge_binary() {
         .expect("call timeout")
         .expect("read call")
         .expect("call eof");
-
     let call_resp: Value = serde_json::from_str(&call_resp_str).expect("parse call resp");
-
     assert_eq!(call_resp["result"]["isError"], Value::Bool(false));
 
     let render_id = call_resp["result"]["structuredContent"]["htmlRender"]["renderId"]
         .as_str()
         .expect("renderId from bridge");
-
     let stored = html_renders
         .get(&HtmlRenderId::from(render_id))
         .expect("stored render from bridge");
-
     assert!(stored.html.contains("Via Bridge"));
 
     drop(stdin);
-
     process.terminate(DEFAULT_TERMINATE_GRACE).await;
     server.shutdown().await;
 }
@@ -1690,7 +1609,6 @@ async fn acp_client_side_full_access_auto_approves_and_survives_mode_roundtrip()
         })
         .await
         .expect("create chat");
-
     let chat_id = chat.chat_id();
 
     // First toggle into client-side full-access must not send unknown "full-access" to ACP.
@@ -1751,7 +1669,6 @@ async fn acp_client_side_full_access_auto_approves_and_survives_mode_roundtrip()
 
     wait_for_turn_count(&chat, 1).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
-
     let (snap, _) = chat.attach(None);
 
     let reply: String = snap
@@ -1762,7 +1679,6 @@ async fn acp_client_side_full_access_auto_approves_and_survives_mode_roundtrip()
             _ => None,
         })
         .collect();
-
     assert!(reply.contains("perm=allow_always"), "got reply: {reply}");
     assert!(snap.slots.pending_permissions.is_empty());
 
@@ -1784,7 +1700,6 @@ async fn acp_client_side_full_access_auto_approves_and_survives_mode_roundtrip()
         .expect("submit second permission_only");
 
     wait_until_phase(&chat, ChatPhase::AwaitingPermission).await;
-
     let (awaiting_snap, _) = chat.attach(None);
 
     let req_id = awaiting_snap
@@ -1808,7 +1723,6 @@ async fn acp_client_side_full_access_auto_approves_and_survives_mode_roundtrip()
 
     wait_for_turn_count(&chat, 2).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
-
     harness.runtime.shutdown().await;
 }
 
@@ -1817,12 +1731,9 @@ fn login_shell_env_resolves_executables_and_windows_cmd_shims() {
     let temp = TempDir::new().expect("temp dir");
     let bin_dir = temp.path().join("bin");
     let pkg_dir = bin_dir.join("node_modules").join("demo");
-
     fs::create_dir_all(&pkg_dir).expect("create dirs");
-
     let script = pkg_dir.join("cli.js");
     let shim = bin_dir.join("demo.cmd");
-
     fs::write(&script, "console.log('ok');").expect("write script");
 
     fs::write(
@@ -1832,11 +1743,8 @@ fn login_shell_env_resolves_executables_and_windows_cmd_shims() {
     .expect("write cmd shim");
 
     let unwrapped = LoginShellEnv::unwrap_windows_npm_shim(&shim).expect("unwrap cmd shim");
-
     assert_eq!(unwrapped.1, script);
-
     let env_map = LoginShellEnv::resolve();
-
     assert!(!env_map.is_empty());
 }
 
@@ -1857,7 +1765,6 @@ async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
         })
         .await
         .expect("create chat");
-
     let source_id = chat.chat_id();
 
     for (expected_turns, prompt) in [
@@ -1869,7 +1776,6 @@ async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
             .runtime
             .submit_prompt(&source_id, prompt.to_string(), Vec::new(), Vec::new())
             .expect("submit source prompt");
-
         wait_for_turn_count(&chat, expected_turns).await;
         wait_until_phase(&chat, ChatPhase::Ready).await;
     }
@@ -1880,7 +1786,6 @@ async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
         .fork_local_chat(&source_id, None, Some(2))
         .await
         .expect("fork at turn 2");
-
     assert_ne!(forked_record.chat_id, source_id);
     assert_eq!(forked_record.title, "Design Spec (Fork #2)");
     assert_eq!(forked_record.parent_chat_id.as_ref(), Some(&source_id));
@@ -1891,7 +1796,6 @@ async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
         .pending_handoff_text
         .as_deref()
         .expect("turn fork must generate pending handoff digest");
-
     assert!(handoff.starts_with(FORK_HANDOFF_OPEN_TAG));
     assert!(handoff.ends_with(FORK_HANDOFF_CLOSE_TAG));
     assert!(handoff.contains("turn_one_goal"));
@@ -1913,7 +1817,6 @@ async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
         })
         .await
         .expect("resume forked chat");
-
     let (forked_snap, _) = forked_active.attach(None);
 
     assert!(
@@ -1939,7 +1842,6 @@ async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
 
     wait_for_turn_count(&forked_active, 3).await;
     wait_until_phase(&forked_active, ChatPhase::Ready).await;
-
     let (after_first, _) = forked_active.attach(None);
 
     let first_fork_user = after_first
@@ -1978,7 +1880,6 @@ async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
         .await
         .expect("load forked chat")
         .expect("forked chat exists");
-
     assert!(reloaded.pending_handoff_text.is_none());
 
     // Second prompt in forked chat must NOT resend <niuma_fork_context>.
@@ -1994,7 +1895,6 @@ async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
 
     wait_for_turn_count(&forked_active, 4).await;
     wait_until_phase(&forked_active, ChatPhase::Ready).await;
-
     let (after_second, _) = forked_active.attach(None);
 
     let second_fork_reply = after_second
@@ -2005,7 +1905,6 @@ async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
             _ => None,
         })
         .expect("turn 4 assistant reply");
-
     assert_eq!(second_fork_reply, "echo:second_follow_up");
 
     assert!(
@@ -2042,7 +1941,6 @@ async fn fork_local_chat_prefers_native_fork_for_latest_turn_and_clears_handoff(
         })
         .await
         .expect("create source chat");
-
     let source_id = source.chat_id();
     let source_external_id = source.external_chat_id();
 
@@ -2051,7 +1949,6 @@ async fn fork_local_chat_prefers_native_fork_for_latest_turn_and_clears_handoff(
             .runtime
             .submit_prompt(&source_id, prompt.to_string(), Vec::new(), Vec::new())
             .expect("submit source prompt");
-
         wait_for_turn_count(&source, expected_turns).await;
         wait_until_phase(&source, ChatPhase::Ready).await;
     }
@@ -2061,7 +1958,6 @@ async fn fork_local_chat_prefers_native_fork_for_latest_turn_and_clears_handoff(
         .fork_local_chat(&source_id, None, Some(2))
         .await
         .expect("fork at latest turn");
-
     assert_eq!(forked_record.title, "Native Fork Source (Fork)");
     assert!(
         forked_record.pending_handoff_text.is_some(),
@@ -2109,7 +2005,6 @@ async fn fork_local_chat_prefers_native_fork_for_latest_turn_and_clears_handoff(
         .await
         .expect("load forked chat")
         .expect("forked chat exists");
-
     assert!(reloaded.pending_handoff_text.is_none());
     assert!(reloaded.backend_meta.pending_native_fork.is_none());
 
@@ -2125,7 +2020,6 @@ async fn fork_local_chat_prefers_native_fork_for_latest_turn_and_clears_handoff(
 
     wait_for_turn_count(&forked_active, 3).await;
     wait_until_phase(&forked_active, ChatPhase::Ready).await;
-
     let (snap, _) = forked_active.attach(None);
 
     let reply = snap
@@ -2141,14 +2035,12 @@ async fn fork_local_chat_prefers_native_fork_for_latest_turn_and_clears_handoff(
         reply, "echo:continue_natively",
         "native fork must not prepend fallback handoff digest"
     );
-
     harness.runtime.shutdown().await;
 }
 
 #[tokio::test]
 async fn fork_local_chat_falls_back_to_handoff_when_harness_lacks_fork() {
     let harness = setup_test_harness(0).await;
-
     harness.agent_state.lock().supports_fork = false;
 
     let source = harness
@@ -2164,7 +2056,6 @@ async fn fork_local_chat_falls_back_to_handoff_when_harness_lacks_fork() {
         })
         .await
         .expect("create source chat");
-
     let source_id = source.chat_id();
 
     harness
@@ -2219,7 +2110,6 @@ async fn fork_local_chat_falls_back_to_handoff_when_harness_lacks_fork() {
 
     wait_for_turn_count(&forked_active, 2).await;
     wait_until_phase(&forked_active, ChatPhase::Ready).await;
-
     let (snap, _) = forked_active.attach(None);
 
     let reply = snap
@@ -2230,7 +2120,6 @@ async fn fork_local_chat_falls_back_to_handoff_when_harness_lacks_fork() {
             _ => None,
         })
         .expect("turn 2 assistant reply");
-
     assert!(reply.contains(FORK_HANDOFF_OPEN_TAG));
     assert!(reply.contains("initial_context_turn"));
     assert!(reply.contains("follow_up_without_native_fork"));
@@ -2242,7 +2131,6 @@ async fn fork_local_chat_falls_back_to_handoff_when_harness_lacks_fork() {
 #[tokio::test]
 async fn fork_local_chat_falls_back_to_handoff_when_native_fork_fails() {
     let harness = setup_test_harness(0).await;
-
     harness.agent_state.lock().fail_fork = true;
 
     let source = harness
@@ -2258,7 +2146,6 @@ async fn fork_local_chat_falls_back_to_handoff_when_native_fork_fails() {
         })
         .await
         .expect("create source chat");
-
     let source_id = source.chat_id();
     let source_external_id = source.external_chat_id();
 
@@ -2317,7 +2204,6 @@ async fn fork_local_chat_falls_back_to_handoff_when_native_fork_fails() {
         .await
         .expect("load forked chat")
         .expect("forked chat exists");
-
     assert!(reloaded.backend_meta.pending_native_fork.is_none());
     assert!(reloaded.pending_handoff_text.is_some());
 
@@ -2333,7 +2219,6 @@ async fn fork_local_chat_falls_back_to_handoff_when_native_fork_fails() {
 
     wait_for_turn_count(&forked_active, 2).await;
     wait_until_phase(&forked_active, ChatPhase::Ready).await;
-
     let (snap, _) = forked_active.attach(None);
 
     let reply = snap
@@ -2344,11 +2229,9 @@ async fn fork_local_chat_falls_back_to_handoff_when_native_fork_fails() {
             _ => None,
         })
         .expect("turn 2 assistant reply");
-
     assert!(reply.contains(FORK_HANDOFF_OPEN_TAG));
     assert!(reply.contains("context_before_failure"));
     assert!(reply.contains("recover_via_handoff"));
-
     harness.runtime.shutdown().await;
 }
 
@@ -2369,7 +2252,6 @@ async fn fork_local_chat_skips_native_fork_when_parent_chat_diverges() {
         })
         .await
         .expect("create source chat");
-
     let source_id = source.chat_id();
 
     for (prompt, expected_turns) in [("turn_one_base", 1), ("turn_two_fork_point", 2)] {
@@ -2377,7 +2259,6 @@ async fn fork_local_chat_skips_native_fork_when_parent_chat_diverges() {
             .runtime
             .submit_prompt(&source_id, prompt.to_string(), Vec::new(), Vec::new())
             .expect("submit source prompt");
-
         wait_for_turn_count(&source, expected_turns).await;
         wait_until_phase(&source, ChatPhase::Ready).await;
     }
@@ -2439,7 +2320,6 @@ async fn fork_local_chat_skips_native_fork_when_parent_chat_diverges() {
 
     wait_for_turn_count(&forked_active, 3).await;
     wait_until_phase(&forked_active, ChatPhase::Ready).await;
-
     let (snap, _) = forked_active.attach(None);
 
     let reply = snap
@@ -2478,9 +2358,7 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
         })
         .await
         .expect("create chat");
-
     let chat_id = chat.chat_id();
-
     harness
         .runtime
         .submit_prompt(&chat_id, "slow_cancel".to_string(), Vec::new(), Vec::new())
@@ -2490,7 +2368,6 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
 
     loop {
         let (snap, _) = chat.attach(None);
-
         let started = snap.items.iter().any(|item| {
             matches!(item, TranscriptItem::AssistantMessage(msg) if msg.text.contains("working..."))
         });
@@ -2503,7 +2380,6 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
             Instant::now() < stream_deadline,
             "timed out waiting for slow_cancel stream"
         );
-
         sleep(Duration::from_millis(10)).await;
     }
 
@@ -2516,24 +2392,18 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
 
     let (snap_queued, _) = chat.attach(None);
     let queued = snap_queued.slots.queued_prompts.expect("queued prompts");
-
     assert_eq!(queued.len(), 3);
-
     let id_first = queued[0].id.clone();
     let id_second = queued[1].id.clone();
     let id_third = queued[2].id.clone();
-
     chat.pause_queue();
-
     let (snap_paused, _) = chat.attach(None);
-
     assert_eq!(
         snap_paused.slots.queue_paused_reason,
         Some(QueuePauseReason::Manual)
     );
 
     assert!(chat.move_queued_prompt(&id_third, -1));
-
     let (snap_reordered, _) = chat.attach(None);
 
     let texts: Vec<String> = snap_reordered
@@ -2543,7 +2413,6 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
         .into_iter()
         .map(|item| item.text)
         .collect();
-
     assert_eq!(texts, vec!["first_queued", "third_queued", "second_queued"]);
 
     assert!(
@@ -2566,21 +2435,16 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
     );
 
     chat.resume_queue().expect("clear manual pause while busy");
-
     let (snap_unpaused, _) = chat.attach(None);
-
     assert_eq!(snap_unpaused.slots.queue_paused_reason, None);
 
     // Steer "second_queued": cancels Turn 1 and immediately runs Turn 2 without pausing.
     chat.steer_queued_prompt(&id_second)
         .await
         .expect("steer queued prompt");
-
     wait_for_turn_count(&chat, 4).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
-
     let (snap_done, _) = chat.attach(None);
-
     assert_eq!(snap_done.slots.queue_paused_reason, None);
     assert_eq!(
         snap_done.slots.queued_prompts.as_ref().map(Vec::len),
@@ -2611,7 +2475,6 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
         .runtime
         .submit_prompt(&chat_id, "slow_cancel".to_string(), Vec::new(), Vec::new())
         .expect("submit second slow_cancel");
-
     let clear_deadline = Instant::now() + Duration::from_secs(5);
 
     loop {
@@ -2630,7 +2493,6 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
         }
 
         assert!(Instant::now() < clear_deadline);
-
         sleep(Duration::from_millis(10)).await;
     }
 
@@ -2638,12 +2500,9 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
         .runtime
         .submit_prompt(&chat_id, "drop_me".to_string(), Vec::new(), Vec::new())
         .expect("enqueue drop_me");
-
     chat.pause_queue();
     chat.clear_queue();
-
     let (snap_cleared, _) = chat.attach(None);
-
     assert_eq!(snap_cleared.slots.queue_paused_reason, None);
     assert_eq!(
         snap_cleared.slots.queued_prompts.as_ref().map(Vec::len),
@@ -2651,10 +2510,8 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
     );
 
     harness.runtime.cancel_turn(&chat_id).await.expect("cancel");
-
     wait_for_turn_count(&chat, 5).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
-
     harness.runtime.shutdown().await;
 }
 
@@ -2675,7 +2532,6 @@ async fn queued_prompt_editing_blocks_auto_drain_until_unlocked() {
         })
         .await
         .expect("create chat");
-
     let chat_id = chat.chat_id();
 
     harness
@@ -2702,7 +2558,6 @@ async fn queued_prompt_editing_blocks_auto_drain_until_unlocked() {
                 Instant::now() < deadline,
                 "timed out waiting for permission"
             );
-
             sleep(Duration::from_millis(10)).await;
         }
     };
@@ -2746,7 +2601,6 @@ async fn queued_prompt_editing_blocks_auto_drain_until_unlocked() {
     // Front item is being edited, so Turn 1 completing must leave it queued in Ready phase.
     let (snap_held, _) = chat.attach(None);
     let held_items = snap_held.slots.queued_prompts.expect("held queue");
-
     assert_eq!(held_items.len(), 1);
     assert_eq!(held_items[0].text, "edit_me");
     assert_eq!(held_items[0].editing, Some(true));
@@ -2765,9 +2619,7 @@ async fn queued_prompt_editing_blocks_auto_drain_until_unlocked() {
 
     wait_for_turn_count(&chat, 2).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
-
     let (snap_after, _) = chat.attach(None);
-
     assert_eq!(
         snap_after.slots.queued_prompts.as_ref().map(Vec::len),
         Some(0)
@@ -2781,9 +2633,7 @@ async fn queued_prompt_editing_blocks_auto_drain_until_unlocked() {
             _ => None,
         })
         .expect("turn 2 reply");
-
     assert!(reply.contains("echo:edited_and_sent"));
-
     harness.runtime.shutdown().await;
 }
 
@@ -2793,10 +2643,8 @@ async fn acp_forwards_workspace_additional_dirs_when_advertised_and_omits_otherw
     let workspace_root = harness.workspace_dir.to_string_lossy().to_string();
     let extra_a = harness.workspace_dir.join("extra-a");
     let extra_b = harness.workspace_dir.join("extra-b");
-
     fs::create_dir_all(&extra_a).expect("create extra-a");
     fs::create_dir_all(&extra_b).expect("create extra-b");
-
     let extra_a_str = extra_a.to_string_lossy().to_string();
     let extra_b_str = extra_b.to_string_lossy().to_string();
 
@@ -2841,7 +2689,6 @@ async fn acp_forwards_workspace_additional_dirs_when_advertised_and_omits_otherw
         })
         .await
         .expect("create acp chat");
-
     chat.submit_prompt("hello".to_string(), Vec::new(), Vec::new())
         .expect("submit turn 1");
 
@@ -2861,7 +2708,6 @@ async fn acp_forwards_workspace_additional_dirs_when_advertised_and_omits_otherw
         .expect("fork acp chat");
 
     let chat_id = chat.chat_id();
-
     harness.runtime.hibernate_chat(&chat_id).await;
 
     let _resumed = harness
@@ -2880,7 +2726,6 @@ async fn acp_forwards_workspace_additional_dirs_when_advertised_and_omits_otherw
 
     {
         let guard = harness.agent_state.lock();
-
         assert_eq!(guard.new_session_additional_dirs, vec![expected.clone()]);
         assert_eq!(guard.fork_session_additional_dirs, vec![expected.clone()]);
         assert_eq!(guard.resume_session_additional_dirs, vec![expected]);
@@ -2933,9 +2778,7 @@ async fn acp_session_info_update_updates_and_locks_title_across_manual_rename() 
         })
         .await
         .expect("create untitled ACP chat");
-
     let chat_id = chat.chat_id();
-
     assert_eq!(chat.attach(None).0.slots.title, "");
 
     harness
@@ -2950,9 +2793,7 @@ async fn acp_session_info_update_updates_and_locks_title_across_manual_rename() 
 
     wait_for_turn_count(&chat, 1).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
-
     let (snap1, _) = chat.attach(None);
-
     assert_eq!(snap1.slots.title, "Fix login timeout");
 
     let stored1 = harness
@@ -2961,7 +2802,6 @@ async fn acp_session_info_update_updates_and_locks_title_across_manual_rename() 
         .await
         .expect("read chat")
         .expect("stored chat");
-
     assert_eq!(stored1.title, "Fix login timeout");
     assert_eq!(stored1.custom_title, None);
     assert_eq!(stored1.effective_title(), "Fix login timeout");
@@ -2973,7 +2813,6 @@ async fn acp_session_info_update_updates_and_locks_title_across_manual_rename() 
         .await
         .expect("manual rename")
         .expect("updated record");
-
     assert_eq!(renamed.title, "Fix login timeout");
     assert_eq!(renamed.custom_title.as_deref(), Some("Pinned Manual Title"));
     assert_eq!(renamed.effective_title(), "Pinned Manual Title");
@@ -2992,7 +2831,6 @@ async fn acp_session_info_update_updates_and_locks_title_across_manual_rename() 
 
     wait_for_turn_count(&chat, 2).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
-
     assert_eq!(chat.attach(None).0.slots.title, "Pinned Manual Title");
 
     let stored2 = harness
@@ -3001,7 +2839,6 @@ async fn acp_session_info_update_updates_and_locks_title_across_manual_rename() 
         .await
         .expect("read chat after turn 2")
         .expect("stored chat");
-
     assert_eq!(stored2.title, "Later Harness Title");
     assert_eq!(stored2.custom_title.as_deref(), Some("Pinned Manual Title"));
     assert_eq!(stored2.effective_title(), "Pinned Manual Title");
@@ -3013,12 +2850,10 @@ async fn acp_session_info_update_updates_and_locks_title_across_manual_rename() 
         .await
         .expect("clear custom title")
         .expect("unlocked record");
-
     assert_eq!(unlocked.title, "Later Harness Title");
     assert_eq!(unlocked.custom_title, None);
     assert_eq!(unlocked.effective_title(), "Later Harness Title");
     assert_eq!(chat.attach(None).0.slots.title, "Later Harness Title");
-
     harness.runtime.shutdown().await;
 }
 
@@ -3041,7 +2876,6 @@ async fn create_side_chat_branches_clean_transcript_with_side_handoff_and_promot
         })
         .await
         .expect("create main chat");
-
     let main_id = main_chat.chat_id();
 
     harness
@@ -3076,7 +2910,6 @@ async fn create_side_chat_branches_clean_transcript_with_side_handoff_and_promot
         .pending_handoff_text
         .as_deref()
         .expect("side chat should include read-only handoff fallback");
-
     assert!(handoff.starts_with(FORK_HANDOFF_OPEN_TAG));
     assert!(handoff.contains("side question branched from"));
     assert!(handoff.contains("explain side chat handoff"));
@@ -3100,10 +2933,8 @@ async fn create_side_chat_branches_clean_transcript_with_side_handoff_and_promot
         .await
         .expect("promote side chat")
         .expect("promoted record");
-
     assert_eq!(promoted.chat_type, ChatType::Main);
     assert_eq!(promoted.parent_chat_id.as_ref(), Some(&main_id));
-
     harness.runtime.shutdown().await;
 }
 
@@ -3111,14 +2942,11 @@ async fn send_raw_http(port: u16, request: &str) -> u16 {
     let mut stream = TcpStream::connect(("127.0.0.1", port))
         .await
         .expect("connect loopback");
-
     stream
         .write_all(request.as_bytes())
         .await
         .expect("write raw request");
-
     let mut response = Vec::new();
-
     let _ = stream.read_to_end(&mut response).await;
     let text = String::from_utf8_lossy(&response);
 

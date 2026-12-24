@@ -32,7 +32,6 @@ pub fn parse_mcp_tool_name(tool_name: &str) -> Option<McpPermissionTarget> {
 
     if lower.starts_with("mcp__") {
         let rest = &trimmed[5..];
-
         if let Some((server, tool)) = rest.split_once("__") {
             return McpPermissionTarget::new(server, Some(tool.to_string()));
         }
@@ -44,7 +43,6 @@ pub fn parse_mcp_tool_name(tool_name: &str) -> Option<McpPermissionTarget> {
         if let Some((server, tool)) = rest.split_once('/') {
             return McpPermissionTarget::new(server, Some(tool.to_string()));
         }
-
         if let Some((server, tool)) = rest.split_once(':') {
             return McpPermissionTarget::new(server, Some(tool.to_string()));
         }
@@ -83,7 +81,6 @@ pub fn extract_mcp_target_from_tool_and_input(
         let resolved_tool = tool.or_else(|| {
             (!lower.eq("call_mcp_tool") && !lower.eq("mcp_call")).then(|| tool_name.to_string())
         });
-
         return McpPermissionTarget::new(server, resolved_tool);
     }
 
@@ -106,11 +103,9 @@ pub fn extract_mcp_target_from_acp_fields(
     let lower_name = raw_name
         .as_deref()
         .map(|name| name.trim().to_ascii_lowercase());
-
     let is_wrapper_tool = lower_name
         .as_deref()
         .is_some_and(|name| ACP_MCP_WRAPPER_TOOLS.contains(&name));
-
     let title_mentions_mcp = fields
         .and_then(|obj| obj.get("title"))
         .and_then(Value::as_str)
@@ -302,7 +297,6 @@ pub fn inject_client_mcp_permission_options(
             warning: None,
         },
     ];
-
     rewritten.splice(insert_pos..insert_pos, extra);
 
     rewritten
@@ -321,7 +315,6 @@ pub struct McpApprovalStore {
 impl Default for McpApprovalStore {
     fn default() -> Self {
         let (snapshot_tx, _) = watch::channel(Arc::from([]));
-
         Self {
             always_allowed: BTreeMap::new(),
             snapshot_tx,
@@ -336,9 +329,7 @@ impl McpApprovalStore {
 
     pub fn from_persisted(persisted: PersistedMcpApprovals) -> Self {
         let mut store = Self::new();
-
         store.replace_with_persisted(persisted);
-
         store
     }
 
@@ -368,7 +359,6 @@ impl McpApprovalStore {
             Ok(persisted) => Self::from_persisted(persisted),
             Err(error) => {
                 warn!(%error, "failed to load persisted mcp_approvals; starting empty");
-
                 Self::new()
             }
         }
@@ -380,7 +370,6 @@ impl McpApprovalStore {
 
     fn publish_snapshot(&self) {
         let next: Arc<[McpServerApproval]> = self.list_approvals().into();
-
         self.snapshot_tx.send_replace(next);
     }
 
@@ -395,12 +384,10 @@ impl McpApprovalStore {
         approved_at_ms: u64,
     ) -> Option<McpServerApproval> {
         let key = normalize_mcp_server_key(server_name)?;
-
         let record = McpServerApproval {
             server_name: server_name.trim().to_string(),
             approved_at_ms,
         };
-
         self.always_allowed.insert(key, record.clone());
         self.publish_snapshot();
 
@@ -423,10 +410,8 @@ impl McpApprovalStore {
         if self.always_allowed.is_empty() {
             return false;
         }
-
         self.always_allowed.clear();
         self.publish_snapshot();
-
         true
     }
 
@@ -547,7 +532,6 @@ pub fn extract_mcp_input_summary_and_text(
             ) {
                 let summary = single_line_truncate(primary, MAX_TOOL_TITLE_DETAIL_CHARS);
                 let input_text = format_pretty_json_bounded(&unwrapped);
-
                 return (Some(summary), input_text);
             }
 
@@ -558,7 +542,6 @@ pub fn extract_mcp_input_summary_and_text(
             });
 
             let input_text = format_pretty_json_bounded(&unwrapped);
-
             (summary, input_text)
         }
         Value::String(text) => {
@@ -578,9 +561,7 @@ pub fn extract_mcp_input_summary_and_text(
             let compact = serde_json::to_string(other)
                 .ok()
                 .map(|raw| single_line_truncate(&raw, MAX_TOOL_TITLE_DETAIL_CHARS));
-
             let input_text = format_pretty_json_bounded(other);
-
             (compact, input_text)
         }
     }
@@ -590,7 +571,6 @@ pub fn extract_mcp_input_summary_and_text(
 pub fn extract_shell_command_input(raw_input: Option<&Value>) -> Option<String> {
     let obj = raw_input?.as_object()?;
     let cmd = extract_str_from_keys(obj, &["CommandLine", "commandLine", "command", "cmd"])?;
-
     Some(truncate_chars_bounded(cmd, MAX_TOOL_INPUT_TEXT_CHARS))
 }
 
@@ -650,7 +630,6 @@ fn parse_maybe_json_value(val: &Value) -> Option<Value> {
             if trimmed.is_empty() {
                 return None;
             }
-
             if (trimmed.starts_with('{') || trimmed.starts_with('['))
                 && let Ok(parsed) = serde_json::from_str::<Value>(trimmed)
             {
@@ -689,7 +668,6 @@ fn extract_batch_commands(args: &Map<String, Value>) -> Option<(String, String)>
                     extract_str_from_keys(obj, &["cmd", "command", "CommandLine", "commandLine"])
             {
                 let id = extract_str_from_keys(obj, &["id"]);
-
                 entries.push((id, cmd));
             }
         }
@@ -733,11 +711,9 @@ fn format_compact_object_summary(args: &Map<String, Value>) -> Option<String> {
         let rendered = match value {
             Value::String(s) => {
                 let trimmed = s.trim();
-
                 if trimmed.is_empty() {
                     continue;
                 }
-
                 single_line_truncate(trimmed, 36)
             }
             Value::Number(n) => n.to_string(),
@@ -765,17 +741,14 @@ fn format_compact_object_summary(args: &Map<String, Value>) -> Option<String> {
 fn format_pretty_json_bounded(value: &Value) -> Option<String> {
     let pretty = serde_json::to_string_pretty(value).ok()?;
     let trimmed = pretty.trim();
-
     if trimmed.is_empty() || trimmed == "{}" || trimmed == "[]" {
         return None;
     }
-
     Some(truncate_chars_bounded(trimmed, MAX_TOOL_INPUT_TEXT_CHARS))
 }
 
 fn single_line_truncate(raw: &str, max_chars: usize) -> String {
     let collapsed = collapse_whitespace_truncated(raw, max_chars.saturating_add(2));
-
     truncate_chars_bounded(&collapsed, max_chars)
 }
 
@@ -826,7 +799,6 @@ mod tests {
                 "Arguments": { "cmd": "echo hi" }
             }
         });
-
         let target = extract_mcp_target_from_acp_fields(raw.as_object(), None);
 
         assert_eq!(
@@ -848,7 +820,6 @@ mod tests {
                 "Uri": "capture://latest"
             }
         });
-
         let target = extract_mcp_target_from_acp_fields(raw.as_object(), None);
 
         assert_eq!(
@@ -901,7 +872,6 @@ mod tests {
             find_native_mcp_allow_option_id(&options).as_deref(),
             Some("allow_once")
         );
-
         let rewritten = inject_client_mcp_permission_options(options);
         let ids: Vec<&str> = rewritten.iter().map(|opt| opt.option_id.as_str()).collect();
 
@@ -920,19 +890,13 @@ mod tests {
     fn approval_store_matches_case_insensitively_and_roundtrips_sqlite() {
         let _ = nmd_storage::Database::open_in_memory_and_hydrate(|db| {
             let mut store = McpApprovalStore::load_from_db(db.read());
-
             assert!(!store.is_always_allowed("fastsh"));
-
             store.grant_always_allow("FastSh", 1234);
-
             assert!(store.is_always_allowed("fastsh"));
             assert!(store.is_always_allowed("FASTSH"));
-
             db.set_mcp_approvals(&store.to_persisted(), 1234)
                 .expect("persist");
-
             let reloaded = McpApprovalStore::load_from_db(db.read());
-
             assert!(reloaded.is_always_allowed("fastsh"));
             assert_eq!(reloaded.list_approvals().len(), 1);
             assert_eq!(reloaded.list_approvals()[0].server_name, "FastSh");
@@ -972,7 +936,6 @@ mod tests {
                 "ArgumentsJson": "{\"cmd\":\"cargo test -p nmd_chat\"}"
             })),
         );
-
         assert_eq!(stringified_args.title, "fastsh/run: cargo test -p nmd_chat");
         assert_eq!(
             stringified_args.input_text.as_deref(),
@@ -986,7 +949,6 @@ mod tests {
                 "cmds": ["rg -n foo crates/", "git diff --stat"]
             })),
         );
-
         assert_eq!(batch.title, "fastsh/run_batch: rg -n foo crates/ (+1 more)");
         assert_eq!(
             batch.input_text.as_deref(),
@@ -1011,7 +973,6 @@ mod tests {
         );
 
         let empty = format_mcp_tool_display("fastsh", Some("run"), Some(&json!({})));
-
         assert_eq!(empty.title, "fastsh/run");
         assert_eq!(empty.input_text, None);
     }
@@ -1019,9 +980,7 @@ mod tests {
     #[test]
     fn approval_store_watch_channel_tracks_hydrate_grant_revoke_and_clear() {
         let mut store = McpApprovalStore::new();
-
         let rx = store.subscribe();
-
         assert!(rx.borrow().is_empty());
 
         store.replace_with_persisted(PersistedMcpApprovals {
@@ -1033,9 +992,7 @@ mod tests {
 
         assert_eq!(rx.borrow().len(), 1);
         assert_eq!(rx.borrow()[0].server_name, "fastsh");
-
         store.grant_always_allow("renderdoc", 200);
-
         assert_eq!(rx.borrow().len(), 2);
 
         assert!(store.revoke_always_allow("fastsh"));

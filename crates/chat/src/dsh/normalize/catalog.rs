@@ -136,7 +136,6 @@ pub fn parse_dsh_model_catalog(raw: &Value) -> Option<DshModelCatalog> {
             let Some(group_obj) = group_val.as_object() else {
                 continue;
             };
-
             let Some(group_id) = group_obj
                 .get("id")
                 .and_then(Value::as_str)
@@ -161,7 +160,6 @@ pub fn parse_dsh_model_catalog(raw: &Value) -> Option<DshModelCatalog> {
                     let Some(m_obj) = model_val.as_object() else {
                         continue;
                     };
-
                     let Some(model_id) = m_obj
                         .get("id")
                         .and_then(Value::as_str)
@@ -308,7 +306,6 @@ pub fn parse_dsh_permission_select(raw: &Value) -> Option<DshPermissionSelect> {
 
 pub fn parse_dsh_plan_projection(raw: &Value) -> Option<DshPlanProjection> {
     let obj = raw.as_object()?;
-
     Some(DshPlanProjection {
         active: obj.get("active").and_then(Value::as_bool).unwrap_or(false),
         pending: obj.get("pending").and_then(Value::as_bool).unwrap_or(false),
@@ -394,7 +391,6 @@ pub fn build_dsh_config_options(snapshot: &DshConfigSnapshot) -> Vec<ChatConfigO
         {
             continue;
         }
-
         if !snapshot.allow_bypass_permissions && preset.value == DSH_BYPASS_MODE_ID {
             continue;
         }
@@ -416,7 +412,6 @@ pub fn build_dsh_config_options(snapshot: &DshConfigSnapshot) -> Vec<ChatConfigO
         ConfigSelectOption::new(DSH_PLAN_MODE_ID, "Plan")
             .with_description("Research and draft an implementation plan before making changes."),
     );
-
     let current_mode = resolve_effective_dsh_mode_id(snapshot);
 
     if !mode_choices
@@ -442,12 +437,9 @@ pub fn build_dsh_config_options(snapshot: &DshConfigSnapshot) -> Vec<ChatConfigO
 
     if let Some(ref catalog) = snapshot.catalog {
         let multi_group = catalog.groups.len() > 1;
-
         let mut model_choices = Vec::new();
         let mut matched_entry: Option<&DshModelEntry> = None;
-
         let default_slug = encode_dsh_model_slug(&catalog.default.provider, &catalog.default.model);
-
         let active_slug = snapshot
             .current_model_slug
             .as_deref()
@@ -591,7 +583,6 @@ fn resolve_dsh_preset_presentation(
     }
 
     let label = format_kebab_preset_name(trimmed_name.unwrap_or(value));
-
     (label, trimmed_desc.map(str::to_string))
 }
 
@@ -625,7 +616,6 @@ pub(super) fn default_permission_presets() -> Vec<DshPresetOption> {
         .into_iter()
         .map(|value| {
             let (name, description) = resolve_dsh_preset_presentation(value, None, None);
-
             DshPresetOption {
                 value: value.to_string(),
                 name,
@@ -672,12 +662,10 @@ mod tests {
         };
 
         let options = build_dsh_config_options(&snapshot);
-
         let mode_opt = options
             .iter()
             .find(|opt| opt.id == "mode")
             .expect("mode opt");
-
         assert_eq!(mode_opt.current_value, "workspace-write");
 
         let find = |value: &str| {
@@ -687,7 +675,6 @@ mod tests {
                 .find(|c| c.value == value)
                 .unwrap_or_else(|| panic!("missing choice {value}"))
         };
-
         assert_eq!(find("read-only").name, "Read Only");
         assert!(find("read-only").description.is_some());
         assert!(!find("read-only").is_elevated_permission);

@@ -88,14 +88,11 @@ thread_local! {
 pub fn clear_file_icon_cache(cx: &mut App) {
     let drops = FILE_ICON_CACHE.with(|cell| {
         let mut state = cell.borrow_mut();
-
         state.generation = state.generation.wrapping_add(1);
-
         state.cache.clear();
         state.in_flight.clear();
         state.pending_batch.clear();
         state.waiting_views.clear();
-
         state.flush_scheduled = false;
 
         state.cache.take_pending_gpu_drops()
@@ -128,7 +125,6 @@ fn peek_or_enqueue_file_icon(
 
         if state.in_flight.insert(svg_id) {
             state.pending_batch.push(svg_id);
-
             if !state.flush_scheduled {
                 state.flush_scheduled = true;
                 should_schedule = true;
@@ -148,12 +144,9 @@ fn peek_or_enqueue_file_icon(
 fn flush_pending_file_icons(cx: &mut App) {
     let (batch, batch_gen, drops) = FILE_ICON_CACHE.with(|cell| {
         let mut state = cell.borrow_mut();
-
         state.flush_scheduled = false;
-
         let batch = mem::take(&mut state.pending_batch);
         let drops = state.cache.take_pending_gpu_drops();
-
         (batch, state.generation, drops)
     });
 
@@ -193,7 +186,6 @@ fn flush_pending_file_icons(cx: &mut App) {
                 for (svg_id, entry) in rendered {
                     state.in_flight.remove(&svg_id);
                     state.cache.insert(svg_id, entry);
-
                     if let Some(waiters) = state.waiting_views.remove(&svg_id) {
                         views_to_notify.extend(waiters);
                     }
@@ -222,12 +214,10 @@ fn rasterize_icon_batch(
         DevicePixels(FILE_ICON_RASTER_PX),
         DevicePixels(FILE_ICON_RASTER_PX),
     ));
-
     let mut out = Vec::with_capacity(batch.len());
 
     for &svg_id in batch {
         let entry = rasterize_single_icon(svg_id, svg_renderer, target_size);
-
         out.push((svg_id, entry));
     }
 
@@ -244,24 +234,19 @@ fn rasterize_single_icon(
     if bytes.is_empty() {
         return FileIconCacheEntry::Failed;
     }
-
     let Ok(parsed) = svg_renderer.parse_svg(&bytes) else {
         return FileIconCacheEntry::Failed;
     };
-
     let Ok(render_image) = svg_renderer.render_parsed(&parsed, target_size) else {
         return FileIconCacheEntry::Failed;
     };
 
     let dev_size = render_image.size(0);
     let dev_w = u32::try_from(i32::from(dev_size.width)).unwrap_or(1).max(1) as usize;
-
     let dev_h = u32::try_from(i32::from(dev_size.height))
         .unwrap_or(1)
         .max(1) as usize;
-
     let gpu_bytes = dev_w.saturating_mul(dev_h).saturating_mul(4);
-
     FileIconCacheEntry::Ready {
         render_image,
         gpu_bytes,
@@ -302,13 +287,11 @@ impl FileIcon {
 
     pub fn size(mut self, size: Pixels) -> Self {
         self.size = size;
-
         self
     }
 
     pub fn opacity(mut self, opacity: f32) -> Self {
         self.opacity = Some(opacity);
-
         self
     }
 }

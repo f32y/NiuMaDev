@@ -54,7 +54,6 @@ impl WorkspaceView {
         let Some(chat) = self.last_slice.active_chat.clone() else {
             return;
         };
-
         if let Some(expected) = expected_chat_id
             && &chat.chat_id != expected
         {
@@ -63,18 +62,15 @@ impl WorkspaceView {
 
         let (bridge, provider) = {
             let store = self.store.read(cx);
-
             let provider = store
                 .provider_by_id(&chat.provider_id)
                 .or_else(|| store.default_provider())
                 .cloned();
-
             (store.runtime().clone(), provider)
         };
 
         let Some(provider) = provider else {
             self.overlays.toast_err("No provider configured", None, cx);
-
             return;
         };
 
@@ -93,7 +89,6 @@ impl WorkspaceView {
         }
 
         self.prune_chat_state_if_empty(&chat.chat_id);
-
         let is_live = bridge.is_chat_live(&chat.chat_id);
         let effective_phase = self.active_chat_effective_phase(&chat, cx);
 
@@ -157,7 +152,6 @@ impl WorkspaceView {
             };
 
             let chat_id = chat.chat_id.clone();
-
             self.store.update(cx, |store, cx| {
                 store.update_chat_phase(&chat_id, optimistic_phase, cx);
             });
@@ -165,15 +159,12 @@ impl WorkspaceView {
             if let Some(entry) = self.cached_views.get(&chat.chat_id) {
                 let (mut slots, plan_docked) = {
                     let pane_ref = entry.pane.read(cx);
-
                     (pane_ref.slots().clone(), pane_ref.is_plan_docked())
                 };
 
                 slots.phase = optimistic_phase;
-
                 let next_state =
                     self.build_composer_session_state(&chat, is_live, &slots, plan_docked, cx);
-
                 self.composer.update(cx, |composer, cx| {
                     composer.sync_session(next_state, cx);
                 });
@@ -196,7 +187,6 @@ impl WorkspaceView {
 
             if bridge.should_prepare_workspace_trust(&workspace, &provider, auto_pre_trust) {
                 self.next_trust_check_gen = self.next_trust_check_gen.wrapping_add(1);
-
                 let generation = self.next_trust_check_gen;
                 let chat_id = chat.chat_id.clone();
                 let workspace_id = chat.workspace_id.clone();
@@ -236,7 +226,6 @@ impl WorkspaceView {
                                 .unwrap_or_default();
 
                             this.prune_chat_state_if_empty(&task_chat_id);
-
                             let still_open_and_awake =
                                 this.store.read(cx).chats().iter().any(|entry| {
                                     entry.chat_id == task_chat_id && !entry.hibernated
@@ -347,7 +336,6 @@ impl WorkspaceView {
         let Some(chat) = self.last_slice.active_chat.clone() else {
             return;
         };
-
         if self
             .chat_states
             .get(&chat.chat_id)
@@ -358,18 +346,15 @@ impl WorkspaceView {
 
         let (bridge, provider) = {
             let store = self.store.read(cx);
-
             let provider = store
                 .provider_by_id(&chat.provider_id)
                 .or_else(|| store.default_provider())
                 .cloned();
-
             (store.runtime().clone(), provider)
         };
 
         let Some(provider) = provider else {
             self.overlays.toast_err("No provider configured", None, cx);
-
             return;
         };
 
@@ -383,7 +368,6 @@ impl WorkspaceView {
         }
 
         self.chat_state_mut(&chat.chat_id).reconnecting_auth = true;
-
         self.sync_composer_for_active_chat(cx);
 
         let has_retry_prompt = self
@@ -396,7 +380,6 @@ impl WorkspaceView {
         let target_chat_id = chat.chat_id.clone();
         let target_workspace_id = chat.workspace_id.clone();
         let target_provider = provider.clone();
-
         self.store.update(cx, |store, _| {
             store.ensure_chat_persisted(&target_chat_id);
         });
@@ -422,7 +405,6 @@ impl WorkspaceView {
                                 .and_then(|override_info| override_info.retry_prompt);
 
                             this.prune_chat_state_if_empty(&target_chat_id);
-
                             this.store.update(cx, |store, cx| {
                                 store.update_chat_phase(&target_chat_id, ChatPhase::Ready, cx);
                             });
@@ -460,9 +442,7 @@ impl WorkspaceView {
                                 if this.active_chat_id.as_ref() == Some(&target_chat_id) {
                                     this.sync_composer_for_active_chat(cx);
                                 }
-
                                 let msg = tr!(cx, "auth_required.reconnected_toast");
-
                                 this.overlays.toast_ok(msg, None, cx);
                             }
                         }
@@ -492,7 +472,6 @@ impl WorkspaceView {
                                 }
 
                                 this.prune_chat_state_if_empty(&target_chat_id);
-
                                 this.store.update(cx, |store, cx| {
                                     store.update_chat_phase(&target_chat_id, ChatPhase::Error, cx);
                                 });
@@ -504,7 +483,6 @@ impl WorkspaceView {
 
                             if !err.is_auth_required {
                                 let msg = tr!(cx, "auth_required.reconnect_failed");
-
                                 this.overlays.toast_err(
                                     msg,
                                     Some(SharedString::from(err.message)),
@@ -568,7 +546,6 @@ impl WorkspaceView {
                     if let Some((pane_weak, optimistic_id)) = optimistic_entry
                         && let Ok(is_empty) = pane_weak.update(async_cx, |pane, cx| {
                             pane.rollback_optimistic_user_message(&optimistic_id, cx);
-
                             pane.items().is_empty() && pane.latest_activity_at_ms().is_none()
                         })
                     {
@@ -606,7 +583,6 @@ impl WorkspaceView {
                             if rolled_back_to_empty {
                                 store.clear_chat_last_activity(&chat_id_for_err, cx);
                             }
-
                             store.update_chat_phase(&chat_id_for_err, ChatPhase::Error, cx);
                         });
 
@@ -636,7 +612,6 @@ impl WorkspaceView {
             }
 
             let chat_id = pending.chat_id.clone();
-
             self.store.update(cx, |store, cx| {
                 store.update_chat_phase(&chat_id, ChatPhase::Idle, cx);
             });
@@ -654,7 +629,6 @@ impl WorkspaceView {
                 };
 
                 let activity = derive_chat_activity(&slots, latest_preview, changed_files);
-
                 self.store.update(cx, |store, cx| {
                     store.sync_chat_activity(&pending.chat_id, activity, cx);
                 });
@@ -730,7 +704,6 @@ impl WorkspaceView {
                     }
 
                     this.prune_chat_state_if_empty(&task_chat_id);
-
                     this.store.update(cx, |store, cx| {
                         store.refresh_repo_script_trusts(cx);
                     });
@@ -765,7 +738,6 @@ impl WorkspaceView {
                     );
                 });
             });
-
             self.chat_state_mut(&chat_id).pending_trust_approval = Some(fg_task);
 
             return;

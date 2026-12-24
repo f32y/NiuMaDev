@@ -177,7 +177,6 @@ pub fn render_tool_html_render_card(
                     })
                     .on_click(move |_event: &ClickEvent, window, cx| {
                         cx.stop_propagation();
-
                         copy_cb(raw_html.clone(), window, cx);
                     })
                     .child(
@@ -321,7 +320,6 @@ pub fn render_tool_html_render_card(
     if is_open {
         let fallback_height =
             cached_height.unwrap_or_else(|| clamp_html_render_height(render.height)) as f32;
-
         let retry_source = HtmlFrameSource::ToolRender(render.clone());
 
         card = card.child(render_html_preview_body(

@@ -64,7 +64,6 @@ impl AssetSource for AppAssets {
         if path == APP_ICON_ASSET_PATH {
             return Ok(Some(Cow::Borrowed(APP_ICON_ASSET_BYTES)));
         }
-
         if let Some(bytes) = UiAssets.load(path)? {
             return Ok(Some(bytes));
         }
@@ -74,13 +73,10 @@ impl AssetSource for AppAssets {
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut results = UiAssets.list(path)?;
-
         if APP_ICON_ASSET_PATH.starts_with(path) {
             results.push(SharedString::from(APP_ICON_ASSET_PATH));
         }
-
         results.extend(ProviderAssets.list(path)?);
-
         Ok(results)
     }
 }
@@ -143,7 +139,6 @@ fn run_inline_mcp_stdio_bridge(endpoint_url: String, bearer_token: String) -> Ex
         Ok(rt) => rt,
         Err(error) => {
             eprintln!("NiuMaDev MCP stdio bridge: failed to build Tokio runtime: {error}");
-
             return ExitCode::FAILURE;
         }
     };
@@ -152,7 +147,6 @@ fn run_inline_mcp_stdio_bridge(endpoint_url: String, bearer_token: String) -> Ex
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("NiuMaDev MCP stdio bridge: {error}");
-
             ExitCode::FAILURE
         }
     }
@@ -178,10 +172,8 @@ fn run_application(started_at: Instant, data_dir: PathBuf) {
             cx.spawn(async move |cx| {
                 if let Err(err) = task.await {
                     error!(?err, "failed to reopen main window");
-
                     return;
                 }
-
                 cx.update(|cx| cx.activate(true));
             })
             .detach();
@@ -207,7 +199,6 @@ fn run_application(started_at: Instant, data_dir: PathBuf) {
         app_state::sync_ui_labels(cx);
         menus::register_app_actions(cx);
         shortcuts::apply_keybindings(&BTreeMap::new(), cx);
-
         let html_temp_dir = data_dir.join("Temp");
 
         // Stores lightweight host configuration only; never loads WebKit/WebView2 at startup.
@@ -227,15 +218,12 @@ fn run_application(started_at: Instant, data_dir: PathBuf) {
         .detach();
 
         cx.set_smooth_wheel_scrolling(true);
-
         let task = open_main_window(started_at, cx);
 
         cx.spawn(async move |cx| {
             if let Err(err) = task.await {
                 error!(?err, "failed to open main window");
-
                 cx.update(|cx| cx.quit());
-
                 return;
             }
 

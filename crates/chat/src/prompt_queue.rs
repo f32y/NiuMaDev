@@ -53,7 +53,6 @@ impl PromptQueue {
             created_at_ms,
             editing: None,
         };
-
         self.enqueue_item(item.clone())?;
 
         Ok(item)
@@ -87,7 +86,6 @@ impl PromptQueue {
         if self.paused_reason.is_some() {
             return None;
         }
-
         if self
             .items
             .front()
@@ -107,13 +105,10 @@ impl PromptQueue {
 
     pub fn remove(&mut self, id: &str) -> bool {
         let before = self.items.len();
-
         self.items.retain(|item| item.id != id);
-
         if self.items.is_empty() {
             self.paused_reason = None;
         }
-
         self.items.len() != before
     }
 
@@ -122,7 +117,6 @@ impl PromptQueue {
             .items
             .iter()
             .position(|item| item.id == id && item.editing != Some(true))?;
-
         let item = self.items.remove(pos)?;
 
         if self.items.is_empty() {
@@ -168,7 +162,6 @@ impl PromptQueue {
         if delta == 0 {
             return false;
         }
-
         let Some(from) = self.items.iter().position(|item| item.id == id) else {
             return false;
         };
@@ -184,7 +177,6 @@ impl PromptQueue {
         if from == to {
             return false;
         }
-
         let Some(item) = self.items.remove(from) else {
             return false;
         };
@@ -198,7 +190,6 @@ impl PromptQueue {
         for item in &mut self.items {
             if item.id == id {
                 item.editing = Some(editing);
-
                 return true;
             }
         }
@@ -218,7 +209,6 @@ impl PromptQueue {
 
     pub fn clear(&mut self) {
         self.items.clear();
-
         self.paused_reason = None;
     }
 }
@@ -233,15 +223,12 @@ mod tests {
     #[test]
     fn prompt_queue_take_move_update_and_clear_pause_on_last_remove() {
         let mut queue = PromptQueue::new();
-
         queue
             .enqueue("a".to_string(), "first".to_string(), Vec::new(), None, 1)
             .expect("enqueue a");
-
         queue
             .enqueue("b".to_string(), "second".to_string(), Vec::new(), None, 2)
             .expect("enqueue b");
-
         queue
             .enqueue("c".to_string(), "third".to_string(), Vec::new(), None, 3)
             .expect("enqueue c");
@@ -251,9 +238,7 @@ mod tests {
         assert!(!queue.move_item("missing", -1));
         assert!(queue.move_item("c", -1));
         assert!(queue.move_item("c", -1));
-
         let ids: Vec<String> = queue.snapshot().into_iter().map(|i| i.id).collect();
-
         assert_eq!(ids, vec!["c", "a", "b"]);
 
         assert!(queue.set_editing("c", true));
@@ -280,25 +265,18 @@ mod tests {
             Some(refs.clone()),
         ));
         assert!(!queue.is_editing("c"));
-
         let front = queue.snapshot().into_iter().next().expect("front item");
-
         assert_eq!(front.text, "third edited");
         assert_eq!(front.attachments, vec![blob]);
         assert_eq!(front.references, Some(refs));
         assert_eq!(front.editing, Some(false));
 
         queue.pause(QueuePauseReason::Manual);
-
         assert_eq!(queue.paused_reason(), Some(QueuePauseReason::Manual));
         assert!(queue.pop_next().is_none());
-
         let taken = queue.take("a").expect("take a while paused");
-
         assert_eq!(taken.id, "a");
-
         queue.push_front(taken);
-
         assert_eq!(queue.snapshot()[0].id, "a");
 
         assert!(queue.remove("a"));

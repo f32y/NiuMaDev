@@ -25,7 +25,6 @@ fn main() {
         .and_then(|build_dir| build_dir.parent())
     else {
         println!("cargo:warning=could not derive target profile dir from OUT_DIR");
-
         return;
     };
 
@@ -34,7 +33,6 @@ fn main() {
 
     for name in ["conpty.dll", "OpenConsole.exe"] {
         let from = src_dir.join(name);
-
         println!("cargo:rerun-if-changed={}", from.display());
 
         for dir in [profile_dir, out_dir.as_path()] {

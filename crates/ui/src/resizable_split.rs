@@ -86,21 +86,17 @@ impl ResizableSplit {
         default_size: f32,
     ) -> Self {
         let mut split = Self::horizontal(id, current_size, min_size, max_size, default_size);
-
         split.axis = SplitAxis::Vertical;
-
         split
     }
 
     pub fn axis(mut self, axis: SplitAxis) -> Self {
         self.axis = axis;
-
         self
     }
 
     pub fn direction(mut self, direction: SplitDirection) -> Self {
         self.direction = direction;
-
         self
     }
 
@@ -110,19 +106,16 @@ impl ResizableSplit {
 
     pub fn with_thickness(mut self, thickness: Pixels) -> Self {
         self.thickness = px(f32::from(thickness).max(0.0));
-
         self
     }
 
     pub fn on_resize(mut self, handler: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
         self.on_resize = Some(Rc::new(handler));
-
         self
     }
 
     pub fn on_resize_end(mut self, handler: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
         self.on_resize_end = Some(Rc::new(handler));
-
         self
     }
 }
@@ -130,7 +123,6 @@ impl ResizableSplit {
 impl Disableable for ResizableSplit {
     fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
-
         self
     }
 }
@@ -203,14 +195,12 @@ impl RenderOnce for ResizableSplit {
                         drag_down.update(cx, |state, cx| {
                             state.dragging = false;
                             state.last_size = default_size;
-
                             cx.notify();
                         });
 
                         if let Some(handler) = &resize_down {
                             handler(default_size, window, cx);
                         }
-
                         if let Some(handler) = &resize_end_down {
                             handler(default_size, window, cx);
                         }
@@ -225,7 +215,6 @@ impl RenderOnce for ResizableSplit {
                         state.start_coord = start_coord;
                         state.start_size = current_size;
                         state.last_size = current_size;
-
                         cx.notify();
                     });
                 });
@@ -240,11 +229,9 @@ impl RenderOnce for ResizableSplit {
 
                     let (start_coord, start_size, last_size) = {
                         let state = drag_move.read(cx);
-
                         if !state.dragging {
                             return;
                         }
-
                         (state.start_coord, state.start_size, state.last_size)
                     };
 
@@ -263,7 +250,6 @@ impl RenderOnce for ResizableSplit {
                         drag_move.update(cx, |state, _| {
                             state.last_size = next;
                         });
-
                         if let Some(handler) = &resize_move {
                             handler(next, window, cx);
                         }
@@ -280,7 +266,6 @@ impl RenderOnce for ResizableSplit {
 
                     let (was_dragging, final_size) = {
                         let state = drag_up.read(cx);
-
                         (state.dragging, state.last_size)
                     };
 
@@ -290,7 +275,6 @@ impl RenderOnce for ResizableSplit {
 
                     drag_up.update(cx, |state, cx| {
                         state.dragging = false;
-
                         cx.notify();
                     });
 
@@ -302,9 +286,7 @@ impl RenderOnce for ResizableSplit {
         );
 
         let group_name = self.id.clone();
-
         let mut hairline = div().rounded(px(1.0));
-
         hairline = match axis {
             SplitAxis::Horizontal => hairline.w(px(1.5)).h_full(),
             SplitAxis::Vertical => hairline.h(px(1.5)).w_full(),

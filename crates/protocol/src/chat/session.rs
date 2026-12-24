@@ -122,19 +122,16 @@ impl ConfigSelectOption {
 
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
-
         self
     }
 
     pub fn with_optional_description(mut self, description: Option<String>) -> Self {
         self.description = description;
-
         self
     }
 
     pub fn with_elevated_permission(mut self, elevated: bool) -> Self {
         self.is_elevated_permission = elevated;
-
         self
     }
 }
@@ -158,13 +155,11 @@ impl ChatConfigOptionCategory {
         {
             return Self::Mode;
         }
-
         if id.eq_ignore_ascii_case("model")
             || category.is_some_and(|cat| cat.eq_ignore_ascii_case("model"))
         {
             return Self::Model;
         }
-
         if is_thought_level_option_id(id)
             || category.is_some_and(|cat| cat.eq_ignore_ascii_case("thought_level"))
         {
@@ -252,7 +247,6 @@ impl ChatConfigOption {
 /// ACP, Claude, Codex, and DeepSeek Harness adapters.
 pub fn is_thought_level_option_id(id: &str) -> bool {
     let trimmed = id.trim();
-
     trimmed.eq_ignore_ascii_case("thought_level")
         || trimmed.eq_ignore_ascii_case("reasoning_effort")
         || trimmed.eq_ignore_ascii_case("effort")
@@ -318,11 +312,9 @@ pub fn settle_turn_plan_steps<'a>(
         .iter()
         .map(|step| {
             let mut next = step.clone();
-
             if next.status == PlanStepStatus::InProgress {
                 next.status = PlanStepStatus::Completed;
             }
-
             next
         })
         .collect();
@@ -378,7 +370,6 @@ impl SlashCommand {
 
     pub fn with_argument_hint(mut self, argument_hint: Option<String>) -> Self {
         self.argument_hint = argument_hint;
-
         self
     }
 }
@@ -460,13 +451,11 @@ impl ContextUsage {
 
     pub fn used_ratio(self) -> Option<f32> {
         let max_tokens = self.max_tokens()?;
-
         Some((self.used_tokens as f32 / max_tokens as f32).clamp(0.0, 1.0))
     }
 
     pub fn used_percent(self) -> Option<u32> {
         let ratio = self.used_ratio()?;
-
         Some((ratio * 100.0).round() as u32)
     }
 }

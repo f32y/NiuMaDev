@@ -29,7 +29,6 @@ pub(crate) fn extract_xml_tag<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let close = format!("</{tag}>");
     let start = text.find(&open)? + open.len();
     let end = text[start..].find(&close)?;
-
     Some(&text[start..start + end])
 }
 
@@ -112,7 +111,6 @@ pub(crate) fn parse_mcp_elicitation_request(obj: &Map<String, Value>) -> ParsedM
         else {
             return ParsedMcpElicitation::Unsupported;
         };
-
         let Some(display_host) = validate_http_url_host(url) else {
             return ParsedMcpElicitation::Unsupported;
         };
@@ -180,7 +178,6 @@ pub(crate) fn validate_http_url_host(url: &str) -> Option<String> {
     let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))?;
-
     let authority = rest.split('/').next().unwrap_or("");
     let host_port = authority.rsplit('@').next().unwrap_or("");
 
@@ -238,7 +235,6 @@ pub(crate) fn parse_json_schema_form_fields(schema: &Value) -> Vec<QuestionField
                     .and_then(Value::as_object)
                     .map(extract_schema_choices)
                     .unwrap_or_default();
-
                 (QuestionFieldType::MultiSelect, choices)
             }
             _ => {
@@ -263,12 +259,10 @@ pub(crate) fn parse_json_schema_form_fields(schema: &Value) -> Vec<QuestionField
             .get("minLength")
             .and_then(Value::as_u64)
             .and_then(|val| u32::try_from(val).ok());
-
         let min_items = obj
             .get("minItems")
             .and_then(Value::as_u64)
             .and_then(|val| u32::try_from(val).ok());
-
         let max_items = obj
             .get("maxItems")
             .and_then(Value::as_u64)
@@ -306,7 +300,6 @@ fn extract_schema_choices(obj: &Map<String, Value>) -> Vec<QuestionOption> {
             let Some(item_obj) = item.as_object() else {
                 continue;
             };
-
             let Some(const_val) = item_obj.get("const").and_then(Value::as_str) else {
                 continue;
             };
@@ -344,7 +337,6 @@ fn extract_schema_choices(obj: &Map<String, Value>) -> Vec<QuestionOption> {
         .enumerate()
         .filter_map(|(index, val)| {
             let id = val.as_str()?;
-
             let label = labels
                 .and_then(|arr| arr.get(index))
                 .and_then(Value::as_str)
@@ -417,13 +409,10 @@ mod tests {
                 }
             }
         });
-
         let fields = parse_json_schema_form_fields(&schema);
-
         assert_eq!(fields.len(), 3);
 
         let env_field = fields.iter().find(|f| f.id == "env").expect("env field");
-
         assert_eq!(env_field.input_type, QuestionFieldType::SingleSelect);
         assert!(env_field.required);
         assert_eq!(env_field.default_value.as_deref(), Some("staging"));
@@ -431,12 +420,9 @@ mod tests {
         assert_eq!(env_field.options[0].label, "Production");
 
         let confirm = fields.iter().find(|f| f.id == "confirm").expect("confirm");
-
         assert_eq!(confirm.input_type, QuestionFieldType::Boolean);
         assert!(confirm.required);
-
         let tags = fields.iter().find(|f| f.id == "tags").expect("tags");
-
         assert_eq!(tags.input_type, QuestionFieldType::MultiSelect);
         assert_eq!(tags.min_items, Some(1));
         assert_eq!(tags.max_items, Some(2));

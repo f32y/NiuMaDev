@@ -34,11 +34,9 @@ pub fn enumerate_lan_addresses(port: u16) -> Vec<String> {
         if iface.is_loopback() || is_ignored_interface(&iface.name) {
             continue;
         }
-
         let IpAddr::V4(ip) = iface.ip() else {
             continue;
         };
-
         if ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || is_fake_ip_tun(ip) {
             continue;
         }
@@ -78,7 +76,6 @@ fn is_ignored_interface(name: &str) -> bool {
 /// Excludes `198.18.0.0/15` commonly reserved by fake-IP proxy TUN interfaces.
 fn is_fake_ip_tun(ip: Ipv4Addr) -> bool {
     let [a, b, _, _] = ip.octets();
-
     a == 198 && (b == 18 || b == 19)
 }
 
@@ -118,9 +115,7 @@ impl LanWebSocketServer {
     ) -> Result<Self, RemoteTransportError> {
         let listener = TcpListener::bind(bind_addr).await?;
         let bound_addr = listener.local_addr()?;
-
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-
         let handshake_slots = Arc::new(Semaphore::new(MAX_UNAUTHENTICATED_HANDSHAKES));
 
         let task = tokio::spawn(async move {
@@ -139,14 +134,12 @@ impl LanWebSocketServer {
                             Ok(pair) => pair,
                             Err(err) => {
                                 warn!(error = %err, "LAN TCP accept failed");
-
                                 continue;
                             }
                         };
 
                         let Ok(permit) = Arc::clone(&handshake_slots).try_acquire_owned() else {
                             debug!(%peer_addr, "dropped LAN socket: unauthenticated cap reached");
-
                             continue;
                         };
 
@@ -154,7 +147,6 @@ impl LanWebSocketServer {
 
                         tokio::spawn(async move {
                             let _ = tcp.set_nodelay(true);
-
                             let ws_config = WebSocketConfig::default()
                                 .max_message_size(Some(MAX_WS_FRAME_BYTES))
                                 .max_frame_size(Some(MAX_WS_FRAME_BYTES));
@@ -166,9 +158,7 @@ impl LanWebSocketServer {
                                     |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
                                         if req.uri().path() != WS_PATH_V3 {
                                             let mut err = ErrorResponse::new(Some("not found".into()));
-
                                             *err.status_mut() = StatusCode::NOT_FOUND;
-
                                             return Err(err);
                                         }
 
@@ -216,7 +206,6 @@ impl LanWebSocketServer {
     /// Stops the accept loop and waits for the underlying `TcpListener` to be dropped.
     pub async fn shutdown(mut self) {
         self.stop();
-
         if let Some(task) = self.task.take() {
             let _ = task.await;
         }
@@ -226,7 +215,6 @@ impl LanWebSocketServer {
 impl Drop for LanWebSocketServer {
     fn drop(&mut self) {
         self.stop();
-
         if let Some(task) = self.task.take() {
             task.abort();
         }

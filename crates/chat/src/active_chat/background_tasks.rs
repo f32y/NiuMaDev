@@ -72,10 +72,8 @@ pub(super) fn rebind_background_task(
                 core.publisher.items().get(index).cloned()
             {
                 let mut rebound = *existing;
-
                 rebound.id = TranscriptItemId::from(format!("bgtask-{}", to_task_id.as_str()));
                 rebound.task_id = to_task_id.clone();
-
                 core.publisher
                     .replace_item(index, TranscriptItem::BackgroundTask(Box::new(rebound)));
             }
@@ -90,14 +88,11 @@ pub(super) fn rebind_background_task(
                 core.publisher.items().get(index).cloned()
             {
                 let mut rebound = *existing;
-
                 rebound.id = TranscriptItemId::from(format!(
                     "{BACKGROUND_TASK_SETTLED_ID_PREFIX}{}",
                     to_task_id.as_str()
                 ));
-
                 rebound.task_id = to_task_id.clone();
-
                 core.publisher
                     .replace_item(index, TranscriptItem::BackgroundTask(Box::new(rebound)));
             }
@@ -111,7 +106,6 @@ pub(super) fn rebind_background_task(
         .values()
         .filter_map(|slot| slot.task.clone())
         .collect();
-
     core.publisher
         .replace_slot(ViewSlotPatch::BackgroundTasks(list));
 }
@@ -159,9 +153,7 @@ pub(super) fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, 
 
     let (start_index_opt, settled_index_opt) = {
         let slot = core.background_tasks.entry(task_id.clone()).or_default();
-
         slot.task = Some(task.clone());
-
         (slot.start_index, slot.settled_index)
     };
 
@@ -174,7 +166,6 @@ pub(super) fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, 
         };
 
         let start_item = build_background_task_item(&task, start_id, orig_turn, orig_created);
-
         core.publisher.replace_item(
             start_index,
             TranscriptItem::BackgroundTask(Box::new(start_item)),
@@ -188,7 +179,6 @@ pub(super) fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, 
                     "{BACKGROUND_TASK_SETTLED_ID_PREFIX}{}",
                     task_id.as_str()
                 ));
-
                 let settled_item = build_background_task_item(&task, settled_id, current_turn, now);
 
                 if let Some(settled_index) = settled_index_opt {
@@ -200,7 +190,6 @@ pub(super) fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, 
                     let settled_index = core
                         .publisher
                         .push_item(TranscriptItem::BackgroundTask(Box::new(settled_item)));
-
                     if let Some(slot) = core.background_tasks.get_mut(&task_id) {
                         slot.settled_index = Some(settled_index);
                     }
@@ -209,7 +198,6 @@ pub(super) fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, 
         }
     } else {
         let item = build_background_task_item(&task, start_id, current_turn, now);
-
         let index = core
             .publisher
             .push_item(TranscriptItem::BackgroundTask(Box::new(item)));
@@ -224,7 +212,6 @@ pub(super) fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, 
         .values()
         .filter_map(|slot| slot.task.clone())
         .collect();
-
     core.publisher
         .replace_slot(ViewSlotPatch::BackgroundTasks(list));
 }
@@ -252,7 +239,6 @@ pub(super) fn upsert_artifact(core: &mut ChatCore, data: ArtifactUpsertData, now
         let index = core
             .publisher
             .push_item(TranscriptItem::Artifact(Box::new(item.clone())));
-
         core.artifact_indices.insert(artifact_id, index);
     }
 
@@ -309,9 +295,7 @@ pub(super) fn settle_pending_artifact_reviews(core: &mut ChatCore, target_status
                 if artifact.status == ArtifactStatus::AwaitingReview =>
             {
                 let mut updated = (**artifact).clone();
-
                 updated.status = target_status;
-
                 Some((index, updated))
             }
             _ => None,
@@ -327,9 +311,7 @@ pub(super) fn settle_pending_artifact_reviews(core: &mut ChatCore, target_status
         && latest.status == ArtifactStatus::AwaitingReview
     {
         let mut updated = latest;
-
         updated.status = target_status;
-
         core.publisher
             .replace_slot(ViewSlotPatch::LatestPlanArtifact(Some(updated)));
     }

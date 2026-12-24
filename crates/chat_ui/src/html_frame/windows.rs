@@ -193,7 +193,6 @@ impl PlatformWebViewBackend for WindowsWebViewBackend {
 
         if let Err(err) = start_result {
             schedule_user_data_cleanup(background_executor, user_data_dir);
-
             return PendingCreate::Ready(Err(WebViewCreateError::Failed(SharedString::from(
                 format!("Failed to start WebView2 runtime: {err}"),
             ))));
@@ -280,7 +279,6 @@ impl PlatformWebViewRuntime for WindowsWebViewRuntime {
 
     fn shutdown(&mut self) {
         self.environment = None;
-
         if let Some(dir) = self.user_data_dir.take() {
             schedule_user_data_cleanup(self.background_executor.clone(), dir);
         }
@@ -422,7 +420,6 @@ impl WindowsNativeViewHost for WebView2Host {
         if self.state.closed.get() {
             return;
         }
-
         let Some(kind) = win32_mouse_event_kind(msg) else {
             return;
         };
@@ -520,7 +517,6 @@ impl PlatformPendingWebViewInstance for WindowsPendingWebViewInstance {
             Ok(nv) => nv,
             Err(err) => {
                 self.cancel();
-
                 return Err(WebViewCreateError::Failed(SharedString::from(
                     err.to_string(),
                 )));
@@ -528,7 +524,6 @@ impl PlatformPendingWebViewInstance for WindowsPendingWebViewInstance {
         };
 
         native_view.set_background(self.background, cx);
-
         let url_hstring = HSTRING::from(self.initial_url.as_str());
 
         // SAFETY: Navigate after `NativeView::new_windows` attaches the DirectComposition visual
@@ -568,7 +563,6 @@ impl PlatformWebViewInstance for WindowsWebViewInstance {
         if let Some(native_view) = &self.native_view {
             native_view.set_background(color, cx);
         }
-
         if self.host_state.closed.get() {
             return;
         }
@@ -640,7 +634,6 @@ impl PlatformWebViewInstance for WindowsWebViewInstance {
                         let script = format!(
                             "try{{history.replaceState(null,'',{url_json});}}catch(_){{}}location.reload();"
                         );
-
                         let script_hstring = HSTRING::from(script.as_str());
 
                         let _ = webview.ExecuteScript(&script_hstring, None);
@@ -659,9 +652,7 @@ impl PlatformWebViewInstance for WindowsWebViewInstance {
 
     fn destroy(&mut self) {
         let webview = self.webview.take();
-
         teardown_webview2_resources(webview.as_ref(), &self.host_state, &mut self.tokens);
-
         self.native_view = None;
     }
 }
@@ -689,15 +680,12 @@ fn teardown_webview2_resources(
             if let Some(token) = tokens.web_resource_requested.take() {
                 let _ = webview.remove_WebResourceRequested(token);
             }
-
             if let Some(token) = tokens.navigation_starting.take() {
                 let _ = webview.remove_NavigationStarting(token);
             }
-
             if let Some(token) = tokens.new_window_requested.take() {
                 let _ = webview.remove_NewWindowRequested(token);
             }
-
             if let Some(token) = tokens.web_message_received.take() {
                 let _ = webview.remove_WebMessageReceived(token);
             }
@@ -706,11 +694,9 @@ fn teardown_webview2_resources(
         if let Some(token) = tokens.cursor_changed.take() {
             let _ = host_state.composition.remove_CursorChanged(token);
         }
-
         if let Some(token) = tokens.got_focus.take() {
             let _ = host_state.controller.remove_GotFocus(token);
         }
-
         if let Some(token) = tokens.accelerator_key_pressed.take() {
             let _ = host_state.controller.remove_AcceleratorKeyPressed(token);
         }
@@ -730,7 +716,6 @@ fn configure_composition_controller(
             "Failed to query ICoreWebView2Controller: {err}"
         )))
     })?;
-
     let controller2: Option<ICoreWebView2Controller2> = controller.cast().ok();
     let controller3: Option<ICoreWebView2Controller3> = controller.cast().ok();
     let controller4: Option<ICoreWebView2Controller4> = controller.cast().ok();
@@ -760,12 +745,10 @@ fn configure_composition_controller(
         if let Some(c2) = &controller2 {
             let _ = c2.SetDefaultBackgroundColor(rgba_bytes_to_webview2_color(initial_bg_rgba));
         }
-
         if let Some(c3) = &controller3 {
             let _ = c3.SetBoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS);
             let _ = c3.SetShouldDetectMonitorScaleChanges(false);
         }
-
         if let Some(c4) = &controller4 {
             let _ = c4.SetAllowExternalDrop(false);
         }
@@ -808,14 +791,12 @@ fn configure_composition_controller(
         if let Some(args) = args {
             serve_custom_scheme_request(&env_for_resources, &docs, &args);
         }
-
         Ok(())
     }));
 
     unsafe {
         let _ = webview
             .AddWebResourceRequestedFilter(&scheme_filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
-
         let mut token = 0i64;
 
         if webview
@@ -842,7 +823,6 @@ fn configure_composition_controller(
                     if is_initial {
                         pending_flag.set(false);
                     }
-
                     true
                 } else {
                     false
@@ -971,7 +951,6 @@ fn configure_composition_controller(
 
     unsafe {
         let mut token = 0i64;
-
         if controller.add_GotFocus(&focus_handler, &mut token).is_ok() {
             tokens.got_focus = Some(token);
         }
@@ -984,7 +963,6 @@ fn configure_composition_controller(
         if state_for_keys.closed.get() {
             return Ok(());
         }
-
         let Some(args) = args else {
             return Ok(());
         };
@@ -1072,7 +1050,6 @@ fn serve_custom_scheme_request(
             if index > 0 {
                 buf.push_str("\r\n");
             }
-
             buf.push_str(key);
             buf.push_str(": ");
             buf.push_str(value);
@@ -1084,7 +1061,6 @@ fn serve_custom_scheme_request(
     };
 
     let stream = unsafe { SHCreateMemStream(Some(resolved.body.as_bytes())) };
-
     let reason_hstring = HSTRING::from(resolved.reason);
     let headers_hstring = HSTRING::from(headers_text.as_str());
 
@@ -1157,15 +1133,12 @@ fn has_valid_webview2_version(root: HKEY, subkey: PCWSTR) -> bool {
     }
 
     let unit_len = (byte_len as usize / mem::size_of::<u16>()).min(buf.len());
-
     let nul_pos = buf[..unit_len]
         .iter()
         .position(|&unit| unit == 0)
         .unwrap_or(unit_len);
-
     let version = String::from_utf16_lossy(&buf[..nul_pos]);
     let trimmed = version.trim();
-
     !trimmed.is_empty() && trimmed != "0.0.0.0"
 }
 
@@ -1225,27 +1198,21 @@ fn win32_virtual_keys(wparam: usize) -> COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS {
     if (wparam & MK_LBUTTON_MASK) != 0 {
         keys |= COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_LEFT_BUTTON;
     }
-
     if (wparam & MK_RBUTTON_MASK) != 0 {
         keys |= COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_RIGHT_BUTTON;
     }
-
     if (wparam & MK_SHIFT_MASK) != 0 {
         keys |= COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_SHIFT;
     }
-
     if (wparam & MK_CONTROL_MASK) != 0 {
         keys |= COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_CONTROL;
     }
-
     if (wparam & MK_MBUTTON_MASK) != 0 {
         keys |= COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_MIDDLE_BUTTON;
     }
-
     if (wparam & MK_XBUTTON1_MASK) != 0 {
         keys |= COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_X_BUTTON1;
     }
-
     if (wparam & MK_XBUTTON2_MASK) != 0 {
         keys |= COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_X_BUTTON2;
     }
@@ -1278,11 +1245,9 @@ fn schedule_user_data_cleanup(background_executor: BackgroundExecutor, dir: Path
                 if !dir.exists() {
                     return;
                 }
-
                 if fs::remove_dir_all(&dir).is_ok() {
                     return;
                 }
-
                 if attempt < 4 {
                     timer_executor.timer(Duration::from_secs(1)).await;
                 }
@@ -1300,7 +1265,6 @@ mod tests {
     #[test]
     fn converts_hsla_to_opaque_webview2_color() {
         let color = rgba_bytes_to_webview2_color(rgba_bytes(Rgba::from(Hsla::from(rgb(0x123456)))));
-
         assert_eq!(color.A, 255);
         assert_eq!(color.R, 0x12);
         assert_eq!(color.G, 0x34);
@@ -1318,7 +1282,6 @@ mod tests {
             Some(COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE)
         );
         assert_eq!(win32_mouse_event_kind(0), None);
-
         let keys = win32_virtual_keys(MK_LBUTTON_MASK | MK_CONTROL_MASK | MK_SHIFT_MASK);
 
         assert_eq!(
@@ -1338,15 +1301,11 @@ mod tests {
         use windows_core_062::BOOL;
 
         let raw_options = build_environment_options_struct();
-
         let registrations = unsafe { raw_options.scheme_registrations() };
-
         assert_eq!(registrations.len(), 1);
-
         let registration = registrations[0]
             .as_ref()
             .expect("custom scheme registration present");
-
         let mut scheme_pwstr = PWSTR::null();
         let mut secure = BOOL::from(false);
         let mut has_authority = BOOL::from(false);
@@ -1355,11 +1314,9 @@ mod tests {
             registration
                 .SchemeName(&mut scheme_pwstr)
                 .expect("SchemeName");
-
             registration
                 .TreatAsSecure(&mut secure)
                 .expect("TreatAsSecure");
-
             registration
                 .HasAuthorityComponent(&mut has_authority)
                 .expect("HasAuthorityComponent");
@@ -1368,31 +1325,22 @@ mod tests {
         assert_eq!(take_pwstr(scheme_pwstr), HTML_RENDER_SCHEME);
         assert!(secure.as_bool());
         assert!(has_authority.as_bool());
-
         let options: ICoreWebView2EnvironmentOptions = raw_options.into();
-
         let opts2: ICoreWebView2EnvironmentOptions2 = options
             .cast()
             .expect("cast options to ICoreWebView2EnvironmentOptions2");
-
         let mut exclusive = BOOL::from(false);
-
         unsafe { opts2.ExclusiveUserDataFolderAccess(&mut exclusive) }
             .expect("query ExclusiveUserDataFolderAccess");
-
         assert!(exclusive.as_bool());
 
         let opts3: ICoreWebView2EnvironmentOptions3 = options
             .cast()
             .expect("cast options to ICoreWebView2EnvironmentOptions3");
-
         let mut crash_reporting = BOOL::from(true);
-
         unsafe { opts3.IsCustomCrashReportingEnabled(&mut crash_reporting) }
             .expect("query IsCustomCrashReportingEnabled");
-
         assert!(!crash_reporting.as_bool());
-
         let _: IFixedEnvironmentOptions4 = options
             .cast()
             .expect("cast options to IFixedEnvironmentOptions4");
@@ -1414,10 +1362,8 @@ mod tests {
         );
 
         let configured = Path::new("app-data").join("Temp");
-
         let resolved =
             resolve_user_data_dir(Some(configured.as_path()), 7).expect("configured temp dir");
-
         assert_eq!(
             resolved,
             configured.join(format!("{WEBVIEW2_TEMP_DIR_PREFIX}{}-7", process::id()))

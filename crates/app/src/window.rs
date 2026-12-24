@@ -55,12 +55,10 @@ pub fn resolve_window_bounds(
 
     let width = (saved.width as f32).max(MIN_WINDOW_WIDTH);
     let height = (saved.height as f32).max(MIN_WINDOW_HEIGHT);
-
     let candidate = Bounds::new(
         point(px(saved.x as f32), px(saved.y as f32)),
         size(px(width), px(height)),
     );
-
     let on_screen = displays.is_empty()
         || displays
             .iter()
@@ -85,10 +83,8 @@ fn is_bounds_visible_on_display(candidate: Bounds<Pixels>, display: Bounds<Pixel
 
     let overlap_w = overlap_right - overlap_left;
     let overlap_h = overlap_bottom - overlap_top;
-
     let titlebar_reachable = candidate.top() >= display.top() - px(TITLEBAR_TOP_MARGIN)
         && candidate.top() <= display.bottom() - px(TITLEBAR_BOTTOM_MARGIN);
-
     overlap_w >= px(MIN_VISIBLE_OVERLAP_WIDTH)
         && overlap_h >= px(MIN_VISIBLE_OVERLAP_HEIGHT)
         && titlebar_reachable
@@ -134,7 +130,6 @@ pub fn main_window_options_with_saved_bounds(
         .into_iter()
         .map(|display| display.bounds())
         .collect();
-
     let window_bounds = resolve_window_bounds(saved, &display_bounds, fallback);
 
     WindowOptions {
@@ -166,9 +161,7 @@ pub fn open_main_window(started_at: Instant, cx: &mut App) -> Task<Result<Window
         if global.opening {
             return Err(anyhow!("main window is already opening"));
         }
-
         global.opening = true;
-
         Ok(global.runtime.clone())
     });
 
@@ -186,7 +179,6 @@ pub fn open_main_window(started_at: Instant, cx: &mut App) -> Task<Result<Window
             match bridge.rehydrate_shell_state(cx.background_executor()).await {
                 Ok(hydrated) => {
                     let bounds = hydrated.persisted_app_state.desktop_ui.window_bounds;
-
                     Ok((bridge, hydrated, bounds))
                 }
                 Err(err) => Err(err),
@@ -196,13 +188,11 @@ pub fn open_main_window(started_at: Instant, cx: &mut App) -> Task<Result<Window
                 .background_spawn(async move {
                     AppRuntime::open_default().unwrap_or_else(|_| {
                         let fallback = env::temp_dir().join("niumadev-fallback");
-
                         AppRuntime::open_in_memory(&fallback)
                             .expect("in-memory fallback storage should open")
                     })
                 })
                 .await;
-
             let saved_bounds = bridge.load_saved_window_bounds();
 
             match bridge.hydrate_initial_state() {
@@ -217,7 +207,6 @@ pub fn open_main_window(started_at: Instant, cx: &mut App) -> Task<Result<Window
                 cx.update_global::<GlobalAppRuntime, _>(|global, _cx| {
                     global.opening = false;
                 });
-
                 return Err(err);
             }
         };
@@ -227,12 +216,10 @@ pub fn open_main_window(started_at: Instant, cx: &mut App) -> Task<Result<Window
                 global.runtime = Some(bridge.clone());
                 global.opening = false;
             });
-
             let options = main_window_options_with_saved_bounds(saved_bounds, cx);
 
             cx.open_window(options, move |window, cx| {
                 Theme::init(cx, window.appearance());
-
                 cx.new(|cx| {
                     MainView::new_with_hydrated_bridge(started_at, bridge, hydrated, window, cx)
                 })

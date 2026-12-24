@@ -149,7 +149,6 @@ mod tests {
             0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H',
             b'D', b'R',
         ];
-
         STANDARD.encode(bytes)
     }
 
@@ -160,7 +159,6 @@ mod tests {
         let claude_dir = tmp.path().join("custom-claude");
         let codex_dir = tmp.path().join("custom-codex");
         let ag_dir = tmp.path().join("custom-ag");
-
         fs::create_dir_all(&ws_dir).unwrap();
         fs::create_dir_all(claude_dir.join("projects").join("bucket-a")).unwrap();
         fs::create_dir_all(codex_dir.join("sessions").join("2026")).unwrap();
@@ -175,7 +173,6 @@ mod tests {
         .unwrap();
 
         fs::create_dir_all(ag_dir.join("conversations")).unwrap();
-
         let ws_str = ws_dir.to_string_lossy().to_string();
 
         // 1. Claude JSONL with custom-title, image, thinking, tool_use + tool_result.
@@ -396,11 +393,9 @@ mod tests {
         let workspace = sample_workspace(&ws_dir);
 
         let ws_clone = workspace.clone();
-
         db.write(move |db| db.upsert_workspace(&ws_clone, None))
             .await
             .unwrap();
-
         let p_claude = claude_provider("prov-claude", &claude_dir);
         let p_codex = codex_provider("prov-codex", &codex_dir);
         let p_ag = antigravity_provider("prov-ag");
@@ -412,7 +407,6 @@ mod tests {
             for provider in &providers_seed {
                 db.upsert_provider(provider, now_ms())?;
             }
-
             Ok(())
         })
         .await
@@ -432,7 +426,6 @@ mod tests {
             DEFAULT_MAX_FILES_PER_SOURCE,
         )
         .await;
-
         assert_eq!(candidates.len(), 3, "subagent must be skipped");
         assert!(candidates.iter().all(|c| c.cwd_matches_workspace));
 
@@ -440,7 +433,6 @@ mod tests {
             .iter()
             .find(|c| c.source == ExternalChatSource::Claude)
             .expect("claude candidate");
-
         assert_eq!(claude_cand.title, "Main Inspection");
         assert_eq!(claude_cand.git_branch.as_deref(), Some("main"));
         assert_eq!(claude_cand.model.as_deref(), Some("claude-sonnet-4-5"));
@@ -449,15 +441,12 @@ mod tests {
             .iter()
             .find(|c| c.source == ExternalChatSource::Codex)
             .expect("codex candidate");
-
         assert_eq!(codex_cand.title, "Codex Test Run");
         assert_eq!(codex_cand.git_branch.as_deref(), Some("feat/import"));
-
         let ag_cand = candidates
             .iter()
             .find(|c| c.source == ExternalChatSource::Antigravity)
             .expect("antigravity candidate");
-
         assert_eq!(ag_cand.title, "Refactor parser");
 
         // Preview Claude file.
@@ -468,7 +457,6 @@ mod tests {
             10,
         )
         .expect("preview");
-
         assert_eq!(preview.messages.len(), 2);
         assert_eq!(preview.messages[0].text, "Inspect main.rs");
 
@@ -482,18 +470,15 @@ mod tests {
         )
         .await
         .expect("import claude");
-
         assert!(!outcome.already_existed);
         assert_eq!(record.lifecycle, ChatLifecycle::Closed);
         assert_eq!(outcome.imported_item_count, 4);
 
         let rec_id = record.chat_id.clone();
-
         let stored_page = db
             .read(move |db| db.get_transcript_tail(&rec_id, 50))
             .await
             .unwrap();
-
         assert_eq!(stored_page.items.len(), 4);
 
         match &stored_page.items[0] {
@@ -523,11 +508,9 @@ mod tests {
         )
         .await
         .expect("ag");
-
         assert_eq!(ag_rec.lifecycle, ChatLifecycle::Closed);
 
         let ag_id = ag_rec.chat_id.clone();
-
         let ag_page = db
             .read(move |db| db.get_transcript_tail(&ag_id, 50))
             .await
@@ -548,11 +531,8 @@ mod tests {
 
         // External Sync: initially UpToDate, becomes Modified when external CLI appends to file.
         let initial_sync = inspect_chat_external_sync(&record, now_ms());
-
         assert_eq!(initial_sync.status, ExternalChatSyncState::UpToDate);
-
         let mut appended = fs::read_to_string(&claude_file).unwrap();
-
         appended.push('\n');
 
         appended.push_str(
@@ -565,9 +545,7 @@ mod tests {
         );
 
         fs::write(&claude_file, appended).unwrap();
-
         let modified_sync = inspect_chat_external_sync(&record, now_ms());
-
         assert_eq!(modified_sync.status, ExternalChatSyncState::Modified);
         assert!(modified_sync.size_delta_bytes.unwrap_or(0) > 0);
 
@@ -576,7 +554,6 @@ mod tests {
             .await
             .unwrap()
             .expect("dismiss status");
-
         assert_eq!(dismissed.status, ExternalChatSyncState::UpToDate);
 
         // Deleting imported chat records tombstone and shows was_deleted on next scan.
@@ -610,7 +587,6 @@ mod tests {
             .iter()
             .find(|c| c.external_chat_id == ExternalChatId::from("claude-sess-1"))
             .expect("rescanned claude");
-
         assert!(deleted_cand.was_deleted);
         assert!(!deleted_cand.already_imported);
         assert_eq!(deleted_cand.existing_lifecycle, None);
@@ -625,7 +601,6 @@ mod tests {
         )
         .await
         .expect("reimport");
-
         assert!(!reimported.already_existed);
         assert_eq!(reimported_rec.lifecycle, ChatLifecycle::Closed);
 
@@ -644,10 +619,8 @@ mod tests {
         let tmp = TempDir::new().expect("tempdir");
         let ws_dir = tmp.path().join("repo");
         let claude_dir = tmp.path().join("claude");
-
         fs::create_dir_all(&ws_dir).unwrap();
         fs::create_dir_all(claude_dir.join("projects").join("b")).unwrap();
-
         let file = claude_dir.join("projects").join("b").join("s-dedup.jsonl");
 
         fs::write(
@@ -672,7 +645,6 @@ mod tests {
 
         db.write(move |db| {
             db.upsert_workspace(&ws_seed, None)?;
-
             db.upsert_provider(&prov_seed, now_ms())
         })
         .await
@@ -702,7 +674,6 @@ mod tests {
         )
         .await
         .unwrap();
-
         assert!(!out1.already_existed);
         assert_eq!(first.lifecycle, ChatLifecycle::Closed);
 
@@ -791,16 +762,13 @@ mod tests {
         let ws_dir = tmp.path().join("repo");
         let claude_dir = tmp.path().join("claude");
         let proj = claude_dir.join("projects").join("bucket");
-
         fs::create_dir_all(&ws_dir).unwrap();
         fs::create_dir_all(&proj).unwrap();
-
         let ws_str = ws_dir.to_string_lossy().to_string();
 
         // Build a > 512 KB Claude transcript with massive middle tool_result records
         // plus a tail custom-title and updated model.
         let big_file = proj.join("big-session.jsonl");
-
         let mut lines = Vec::new();
 
         lines.push(
@@ -917,14 +885,12 @@ mod tests {
             DEFAULT_MAX_FILES_PER_SOURCE,
         )
         .await;
-
         assert_eq!(candidates.len(), 13);
 
         let big = candidates
             .iter()
             .find(|c| c.external_chat_id.as_str() == "big-session")
             .expect("big session scanned");
-
         assert_eq!(big.title, "Renamed Large Session");
         assert_eq!(big.model.as_deref(), Some("claude-opus-4-6"));
         assert_eq!(big.git_branch.as_deref(), Some("perf/parallel-scan"));
@@ -935,7 +901,6 @@ mod tests {
             .iter()
             .find(|c| c.external_chat_id.as_str() == "small-0")
             .expect("small session scanned");
-
         assert_eq!(small.message_count, Some(2));
 
         // Preview early-exits cleanly after max_messages = 2 while still picking up tail title.
@@ -946,7 +911,6 @@ mod tests {
             2,
         )
         .expect("preview big session");
-
         assert_eq!(preview.messages.len(), 2);
         assert!(preview.truncated);
         assert_eq!(preview.title, "Renamed Large Session");
@@ -971,7 +935,6 @@ mod tests {
             .join("logs");
 
         let cache_dir = ag_dir.join("cache");
-
         fs::create_dir_all(&ws_dir).unwrap();
         fs::create_dir_all(&main_logs).unwrap();
         fs::create_dir_all(&sub_logs).unwrap();
@@ -1050,9 +1013,9 @@ mod tests {
             .to_string(),
         ]
         .join("\n");
-
         fs::write(main_logs.join("transcript.jsonl"), &main_transcript).unwrap();
         fs::write(main_logs.join("transcript_full.jsonl"), &main_transcript).unwrap();
+
         fs::write(sub_logs.join("transcript.jsonl"), &main_transcript).unwrap();
 
         let db = Database::open_in_memory().unwrap();
@@ -1128,7 +1091,6 @@ mod tests {
             .join("logs");
 
         let convs_dir = desktop_root.join("conversations");
-
         fs::create_dir_all(&ws_dir).unwrap();
         fs::create_dir_all(&brain_logs).unwrap();
         fs::create_dir_all(&sub_logs).unwrap();
@@ -1142,7 +1104,6 @@ mod tests {
                 .replace(':', "%3A")
                 .trim_start_matches('/')
         );
-
         let uris_json = json!([ws_uri]).to_string();
 
         write_antigravity_summaries_db_for_test(
@@ -1201,7 +1162,6 @@ mod tests {
             "content": "<USER_REQUEST>\nDesktop prompt\n</USER_REQUEST>"
         })
         .to_string();
-
         fs::write(brain_logs.join("transcript.jsonl"), &line).unwrap();
         fs::write(sub_logs.join("transcript.jsonl"), &line).unwrap();
         fs::write(convs_dir.join("desk-pb-1.pb"), b"fake-pb-bytes").unwrap();
@@ -1224,14 +1184,12 @@ mod tests {
             DEFAULT_MAX_FILES_PER_SOURCE,
         )
         .await;
-
         assert_eq!(candidates.len(), 2);
 
         let jsonl_cand = candidates
             .iter()
             .find(|c| c.external_chat_id.as_str() == "desk-jsonl-1")
             .expect("desktop jsonl session");
-
         assert_eq!(jsonl_cand.title, "Desktop JSONL Session");
         assert!(jsonl_cand.cwd_matches_workspace);
         assert!(jsonl_cand.file_path.is_some());
@@ -1240,7 +1198,6 @@ mod tests {
             .iter()
             .find(|c| c.external_chat_id.as_str() == "desk-pb-1")
             .expect("desktop pb-backed session");
-
         assert_eq!(pb_cand.title, "Legacy Desktop PB Session");
         assert!(pb_cand.cwd_matches_workspace);
         assert!(pb_cand.file_path.is_none());
@@ -1261,7 +1218,6 @@ mod tests {
 
         fs::create_dir_all(&ws_dir).unwrap();
         fs::create_dir_all(&logs_dir).unwrap();
-
         let ag_file = logs_dir.join("transcript_full.jsonl");
 
         let initial_line = json!({
@@ -1274,7 +1230,6 @@ mod tests {
         .to_string();
 
         fs::write(&ag_file, format!("{initial_line}\n")).unwrap();
-
         let db = Database::open_in_memory().unwrap();
         let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
         let workspace = sample_workspace(&ws_dir);
@@ -1285,7 +1240,6 @@ mod tests {
 
         db.write(move |db| {
             db.upsert_workspace(&ws_seed, None)?;
-
             db.upsert_provider(&prov_seed, now_ms())
         })
         .await
@@ -1305,9 +1259,7 @@ mod tests {
             DEFAULT_MAX_FILES_PER_SOURCE,
         )
         .await;
-
         let ag_cand = candidates.into_iter().next().expect("ag candidate");
-
         let (record, _) = import_external_chat(&db, blobs, workspace, provider, ag_cand)
             .await
             .unwrap();
@@ -1320,15 +1272,11 @@ mod tests {
         );
 
         let padding = "x".repeat(2048);
-
         let appended = format!(
             "{initial_line}\n{{\"step_index\":1,\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"content\":\"{padding}\"}}\n"
         );
-
         fs::write(&ag_file, appended).unwrap();
-
         let suppressed = build_local_activity_sync_status(&record);
-
         assert_eq!(suppressed.status, ExternalChatSyncState::UpToDate);
         assert_eq!(suppressed.size_delta_bytes, Some(0));
 
@@ -1349,7 +1297,6 @@ mod tests {
 
         let check_after_window = now_ms().saturating_add(LOCAL_WRITE_SUPPRESSION_MS + 10_000);
         let synced_status = inspect_chat_external_sync(&updated, check_after_window);
-
         assert_eq!(synced_status.status, ExternalChatSyncState::UpToDate);
         assert_eq!(synced_status.size_delta_bytes, Some(0));
         assert!(

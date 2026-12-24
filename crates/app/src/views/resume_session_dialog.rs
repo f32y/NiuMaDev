@@ -75,7 +75,6 @@ impl ResumeSessionDialog {
                     TextInputEvent::Changed(value) => {
                         this.query = value.to_string();
                         this.selected_index = 0;
-
                         cx.notify();
                     }
                     TextInputEvent::Submit(_) => {
@@ -91,14 +90,12 @@ impl ResumeSessionDialog {
 
         let mut last_catalog_revs = {
             let s = store.read(cx);
-
             (s.chats_catalog_revision(), s.providers_revision())
         };
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
             let revs = {
                 let s = store.read(cx);
-
                 (s.chats_catalog_revision(), s.providers_revision())
             };
 
@@ -110,7 +107,6 @@ impl ResumeSessionDialog {
 
             if this.was_open {
                 this.reload_entries(cx);
-
                 cx.notify();
             }
         });
@@ -172,13 +168,10 @@ impl ResumeSessionDialog {
         let already_loaded_for_target = self.was_open
             && self.workspace_id.as_ref() == Some(&workspace_id)
             && self.source_chat_id == source_chat_id;
-
         self.was_open = true;
         self.workspace_id = Some(workspace_id);
         self.source_chat_id = source_chat_id;
-
         self.query.clear();
-
         self.selected_index = 0;
 
         if !already_loaded_for_target {
@@ -186,23 +179,18 @@ impl ResumeSessionDialog {
         }
 
         reset_and_focus_search_input(&self.search_input, window, cx);
-
         cx.notify();
     }
 
     fn reload_entries(&mut self, cx: &mut Context<Self>) {
         self.reload_gen = self.reload_gen.wrapping_add(1);
-
         let generation = self.reload_gen;
 
         let Some(workspace_id) = self.workspace_id.clone() else {
             self.reload_task = None;
-
             self.entries.clear();
-
             self.entries_rev = self.entries_rev.wrapping_add(1);
             self.filtered_cache = None;
-
             return;
         };
 
@@ -222,7 +210,6 @@ impl ResumeSessionDialog {
                 }
 
                 this.reload_task = None;
-
                 let store = this.store.read(cx);
                 let active_chat_id = store.active_chat_id().cloned();
 
@@ -287,13 +274,10 @@ impl ResumeSessionDialog {
         // Precompute the 4 possible lifecycle status badge strings once per query change.
         let active_lower =
             chat_lifecycle_badge_label(ChatLifecycle::Open, true, cx).to_ascii_lowercase();
-
         let open_lower =
             chat_lifecycle_badge_label(ChatLifecycle::Open, false, cx).to_ascii_lowercase();
-
         let closed_lower =
             chat_lifecycle_badge_label(ChatLifecycle::Closed, false, cx).to_ascii_lowercase();
-
         let archived_lower =
             chat_lifecycle_badge_label(ChatLifecycle::Archived, false, cx).to_ascii_lowercase();
 
@@ -353,14 +337,11 @@ impl ResumeSessionDialog {
         cx: &mut Context<Self>,
     ) {
         let value = query.into();
-
         self.query = value.clone();
         self.selected_index = 0;
-
         self.search_input.update(cx, |input, cx| {
             input.set_text(value, window, cx);
         });
-
         cx.notify();
     }
 
@@ -381,7 +362,6 @@ impl ResumeSessionDialog {
 
     pub(crate) fn activate_selected(&mut self, cx: &mut Context<Self>) {
         let selected_index = self.selected_index;
-
         let entry_idx = self
             .ensure_filtered_indices(cx)
             .get(selected_index)
@@ -392,13 +372,11 @@ impl ResumeSessionDialog {
         };
 
         let target_id = entry.chat_id.clone();
-
         self.activate_chat(&target_id, cx);
     }
 
     fn activate_chat(&self, chat_id: &ChatId, cx: &mut Context<Self>) {
         let replace_chat_id = self.source_chat_id.clone();
-
         let task = self.store.update(cx, |store, cx| {
             store.reopen_chat_from_history_replacing_empty(chat_id, replace_chat_id.as_ref(), cx)
         });
@@ -414,7 +392,6 @@ impl ResumeSessionDialog {
                 }
                 Err(err) => {
                     let title = tr!(cx, "resume.restore_failed");
-
                     this.overlays
                         .toast_err(title, Some(SharedString::from(err.to_string())), cx);
                 }
@@ -427,10 +404,8 @@ impl ResumeSessionDialog {
         let count = self.ensure_filtered_indices(cx).len();
 
         let next = wrap_selection_index(self.selected_index, count, delta);
-
         if next != self.selected_index {
             self.selected_index = next;
-
             cx.notify();
         }
     }
@@ -439,7 +414,6 @@ impl ResumeSessionDialog {
 impl Render for ResumeSessionDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-
         self.ensure_filtered_indices(cx);
 
         let filtered_indices = &self
@@ -451,7 +425,6 @@ impl Render for ResumeSessionDialog {
         let selected_index = self
             .selected_index
             .min(filtered_indices.len().saturating_sub(1));
-
         let overlays_close = self.overlays.clone();
         let hover_bg = theme.bg_control_hover;
         let current_ms = now_ms();
@@ -514,7 +487,6 @@ impl Render for ResumeSessionDialog {
                     .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
                         if *hovered && this.selected_index != index {
                             this.selected_index = index;
-
                             cx.notify();
                         }
                     }))
@@ -569,7 +541,6 @@ impl Render for ResumeSessionDialog {
                             .text_color(theme.fg_muted)
                             .child(relative),
                     );
-
                 list = list.child(row);
             }
         }
@@ -593,7 +564,6 @@ impl Render for ResumeSessionDialog {
                     }
                     "escape" => {
                         cx.stop_propagation();
-
                         this.overlays.update(cx, |overlays, cx| {
                             overlays.dismiss_dialogs(cx);
                         });

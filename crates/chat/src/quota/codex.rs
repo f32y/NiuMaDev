@@ -44,11 +44,9 @@ fn parse_credit_balance(value: Option<&Value>) -> Option<f64> {
 
     if let Some(raw) = val.as_str() {
         let cleaned = raw.trim().replace(',', "");
-
         if cleaned.is_empty() {
             return None;
         }
-
         return cleaned.parse::<f64>().ok().filter(|v| v.is_finite());
     }
 
@@ -91,7 +89,6 @@ pub fn codex_rate_limit_snapshot_to_windows(
         .or_else(|| fallback_plan_type.map(str::to_string))
         .unwrap_or_default()
         .to_ascii_lowercase();
-
     let is_monthly_plan = effective_plan == "free" || effective_plan == "go";
 
     let positions = [
@@ -117,7 +114,6 @@ pub fn codex_rate_limit_snapshot_to_windows(
         let Some(raw) = raw_window else {
             continue;
         };
-
         let Some(used_percent) = raw
             .get("usedPercent")
             .or_else(|| raw.get("used_percent"))
@@ -134,7 +130,6 @@ pub fn codex_rate_limit_snapshot_to_windows(
             .and_then(|v| u32::try_from(v).ok())
             .filter(|&v| v > 0)
             .unwrap_or(fallback_mins);
-
         let ty = kind_for_duration(window_duration_mins);
 
         let resets_at_ms = raw
@@ -196,13 +191,10 @@ pub fn normalize_codex_rate_limits(
     source: ProviderQuotaSource,
 ) -> ProviderQuotaSnapshot {
     let account_resp = account.and_then(Value::as_object);
-
     let account_obj = account_resp
         .and_then(|resp| resp.get("account"))
         .and_then(Value::as_object);
-
     let email = account_obj.and_then(|obj| extract_str_any(obj, &["email"]));
-
     let account_plan_type =
         account_obj.and_then(|obj| extract_str_any(obj, &["planType", "plan_type"]));
 
@@ -274,7 +266,6 @@ pub fn normalize_codex_rate_limits(
 
     let windows = codex_rate_limit_snapshot_to_windows(main, plan_type.as_deref());
     let extra_usage = normalize_codex_credits(main.get("credits").and_then(Value::as_object));
-
     let has_data = !windows.is_empty()
         || extra_usage
             .as_ref()
@@ -317,7 +308,6 @@ pub fn normalize_codex_rate_limit_update(raw: &Value) -> NormalizedCodexLiveUpda
             ignored: true,
         };
     };
-
     if let Some(limit_id) = extract_str_any(obj, &["limitId", "limit_id"])
         && limit_id != "codex"
     {

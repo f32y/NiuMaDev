@@ -27,7 +27,6 @@ pub fn probe_installed_font_families(candidates: &[&str]) -> Option<Vec<bool>> {
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = candidates;
-
         None
     }
 }
@@ -71,7 +70,6 @@ mod tests {
             "__NmdNonExistentFontFamily_99999__",
         ])
         .expect("macOS CoreText probe should succeed");
-
         assert_eq!(flags, vec![true, true, false]);
     }
 }

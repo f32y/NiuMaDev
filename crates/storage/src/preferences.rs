@@ -137,9 +137,7 @@ pub fn clamp_chat_font_size(value: f64) -> f32 {
     if !value.is_finite() {
         return CHAT_FONT_SIZE_DEFAULT;
     }
-
     let snapped = (value * 2.0).round() / 2.0;
-
     (snapped as f32).clamp(CHAT_FONT_SIZE_MIN, CHAT_FONT_SIZE_MAX)
 }
 
@@ -147,9 +145,7 @@ pub fn clamp_transcript_font_size(value: f64) -> f32 {
     if !value.is_finite() {
         return TRANSCRIPT_FONT_SIZE_DEFAULT;
     }
-
     let snapped = (value * 2.0).round() / 2.0;
-
     (snapped as f32).clamp(TRANSCRIPT_FONT_SIZE_MIN, TRANSCRIPT_FONT_SIZE_MAX)
 }
 
@@ -356,19 +352,15 @@ impl AppPreferences {
         if let Some(locale) = patch.locale {
             self.locale = locale;
         }
-
         if let Some(theme) = patch.theme {
             self.theme = theme;
         }
-
         if let Some(theme_contrast) = patch.theme_contrast {
             self.theme_contrast = theme_contrast;
         }
-
         if let Some(light_theme_id) = patch.light_theme_id {
             self.light_theme_id = light_theme_id;
         }
-
         if let Some(dark_theme_id) = patch.dark_theme_id {
             self.dark_theme_id = dark_theme_id;
         }
@@ -378,23 +370,18 @@ impl AppPreferences {
         if let Some(code_theme) = patch.code_theme {
             self.code_theme = code_theme;
         }
-
         if let Some(diff_palette) = patch.diff_palette {
             self.diff_palette = diff_palette;
         }
-
         if let Some(default_provider_id) = patch.default_provider_id {
             self.default_provider_id = default_provider_id;
         }
-
         if let Some(send_shortcut) = patch.send_shortcut {
             self.send_shortcut = send_shortcut;
         }
-
         if let Some(busy_submit_behavior) = patch.busy_submit_behavior {
             self.busy_submit_behavior = busy_submit_behavior;
         }
-
         if let Some(merge_provider_skills_in_slash) = patch.merge_provider_skills_in_slash {
             self.merge_provider_skills_in_slash = merge_provider_skills_in_slash;
         }
@@ -430,87 +417,66 @@ impl AppPreferences {
         if let Some(font_size) = patch.font_size {
             self.font_size = clamp_chat_font_size(f64::from(font_size));
         }
-
         if let Some(transcript_font_size) = patch.transcript_font_size {
             self.transcript_font_size = clamp_transcript_font_size(f64::from(transcript_font_size));
         }
-
         if let Some(chat_width) = patch.chat_width {
             self.chat_width = chat_width;
         }
-
         if let Some(status_bar_items) = patch.status_bar_items {
             self.status_bar_items = normalize_status_bar_items(&status_bar_items);
         }
-
         if let Some(reduce_motion) = patch.reduce_motion {
             self.reduce_motion = reduce_motion;
         }
-
         if let Some(frame_rate_limit) = patch.frame_rate_limit {
             self.frame_rate_limit = frame_rate_limit;
         }
-
         if let Some(confirm_before_close_tab) = patch.confirm_before_close_tab {
             self.confirm_before_close_tab = confirm_before_close_tab;
         }
-
         if let Some(confirm_before_close_window) = patch.confirm_before_close_window {
             self.confirm_before_close_window = confirm_before_close_window;
         }
-
         if let Some(auto_pre_trust_workspaces) = patch.auto_pre_trust_workspaces {
             self.auto_pre_trust_workspaces = auto_pre_trust_workspaces;
         }
-
         if let Some(monitor_external_session_changes) = patch.monitor_external_session_changes {
             self.monitor_external_session_changes = monitor_external_session_changes;
         }
-
         if let Some(auto_load_external_images) = patch.auto_load_external_images {
             self.auto_load_external_images = auto_load_external_images;
         }
-
         if let Some(notify_on_approval) = patch.notify_on_approval {
             self.notify_on_approval = notify_on_approval;
         }
-
         if let Some(notify_on_turn_complete) = patch.notify_on_turn_complete {
             self.notify_on_turn_complete = notify_on_turn_complete;
         }
-
         if let Some(notify_show_output_preview) = patch.notify_show_output_preview {
             self.notify_show_output_preview = notify_show_output_preview;
         }
-
         if let Some(notify_mobile_push) = patch.notify_mobile_push {
             self.notify_mobile_push = notify_mobile_push;
         }
-
         if let Some(quiet_hours) = patch.notify_mobile_push_quiet_hours {
             self.notify_mobile_push_quiet_hours.apply_patch(quiet_hours);
         }
-
         if let Some(auto_check_updates) = patch.auto_check_updates {
             self.auto_check_updates = auto_check_updates;
         }
-
         if let Some(update_channel) = patch.update_channel {
             self.update_channel = update_channel;
         }
-
         if let Some(keybindings) = patch.keybindings {
             self.keybindings = keybindings;
         }
-
         if let Some(quota_display_mode) = patch.quota_display_mode {
             self.quota_display_mode = quota_display_mode;
         }
-
         if let Some(mcp_shared_idle_shutdown) = patch.mcp_shared_idle_shutdown {
             self.mcp_shared_idle_shutdown = mcp_shared_idle_shutdown;
         }
-
         if let Some(terminal) = patch.terminal {
             self.terminal.apply_patch(terminal);
         }
@@ -524,85 +490,65 @@ mod tests {
     #[test]
     fn merge_provider_skills_preference_defaults_false_patches_and_reads_legacy_alias() {
         let mut prefs = AppPreferences::default();
-
         assert!(!prefs.merge_provider_skills_in_slash);
-
         prefs.apply_patch(AppPreferencesPatch {
             merge_provider_skills_in_slash: Some(true),
             ..AppPreferencesPatch::default()
         });
-
         assert!(prefs.merge_provider_skills_in_slash);
 
         let mut legacy_json =
             serde_json::to_value(AppPreferences::default()).expect("serialize default preferences");
-
         let obj = legacy_json.as_object_mut().expect("preferences object");
-
         obj.remove("mergeProviderSkillsInSlash");
-
         obj.insert(
             "codexMergeSkillsInSlash".to_string(),
             serde_json::json!(true),
         );
-
         let legacy: AppPreferences =
             serde_json::from_value(legacy_json).expect("deserialize legacy preferences");
-
         assert!(legacy.merge_provider_skills_in_slash);
     }
 
     #[test]
     fn monitor_external_session_changes_defaults_false_and_patches() {
         let mut prefs = AppPreferences::default();
-
         assert!(!prefs.monitor_external_session_changes);
-
         prefs.apply_patch(AppPreferencesPatch {
             monitor_external_session_changes: Some(true),
             ..AppPreferencesPatch::default()
         });
-
         assert!(prefs.monitor_external_session_changes);
 
         let mut legacy_json =
             serde_json::to_value(AppPreferences::default()).expect("serialize default preferences");
-
         legacy_json
             .as_object_mut()
             .expect("preferences object")
             .remove("monitorExternalSessionChanges");
-
         let legacy: AppPreferences =
             serde_json::from_value(legacy_json).expect("deserialize legacy preferences");
-
         assert!(!legacy.monitor_external_session_changes);
     }
 
     #[test]
     fn notify_show_output_preview_defaults_true_and_patches() {
         let mut prefs = AppPreferences::default();
-
         assert!(prefs.notify_show_output_preview);
-
         prefs.apply_patch(AppPreferencesPatch {
             notify_show_output_preview: Some(false),
             ..AppPreferencesPatch::default()
         });
-
         assert!(!prefs.notify_show_output_preview);
 
         let mut legacy_json =
             serde_json::to_value(AppPreferences::default()).expect("serialize default preferences");
-
         legacy_json
             .as_object_mut()
             .expect("preferences object")
             .remove("notifyShowOutputPreview");
-
         let legacy: AppPreferences =
             serde_json::from_value(legacy_json).expect("deserialize legacy preferences");
-
         assert!(legacy.notify_show_output_preview);
     }
 
@@ -611,54 +557,42 @@ mod tests {
         use nmd_protocol::quota::QuotaDisplayMode;
 
         let mut prefs = AppPreferences::default();
-
         assert_eq!(prefs.quota_display_mode, QuotaDisplayMode::Remaining);
-
         prefs.apply_patch(AppPreferencesPatch {
             quota_display_mode: Some(QuotaDisplayMode::Used),
             ..AppPreferencesPatch::default()
         });
-
         assert_eq!(prefs.quota_display_mode, QuotaDisplayMode::Used);
 
         let mut legacy_json =
             serde_json::to_value(AppPreferences::default()).expect("serialize default preferences");
-
         legacy_json
             .as_object_mut()
             .expect("preferences object")
             .remove("quotaDisplayMode");
-
         let legacy: AppPreferences =
             serde_json::from_value(legacy_json).expect("deserialize legacy preferences");
-
         assert_eq!(legacy.quota_display_mode, QuotaDisplayMode::Remaining);
     }
 
     #[test]
     fn auto_load_external_images_defaults_false_and_patches() {
         let mut prefs = AppPreferences::default();
-
         assert!(!prefs.auto_load_external_images);
-
         prefs.apply_patch(AppPreferencesPatch {
             auto_load_external_images: Some(true),
             ..AppPreferencesPatch::default()
         });
-
         assert!(prefs.auto_load_external_images);
 
         let mut legacy_json =
             serde_json::to_value(AppPreferences::default()).expect("serialize default preferences");
-
         legacy_json
             .as_object_mut()
             .expect("preferences object")
             .remove("autoLoadExternalImages");
-
         let legacy: AppPreferences =
             serde_json::from_value(legacy_json).expect("deserialize legacy preferences");
-
         assert!(!legacy.auto_load_external_images);
     }
 
@@ -669,7 +603,6 @@ mod tests {
         };
 
         let mut prefs = AppPreferences::default();
-
         assert_eq!(
             prefs.notify_mobile_push_quiet_hours,
             MobilePushQuietHours::default()
@@ -698,15 +631,12 @@ mod tests {
 
         let mut legacy_json =
             serde_json::to_value(AppPreferences::default()).expect("serialize default preferences");
-
         legacy_json
             .as_object_mut()
             .expect("preferences object")
             .remove("notifyMobilePushQuietHours");
-
         let legacy: AppPreferences =
             serde_json::from_value(legacy_json).expect("deserialize legacy preferences");
-
         assert_eq!(
             legacy.notify_mobile_push_quiet_hours,
             MobilePushQuietHours::default()
@@ -718,7 +648,6 @@ mod tests {
         use crate::mcp::McpSharedIdleShutdown;
 
         let mut prefs = AppPreferences::default();
-
         assert_eq!(
             prefs.mcp_shared_idle_shutdown,
             McpSharedIdleShutdown::FiveMinutes
@@ -728,7 +657,6 @@ mod tests {
             mcp_shared_idle_shutdown: Some(McpSharedIdleShutdown::Immediate),
             ..AppPreferencesPatch::default()
         });
-
         assert_eq!(
             prefs.mcp_shared_idle_shutdown,
             McpSharedIdleShutdown::Immediate
@@ -736,15 +664,12 @@ mod tests {
 
         let mut legacy_json =
             serde_json::to_value(AppPreferences::default()).expect("serialize default preferences");
-
         legacy_json
             .as_object_mut()
             .expect("preferences object")
             .remove("mcpSharedIdleShutdown");
-
         let legacy: AppPreferences =
             serde_json::from_value(legacy_json).expect("deserialize legacy preferences");
-
         assert_eq!(
             legacy.mcp_shared_idle_shutdown,
             McpSharedIdleShutdown::FiveMinutes

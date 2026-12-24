@@ -110,7 +110,6 @@ impl AppContext {
 
         let count = table.len();
         let ticket_key = derive_ticket_key(self.ticket_secret.as_deref(), &table);
-
         *self.auth.write() = Arc::new(AuthMaterial {
             access_keys: table,
             ticket_key,
@@ -141,9 +140,7 @@ impl RelayServer {
         let ticket_key = derive_ticket_key(config.ticket_secret.as_deref(), &table);
         let bindings = BindingStore::load(config.bindings_path).map_err(anyhow::Error::msg)?;
         let cors = CorsPolicy::from_csv(config.cors_origins.as_deref());
-
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-
         let listener = TcpListener::bind(config.bind_addr).await?;
         let local_addr = listener.local_addr()?;
 
@@ -162,7 +159,6 @@ impl RelayServer {
             accept_timeout: config.accept_timeout,
             shutdown_tx,
         });
-
         let accept_ctx = Arc::clone(&ctx);
 
         let task = tokio::spawn(async move {
@@ -181,7 +177,6 @@ impl RelayServer {
                             Ok(pair) => pair,
                             Err(err) => {
                                 warn!(error = %err, "TCP accept error");
-
                                 continue;
                             }
                         };
@@ -194,7 +189,6 @@ impl RelayServer {
 
                             let service = service_fn(move |req| {
                                 let req_ctx = Arc::clone(&conn_ctx);
-
                                 async move {
                                     Ok::<_, Infallible>(
                                         handle_request(req, peer_addr, req_ctx).await,
@@ -238,7 +232,6 @@ impl RelayServer {
 
     pub async fn shutdown(mut self) {
         self.stop();
-
         if let Some(task) = self.task.take() {
             let _ = task.await;
         }
@@ -248,7 +241,6 @@ impl RelayServer {
 impl Drop for RelayServer {
     fn drop(&mut self) {
         self.stop();
-
         if let Some(task) = self.task.take() {
             task.abort();
         }
@@ -272,7 +264,6 @@ async fn handle_request(
     {
         return build_response(StatusCode::NO_CONTENT, None, &cors, Bytes::new());
     }
-
     if path == "/health" {
         return json_response(
             StatusCode::OK,
@@ -288,7 +279,6 @@ async fn handle_request(
             None,
         );
     }
-
     if path == "/v3/webpush/vapid-key" {
         if method != Method::GET {
             return text_response(StatusCode::METHOD_NOT_ALLOWED, &cors, "method not allowed");
@@ -301,7 +291,6 @@ async fn handle_request(
             None,
         );
     }
-
     if path == "/v3/push" {
         if method != Method::POST {
             return text_response(
@@ -331,13 +320,10 @@ async fn handle_request(
         if method != Method::POST {
             return text_response(StatusCode::METHOD_NOT_ALLOWED, &cors, "method not allowed");
         }
-
         let Some(user) = auth.access_keys.authenticate_bearer(req.headers()) else {
             ctx.rate_limiter.record_failed_auth(client_ip);
-
             return text_response(StatusCode::UNAUTHORIZED, &cors, "unauthorized");
         };
-
         if !ctx.rate_limiter.allow_auth_burst(client_ip) {
             return text_response(StatusCode::TOO_MANY_REQUESTS, &cors, "too many requests");
         }
@@ -358,15 +344,12 @@ async fn handle_request(
         {
             return text_response(StatusCode::FORBIDDEN, &HeaderMap::new(), "forbidden origin");
         }
-
         let Some(client_auth) =
             authenticate_client_socket(req.headers(), &auth.access_keys, &auth.ticket_key)
         else {
             ctx.rate_limiter.record_failed_auth(client_ip);
-
             return text_response(StatusCode::UNAUTHORIZED, &HeaderMap::new(), "unauthorized");
         };
-
         if !ctx.rate_limiter.allow_auth_burst(client_ip) {
             return text_response(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -386,14 +369,11 @@ async fn handle_request(
 
     let Some(user) = auth.access_keys.authenticate_bearer(req.headers()) else {
         ctx.rate_limiter.record_failed_auth(client_ip);
-
         return text_response(StatusCode::UNAUTHORIZED, &cors, "unauthorized");
     };
-
     if !ctx.rate_limiter.allow_auth_burst(client_ip) {
         return text_response(StatusCode::TOO_MANY_REQUESTS, &cors, "too many requests");
     }
-
     if path == "/v3/webpush" {
         if method != Method::POST {
             return text_response(StatusCode::METHOD_NOT_ALLOWED, &cors, "method not allowed");
@@ -406,11 +386,9 @@ async fn handle_request(
             None,
         );
     }
-
     if let Some(host_id) = parse_host_control_path(&path) {
         return handle_host_control_upgrade(req, host_id.to_string(), user, ctx);
     }
-
     if let Some((host_id, conn_id)) = parse_host_accept_path(&path) {
         return handle_host_accept_upgrade(
             req,
@@ -469,7 +447,6 @@ fn handle_host_control_upgrade(
 
     let registered = ctx.hub.register_control(&host_id);
     let on_upgrade = upgrade_on(req);
-
     let mut shutdown_rx = ctx.shutdown_tx.subscribe();
 
     tokio::spawn(async move {
@@ -477,15 +454,12 @@ fn handle_host_control_upgrade(
             Ok(ws) => ws,
             Err(err) => {
                 debug!(%host_id, error = %err, "host control WS upgrade failed");
-
                 ctx.hub.unregister_control(&host_id, registered.control_id);
-
                 return;
             }
         };
 
         run_host_control_loop(ws, &host_id, registered.rx, &mut shutdown_rx).await;
-
         ctx.hub.unregister_control(&host_id, registered.control_id);
     });
 
@@ -524,7 +498,6 @@ async fn run_host_control_loop(
                 match signal {
                     Some(ControlSignal::IncomingConn { conn_id }) => {
                         let frame = format!(r#"{{"t":"conn","id":"{conn_id}"}}"#);
-
                         if ws.send(Message::Text(frame.into())).await.is_err() {
                             break;
                         }
@@ -562,7 +535,6 @@ async fn run_host_control_loop(
                     Some(Ok(Message::Close(_))) | None => break,
                     Some(Err(err)) => {
                         debug!(%host_id, error = %err, "host control WS error");
-
                         break;
                     }
                     Some(Ok(Message::Binary(_))) | Some(Ok(Message::Frame(_))) => {}
@@ -590,7 +562,6 @@ fn handle_client_upgrade(
     };
 
     let on_upgrade = upgrade_on(req);
-
     let mut shutdown_rx = ctx.shutdown_tx.subscribe();
 
     if !ctx.bindings.verify_owner(&host_id, &user) {
@@ -607,7 +578,6 @@ fn handle_client_upgrade(
 
         return build_ws_upgrade_response(&ws_key, subprotocol);
     }
-
     let Some(pending) = ctx.hub.register_pending_client(&host_id) else {
         tokio::spawn(async move {
             if let Ok(mut ws) = upgrade_to_ws(on_upgrade).await {
@@ -630,18 +600,14 @@ fn handle_client_upgrade(
             Ok(ws) => ws,
             Err(err) => {
                 debug!(%host_id, conn_id = %pending.conn_id, error = %err, "client WS upgrade failed");
-
                 ctx.hub.remove_pending_client(&host_id, &pending.conn_id);
-
                 return;
             }
         };
 
         let mut accept_rx = pending.accept_rx;
-
         let conn_id = pending.conn_id;
         let timer = sleep(accept_timeout);
-
         tokio::pin!(timer);
 
         let host_ws = loop {
@@ -696,14 +662,12 @@ fn handle_client_upgrade(
                         Some(Ok(Message::Ping(payload))) => {
                             if client_ws.send(Message::Pong(payload)).await.is_err() {
                                 ctx.hub.remove_pending_client(&host_id, &conn_id);
-
                                 return;
                             }
                         }
                         Some(Ok(Message::Pong(_))) => {}
                         Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
                             ctx.hub.remove_pending_client(&host_id, &conn_id);
-
                             return;
                         }
                         Some(Ok(_)) => {}
@@ -762,7 +726,6 @@ fn handle_host_accept_upgrade(
     if !ctx.bindings.verify_existing(&host_id, &user, host_token) {
         return text_response(StatusCode::FORBIDDEN, &HeaderMap::new(), "forbidden");
     }
-
     let Some(accept_tx) = ctx.hub.take_pending_client(&host_id, &conn_id) else {
         return text_response(StatusCode::GONE, &HeaderMap::new(), "client departed");
     };
@@ -774,7 +737,6 @@ fn handle_host_accept_upgrade(
             Ok(ws) => ws,
             Err(err) => {
                 debug!(%host_id, %conn_id, error = %err, "host accept WS upgrade failed");
-
                 return;
             }
         };
@@ -805,7 +767,6 @@ async fn bridge_websockets(
                         code: CloseCode::Away,
                         reason: "server shutting down".into(),
                     };
-
                     let _ = client_ws.close(Some(frame.clone())).await;
                     let _ = host_ws.close(Some(frame)).await;
 
@@ -883,7 +844,6 @@ async fn forward_ws_message(
                 Some(cf) => {
                     let raw_code: u16 = cf.code.into();
                     let safe_code = sanitize_forward_close_code(raw_code);
-
                     CloseFrame {
                         code: CloseCode::from(safe_code),
                         reason: cf.reason,
@@ -932,7 +892,6 @@ fn sanitize_forward_close_code(code: u16) -> u16 {
 
 async fn upgrade_to_ws(on_upgrade: OnUpgrade) -> Result<UpgradedWs, hyper::Error> {
     let upgraded = on_upgrade.await?;
-
     let ws_config = WebSocketConfig::default()
         .max_message_size(Some(MAX_RELAY_FRAME_BYTES + 1024))
         .max_frame_size(Some(MAX_RELAY_FRAME_BYTES + 1024));
@@ -1015,13 +974,10 @@ fn json_response(
     extra_header: Option<(HeaderName, HeaderValue)>,
 ) -> Response<RespBody> {
     let bytes = serde_json::to_vec(&value).expect("JSON serialization");
-
     let mut resp = build_response(status, Some("application/json"), cors, Bytes::from(bytes));
-
     if let Some((name, val)) = extra_header {
         resp.headers_mut().insert(name, val);
     }
-
     resp
 }
 
@@ -1034,13 +990,11 @@ fn is_valid_conn_id(value: &str) -> bool {
 
 fn parse_client_path(path: &str) -> Option<&str> {
     let host_id = path.strip_prefix("/v3/client/")?;
-
     (!host_id.contains('/') && is_valid_remote_device_id(host_id)).then_some(host_id)
 }
 
 fn parse_host_control_path(path: &str) -> Option<&str> {
     let host_id = path.strip_prefix("/v3/host/")?;
-
     (!host_id.contains('/') && is_valid_remote_device_id(host_id)).then_some(host_id)
 }
 

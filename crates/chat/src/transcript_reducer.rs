@@ -65,7 +65,6 @@ impl TranscriptReducer {
             tool_indices: HashMap::new(),
             subagent_indices: HashMap::new(),
         };
-
         reducer.rebuild_indices();
 
         reducer
@@ -81,7 +80,6 @@ impl TranscriptReducer {
 
     pub fn next_turn(&mut self) -> u32 {
         self.turn_counter = self.turn_counter.saturating_add(1);
-
         self.turn_counter
     }
 
@@ -103,18 +101,14 @@ impl TranscriptReducer {
 
     pub fn push_item(&mut self, item: TranscriptItem) -> usize {
         self.turn_counter = self.turn_counter.max(item.turn());
-
         let index = self.publisher.push_item(item);
-
         self.index_item_at(index);
-
         index
     }
 
     pub fn replace_all_items(&mut self, items: Vec<TranscriptItem>) {
         self.active_assistant = None;
         self.active_thought = None;
-
         self.publisher.replace_all_items(items);
 
         self.rebuild_indices();
@@ -125,7 +119,6 @@ impl TranscriptReducer {
             self.publisher
                 .set_streaming(thought.index, &thought.item_id, false);
         }
-
         if let Some(assistant) = self.active_assistant.take() {
             self.publisher
                 .set_streaming(assistant.index, &assistant.item_id, false);
@@ -166,10 +159,8 @@ impl TranscriptReducer {
 
         for (index, mut tool) in pending {
             tool.status = target_status;
-
             self.publisher
                 .replace_item(index, TranscriptItem::ToolCall(Box::new(tool)));
-
             changed = true;
         }
 
@@ -181,7 +172,6 @@ impl TranscriptReducer {
         self.publisher.items().iter().rev().find_map(|item| {
             if let TranscriptItem::AssistantMessage(msg) = item {
                 let trimmed = msg.text.trim();
-
                 (!trimmed.is_empty()).then(|| trimmed.to_string())
             } else {
                 None
@@ -202,7 +192,6 @@ impl TranscriptReducer {
         };
 
         let removed = self.publisher.truncate_from(first_index);
-
         self.rebuild_indices();
 
         removed
@@ -211,9 +200,7 @@ impl TranscriptReducer {
     pub fn rebuild_indices(&mut self) {
         self.tool_indices.clear();
         self.subagent_indices.clear();
-
         self.turn_counter = 0;
-
         for index in 0..self.publisher.items().len() {
             self.index_item_at(index);
         }
@@ -250,7 +237,6 @@ impl TranscriptReducer {
                 summary: summary.clone(),
                 created_at_ms: existing.created_at_ms,
             };
-
             self.publisher
                 .replace_item(index, TranscriptItem::Subagent(Box::new(updated)));
 
@@ -266,7 +252,6 @@ impl TranscriptReducer {
         let index = self
             .publisher
             .push_item(TranscriptItem::Subagent(Box::new(item)));
-
         self.subagent_indices.insert(subagent_id, index);
     }
 
@@ -280,7 +265,6 @@ impl TranscriptReducer {
     ) {
         if from == to {
             self.upsert_subagent_card(summary, now);
-
             return;
         }
 
@@ -314,10 +298,8 @@ impl TranscriptReducer {
                 summary: summary.clone(),
                 created_at_ms: existing.created_at_ms,
             };
-
             self.publisher
                 .replace_item(old_idx, TranscriptItem::Subagent(Box::new(updated)));
-
             self.subagent_indices.insert(to.clone(), old_idx);
 
             return;
@@ -342,7 +324,6 @@ impl TranscriptReducer {
                 ..
             } => {
                 self.finish_streaming_blocks();
-
                 let turn = self.next_turn();
 
                 let item = UserMessageItem {
@@ -353,10 +334,8 @@ impl TranscriptReducer {
                     references: None,
                     created_at_ms: created_at_ms.unwrap_or(now),
                 };
-
                 self.publisher
                     .push_item(TranscriptItem::UserMessage(Box::new(item)));
-
                 outcome.flush_immediately = true;
                 outcome.checkpoint_needed = true;
             }
@@ -364,7 +343,6 @@ impl TranscriptReducer {
                 if delta.is_empty() {
                     return outcome;
                 }
-
                 if let Some(thought) = self.active_thought.take() {
                     self.publisher
                         .set_streaming(thought.index, &thought.item_id, false);
@@ -373,7 +351,6 @@ impl TranscriptReducer {
                 if let Some(slot) = &self.active_assistant {
                     let index = slot.index;
                     let item_id = slot.item_id.clone();
-
                     self.publisher.append_text(index, &item_id, &delta);
 
                     if let Some(TranscriptItem::AssistantMessage(msg)) =
@@ -397,7 +374,6 @@ impl TranscriptReducer {
                     let index = self
                         .publisher
                         .push_item(TranscriptItem::AssistantMessage(Box::new(item)));
-
                     self.active_assistant = Some(ActiveStreamSlot { index, item_id });
                     outcome.latest_assistant_text = Some(delta);
                 }
@@ -408,7 +384,6 @@ impl TranscriptReducer {
                 let Some(blob) = stored_images.into_iter().next() else {
                     return outcome;
                 };
-
                 if let Some(thought) = self.active_thought.take() {
                     self.publisher
                         .set_streaming(thought.index, &thought.item_id, false);
@@ -419,9 +394,7 @@ impl TranscriptReducer {
                         self.publisher.items().get(slot_index).cloned()
                 {
                     let mut updated = existing;
-
                     append_unique_blob_refs(&mut updated.images, vec![blob]);
-
                     self.publisher
                         .replace_item(slot_index, TranscriptItem::AssistantMessage(updated));
                 } else {
@@ -440,7 +413,6 @@ impl TranscriptReducer {
                     let index = self
                         .publisher
                         .push_item(TranscriptItem::AssistantMessage(Box::new(item)));
-
                     self.active_assistant = Some(ActiveStreamSlot { index, item_id });
                 }
 
@@ -451,7 +423,6 @@ impl TranscriptReducer {
                 if delta.is_empty() {
                     return outcome;
                 }
-
                 if let Some(assistant) = self.active_assistant.take() {
                     self.publisher
                         .set_streaming(assistant.index, &assistant.item_id, false);
@@ -460,7 +431,6 @@ impl TranscriptReducer {
                 if let Some(slot) = &self.active_thought {
                     let index = slot.index;
                     let item_id = slot.item_id.clone();
-
                     self.publisher.append_text(index, &item_id, &delta);
                 } else {
                     let item_id = TranscriptItemId::from(Uuid::new_v4().to_string());
@@ -476,7 +446,6 @@ impl TranscriptReducer {
                     let index = self
                         .publisher
                         .push_item(TranscriptItem::Thought(Box::new(item)));
-
                     self.active_thought = Some(ActiveStreamSlot { index, item_id });
                 }
 
@@ -519,10 +488,8 @@ impl TranscriptReducer {
                     }
 
                     normalize_update_focus_tool(&mut updated);
-
                     let out_name = updated.name.clone();
                     let out_title = updated.title.clone();
-
                     self.publisher
                         .replace_item(existing_index, TranscriptItem::ToolCall(updated));
 
@@ -545,18 +512,14 @@ impl TranscriptReducer {
                         exit_code: None,
                         created_at_ms: now,
                     };
-
                     normalize_update_focus_tool(&mut item);
 
                     let out_name = item.name.clone();
                     let out_title = item.title.clone();
-
                     let index = self
                         .publisher
                         .push_item(TranscriptItem::ToolCall(Box::new(item)));
-
                     self.tool_indices.insert(tool_call_id, index);
-
                     outcome.tool_started = true;
 
                     (out_name, out_title)
@@ -592,7 +555,6 @@ impl TranscriptReducer {
                 );
 
                 let has_images = !stored_images.is_empty();
-
                 let (tool_name, tool_title, is_new) =
                     self.apply_tool_call_update(update, stored_images, now);
 
@@ -607,7 +569,6 @@ impl TranscriptReducer {
                 } else {
                     let summary_hint = (!tool_title.trim().is_empty() && tool_title != tool_name)
                         .then_some(tool_title);
-
                     outcome.current_operation = FieldPatch::Set(SubagentOperation {
                         tool_name,
                         summary: summary_hint,
@@ -632,10 +593,8 @@ impl TranscriptReducer {
                     message,
                     created_at_ms: now,
                 };
-
                 self.publisher
                     .push_item(TranscriptItem::Notice(Box::new(item)));
-
                 outcome.flush_immediately = true;
                 outcome.checkpoint_needed = true;
             }
@@ -672,19 +631,15 @@ impl TranscriptReducer {
             if let Some(ty) = update.tool_type {
                 updated.tool_type = ty;
             }
-
             if let Some(status) = update.status {
                 updated.status = status;
             }
-
             if !update.locations.is_empty() {
                 updated.locations = update.locations;
             }
-
             if !update.diffs.is_empty() {
                 updated.diffs = Some(update.diffs);
             }
-
             if !stored_images.is_empty() {
                 append_unique_blob_refs(&mut updated.images, stored_images);
             }
@@ -710,10 +665,8 @@ impl TranscriptReducer {
             }
 
             normalize_update_focus_tool(&mut updated);
-
             let out_name = updated.name.clone();
             let out_title = updated.title.clone();
-
             self.publisher
                 .replace_item(index, TranscriptItem::ToolCall(updated));
 
@@ -751,16 +704,13 @@ impl TranscriptReducer {
             exit_code: update.exit_code,
             created_at_ms: now,
         };
-
         normalize_update_focus_tool(&mut item);
 
         let out_name = item.name.clone();
         let out_title = item.title.clone();
-
         let index = self
             .publisher
             .push_item(TranscriptItem::ToolCall(Box::new(item)));
-
         self.tool_indices.insert(update.tool_call_id, index);
 
         (out_name, out_title, true)
@@ -792,7 +742,6 @@ pub fn append_unique_blob_refs(target: &mut Option<Vec<BlobRef>>, incoming: Vec<
         if list.len() >= MAX_INLINE_IMAGES_PER_ITEM {
             break;
         }
-
         if !list.iter().any(|existing| existing.blob_id == blob.blob_id) {
             list.push(blob);
         }

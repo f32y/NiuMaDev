@@ -44,7 +44,6 @@ pub fn render_diff_card(
     let mut root = div()
         .debug_selector({
             let key = ctx.card_key.clone();
-
             move || format!("diff-card:{key}")
         })
         .flex()
@@ -62,7 +61,6 @@ pub fn render_diff_card(
 
     let highlight_lookup =
         peek_or_queue_diff_highlight(file, visible_limit, theme, pending_highlights);
-
     let diff_theme = cx.diff_theme();
 
     root = root.child(DiffBodyElement::new(
@@ -166,7 +164,6 @@ pub(crate) fn render_diff_action_btn(
         })
         .on_click(move |event, window, cx| {
             cx.stop_propagation();
-
             on_click(event, window, cx);
         })
         .child(
@@ -249,7 +246,6 @@ pub(crate) fn render_diff_quick_actions(
                     && file_for_copy.total_text_bytes <= ASYNC_PATCH_BYTE_THRESHOLD
                 {
                     let patch = SharedString::from(file_for_copy.to_unified_patch());
-
                     on_copy(patch, window, cx);
                 } else {
                     let file_bg = file_for_copy.clone();

@@ -47,7 +47,6 @@ impl DbRead<'_> {
         let mut statement = self
             .raw()
             .prepare_cached("SELECT draft_json FROM chat_drafts WHERE chat_id = ?1")?;
-
         let raw: Option<String> = statement
             .query_row([chat_id.as_str()], |row| row.get(0))
             .optional()?;
@@ -61,7 +60,6 @@ impl DbRead<'_> {
             Ok(_) => Ok(None),
             Err(error) => {
                 warn!(chat_id = %chat_id, %error, "ignoring corrupted chat_drafts.draft_json");
-
                 Ok(None)
             }
         }
@@ -71,7 +69,6 @@ impl DbRead<'_> {
         let mut statement = self
             .raw()
             .prepare_cached("SELECT value_json FROM app_state WHERE key = ?1")?;
-
         let raw: Option<String> = statement.query_row([key], |row| row.get(0)).optional()?;
 
         let Some(raw) = raw else {
@@ -82,7 +79,6 @@ impl DbRead<'_> {
             Ok(value) => Ok(Some(value)),
             Err(error) => {
                 warn!(key, %error, "ignoring corrupted app_state.value_json");
-
                 Ok(None)
             }
         }
@@ -104,9 +100,7 @@ impl DbRead<'_> {
              JOIN workspaces w ON w.id = c.workspace_id
              WHERE w.removed_at_ms IS NULL",
         )?;
-
         let mut rows = statement.query([])?;
-
         collect_draft_rows(&mut rows)
     }
 
@@ -120,9 +114,7 @@ impl DbRead<'_> {
              JOIN chats c ON c.chat_id = d.chat_id
              WHERE c.workspace_id = ?1",
         )?;
-
         let mut rows = statement.query([workspace_id.as_str()])?;
-
         collect_draft_rows(&mut rows)
     }
 
@@ -135,7 +127,6 @@ impl DbRead<'_> {
         let Some(saved_obj) = self.load_app_state_object(key)? else {
             return Ok(fallback);
         };
-
         let Value::Object(default_obj) = serde_json::to_value(&fallback)? else {
             return Ok(fallback);
         };
@@ -159,10 +150,8 @@ impl DbRead<'_> {
         let Some(saved) = self.get_app_state_raw(key)? else {
             return Ok(None);
         };
-
         let Value::Object(saved_obj) = saved else {
             warn!(key, "app_state entry is not a JSON object; using defaults");
-
             return Ok(None);
         };
 
@@ -176,9 +165,7 @@ fn merge_app_state_objects(
     saved_obj: &Map<String, Value>,
 ) -> Map<String, Value> {
     let mut merged_obj = default_obj.clone();
-
     merge_json_object(&mut merged_obj, saved_obj);
-
     merged_obj
 }
 
@@ -200,9 +187,7 @@ fn recover_app_state_object(
             (probe.get_mut(field), saved_val)
         {
             let mut nested = def_nested.clone();
-
             merge_json_object(&mut nested, saved_nested);
-
             probe.insert(field.clone(), Value::Object(nested));
         } else {
             probe.insert(field.clone(), saved_val.clone());
@@ -347,11 +332,8 @@ impl DbWrite<'_> {
     {
         self.transaction(|tx| {
             let mut value = tx.read().get_app_state_merged(key, fallback)?;
-
             mutate(&mut value);
-
             tx.write_app_state_value(key, &value, updated_at_ms)?;
-
             Ok(value)
         })
     }
@@ -400,7 +382,6 @@ impl DbWrite<'_> {
                value_json = excluded.value_json,
                updated_at_ms = excluded.updated_at_ms",
         )?;
-
         statement.execute(params![key, value_json, u64_to_i64(updated_at_ms)])?;
 
         Ok(())

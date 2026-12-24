@@ -155,13 +155,11 @@ impl PromptCardsPanel {
 
     fn active_draft(&self) -> Option<&QuestionDraftState> {
         let prompt = self.active_question()?;
-
         self.question_drafts.get(&prompt.question_request_id)
     }
 
     fn active_draft_mut(&mut self) -> Option<&mut QuestionDraftState> {
         let id = self.active_question()?.question_request_id.clone();
-
         self.question_drafts.get_mut(&id)
     }
 
@@ -191,7 +189,6 @@ impl PromptCardsPanel {
                 .iter()
                 .map(|prompt| prompt.permission_request_id.as_str())
                 .collect();
-
             self.submitting_permissions
                 .retain(|id| permission_ids.contains(id.as_str()));
         }
@@ -201,7 +198,6 @@ impl PromptCardsPanel {
                 .iter()
                 .map(|prompt| prompt.elicitation_request_id.as_str())
                 .collect();
-
             self.submitting_urls
                 .retain(|id| url_ids.contains(id.as_str()));
         }
@@ -225,9 +221,7 @@ impl PromptCardsPanel {
         self.pending_permissions = permissions;
         self.pending_questions = questions;
         self.pending_url_elicitations = urls;
-
         self.sync_question_draft(cx);
-
         cx.notify();
     }
 
@@ -241,12 +235,10 @@ impl PromptCardsPanel {
             .any(|prompt| prompt.question_request_id == request_id)
         {
             self.pending_activate_question_id = Some(request_id.to_string());
-
             return;
         }
 
         self.pending_activate_question_id = None;
-
         let disclosure_key = SharedString::from(self.disclosure_key());
         let switched = self.active_question_id.as_deref() != Some(request_id);
 
@@ -257,14 +249,12 @@ impl PromptCardsPanel {
             || !self.question_disclosure.is_open(&disclosure_key);
 
         self.active_question_id = Some(request_id.to_string());
-
         self.ensure_active_question_draft(cx);
 
         if was_collapsed {
             if let Some(draft) = self.question_drafts.get_mut(request_id) {
                 draft.set_collapsed(false);
             }
-
             self.question_disclosure.open_immediately(disclosure_key);
         }
 
@@ -273,7 +263,6 @@ impl PromptCardsPanel {
         }
 
         self.pending_question_focus = Some(QuestionFocusRequest::Explicit);
-
         self.sync_optional_countdown(cx);
 
         if (switched || was_collapsed) && self.style == PromptCardsPanelStyle::Composer {
@@ -316,7 +305,6 @@ impl PromptCardsPanel {
             request_id,
             decision,
         });
-
         cx.notify();
     }
 
@@ -331,7 +319,6 @@ impl PromptCardsPanel {
             && draft.is_submitting()
         {
             draft.set_submitting(false);
-
             cx.notify();
         }
     }
@@ -354,15 +341,12 @@ impl PromptCardsPanel {
         let Some(focus_request) = self.pending_question_focus.take() else {
             return;
         };
-
         let Some(prompt) = self.active_question() else {
             return;
         };
-
         let Some(draft) = self.question_drafts.get(&prompt.question_request_id) else {
             return;
         };
-
         if draft.is_collapsed() {
             return;
         }
@@ -378,7 +362,6 @@ impl PromptCardsPanel {
                 } else {
                     let host_focused =
                         host_input_focus.is_some_and(|handle| handle.is_focused(window));
-
                     let should_auto = host_input_empty
                         && (host_focused
                             || window.focused(cx).is_none()
@@ -412,19 +395,15 @@ impl PromptCardsPanel {
         if mods.control || mods.alt || mods.platform || mods.function || mods.shift {
             return false;
         }
-
         let Some(prompt) = self.active_question().cloned() else {
             return false;
         };
-
         let Some(draft) = self.question_drafts.get(&prompt.question_request_id) else {
             return false;
         };
-
         if draft.is_collapsed() || draft.is_submitting() {
             return false;
         }
-
         if host_input_focused || draft.is_any_input_focused(window, cx) {
             return false;
         }
@@ -440,17 +419,14 @@ impl PromptCardsPanel {
             "escape" => {
                 self.snooze_active_optional_countdown(cx);
                 self.set_question_collapsed(true, cx);
-
                 true
             }
             "enter" => {
                 let valid = draft.validate_field(active_field, cx).valid;
-
                 self.snooze_active_optional_countdown(cx);
 
                 if valid {
                     self.confirm_question_step(cx);
-
                     true
                 } else {
                     false
@@ -460,7 +436,6 @@ impl PromptCardsPanel {
                 let Some(digit) = key.chars().next().and_then(|ch| ch.to_digit(10)) else {
                     return false;
                 };
-
                 if !(1..=9).contains(&digit) {
                     return false;
                 }
@@ -470,7 +445,6 @@ impl PromptCardsPanel {
 
                 if let Some(option) = options.get(idx) {
                     self.pick_question_choice(&active_field.id, option.id.clone(), idx, cx);
-
                     true
                 } else if active_field.allow_other && idx == options.len() {
                     self.pick_question_choice(
@@ -498,7 +472,6 @@ impl PromptCardsPanel {
 
         if !self.question_drafts.contains_key(&request_id) {
             let draft = QuestionDraftState::new(&prompt, Self::handle_question_input_event, cx);
-
             self.question_drafts.insert(request_id.clone(), draft);
         }
 
@@ -536,11 +509,9 @@ impl PromptCardsPanel {
             let parsed = cx
                 .background_spawn(async move {
                     let mut blocks = HashMap::with_capacity(inputs.len());
-
                     for (field_id, text) in inputs {
                         blocks.insert(field_id, parse_markdown_blocks(&text, false));
                     }
-
                     blocks
                 })
                 .await;
@@ -567,13 +538,10 @@ impl PromptCardsPanel {
         if self.pending_questions.is_empty() {
             self.question_drafts.clear();
             self.seen_question_ids.clear();
-
             self.active_question_id = None;
             self.optional_countdown_for_id = None;
             self.optional_countdown_task = None;
-
             self.question_disclosure.clear();
-
             self.question_body_height_px = None;
             self.pending_question_focus = None;
 
@@ -585,13 +553,10 @@ impl PromptCardsPanel {
             .iter()
             .map(|prompt| prompt.question_request_id.as_str())
             .collect();
-
         self.question_drafts
             .retain(|id, _| pending_ids.contains(id.as_str()));
-
         self.seen_question_ids
             .retain(|id| pending_ids.contains(id.as_str()));
-
         let prev_active_id = self.active_question_id.clone();
 
         let prev_active_prompt = prev_active_id.as_deref().and_then(|id| {
@@ -604,12 +569,10 @@ impl PromptCardsPanel {
             .pending_questions
             .iter()
             .find(|prompt| prompt.blocks_turn());
-
         let pending_explicit_id = self
             .pending_activate_question_id
             .as_deref()
             .and_then(|id| pending_ids.contains(id).then(|| id.to_string()));
-
         let explicit_activation = pending_explicit_id.is_some();
 
         if explicit_activation {
@@ -641,7 +604,6 @@ impl PromptCardsPanel {
         }
 
         self.active_question_id = Some(next_active_id.clone());
-
         self.ensure_active_question_draft(cx);
 
         if explicit_activation {
@@ -651,12 +613,10 @@ impl PromptCardsPanel {
 
             self.question_disclosure
                 .open_immediately(SharedString::from(self.disclosure_key()));
-
             self.question_body_height_px = None;
             self.pending_question_focus = Some(QuestionFocusRequest::Explicit);
         } else if active_changed {
             let active_is_async = self.active_question().is_some_and(QuestionPrompt::is_async);
-
             let active_collapsed = self
                 .question_drafts
                 .get(&next_active_id)
@@ -696,7 +656,6 @@ impl PromptCardsPanel {
             .filter(|prompt| prompt.is_optional())
             .and_then(|prompt| {
                 let draft = self.question_drafts.get(&prompt.question_request_id)?;
-
                 (!draft.is_optional_snoozed() && !draft.is_submitting())
                     .then(|| prompt.question_request_id.clone())
             });
@@ -704,10 +663,8 @@ impl PromptCardsPanel {
         let Some(target_id) = active_optional_id else {
             self.optional_countdown_for_id = None;
             self.optional_countdown_task = None;
-
             return;
         };
-
         if self.optional_countdown_for_id.as_deref() == Some(target_id.as_str())
             && self.optional_countdown_task.is_some()
         {
@@ -720,7 +677,6 @@ impl PromptCardsPanel {
         }
 
         self.optional_countdown_for_id = Some(target_id.clone());
-
         let expected_id = target_id;
 
         let task = cx.spawn(async move |this, cx| {
@@ -735,11 +691,9 @@ impl PromptCardsPanel {
                         let Some(draft) = this.question_drafts.get_mut(&expected_id) else {
                             return false;
                         };
-
                         if draft.is_optional_snoozed() || draft.is_submitting() {
                             return false;
                         }
-
                         if draft.set_optional_countdown_secs(Some(remaining)) {
                             cx.notify();
                         }
@@ -774,17 +728,14 @@ impl PromptCardsPanel {
 
                     this.optional_countdown_for_id = None;
                     this.optional_countdown_task = None;
-
                     cx.emit(PromptCardsPanelEvent::RespondQuestion {
                         request_id: expected_id,
                         decision: QuestionDecision::Declined,
                     });
-
                     cx.notify();
                 }
             });
         });
-
         self.optional_countdown_task = Some(task);
     }
 
@@ -828,14 +779,11 @@ impl PromptCardsPanel {
         }
 
         self.active_question_id = Some(next_id.clone());
-
         self.ensure_active_question_draft(cx);
-
         let collapsed = self
             .question_drafts
             .get(&next_id)
             .is_some_and(QuestionDraftState::is_collapsed);
-
         let key = SharedString::from(self.disclosure_key());
 
         if collapsed {
@@ -846,7 +794,6 @@ impl PromptCardsPanel {
 
         self.question_body_height_px = None;
         self.pending_question_focus = (!collapsed).then_some(QuestionFocusRequest::Explicit);
-
         self.sync_optional_countdown(cx);
 
         if self.style == PromptCardsPanelStyle::Composer {
@@ -864,20 +811,16 @@ impl PromptCardsPanel {
         match event {
             QuestionInputCallbackEvent::OtherChanged { field_id, text } => {
                 self.snooze_active_optional_countdown_quiet();
-
                 if let Some(draft) = self.active_draft_mut() {
                     draft.on_other_text_changed(&field_id, text.as_ref());
                 }
-
                 cx.notify();
             }
             QuestionInputCallbackEvent::TextChanged => {
                 self.snooze_active_optional_countdown_quiet();
-
                 if let Some(draft) = self.active_draft_mut() {
                     draft.clear_auto_advance();
                 }
-
                 cx.notify();
             }
             QuestionInputCallbackEvent::Submit => {
@@ -901,7 +844,6 @@ impl PromptCardsPanel {
         let Some(prompt) = self.active_question().cloned() else {
             return;
         };
-
         let Some(field) = prompt
             .questions
             .iter()
@@ -910,11 +852,9 @@ impl PromptCardsPanel {
         else {
             return;
         };
-
         let Some(draft) = self.question_drafts.get_mut(&prompt.question_request_id) else {
             return;
         };
-
         if draft.is_submitting() {
             return;
         }
@@ -925,9 +865,7 @@ impl PromptCardsPanel {
         if self.style == PromptCardsPanelStyle::Composer {
             if should_auto_advance {
                 let total = prompt.questions.len();
-
                 let delay_ms = if total <= 1 { 140 } else { 180 };
-
                 let expected_req_id = prompt.question_request_id.clone();
                 let expected_step = draft.safe_step_index(total);
 
@@ -935,12 +873,10 @@ impl PromptCardsPanel {
                     cx.background_executor()
                         .timer(Duration::from_millis(delay_ms))
                         .await;
-
                     let _ = this.update(cx, |this, cx| {
                         this.complete_question_auto_advance(&expected_req_id, expected_step, cx);
                     });
                 });
-
                 draft.set_auto_advance_task(task);
             }
 
@@ -963,7 +899,6 @@ impl PromptCardsPanel {
         let Some(prompt) = self.active_question() else {
             return;
         };
-
         if prompt.question_request_id != expected_req_id {
             return;
         }
@@ -973,7 +908,6 @@ impl PromptCardsPanel {
         let Some(draft) = self.question_drafts.get_mut(expected_req_id) else {
             return;
         };
-
         if draft.is_collapsed()
             || draft.is_submitting()
             || draft.safe_step_index(total) != expected_step
@@ -985,9 +919,7 @@ impl PromptCardsPanel {
 
         if expected_step + 1 < total {
             draft.set_step_index(expected_step + 1, total);
-
             self.pending_question_focus = Some(QuestionFocusRequest::Explicit);
-
             cx.emit(PromptCardsPanelEvent::HeightChanged);
             cx.notify();
         } else {
@@ -1025,14 +957,11 @@ impl PromptCardsPanel {
         if submitting {
             return;
         }
-
         if let Some(draft) = self.question_drafts.get_mut(&prompt.question_request_id) {
             draft.clear_auto_advance();
         }
-
         if self.style == PromptCardsPanelStyle::Composer && !step_valid {
             cx.notify();
-
             return;
         }
 
@@ -1040,10 +969,8 @@ impl PromptCardsPanel {
             if let Some(draft) = self.question_drafts.get_mut(&prompt.question_request_id) {
                 draft.set_step_index(step + 1, total);
             }
-
             if self.style == PromptCardsPanelStyle::Composer {
                 self.pending_question_focus = Some(QuestionFocusRequest::Explicit);
-
                 cx.emit(PromptCardsPanelEvent::HeightChanged);
             }
 
@@ -1062,7 +989,6 @@ impl PromptCardsPanel {
             let Some(draft) = self.question_drafts.get(&prompt.question_request_id) else {
                 return;
             };
-
             if draft.is_submitting() {
                 return;
             }
@@ -1074,10 +1000,8 @@ impl PromptCardsPanel {
             if let Some(draft) = self.question_drafts.get_mut(&prompt.question_request_id) {
                 draft.set_step_index(invalid_idx, prompt.questions.len());
             }
-
             if self.style == PromptCardsPanelStyle::Composer {
                 self.pending_question_focus = Some(QuestionFocusRequest::Explicit);
-
                 cx.emit(PromptCardsPanelEvent::HeightChanged);
             }
 
@@ -1090,7 +1014,6 @@ impl PromptCardsPanel {
             let Some(draft) = self.question_drafts.get(&prompt.question_request_id) else {
                 return;
             };
-
             draft.build_answers(&prompt, cx)
         };
 
@@ -1100,12 +1023,10 @@ impl PromptCardsPanel {
         }
 
         self.sync_optional_countdown(cx);
-
         cx.emit(PromptCardsPanelEvent::RespondQuestion {
             request_id: prompt.question_request_id,
             decision: QuestionDecision::Accepted { answers },
         });
-
         cx.notify();
     }
 
@@ -1113,7 +1034,6 @@ impl PromptCardsPanel {
         let Some(prompt) = self.active_question() else {
             return;
         };
-
         if !prompt.is_optional() {
             return;
         }
@@ -1123,7 +1043,6 @@ impl PromptCardsPanel {
         let Some(draft) = self.question_drafts.get_mut(&request_id) else {
             return;
         };
-
         if draft.is_submitting() {
             return;
         }
@@ -1132,12 +1051,10 @@ impl PromptCardsPanel {
         draft.set_submitting(true);
 
         self.sync_optional_countdown(cx);
-
         cx.emit(PromptCardsPanelEvent::RespondQuestion {
             request_id,
             decision: QuestionDecision::Declined,
         });
-
         cx.notify();
     }
 
@@ -1151,7 +1068,6 @@ impl PromptCardsPanel {
         let Some(draft) = self.question_drafts.get_mut(&request_id) else {
             return;
         };
-
         if draft.is_submitting() {
             return;
         }
@@ -1160,12 +1076,10 @@ impl PromptCardsPanel {
         draft.set_submitting(true);
 
         self.sync_optional_countdown(cx);
-
         cx.emit(PromptCardsPanelEvent::RespondQuestion {
             request_id,
             decision: QuestionDecision::Cancelled,
         });
-
         cx.notify();
     }
 
@@ -1182,7 +1096,6 @@ impl PromptCardsPanel {
         let Some(draft) = self.question_drafts.get_mut(&req_id) else {
             return;
         };
-
         if draft.is_submitting() {
             return;
         }
@@ -1191,7 +1104,6 @@ impl PromptCardsPanel {
 
         if self.style == PromptCardsPanelStyle::Composer {
             self.pending_question_focus = Some(QuestionFocusRequest::Explicit);
-
             cx.emit(PromptCardsPanelEvent::HeightChanged);
         }
 
@@ -1204,13 +1116,11 @@ impl PromptCardsPanel {
         let Some(draft) = self.active_draft_mut() else {
             return;
         };
-
         if draft.is_collapsed() == collapsed {
             return;
         }
 
         draft.set_collapsed(collapsed);
-
         let key = SharedString::from(self.disclosure_key());
         let track_height = self.style == PromptCardsPanelStyle::Composer;
 
@@ -1221,7 +1131,6 @@ impl PromptCardsPanel {
             |this, _key, cx| {
                 if this.style == PromptCardsPanelStyle::Composer {
                     this.question_body_height_px = Some(0.0);
-
                     cx.emit(PromptCardsPanelEvent::HeightChanged);
                 } else {
                     cx.notify();
@@ -1234,7 +1143,6 @@ impl PromptCardsPanel {
             if !self.question_disclosure.is_mounted(&key) {
                 self.question_body_height_px = Some(0.0);
             }
-
             if !collapsed {
                 self.pending_question_focus = Some(QuestionFocusRequest::Explicit);
             }
@@ -1253,7 +1161,6 @@ impl PromptCardsPanel {
             .is_none_or(|prev| (prev - next).abs() > 0.5)
         {
             self.question_body_height_px = Some(next);
-
             cx.emit(PromptCardsPanelEvent::HeightChanged);
         }
     }
@@ -1272,7 +1179,6 @@ impl PromptCardsPanel {
             else {
                 return;
             };
-
             if !is_safe_http_url(&prompt.url) {
                 if self.style == PromptCardsPanelStyle::Composer {
                     cx.emit(PromptCardsPanelEvent::InvalidUrl {
@@ -1288,12 +1194,10 @@ impl PromptCardsPanel {
         }
 
         self.submitting_urls.insert(request_id.clone());
-
         cx.emit(PromptCardsPanelEvent::RespondUrl {
             request_id,
             decision,
         });
-
         cx.notify();
     }
 
@@ -1309,13 +1213,11 @@ impl PromptCardsPanel {
         else {
             return;
         };
-
         if !draft.markdown_view_toggles.remove(&key) {
             draft.markdown_view_toggles.insert(key);
         }
 
         self.snooze_active_optional_countdown_quiet();
-
         cx.notify();
     }
 
@@ -1346,7 +1248,6 @@ impl PromptCardsPanel {
 
     fn build_cards(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut cards = Vec::new();
-
         let entity = cx.entity().clone();
         let track_height = self.style == PromptCardsPanelStyle::Composer;
 
@@ -1371,7 +1272,6 @@ impl PromptCardsPanel {
 
         for prompt in &self.pending_permissions {
             let entity = entity.clone();
-
             let submitting = self
                 .submitting_permissions
                 .contains(&prompt.permission_request_id);
@@ -1405,7 +1305,6 @@ impl PromptCardsPanel {
 
                 Rc::new(move |height, _window, cx| {
                     let weak = weak.clone();
-
                     cx.defer(move |cx| {
                         let _ = weak.update(cx, |this, cx| {
                             this.update_question_body_height(height, cx);
@@ -1418,7 +1317,6 @@ impl PromptCardsPanel {
 
             let on_switch_batch = (self.pending_questions.len() > 1).then(|| {
                 let entity = entity.clone();
-
                 Rc::new(move |delta: isize, _window: &mut Window, cx: &mut App| {
                     entity.update(cx, |this, cx| this.switch_question_batch(delta, cx));
                 }) as Rc<dyn Fn(isize, &mut Window, &mut App)>
@@ -1426,7 +1324,6 @@ impl PromptCardsPanel {
 
             let on_skip_optional = prompt.is_optional().then(|| {
                 let entity = entity.clone();
-
                 Rc::new(move |_window: &mut Window, cx: &mut App| {
                     entity.update(cx, |this, cx| this.skip_optional_question(cx));
                 }) as Rc<dyn Fn(&mut Window, &mut App)>
@@ -1434,7 +1331,6 @@ impl PromptCardsPanel {
 
             let on_interact = (prompt.is_optional() && !draft.is_optional_snoozed()).then(|| {
                 let entity = entity.clone();
-
                 Rc::new(move |_window: &mut Window, cx: &mut App| {
                     entity.update(cx, |this, cx| this.snooze_active_optional_countdown(cx));
                 }) as Rc<dyn Fn(&mut Window, &mut App)>
@@ -1462,14 +1358,12 @@ impl PromptCardsPanel {
                 },
                 on_set_step: {
                     let entity = entity.clone();
-
                     Rc::new(move |next_step, _window, cx| {
                         entity.update(cx, |this, cx| this.set_question_step(next_step, cx));
                     })
                 },
                 on_set_collapsed: {
                     let entity = entity.clone();
-
                     Rc::new(move |collapsed, _window, cx| {
                         entity.update(cx, |this, cx| this.set_question_collapsed(collapsed, cx));
                     })
@@ -1477,14 +1371,12 @@ impl PromptCardsPanel {
                 on_height_change,
                 on_confirm_step: {
                     let entity = entity.clone();
-
                     Rc::new(move |_window, cx| {
                         entity.update(cx, |this, cx| this.confirm_question_step(cx));
                     })
                 },
                 on_cancel: {
                     let entity = entity.clone();
-
                     Rc::new(move |_window, cx| {
                         entity.update(cx, |this, cx| this.cancel_question_prompt(cx));
                     })
@@ -1494,7 +1386,6 @@ impl PromptCardsPanel {
                 on_interact,
                 on_copy_code: {
                     let entity = entity.clone();
-
                     Rc::new(move |code, _window, cx| {
                         entity.update(cx, |_this, cx| {
                             cx.emit(PromptCardsPanelEvent::CopyCode(code));
@@ -1517,7 +1408,6 @@ impl PromptCardsPanel {
 
         for prompt in &self.pending_url_elicitations {
             let entity = entity.clone();
-
             let submitting = self
                 .submitting_urls
                 .contains(&prompt.elicitation_request_id);

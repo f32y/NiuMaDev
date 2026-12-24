@@ -159,14 +159,12 @@ pub fn validate_download_url(
     let candidate_origin = candidate.origin();
     let default_feed_origin = Url::parse(policy.default_feed_base_url).map(|url| url.origin());
     let default_dl_origin = Url::parse(policy.default_download_origin).map(|url| url.origin());
-
     let allowed = candidate_origin == feed_url.origin()
         || default_feed_origin.is_ok_and(|origin| candidate_origin == origin)
         || default_dl_origin.is_ok_and(|origin| candidate_origin == origin);
 
     if !allowed {
         let host = candidate.host_str().unwrap_or("<unknown>");
-
         return Err(format!(
             "update download host '{host}' is not in the allowed update origins"
         ));
@@ -182,11 +180,9 @@ pub fn validate_release_page_url(raw: Option<&str>, tag: &str, policy: &UpdatePo
     let Some(raw_url) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
         return fallback;
     };
-
     let Ok(parsed) = Url::parse(raw_url) else {
         return fallback;
     };
-
     if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
         return fallback;
     }
@@ -209,14 +205,12 @@ pub fn validate_release_page_url(raw: Option<&str>, tag: &str, policy: &UpdatePo
 /// Returns `true` when `digest` is a 64-character hexadecimal SHA-256 string.
 pub fn is_valid_sha256(digest: &str) -> bool {
     let trimmed = digest.trim();
-
     trimmed.len() == 64 && trimmed.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// Parses a semantic version string, allowing an optional leading `v`.
 pub fn parse_version(raw: &str) -> Result<Version, String> {
     let cleaned = raw.trim().trim_start_matches('v');
-
     Version::parse(cleaned).map_err(|err| format!("invalid semantic version '{raw}': {err}"))
 }
 
@@ -224,7 +218,6 @@ pub fn parse_version(raw: &str) -> Result<Version, String> {
 pub fn is_newer_version(current: &str, candidate: &str) -> Result<bool, String> {
     let current_ver = parse_version(current)?;
     let candidate_ver = parse_version(candidate)?;
-
     Ok(candidate_ver > current_ver)
 }
 
@@ -239,7 +232,6 @@ pub fn resolve_available_update(
     if !is_newer_version(current_version, &manifest.version)? {
         return Ok(None);
     }
-
     let Some(asset) = manifest.targets.get(target_key).cloned() else {
         return Err(format!(
             "release {} does not provide an asset for target '{target_key}'",
@@ -265,7 +257,6 @@ pub fn resolve_available_update(
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| format!("v{cleaned_version}"));
-
     let release_page_url =
         validate_release_page_url(manifest.release_page_url.as_deref(), &release_tag, policy);
 
@@ -330,7 +321,6 @@ mod tests {
     fn builds_channel_feed_urls_and_rejects_plain_http_remote() {
         let stable =
             feed_url_for_channel(TEST_POLICY.default_feed_base_url, UpdateChannel::Stable).unwrap();
-
         let nightly =
             feed_url_for_channel(TEST_POLICY.default_feed_base_url, UpdateChannel::Nightly)
                 .unwrap();
@@ -345,7 +335,6 @@ mod tests {
         );
 
         let local = feed_url_for_channel("http://127.0.0.1:8080", UpdateChannel::Stable).unwrap();
-
         assert_eq!(local.as_str(), "http://127.0.0.1:8080/v3/stable.json");
 
         assert!(feed_url_for_channel("http://example.com", UpdateChannel::Stable).is_err());
@@ -400,14 +389,11 @@ mod tests {
             TEST_POLICY.default_download_origin
         ))
         .unwrap();
-
         with_credentials.set_username("alice").unwrap();
         with_credentials.set_password(Some("placeholder")).unwrap();
-
         assert!(
             validate_download_url(with_credentials.as_str(), &prod_feed, &TEST_POLICY).is_err()
         );
-
         let local_feed = Url::parse("http://127.0.0.1:9999/v3/stable.json").unwrap();
 
         assert!(
@@ -468,7 +454,6 @@ mod tests {
     fn resolves_manifest_target_asset_and_rejects_bad_digest() {
         let feed =
             feed_url_for_channel(TEST_POLICY.default_feed_base_url, UpdateChannel::Stable).unwrap();
-
         let mut targets = BTreeMap::new();
 
         targets.insert(
@@ -501,7 +486,6 @@ mod tests {
         )
         .unwrap()
         .expect("should report newer release");
-
         assert_eq!(available.release.version, "3.0.1");
         assert_eq!(available.release.release_tag, "v3.0.1");
         assert_eq!(available.asset.sha256, SAMPLE_SHA);
@@ -509,7 +493,6 @@ mod tests {
         let up_to_date =
             resolve_available_update(&manifest, "3.0.1", "windows-x86_64", &feed, &TEST_POLICY)
                 .unwrap();
-
         assert!(up_to_date.is_none());
     }
 }

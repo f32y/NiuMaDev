@@ -74,22 +74,18 @@ impl BlockListMirror {
         live_rows: usize,
     ) -> Vec<ListOp> {
         let mut ops = Vec::new();
-
         let store_len = store.entries().len();
         let item_count = store_len + 1;
         let evicted_delta = store.evicted_items().saturating_sub(self.evicted_items) as usize;
-
         let prev_live_ix = self
             .item_count
             .saturating_sub(evicted_delta)
             .saturating_sub(1);
-
         let mut was_reset = false;
 
         match plan_list_reconcile(self.item_count, evicted_delta, item_count) {
             ListReconcile::Reset => {
                 ops.push(ListOp::Reset(item_count));
-
                 was_reset = true;
             }
             ListReconcile::Patch {
@@ -99,7 +95,6 @@ impl BlockListMirror {
                 if front_evict > 0 {
                     ops.push(ListOp::Splice(0..front_evict, 0));
                 }
-
                 if let Some((range, count)) = tail_splice {
                     ops.push(ListOp::Splice(range, count));
                 }
@@ -110,7 +105,6 @@ impl BlockListMirror {
             .entries()
             .last()
             .map_or(0.0, |entry| block_item_px(entry.rows, cell_h));
-
         let tail_px = block_item_px(live_rows, cell_h);
 
         let next_key = BlockListMeasureKey {
@@ -163,11 +157,9 @@ pub fn plan_list_reconcile(
 
     if evicted_delta > 0 {
         let old_frozen = mirrored.saturating_sub(1);
-
         if evicted_delta > old_frozen {
             return ListReconcile::Reset;
         }
-
         front_evict = evicted_delta;
         mirrored -= evicted_delta;
     }
@@ -177,7 +169,6 @@ pub fn plan_list_reconcile(
     }
 
     let tail_splice = (item_count != mirrored).then(|| (mirrored..mirrored, item_count - mirrored));
-
     ListReconcile::Patch {
         front_evict,
         tail_splice,
@@ -204,7 +195,6 @@ pub fn plan_remeasure(
 /// Total pixel height of one frozen block list item including vertical padding.
 pub fn block_item_px(rows: usize, cell_h: f32) -> f32 {
     let content = rows.max(1) as f32 * cell_h;
-
     content + (ITEM_PAD_ROWS * 2.0 * cell_h)
 }
 
@@ -264,7 +254,6 @@ pub fn format_block_header_text(entry: &BlockEntry) -> Option<String> {
 
 pub fn truncate_command(command: &str, max_chars: usize) -> String {
     let single_line = command.trim().replace(['\r', '\n'], " ");
-
     truncate_chars(&single_line, max_chars)
 }
 
@@ -289,7 +278,6 @@ mod tests {
     #[test]
     fn visible_rows_paginates_large_blocks_to_viewport_window() {
         let range = visible_rows(10_000, -1600.0, 320.0, 16.0);
-
         assert!(range.start >= 98 && range.start <= 100);
         assert!(range.end - range.start <= 22);
     }

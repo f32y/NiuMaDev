@@ -150,7 +150,6 @@ fn rejects_legacy_unversioned_database_and_initializes_v3_file_db() {
 
     {
         let conn = Connection::open(&legacy_path).expect("open raw sqlite");
-
         conn.execute_batch("CREATE TABLE sessions (session_id TEXT PRIMARY KEY);")
             .expect("seed legacy table");
     }
@@ -158,20 +157,14 @@ fn rejects_legacy_unversioned_database_and_initializes_v3_file_db() {
     let err = Database::open(&legacy_path)
         .err()
         .expect("must reject legacy db");
-
     assert!(matches!(err, StorageError::SchemaMismatch(_)));
 
     let fresh_path = dir.path().join("v3.db");
-
     let (db, version) = Database::open_and_hydrate(&fresh_path, |tx| tx.read().schema_version())
         .expect("open fresh v3 db");
-
     assert_eq!(version, CURRENT_SCHEMA_VERSION);
-
     drop(db);
-
     let raw = Connection::open(&fresh_path).expect("inspect fresh db");
-
     let auto_vacuum: i64 = raw
         .pragma_query_value(None, "auto_vacuum", |row| row.get(0))
         .unwrap();
@@ -184,7 +177,6 @@ fn rejects_legacy_unversioned_database_and_initializes_v3_file_db() {
 fn provider_deletion_cascades_secrets_and_nulls_workspace_and_chat_refs() {
     let _ = Database::open_in_memory_and_hydrate(|db| {
         let cipher = SecretCipher::ephemeral();
-
         let mut provider = make_claude_provider("claude-custom");
 
         provider.env = vec![ProviderEnvVar {
@@ -200,7 +192,6 @@ fn provider_deletion_cascades_secrets_and_nulls_workspace_and_chat_refs() {
         let saved = db
             .save_provider_with_secrets(&provider, &cipher, 100)
             .unwrap();
-
         provider = saved.sanitized;
 
         db.set_provider_model_cache(
@@ -236,17 +227,12 @@ fn provider_deletion_cascades_secrets_and_nulls_workspace_and_chat_refs() {
             .read()
             .resolve_provider_secrets(&provider, &cipher)
             .unwrap();
-
         assert_eq!(resolved.env_vars.len(), 1);
         assert_eq!(resolved.env_vars[0].value, "sk-ant-secret");
         assert!(!resolved.env_vars[0].unreadable_secret);
-
         let ws = make_workspace("ws-1", "/repo/one", Some("claude-custom"));
-
         db.upsert_workspace(&ws, None).unwrap();
-
         let chat = make_chat("chat-1", "ws-1", Some("claude-custom"));
-
         db.upsert_chat(&chat).unwrap();
 
         // Deleting provider cascades provider_secrets + provider_model_cache
@@ -269,7 +255,6 @@ fn provider_deletion_cascades_secrets_and_nulls_workspace_and_chat_refs() {
 
         let ws_after = db.read().get_workspace(&ws.id).unwrap().unwrap();
         let chat_after = db.read().get_chat(&chat.chat_id).unwrap().unwrap();
-
         assert_eq!(ws_after.default_provider_id, None);
         assert_eq!(chat_after.provider_id, None);
 
@@ -296,20 +281,16 @@ fn global_secrets_are_stored_separately_and_bound_with_global_aad() {
         let redacted = db
             .save_global_env_with_secrets(&submitted, &cipher, 100)
             .unwrap();
-
         assert_eq!(redacted.len(), 1);
         assert!(redacted[0].value.is_empty());
         assert_eq!(redacted[0].redacted, Some(true));
-
         let resolved = db.read().resolve_global_env(&cipher).unwrap();
-
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].value, "tok-999");
 
         // Decryption with a different key must fail cleanly as unreadable_secret.
         let wrong_cipher = SecretCipher::ephemeral();
         let wrong_resolved = db.read().resolve_global_env(&wrong_cipher).unwrap();
-
         assert!(wrong_resolved[0].unreadable_secret);
 
         Ok(())
@@ -355,7 +336,6 @@ fn mcp_servers_encrypt_headers_and_env_at_rest_and_enforce_constraints() {
 
             // Roundtrip decrypts transparently.
             let loaded = db.read().list_mcp_servers(&cipher)?;
-
             assert_eq!(loaded, vec![http_server.clone()]);
 
             // Duplicate global name violates unique index.
@@ -363,11 +343,9 @@ fn mcp_servers_encrypt_headers_and_env_at_rest_and_enforce_constraints() {
                 id: McpServerId::from("mcp-http-dup"),
                 ..http_server.clone()
             };
-
             let dup_err = db
                 .upsert_mcp_server(&dup_global, &cipher)
                 .expect_err("duplicate global name must fail");
-
             assert!(dup_err.is_constraint_violation());
 
             // Invalid scope/workspace_id combination violates CHECK constraint.
@@ -389,13 +367,11 @@ fn mcp_servers_encrypt_headers_and_env_at_rest_and_enforce_constraints() {
             let bad_err = db
                 .upsert_mcp_server(&bad_scope, &cipher)
                 .expect_err("invalid scope must fail");
-
             assert!(bad_err.is_constraint_violation());
 
             Ok(())
         })
         .unwrap();
-
         drop(db);
     }
 
@@ -410,7 +386,6 @@ fn mcp_servers_encrypt_headers_and_env_at_rest_and_enforce_constraints() {
                 |row| row.get(0),
             )
             .unwrap();
-
         assert!(!raw_config.contains("super-secret-token"));
         assert!(!raw_config.contains("launch-secret-value"));
         assert!(raw_config.contains("Authorization"));
@@ -422,18 +397,14 @@ fn mcp_servers_encrypt_headers_and_env_at_rest_and_enforce_constraints() {
         let (db, deleted) =
             Database::open_and_hydrate(&db_path, |db| db.delete_mcp_server(&http_server.id))
                 .unwrap();
-
         assert!(deleted);
-
         drop(db);
     }
 
     let raw = Connection::open(&db_path).unwrap();
-
     let remaining_secrets: i64 = raw
         .query_row("SELECT COUNT(*) FROM mcp_secrets", [], |row| row.get(0))
         .unwrap();
-
     assert_eq!(remaining_secrets, 0);
 }
 
@@ -441,13 +412,9 @@ fn mcp_servers_encrypt_headers_and_env_at_rest_and_enforce_constraints() {
 fn transcript_media_refs_sparse_cursor_pagination_and_rewind_truncation() {
     let _ = Database::open_in_memory_and_hydrate(|db| {
         let ws = make_workspace("ws-tr", "/repo/tr", None);
-
         db.upsert_workspace(&ws, None).unwrap();
-
         let chat = make_chat("chat-tr", "ws-tr", None);
-
         db.upsert_chat(&chat).unwrap();
-
         let blob_a = BlobId::from("a".repeat(64));
         let blob_b = BlobId::from("b".repeat(64));
         let blob_draft = BlobId::from("c".repeat(64));
@@ -514,13 +481,10 @@ fn transcript_media_refs_sparse_cursor_pagination_and_rewind_truncation() {
         // Insert with sparse seqs (0, 2, 5, 10) to verify cursor pagination handles gaps cleanly.
         db.upsert_transcript_item(&chat.chat_id, 0, &items[0])
             .unwrap();
-
         db.upsert_transcript_item(&chat.chat_id, 2, &items[1])
             .unwrap();
-
         db.upsert_transcript_item(&chat.chat_id, 5, &items[2])
             .unwrap();
-
         db.upsert_transcript_item(&chat.chat_id, 10, &items[3])
             .unwrap();
 
@@ -538,14 +502,11 @@ fn transcript_media_refs_sparse_cursor_pagination_and_rewind_truncation() {
                 reference_type: FileReferenceType::File,
             }],
         };
-
         db.set_draft(&chat.chat_id, &draft, 50).unwrap();
-
         assert_eq!(db.read().get_draft(&chat.chat_id).unwrap(), Some(draft));
 
         let blobs = db.read().list_referenced_blob_ids().unwrap();
         let renders = db.read().list_referenced_html_render_ids().unwrap();
-
         assert_eq!(
             blobs,
             HashSet::from([blob_a.clone(), blob_b.clone(), blob_draft.clone()])
@@ -554,7 +515,6 @@ fn transcript_media_refs_sparse_cursor_pagination_and_rewind_truncation() {
 
         // Cursor pagination over sparse seqs (0, 2, 5, 10).
         let tail = db.read().get_transcript_tail(&chat.chat_id, 2).unwrap();
-
         assert_eq!(tail.items.len(), 2);
         assert_eq!(tail.first_seq, Some(5));
         assert_eq!(tail.last_seq, Some(10));
@@ -565,7 +525,6 @@ fn transcript_media_refs_sparse_cursor_pagination_and_rewind_truncation() {
             .read()
             .get_transcript_page_before(&chat.chat_id, tail.first_seq.unwrap(), 2)
             .unwrap();
-
         assert_eq!(prev.items.len(), 2);
         assert_eq!(prev.first_seq, Some(0));
         assert_eq!(prev.last_seq, Some(2));
@@ -573,11 +532,8 @@ fn transcript_media_refs_sparse_cursor_pagination_and_rewind_truncation() {
 
         // Truncate from seq 5 drops a1 & u2 AND drops blob_b from media_refs while keeping blob_a + render + draft.
         let truncated = db.truncate_transcript_from_seq(&chat.chat_id, 5).unwrap();
-
         assert_eq!(truncated, 2);
-
         let blobs_after = db.read().list_referenced_blob_ids().unwrap();
-
         assert_eq!(blobs_after, HashSet::from([blob_a, blob_draft]));
 
         Ok(())
@@ -589,22 +545,17 @@ fn transcript_media_refs_sparse_cursor_pagination_and_rewind_truncation() {
 fn app_state_salvages_valid_fields_when_one_field_is_corrupted() {
     let _ = Database::open_in_memory_and_hydrate(|db| {
         let mut prefs = create_default_preferences();
-
         prefs.theme = ThemePreference::Light;
         prefs.font_size = 18.0;
         prefs.locale = LocalePreference::ZhCn;
-
         db.set_preferences(&prefs, 100).unwrap();
 
         // Corrupt a single field (`fontSize`) directly in SQLite.
         let mut raw = db.read().get_app_state_raw("preferences").unwrap().unwrap();
-
         raw.as_object_mut()
             .unwrap()
             .insert("fontSize".to_string(), json!("not-a-number"));
-
         db.set_app_state_raw("preferences", &raw, 101).unwrap();
-
         let recovered = db.read().get_preferences().unwrap();
 
         // Corrupted field falls back to default, while all other user settings survive intact.
@@ -640,15 +591,11 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
             prompt_cache_ttl: None,
             sort_order: 2,
         };
-
         db.upsert_provider(&provider, 10).unwrap();
 
         let ws = make_workspace("ws-fork", "/repo/fork", Some("codex"));
-
         db.upsert_workspace(&ws, None).unwrap();
-
         let mut source = make_chat("chat-src", "ws-fork", Some("codex"));
-
         source.provider_type = ProviderType::Codex;
 
         source.backend_meta.turn_checkpoints.insert(
@@ -677,9 +624,7 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
         });
 
         db.upsert_chat(&source).unwrap();
-
         let reloaded = db.read().get_chat(&source.chat_id).unwrap().unwrap();
-
         assert_eq!(reloaded.backend_meta, source.backend_meta);
 
         // Seed transcript with subagent + background task and test fork + rebind.
@@ -708,7 +653,6 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
             can_stop: false,
             has_transcript: true,
         };
-
         db.upsert_chat_subagent(&source.chat_id, &sub_summary, Some(150))
             .unwrap();
 
@@ -774,7 +718,6 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
             has_output: Some(false),
             is_daemon: None,
         };
-
         db.upsert_chat_background_task(&source.chat_id, &bg_task, Some(180))
             .unwrap();
 
@@ -836,7 +779,6 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
         .unwrap();
 
         let mut forked = make_chat("chat-fork", "ws-fork", Some("codex"));
-
         forked.provider_type = ProviderType::Codex;
         forked.parent_chat_id = Some(source.chat_id.clone());
 
@@ -850,7 +792,6 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
         });
 
         let copied = db.fork_chat_record(&forked, &source.chat_id, 1).unwrap();
-
         assert_eq!(copied, 2);
         assert_eq!(
             db.read()
@@ -859,6 +800,7 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
                 .len(),
             1
         );
+
         assert_eq!(
             db.read()
                 .list_chat_background_tasks(&forked.chat_id)
@@ -904,7 +846,6 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
             )
             .unwrap()
             .unwrap();
-
         assert_eq!(updated.title, "Renamed Fork");
         assert_eq!(
             db.read()
@@ -926,7 +867,6 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
 fn repo_trust_external_cache_and_remote_tables_roundtrip() {
     let _ = Database::open_in_memory_and_hydrate(|db| {
         let ws = make_workspace("ws-misc", "/repo/misc", None);
-
         db.upsert_workspace(&ws, None).unwrap();
 
         let trust = RepoScriptTrustRecord {
@@ -942,7 +882,6 @@ fn repo_trust_external_cache_and_remote_tables_roundtrip() {
             approved_at_ms: 100,
             updated_at_ms: 200,
         };
-
         db.upsert_repo_script_trust(&trust).unwrap();
 
         assert_eq!(
@@ -968,7 +907,6 @@ fn repo_trust_external_cache_and_remote_tables_roundtrip() {
             skipped: false,
             cached_at_ms: 1000,
         };
-
         db.upsert_external_chat_cache(slice::from_ref(&cache))
             .unwrap();
 
@@ -1004,9 +942,7 @@ fn repo_trust_external_cache_and_remote_tables_roundtrip() {
             wt_cert_next: None,
             updated_at_ms: 100,
         };
-
         db.upsert_remote_host_config(&host).unwrap();
-
         assert_eq!(db.read().get_remote_host_config().unwrap(), Some(host));
 
         let web_device = StoredRemotePairedDevice {
@@ -1024,7 +960,6 @@ fn repo_trust_external_cache_and_remote_tables_roundtrip() {
             push_key_enc: None,
             push_types: Vec::new(),
         };
-
         db.upsert_remote_paired_device(&web_device).unwrap();
 
         assert_eq!(
@@ -1051,7 +986,6 @@ fn repo_trust_external_cache_and_remote_tables_roundtrip() {
             push_key_enc: None,
             push_types: vec![RemotePushType::TurnFinished],
         };
-
         db.upsert_remote_paired_device(&device).unwrap();
 
         assert!(
@@ -1122,7 +1056,6 @@ fn terminals_crud_promote_rebind_and_foreign_key_cascades() {
         let workspace = make_workspace("ws-term", "/repo/term", None);
         let chat_a = make_chat("chat-a", "ws-term", None);
         let chat_b = make_chat("chat-b", "ws-term", None);
-
         db.upsert_workspace(&workspace, None).unwrap();
         db.upsert_chat(&chat_a).unwrap();
         db.upsert_chat(&chat_b).unwrap();
@@ -1160,7 +1093,6 @@ fn terminals_crud_promote_rebind_and_foreign_key_cascades() {
 
         db.upsert_terminal(&tab).unwrap();
         db.upsert_terminal(&drawer).unwrap();
-
         assert_eq!(db.read().list_terminals().unwrap().len(), 2);
         assert_eq!(
             db.read()
@@ -1171,7 +1103,6 @@ fn terminals_crud_promote_rebind_and_foreign_key_cascades() {
         );
 
         let loaded_drawer = db.read().get_chat_drawer(&chat_a.chat_id).unwrap().unwrap();
-
         assert_eq!(loaded_drawer.id, drawer.id);
         assert_eq!(loaded_drawer.custom_title.as_deref(), Some("Dev Server"));
         assert!(loaded_drawer.placement.is_drawer_open());
@@ -1181,7 +1112,6 @@ fn terminals_crud_promote_rebind_and_foreign_key_cascades() {
             id: TerminalId::from("term-drawer-dup"),
             ..drawer.clone()
         };
-
         assert!(db.upsert_terminal(&duplicate_drawer).is_err());
 
         // Meta, rename, hibernation, and drawer-open updates.
@@ -1198,7 +1128,6 @@ fn terminals_crud_promote_rebind_and_foreign_key_cascades() {
         assert!(db.set_terminal_drawer_open(&drawer.id, false, 240).unwrap());
 
         let updated_tab = db.read().get_terminal(&tab.id).unwrap().unwrap();
-
         assert_eq!(updated_tab.title, "cargo test");
         assert_eq!(updated_tab.cwd, "/repo/term/sub");
         assert_eq!(updated_tab.custom_title.as_deref(), Some("Build Shell"));
@@ -1227,7 +1156,6 @@ fn terminals_crud_promote_rebind_and_foreign_key_cascades() {
         // Deleting chat_b cascades its attached drawer while keeping standalone tabs intact.
         db.delete_chat(&chat_b.chat_id, &ChatDeleteOptions::default())
             .unwrap();
-
         assert!(db.read().get_terminal(&drawer.id).unwrap().is_none());
         assert!(db.read().get_terminal(&tab.id).unwrap().is_some());
 
@@ -1240,19 +1168,15 @@ fn terminals_crud_promote_rebind_and_foreign_key_cascades() {
             },
             ..drawer
         };
-
         db.upsert_terminal(&drawer_2).unwrap();
-
         assert!(db.promote_drawer_to_tab(&drawer_2.id, 300).unwrap());
 
         let promoted = db.read().get_terminal(&drawer_2.id).unwrap().unwrap();
-
         assert_eq!(promoted.placement, TerminalPlacement::WorkspaceTab);
         assert_eq!(promoted.created_at_ms, 300);
 
         // Deleting the workspace cascades all remaining workspace terminals.
         db.delete_workspace(&workspace.id).unwrap();
-
         assert!(db.read().list_terminals().unwrap().is_empty());
 
         Ok(())
@@ -1267,11 +1191,8 @@ fn upgrades_v2_database_to_v3_with_terminals_table() {
 
     {
         let db = Database::open(&db_path).unwrap();
-
         drop(db);
-
         let raw = Connection::open(&db_path).unwrap();
-
         raw.execute_batch("DROP TABLE terminals; PRAGMA user_version = 2;")
             .unwrap();
     }
@@ -1280,7 +1201,6 @@ fn upgrades_v2_database_to_v3_with_terminals_table() {
         Ok((db.read().schema_version()?, db.read().list_terminals()?))
     })
     .unwrap();
-
     assert_eq!(version, CURRENT_SCHEMA_VERSION);
     assert!(terminals.is_empty());
 }
@@ -1293,28 +1213,20 @@ fn orthogonal_chat_titles_and_v3_to_v4_migration() {
     {
         let (db, ()) = Database::open_and_hydrate(&db_path, |db| {
             db.upsert_workspace(&make_workspace("ws-title", "/repo", None), None)?;
-
             let mut untitled = make_chat("chat-untitled", "ws-title", None);
-
             untitled.title = "New Chat".to_string();
-
             db.upsert_chat(&untitled)?;
-
             let mut named = make_chat("chat-named", "ws-title", None);
-
             named.title = "Existing Auto Title".to_string();
-
             db.upsert_chat(&named)?;
 
             Ok(())
         })
         .unwrap();
-
         drop(db);
 
         // Simulate a v3 database without custom_title and with the legacy "New Chat" sentinel.
         let raw = Connection::open(&db_path).unwrap();
-
         raw.execute_batch("ALTER TABLE chats DROP COLUMN custom_title; PRAGMA user_version = 3;")
             .unwrap();
     }
@@ -1327,7 +1239,6 @@ fn orthogonal_chat_titles_and_v3_to_v4_migration() {
             .get_chat(&ChatId::from("chat-untitled"))
             .unwrap()
             .expect("untitled chat exists");
-
         assert_eq!(migrated_untitled.title, "");
         assert_eq!(migrated_untitled.custom_title, None);
         assert_eq!(migrated_untitled.effective_title(), "");
@@ -1337,7 +1248,6 @@ fn orthogonal_chat_titles_and_v3_to_v4_migration() {
             .get_chat(&ChatId::from("chat-named"))
             .unwrap()
             .expect("named chat exists");
-
         assert_eq!(migrated_named.title, "Existing Auto Title");
         assert_eq!(migrated_named.custom_title, None);
         assert_eq!(migrated_named.effective_title(), "Existing Auto Title");
@@ -1347,7 +1257,6 @@ fn orthogonal_chat_titles_and_v3_to_v4_migration() {
             .update_chat_auto_title(&ChatId::from("chat-untitled"), "First Harness Title", 1000)
             .unwrap()
             .expect("updated chat");
-
         assert_eq!(auto_1.title, "First Harness Title");
         assert_eq!(auto_1.custom_title, None);
         assert_eq!(auto_1.effective_title(), "First Harness Title");
@@ -1357,7 +1266,6 @@ fn orthogonal_chat_titles_and_v3_to_v4_migration() {
             .rename_chat(&ChatId::from("chat-untitled"), Some("Pinned Tab"), 2000)
             .unwrap()
             .expect("renamed chat");
-
         assert_eq!(pinned.title, "First Harness Title");
         assert_eq!(pinned.custom_title.as_deref(), Some("Pinned Tab"));
         assert_eq!(pinned.effective_title(), "Pinned Tab");
@@ -1368,7 +1276,6 @@ fn orthogonal_chat_titles_and_v3_to_v4_migration() {
             .update_chat_auto_title(&ChatId::from("chat-untitled"), "Later Harness Title", 1500)
             .unwrap()
             .expect("auto updated while locked");
-
         assert_eq!(auto_2.title, "Later Harness Title");
         assert_eq!(auto_2.custom_title.as_deref(), Some("Pinned Tab"));
         assert_eq!(auto_2.effective_title(), "Pinned Tab");
@@ -1379,7 +1286,6 @@ fn orthogonal_chat_titles_and_v3_to_v4_migration() {
             .rename_chat(&ChatId::from("chat-untitled"), None, 4000)
             .unwrap()
             .expect("unlocked chat");
-
         assert_eq!(unlocked.title, "Later Harness Title");
         assert_eq!(unlocked.custom_title, None);
         assert_eq!(unlocked.effective_title(), "Later Harness Title");
@@ -1418,7 +1324,6 @@ fn upgrades_v1_through_v8_preserving_subagent_children_and_fk_integrity() {
             Ok(())
         })
         .unwrap();
-
         drop(db);
 
         // Downgrade the schema to v1 with a subagent row + child transcript row so the v1->v2
@@ -1479,7 +1384,6 @@ fn upgrades_v1_through_v8_preserving_subagent_children_and_fk_integrity() {
     assert_eq!(devices[0].name, "iPad");
 
     drop(upgraded);
-
     let raw = Connection::open(&db_path).unwrap();
 
     let idx_count: i64 = raw
@@ -1489,7 +1393,6 @@ fn upgrades_v1_through_v8_preserving_subagent_children_and_fk_integrity() {
             |row| row.get(0),
         )
         .unwrap();
-
     assert_eq!(idx_count, 1);
 }
 
@@ -1497,23 +1400,16 @@ fn upgrades_v1_through_v8_preserving_subagent_children_and_fk_integrity() {
 fn count_deleted_tombstones_contiguous_check_and_incremental_transcript_delta() {
     let _ = Database::open_in_memory_and_hydrate(|db| {
         assert_eq!(db.read().count_deleted_tombstones().unwrap(), 0);
-
         let ws = make_workspace("ws-delta", "/repo/delta", None);
-
         db.upsert_workspace(&ws, None).unwrap();
-
         let chat = make_chat("chat-delta", "ws-delta", None);
-
         db.upsert_chat(&chat).unwrap();
 
         // Tombstone count matches storage stats across inserts and clears.
         let tombstone_chat = make_chat("chat-tomb", "ws-delta", None);
-
         db.upsert_chat(&tombstone_chat).unwrap();
-
         db.delete_chat(&tombstone_chat.chat_id, &ChatDeleteOptions::default())
             .unwrap();
-
         assert_eq!(db.read().count_deleted_tombstones().unwrap(), 1);
         assert_eq!(
             db.read().count_deleted_tombstones().unwrap(),
@@ -1609,7 +1505,6 @@ fn count_deleted_tombstones_contiguous_check_and_incremental_transcript_delta() 
             references: None,
             created_at_ms: 30,
         }));
-
         db.apply_transcript_delta(&chat.chat_id, None, &[(1, item_1_updated), (2, item_2)])
             .unwrap();
 
@@ -1632,12 +1527,10 @@ fn count_deleted_tombstones_contiguous_check_and_incremental_transcript_delta() 
             references: None,
             created_at_ms: 40,
         }));
-
         db.apply_transcript_delta(&chat.chat_id, Some(1), &[(1, replacement_1)])
             .unwrap();
 
         let tail = db.read().get_transcript_tail(&chat.chat_id, 10).unwrap();
-
         assert_eq!(tail.total_items, 2);
         assert_eq!(tail.items[0].id().as_str(), "u0");
         assert_eq!(tail.items[1].id().as_str(), "u1-rewound");
@@ -1655,7 +1548,6 @@ fn count_deleted_tombstones_contiguous_check_and_incremental_transcript_delta() 
             references: None,
             created_at_ms: 50,
         }));
-
         db.upsert_transcript_item(&chat.chat_id, 5, &sparse_item)
             .unwrap();
 
@@ -1676,11 +1568,9 @@ fn temporary_workspaces_activate_and_purge_cascade() {
         let mut perm_ws = make_workspace("ws-perm", "/repo/perm", None);
         let mut temp_keep = make_workspace("ws-temp-keep", "/repo/temp-keep", None);
         let mut temp_drop = make_workspace("ws-temp-drop", "/repo/temp-drop", None);
-
         perm_ws.temporary = false;
         temp_keep.temporary = true;
         temp_drop.temporary = true;
-
         db.upsert_workspace(&perm_ws, None).unwrap();
         db.upsert_workspace(&temp_keep, None).unwrap();
         db.upsert_workspace(&temp_drop, None).unwrap();
@@ -1688,7 +1578,6 @@ fn temporary_workspaces_activate_and_purge_cascade() {
         let chat_perm = make_chat("chat-perm", "ws-perm", None);
         let chat_keep = make_chat("chat-keep", "ws-temp-keep", None);
         let chat_drop = make_chat("chat-drop", "ws-temp-drop", None);
-
         db.upsert_chat(&chat_perm).unwrap();
         db.upsert_chat(&chat_keep).unwrap();
         db.upsert_chat(&chat_drop).unwrap();
@@ -1706,7 +1595,6 @@ fn temporary_workspaces_activate_and_purge_cascade() {
             created_at_ms: 100,
             updated_at_ms: 100,
         };
-
         db.upsert_terminal(&term_drop).unwrap();
 
         // Promoting a temporary workspace persists it across temporary workspace purges.
@@ -1714,9 +1602,7 @@ fn temporary_workspaces_activate_and_purge_cascade() {
             db.set_workspace_temporary(&WorkspaceId::from("ws-temp-keep"), false, 500)
                 .unwrap()
         );
-
         let purge = db.delete_temporary_workspaces().unwrap();
-
         assert_eq!(purge.workspace_ids, vec![WorkspaceId::from("ws-temp-drop")]);
         assert_eq!(purge.chat_ids, vec![ChatId::from("chat-drop")]);
         assert_eq!(purge.terminal_ids, vec![TerminalId::from("term-drop")]);
@@ -1762,11 +1648,9 @@ fn pinned_workspaces_and_chats_persist_and_archive_clears_pin() {
         let ws_a = make_workspace("ws-a", "/repo/a", None);
         let ws_b = make_workspace("ws-b", "/repo/b", None);
         let ws_c = make_workspace("ws-c", "/repo/c", None);
-
         db.upsert_workspace(&ws_a, Some(0)).unwrap();
         db.upsert_workspace(&ws_b, Some(1)).unwrap();
         db.upsert_workspace(&ws_c, Some(2)).unwrap();
-
         assert!(db.set_workspace_pinned(&ws_c.id, true, 300).unwrap());
 
         let listed_ws: Vec<(String, bool)> = db
@@ -1787,13 +1671,9 @@ fn pinned_workspaces_and_chats_persist_and_archive_clears_pin() {
         );
 
         let mut chat_1 = make_chat("chat-1", "ws-a", None);
-
         chat_1.tab_order = 0;
-
         let mut chat_2 = make_chat("chat-2", "ws-a", None);
-
         chat_2.tab_order = 1;
-
         db.upsert_chat(&chat_1).unwrap();
         db.upsert_chat(&chat_2).unwrap();
 
@@ -1825,7 +1705,6 @@ fn pinned_workspaces_and_chats_persist_and_archive_clears_pin() {
             .archive_chat(&chat_2.chat_id, 500)
             .unwrap()
             .expect("archived chat");
-
         assert_eq!(archived.lifecycle, ChatLifecycle::Archived);
         assert!(!archived.pinned);
 
@@ -1847,21 +1726,14 @@ fn migrates_v9_to_v10_and_backfills_chat_last_activity_at_ms() {
     {
         let (db, ()) = Database::open_and_hydrate(&db_path, |db| {
             let ws = make_workspace("ws-v10", "/repo-v10", None);
-
             db.upsert_workspace(&ws, None)?;
-
             let mut empty_chat = make_chat("chat-empty", "ws-v10", None);
-
             empty_chat.updated_at_ms = 5_000;
             empty_chat.last_activity_at_ms = None;
-
             db.upsert_chat(&empty_chat)?;
-
             let mut active_chat = make_chat("chat-active", "ws-v10", None);
-
             active_chat.updated_at_ms = 9_000;
             active_chat.last_activity_at_ms = None;
-
             db.upsert_chat(&active_chat)?;
 
             db.append_transcript_items(
@@ -1878,7 +1750,6 @@ fn migrates_v9_to_v10_and_backfills_chat_last_activity_at_ms() {
             )?;
 
             let mut external_chat = make_chat("chat-external", "ws-v10", None);
-
             external_chat.updated_at_ms = 8_200;
             external_chat.last_activity_at_ms = None;
 
@@ -1902,12 +1773,10 @@ fn migrates_v9_to_v10_and_backfills_chat_last_activity_at_ms() {
             Ok(())
         })
         .unwrap();
-
         drop(db);
 
         // Simulate a v9 database without chats.last_activity_at_ms.
         let raw = Connection::open(&db_path).unwrap();
-
         raw.execute_batch(
             "ALTER TABLE chats DROP COLUMN last_activity_at_ms; PRAGMA user_version = 9;",
         )
@@ -1922,7 +1791,6 @@ fn migrates_v9_to_v10_and_backfills_chat_last_activity_at_ms() {
             .get_chat(&ChatId::from("chat-empty"))
             .unwrap()
             .expect("empty chat exists");
-
         assert_eq!(empty.last_activity_at_ms, None);
 
         let active = db
@@ -1930,7 +1798,6 @@ fn migrates_v9_to_v10_and_backfills_chat_last_activity_at_ms() {
             .get_chat(&ChatId::from("chat-active"))
             .unwrap()
             .expect("active chat exists");
-
         assert_eq!(active.last_activity_at_ms, Some(7_500));
 
         let external = db
@@ -1938,7 +1805,6 @@ fn migrates_v9_to_v10_and_backfills_chat_last_activity_at_ms() {
             .get_chat(&ChatId::from("chat-external"))
             .unwrap()
             .expect("external chat exists");
-
         assert_eq!(external.last_activity_at_ms, Some(8_200));
 
         Ok(())
@@ -1993,7 +1859,6 @@ fn get_recent_user_prompts_dedups_consecutive_and_respects_limit() {
         )?;
 
         db.append_transcript_items(&ChatId::from("chat-2"), 0, &[user("o1", 1, "other chat")])?;
-
         let all = db
             .read()
             .get_recent_user_prompts(&ChatId::from("chat-1"), 20)?;
@@ -2011,7 +1876,6 @@ fn get_recent_user_prompts_dedups_consecutive_and_respects_limit() {
         let limited = db
             .read()
             .get_recent_user_prompts(&ChatId::from("chat-1"), 2)?;
-
         assert_eq!(
             limited,
             vec!["first prompt".to_string(), "latest prompt".to_string()]
@@ -2036,18 +1900,14 @@ fn v11_to_v12_migration_adds_workspaces_removed_at_ms() {
     {
         let (db, ()) = Database::open_and_hydrate(&db_path, |db| {
             let ws = make_workspace("ws-v11", "/tmp/ws-v11", None);
-
             db.upsert_workspace(&ws, Some(0))?;
-
             Ok(())
         })
         .unwrap();
-
         drop(db);
 
         // Simulate a v11 database before workspaces.removed_at_ms existed.
         let raw = Connection::open(&db_path).unwrap();
-
         raw.execute_batch(
             "ALTER TABLE workspaces DROP COLUMN removed_at_ms; PRAGMA user_version = 11;",
         )
@@ -2056,13 +1916,10 @@ fn v11_to_v12_migration_adds_workspaces_removed_at_ms() {
 
     let _ = Database::open_and_hydrate(&db_path, |db| {
         assert_eq!(db.read().schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
-
         let workspaces = db.read().list_workspaces().unwrap();
-
         assert_eq!(workspaces.len(), 1);
         assert_eq!(workspaces[0].id, WorkspaceId::from("ws-v11"));
         assert!(db.read().list_removed_workspaces().unwrap().is_empty());
-
         Ok(())
     })
     .unwrap();
@@ -2078,20 +1935,13 @@ fn remove_workspace_keep_data_hides_and_restores_all_child_records() {
 
     let _ = Database::open_and_hydrate(&db_path, |db| {
         let mut ws = make_workspace("ws-keep", "/tmp/keep-data-repo", Some("prov-1"));
-
         ws.name = "Keep Data Repo".to_string();
-
         let provider = make_claude_provider("prov-1");
-
         db.upsert_provider(&provider, 1_000)?;
         db.upsert_workspace(&ws, Some(0))?;
-
         let mut chat = make_chat("chat-keep", "ws-keep", Some("prov-1"));
-
         chat.title = "Preserved Conversation".to_string();
-
         db.upsert_chat(&chat)?;
-
         let blob_id = BlobId::from("a".repeat(64));
 
         db.append_transcript_items(
@@ -2192,14 +2042,10 @@ fn remove_workspace_keep_data_hides_and_restores_all_child_records() {
         assert!(db.read().list_terminals()?.is_empty());
         assert!(db.read().list_drafts()?.is_empty());
         assert!(db.read().list_repo_script_trusts(None)?.is_empty());
-
         let active_mcp = db.read().list_mcp_servers(&cipher)?;
-
         assert_eq!(active_mcp.len(), 1);
         assert_eq!(active_mcp[0].id, McpServerId::from("mcp-global"));
-
         let stats = db.read().get_storage_stats()?;
-
         assert_eq!(stats.workspace_count, 0);
         assert_eq!(stats.transcript_item_count, 1);
 
@@ -2211,7 +2057,6 @@ fn remove_workspace_keep_data_hides_and_restores_all_child_records() {
             scope: GlobalSearchScope::All,
             ..GlobalSearchQuery::default()
         })?;
-
         assert!(hidden_search.workspaces.is_empty());
         assert!(hidden_search.conversations.is_empty());
 
@@ -2241,14 +2086,11 @@ fn remove_workspace_keep_data_hides_and_restores_all_child_records() {
 
         // 2. Restore the workspace and verify all child data & search immediately reappear.
         let mut restored_ws = ws.clone();
-
         restored_ws.name = "Restored Repo".to_string();
         restored_ws.updated_at_ms = 10_000;
-
         assert!(db.restore_workspace(&restored_ws)?);
 
         let active_workspaces = db.read().list_workspaces()?;
-
         assert_eq!(active_workspaces.len(), 1);
         assert_eq!(active_workspaces[0].id, ws.id);
         assert_eq!(active_workspaces[0].name, "Restored Repo");
@@ -2264,13 +2106,11 @@ fn remove_workspace_keep_data_hides_and_restores_all_child_records() {
             scope: GlobalSearchScope::All,
             ..GlobalSearchQuery::default()
         })?;
-
         assert_eq!(restored_search.conversations.len(), 1);
         assert_eq!(restored_search.conversations[0].chat_id, chat.chat_id);
 
         // 3. Hard delete purges everything permanently.
         let deleted_chats = db.delete_workspace(&ws.id)?;
-
         assert_eq!(deleted_chats, vec![chat.chat_id]);
         assert!(db.read().list_workspaces()?.is_empty());
         assert!(db.read().list_removed_workspaces()?.is_empty());

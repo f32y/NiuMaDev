@@ -175,13 +175,10 @@ impl BotPanelView {
 
         let new_item_title =
             cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "bot.item_title_placeholder")));
-
         let new_item_desc =
             cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "bot.item_desc_placeholder")));
-
         let answer_input =
             cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "bot.item_answer_placeholder")));
-
         let new_auto_name = cx.new(|cx| {
             TextInputView::new(cx).placeholder(tr!(cx, "bot.automation_name_placeholder"))
         });
@@ -196,17 +193,13 @@ impl BotPanelView {
         let new_auto_hour = cx.new(|cx| TextInputView::new(cx).placeholder("9"));
         let new_auto_minute = cx.new(|cx| TextInputView::new(cx).placeholder("0"));
         let new_auto_weekday = cx.new(|cx| TextInputView::new(cx).placeholder("1"));
-
         let new_auto_cron = cx.new(|cx| {
             TextInputView::new(cx).placeholder(tr!(cx, "bot.automation_cron_placeholder"))
         });
-
         let new_auto_once_mins = cx.new(|cx| TextInputView::new(cx).placeholder("30"));
-
         let new_auto_precheck = cx.new(|cx| {
             TextInputView::new(cx).placeholder(tr!(cx, "bot.automation_precheck_placeholder"))
         });
-
         let soul_editor = cx.new(|cx| TextAreaView::new(cx).min_lines(5).max_lines(14));
         let memory_editor = cx.new(|cx| TextAreaView::new(cx).min_lines(6).max_lines(16));
 
@@ -214,7 +207,6 @@ impl BotPanelView {
             if !this.active {
                 return;
             }
-
             if this.sync_from_store(cx) {
                 cx.notify();
             }
@@ -281,7 +273,6 @@ impl BotPanelView {
             memory_load_error: None,
             _subscriptions: vec![store_sub, theme_sub, locale_sub],
         };
-
         view.ensure_items_cache(cx);
         view.ensure_automations_cache(cx);
 
@@ -297,7 +288,6 @@ impl BotPanelView {
 
         if active {
             self.sync_from_store(cx);
-
             cx.notify();
         }
     }
@@ -305,7 +295,6 @@ impl BotPanelView {
     fn sync_from_store(&mut self, cx: &Context<Self>) -> bool {
         let (bots_rev, items_rev, auto_rev) = {
             let s = self.store.read(cx);
-
             (
                 s.bots_revision(),
                 s.bot_items_revision(),
@@ -324,9 +313,7 @@ impl BotPanelView {
 
         if bots_rev != self.last_bots_revision {
             self.last_bots_revision = bots_rev;
-
             let next_summary = self.store.read(cx).bot_summary(&self.bot_id).cloned();
-
             if self.summary != next_summary {
                 self.summary = next_summary;
                 changed = true;
@@ -335,7 +322,6 @@ impl BotPanelView {
 
         if items_rev != self.last_items_revision {
             self.last_items_revision = items_rev;
-
             if self.ensure_items_cache(cx) {
                 changed = true;
             }
@@ -343,7 +329,6 @@ impl BotPanelView {
 
         if auto_rev != self.last_automations_revision {
             self.last_automations_revision = auto_rev;
-
             if self.ensure_automations_cache(cx) {
                 changed = true;
             }
@@ -360,10 +345,8 @@ impl BotPanelView {
         }
 
         self.cached_items_key = key;
-
         let store = self.store.read(cx);
         let snapshot = store.bot_items();
-
         let mut needs_you = Vec::new();
         let mut filtered = Vec::new();
 
@@ -371,11 +354,9 @@ impl BotPanelView {
             if item.bot_id != self.bot_id {
                 continue;
             }
-
             if item.status == BotItemStatus::NeedsYou {
                 needs_you.push(item.clone());
             }
-
             if self.item_filter.is_none_or(|status| item.status == status) {
                 filtered.push(item.clone());
             }
@@ -406,7 +387,6 @@ impl BotPanelView {
         }
 
         self.cached_automations_key = self.last_automations_revision;
-
         let store = self.store.read(cx);
         let snapshot = store.bot_automations();
 
@@ -433,7 +413,6 @@ impl BotPanelView {
             .into_iter()
             .map(|(id, runs)| (id, Rc::from(runs)))
             .collect();
-
         let changed = self.cached_automations.as_ref() != next_automations.as_slice()
             || self.cached_runs_by_auto != next_runs;
 
@@ -452,12 +431,10 @@ impl BotPanelView {
 
         let next_paused = !summary.bot.paused;
         let runtime = self.store.read(cx).runtime().clone();
-
         let patch = BotRecordPatch {
             paused: Some(next_paused),
             ..BotRecordPatch::default()
         };
-
         let fut = runtime.update_bot(self.bot_id.clone(), patch, cx);
         let overlays = self.overlays.downgrade();
 
@@ -671,11 +648,9 @@ impl Render for BotPanelView {
                     this_tab.update(cx, |this, cx| {
                         if this.active_tab != next {
                             this.active_tab = next;
-
                             if next == BotPanelSubTab::Memory && !this.memory_loaded {
                                 this.load_memory_files(cx);
                             }
-
                             cx.notify();
                         }
                     });

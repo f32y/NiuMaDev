@@ -106,12 +106,10 @@ pub(super) fn extract_artifact_from_tool_call(
     locations: &[ToolLocation],
 ) -> Option<ArtifactUpsertData> {
     let lower_tool = tool_name.to_ascii_lowercase();
-
     let is_write_tool = matches!(
         lower_tool.as_str(),
         "write_file" | "edit_file" | "write_to_file" | "replace_file_content" | "write" | "edit"
     );
-
     let input_obj = raw_input.and_then(Value::as_object);
 
     if let Some(meta) = input_obj
@@ -234,7 +232,6 @@ pub(super) fn basename_from_path(path: &str) -> Option<&str> {
 pub(super) fn is_plan_artifact_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     let base = basename_from_path(&lower).unwrap_or(&lower);
-
     base == "implementation_plan.md"
         || base == "plan.md"
         || base.ends_with(".plan.md")

@@ -17,7 +17,6 @@ struct ApprovalSheet: View {
                         HStack(spacing: 8) {
                             Image(systemName: "hand.raised.fill")
                                 .foregroundStyle(Theme.attention)
-
                             Text(prompt.title)
                                 .font(.headline)
                                 .foregroundStyle(Theme.ink)
@@ -31,7 +30,6 @@ struct ApprovalSheet: View {
 
                         if let mcp = prompt.mcpTarget {
                             let label = mcp.toolName.map { "\(mcp.serverName) · \($0)" } ?? mcp.serverName
-
                             Label(tr("MCP Server: %@", label), systemImage: "puzzlepiece.extension")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(Theme.accent)
@@ -69,7 +67,6 @@ struct ApprovalSheet: View {
                                         HStack {
                                             Text(option.name)
                                                 .font(.subheadline.weight(.semibold))
-
                                             Spacer()
 
                                             if option.optionId.hasPrefix("__nmd_mcp_") {
@@ -165,7 +162,6 @@ struct QuestionSheet: View {
                         Text(tr("Question %d of %d", currentStepIndex + 1, prompt.questions.count))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(Theme.secondary)
-
                         if currentStepIndex < prompt.questions.count {
                             fieldCard(prompt.questions[currentStepIndex])
                         }
@@ -321,11 +317,9 @@ struct QuestionSheet: View {
                         HStack(spacing: 10) {
                             Image(systemName: selected ? "largecircle.fill.circle" : "circle")
                                 .foregroundStyle(selected ? Theme.accent : Theme.tertiary)
-
                             Text(tr("Other"))
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(Theme.ink)
-
                             Spacer()
                         }
                         .padding(10)
@@ -402,11 +396,9 @@ struct QuestionSheet: View {
                         HStack(spacing: 10) {
                             Image(systemName: otherOn ? "checkmark.square.fill" : "square")
                                 .foregroundStyle(otherOn ? Theme.accent : Theme.tertiary)
-
                             Text(tr("Other"))
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(Theme.ink)
-
                             Spacer()
                         }
                         .padding(10)
@@ -485,36 +477,28 @@ struct QuestionSheet: View {
 
                     if field.required && custom.isEmpty {
                         validationError = tr("Please answer: %@", field.prompt)
-
                         return
                     }
-
                     if !custom.isEmpty {
                         let targetId = field.otherFieldId ?? field.id
-
                         result[targetId] = custom
                     }
                 } else {
                     if field.required && choice.isEmpty {
                         validationError = tr("Please select an option for: %@", field.prompt)
-
                         return
                     }
-
                     if !choice.isEmpty {
                         result[field.id] = choice
                     }
                 }
             case "multi_select":
                 var chosen = field.options.map(\.id).filter { multiValues[field.id]?.contains($0) == true }
-
                 let otherOn = multiOtherEnabled[field.id] == true
                     || !(otherTextValues[field.id] ?? "").isEmpty
-
                 let other = otherOn
                     ? (otherTextValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     : ""
-
                 var separateOtherWritten = false
 
                 if !other.isEmpty {
@@ -528,10 +512,8 @@ struct QuestionSheet: View {
 
                 if field.required && chosen.isEmpty && !separateOtherWritten {
                     validationError = tr("Please select at least one option for: %@", field.prompt)
-
                     return
                 }
-
                 if !chosen.isEmpty || (field.required && !separateOtherWritten) {
                     result[field.id] = chosen
                 }
@@ -544,7 +526,6 @@ struct QuestionSheet: View {
                     result[field.id] = intVal
                 } else if field.required {
                     validationError = tr("Please enter a valid integer for: %@", field.prompt)
-
                     return
                 }
             case "number":
@@ -554,24 +535,19 @@ struct QuestionSheet: View {
                     result[field.id] = dblVal
                 } else if field.required {
                     validationError = tr("Please enter a valid number for: %@", field.prompt)
-
                     return
                 }
             default:
                 let raw = (textValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-
                 if field.required && raw.isEmpty {
                     validationError = tr("Please answer: %@", field.prompt)
-
                     return
                 }
-
                 result[field.id] = raw
             }
         }
 
         validationError = nil
-
         onSubmit(result)
     }
 }
@@ -590,7 +566,6 @@ struct UrlElicitationSheet: View {
                         Image(systemName: "link.circle.fill")
                             .font(.title2)
                             .foregroundStyle(Theme.accent)
-
                         Text(prompt.displayHost)
                             .font(.headline)
                             .foregroundStyle(Theme.ink)
@@ -633,7 +608,6 @@ struct UrlElicitationSheet: View {
                             onAction(.decline)
                         }
                         .buttonStyle(SecondaryButtonStyle())
-
                         Button(tr("Cancel")) {
                             onAction(.cancel)
                         }
