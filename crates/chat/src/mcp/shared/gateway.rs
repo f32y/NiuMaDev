@@ -19,11 +19,11 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use super::stdio_proxy::StdioMcpUpstream;
-use crate::builtin_mcp::{
+use crate::error::ChatError;
+use crate::mcp::http_rpc::{
     build_empty_response, build_json_response, constant_time_eq, is_allowed_host,
     parse_bearer_header, read_mcp_post_json,
 };
-use crate::error::ChatError;
 
 const MCP_ROUTE_PREFIX: &str = "/mcp/";
 const MAX_HTTP_HEADER_BYTES: usize = 32 * 1024;

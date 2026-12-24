@@ -23,6 +23,7 @@ use nmd_base::FieldPatch;
 use nmd_base::id::{
     BackgroundTaskId, ChatId, ExternalChatId, McpServerId, ProviderId, SubagentId, WorkspaceId,
 };
+use nmd_platform::blocking::spawn_blocking;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_platform::path::resolve_home_dir;
 use nmd_platform::timezone::resolve_local_timezone;
@@ -49,7 +50,6 @@ use nmd_storage::secret_cipher::SecretCipher;
 use parking_lot::Mutex;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{OnceCell, broadcast, watch};
-use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 use uuid::Uuid;
 
@@ -60,13 +60,16 @@ use crate::agent_client::{
     BoxFuture, ClaudeUsageProbeData, PermissionDecision, QuestionDecision, UrlDecision,
     normalize_chat_title,
 };
-use crate::builtin_mcp::{BuiltinMcpServer, discover_mcp_bridge_binary};
 use crate::client_factory::{
     provider_auto_allow_mcp_in_auto_mode, resolve_provider_debug_log_path,
 };
 use crate::diff_builder::ensure_items_diffs_precomputed;
 use crate::error::ChatError;
 use crate::host_events::{HostEvent, HostEventBus, spawn_chat_event_observer};
+use crate::mcp::{
+    BuiltinMcpServer, SharedMcpActorRunner, SharedMcpService, SharedMcpStatus,
+    discover_mcp_bridge_binary,
+};
 use crate::mcp_approvals::McpApprovalStore;
 use crate::provider_ops::{EffectiveProviderEnv, apply_driver_dir_env, apply_resolved_env};
 use crate::quota::service::CodexRateLimitsPair;
@@ -74,7 +77,6 @@ use crate::quota::{
     ProviderQuotaService, QuotaActorRunner, QuotaProbeBackend, QuotaServiceConfig,
     ResolvedQuotaProbeEnv,
 };
-use crate::shared_mcp::{SharedMcpActorRunner, SharedMcpService, SharedMcpStatus};
 use crate::subagent_coordinator::{
     SubagentStreamHandle, load_dormant_subagent_page, load_dormant_subagent_snapshot,
 };
@@ -2022,8 +2024,7 @@ mod tests {
         use nmd_storage::mcp::{McpServerScope, McpTransportConfig};
         use tempfile::TempDir;
 
-        use crate::builtin_mcp::HTML_RENDER_MCP_SERVER_NAME;
-        use crate::shared_mcp::SharedMcpState;
+        use crate::mcp::{HTML_RENDER_MCP_SERVER_NAME, SharedMcpState};
 
         let dir = TempDir::new().expect("temp dir");
         let db = Database::open_in_memory().expect("in-memory sqlite");

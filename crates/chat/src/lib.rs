@@ -8,16 +8,15 @@ pub use view_publisher::DEFAULT_COALESCE_MS;
 // Public chat runtime facade and service modules.
 pub mod active_chat;
 pub mod agent_client;
-pub mod builtin_mcp;
 pub mod drivers;
 pub mod error;
 pub mod external_sessions;
 pub mod host_events;
+pub mod mcp;
 pub mod model_discovery;
 pub mod provider_ops;
 pub mod quota;
 pub mod runtime;
-pub mod shared_mcp;
 pub mod thought_level_memory;
 pub mod usage;
 pub mod workspace;

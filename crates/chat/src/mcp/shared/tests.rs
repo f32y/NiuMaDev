@@ -14,7 +14,7 @@ use tokio::time::sleep;
 use url::Url;
 
 use super::{SharedMcpService, SharedMcpState};
-use crate::builtin_mcp::post_mcp_loopback_request;
+use crate::mcp::http_rpc::post_mcp_loopback_request;
 
 const MOCK_STDIO_ENV: &str = "NMD_TEST_MOCK_STDIO_MCP";
 const MOCK_HTTP_PORT_ENV: &str = "NMD_TEST_MOCK_HTTP_PORT";
@@ -177,7 +177,7 @@ fn mock_stdio_server_config(id: &str) -> McpServerConfig {
             command: exe.to_string_lossy().into_owned(),
             args: vec![
                 "--exact".to_string(),
-                "shared_mcp::tests::mock_stdio_mcp_server".to_string(),
+                "mcp::shared::tests::mock_stdio_mcp_server".to_string(),
                 "--ignored".to_string(),
                 "--nocapture".to_string(),
             ],
@@ -400,7 +400,7 @@ async fn hosted_http_reuses_existing_external_port_and_respects_idle_shutdown() 
                 command: exe.to_string_lossy().into_owned(),
                 args: vec![
                     "--exact".to_string(),
-                    "shared_mcp::tests::mock_hosted_http_server".to_string(),
+                    "mcp::shared::tests::mock_hosted_http_server".to_string(),
                     "--ignored".to_string(),
                     "--nocapture".to_string(),
                 ],

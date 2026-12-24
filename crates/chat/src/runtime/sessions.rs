@@ -25,7 +25,6 @@ use crate::agent_client::{
     ClientCapabilities, ClientEvent, InitializeOutcome, SharedAgentClient, build_workspace_roots,
     normalize_chat_title, sanitize_additional_dirs,
 };
-use crate::builtin_mcp::{BuiltinMcpGrant, HTML_RENDER_MCP_SERVER_NAME};
 use crate::client_factory::{
     ClientSpawnRequest, provider_auto_allow_mcp_in_auto_mode, resolve_provider_debug_log_path,
 };
@@ -34,6 +33,7 @@ use crate::error::ChatError;
 use crate::external_sessions::{inspect_chat_external_sync, resolve_resume_cwd};
 use crate::handoff::{DEFAULT_HANDOFF_CHAR_BUDGET, build_fork_handoff_digest};
 use crate::host_events::HostEvent;
+use crate::mcp::{BuiltinMcpGrant, HTML_RENDER_MCP_SERVER_NAME};
 use crate::provider_ops::provider_has_custom_endpoint;
 use crate::time::now_ms;
 

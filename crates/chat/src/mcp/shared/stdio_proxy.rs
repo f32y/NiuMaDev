@@ -14,9 +14,9 @@ use tokio::time::timeout;
 use tracing::debug;
 use url::Url;
 
-use crate::builtin_mcp::{json_rpc_error, json_rpc_result, parse_json_rpc_message};
 use crate::error::ChatError;
 use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
+use crate::mcp::http_rpc::{json_rpc_error, json_rpc_result, parse_json_rpc_message};
 use crate::stdio_transport::{StdioIncoming, StdioLineTransport, StdioTransportConfig};
 
 const UPSTREAM_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);

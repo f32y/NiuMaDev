@@ -47,11 +47,11 @@ use crate::agent_client::{
     ProcessOwnership, PromptOutcome, PromptStopReason, PromptSubmission, QuestionDecision,
     SubagentDelta, UrlDecision, sanitize_additional_dirs,
 };
-use crate::builtin_mcp::{HTML_RENDER_MCP_SERVER_NAME, MCP_BRIDGE_TOKEN_ENV, is_loopback_http_url};
 use crate::client_factory::ClientIdentity;
 use crate::drivers::driver_for_kind;
 use crate::error::ChatError;
 use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
+use crate::mcp::{HTML_RENDER_MCP_SERVER_NAME, MCP_BRIDGE_TOKEN_ENV, is_loopback_http_url};
 use crate::provider_ops::apply_env_overrides_and_unsets;
 
 const ACP_AUTH_REQUIRED_CODE: i32 = -32000;

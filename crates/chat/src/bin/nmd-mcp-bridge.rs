@@ -1,7 +1,7 @@
 use std::env;
 use std::process::ExitCode;
 
-use nmd_chat::builtin_mcp::{
+use nmd_chat::mcp::{
     MCP_BRIDGE_TOKEN_ENV, MCP_BRIDGE_URL_ENV, parse_mcp_bridge_url_arg, run_mcp_stdio_bridge,
 };
 

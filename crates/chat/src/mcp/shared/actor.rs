@@ -1,160 +1,27 @@
-//! Single-owner Tokio actor managing shared/hosted local HTTP MCP servers and Stdio-to-HTTP
-//! proxies across concurrent chat sessions.
-
-mod gateway;
-mod stdio_proxy;
-
-#[cfg(test)]
-mod tests;
+//! Single-owner actor state machine coordinating leases, idle timers, restarts, and shutdowns
+//! for managed and shared MCP servers.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::mem;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-use std::{io, mem};
+use std::time::Duration;
 
 use nmd_base::id::{ChatId, McpServerId};
-use nmd_platform::login_env::{LoginShellEnv, set_env_key};
-use nmd_platform::path::resolve_home_dir;
-use nmd_storage::mcp::{
-    McpKeyValueEntry, McpManagedLaunch, McpServerConfig, McpServerScope, McpSharedIdleShutdown,
-    McpTransportConfig,
-};
-use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::process::ChildStdin;
+use nmd_storage::mcp::{McpServerConfig, McpSharedIdleShutdown, McpTransportConfig};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
-use tokio::time::{sleep, timeout};
-use tracing::{debug, info, warn};
+use tokio::time::sleep;
+use tracing::{debug, warn};
 
-use self::gateway::SharedMcpHttpGateway;
-use self::stdio_proxy::{StdioMcpUpstream, append_stderr, format_stderr_tail};
-use crate::builtin_mcp::generate_bearer_token;
+use super::gateway::SharedMcpHttpGateway;
+use super::launcher::{
+    compute_shared_mcp_fingerprint, resolve_effective_cwd, start_shared_instance,
+};
+use super::{
+    ActorInternalEvent, RunningBackend, SharedMcpCommand, SharedMcpState, SharedMcpStatus,
+};
 use crate::error::ChatError;
-use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
-use crate::workspace::extract_http_host_port;
-
-const DEFAULT_HOSTED_STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
-const EXTERNAL_PROBE_TIMEOUT: Duration = Duration::from_millis(300);
-const HOSTED_POLL_INTERVAL: Duration = Duration::from_millis(100);
-const PORT_PLACEHOLDER: &str = "${PORT}";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SharedMcpState {
-    Stopped,
-    Starting,
-    Running,
-    ExternalRunning,
-    Failed,
-}
-
-/// Runtime status snapshot for a managed/shared MCP server.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SharedMcpStatus {
-    pub server_id: McpServerId,
-    pub state: SharedMcpState,
-    pub endpoint_url: Option<String>,
-    pub active_sessions: usize,
-    pub detail: Option<String>,
-}
-
-/// Lock-free client handle to the single-owner `SharedMcpActor`.
-#[derive(Clone)]
-pub struct SharedMcpService {
-    cmd_tx: mpsc::UnboundedSender<SharedMcpCommand>,
-    snapshot_rx: watch::Receiver<Arc<[SharedMcpStatus]>>,
-}
-
-/// One-time runner moved into `tokio::spawn` by `ChatRuntime::start_services()`.
-pub struct SharedMcpActorRunner {
-    cmd_rx: mpsc::UnboundedReceiver<SharedMcpCommand>,
-    snapshot_tx: watch::Sender<Arc<[SharedMcpStatus]>>,
-    initial_idle_shutdown: McpSharedIdleShutdown,
-    idle_duration_override: Option<Duration>,
-}
-
-enum SharedMcpCommand {
-    Ensure {
-        chat_id: Option<ChatId>,
-        server: Box<McpServerConfig>,
-        cwd: Option<PathBuf>,
-        reply: oneshot::Sender<Result<McpServerConfig, ChatError>>,
-    },
-    StopServer {
-        server_id: McpServerId,
-        reply: oneshot::Sender<()>,
-    },
-    RestartServer {
-        server: Box<McpServerConfig>,
-        cwd: Option<PathBuf>,
-        reply: oneshot::Sender<Result<SharedMcpStatus, ChatError>>,
-    },
-    InvalidateServer {
-        server_id: McpServerId,
-    },
-    ReleaseChat {
-        chat_id: ChatId,
-    },
-    SetIdleShutdown {
-        policy: McpSharedIdleShutdown,
-    },
-    Shutdown {
-        reply: oneshot::Sender<()>,
-    },
-}
-
-enum ActorInternalEvent {
-    StartupFinished {
-        server_id: McpServerId,
-        generation: u64,
-        outcome: Result<Box<StartedInstance>, String>,
-    },
-    ProcessExited {
-        server_id: McpServerId,
-        generation: u64,
-        reason: String,
-    },
-    IdleTimerFired {
-        server_id: McpServerId,
-        generation: u64,
-        idle_epoch: u64,
-    },
-}
-
-struct HostedHttpInstance {
-    process: Arc<ManagedProcess>,
-    _stdin: ChildStdin,
-    stdout_task: JoinHandle<()>,
-}
-
-impl HostedHttpInstance {
-    async fn shutdown(self) {
-        self.stdout_task.abort();
-
-        drop(self._stdin);
-
-        self.process.terminate(DEFAULT_TERMINATE_GRACE).await;
-    }
-}
-
-enum RunningBackend {
-    HostedProcess(HostedHttpInstance),
-    ExternalReused,
-    StdioProxy {
-        route_id: String,
-        upstream: Arc<StdioMcpUpstream>,
-    },
-}
-
-struct StartedInstance {
-    resolved_config: McpServerConfig,
-    endpoint_url: String,
-    state_type: SharedMcpState,
-    detail: Option<String>,
-    backend: RunningBackend,
-}
 
 struct PendingWaiter {
     chat_id: Option<ChatId>,
@@ -187,208 +54,49 @@ enum EntryState {
     },
 }
 
-impl SharedMcpService {
-    pub fn channel(initial_idle_shutdown: McpSharedIdleShutdown) -> (Self, SharedMcpActorRunner) {
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-        let (snapshot_tx, snapshot_rx) = watch::channel(Arc::from([]));
+pub(super) async fn run_shared_mcp_actor(
+    mut cmd_rx: mpsc::UnboundedReceiver<SharedMcpCommand>,
+    snapshot_tx: watch::Sender<Arc<[SharedMcpStatus]>>,
+    initial_idle_shutdown: McpSharedIdleShutdown,
+    idle_duration_override: Option<Duration>,
+) {
+    let (internal_tx, mut internal_rx) = mpsc::unbounded_channel();
 
-        (
-            Self {
-                cmd_tx,
-                snapshot_rx,
-            },
-            SharedMcpActorRunner {
-                cmd_rx,
-                snapshot_tx,
-                initial_idle_shutdown,
-                idle_duration_override: None,
-            },
-        )
-    }
+    let mut actor = SharedMcpActor {
+        snapshot_tx,
+        internal_tx,
+        idle_shutdown: initial_idle_shutdown,
+        idle_duration_override,
+        gateway: None,
+        entries: BTreeMap::new(),
+        chat_leases: HashMap::new(),
+        terminating: HashMap::new(),
+        next_generation: 1,
+    };
 
-    pub fn statuses(&self) -> Arc<[SharedMcpStatus]> {
-        Arc::clone(&*self.snapshot_rx.borrow())
-    }
+    loop {
+        tokio::select! {
+            cmd = cmd_rx.recv() => {
+                let Some(cmd) = cmd else {
+                    actor.shutdown_all().await;
 
-    pub fn subscribe(&self) -> watch::Receiver<Arc<[SharedMcpStatus]>> {
-        self.snapshot_rx.clone()
-    }
+                    break;
+                };
 
-    /// Ensures a managed/shared MCP server is running and attaches a session lease for `chat_id`.
-    pub async fn ensure_for_chat(
-        &self,
-        chat_id: ChatId,
-        server: McpServerConfig,
-        cwd: Option<PathBuf>,
-    ) -> Result<McpServerConfig, ChatError> {
-        let (reply_tx, reply_rx) = oneshot::channel();
+                if let SharedMcpCommand::Shutdown { reply } = cmd {
+                    actor.shutdown_all().await;
 
-        self.cmd_tx
-            .send(SharedMcpCommand::Ensure {
-                chat_id: Some(chat_id),
-                server: Box::new(server),
-                cwd,
-                reply: reply_tx,
-            })
-            .map_err(|_| ChatError::not_ready("Shared MCP service is not running"))?;
+                    let _ = reply.send(());
 
-        reply_rx
-            .await
-            .map_err(|_| ChatError::not_ready("Shared MCP service dropped request"))?
-    }
-
-    /// Manually starts a managed/shared MCP server (without a session lease, e.g. from Settings).
-    pub async fn start_server(
-        &self,
-        server: McpServerConfig,
-        cwd: Option<PathBuf>,
-    ) -> Result<SharedMcpStatus, ChatError> {
-        let server_id = server.id.clone();
-        let (reply_tx, reply_rx) = oneshot::channel();
-
-        self.cmd_tx
-            .send(SharedMcpCommand::Ensure {
-                chat_id: None,
-                server: Box::new(server),
-                cwd,
-                reply: reply_tx,
-            })
-            .map_err(|_| ChatError::not_ready("Shared MCP service is not running"))?;
-
-        reply_rx
-            .await
-            .map_err(|_| ChatError::not_ready("Shared MCP service dropped request"))??;
-
-        let snapshot = self.statuses();
-
-        Ok(snapshot
-            .iter()
-            .find(|item| item.server_id == server_id)
-            .cloned()
-            .unwrap_or(SharedMcpStatus {
-                server_id,
-                state: SharedMcpState::Running,
-                endpoint_url: None,
-                active_sessions: 0,
-                detail: None,
-            }))
-    }
-
-    pub async fn stop_server(&self, server_id: &McpServerId) {
-        let (reply_tx, reply_rx) = oneshot::channel();
-
-        if self
-            .cmd_tx
-            .send(SharedMcpCommand::StopServer {
-                server_id: server_id.clone(),
-                reply: reply_tx,
-            })
-            .is_ok()
-        {
-            let _ = reply_rx.await;
-        }
-    }
-
-    pub async fn restart_server(
-        &self,
-        server: McpServerConfig,
-        cwd: Option<PathBuf>,
-    ) -> Result<SharedMcpStatus, ChatError> {
-        let (reply_tx, reply_rx) = oneshot::channel();
-
-        self.cmd_tx
-            .send(SharedMcpCommand::RestartServer {
-                server: Box::new(server),
-                cwd,
-                reply: reply_tx,
-            })
-            .map_err(|_| ChatError::not_ready("Shared MCP service is not running"))?;
-
-        reply_rx
-            .await
-            .map_err(|_| ChatError::not_ready("Shared MCP service dropped request"))?
-    }
-
-    pub fn invalidate_server(&self, server_id: &McpServerId) {
-        let _ = self.cmd_tx.send(SharedMcpCommand::InvalidateServer {
-            server_id: server_id.clone(),
-        });
-    }
-
-    pub fn release_chat(&self, chat_id: &ChatId) {
-        let _ = self.cmd_tx.send(SharedMcpCommand::ReleaseChat {
-            chat_id: chat_id.clone(),
-        });
-    }
-
-    pub fn set_idle_shutdown(&self, policy: McpSharedIdleShutdown) {
-        let _ = self
-            .cmd_tx
-            .send(SharedMcpCommand::SetIdleShutdown { policy });
-    }
-
-    pub async fn shutdown(&self) {
-        let (reply_tx, reply_rx) = oneshot::channel();
-
-        if self
-            .cmd_tx
-            .send(SharedMcpCommand::Shutdown { reply: reply_tx })
-            .is_ok()
-        {
-            let _ = reply_rx.await;
-        }
-    }
-}
-
-impl SharedMcpActorRunner {
-    #[cfg(test)]
-    pub(crate) fn with_idle_duration_override(mut self, duration: Duration) -> Self {
-        self.idle_duration_override = Some(duration);
-
-        self
-    }
-
-    pub async fn run(self) {
-        let (internal_tx, mut internal_rx) = mpsc::unbounded_channel();
-
-        let mut actor = SharedMcpActor {
-            snapshot_tx: self.snapshot_tx,
-            internal_tx,
-            idle_shutdown: self.initial_idle_shutdown,
-            idle_duration_override: self.idle_duration_override,
-            gateway: None,
-            entries: BTreeMap::new(),
-            chat_leases: HashMap::new(),
-            terminating: HashMap::new(),
-            next_generation: 1,
-        };
-
-        let mut cmd_rx = self.cmd_rx;
-
-        loop {
-            tokio::select! {
-                cmd = cmd_rx.recv() => {
-                    let Some(cmd) = cmd else {
-                        actor.shutdown_all().await;
-
-                        break;
-                    };
-
-                    if let SharedMcpCommand::Shutdown { reply } = cmd {
-                        actor.shutdown_all().await;
-
-                        let _ = reply.send(());
-
-                        break;
-                    }
-
-                    actor.handle_command(cmd).await;
+                    break;
                 }
 
-                event = internal_rx.recv() => {
-                    if let Some(event) = event {
-                        actor.handle_internal_event(event).await;
-                    }
+                actor.handle_command(cmd).await;
+            }
+
+            event = internal_rx.recv() => {
+                if let Some(event) = event {
+                    actor.handle_internal_event(event).await;
                 }
             }
         }
@@ -1126,389 +834,4 @@ async fn shutdown_backend(gateway: Option<&Arc<SharedMcpHttpGateway>>, backend: 
             upstream.shutdown().await;
         }
     }
-}
-
-async fn start_shared_instance(
-    server: McpServerConfig,
-    cwd: Option<PathBuf>,
-    gateway: Option<Arc<SharedMcpHttpGateway>>,
-    generation: u64,
-    internal_tx: mpsc::UnboundedSender<ActorInternalEvent>,
-) -> Result<StartedInstance, String> {
-    match &server.transport {
-        McpTransportConfig::Stdio {
-            command,
-            args,
-            env,
-            share_via_http: true,
-        } => {
-            let gateway =
-                gateway.ok_or_else(|| "Local HTTP MCP gateway unavailable".to_string())?;
-
-            let server_id = server.id.clone();
-            let exit_tx = internal_tx.clone();
-            let exit_sid = server_id.clone();
-
-            let upstream = StdioMcpUpstream::start(command, args, env, cwd, move |reason| {
-                let _ = exit_tx.send(ActorInternalEvent::ProcessExited {
-                    server_id: exit_sid,
-                    generation,
-                    reason,
-                });
-            })
-            .await
-            .map_err(|err| err.to_string())?;
-
-            let token = generate_bearer_token().map_err(|err| err.to_string())?;
-            let route_id = sanitize_route_id(server.id.as_str());
-
-            let endpoint_url =
-                gateway.register_route(route_id.clone(), token.clone(), Arc::clone(&upstream));
-
-            let resolved_config = McpServerConfig {
-                id: server.id.clone(),
-                name: server.name.clone(),
-                scope: server.scope,
-                workspace_id: server.workspace_id.clone(),
-                enabled: server.enabled,
-                updated_at_ms: server.updated_at_ms,
-                transport: McpTransportConfig::Http {
-                    url: endpoint_url.clone(),
-                    headers: vec![McpKeyValueEntry {
-                        name: "Authorization".to_string(),
-                        value: format!("Bearer {token}"),
-                    }],
-                    launch: None,
-                },
-            };
-
-            info!(
-                server_id = server.id.as_str(),
-                server_name = %server.name,
-                url = %endpoint_url,
-                "started shared Stdio-to-HTTP MCP proxy"
-            );
-
-            Ok(StartedInstance {
-                resolved_config,
-                endpoint_url,
-                state_type: SharedMcpState::Running,
-                detail: None,
-                backend: RunningBackend::StdioProxy { route_id, upstream },
-            })
-        }
-        McpTransportConfig::Http {
-            url,
-            headers,
-            launch: Some(launch),
-        } => {
-            start_hosted_http_or_sse(
-                &server,
-                url,
-                headers,
-                launch,
-                false,
-                cwd,
-                generation,
-                internal_tx,
-            )
-            .await
-        }
-        McpTransportConfig::Sse {
-            url,
-            headers,
-            launch: Some(launch),
-        } => {
-            start_hosted_http_or_sse(
-                &server,
-                url,
-                headers,
-                launch,
-                true,
-                cwd,
-                generation,
-                internal_tx,
-            )
-            .await
-        }
-        _ => Err("MCP server is not configured for shared/managed mode".to_string()),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn start_hosted_http_or_sse(
-    server: &McpServerConfig,
-    raw_url: &str,
-    headers: &[McpKeyValueEntry],
-    launch: &McpManagedLaunch,
-    is_sse: bool,
-    cwd: Option<PathBuf>,
-    generation: u64,
-    internal_tx: mpsc::UnboundedSender<ActorInternalEvent>,
-) -> Result<StartedInstance, String> {
-    let uses_dynamic_port = raw_url.contains(PORT_PLACEHOLDER)
-        || launch.args.iter().any(|arg| arg.contains(PORT_PLACEHOLDER));
-
-    let (resolved_url, resolved_args) = if uses_dynamic_port {
-        let port = allocate_loopback_port()
-            .await
-            .map_err(|err| format!("Failed allocating local port: {err}"))?;
-
-        let port_str = port.to_string();
-
-        (
-            raw_url.replace(PORT_PLACEHOLDER, &port_str),
-            launch
-                .args
-                .iter()
-                .map(|arg| arg.replace(PORT_PLACEHOLDER, &port_str))
-                .collect::<Vec<_>>(),
-        )
-    } else {
-        (raw_url.to_string(), launch.args.clone())
-    };
-
-    let addr = extract_http_host_port(&resolved_url)
-        .ok_or_else(|| format!("Could not resolve host:port from URL '{resolved_url}'"))?;
-
-    // If a fixed port is already listening, reuse the existing external instance directly.
-    if !uses_dynamic_port && is_tcp_reachable(&addr, EXTERNAL_PROBE_TIMEOUT).await {
-        info!(
-            server_id = server.id.as_str(),
-            server_name = %server.name,
-            url = %resolved_url,
-            "reusing already-running external HTTP/SSE MCP server"
-        );
-
-        let resolved_config =
-            build_resolved_http_config(server, resolved_url.clone(), headers, is_sse);
-
-        return Ok(StartedInstance {
-            resolved_config,
-            endpoint_url: resolved_url,
-            state_type: SharedMcpState::ExternalRunning,
-            detail: None,
-            backend: RunningBackend::ExternalReused,
-        });
-    }
-
-    let trimmed_cmd = launch.command.trim();
-
-    if trimmed_cmd.is_empty() {
-        return Err("Managed HTTP MCP server requires a non-empty launch command".to_string());
-    }
-
-    let mut env = LoginShellEnv::resolve_async().await;
-
-    for entry in &launch.env {
-        let name = entry.name.trim();
-
-        if !name.is_empty() {
-            set_env_key(&mut env, name.to_string(), entry.value.clone());
-        }
-    }
-
-    let resolved_exe = LoginShellEnv::resolve_executable(trimmed_cmd, &env)
-        .unwrap_or_else(|| PathBuf::from(trimmed_cmd));
-
-    let (program, final_args) =
-        LoginShellEnv::prepare_command_with_windows_shim(resolved_exe, resolved_args, &env);
-
-    let (process, stdin, stdout) = ManagedProcess::spawn(&ProcessLaunchSpec {
-        program,
-        args: final_args,
-        cwd,
-        env,
-        unset_env: Vec::new(),
-        debug_log_path: None,
-    })
-    .map_err(|err| err.to_string())?;
-
-    let process = Arc::new(process);
-
-    // Drain stdout continuously so verbose HTTP MCP servers never hit SIGPIPE or full pipe buffers.
-    let exit_tx = internal_tx.clone();
-    let exit_sid = server.id.clone();
-    let watch_proc = Arc::clone(&process);
-
-    let stdout_task = tokio::spawn(async move {
-        let mut reader = BufReader::new(stdout);
-        let mut buf = [0u8; 4096];
-
-        loop {
-            match reader.read(&mut buf).await {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            }
-        }
-
-        // Wait briefly for exit status to settle; report exit only once try_exit_status confirms termination.
-        for delay in [Duration::from_millis(50), Duration::from_millis(200)] {
-            sleep(delay).await;
-
-            if let Some(status) = watch_proc.try_exit_status() {
-                let stderr = format_stderr_tail(&watch_proc.recent_stderr());
-
-                let reason = append_stderr(
-                    format!("Managed HTTP MCP process exited ({status})"),
-                    stderr,
-                );
-
-                let _ = exit_tx.send(ActorInternalEvent::ProcessExited {
-                    server_id: exit_sid,
-                    generation,
-                    reason,
-                });
-
-                return;
-            }
-        }
-    });
-
-    // Wait for TCP readiness while failing fast if the child exits early.
-    let deadline = Instant::now() + DEFAULT_HOSTED_STARTUP_TIMEOUT;
-
-    loop {
-        if let Some(status) = process.try_exit_status() {
-            let stderr = format_stderr_tail(&process.recent_stderr());
-
-            stdout_task.abort();
-            process.terminate(DEFAULT_TERMINATE_GRACE).await;
-
-            return Err(append_stderr(
-                format!("Process exited before listening on {addr} ({status})"),
-                stderr,
-            ));
-        }
-
-        if is_tcp_reachable(&addr, Duration::from_millis(250)).await {
-            break;
-        }
-
-        if Instant::now() >= deadline {
-            let stderr = format_stderr_tail(&process.recent_stderr());
-
-            stdout_task.abort();
-            process.terminate(DEFAULT_TERMINATE_GRACE).await;
-
-            return Err(append_stderr(
-                format!("Timed out waiting for MCP server to listen on {addr}"),
-                stderr,
-            ));
-        }
-
-        sleep(HOSTED_POLL_INTERVAL).await;
-    }
-
-    info!(
-        server_id = server.id.as_str(),
-        server_name = %server.name,
-        url = %resolved_url,
-        "started managed external HTTP/SSE MCP server"
-    );
-
-    let resolved_config = build_resolved_http_config(server, resolved_url.clone(), headers, is_sse);
-
-    Ok(StartedInstance {
-        resolved_config,
-        endpoint_url: resolved_url,
-        state_type: SharedMcpState::Running,
-        detail: None,
-        backend: RunningBackend::HostedProcess(HostedHttpInstance {
-            process,
-            _stdin: stdin,
-            stdout_task,
-        }),
-    })
-}
-
-fn build_resolved_http_config(
-    server: &McpServerConfig,
-    url: String,
-    headers: &[McpKeyValueEntry],
-    is_sse: bool,
-) -> McpServerConfig {
-    let transport = if is_sse {
-        McpTransportConfig::Sse {
-            url,
-            headers: headers.to_vec(),
-            launch: None,
-        }
-    } else {
-        McpTransportConfig::Http {
-            url,
-            headers: headers.to_vec(),
-            launch: None,
-        }
-    };
-
-    McpServerConfig {
-        id: server.id.clone(),
-        name: server.name.clone(),
-        scope: server.scope,
-        workspace_id: server.workspace_id.clone(),
-        enabled: server.enabled,
-        updated_at_ms: server.updated_at_ms,
-        transport,
-    }
-}
-
-async fn is_tcp_reachable(addr: &str, max_wait: Duration) -> bool {
-    matches!(timeout(max_wait, TcpStream::connect(addr)).await, Ok(Ok(_)))
-}
-
-async fn allocate_loopback_port() -> io::Result<u16> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let port = listener.local_addr()?.port();
-
-    drop(listener);
-
-    Ok(port)
-}
-
-fn resolve_effective_cwd(server: &McpServerConfig, cwd: Option<PathBuf>) -> Option<PathBuf> {
-    match server.scope {
-        McpServerScope::Workspace => cwd.or_else(resolve_home_dir),
-        McpServerScope::Global => resolve_home_dir(),
-    }
-}
-
-fn sanitize_route_id(server_id: &str) -> String {
-    let cleaned: String = server_id
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-
-    if cleaned.is_empty() {
-        "mcp".to_string()
-    } else {
-        cleaned
-    }
-}
-
-fn compute_shared_mcp_fingerprint(server: &McpServerConfig, cwd: Option<&PathBuf>) -> String {
-    let mut hasher = Sha256::new();
-
-    hasher.update(server.id.as_str().as_bytes());
-    hasher.update(b"\0");
-    hasher.update(server.name.as_bytes());
-    hasher.update(b"\0");
-
-    if let Some(dir) = cwd {
-        hasher.update(dir.to_string_lossy().as_bytes());
-    }
-
-    hasher.update(b"\0");
-
-    if let Ok(serialized) = serde_json::to_vec(&server.transport) {
-        hasher.update(&serialized);
-    }
-
-    hex::encode(hasher.finalize())
 }

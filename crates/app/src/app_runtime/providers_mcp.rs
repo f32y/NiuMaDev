@@ -11,11 +11,11 @@ use gpui::{App, AsyncApp};
 use gpui_tokio::Tokio;
 use nmd_base::id::{McpServerId, ProviderId};
 use nmd_chat::host_events::HostEvent;
+use nmd_chat::mcp::SharedMcpStatus;
 use nmd_chat::provider_ops::{
     OnboardingHarnessCandidate, detect_onboarding_harnesses as run_detect_onboarding_harnesses,
 };
 use nmd_chat::runtime::default_builtin_providers;
-use nmd_chat::shared_mcp::SharedMcpStatus;
 use nmd_chat::usage::RefreshTokenUsageOptions;
 use nmd_chat::workspace::{
     DiscoveredExternalMcp, McpImportConflictStrategy, McpImportReport, ParsedMcpImport,

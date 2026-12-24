@@ -10,8 +10,8 @@ use gpui::{
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, Window, div, px,
 };
 use nmd_base::id::{McpServerId, WorkspaceId};
+use nmd_chat::mcp::{SharedMcpState, SharedMcpStatus};
 use nmd_chat::provider_ops::{format_shell_args, parse_shell_args};
-use nmd_chat::shared_mcp::{SharedMcpState, SharedMcpStatus};
 use nmd_chat::workspace::{
     DiscoveredExternalMcp, ExternalMcpSource, McpImportConflictStrategy, ParsedMcpImport,
     parse_mcp_config_json,

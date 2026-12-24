@@ -10,7 +10,6 @@ use common::{wait_for_permission, wait_for_phase, wait_for_question, wait_for_tu
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{ExternalChatId, McpServerId, ProviderId, WorkspaceId};
 use nmd_chat::agent_client::{AgentClient, BoxFuture, PermissionDecision, QuestionDecision};
-use nmd_chat::builtin_mcp::{HTML_RENDER_MCP_SERVER_NAME, post_mcp_loopback_request};
 use nmd_chat::dsh::normalize::{
     build_dsh_patch_spec, build_dsh_web_cli_args, compute_dsh_mcp_fingerprint,
     parse_dsh_launch_url_line,
@@ -20,6 +19,7 @@ use nmd_chat::dsh::{
     parse_http_url,
 };
 use nmd_chat::error::ChatError;
+use nmd_chat::mcp::{HTML_RENDER_MCP_SERVER_NAME, post_mcp_loopback_request};
 use nmd_chat::runtime::{
     ChatRuntime, CreateChatRequest, DefaultAgentClientFactory, ForkChatRequest, ResumeChatRequest,
 };

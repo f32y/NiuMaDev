@@ -17,14 +17,14 @@ use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::agent_client::{
     BoxFuture, ClientEvent, PermissionDecision, QuestionDecision, SharedAgentClient,
 };
-use nmd_chat::builtin_mcp::{
-    BuiltinMcpGrant, BuiltinMcpServer, HTML_RENDER_MCP_SERVER_NAME, HTML_RENDER_TOOL_NAME,
-    MCP_BRIDGE_TOKEN_ENV, post_mcp_loopback_request,
-};
 use nmd_chat::error::ChatError;
 use nmd_chat::handoff::{FORK_HANDOFF_CLOSE_TAG, FORK_HANDOFF_OPEN_TAG};
 use nmd_chat::managed_process::{
     DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec, StderrRingBuffer,
+};
+use nmd_chat::mcp::{
+    BuiltinMcpGrant, BuiltinMcpServer, HTML_RENDER_MCP_SERVER_NAME, HTML_RENDER_TOOL_NAME,
+    MCP_BRIDGE_TOKEN_ENV, post_mcp_loopback_request,
 };
 use nmd_chat::prompt_queue::{MAX_QUEUED_PROMPTS, PromptQueue};
 use nmd_chat::runtime::{
