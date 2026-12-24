@@ -1,6 +1,219 @@
 //! Shared internal utilities used across multiple `nmd_chat` modules.
 
+use std::collections::BTreeMap;
+use std::io::{Error as IoError, ErrorKind as IoErrorKind};
+#[cfg(windows)]
+use std::os::windows::io::RawHandle;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+#[cfg(windows)]
+use nmd_platform::KillOnCloseJob;
+use nmd_platform::configure_no_window;
+use nmd_platform::login_env::LoginShellEnv;
+#[cfg(unix)]
+use nmd_platform::process::send_process_group_signal;
 use serde_json::{Map, Value};
+use tokio::io::AsyncReadExt;
+use tokio::process::{Child, Command};
+use tokio::time::timeout;
+
+use crate::error::ChatError;
+
+/// Parameters for running a headless short-lived CLI probe with bounded output pipes.
+pub(crate) struct BoundedCommandSpec<'a> {
+    pub label: &'a str,
+    pub executable: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: &'a Path,
+    pub env: &'a BTreeMap<String, String>,
+    pub timeout: Duration,
+    pub max_stdout_bytes: usize,
+    pub max_stderr_bytes: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BoundedCommandOutput {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: Option<i32>,
+}
+
+#[derive(Debug)]
+pub(crate) enum BoundedCommandError {
+    NotFound,
+    Failed(ChatError),
+}
+
+/// Drop guard that terminates an entire subprocess tree when a probe times out or is aborted.
+struct ChildTreeGuard {
+    #[cfg(windows)]
+    _job: Option<KillOnCloseJob>,
+    #[cfg(unix)]
+    pgid: Option<u32>,
+    #[cfg(unix)]
+    disarmed: bool,
+}
+
+impl ChildTreeGuard {
+    #[cfg(windows)]
+    fn attach(child: &Child) -> Self {
+        let job = KillOnCloseJob::new().ok();
+
+        if let (Some(job_ref), Some(raw_handle)) = (job.as_ref(), child.raw_handle()) {
+            let handle: RawHandle = raw_handle;
+
+            // SAFETY: `child` owns a live Win32 process handle during `attach`.
+            let _ = unsafe { job_ref.assign_handle(handle.cast()) };
+        }
+
+        Self { _job: job }
+    }
+
+    #[cfg(unix)]
+    fn attach(child: &Child) -> Self {
+        Self {
+            pgid: child.id(),
+            disarmed: false,
+        }
+    }
+
+    #[cfg(not(any(windows, unix)))]
+    fn attach(_child: &Child) -> Self {
+        Self {}
+    }
+
+    fn disarm(&mut self) {
+        #[cfg(unix)]
+        {
+            self.disarmed = true;
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ChildTreeGuard {
+    fn drop(&mut self) {
+        if !self.disarmed
+            && let Some(pgid) = self.pgid
+        {
+            let _ = send_process_group_signal(pgid, libc::SIGTERM);
+        }
+    }
+}
+
+/// Runs a headless CLI probe with Windows shim resolution, no-window creation flags, process-tree
+/// cleanup on timeout/cancel, and bounded stdout/stderr pipes.
+pub(crate) async fn run_bounded_command(
+    spec: BoundedCommandSpec<'_>,
+) -> Result<BoundedCommandOutput, BoundedCommandError> {
+    let label = spec.label;
+    let max_stdout_bytes = spec.max_stdout_bytes;
+    let max_stderr_bytes = spec.max_stderr_bytes;
+    let timeout_duration = spec.timeout;
+
+    let (program, final_args) =
+        LoginShellEnv::prepare_command_with_windows_shim(spec.executable, spec.args, spec.env);
+
+    let mut command = Command::new(&program);
+
+    command
+        .args(&final_args)
+        .current_dir(spec.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .env_clear()
+        .envs(spec.env);
+
+    configure_no_window(command.as_std_mut());
+
+    #[cfg(unix)]
+    command.process_group(0);
+
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(err) if err.kind() == IoErrorKind::NotFound => {
+            return Err(BoundedCommandError::NotFound);
+        }
+        Err(err) => {
+            return Err(BoundedCommandError::Failed(ChatError::internal(format!(
+                "Failed to spawn {label} command: {err}"
+            ))));
+        }
+    };
+
+    let mut tree_guard = ChildTreeGuard::attach(&child);
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let run_fut = async {
+        let stdout_task = async {
+            let mut buf = Vec::new();
+
+            if let Some(mut reader) = stdout_pipe {
+                let mut limited = (&mut reader).take((max_stdout_bytes + 1) as u64);
+
+                limited.read_to_end(&mut buf).await?;
+
+                if buf.len() > max_stdout_bytes {
+                    return Err(IoError::other(format!(
+                        "{label} output exceeded maximum buffer size"
+                    )));
+                }
+            }
+
+            Ok::<String, IoError>(String::from_utf8_lossy(&buf).into_owned())
+        };
+
+        let stderr_task = async {
+            let mut buf = Vec::new();
+
+            if let Some(mut reader) = stderr_pipe {
+                let mut limited = (&mut reader).take(max_stderr_bytes as u64);
+
+                let _ = limited.read_to_end(&mut buf).await;
+            }
+
+            String::from_utf8_lossy(&buf).into_owned()
+        };
+
+        let (stdout_res, stderr_str, status_res) =
+            tokio::join!(stdout_task, stderr_task, child.wait());
+
+        let stdout_str = stdout_res
+            .map_err(|err| ChatError::internal(format!("{label} stdout error: {err}")))?;
+
+        let status =
+            status_res.map_err(|err| ChatError::internal(format!("{label} wait error: {err}")))?;
+
+        Ok::<BoundedCommandOutput, ChatError>(BoundedCommandOutput {
+            stdout: stdout_str,
+            stderr: stderr_str,
+            exit_code: status.code(),
+        })
+    };
+
+    match timeout(timeout_duration, run_fut).await {
+        Ok(Ok(output)) => {
+            tree_guard.disarm();
+
+            Ok(output)
+        }
+        Ok(Err(err)) => Err(BoundedCommandError::Failed(err)),
+        Err(_) => {
+            let _ = child.kill().await;
+
+            Err(BoundedCommandError::Failed(ChatError::internal(format!(
+                "{label} command timed out after {}ms",
+                timeout_duration.as_millis()
+            ))))
+        }
+    }
+}
 
 /// Returns the first non-empty trimmed string slice found for any key in `keys`.
 pub(crate) fn extract_str_ref_any<'a>(

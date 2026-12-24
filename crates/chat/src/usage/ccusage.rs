@@ -2,29 +2,23 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{Error as IoError, ErrorKind as IoErrorKind};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
 use chrono::{DateTime, Days, Local, NaiveDate, TimeZone, Utc};
-#[cfg(windows)]
-use nmd_platform::KillOnCloseJob;
 use nmd_platform::login_env::{LoginShellEnv, set_env_key};
-#[cfg(unix)]
-use nmd_platform::process::send_process_group_signal;
 use nmd_protocol::token_usage::{
     TOKEN_USAGE_MAX_RECENT_SESSIONS, TokenUsageAgentBreakdown, TokenUsageDayEntry,
     TokenUsageModelBreakdown, TokenUsageSessionEntry, TokenUsageSnapshot, TokenUsageStatus,
     TokenUsageTotals, TokenUsageUnavailableReason, clamp_token_usage_range_days,
 };
 use serde_json::{Map, Value};
-use tokio::io::AsyncReadExt;
-use tokio::process::{Child, Command};
-use tokio::time::timeout;
 
 use crate::error::ChatError;
-use crate::utils::{extract_str_any, parse_embedded_json_object};
+use crate::utils::{
+    BoundedCommandError, BoundedCommandSpec, extract_str_any, parse_embedded_json_object,
+    run_bounded_command,
+};
 
 pub const CCUSAGE_PACKAGE_SPEC: &str = "ccusage@latest";
 pub const CCUSAGE_OFFLINE_PACKAGE_SPEC: &str = "ccusage";
@@ -32,9 +26,6 @@ pub const CCUSAGE_PROBE_TIMEOUT: Duration = Duration::from_secs(35);
 
 const MAX_STDOUT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_STDERR_BYTES: usize = 32 * 1024;
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const SILENT_NPX_ENV_OVERRIDES: &[(&str, &str)] = &[
     ("NO_COLOR", "1"),
@@ -680,65 +671,6 @@ pub fn normalize_ccusage_response(
     })
 }
 
-/// Drop guard that terminates an entire subprocess tree when a probe times out or is aborted.
-struct ChildTreeGuard {
-    #[cfg(windows)]
-    _job: Option<KillOnCloseJob>,
-    #[cfg(unix)]
-    pgid: Option<u32>,
-    #[cfg(unix)]
-    disarmed: bool,
-}
-
-impl ChildTreeGuard {
-    #[cfg(windows)]
-    fn attach(child: &Child) -> Self {
-        use std::os::windows::io::RawHandle;
-
-        let job = KillOnCloseJob::new().ok();
-
-        if let (Some(job_ref), Some(raw_handle)) = (job.as_ref(), child.raw_handle()) {
-            let handle: RawHandle = raw_handle;
-
-            // SAFETY: `child` owns a live Win32 process handle during `attach`.
-            let _ = unsafe { job_ref.assign_handle(handle.cast()) };
-        }
-
-        Self { _job: job }
-    }
-
-    #[cfg(unix)]
-    fn attach(child: &Child) -> Self {
-        Self {
-            pgid: child.id(),
-            disarmed: false,
-        }
-    }
-
-    #[cfg(not(any(windows, unix)))]
-    fn attach(_child: &Child) -> Self {
-        Self {}
-    }
-
-    fn disarm(&mut self) {
-        #[cfg(unix)]
-        {
-            self.disarmed = true;
-        }
-    }
-}
-
-#[cfg(unix)]
-impl Drop for ChildTreeGuard {
-    fn drop(&mut self) {
-        if !self.disarmed
-            && let Some(pgid) = self.pgid
-        {
-            let _ = send_process_group_signal(pgid, libc::SIGTERM);
-        }
-    }
-}
-
 async fn run_ccusage_command(
     executable: PathBuf,
     args: Vec<String>,
@@ -746,106 +678,25 @@ async fn run_ccusage_command(
     env: &BTreeMap<String, String>,
     timeout_duration: Duration,
 ) -> Result<CcusageCommandOutput, CcusageRunError> {
-    let (program, final_args) =
-        LoginShellEnv::prepare_command_with_windows_shim(executable, args, env);
-
-    let mut command = Command::new(&program);
-
-    command
-        .args(&final_args)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .env_clear()
-        .envs(env);
-
-    #[cfg(windows)]
-    command.creation_flags(CREATE_NO_WINDOW);
-
-    #[cfg(unix)]
-    command.process_group(0);
-
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(err) if err.kind() == IoErrorKind::NotFound => {
-            return Err(CcusageRunError::NotFound);
-        }
-        Err(err) => {
-            return Err(CcusageRunError::Failed(ChatError::internal(format!(
-                "Failed to spawn ccusage command: {err}"
-            ))));
-        }
-    };
-
-    let mut tree_guard = ChildTreeGuard::attach(&child);
-
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-
-    let run_fut = async {
-        let stdout_task = async {
-            let mut buf = Vec::new();
-
-            if let Some(mut reader) = stdout_pipe {
-                let mut limited = (&mut reader).take((MAX_STDOUT_BYTES + 1) as u64);
-
-                limited.read_to_end(&mut buf).await?;
-
-                if buf.len() > MAX_STDOUT_BYTES {
-                    return Err(IoError::other(
-                        "ccusage output exceeded maximum buffer size",
-                    ));
-                }
-            }
-
-            Ok::<String, IoError>(String::from_utf8_lossy(&buf).into_owned())
-        };
-
-        let stderr_task = async {
-            let mut buf = Vec::new();
-
-            if let Some(mut reader) = stderr_pipe {
-                let mut limited = (&mut reader).take(MAX_STDERR_BYTES as u64);
-
-                let _ = limited.read_to_end(&mut buf).await;
-            }
-
-            String::from_utf8_lossy(&buf).into_owned()
-        };
-
-        let (stdout_res, stderr_str, status_res) =
-            tokio::join!(stdout_task, stderr_task, child.wait());
-
-        let stdout_str = stdout_res
-            .map_err(|err| ChatError::internal(format!("ccusage stdout error: {err}")))?;
-
-        let status =
-            status_res.map_err(|err| ChatError::internal(format!("ccusage wait error: {err}")))?;
-
-        Ok::<CcusageCommandOutput, ChatError>(CcusageCommandOutput {
-            stdout: stdout_str,
-            stderr: stderr_str,
-            exit_code: status.code(),
-        })
-    };
-
-    match timeout(timeout_duration, run_fut).await {
-        Ok(Ok(output)) => {
-            tree_guard.disarm();
-
-            Ok(output)
-        }
-        Ok(Err(err)) => Err(CcusageRunError::Failed(err)),
-        Err(_) => {
-            let _ = child.kill().await;
-
-            Err(CcusageRunError::Failed(ChatError::internal(format!(
-                "ccusage command timed out after {}ms",
-                timeout_duration.as_millis()
-            ))))
-        }
+    match run_bounded_command(BoundedCommandSpec {
+        label: "ccusage",
+        executable,
+        args,
+        cwd,
+        env,
+        timeout: timeout_duration,
+        max_stdout_bytes: MAX_STDOUT_BYTES,
+        max_stderr_bytes: MAX_STDERR_BYTES,
+    })
+    .await
+    {
+        Ok(output) => Ok(CcusageCommandOutput {
+            stdout: output.stdout,
+            stderr: output.stderr,
+            exit_code: output.exit_code,
+        }),
+        Err(BoundedCommandError::NotFound) => Err(CcusageRunError::NotFound),
+        Err(BoundedCommandError::Failed(err)) => Err(CcusageRunError::Failed(err)),
     }
 }
 

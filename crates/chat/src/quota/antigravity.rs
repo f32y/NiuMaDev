@@ -1,9 +1,7 @@
 //! Antigravity CLI subscription quota probing (`agy -p /usage --output-format json`).
 
 use std::collections::{BTreeMap, HashSet};
-use std::io::{Error as IoError, ErrorKind as IoErrorKind};
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::time::Duration;
 
 use nmd_base::id::ProviderId;
@@ -16,14 +14,14 @@ use nmd_protocol::quota::{
 };
 use nmd_storage::provider::{ProviderConfig, ProviderOptions};
 use serde_json::{Map, Value};
-use tokio::io::AsyncReadExt;
-use tokio::process::Command;
-use tokio::time::timeout;
 
 use crate::error::ChatError;
 use crate::external_sessions::paths::parse_timestamp_ms;
 use crate::provider_ops::{remove_env_key, set_env_key};
-use crate::utils::{extract_str_any, parse_embedded_json_object};
+use crate::utils::{
+    BoundedCommandError, BoundedCommandSpec, extract_str_any, parse_embedded_json_object,
+    run_bounded_command,
+};
 
 pub const ANTIGRAVITY_PRINT_TIMEOUT_SECONDS: u64 = 20;
 pub const ANTIGRAVITY_QUOTA_PROBE_TIMEOUT: Duration = Duration::from_secs(25);
@@ -34,9 +32,6 @@ const WEEK_WINDOW_MINS: u32 = 7 * 24 * 60;
 const MONTH_WINDOW_MINS: u32 = 30 * 24 * 60;
 const MAX_STDOUT_BYTES: usize = 1024 * 1024;
 const MAX_STDERR_BYTES: usize = 32 * 1024;
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 struct WindowSpec {
     kind: QuotaWindowKind,
@@ -509,27 +504,20 @@ pub async fn probe_antigravity_quota(
 
     let args = build_antigravity_usage_args(timeout_duration);
 
-    let (program, final_args) =
-        LoginShellEnv::prepare_command_with_windows_shim(resolved, args, &env);
-
-    let mut command = Command::new(&program);
-
-    command
-        .args(&final_args)
-        .current_dir(&cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .env_clear()
-        .envs(&env);
-
-    #[cfg(windows)]
-    command.creation_flags(CREATE_NO_WINDOW);
-
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(err) if err.kind() == IoErrorKind::NotFound => {
+    let output = match run_bounded_command(BoundedCommandSpec {
+        label: "Antigravity usage",
+        executable: resolved,
+        args,
+        cwd: &cwd,
+        env: &env,
+        timeout: timeout_duration,
+        max_stdout_bytes: MAX_STDOUT_BYTES,
+        max_stderr_bytes: MAX_STDERR_BYTES,
+    })
+    .await
+    {
+        Ok(output) => output,
+        Err(BoundedCommandError::NotFound) => {
             return Ok(ProviderQuotaSnapshot::unavailable(
                 provider.id.clone(),
                 ProviderKind::Antigravity,
@@ -540,70 +528,12 @@ pub async fn probe_antigravity_quota(
                 ProviderQuotaUnavailableReason::NotInstalled,
             ));
         }
-        Err(err) => {
-            return Err(ChatError::internal(format!(
-                "Failed to spawn Antigravity usage probe: {err}"
-            )));
-        }
+        Err(BoundedCommandError::Failed(err)) => return Err(err),
     };
 
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-
-    let run_fut = async {
-        let stdout_task = async {
-            let mut buf = Vec::new();
-
-            if let Some(mut reader) = stdout_pipe {
-                let mut limited = (&mut reader).take((MAX_STDOUT_BYTES + 1) as u64);
-
-                limited.read_to_end(&mut buf).await?;
-
-                if buf.len() > MAX_STDOUT_BYTES {
-                    return Err(IoError::other(
-                        "Antigravity usage output exceeded maximum buffer size",
-                    ));
-                }
-            }
-
-            Ok::<String, IoError>(String::from_utf8_lossy(&buf).into_owned())
-        };
-
-        let stderr_task = async {
-            let mut buf = Vec::new();
-
-            if let Some(mut reader) = stderr_pipe {
-                let mut limited = (&mut reader).take(MAX_STDERR_BYTES as u64);
-
-                let _ = limited.read_to_end(&mut buf).await;
-            }
-
-            String::from_utf8_lossy(&buf).into_owned()
-        };
-
-        let (stdout_res, stderr_str, status_res) =
-            tokio::join!(stdout_task, stderr_task, child.wait());
-
-        let stdout_str = stdout_res
-            .map_err(|err| ChatError::internal(format!("Antigravity usage stdout error: {err}")))?;
-
-        let status = status_res
-            .map_err(|err| ChatError::internal(format!("Antigravity usage wait error: {err}")))?;
-
-        Ok::<(String, String, Option<i32>), ChatError>((stdout_str, stderr_str, status.code()))
-    };
-
-    let (stdout_str, stderr_str, exit_code) = match timeout(timeout_duration, run_fut).await {
-        Ok(res) => res?,
-        Err(_) => {
-            let _ = child.kill().await;
-
-            return Err(ChatError::internal(format!(
-                "Antigravity usage command timed out after {}ms",
-                timeout_duration.as_millis()
-            )));
-        }
-    };
+    let stdout_str = output.stdout;
+    let stderr_str = output.stderr;
+    let exit_code = output.exit_code;
 
     let payload = parse_antigravity_usage_json(&stdout_str);
 
