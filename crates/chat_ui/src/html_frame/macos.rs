@@ -597,7 +597,7 @@ fn create_scheme_handler(documents: Rc<HtmlDocumentRegistry>) -> Retained<AnyObj
                 let method = str_from_ns_string(method_ns).unwrap_or_else(|| "GET".to_string());
 
                 let resolved = resolve_html_scheme_response(docs, &url_str, &method);
-                let status = isize::from(resolved.status_code);
+                let status = resolved.status_code as isize;
                 let body_slice = resolved.body.as_bytes();
                 let include_csp = resolved.include_csp;
 
