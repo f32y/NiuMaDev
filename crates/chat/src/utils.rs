@@ -98,7 +98,7 @@ impl Drop for ChildTreeGuard {
         if !self.disarmed
             && let Some(pgid) = self.pgid
         {
-            let _ = send_process_group_signal(pgid, libc::SIGTERM);
+            send_process_group_signal(pgid, libc::SIGTERM);
         }
     }
 }
