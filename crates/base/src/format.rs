@@ -79,6 +79,28 @@ pub fn format_compact_tokens(tokens: u64) -> String {
     }
 }
 
+/// Formats an unsigned integer with ASCII thousands separators (e.g. `1,234,567`).
+pub fn format_integer_grouped(value: u64) -> String {
+    let raw = value.to_string();
+    let len = raw.len();
+
+    if len <= 3 {
+        return raw;
+    }
+
+    let mut out = String::with_capacity(len + (len - 1) / 3);
+
+    for (idx, ch) in raw.chars().enumerate() {
+        if idx > 0 && (len - idx).is_multiple_of(3) {
+            out.push(',');
+        }
+
+        out.push(ch);
+    }
+
+    out
+}
+
 /// Formats an elapsed duration in compact human form (`<1s`, `14s`, `3m`, `1h 12m`).
 pub fn format_elapsed_duration_ms(duration_ms: u64) -> String {
     let secs = duration_ms / 1000;
@@ -251,6 +273,15 @@ mod tests {
         assert_eq!(format_compact_tokens(1_240), "1.2k");
         assert_eq!(format_compact_tokens(150_000), "150k");
         assert_eq!(format_compact_tokens(1_500_000), "1.5M");
+
+        assert_eq!(format_integer_grouped(0), "0");
+        assert_eq!(format_integer_grouped(999), "999");
+        assert_eq!(format_integer_grouped(1_000), "1,000");
+        assert_eq!(format_integer_grouped(1_234_567), "1,234,567");
+        assert_eq!(
+            format_integer_grouped(u64::MAX),
+            "18,446,744,073,709,551,615"
+        );
     }
 
     #[test]

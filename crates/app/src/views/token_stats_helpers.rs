@@ -1,5 +1,7 @@
 //! Pure view-model aggregation and formatting helpers for Token Statistics and sidebar readouts.
 
+pub(crate) use nmd_base::format::format_integer_grouped as format_integer_tokens;
+
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Days, Local, NaiveDate};
@@ -148,28 +150,6 @@ pub(crate) fn format_usd_cost(cost: f64) -> String {
     } else {
         format!("${safe:.2}")
     }
-}
-
-/// Formats a token count with ASCII thousands separators (e.g. `1,234,567`).
-pub(crate) fn format_integer_tokens(tokens: u64) -> String {
-    let raw = tokens.to_string();
-    let len = raw.len();
-
-    if len <= 3 {
-        return raw;
-    }
-
-    let mut out = String::with_capacity(len + (len - 1) / 3);
-
-    for (idx, ch) in raw.chars().enumerate() {
-        if idx > 0 && (len - idx).is_multiple_of(3) {
-            out.push(',');
-        }
-
-        out.push(ch);
-    }
-
-    out
 }
 
 /// Formats `YYYY-MM-DD` into a localized short month/day label (e.g. `Dec 15` / `12月15日`).

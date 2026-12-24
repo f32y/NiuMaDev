@@ -1,5 +1,7 @@
 //! Turn performance metrics and Git branch display-model formatters for the chat status bar.
 
+pub use nmd_base::format::format_integer_grouped;
+
 use gpui::{App, SharedString};
 use nmd_i18n::tr;
 use nmd_protocol::chat::{ChatPhase, ChatTurnMetrics};
@@ -56,28 +58,6 @@ pub fn format_cache_percent(ratio: f64) -> String {
     } else {
         format!("{}%", pct.round() as u32)
     }
-}
-
-pub fn format_integer_grouped(value: u64) -> String {
-    let digits = value.to_string();
-
-    if digits.len() <= 3 {
-        return digits;
-    }
-
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-
-    let len = digits.len();
-
-    for (idx, ch) in digits.chars().enumerate() {
-        if idx > 0 && (len - idx).is_multiple_of(3) {
-            out.push(',');
-        }
-
-        out.push(ch);
-    }
-
-    out
 }
 
 pub fn format_git_branch_display(
