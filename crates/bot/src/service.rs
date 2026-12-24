@@ -6,13 +6,14 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use nmd_base::id::{BotId, ChatId, ProviderId, WorkspaceId};
+use nmd_base::id::{BotId, BotItemId, ChatId, ProviderId, WorkspaceId};
 use nmd_base::time::now_ms;
 use nmd_chat::ChatRuntime;
 use nmd_chat::host_events::HostEvent;
 use nmd_protocol::bot::{
-    BotActorType, BotAutomationsSnapshot, BotCatalogSnapshot, BotItemsSnapshot,
-    BotMemoryHistoryEntry, BotRecord, BotRecordPatch, BotSummary,
+    BotActorType, BotAutomationsSnapshot, BotCatalogSnapshot, BotItemCreateInput, BotItemRecord,
+    BotItemStatus, BotItemUpdateInput, BotItemsSnapshot, BotMemoryHistoryEntry, BotRecord,
+    BotRecordPatch, BotSummary,
 };
 use nmd_protocol::chat::TurnOutcome;
 use nmd_protocol::workspace::WorkspaceType;
@@ -30,6 +31,11 @@ use crate::home::{
     BotHomeFiles, MEMORY_FILE_NAME, SOUL_FILE_NAME, allocate_unique_slug, atomic_write_text,
     extract_specialty_preview, initialize_bot_home, is_starter_soul, read_bot_home_files,
     resolve_bot_home_dir, sync_managed_home_files,
+};
+use crate::items::{
+    AnswerBotItemResult, BotItemDetail, BotItemRef, CreateBotItemRequest, UpdateBotItemRequest,
+    build_needs_you_attention_event, format_item_answer_context_note, format_item_answer_prompt,
+    should_emit_needs_you_attention, validate_item_create, validate_item_update,
 };
 use crate::mcp_tools::BotMcpToolProvider;
 use crate::memory_guard::BotMemoryGuard;
@@ -106,6 +112,30 @@ enum BotCommand {
         bot_id: BotId,
         limit: usize,
         reply: oneshot::Sender<BotResult<Vec<BotMemoryHistoryEntry>>>,
+    },
+    CreateItem {
+        request: CreateBotItemRequest,
+        reply: oneshot::Sender<BotResult<BotItemRecord>>,
+    },
+    UpdateItem {
+        request: UpdateBotItemRequest,
+        reply: oneshot::Sender<BotResult<BotItemRecord>>,
+    },
+    ListItems {
+        bot_id: Option<BotId>,
+        status: Option<BotItemStatus>,
+        limit: Option<usize>,
+        reply: oneshot::Sender<BotResult<Vec<BotItemRecord>>>,
+    },
+    GetItemDetail {
+        item_ref: BotItemRef,
+        reply: oneshot::Sender<BotResult<BotItemDetail>>,
+    },
+    AnswerItem {
+        item_ref: BotItemRef,
+        answer_text: String,
+        expected_version: Option<u64>,
+        reply: oneshot::Sender<BotResult<AnswerBotItemResult>>,
     },
     RefreshSnapshots {
         reply: oneshot::Sender<BotResult<()>>,
@@ -320,6 +350,51 @@ impl BotRuntimeService {
         .await
     }
 
+    pub async fn create_item(&self, request: CreateBotItemRequest) -> BotResult<BotItemRecord> {
+        self.request(|reply| BotCommand::CreateItem { request, reply })
+            .await
+    }
+
+    pub async fn update_item(&self, request: UpdateBotItemRequest) -> BotResult<BotItemRecord> {
+        self.request(|reply| BotCommand::UpdateItem { request, reply })
+            .await
+    }
+
+    pub async fn list_items(
+        &self,
+        bot_id: Option<BotId>,
+        status: Option<BotItemStatus>,
+        limit: Option<usize>,
+    ) -> BotResult<Vec<BotItemRecord>> {
+        self.request(|reply| BotCommand::ListItems {
+            bot_id,
+            status,
+            limit,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn get_item_detail(&self, item_ref: BotItemRef) -> BotResult<BotItemDetail> {
+        self.request(|reply| BotCommand::GetItemDetail { item_ref, reply })
+            .await
+    }
+
+    pub async fn answer_item(
+        &self,
+        item_ref: BotItemRef,
+        answer_text: String,
+        expected_version: Option<u64>,
+    ) -> BotResult<AnswerBotItemResult> {
+        self.request(|reply| BotCommand::AnswerItem {
+            item_ref,
+            answer_text,
+            expected_version,
+            reply,
+        })
+        .await
+    }
+
     pub async fn refresh_snapshots(&self) -> BotResult<()> {
         self.request(|reply| BotCommand::RefreshSnapshots { reply })
             .await
@@ -459,6 +534,34 @@ impl BotActor {
                         }
                         BotCommand::ListMemoryHistory { bot_id, limit, reply } => {
                             let _ = reply.send(self.handle_list_memory_history(bot_id, limit).await);
+                        }
+                        BotCommand::CreateItem { request, reply } => {
+                            let _ = reply.send(self.handle_create_item(request).await);
+                        }
+                        BotCommand::UpdateItem { request, reply } => {
+                            let _ = reply.send(self.handle_update_item(request).await);
+                        }
+                        BotCommand::ListItems {
+                            bot_id,
+                            status,
+                            limit,
+                            reply,
+                        } => {
+                            let _ = reply.send(self.handle_list_items(bot_id, status, limit).await);
+                        }
+                        BotCommand::GetItemDetail { item_ref, reply } => {
+                            let _ = reply.send(self.handle_get_item_detail(item_ref).await);
+                        }
+                        BotCommand::AnswerItem {
+                            item_ref,
+                            answer_text,
+                            expected_version,
+                            reply,
+                        } => {
+                            let _ = reply.send(
+                                self.handle_answer_item(item_ref, answer_text, expected_version)
+                                    .await,
+                            );
                         }
                         BotCommand::RefreshSnapshots { reply } => {
                             let _ = reply.send(self.refresh_all_snapshots().await);
@@ -944,6 +1047,239 @@ impl BotActor {
             .await?;
 
         Ok(entries)
+    }
+
+    async fn handle_create_item(
+        &mut self,
+        request: CreateBotItemRequest,
+    ) -> BotResult<BotItemRecord> {
+        let bot = self.require_bot(&request.bot_id).await?;
+
+        let question = validate_item_create(&request.title, request.status, request.question)?;
+        let now = now_ms();
+
+        let input = BotItemCreateInput {
+            id: BotItemId::from(Uuid::new_v4().to_string()),
+            bot_id: request.bot_id,
+            origin_chat_id: request.origin_chat_id,
+            title: request.title.trim().to_string(),
+            description: request.description,
+            done_means: request.done_means,
+            status: request.status,
+            wait_note: normalize_opt_string(request.wait_note),
+            question,
+            links: request.links,
+            actor_type: request.actor_type,
+            now_ms: now,
+        };
+
+        let created = self
+            .db
+            .write(move |db| db.create_bot_item(input))
+            .await
+            .map_err(map_storage_error)?;
+
+        self.refresh_items_and_catalog_snapshots().await?;
+
+        if should_emit_needs_you_attention(None, None, &created) {
+            let attention = build_needs_you_attention_event(&bot, &created, now);
+
+            self.chat_runtime.emit_attention(attention);
+        }
+
+        Ok(created)
+    }
+
+    async fn handle_update_item(
+        &mut self,
+        request: UpdateBotItemRequest,
+    ) -> BotResult<BotItemRecord> {
+        let current = self.resolve_item(&request.item_ref).await?;
+        let bot = self.require_bot(&current.bot_id).await?;
+
+        let question_patch = validate_item_update(&current, request.status, request.question)?;
+
+        let prev_status = current.status;
+        let prev_ask = current.question.as_ref().map(|q| q.ask.clone());
+        let item_id = current.id.clone();
+        let now = now_ms();
+
+        let input = BotItemUpdateInput {
+            expected_version: request.expected_version,
+            title: request.title,
+            description: request.description,
+            done_means: request.done_means,
+            status: request.status,
+            wait_note: request.wait_note,
+            question: question_patch,
+            append_links: request.append_links,
+            comment: request.comment,
+            actor_type: Some(request.actor_type),
+            now_ms: now,
+        };
+
+        let updated = self
+            .db
+            .write(move |db| db.update_bot_item(&item_id, input))
+            .await
+            .map_err(map_storage_error)?;
+
+        self.refresh_items_and_catalog_snapshots().await?;
+
+        if should_emit_needs_you_attention(Some(prev_status), prev_ask.as_deref(), &updated) {
+            let attention = build_needs_you_attention_event(&bot, &updated, now);
+
+            self.chat_runtime.emit_attention(attention);
+        }
+
+        Ok(updated)
+    }
+
+    async fn handle_list_items(
+        &self,
+        bot_id: Option<BotId>,
+        status: Option<BotItemStatus>,
+        limit: Option<usize>,
+    ) -> BotResult<Vec<BotItemRecord>> {
+        if let Some(ref bot_id) = bot_id {
+            let _ = self.require_bot(bot_id).await?;
+        }
+
+        let items = self
+            .db
+            .read(move |db| db.list_bot_items(bot_id.as_ref(), status, limit))
+            .await?;
+
+        Ok(items)
+    }
+
+    async fn handle_get_item_detail(&self, item_ref: BotItemRef) -> BotResult<BotItemDetail> {
+        let item = self.resolve_item(&item_ref).await?;
+        let item_id = item.id.clone();
+
+        let events = self
+            .db
+            .read(move |db| db.list_bot_item_events(&item_id, None))
+            .await?;
+
+        Ok(BotItemDetail { item, events })
+    }
+
+    async fn handle_answer_item(
+        &mut self,
+        item_ref: BotItemRef,
+        answer_text: String,
+        expected_version: Option<u64>,
+    ) -> BotResult<AnswerBotItemResult> {
+        let trimmed = answer_text.trim().to_string();
+
+        if trimmed.is_empty() {
+            return Err(BotError::InvalidInput(
+                "Answer text cannot be empty".to_string(),
+            ));
+        }
+
+        let current = self.resolve_item(&item_ref).await?;
+        let bot = self.require_bot(&current.bot_id).await?;
+        let item_id = current.id.clone();
+        let answer_write = trimmed.clone();
+        let now = now_ms();
+
+        let updated = self
+            .db
+            .write(move |db| {
+                db.answer_bot_item_question(&item_id, &answer_write, expected_version, now)
+            })
+            .await
+            .map_err(map_storage_error)?;
+
+        self.refresh_items_and_catalog_snapshots().await?;
+
+        let wake_chat_id = updated
+            .origin_chat_id
+            .clone()
+            .or_else(|| bot.home_chat_id.clone());
+
+        let wake_prompt = format_item_answer_prompt(&updated, &trimmed);
+
+        let mut woke_live_chat = false;
+
+        if let Some(ref chat_id) = wake_chat_id {
+            if let Some(active) = self.chat_runtime.get_active_chat(chat_id)
+                && active.is_live()
+            {
+                match active.submit_prompt(wake_prompt.clone(), Vec::new(), Vec::new()) {
+                    Ok(()) => {
+                        woke_live_chat = true;
+                    }
+                    Err(error) => {
+                        warn!(
+                            chat_id = chat_id.as_str(),
+                            item_number = updated.number,
+                            %error,
+                            "failed to submit wake-up prompt to live bot chat; queueing context note"
+                        );
+
+                        self.turn_context.enqueue_chat_note(
+                            chat_id,
+                            format_item_answer_context_note(&updated, &trimmed),
+                        );
+                    }
+                }
+            } else {
+                self.turn_context.enqueue_chat_note(
+                    chat_id,
+                    format_item_answer_context_note(&updated, &trimmed),
+                );
+            }
+        }
+
+        Ok(AnswerBotItemResult {
+            item: updated,
+            wake_chat_id,
+            woke_live_chat,
+            wake_prompt,
+        })
+    }
+
+    async fn resolve_item(&self, item_ref: &BotItemRef) -> BotResult<BotItemRecord> {
+        match item_ref {
+            BotItemRef::Id(item_id) => {
+                let id = item_id.clone();
+
+                self.db
+                    .read(move |db| db.get_bot_item(&id))
+                    .await?
+                    .ok_or_else(|| {
+                        BotError::NotFound(format!("Bot item `{}` not found", item_id.as_str()))
+                    })
+            }
+            BotItemRef::Number { bot_id, number } => {
+                let bot_id_read = bot_id.clone();
+                let num = *number;
+
+                self.db
+                    .read(move |db| db.get_bot_item_by_number(&bot_id_read, num))
+                    .await?
+                    .ok_or_else(|| {
+                        BotError::NotFound(format!(
+                            "Bot item #{number} not found for bot `{}`",
+                            bot_id.as_str()
+                        ))
+                    })
+            }
+        }
+    }
+
+    async fn refresh_items_and_catalog_snapshots(&mut self) -> BotResult<()> {
+        let items = self
+            .db
+            .read(|db| db.list_bot_items(None, None, None))
+            .await?;
+
+        publish_if_changed(&self.items_tx, BotItemsSnapshot { items });
+
+        self.refresh_catalog_snapshot().await
     }
 
     async fn handle_turn_settled(

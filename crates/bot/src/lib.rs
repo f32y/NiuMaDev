@@ -8,7 +8,16 @@ pub use self::home::{
     initialize_bot_home, is_starter_soul, is_valid_bot_slug, resolve_bot_home_dir,
     resolve_home_subpath, slugify_bot_name,
 };
-pub use self::mcp_tools::{BOT_MEMORY_FORGET_TOOL_NAME, BotMcpToolProvider};
+pub use self::items::{
+    AnswerBotItemResult, BotItemDetail, BotItemRef, CreateBotItemRequest, UpdateBotItemRequest,
+    build_needs_you_attention_event, format_item_answer_context_note, format_item_answer_prompt,
+    sanitize_item_question, should_emit_needs_you_attention, validate_item_create,
+    validate_item_update,
+};
+pub use self::mcp_tools::{
+    BOT_ITEM_ADD_TOOL_NAME, BOT_ITEM_LIST_TOOL_NAME, BOT_ITEM_SHOW_TOOL_NAME,
+    BOT_ITEM_UPDATE_TOOL_NAME, BOT_MEMORY_FORGET_TOOL_NAME, BotMcpToolProvider,
+};
 pub use self::memory_guard::{
     BotMemoryGuard, MemoryForgetOutcome, MemoryReconcileOutcome, normalize_memory_line_key,
 };
@@ -21,6 +30,7 @@ pub use self::turn_context::BotTurnContext;
 
 pub mod error;
 pub mod home;
+pub mod items;
 pub mod mcp_tools;
 pub mod memory_guard;
 pub mod preamble;

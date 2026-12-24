@@ -636,4 +636,248 @@ mod tests {
 
         server.abort();
     }
+
+    #[tokio::test]
+    async fn bot_needs_you_item_delivers_encrypted_question_asked_push() {
+        use nmd_base::id::ChatId;
+        use nmd_bot::{BotRuntimeService, BotServiceConfig, CreateBotInput, CreateBotItemRequest};
+        use nmd_chat::runtime::{
+            ChatRuntimeConfig, default_builtin_providers, ensure_default_providers_in_db,
+        };
+        use nmd_protocol::bot::{BotActorType, BotItemQuestion, BotItemStatus};
+        use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment};
+        use nmd_remote_core::open_push_payload;
+        use nmd_storage::Database;
+        use nmd_storage::blob_store::BlobStore;
+        use nmd_storage::html_render_store::HtmlRenderStore;
+        use nmd_storage::preferences::AppPreferencesPatch;
+        use nmd_storage::records::{StoredRemoteHostConfig, StoredRemotePairedDevice};
+        use serde_json::Value;
+        use tempfile::tempdir;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio::sync::mpsc;
+        use tokio::time::timeout;
+
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let providers = default_builtin_providers();
+        let provider_id = providers[0].id.clone();
+
+        db.write(|db| {
+            ensure_default_providers_in_db(db)?;
+
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
+        let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
+
+        let runtime = ChatRuntime::start(ChatRuntimeConfig::new(db.clone(), blobs, html_renders))
+            .await
+            .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let (body_tx, mut body_rx) = mpsc::unbounded_channel::<String>();
+
+        let server = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+
+                if let Ok(read) = socket.read(&mut chunk).await {
+                    raw.extend_from_slice(&chunk[..read]);
+                }
+
+                let text = String::from_utf8_lossy(&raw).into_owned();
+
+                if let Some((_, body)) = text.split_once("\r\n\r\n") {
+                    let _ = body_tx.send(body.to_string());
+                }
+
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+            }
+        });
+
+        let host_id = DeviceId::from("host-bot-push");
+        let device_id = DeviceId::from("dev-bot-push");
+        let push_key = [19u8; 32];
+        let aad = push_key_aad(&device_id);
+
+        let enc_key = runtime
+            .cipher()
+            .encrypt_bytes_with_aad(&push_key, aad.as_bytes())
+            .unwrap();
+
+        let endpoint = format!("http://{addr}/push");
+
+        runtime
+            .db()
+            .write(move |db| {
+                db.upsert_remote_host_config(&StoredRemoteHostConfig {
+                    enabled: true,
+                    device_name: "Host".to_string(),
+                    lan_enabled: false,
+                    lan_port: 47470,
+                    lan_announce: false,
+                    lan_wss_urls: Vec::new(),
+                    web_app_url: None,
+                    relay_url: None,
+                    relay_fallback_url: None,
+                    relay_access_key_enc: None,
+                    relay_host_token_enc: None,
+                    device_private_key_enc: Vec::new(),
+                    device_public_key_b64: "pub".to_string(),
+                    wt_cert_current: None,
+                    wt_cert_next: None,
+                    updated_at_ms: 1,
+                })?;
+
+                db.upsert_remote_paired_device(&StoredRemotePairedDevice {
+                    device_id: device_id.clone(),
+                    public_key_b64: "client-pub".to_string(),
+                    name: "iPhone".to_string(),
+                    platform: RemoteDevicePlatform::Ios,
+                    app_version: "1.0.0".to_string(),
+                    paired_at_ms: 1,
+                    last_seen_at_ms: 1,
+                    last_hello_ms: 1,
+                    push_endpoint: Some(endpoint),
+                    push_token: Some("tok-bot".to_string()),
+                    push_environment: Some(RemotePushEnvironment::Production),
+                    push_key_enc: Some(enc_key),
+                    push_types: vec![RemotePushType::QuestionAsked],
+                })?;
+
+                db.patch_preferences(
+                    AppPreferencesPatch {
+                        notify_mobile_push: Some(true),
+                        notify_show_output_preview: Some(true),
+                        ..AppPreferencesPatch::default()
+                    },
+                    2,
+                )?;
+
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let dispatcher = PushDispatcher::start(Arc::clone(&runtime), host_id.clone());
+
+        let bot_service = BotRuntimeService::start(BotServiceConfig {
+            db,
+            chat_runtime: Arc::clone(&runtime),
+            bots_root: dir.path().join("bots"),
+        })
+        .await
+        .unwrap();
+
+        let bot = bot_service
+            .create_bot(CreateBotInput {
+                name: "Scout".to_string(),
+                description: None,
+                provider_id: provider_id.clone(),
+                model_override: None,
+                thought_level_override: None,
+                permission_mode: None,
+                avatar_emoji: None,
+                avatar_color: None,
+            })
+            .await
+            .unwrap();
+
+        let chat_id = ChatId::from("chat-bot-push-origin");
+
+        {
+            use nmd_base::id::ExternalChatId;
+            use nmd_protocol::chat::ChatBackendMeta;
+            use nmd_protocol::workspace::{ChatLifecycle, ChatType};
+            use nmd_storage::records::ChatRecord;
+
+            let provider = providers[0].clone();
+
+            let origin_chat = ChatRecord {
+                chat_id: chat_id.clone(),
+                workspace_id: bot.bot.workspace_id.clone(),
+                provider_id: Some(provider_id),
+                provider_type: provider.ty(),
+                external_chat_id: ExternalChatId::from("ext-bot-push"),
+                cwd: dir.path().to_string_lossy().into_owned(),
+                title: "Scout Push Chat".to_string(),
+                custom_title: None,
+                lifecycle: ChatLifecycle::Open,
+                hibernated: false,
+                pinned: false,
+                chat_type: ChatType::Main,
+                parent_chat_id: None,
+                forked_from_turn: None,
+                forked_from_item_id: None,
+                pending_handoff_text: None,
+                tab_order: 0,
+                last_mode_id: None,
+                last_model_id: None,
+                last_thought_level: None,
+                usage: None,
+                plan: Vec::new(),
+                backend_meta: ChatBackendMeta::default(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+                last_activity_at_ms: None,
+                archived_at_ms: None,
+            };
+
+            runtime
+                .db()
+                .write(move |db| db.upsert_chat(&origin_chat))
+                .await
+                .unwrap();
+        }
+
+        bot_service
+            .create_item(CreateBotItemRequest {
+                bot_id: bot.bot.id,
+                origin_chat_id: Some(chat_id.clone()),
+                title: "Production rollout".to_string(),
+                description: String::new(),
+                done_means: String::new(),
+                status: BotItemStatus::NeedsYou,
+                wait_note: None,
+                question: Some(BotItemQuestion {
+                    ask: "Deploy release v2.0?".to_string(),
+                    options: vec!["Deploy".to_string(), "Cancel".to_string()],
+                    answered_text: None,
+                    answered_at_ms: None,
+                }),
+                links: Vec::new(),
+                actor_type: BotActorType::Bot,
+            })
+            .await
+            .unwrap();
+
+        let raw_body = timeout(Duration::from_secs(3), body_rx.recv())
+            .await
+            .expect("push request should arrive")
+            .expect("body payload");
+
+        let parsed: Value = serde_json::from_str(&raw_body).expect("valid relay push json");
+        let sealed = parsed["sealed"].as_str().expect("sealed payload");
+        let opened = open_push_payload(&push_key, &host_id, sealed).expect("decrypt push payload");
+
+        assert_eq!(opened.push_type, RemotePushType::QuestionAsked);
+        assert_eq!(opened.chat_id, chat_id);
+        assert!(opened.title.contains("[Scout]"));
+        assert_eq!(opened.body, "Deploy release v2.0?");
+
+        dispatcher.stop();
+        bot_service.shutdown().await;
+        runtime.shutdown().await;
+        server.abort();
+    }
 }

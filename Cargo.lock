@@ -5016,6 +5016,7 @@ dependencies = [
  "if-addrs 0.16.0",
  "mdns-sd",
  "nmd_base",
+ "nmd_bot",
  "nmd_chat",
  "nmd_chat_core",
  "nmd_platform",
