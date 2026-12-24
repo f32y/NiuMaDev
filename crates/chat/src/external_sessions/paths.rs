@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::path::{Path, PathBuf};
 
-use nmd_base::format::{collapse_whitespace, truncate_chars_ascii_ellipsis, truncate_chars_plain};
+use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_ascii_ellipsis};
 use nmd_base::id::{ExternalChatId, ProviderId};
 use nmd_base::path::{is_windows_drive_path, normalize_local_path, parse_file_uri_to_local_path};
 use nmd_platform::path::{resolve_home_dir, resolve_home_dir_from_lookup};
@@ -321,9 +321,7 @@ pub fn resolve_antigravity_scan_roots(
 
 /// Collapses whitespace into a single line and truncates to `max_chars` characters.
 pub fn single_line_truncate(raw: &str, max_chars: usize) -> String {
-    let collapsed = collapse_whitespace(raw);
-
-    truncate_chars_plain(&collapsed, max_chars)
+    collapse_whitespace_truncated(raw, max_chars)
 }
 
 /// Truncates text to at most `max_chars` Unicode scalar values, preserving valid UTF-8 boundaries.

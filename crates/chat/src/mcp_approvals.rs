@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use nmd_base::format::{collapse_whitespace, truncate_chars_bounded};
+use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_bounded};
 use nmd_protocol::chat::{
     MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, McpPermissionTarget, PermissionOption,
     PermissionOptionKind, is_client_mcp_approval_option_id,
@@ -774,7 +774,7 @@ fn format_pretty_json_bounded(value: &Value) -> Option<String> {
 }
 
 fn single_line_truncate(raw: &str, max_chars: usize) -> String {
-    let collapsed = collapse_whitespace(raw);
+    let collapsed = collapse_whitespace_truncated(raw, max_chars.saturating_add(2));
 
     truncate_chars_bounded(&collapsed, max_chars)
 }
