@@ -3,7 +3,7 @@
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-use nmd_platform::blocking::run_blocking;
+use gpui_tokio::run_blocking;
 use nmd_remote_core::protocol::RemoteRelayStatus;
 use nmd_storage::records::StoredRemoteHostConfig;
 use tokio::sync::watch;

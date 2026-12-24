@@ -13,8 +13,8 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 use std::{env, mem, ptr};
 
+use gpui_tokio::{BlockingHandle, spawn_blocking};
 use nmd_platform::KillOnCloseJob;
-use nmd_platform::blocking::{BlockingHandle, spawn_blocking};
 use tokio::runtime::Handle as TokioHandle;
 use tokio::time::timeout;
 use tracing::{info, warn};

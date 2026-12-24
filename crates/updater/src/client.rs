@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use nmd_platform::blocking::spawn_blocking;
+use gpui_tokio::spawn_blocking;
 use nmd_protocol::state::UpdateChannel;
 use reqwest::Client;
 use reqwest::header::ACCEPT;

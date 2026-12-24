@@ -10,8 +10,7 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
-async-task.workspace = true
-gpui_scheduler.workspace = true
+gpui_tokio.workspace = true
 iana-time-zone.workspace = true
 nmd_base.workspace = true
 parking_lot.workspace = true

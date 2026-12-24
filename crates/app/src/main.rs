@@ -248,7 +248,7 @@ fn run_application(started_at: Instant, data_dir: PathBuf) {
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 fn install_desktop_blocking_pool(cx: &App) {
     use gpui::Priority;
-    use nmd_platform::blocking::install_background_executor_blocking_pool;
+    use gpui_tokio::install_background_executor_blocking_pool;
 
     // Schedule backend blocking tasks at low priority so UI syntax highlighting and
     // image decoding retain scheduling preference on OS-managed thread pools.

@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
+use gpui_tokio::spawn_blocking;
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId};
-use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::{ChatBackendMeta, ExternalImportMeta, TranscriptItem};
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{

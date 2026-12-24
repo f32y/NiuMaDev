@@ -6,8 +6,8 @@ use std::{fs, mem};
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
+use gpui_tokio::run_blocking;
 use nmd_base::id::DeviceId;
-use nmd_platform::blocking::run_blocking;
 use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically};
 use nmd_remote_core::protocol::{RemoteDevicePlatform, RemoteHostHello, RemoteRelayHint};
 use nmd_remote_core::{DeviceKey, decode_public_key_b64, encode_public_key_b64};

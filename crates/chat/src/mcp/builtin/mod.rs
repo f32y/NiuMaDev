@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use gpui_tokio::spawn_blocking;
 use http::header::{AUTHORIZATION, ORIGIN};
 use http::{Request, Response, StatusCode};
 use http_body_util::Full;
@@ -25,7 +26,6 @@ use hyper::server::conn::http1::Builder as Http1ServerBuilder;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use nmd_base::id::{ChatId, HtmlRenderId, McpServerId};
-use nmd_platform::blocking::spawn_blocking;
 use nmd_storage::html_render_store::HtmlRenderStore;
 use nmd_storage::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
 use parking_lot::Mutex;

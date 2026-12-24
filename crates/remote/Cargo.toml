@@ -30,6 +30,7 @@ chrono = { workspace = true, optional = true }
 futures.workspace = true
 gethostname = { workspace = true, optional = true }
 getrandom.workspace = true
+gpui_tokio.workspace = true
 hex = { workspace = true, optional = true }
 if-addrs = { workspace = true, optional = true }
 mdns-sd = { workspace = true, optional = true }

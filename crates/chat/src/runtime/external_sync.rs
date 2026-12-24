@@ -3,9 +3,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use gpui_tokio::spawn_blocking;
 use nmd_base::FieldPatch;
 use nmd_base::id::{BackgroundTaskId, ChatId};
-use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::BackgroundTaskOutputSnapshot;
 use nmd_protocol::workspace::ExternalChatSyncStatus;
 use nmd_storage::mcp::McpServerConfig;

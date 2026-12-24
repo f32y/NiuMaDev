@@ -5,7 +5,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use nmd_platform::blocking as task;
+use gpui_tokio::spawn_blocking;
 use nmd_protocol::workspace::WorkspaceGitBranch;
 use parking_lot::Mutex;
 use tokio::sync::watch;
@@ -292,7 +292,7 @@ impl GitBranchReader {
 
                 let owned = dir_path.to_path_buf();
 
-                task::spawn_blocking(move || read_git_branch_for_dir(&owned))
+                spawn_blocking(move || read_git_branch_for_dir(&owned))
                     .await
                     .unwrap_or_else(|_| WorkspaceGitBranch {
                         cwd: dir_path.to_string_lossy().to_string(),
@@ -312,7 +312,7 @@ impl GitBranchReader {
 
                 let owned_dir = dir_path.to_path_buf();
 
-                let (result, next_git_dir) = task::spawn_blocking(move || {
+                let (result, next_git_dir) = spawn_blocking(move || {
                     read_with_cached_git_dir(&owned_dir, cached_dir.as_deref())
                 })
                 .await

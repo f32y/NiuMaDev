@@ -8,11 +8,11 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use std::{env, fs, str, thread};
 
+use gpui_tokio::run_blocking;
 use parking_lot::Mutex;
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::warn;
 
-use crate::blocking::run_blocking;
 use crate::dirs::current_os_tag;
 #[cfg(not(windows))]
 use crate::fs::is_executable_file;

@@ -19,11 +19,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
+use gpui_tokio::spawn_blocking;
 use nmd_base::FieldPatch;
 use nmd_base::id::{
     BackgroundTaskId, ChatId, ExternalChatId, McpServerId, ProviderId, SubagentId, WorkspaceId,
 };
-use nmd_platform::blocking::spawn_blocking;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_platform::path::resolve_home_dir;
 use nmd_platform::timezone::resolve_local_timezone;

@@ -4,8 +4,8 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_tokio::spawn_blocking;
 use nmd_base::id::ProviderId;
-use nmd_platform::blocking::spawn_blocking;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::provider::{ProviderStatus, ProviderStatusSnapshot, ProviderType};
 use nmd_storage::provider::{AcpProviderOptions, ProviderConfig, ProviderOptions};

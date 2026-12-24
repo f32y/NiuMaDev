@@ -15,6 +15,7 @@ test-support = []
 base64.workspace = true
 bitflags.workspace = true
 futures.workspace = true
+gpui_tokio.workspace = true
 image.workspace = true
 libghostty-vt-sys.workspace = true
 memchr.workspace = true

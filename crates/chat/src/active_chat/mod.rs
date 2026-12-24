@@ -26,6 +26,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use gpui_tokio::spawn_blocking;
 use nmd_base::FieldPatch;
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{
@@ -35,7 +36,6 @@ use nmd_chat_core::{
     is_async_question_message_answered, parse_async_question_reply_message,
     record_answered_async_question_id, record_answered_async_question_replies,
 };
-use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::{
     ArtifactItem, ArtifactStatus, ArtifactType, BackgroundTask, BackgroundTaskStatus, BlobRef,
     ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline, FileReference,

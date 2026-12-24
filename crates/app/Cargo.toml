@@ -17,7 +17,7 @@ anyhow.workspace = true
 chrono.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
-gpui_tokio.workspace = true
+gpui_tokio = { workspace = true, features = ["gpui"] }
 image.workspace = true
 mimalloc.workspace = true
 nmd_base.workspace = true

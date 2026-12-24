@@ -4,10 +4,10 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
+use gpui_tokio::run_blocking;
 use nmd_base::FieldPatch;
 use nmd_base::id::DeviceId;
 use nmd_chat::runtime::ChatRuntime;
-use nmd_platform::blocking::run_blocking;
 use nmd_platform::dirs::current_os_tag;
 use nmd_remote_core::protocol::{
     REMOTE_DEFAULT_LAN_PORT, REMOTE_DEFAULT_WEB_APP_URL, RemoteActivePairing, RemoteConnectionPath,

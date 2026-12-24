@@ -11,9 +11,17 @@ workspace = true
 [lib]
 path = "src/gpui_tokio.rs"
 doctest = false
-test = false
+
+[features]
+default = []
+gpui = ["dep:anyhow", "dep:gpui"]
 
 [dependencies]
-anyhow.workspace = true
-gpui.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+anyhow = { workspace = true, optional = true }
+async-task.workspace = true
+gpui = { workspace = true, optional = true }
+gpui_scheduler.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+parking_lot.workspace = true

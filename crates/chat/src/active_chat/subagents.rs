@@ -3,9 +3,9 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use gpui_tokio::spawn_blocking;
 use nmd_base::FieldPatch;
 use nmd_base::id::{BackgroundTaskId, SubagentId};
-use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::{
     BackgroundTaskStatus, BlobRef, ChatSnapshot, SubagentStatus, SubagentStopOutcome,
     SubagentStreamEvent, SubagentViewSnapshot, TranscriptItem,

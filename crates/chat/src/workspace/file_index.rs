@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::{Duration, Instant};
 
+use gpui_tokio::spawn_blocking;
 use nmd_base::id::WorkspaceId;
 use nmd_base::path::normalize_local_path;
-use nmd_platform::blocking as task;
 use nmd_platform::path::to_native_path_buf;
 use nmd_protocol::chat::{FileReference, FileReferenceType};
 use nmd_storage::records::WorkspaceConfig;
@@ -242,7 +242,7 @@ impl WorkspaceFileIndex {
         let meta = {
             let probe = candidate.clone();
 
-            task::spawn_blocking(move || fs::metadata(probe))
+            spawn_blocking(move || fs::metadata(probe))
                 .await
                 .ok()?
                 .ok()?
@@ -822,7 +822,7 @@ async fn list_files_with_git(dir_path: &Path, max_files: usize) -> Option<(Vec<S
 async fn list_files_with_walk(root_dir: &Path, max_files: usize) -> (Vec<String>, bool) {
     let root = root_dir.to_path_buf();
 
-    task::spawn_blocking(move || walk_directory_sync(&root, max_files))
+    spawn_blocking(move || walk_directory_sync(&root, max_files))
         .await
         .unwrap_or_else(|_| (Vec::new(), false))
 }

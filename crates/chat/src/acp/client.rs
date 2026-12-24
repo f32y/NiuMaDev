@@ -9,9 +9,9 @@ use agent_client_protocol::{
     Agent, ByteStreams, Client, Error as AcpError, UntypedMessage, on_receive_notification,
     on_receive_request,
 };
+use gpui_tokio::spawn_blocking;
 use nmd_base::id::{ExternalChatId, SubagentId, ToolCallId};
 use nmd_base::path::local_path_to_file_uri;
-use nmd_platform::blocking::spawn_blocking;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::chat::{ChatConfigOption, McpPermissionTarget, SteeringMode, SubagentStatus};
 use nmd_protocol::provider::ProviderType;

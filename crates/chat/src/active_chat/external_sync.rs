@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use gpui_tokio::spawn_blocking;
 use nmd_base::id::ChatId;
-use nmd_platform::blocking::spawn_blocking;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::time::sleep;
 

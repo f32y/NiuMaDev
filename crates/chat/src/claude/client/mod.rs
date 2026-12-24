@@ -13,8 +13,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_tokio::spawn_blocking;
 use nmd_base::id::{ExternalChatId, SubagentId};
-use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::{
     ChatConfigOption, ContextUsage, SlashCommand, SlashCommandType, SteeringMode,
     SubagentStopOutcome, TokenUsageBreakdown,

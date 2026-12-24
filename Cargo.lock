@@ -2913,7 +2913,10 @@ name = "gpui_tokio"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-task",
  "gpui",
+ "gpui_scheduler",
+ "parking_lot 0.13.0",
  "tokio",
 ]
 
@@ -4802,6 +4805,7 @@ dependencies = [
  "chrono",
  "futures",
  "getrandom 0.4.4",
+ "gpui_tokio",
  "hex",
  "http",
  "http-body-util",
@@ -4919,8 +4923,7 @@ name = "nmd_platform"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-task",
- "gpui_scheduler",
+ "gpui_tokio",
  "hex",
  "iana-time-zone",
  "libc",
@@ -4988,6 +4991,7 @@ dependencies = [
  "futures",
  "gethostname",
  "getrandom 0.4.4",
+ "gpui_tokio",
  "hex",
  "if-addrs 0.16.0",
  "mdns-sd",
@@ -5075,6 +5079,7 @@ dependencies = [
  "base64 0.23.1",
  "bitflags 2.13.2",
  "futures",
+ "gpui_tokio",
  "image",
  "libc",
  "libghostty-vt-sys",
@@ -5125,8 +5130,8 @@ dependencies = [
 name = "nmd_updater"
 version = "0.1.0"
 dependencies = [
+ "gpui_tokio",
  "hex",
- "nmd_platform",
  "nmd_protocol",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",

@@ -9,8 +9,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+gpui_tokio.workspace = true
 hex.workspace = true
-nmd_platform.workspace = true
 nmd_protocol.workspace = true
 reqwest.workspace = true
 semver.workspace = true

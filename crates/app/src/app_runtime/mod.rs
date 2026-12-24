@@ -21,7 +21,7 @@ use std::{fs, result};
 
 use anyhow::{Context as _, Result};
 use gpui::{App, AppContext, AsyncApp, BackgroundExecutor, Global};
-use gpui_tokio::Tokio;
+use gpui_tokio::{Tokio, run_blocking};
 use nmd_base::FieldPatch;
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{
@@ -49,7 +49,6 @@ use nmd_chat_ui::{
     PreparsedHistoryItems, detect_media_type_from_bytes_and_path,
     is_blocked_network_or_device_path, local_file_stamp_from_metadata,
 };
-use nmd_platform::blocking::run_blocking;
 use nmd_platform::dirs;
 use nmd_platform::memory::{MemorySnapshot, read_process_memory};
 use nmd_platform::path::expand_leading_tilde;

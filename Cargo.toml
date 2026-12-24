@@ -57,7 +57,7 @@ nmd_ui = { path = "crates/ui" }
 nmd_updater = { path = "crates/updater" }
 
 # customized fork
-gpui_tokio = { path = "third_party/gpui_tokio" }
+gpui_tokio = { path = "third_party/gpui_tokio", default-features = false }
 gpui = { git = "https://github.com/f32y/gpui", branch = "nmd" }
 gpui_platform = { git = "https://github.com/f32y/gpui", branch = "nmd", features = ["font-kit", "wayland", "x11"] }
 gpui_scheduler = { git = "https://github.com/f32y/gpui", branch = "nmd" }

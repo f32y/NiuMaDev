@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use gpui_tokio::spawn_blocking;
 use nmd_base::id::{ChatId, TranscriptItemId};
-use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::{
     AssistantMessageItem, AsyncQuestionAttachment, BackgroundTaskStatus, ChatPhase, NoticeItem,
     NoticeLevel, NoticeType, PermissionOptionType, SubagentStatus, TranscriptItem, TurnOutcome,
