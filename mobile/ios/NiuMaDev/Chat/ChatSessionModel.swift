@@ -342,7 +342,7 @@ final class ChatSessionModel {
         return ChatRoute(hostId: route.hostId, chatId: created.chatId)
     }
 
-    func rewind(targetTurn: UInt32, scope: RewindScopeType) async throws -> String? {
+    func rewind(targetTurn: UInt32, scope: RewindScope) async throws -> String? {
         guard let handle else {
             throw MobileError.NotConnected(message: tr("Session is not attached."))
         }

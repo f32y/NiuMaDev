@@ -2023,7 +2023,7 @@ mod tests {
         use tempfile::TempDir;
 
         use crate::builtin_mcp::HTML_RENDER_MCP_SERVER_NAME;
-        use crate::shared_mcp::SharedMcpStatusType;
+        use crate::shared_mcp::SharedMcpState;
 
         let dir = TempDir::new().expect("temp dir");
         let db = Database::open_in_memory().expect("in-memory sqlite");
@@ -2094,7 +2094,7 @@ mod tests {
             .cloned()
             .expect("failed status recorded");
 
-        assert_eq!(status.state, SharedMcpStatusType::Failed);
+        assert_eq!(status.state, SharedMcpState::Failed);
         assert!(status.detail.as_deref().is_some_and(|d| !d.is_empty()));
 
         runtime.shutdown().await;

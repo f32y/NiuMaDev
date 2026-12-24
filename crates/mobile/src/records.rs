@@ -1,6 +1,6 @@
 //! Flat UniFFI records, enums, and callback interfaces exported to Swift (`NiuMaDevCore`).
 
-use nmd_protocol::chat::RewindScope;
+use nmd_protocol::chat::RewindScope as ProtocolRewindScope;
 use nmd_protocol::quota::{ProviderQuotaSnapshot, QuotaExtraUsage, QuotaWindow};
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_remote::{HostConnectionState, NetworkPreference, PairedHostRecord};
@@ -41,7 +41,7 @@ pub enum AppPhase {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum HostStatusType {
+pub enum HostStatus {
     Disconnected,
     Connecting,
     Reconnecting,
@@ -53,7 +53,7 @@ pub enum HostStatusType {
     Unreachable { message: String },
 }
 
-impl From<HostConnectionState> for HostStatusType {
+impl From<HostConnectionState> for HostStatus {
     fn from(value: HostConnectionState) -> Self {
         match value {
             HostConnectionState::Disconnected => Self::Disconnected,
@@ -85,7 +85,7 @@ pub struct PairedHostRecordView {
     pub lan_addresses: Vec<String>,
     pub relay_url: Option<String>,
     pub relay_fallback_urls: Vec<String>,
-    pub status: HostStatusType,
+    pub status: HostStatus,
     pub is_syncing: bool,
     pub paired_at_ms: u64,
     pub last_connected_at_ms: u64,
@@ -348,7 +348,7 @@ impl ChatSummaryRecord {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum FeedBlockerType {
+pub enum FeedBlocker {
     None,
     Permission {
         request_id: String,
@@ -379,7 +379,7 @@ pub struct FeedEntryRecord {
     pub provider_name: String,
     pub bucket: String,
     pub chat: ChatSummaryRecord,
-    pub blocker: FeedBlockerType,
+    pub blocker: FeedBlocker,
 }
 
 impl FeedEntryRecord {
@@ -392,19 +392,19 @@ impl FeedEntryRecord {
         };
 
         let blocker = match &entry.blocker {
-            None => FeedBlockerType::None,
+            None => FeedBlocker::None,
             Some(RemoteFeedBlocker::Permission {
                 request_id,
                 tool_name,
                 title,
                 options,
-            }) => FeedBlockerType::Permission {
+            }) => FeedBlocker::Permission {
                 request_id: request_id.clone(),
                 tool_name: tool_name.clone(),
                 title: title.clone(),
                 options_json: serde_json::to_string(options).unwrap_or_else(|_| "[]".to_string()),
             },
-            Some(RemoteFeedBlocker::Question { request_id, title }) => FeedBlockerType::Question {
+            Some(RemoteFeedBlocker::Question { request_id, title }) => FeedBlocker::Question {
                 request_id: request_id.clone(),
                 title: title.clone(),
             },
@@ -412,13 +412,13 @@ impl FeedEntryRecord {
                 request_id,
                 display_host,
                 message,
-            }) => FeedBlockerType::UrlElicitation {
+            }) => FeedBlocker::UrlElicitation {
                 request_id: request_id.clone(),
                 display_host: display_host.clone(),
                 message: message.clone(),
             },
             Some(RemoteFeedBlocker::ArtifactReview { artifact_id, title }) => {
-                FeedBlockerType::ArtifactReview {
+                FeedBlocker::ArtifactReview {
                     artifact_id: artifact_id.clone(),
                     title: title.clone(),
                 }
@@ -480,7 +480,7 @@ mirror_uniffi_enum!(ArtifactAction => ArtifactReviewAction { Approve, Dismiss })
 
 mirror_uniffi_enum!(UrlAction => UrlElicitationAction { Accept, Decline, Cancel });
 
-mirror_uniffi_enum!(RewindScopeType => RewindScope {
+mirror_uniffi_enum!(RewindScope => ProtocolRewindScope {
     ConversationOnly,
     FilesOnly,
     ConversationAndFiles,

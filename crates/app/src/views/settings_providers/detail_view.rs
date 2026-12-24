@@ -8,7 +8,7 @@ use nmd_chat::drivers::driver_for_kind;
 use nmd_chat::provider_ops::{default_mode_option_for_provider, resolve_provider_default_mode};
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::tr;
-use nmd_protocol::provider::{ProviderApiProtocol, ProviderStatusState};
+use nmd_protocol::provider::{ProviderApiProtocol, ProviderStatus};
 use nmd_storage::provider::{PromptCacheTtl, ProviderOptions};
 use nmd_ui::{
     ActiveTheme, Badge, Button, ConfirmDialog, Disableable, Divider, Icon, IconButton, IconName,
@@ -138,7 +138,7 @@ impl ProvidersSettingsPanel {
                 (UiTone::Neutral, tr!(cx, "providers_page.checking"))
             } else if let Some(snap) = status_snap {
                 match snap.status {
-                    ProviderStatusState::Ready => {
+                    ProviderStatus::Ready => {
                         let label = snap
                             .version
                             .as_ref()
@@ -147,13 +147,13 @@ impl ProvidersSettingsPanel {
 
                         (UiTone::Ok, label)
                     }
-                    ProviderStatusState::NotFound => {
+                    ProviderStatus::NotFound => {
                         (UiTone::Danger, tr!(cx, "providers_page.status_not_found"))
                     }
-                    ProviderStatusState::Error => {
+                    ProviderStatus::Error => {
                         (UiTone::Danger, tr!(cx, "providers_page.status_error"))
                     }
-                    ProviderStatusState::Disabled => {
+                    ProviderStatus::Disabled => {
                         (UiTone::Neutral, tr!(cx, "providers_page.status_disabled"))
                     }
                 }

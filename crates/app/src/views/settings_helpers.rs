@@ -12,7 +12,7 @@ use gpui::{
 use nmd_base::id::ProviderId;
 use nmd_chat_ui::{ImageActionNotice, ProviderIcon, ProviderLogo};
 use nmd_i18n::{UiLocale, tr, translate_in_app};
-use nmd_protocol::provider::{ModelDiscoverySource, ProviderStatusState, ProviderType};
+use nmd_protocol::provider::{ModelDiscoverySource, ProviderStatus, ProviderType};
 use nmd_protocol::terminal::TerminalPreferencesPatch;
 use nmd_ui::{
     Button, Disableable, Icon, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG, SegmentOption,
@@ -541,7 +541,7 @@ pub(super) fn refresh_provider_models_silently(
 }
 
 /// Probes a provider's local installation/auth status and optionally warms its empty model cache
-/// once the probe reports `ProviderStatusState::Ready`.
+/// once the probe reports `ProviderStatus::Ready`.
 pub(super) fn probe_provider_and_warm_models(
     store: &Entity<AppState>,
     provider_id: ProviderId,
@@ -556,9 +556,8 @@ pub(super) fn probe_provider_and_warm_models(
             return;
         };
 
-        let ready_id =
-            (warm_if_ready && snap.installed && snap.status == ProviderStatusState::Ready)
-                .then(|| snap.provider_id.clone());
+        let ready_id = (warm_if_ready && snap.installed && snap.status == ProviderStatus::Ready)
+            .then(|| snap.provider_id.clone());
 
         store_ref.update(async_cx, |store, cx| {
             store.apply_provider_status(snap, cx);

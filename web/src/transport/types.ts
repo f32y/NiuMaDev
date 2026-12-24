@@ -1,4 +1,4 @@
-import type { RemoteConnectionPath, TransportKind } from "../protocol/types";
+import type { RemoteConnectionPath, TransportType } from "../protocol/types";
 
 export const WS_CLOSE_VERSION_MISMATCH = 4400;
 export const WS_CLOSE_PAIRING_FAILED = 4401;
@@ -47,7 +47,7 @@ export type HostConnectionState =
   | {
       status: "online";
       path: RemoteConnectionPath;
-      transport: TransportKind;
+      transport: TransportType;
       endpoint: string;
       rttMs?: number;
     }
@@ -63,7 +63,7 @@ export type HostConnectionState =
  * - Tier 4: `RelayWebSocketTransport` (Cloudflare Relay WSS with /v3/ticket)
  */
 export interface ByteTransport {
-  readonly kind: TransportKind;
+  readonly transportType: TransportType;
   readonly path: RemoteConnectionPath;
   readonly endpoint: string;
   sendBinary(bytes: Uint8Array): Promise<void>;

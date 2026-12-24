@@ -11,7 +11,7 @@ export type RemoteDevicePlatform =
 
 export type RemoteConnectionPath = "lan" | "relay" | "offline";
 
-export type TransportKind = "lan_wt" | "lan_ws" | "lan_wss" | "relay";
+export type TransportType = "lan_wt" | "lan_ws" | "lan_wss" | "relay";
 
 export type NetworkPreference = "auto" | "lan_only" | "relay_only";
 

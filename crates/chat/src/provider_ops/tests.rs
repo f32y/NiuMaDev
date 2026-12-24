@@ -7,7 +7,7 @@ use std::path::Path;
 use nmd_base::id::ProviderId;
 use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
 use nmd_protocol::provider::{
-    DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderStatusState,
+    DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderStatus,
 };
 use nmd_storage::provider::{
     ClaudeProviderOptions, CodexProviderOptions, CustomModelEntry, DshProviderOptions,
@@ -361,7 +361,7 @@ async fn verify_provider_draft_handles_disabled_missing_and_real_script() {
 
     let snap = verify_provider_draft(&disabled, &empty_secrets, &[], false).await;
 
-    assert_eq!(snap.status, ProviderStatusState::Disabled);
+    assert_eq!(snap.status, ProviderStatus::Disabled);
 
     let mut missing = sample_claude_provider();
 
@@ -371,7 +371,7 @@ async fn verify_provider_draft_handles_disabled_missing_and_real_script() {
 
     let snap = verify_provider_draft(&missing, &empty_secrets, &[], true).await;
 
-    assert_eq!(snap.status, ProviderStatusState::NotFound);
+    assert_eq!(snap.status, ProviderStatus::NotFound);
     assert!(!snap.installed);
 
     #[cfg(unix)]
@@ -393,7 +393,7 @@ async fn verify_provider_draft_handles_disabled_missing_and_real_script() {
 
         let snap = verify_provider_draft(&ready, &empty_secrets, &[], true).await;
 
-        assert_eq!(snap.status, ProviderStatusState::Ready);
+        assert_eq!(snap.status, ProviderStatus::Ready);
         assert!(snap.installed);
         assert_eq!(snap.version.as_deref(), Some("2.4.1"));
     }

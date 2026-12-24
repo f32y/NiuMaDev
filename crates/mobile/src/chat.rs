@@ -29,7 +29,7 @@ use tokio::time::sleep;
 use crate::error::MobileError;
 use crate::records::{
     ArtifactAction, BackgroundTaskObserver, ChatObserver, ChatSummaryRecord, PromptIntent,
-    RewindScopeType, SubagentObserver, UrlAction,
+    RewindScope, SubagentObserver, UrlAction,
 };
 
 const INITIAL_PAGE_SIZE: u32 = 25;
@@ -854,7 +854,7 @@ impl ChatSessionHandle {
     pub fn rewind(
         &self,
         target_turn: u32,
-        scope: RewindScopeType,
+        scope: RewindScope,
     ) -> Result<Option<String>, MobileError> {
         let val = self.request_value(RemoteCommand::ChatRewind {
             chat_id: self.chat_id.clone(),

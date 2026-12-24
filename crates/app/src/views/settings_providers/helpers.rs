@@ -11,7 +11,7 @@ use nmd_chat::provider_ops::provider_custom_api_env_names;
 use nmd_i18n::tr;
 use nmd_protocol::chat::is_thought_level_option_id;
 use nmd_protocol::provider::{
-    ModelOptionDescriptor, ProviderApiProtocol, ProviderStatusSnapshot, ProviderStatusState,
+    ModelOptionDescriptor, ProviderApiProtocol, ProviderStatus, ProviderStatusSnapshot,
     ProviderType,
 };
 use nmd_storage::provider::{
@@ -66,7 +66,7 @@ pub(super) fn labeled_field(
 
 pub(super) fn render_verify_banner(snapshot: &ProviderStatusSnapshot, cx: &App) -> AnyElement {
     let (tone, title, message) = match snapshot.status {
-        ProviderStatusState::Ready => {
+        ProviderStatus::Ready => {
             let mut parts = Vec::new();
 
             if let Some(ver) = &snapshot.version {
@@ -89,7 +89,7 @@ pub(super) fn render_verify_banner(snapshot: &ProviderStatusSnapshot, cx: &App) 
                 SharedString::from(detail),
             )
         }
-        ProviderStatusState::NotFound | ProviderStatusState::Error => {
+        ProviderStatus::NotFound | ProviderStatus::Error => {
             let detail = snapshot
                 .error
                 .clone()
@@ -101,7 +101,7 @@ pub(super) fn render_verify_banner(snapshot: &ProviderStatusSnapshot, cx: &App) 
                 SharedString::from(detail),
             )
         }
-        ProviderStatusState::Disabled => (
+        ProviderStatus::Disabled => (
             UiTone::Neutral,
             tr!(cx, "providers_page.status_disabled"),
             tr!(cx, "providers_page.status_disabled"),

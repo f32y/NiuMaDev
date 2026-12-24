@@ -1,4 +1,4 @@
-import type { RemoteConnectionPath, TransportKind } from "../protocol/types";
+import type { RemoteConnectionPath, TransportType } from "../protocol/types";
 import {
   type ByteTransport,
   type TransportCloseReason,
@@ -13,7 +13,7 @@ import {
  * - Tier 3: Custom LAN `wss://<domain>/v3` (Tailscale Serve / user reverse proxy)
  */
 export class WebSocketByteTransport implements ByteTransport {
-  readonly kind: TransportKind;
+  readonly transportType: TransportType;
   readonly path: RemoteConnectionPath;
   readonly endpoint: string;
 
@@ -31,12 +31,12 @@ export class WebSocketByteTransport implements ByteTransport {
 
   constructor(
     ws: WebSocket,
-    kind: TransportKind,
+    transportType: TransportType,
     path: RemoteConnectionPath,
     endpoint: string,
   ) {
     this.ws = ws;
-    this.kind = kind;
+    this.transportType = transportType;
     this.path = path;
     this.endpoint = endpoint;
     this.ws.binaryType = "arraybuffer";
@@ -88,7 +88,7 @@ export class WebSocketByteTransport implements ByteTransport {
 
   static async dialRaw(
     endpoint: string,
-    kind: TransportKind,
+    transportType: TransportType,
     path: RemoteConnectionPath,
     protocols: string[] | undefined,
     timeoutMs: number,
@@ -160,9 +160,9 @@ export class WebSocketByteTransport implements ByteTransport {
       };
     });
 
-    logDiagnostic("info", kind, `Opened WebSocket ${endpoint}`);
+    logDiagnostic("info", transportType, `Opened WebSocket ${endpoint}`);
 
-    return new WebSocketByteTransport(ws, kind, path, endpoint);
+    return new WebSocketByteTransport(ws, transportType, path, endpoint);
   }
 
   setHandlers(handlers: {

@@ -7,7 +7,7 @@ use std::time::Duration;
 use nmd_base::id::ProviderId;
 use nmd_platform::blocking::spawn_blocking;
 use nmd_platform::login_env::LoginShellEnv;
-use nmd_protocol::provider::{ProviderStatusSnapshot, ProviderStatusState, ProviderType};
+use nmd_protocol::provider::{ProviderStatus, ProviderStatusSnapshot, ProviderType};
 use nmd_storage::provider::{AcpProviderOptions, ProviderConfig, ProviderOptions};
 use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 use tokio::process::Command;
@@ -179,7 +179,7 @@ async fn verify_provider_draft_with_base_env(
     if !provider.enabled && !ignore_disabled {
         return ProviderStatusSnapshot {
             provider_id: provider.id.clone(),
-            status: ProviderStatusState::Disabled,
+            status: ProviderStatus::Disabled,
             installed: false,
             resolved_path: None,
             version: None,
@@ -208,7 +208,7 @@ async fn verify_provider_draft_with_base_env(
         if parsed.executable.is_empty() {
             return ProviderStatusSnapshot {
                 provider_id: provider.id.clone(),
-                status: ProviderStatusState::Error,
+                status: ProviderStatus::Error,
                 installed: false,
                 resolved_path: None,
                 version: None,
@@ -222,7 +222,7 @@ async fn verify_provider_draft_with_base_env(
         else {
             return ProviderStatusSnapshot {
                 provider_id: provider.id.clone(),
-                status: ProviderStatusState::NotFound,
+                status: ProviderStatus::NotFound,
                 installed: false,
                 resolved_path: None,
                 version: None,
@@ -243,7 +243,7 @@ async fn verify_provider_draft_with_base_env(
             if let Some(pinned) = extract_pinned_dsh_package_version(&prefix_args) {
                 return ProviderStatusSnapshot {
                     provider_id: provider.id.clone(),
-                    status: ProviderStatusState::Ready,
+                    status: ProviderStatus::Ready,
                     installed: true,
                     resolved_path: Some(resolved_display),
                     version: Some(pinned),
@@ -260,7 +260,7 @@ async fn verify_provider_draft_with_base_env(
     if raw_command.trim().is_empty() {
         return ProviderStatusSnapshot {
             provider_id: provider.id.clone(),
-            status: ProviderStatusState::Error,
+            status: ProviderStatus::Error,
             installed: false,
             resolved_path: None,
             version: None,
@@ -275,7 +275,7 @@ async fn verify_provider_draft_with_base_env(
     let Some(resolved_path) = LoginShellEnv::resolve_executable(&probe_binary, &full_env) else {
         return ProviderStatusSnapshot {
             provider_id: provider.id.clone(),
-            status: ProviderStatusState::NotFound,
+            status: ProviderStatus::NotFound,
             installed: false,
             resolved_path: None,
             version: None,
@@ -342,7 +342,7 @@ async fn probe_resolved_cli_version(
             if output.status.success() || version.is_some() || is_generic_acp {
                 ProviderStatusSnapshot {
                     provider_id: provider_id.clone(),
-                    status: ProviderStatusState::Ready,
+                    status: ProviderStatus::Ready,
                     installed: true,
                     resolved_path: Some(resolved_display),
                     version,
@@ -358,7 +358,7 @@ async fn probe_resolved_cli_version(
 
                 ProviderStatusSnapshot {
                     provider_id: provider_id.clone(),
-                    status: ProviderStatusState::Error,
+                    status: ProviderStatus::Error,
                     installed: true,
                     resolved_path: Some(resolved_display),
                     version: None,
@@ -370,7 +370,7 @@ async fn probe_resolved_cli_version(
         }
         Ok(Err(error)) => ProviderStatusSnapshot {
             provider_id: provider_id.clone(),
-            status: ProviderStatusState::Error,
+            status: ProviderStatus::Error,
             installed: false,
             resolved_path: Some(resolved_display),
             version: None,
@@ -382,7 +382,7 @@ async fn probe_resolved_cli_version(
             if is_generic_acp {
                 ProviderStatusSnapshot {
                     provider_id: provider_id.clone(),
-                    status: ProviderStatusState::Ready,
+                    status: ProviderStatus::Ready,
                     installed: true,
                     resolved_path: Some(resolved_display),
                     version: None,
@@ -393,7 +393,7 @@ async fn probe_resolved_cli_version(
             } else {
                 ProviderStatusSnapshot {
                     provider_id: provider_id.clone(),
-                    status: ProviderStatusState::Error,
+                    status: ProviderStatus::Error,
                     installed: true,
                     resolved_path: Some(resolved_display),
                     version: None,
@@ -600,7 +600,7 @@ async fn detect_existing_provider_candidate(
                 )
                 .await;
 
-                if snap.installed && snap.status == ProviderStatusState::Ready {
+                if snap.installed && snap.status == ProviderStatus::Ready {
                     return OnboardingHarnessCandidate {
                         existing_provider_id: Some(provider.id.clone()),
                         acp_preset_id: None,
@@ -656,7 +656,7 @@ async fn detect_existing_provider_candidate(
         verify_provider_draft_with_base_env(provider, provider_secrets, global_env, base_env, true)
             .await;
 
-    let detect_state = if snap.installed && snap.status == ProviderStatusState::Ready {
+    let detect_state = if snap.installed && snap.status == ProviderStatus::Ready {
         OnboardingDetectState::Installed
     } else {
         OnboardingDetectState::NotFound

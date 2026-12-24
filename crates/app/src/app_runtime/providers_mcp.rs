@@ -24,7 +24,7 @@ use nmd_chat::workspace::{
 };
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_platform::path::resolve_home_dir;
-use nmd_protocol::provider::{ModelDiscoveryOutcome, ProviderStatusSnapshot, ProviderStatusState};
+use nmd_protocol::provider::{ModelDiscoveryOutcome, ProviderStatus, ProviderStatusSnapshot};
 use nmd_protocol::quota::ProviderQuotaSnapshot;
 use nmd_protocol::token_usage::TokenUsageSnapshot;
 use nmd_storage::mcp::{
@@ -405,7 +405,7 @@ impl AppRuntime {
             move |outcome, cx| {
                 let snapshot = outcome.unwrap_or_else(|err| ProviderStatusSnapshot {
                     provider_id: fallback_id,
-                    status: ProviderStatusState::Error,
+                    status: ProviderStatus::Error,
                     installed: false,
                     resolved_path: None,
                     version: None,

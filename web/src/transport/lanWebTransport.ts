@@ -37,7 +37,7 @@ export function isWebTransportSupported(): boolean {
  * with 4-byte little-endian length-prefixed binary messages matching `crates/remote/src/lan_wt.rs`.
  */
 export class WebTransportLanTransport implements ByteTransport {
-  readonly kind = "lan_wt" as const;
+  readonly transportType = "lan_wt" as const;
   readonly path = "lan" as const;
   readonly endpoint: string;
 

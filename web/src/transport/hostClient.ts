@@ -485,7 +485,7 @@ export class WebHostClient {
     this.setState({
       status: "online",
       path: outcome.transport.path,
-      transport: outcome.transport.kind,
+      transport: outcome.transport.transportType,
       endpoint: outcome.transport.endpoint,
       rttMs: outcome.rttMs,
     });
@@ -543,7 +543,7 @@ export class WebHostClient {
       this.installActiveSession(outcome);
       old.transport.close(1000, "upgraded to LAN");
       old.noise.free();
-      logDiagnostic("info", "upgrade", `Upgraded ${this.hostId} from Relay to ${outcome.transport.kind}`);
+      logDiagnostic("info", "upgrade", `Upgraded ${this.hostId} from Relay to ${outcome.transport.transportType}`);
     } catch {
       // Stay cleanly on Relay until the next periodic or network-change probe.
     } finally {

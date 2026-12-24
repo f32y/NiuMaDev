@@ -56,7 +56,7 @@ pub struct ProviderAuthGuidanceTemplate {
 
 /// Declarative metadata describing a provider driver's presentation, CLI hints, and templates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ProviderKindMetadata {
+pub struct ProviderMetadata {
     pub ty: ProviderType,
     pub id_prefix: &'static str,
     pub display_name: &'static str,

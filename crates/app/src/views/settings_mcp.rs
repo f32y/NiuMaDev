@@ -11,7 +11,7 @@ use gpui::{
 };
 use nmd_base::id::{McpServerId, WorkspaceId};
 use nmd_chat::provider_ops::{format_shell_args, parse_shell_args};
-use nmd_chat::shared_mcp::{SharedMcpStatus, SharedMcpStatusType};
+use nmd_chat::shared_mcp::{SharedMcpState, SharedMcpStatus};
 use nmd_chat::workspace::{
     DiscoveredExternalMcp, ExternalMcpSource, McpImportConflictStrategy, ParsedMcpImport,
     parse_mcp_config_json,
@@ -1730,14 +1730,14 @@ impl Render for McpSettingsPanel {
                 title_row = title_row.child(Badge::new(mode_badge).tone(UiTone::Accent));
 
                 match runtime_status.map(|st| st.state) {
-                    Some(SharedMcpStatusType::Starting) => {
+                    Some(SharedMcpState::Starting) => {
                         title_row = title_row
                             .child(Spinner::new().size(px(12.0)).color(theme.accent))
                             .child(
                                 Badge::new(tr!(cx, "mcp.runtime_starting")).tone(UiTone::Neutral),
                             );
                     }
-                    Some(SharedMcpStatusType::Running) => {
+                    Some(SharedMcpState::Running) => {
                         let count = runtime_status.map_or(0, |st| st.active_sessions);
 
                         let label = if count > 0 {
@@ -1748,15 +1748,15 @@ impl Render for McpSettingsPanel {
 
                         title_row = title_row.child(Badge::new(label).tone(UiTone::Ok));
                     }
-                    Some(SharedMcpStatusType::ExternalRunning) => {
+                    Some(SharedMcpState::ExternalRunning) => {
                         title_row = title_row
                             .child(Badge::new(tr!(cx, "mcp.runtime_external")).tone(UiTone::Ok));
                     }
-                    Some(SharedMcpStatusType::Failed) => {
+                    Some(SharedMcpState::Failed) => {
                         title_row = title_row
                             .child(Badge::new(tr!(cx, "mcp.runtime_failed")).tone(UiTone::Danger));
                     }
-                    Some(SharedMcpStatusType::Stopped) | None => {
+                    Some(SharedMcpState::Stopped) | None => {
                         title_row = title_row.child(
                             Badge::new(tr!(cx, "mcp.runtime_stopped")).tone(UiTone::Neutral),
                         );
@@ -1802,7 +1802,7 @@ impl Render for McpSettingsPanel {
                 );
 
             if let Some(st) = runtime_status
-                && st.state == SharedMcpStatusType::Failed
+                && st.state == SharedMcpState::Failed
                 && let Some(ref detail) = st.detail
             {
                 left = left.child(
@@ -1839,7 +1839,7 @@ impl Render for McpSettingsPanel {
 
             if is_managed_or_shared {
                 match runtime_status.map(|st| st.state) {
-                    Some(SharedMcpStatusType::Running | SharedMcpStatusType::ExternalRunning) => {
+                    Some(SharedMcpState::Running | SharedMcpState::ExternalRunning) => {
                         right = right
                             .child(
                                 IconButton::new(("mcp-shared-restart", idx), IconName::RefreshCw)
@@ -1868,8 +1868,8 @@ impl Render for McpSettingsPanel {
                                     })),
                             );
                     }
-                    Some(SharedMcpStatusType::Starting) => {}
-                    Some(SharedMcpStatusType::Stopped | SharedMcpStatusType::Failed) | None => {
+                    Some(SharedMcpState::Starting) => {}
+                    Some(SharedMcpState::Stopped | SharedMcpState::Failed) | None => {
                         right = right.child(
                             IconButton::new(("mcp-shared-start", idx), IconName::Play)
                                 .size(UiSize::Xs)

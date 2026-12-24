@@ -13,7 +13,7 @@ use tokio::net::TcpListener;
 use tokio::time::sleep;
 use url::Url;
 
-use super::{SharedMcpService, SharedMcpStatusType};
+use super::{SharedMcpService, SharedMcpState};
 use crate::builtin_mcp::post_mcp_loopback_request;
 
 const MOCK_STDIO_ENV: &str = "NMD_TEST_MOCK_STDIO_MCP";
@@ -375,7 +375,7 @@ async fn hosted_http_reuses_existing_external_port_and_respects_idle_shutdown() 
         .find(|s| s.server_id.as_str() == "ext-ida")
         .expect("status present");
 
-    assert_eq!(ext_status.state, SharedMcpStatusType::ExternalRunning);
+    assert_eq!(ext_status.state, SharedMcpState::ExternalRunning);
     assert_eq!(ext_status.active_sessions, 1);
 
     // 2. Managed launch on a free port with idle shutdown after all chats release.
@@ -429,7 +429,7 @@ async fn hosted_http_reuses_existing_external_port_and_respects_idle_shutdown() 
         .cloned()
         .expect("hosted status");
 
-    assert_eq!(running.state, SharedMcpStatusType::Running);
+    assert_eq!(running.state, SharedMcpState::Running);
     assert_eq!(running.active_sessions, 2);
 
     // Release c1: still 1 active session -> remains running.
@@ -444,7 +444,7 @@ async fn hosted_http_reuses_existing_external_port_and_respects_idle_shutdown() 
         .cloned()
         .expect("still running");
 
-    assert_eq!(still_running.state, SharedMcpStatusType::Running);
+    assert_eq!(still_running.state, SharedMcpState::Running);
     assert_eq!(still_running.active_sessions, 1);
 
     // Release c2: 0 active sessions -> stops after idle override (80ms).
@@ -479,7 +479,7 @@ async fn idle_shutdown_immediate_and_never_policies_behave_as_configured() {
         .expect("start stdio for immediate policy");
 
     assert!(service.statuses().iter().any(|s| {
-        s.server_id.as_str() == "stdio-immediate" && s.state == SharedMcpStatusType::Running
+        s.server_id.as_str() == "stdio-immediate" && s.state == SharedMcpState::Running
     }));
 
     // Releasing the only chat under `Immediate` removes the running entry right away.
@@ -514,7 +514,7 @@ async fn idle_shutdown_immediate_and_never_policies_behave_as_configured() {
         .cloned()
         .expect("never policy should keep server running");
 
-    assert_eq!(still_running.state, SharedMcpStatusType::Running);
+    assert_eq!(still_running.state, SharedMcpState::Running);
     assert_eq!(still_running.active_sessions, 0);
 
     service.shutdown().await;

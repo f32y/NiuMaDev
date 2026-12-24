@@ -2176,9 +2176,7 @@ mod tests {
     use std::time::Duration;
 
     use gpui::{AppContext as _, TestAppContext, WindowAppearance};
-    use nmd_protocol::provider::{
-        DiscoveredProviderModel, ProviderStatusSnapshot, ProviderStatusState,
-    };
+    use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatus, ProviderStatusSnapshot};
     use nmd_protocol::state::FrameRateLimit;
     use tempfile::TempDir;
 
@@ -3098,7 +3096,7 @@ mod tests {
         let first_snap = ProviderStatusSnapshot {
             provider_id: provider_id.clone(),
             installed: true,
-            status: ProviderStatusState::Ready,
+            status: ProviderStatus::Ready,
             version: Some("1.0.0".to_string()),
             resolved_path: Some("/bin/cli".to_string()),
             error: None,

@@ -342,7 +342,7 @@ export async function raceDialAndHandshake(options: RaceDialOptions): Promise<Ha
             logDiagnostic(
               "info",
               "dial",
-              `Connected to ${options.hostId} via ${outcome.transport.kind}${relayUrl ? ` (${relayUrl})` : ""} (${outcome.rttMs}ms)`,
+              `Connected to ${options.hostId} via ${outcome.transport.transportType}${relayUrl ? ` (${relayUrl})` : ""} (${outcome.rttMs}ms)`,
             );
             resolve({
               ...outcome,

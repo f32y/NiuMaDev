@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use nmd_base::id::{ToolCallId, TranscriptItemId, WorkspaceId};
 use nmd_chat::runtime::{ChatRuntime, ChatRuntimeConfig};
-use nmd_mobile::{AppPhase, ChatObserver, CoreObserver, HostStatusType, MobileCore};
+use nmd_mobile::{AppPhase, ChatObserver, CoreObserver, HostStatus, MobileCore};
 use nmd_protocol::chat::{
     AssistantMessageItem, NoticeItem, NoticeLevel, NoticeType, PlanStep, PlanStepStatus,
     QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
@@ -344,7 +344,7 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
         wait_until(Duration::from_secs(5), || {
             core.hosts()
                 .iter()
-                .any(|h| h.host_id == host_id && h.status == HostStatusType::OnlineLan)
+                .any(|h| h.host_id == host_id && h.status == HostStatus::OnlineLan)
                 && core.workspaces(host_id.clone()).len() == 2
                 && core.chats(host_id.clone()).len() == 2
         }),
@@ -546,7 +546,7 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
         wait_until(Duration::from_secs(3), || {
             core.hosts()
                 .iter()
-                .any(|h| h.host_id == host_id && h.status == HostStatusType::Disconnected)
+                .any(|h| h.host_id == host_id && h.status == HostStatus::Disconnected)
         }),
         "mobile core should disconnect when backgrounded"
     );

@@ -11,7 +11,7 @@ use nmd_protocol::provider::{ProviderApiProtocol, ProviderType};
 use nmd_storage::provider::{
     AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
     DshProviderOptions, ProviderAuthGuidanceTemplate, ProviderCapabilities, ProviderConfig,
-    ProviderDirFieldSpec, ProviderKindMetadata, ProviderOptions,
+    ProviderDirFieldSpec, ProviderMetadata, ProviderOptions,
 };
 
 use crate::agent_client::ClientSessionPolicy;
@@ -145,7 +145,7 @@ pub fn is_elevated_permission_mode(value: &str, name: Option<&str>) -> bool {
 pub trait ProviderDriver: Sync {
     fn ty(&self) -> ProviderType;
 
-    fn metadata(&self) -> &'static ProviderKindMetadata;
+    fn metadata(&self) -> &'static ProviderMetadata;
 
     fn capabilities(&self) -> ProviderCapabilities;
 
@@ -287,7 +287,7 @@ const ACP_MODE_PRESETS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-const ANTIGRAVITY_META: ProviderKindMetadata = ProviderKindMetadata {
+const ANTIGRAVITY_META: ProviderMetadata = ProviderMetadata {
     ty: ProviderType::Antigravity,
     id_prefix: "antigravity",
     display_name: "Antigravity",
@@ -309,7 +309,7 @@ const ANTIGRAVITY_META: ProviderKindMetadata = ProviderKindMetadata {
     },
 };
 
-const CLAUDE_META: ProviderKindMetadata = ProviderKindMetadata {
+const CLAUDE_META: ProviderMetadata = ProviderMetadata {
     ty: ProviderType::Claude,
     id_prefix: "claude",
     display_name: "Claude Code",
@@ -340,7 +340,7 @@ const CLAUDE_META: ProviderKindMetadata = ProviderKindMetadata {
     },
 };
 
-const CODEX_META: ProviderKindMetadata = ProviderKindMetadata {
+const CODEX_META: ProviderMetadata = ProviderMetadata {
     ty: ProviderType::Codex,
     id_prefix: "codex",
     display_name: "Codex",
@@ -370,7 +370,7 @@ const CODEX_META: ProviderKindMetadata = ProviderKindMetadata {
     },
 };
 
-const DSH_META: ProviderKindMetadata = ProviderKindMetadata {
+const DSH_META: ProviderMetadata = ProviderMetadata {
     ty: ProviderType::Dsh,
     id_prefix: "dsh",
     display_name: "DeepSeek",
@@ -400,7 +400,7 @@ const DSH_META: ProviderKindMetadata = ProviderKindMetadata {
     },
 };
 
-const ACP_META: ProviderKindMetadata = ProviderKindMetadata {
+const ACP_META: ProviderMetadata = ProviderMetadata {
     ty: ProviderType::Acp,
     id_prefix: "acp",
     display_name: "ACP",
@@ -437,7 +437,7 @@ impl ProviderDriver for AntigravityDriver {
         ProviderType::Antigravity
     }
 
-    fn metadata(&self) -> &'static ProviderKindMetadata {
+    fn metadata(&self) -> &'static ProviderMetadata {
         &ANTIGRAVITY_META
     }
 
@@ -549,7 +549,7 @@ impl ProviderDriver for ClaudeDriver {
         ProviderType::Claude
     }
 
-    fn metadata(&self) -> &'static ProviderKindMetadata {
+    fn metadata(&self) -> &'static ProviderMetadata {
         &CLAUDE_META
     }
 
@@ -635,7 +635,7 @@ impl ProviderDriver for CodexDriver {
         ProviderType::Codex
     }
 
-    fn metadata(&self) -> &'static ProviderKindMetadata {
+    fn metadata(&self) -> &'static ProviderMetadata {
         &CODEX_META
     }
 
@@ -729,7 +729,7 @@ impl ProviderDriver for DshDriver {
         ProviderType::Dsh
     }
 
-    fn metadata(&self) -> &'static ProviderKindMetadata {
+    fn metadata(&self) -> &'static ProviderMetadata {
         &DSH_META
     }
 
@@ -819,7 +819,7 @@ impl ProviderDriver for AcpDriver {
         ProviderType::Acp
     }
 
-    fn metadata(&self) -> &'static ProviderKindMetadata {
+    fn metadata(&self) -> &'static ProviderMetadata {
         &ACP_META
     }
 

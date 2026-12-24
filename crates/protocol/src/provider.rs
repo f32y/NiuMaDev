@@ -149,7 +149,7 @@ pub struct DiscoveredProviderModel {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ProviderStatusState {
+pub enum ProviderStatus {
     Ready,
     NotFound,
     Error,
@@ -160,7 +160,7 @@ pub enum ProviderStatusState {
 #[serde(rename_all = "camelCase")]
 pub struct ProviderStatusSnapshot {
     pub provider_id: ProviderId,
-    pub status: ProviderStatusState,
+    pub status: ProviderStatus,
     pub installed: bool,
     pub resolved_path: Option<String>,
     pub version: Option<String>,
