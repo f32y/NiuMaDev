@@ -4,8 +4,8 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
-const CLEAN: &str = "fn run() {\n    let value = 1;\n\n    consume(value);\n}\n";
-const CROWDED: &str = "fn run() {\n    let value = 1;\n    consume(value);\n}\n";
+const CLEAN: &str = "fn run() {\n    let value = 1;\n\n    if value > 0 {\n        consume(value);\n    } else {\n        fallback();\n    }\n}\n";
+const CROWDED: &str = "fn run() {\n    let value = 1;\n    if value > 0 {\n        consume(value);\n    } else {\n        fallback();\n    }\n}\n";
 const SOURCE: &str = "crates/demo/src/lib.rs";
 
 #[test]
@@ -199,12 +199,13 @@ fn rejects_and_removes_group_blank_lines_using_the_index() {
 }
 
 #[test]
-fn separates_binding_mutability_without_hiding_staged_spacing_deletions() {
+fn separates_control_flow_and_long_results_without_hiding_staged_spacing_deletions() {
     let repo = Repository::new();
-    let source = "fn run() {\n    let transcript = read();\n    let mut tasks: Vec<Task> = Vec::new();\n    let mut index = HashMap::new();\n    let ready = true;\n}\n";
+    let source = "fn run(ready: bool) -> u8 {\n    let transcript = read();\n    if !ready {\n        return 0;\n    }\n    step_1(&transcript);\n    step_2(&transcript);\n    step_3(&transcript);\n    1\n}\n";
     let clean = source
         .replace("read();\n", "read();\n\n")
-        .replace("HashMap::new();\n", "HashMap::new();\n\n");
+        .replace("    }\n", "    }\n\n")
+        .replace("step_3(&transcript);\n", "step_3(&transcript);\n\n");
 
     repo.baseline(&clean);
     repo.write(SOURCE, source);
@@ -214,8 +215,9 @@ fn separates_binding_mutability_without_hiding_staged_spacing_deletions() {
     let output = String::from_utf8_lossy(&checked.stdout).replace('\\', "/");
 
     assert_eq!(checked.status.code(), Some(1), "{checked:?}");
-    assert!(output.contains("crates/demo/src/lib.rs:3:1: spacing/binding-mutability"));
-    assert!(output.contains("crates/demo/src/lib.rs:5:1: spacing/binding-mutability"));
+    assert!(output.contains("crates/demo/src/lib.rs:3:1: spacing/control-flow"));
+    assert!(output.contains("crates/demo/src/lib.rs:6:1: spacing/control-flow"));
+    assert!(output.contains("crates/demo/src/lib.rs:9:1: spacing/result"));
 
     let fixed = repo.tool(&["--fix", SOURCE]);
 
@@ -232,8 +234,9 @@ fn separates_binding_mutability_without_hiding_staged_spacing_deletions() {
 
     assert_eq!(checked.status.code(), Some(0), "{checked:?}");
     assert_eq!(staged.status.code(), Some(1), "{staged:?}");
-    assert!(output.contains("crates/demo/src/lib.rs:3:1: spacing/binding-mutability"));
-    assert!(output.contains("crates/demo/src/lib.rs:5:1: spacing/binding-mutability"));
+    assert!(output.contains("crates/demo/src/lib.rs:3:1: spacing/control-flow"));
+    assert!(output.contains("crates/demo/src/lib.rs:6:1: spacing/control-flow"));
+    assert!(output.contains("crates/demo/src/lib.rs:9:1: spacing/result"));
 
     repo.git(&["add", SOURCE]);
 
@@ -243,56 +246,54 @@ fn separates_binding_mutability_without_hiding_staged_spacing_deletions() {
 }
 
 #[test]
-fn checks_and_fixes_call_and_assertion_spacing_without_changing_the_index() {
+fn allows_compact_bindings_calls_assertions_and_multiline_match_arms_in_all_modes() {
     let repo = Repository::new();
-    let source = "fn run() {\n    merge_update(&mut summary, &update, sequence);\n    self.merge_update(&mut summary, &update, sequence);\n    self.tasks.insert(key, summary);\n    self.activity += 1;\n    assert!(self.activity > 0);\n    debug_assert_eq!(self.tasks.len(), 1);\n    finish();\n}\n";
-    let clean = source
-        .replacen("&update, sequence);\n", "&update, sequence);\n\n", 1)
-        .replace("insert(key, summary);\n", "insert(key, summary);\n\n")
-        .replace("self.activity += 1;\n", "self.activity += 1;\n\n")
-        .replace(
-            "debug_assert_eq!(self.tasks.len(), 1);\n",
-            "debug_assert_eq!(self.tasks.len(), 1);\n\n",
-        );
+    let source = "fn run(value: u8) -> u8 {\n    let a = 1;\n    let mut b = 2;\n    helper(a);\n    b += 1;\n    assert_eq!(b, 3);\n\n    match value {\n        0 => {\n            first();\n        }\n\n        _ => second(),\n    }\n\n    b\n}\n";
 
-    repo.baseline(&clean);
+    repo.baseline("");
     repo.write(SOURCE, source);
     repo.git(&["add", SOURCE]);
-    repo.write(SOURCE, &clean);
+
+    for mode in ["--check", "--fix", "--staged"] {
+        let result = repo.tool(&[mode]);
+
+        assert_eq!(result.status.code(), Some(0), "{mode}: {result:?}");
+        assert_eq!(
+            fs::read_to_string(repo.0.path().join(SOURCE)).unwrap(),
+            source
+        );
+    }
+}
+
+#[test]
+fn fixes_dense_blocks_and_section_comments_idempotently() {
+    let repo = Repository::new();
+    let dense = "fn sync(&mut self, id: u64) -> Summary {\n    let raw = self.store.load(id);\n    let mut state = State::parse(&raw);\n    state.normalize();\n    state.recompute();\n    let hash = state.digest();\n    self.store.save(id, &state);\n    self.last_hash = hash;\n    let summary = Summary::from(&state);\n    self.metrics.record(&summary);\n    self.bus.publish(&summary);\n    self.audit.log(&summary);\n    self.cache.put(id, &summary);\n    self.telemetry.flush();\n    summary\n}\n";
+
+    repo.baseline("");
+    repo.write(SOURCE, dense);
+    repo.git(&["add", SOURCE]);
 
     let staged = repo.tool(&["--staged"]);
-    let output = String::from_utf8_lossy(&staged.stdout).replace('\\', "/");
+    let output = String::from_utf8_lossy(&staged.stdout);
 
     assert_eq!(staged.status.code(), Some(1), "{staged:?}");
-    assert!(output.contains("crates/demo/src/lib.rs:3:1: spacing/call-and-statement"));
-    assert!(!output.contains("crates/demo/src/lib.rs:4:1: spacing/call-and-statement"));
-    assert!(output.contains("crates/demo/src/lib.rs:5:1: spacing/call-and-statement"));
-    assert!(output.contains("crates/demo/src/lib.rs:6:1: spacing/assertions"));
-    assert!(output.contains("crates/demo/src/lib.rs:8:1: spacing/assertions"));
-
-    repo.write(SOURCE, source);
-
-    let checked = repo.tool(&["--check", SOURCE]);
-
-    assert_eq!(checked.status.code(), Some(1), "{checked:?}");
-    assert!(String::from_utf8_lossy(&checked.stdout).contains("spacing/call-and-statement"));
-    assert!(String::from_utf8_lossy(&checked.stdout).contains("spacing/assertions"));
+    assert!(output.contains("spacing/dense-block"), "{output}");
 
     let fixed = repo.tool(&["--fix", SOURCE]);
 
     assert_eq!(fixed.status.code(), Some(0), "{fixed:?}");
-    assert_eq!(
-        fs::read_to_string(repo.0.path().join(SOURCE)).unwrap(),
-        clean
+
+    let content = fs::read_to_string(repo.0.path().join(SOURCE)).unwrap();
+
+    assert!(
+        content.contains("self.last_hash = hash;\n\n    let summary = Summary::from(&state);"),
+        "{content}"
     );
-    assert_eq!(repo.git(&["show", &format!(":{SOURCE}")]), source);
 
-    repo.git(&["add", SOURCE]);
-    repo.write(SOURCE, source);
+    let recheck = repo.tool(&["--check", SOURCE]);
 
-    let staged = repo.tool(&["--staged"]);
-
-    assert_eq!(staged.status.code(), Some(0), "{staged:?}");
+    assert_eq!(recheck.status.code(), Some(0), "{recheck:?}");
 }
 
 #[test]
@@ -500,7 +501,7 @@ fn staged_check_reads_the_index_in_both_partial_staging_directions() {
     let output = String::from_utf8_lossy(&result.stdout).replace('\\', "/");
 
     assert_eq!(result.status.code(), Some(1), "{result:?}");
-    assert!(output.contains("crates/demo/src/lib.rs:3:1: spacing/binding-and-action"));
+    assert!(output.contains("crates/demo/src/lib.rs:3:1: spacing/control-flow"));
     assert_eq!(repo.git(&["show", &format!(":{SOURCE}")]), CROWDED);
     assert_eq!(
         fs::read_to_string(repo.0.path().join(SOURCE)).unwrap(),
@@ -535,7 +536,7 @@ fn skips_old_issues_outside_the_changed_boundaries() {
 #[test]
 fn catches_deleted_spacing_after_comments_despite_git_display_settings() {
     let repo = Repository::new();
-    let baseline = "fn run() {\n    let value = 1;\n    // The value is ready for processing.\n\n    consume(value);\n}\n";
+    let baseline = "fn run() {\n    let value = 1;\n    // The value is ready for processing.\n\n    if value > 0 {\n        consume(value);\n    } else {\n        fallback();\n    }\n}\n";
 
     repo.baseline(baseline);
     repo.git(&["config", "color.ui", "always"]);
@@ -552,7 +553,7 @@ fn catches_deleted_spacing_after_comments_despite_git_display_settings() {
     let result = repo.tool(&["--staged"]);
 
     assert_eq!(result.status.code(), Some(1), "{result:?}");
-    assert!(String::from_utf8_lossy(&result.stdout).contains("spacing/binding-and-action"));
+    assert!(String::from_utf8_lossy(&result.stdout).contains("spacing/control-flow"));
 }
 
 #[test]
@@ -1176,7 +1177,7 @@ fn staged_nested_import_order_checks_use_only_the_affected_entries() {
 }
 
 const SWIFT: &str = "mobile/ios/App/Model.swift";
-const SWIFT_CROWDED: &str = "func run() {\n    let value = 1\n    consume(value)\n}\n";
+const SWIFT_CROWDED: &str = "func run() {\n    let value = 1\n    if value > 0 {\n        consume(value)\n    } else {\n        fallback()\n    }\n}\n";
 
 #[test]
 fn staged_swift_check_reports_only_changed_boundaries() {
@@ -1189,7 +1190,7 @@ fn staged_swift_check_reports_only_changed_boundaries() {
 
     repo.write(
         SWIFT,
-        &format!("{SWIFT_CROWDED}\nfunc other() {{\n    var count = 0\n    let limit = 2\n}}\n"),
+        &format!("{SWIFT_CROWDED}\nfunc other() {{\n    let count = 0\n    if count == 0 {{\n        finish()\n    }} else {{\n        retry()\n    }}\n}}\n"),
     );
 
     repo.git(&["add", SWIFT]);
@@ -1198,7 +1199,7 @@ fn staged_swift_check_reports_only_changed_boundaries() {
     let output = String::from_utf8_lossy(&result.stdout).replace('\\', "/");
 
     assert_eq!(result.status.code(), Some(1), "{result:?}");
-    assert!(output.contains("mobile/ios/App/Model.swift:8:1: spacing/binding-mutability"));
+    assert!(output.contains("mobile/ios/App/Model.swift:12:1: spacing/control-flow"));
     assert!(!output.contains(":3:1:"), "{output}");
 
     let fixed = repo.tool(&["--fix", SWIFT]);
@@ -1206,7 +1207,7 @@ fn staged_swift_check_reports_only_changed_boundaries() {
     assert_eq!(fixed.status.code(), Some(0), "{fixed:?}");
     assert_eq!(
         fs::read_to_string(repo.0.path().join(SWIFT)).unwrap(),
-        "func run() {\n    let value = 1\n\n    consume(value)\n}\n\nfunc other() {\n    var count = 0\n\n    let limit = 2\n}\n"
+        "func run() {\n    let value = 1\n\n    if value > 0 {\n        consume(value)\n    } else {\n        fallback()\n    }\n}\n\nfunc other() {\n    let count = 0\n\n    if count == 0 {\n        finish()\n    } else {\n        retry()\n    }\n}\n"
     );
 
     repo.git(&["add", SWIFT]);

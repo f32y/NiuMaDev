@@ -2,6 +2,7 @@ mod blank_lines;
 mod cargo_toml;
 mod declarations;
 mod expressions;
+mod paragraph;
 mod spacing;
 mod swift;
 
@@ -38,7 +39,7 @@ rewrite.
 --enable RULE opts into spacing/match-arms, spacing/enum-variants,
 spacing/documented-fields, or expressions/fixed-option-return; repeat to enable
 multiple rules.
-By default, blank lines between match arms and enum variants are forbidden.
+By default, blank lines between single-line match arms and between enum variants are forbidden; multiline match arms may keep or omit blank lines.
 Swift switch cases and enum cases follow the match arm and enum variant rules.
 Blank lines within module declaration groups and import groups are also forbidden.
 Enabling either optional spacing rule replaces its corresponding default rule.

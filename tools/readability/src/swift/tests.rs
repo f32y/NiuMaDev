@@ -34,65 +34,34 @@ fn assert_fixes(source: &str, expected: &str) {
 }
 
 #[test]
-fn separates_bindings_control_flow_and_results() {
-    let source = "func read() -> Int {\n    let ready = true\n    guard ready else { return 0 }\n    consume()\n    return 1\n}\n";
+fn separates_multiline_control_flow_and_long_block_results() {
+    let source = "func read() -> Int {\n    let ready = true\n    if !ready {\n        return 0\n    }\n    step1()\n    step2()\n    step3()\n    return 1\n}\n";
 
     assert_fixes(
         source,
-        "func read() -> Int {\n    let ready = true\n\n    guard ready else { return 0 }\n\n    consume()\n\n    return 1\n}\n",
+        "func read() -> Int {\n    let ready = true\n\n    if !ready {\n        return 0\n    }\n\n    step1()\n    step2()\n    step3()\n\n    return 1\n}\n",
     );
 
     assert_eq!(
         spacing_rules(&check(source)),
-        [(3, "control-flow"), (4, "control-flow"), (5, "result")]
+        [(3, "control-flow"), (6, "control-flow"), (9, "result")]
     );
 }
 
 #[test]
-fn separates_binding_mutability_and_multiline_bindings() {
-    let source = "func run() {\n    let first = 1\n    let second = 2\n    var count = 0\n    var total = 0\n    let items = values\n        .map { $0 }\n    let last = 3\n}\n";
+fn allows_compact_bindings_calls_assertions_and_short_returns() {
+    let source = "func run() -> Int {\n    let first = 1\n    var count = 0\n    prepare()\n    self.update()\n    assert(first > 0)\n    return count\n}\n";
+
+    assert!(check(source).spacing.is_empty());
+}
+
+#[test]
+fn exempts_single_line_control_flow_and_consecutive_guards() {
+    let source = "func run(a: Int?, b: Int?, ready: Bool) -> Int {\n    let value = if ready { 1 } else { 2 }\n    defer { close() }\n    guard let a else {\n        return 0\n    }\n    guard let b else {\n        return 0\n    }\n    if a == 0 {\n        return 0\n    }\n    consume(value, a, b)\n    return a + b\n}\n";
 
     assert_eq!(
         spacing_rules(&check(source)),
-        [
-            (4, "binding-mutability"),
-            (6, "binding-mutability"),
-            (8, "multiline-binding"),
-        ]
-    );
-}
-
-#[test]
-fn separates_function_calls_method_calls_and_assignments() {
-    let source = "func run() {\n    prepare()\n    flush()\n    self.update()\n    tasks.insert(key)\n    try await store.save()\n    count += 1\n    total = count\n}\n";
-
-    assert_fixes(
-        source,
-        "func run() {\n    prepare()\n    flush()\n\n    self.update()\n    tasks.insert(key)\n    try await store.save()\n\n    count += 1\n    total = count\n}\n",
-    );
-}
-
-#[test]
-fn groups_assertions_and_separates_them_from_other_statements() {
-    let source = "func verify() {\n    let value = make()\n    assert(value > 0)\n    precondition(ready)\n    #expect(value == 1)\n    XCTAssertEqual(value, 1)\n    consume(value)\n}\n";
-
-    assert_eq!(
-        spacing_rules(&check(source)),
-        [(3, "assertions"), (7, "assertions")]
-    );
-}
-
-#[test]
-fn treats_defer_and_conditional_bindings_as_control_flow() {
-    let source = "func run() {\n    open()\n    defer { close() }\n    let value = if ready { 1 } else { 2 }\n    use(value)\n}\n";
-
-    assert_eq!(
-        spacing_rules(&check(source)),
-        [
-            (3, "control-flow"),
-            (4, "control-flow"),
-            (5, "control-flow")
-        ]
+        [(4, "control-flow"), (13, "control-flow"), (14, "result"),]
     );
 }
 
@@ -108,12 +77,12 @@ fn separates_local_declarations() {
 }
 
 #[test]
-fn removes_blank_lines_between_switch_cases_unless_enabled_otherwise() {
-    let source = "func run() {\n    switch value {\n    case 0:\n        first()\n        second()\n\n    // The fallback.\n\n    default:\n        third()\n    }\n}\n";
+fn removes_blank_lines_only_between_single_line_switch_cases_unless_enabled_otherwise() {
+    let source = "func run() {\n    switch value {\n    case 0:\n        first()\n        second()\n\n    case 1: third()\n\n    // The fallback.\n\n    default: fourth()\n    }\n}\n";
 
     assert_fixes(
         source,
-        "func run() {\n    switch value {\n    case 0:\n        first()\n        second()\n    // The fallback.\n    default:\n        third()\n    }\n}\n",
+        "func run() {\n    switch value {\n    case 0:\n        first()\n        second()\n\n    case 1: third()\n    // The fallback.\n    default: fourth()\n    }\n}\n",
     );
 
     let options = Options {
@@ -253,29 +222,81 @@ fn does_not_pair_entries_across_directives() {
 }
 
 #[test]
-fn skips_spacing_inside_declarations_marked_for_swift_format_to_ignore() {
-    let source = "// swift-format-ignore\nfunc compact() {\n    let value = 1\n    consume(value)\n}\n\nfunc spaced() {\n    let value = 1\n    consume(value)\n}\n";
+fn splits_dense_swift_block_and_separates_section_comments() {
+    let source = r#"func syncSession(id: Int) -> Summary {
+    let raw = store.load(id)
+    var state = SessionState.parse(raw)
+    state.normalize()
+    state.recomputeOffsets()
+    let hash = state.digest()
+    store.save(id, state)
+    lastHash = hash
+    let summary = Summary.fromState(state)
+    metrics.record(summary)
+    bus.publish(summary)
+    audit.log(summary)
+    cache.put(id, summary)
+    telemetry.flush()
+    return summary
+}
+"#;
+    let inspection = check(source);
 
-    assert_eq!(spacing_rules(&check(source)), [(9, "binding-and-action")]);
+    assert!(
+        spacing_rules(&inspection)
+            .iter()
+            .any(|(_, rule)| *rule == "dense-block"),
+        "{:?}",
+        spacing_rules(&inspection)
+    );
+
+    let out = fixed(source);
+
+    assert!(
+        out.contains("lastHash = hash\n\n    let summary = Summary.fromState(state)"),
+        "{out}"
+    );
+    assert!(check(&out).spacing.is_empty(), "{out}");
+
+    let commented = r#"func run() {
+    let config = loadConfig()
+    validate(config)
+    // Start background worker.
+    let worker = spawnWorker(config)
+    worker.start()
+    worker.wait()
+    worker.stop()
+    finish()
+}
+"#;
+
+    assert_eq!(spacing_rules(&check(commented)), [(4, "comment-section")]);
+}
+
+#[test]
+fn skips_spacing_inside_declarations_marked_for_swift_format_to_ignore() {
+    let source = "// swift-format-ignore\nfunc compact() {\n    let value = 1\n    if value > 0 {\n        consume(value)\n    } else {\n        fallback()\n    }\n}\n\nfunc spaced() {\n    let value = 1\n    if value > 0 {\n        consume(value)\n    } else {\n        fallback()\n    }\n}\n";
+
+    assert_eq!(spacing_rules(&check(source)), [(13, "control-flow")]);
 }
 
 #[test]
 fn inserts_blank_lines_before_comments_and_after_trailing_comments() {
-    let source = "func run() {\n    let value = 1 // The start.\n    // Consume it.\n    consume(value)\n}\n";
+    let source = "func run() {\n    let value = 1 // The start.\n    // Consume it.\n    if value > 0 {\n        consume(value)\n    } else {\n        fallback()\n    }\n}\n";
 
     assert_fixes(
         source,
-        "func run() {\n    let value = 1 // The start.\n\n    // Consume it.\n    consume(value)\n}\n",
+        "func run() {\n    let value = 1 // The start.\n\n    // Consume it.\n    if value > 0 {\n        consume(value)\n    } else {\n        fallback()\n    }\n}\n",
     );
 }
 
 #[test]
 fn preserves_crlf_line_endings() {
-    let source = "func run() {\r\n    let value = 1\r\n    consume(value)\r\n}\r\n";
+    let source = "func run() {\r\n    let value = 1\r\n    if value > 0 {\r\n        consume(value)\r\n    } else {\r\n        fallback()\r\n    }\r\n}\r\n";
 
     assert_eq!(
         fixed(source),
-        "func run() {\r\n    let value = 1\r\n\r\n    consume(value)\r\n}\r\n"
+        "func run() {\r\n    let value = 1\r\n\r\n    if value > 0 {\r\n        consume(value)\r\n    } else {\r\n        fallback()\r\n    }\r\n}\r\n"
     );
 }
 
@@ -297,12 +318,12 @@ fn refuses_edits_that_change_tokens() {
 
 #[test]
 fn skips_unrecognized_syntax_and_reports_its_position() {
-    let source = "func run() async {\n    let broken = @@@\n    let value = 1\n    consume(value)\n}\n\nfunc other() {\n    let value = 1\n    consume(value)\n}\n";
+    let source = "func run() async {\n    let broken = @@@\n    let value = 1\n    if value > 0 {\n        consume(value)\n    } else {\n        fallback()\n    }\n}\n\nfunc other() {\n    let value = 1\n    if value > 0 {\n        consume(value)\n    } else {\n        fallback()\n    }\n}\n";
     let inspection = check(source);
 
     assert!(inspection.unrecognized.is_some());
     assert!(
-        spacing_rules(&inspection).contains(&(9, "binding-and-action")),
+        spacing_rules(&inspection).contains(&(13, "control-flow")),
         "{:?}",
         spacing_rules(&inspection)
     );

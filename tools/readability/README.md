@@ -37,13 +37,16 @@ The existing rustfmt and Clippy checks retain their working-tree behavior.
 Output includes the path, line, column, and rule:
 
 ```text
-crates/demo/src/lib.rs:3:1: spacing/binding-and-action: missing blank line
+crates/demo/src/lib.rs:5:1: spacing/control-flow: missing blank line
 ```
 
 For example, this input:
 
 ```rust
 let bytes = read()?;
+if bytes.is_empty() {
+    return Ok(());
+}
 send(bytes);
 Ok(())
 ```
@@ -53,28 +56,37 @@ becomes:
 ```rust
 let bytes = read()?;
 
-send(bytes);
+if bytes.is_empty() {
+    return Ok(());
+}
 
+send(bytes);
 Ok(())
 ```
 
 ## Rules
 
-The parser checks boundaries around control flow, bindings followed by actions,
-multiline statements, returned values, and assertion groups. It also separates
-items and UI notification calls after other actions.
+The parser checks structural boundaries (top-level items, `impl`/`trait`/`extern` members,
+declaration and import groups, module docs, `select!` arms, and local item declarations)
+plus an adaptive intra-block spacing model designed to break up dense "wall of text" code
+(such as unspaced agent output) without shattering compact logical units. Short blocks
+(total statement lines ≤ 6) stay exempt from coarse intra-block rules unless they contain
+local items or heavy control-flow blocks (`match`, `if ... else`, or blocks ≥ 5 lines).
 
-These rules are enabled by default in all modes, including the pre-commit check:
+These compaction rules are enabled by default in all modes, including the pre-commit check:
 
-- `spacing/match-arm-blank-lines` forbids blank lines between adjacent match arms.
+- `spacing/match-arm-blank-lines` forbids blank lines between adjacent single-line
+  match arms (multiline arms may keep or omit blank lines).
 - `spacing/enum-variant-blank-lines` forbids blank lines between adjacent enum variants.
 - `spacing/import-blank-lines` forbids blank lines between adjacent imports in the
   same visibility and source group.
 - `spacing/module-blank-lines` forbids blank lines between adjacent module
   declarations in the same declaration group.
 
-These rules apply to single-line and multiline entries, including documented or
-attributed entries. Each unwanted blank line produces an `unexpected blank line`
+`spacing/enum-variant-blank-lines`, `spacing/import-blank-lines`, and
+`spacing/module-blank-lines` apply to single-line and multiline entries, including
+documented or attributed entries. `spacing/match-arm-blank-lines` applies only when both
+adjacent arms are single-line. Each unwanted blank line produces an `unexpected blank line`
 diagnostic. `--fix` removes these lines, including whitespace-only lines and blank
 lines around intervening comments. Comment text, blank lines inside block comments,
 and literal contents are preserved. Checks inside arm bodies and variant fields
@@ -101,70 +113,47 @@ or protocol properties) when either is documented. These options also work with
 `--staged`.
 
 Module declarations and imports must stay compact within their groups. Consecutive
-short bindings, assertions, and single-line mapping arms may also stay compact.
-Other spacing rules accept existing blank lines.
+single-line mapping arms and enum variants must also stay compact, while multiline
+match arms may keep or omit blank lines. Other spacing rules accept existing blank
+lines so authors can separate logical sections freely.
 Comments remain attached to the following statement; boundaries inside trailing
 block comments are skipped.
 Function, method, module, and other item bodies marked `#[rustfmt::skip]` are
 excluded, allowing compact code to retain its layout.
 
-### Binding mutability
+### Statement boundaries
 
-`spacing/binding-mutability` requires a blank line between adjacent `let` and
-`let mut` declarations, in either order. Consecutive short declarations with the
-same mutability can stay together:
+Inside blocks, spacing combines coarse structural rules with a Def-Use density planner:
 
-```rust
-let transcript = TranscriptIndex::read(reader);
-
-let mut tasks: Vec<RestoredTask> = Vec::new();
-let mut index: HashMap<String, usize> = HashMap::new();
-```
-
-Typed and destructured bindings are supported. A pattern containing any `mut`
-binding, including `ref mut`, belongs to the mutable group. Mutable references
-in a type, reference pattern, or initializer do not make the binding mutable.
-The rule is enabled in all modes, including `--staged`; `--fix` inserts the
-missing blank lines without reordering declarations.
-
-### Calls and other statements
-
-`spacing/call-and-statement` classifies standalone statements as function calls,
-method calls, or non-call statements and requires a blank line when the kind
-changes. Consecutive single-line function calls can stay together, as can
-consecutive single-line method calls or simple assignments. Method calls share a
-kind even when their
-receivers differ, such as `self.update()` and `self.tasks.insert(key, value)`.
-Existing blank lines between calls are preserved so authors can separate distinct
-steps. Parentheses, `?`, and `.await` preserve the underlying call kind.
-Associated calls such as `Store::flush(&mut store)` count as function calls.
-An assignment whose right-hand side contains a call remains an assignment.
-Macro invocations count as non-call statements.
-
-For example, `--fix` separates function calls, method calls, and assignments:
-
-```rust
-merge_update(&mut summary, &update, sequence);
-
-self.merge_update(&mut summary, &update, sequence);
-self.tasks.insert(key, summary);
-
-self.activity += 1;
-```
-
-Existing rules retain their diagnostics for bindings, control flow, assertions,
-multiline statements, returned values, and UI notifications. Comments stay with
-the following statement. The rule is enabled in all modes, including `--staged`.
-
-### Assertion groups
-
-`spacing/assertions` requires a blank line between an assertion and any other
-kind of statement, in either order. Consecutive assertions can stay together,
-including multiline assertions and a final assertion without a semicolon.
-This covers macro names starting with `assert` or `debug_assert`, including
-qualified names such as `std::assert_eq!` and calls wrapped in parentheses.
-The rule is enabled in all modes, and `--fix` separates assertions from other
-statements while preserving spacing inside assertion groups.
+- `spacing/local-items` separates local `fn`, `struct`, `enum`, `impl`, `trait`,
+  and multiline `const` items from neighboring statements.
+- `spacing/comment-section` requires a blank line before a standalone `//` section
+  comment in longer blocks (> 6 statement lines), except for compact inline notes
+  between consecutive assertions, consecutive single-line bindings, or consecutive
+  single-line calls on the same subject.
+- `spacing/control-flow` separates multiline control-flow blocks (`if`, `match`,
+  `for`, `while`, `loop`, block/unsafe expressions, and multiline `let ... else` or
+  control-flow-initialized `let` bindings) from neighboring statements when the
+  enclosing block exceeds 6 statement lines or the control-flow statement itself is
+  heavy (`match`, `if ... else`, or ≥ 5 lines). Single-line expressions such as
+  `let x = if cond { a } else { b };` stay exempt, and consecutive early-exit guard
+  clauses or consecutive short else-less `if` blocks (≤ 4 lines each) may stay
+  compact together.
+- `spacing/heavy-statement` separates visually heavy non-control-flow statements
+  (≥ 5 lines, such as multiline builders or closures) in longer blocks, while keeping
+  direct Def-Use short consumers (e.g. a 1–2 line statement immediately using the
+  binding just defined) and consecutive assertions intact.
+- `spacing/result` separates `return`, `break`, `continue`, or a trailing implicit
+  return expression from the preceding statement in longer blocks (> 6 statement
+  lines), unless the preceding 1–2 line statement directly defines the returned value.
+- `spacing/dense-block` prevents unbroken "walls of text": any heterogeneous
+  paragraph exceeding 12 consecutive code lines (with ≥ 4 statements) is split at
+  the highest-scoring semantic boundary using a deterministic Def-Use affinity
+  scorer (strongly protecting `def -> immediate use`, same-subject updates, and
+  assertion/guard pairs; preferring section comments, topic/dataflow cuts, and
+  post-assertion boundaries). Homogeneous tables (all assertions, all local items,
+  all single-line bindings, all plain assignments, or repeated single-line calls to
+  the same subject or method) are left intact.
 
 ### Immediately called closures
 
@@ -398,24 +387,25 @@ after the edit in the same way.
 
 ### Statements
 
-Statements in function, accessor, closure, and case bodies follow the Rust
-statement rules under the same names:
+Statements in function, accessor, closure, and case bodies mirror the Rust
+adaptive statement rules under the same names:
 
-- `control-flow` separates `if`, `guard`, `switch`, `for`, `while`,
-  `repeat`, `do`, and `defer` statements, and bindings initialized by an `if`
-  or `switch` expression, from neighboring statements.
-- `assertions` groups `assert*`, `precondition*`, and `XCTAssert*` calls and
-  the `#expect` and `#require` macros, and separates them from other
-  statements.
-- `result` separates `return`, `break`, `continue`, and `throw` from the
-  statement before them.
-- `binding-mutability` separates adjacent `let` and `var` bindings, and
-  `multiline-binding`, `binding-and-action`, and `multiline-statement` apply
-  as for Rust.
-- `call-and-statement` treats a call on a member expression, such as
-  `self.update()` or `store.save()`, as a method call and any other call as a
-  function call. `try` and `await` keep the kind of the call they wrap.
 - `local-items` separates local functions and types.
+- `comment-section` separates standalone `//` section comments in longer blocks
+  (> 6 statement lines), exempting inline notes inside assertion, single-line
+  binding, or same-subject single-line call runs.
+- `control-flow` separates multiline `if`, `guard`, `switch`, `for`, `while`,
+  `repeat`, `do`, and `defer` statements (and multiline `if`/`switch`-initialized
+  bindings) in longer blocks or when heavy (`switch`, `if ... else`, or ≥ 5 lines).
+  Single-line control flow is exempt, and consecutive guards or short else-less
+  `if` blocks (≤ 4 lines) may stay compact together.
+- `heavy-statement` separates ≥ 5-line non-control-flow statements in longer blocks
+  while protecting short direct Def-Use consumers and assertion groups.
+- `result` separates `return`, `break`, `continue`, and `throw` in longer blocks
+  (> 6 statement lines) unless the preceding short statement directly defines the
+  returned value.
+- `dense-block` splits heterogeneous runs exceeding 12 consecutive code lines using
+  the same Def-Use affinity breakpoint scorer as Rust.
 
 Swift has no implicit return for the last statement of a longer body, so a
 final expression gets no `result` boundary.
