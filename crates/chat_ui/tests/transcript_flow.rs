@@ -8608,6 +8608,277 @@ fn user_bubble_expand_snaps_immediately_under_reduce_motion(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn user_bubble_keeps_stable_width_across_expand_and_collapse(cx: &mut TestAppContext) {
+    init_chat_ui_test(cx);
+
+    let chat_id = ChatId::from("chat-user-bubble-stable-width");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(chat_id.clone(), "NiuMaDev", ChatWidthPreference::Full, cx)
+    });
+
+    // Wide viewport so the hidden diagnostic line (~500px) fits without hitting the 75% cap.
+    visual_cx.simulate_resize(gpui::size(px(1400.0), px(900.0)));
+
+    let diagnostic_msg = [
+        "error: methods `config` and `set_coalesce_ms` are never used",
+        "   --> crates\\chat\\src\\view_publisher.rs:155:12",
+        "    |",
+        " 70 | impl ViewPublisher {",
+        "    | ------------------",
+        "...",
+        "155 |     pub fn config(&self) -> ViewPublisherConfig {",
+        "    |            ^^^^^^",
+        "...",
+        "159 |     pub fn set_coalesce_ms(&mut self, coalesce_ms: u64) {",
+        "    |            ^^^^^^^^^^^^^^^",
+        "    |",
+        "    = note: `-D dead-code` implied by `-D warnings`",
+        "    = help: to override `-D warnings` add `#[expect(dead_code)]` or `#[allow(dead_code)]`",
+        "",
+        "error: could not compile `nmd_chat` (lib) due to 1 previous error",
+    ]
+    .join("\n");
+
+    let narrow_msg = (1..=10)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    // > 4 KB remaining text so the large-paste candidate probing branch is exercised.
+    let mut large_paste_lines: Vec<String> =
+        (1..=260).map(|i| format!("log line {i:03} ok")).collect();
+
+    large_paste_lines[240] =
+        "deep hidden line 241 with a noticeably longer diagnostic payload than lines 1..7"
+            .to_string();
+
+    let large_paste_msg = large_paste_lines.join("\n");
+
+    assert!(large_paste_msg.len() > 4096);
+
+    let items = vec![
+        TranscriptItem::UserMessage(Box::new(UserMessageItem {
+            id: "u-diag".into(),
+            turn: 1,
+            text: diagnostic_msg,
+            attachments: Vec::new(),
+            references: None,
+            created_at_ms: 1_750_000_000_000,
+        })),
+        TranscriptItem::UserMessage(Box::new(UserMessageItem {
+            id: "u-narrow".into(),
+            turn: 2,
+            text: narrow_msg,
+            attachments: Vec::new(),
+            references: None,
+            created_at_ms: 1_750_000_001_000,
+        })),
+        TranscriptItem::UserMessage(Box::new(UserMessageItem {
+            id: "u-large".into(),
+            turn: 3,
+            text: large_paste_msg,
+            attachments: Vec::new(),
+            references: None,
+            created_at_ms: 1_750_000_002_000,
+        })),
+    ];
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: items.len(),
+                    total_items: items.len(),
+                },
+                items,
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "Stable Bubble Width".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+    visual_cx.run_until_parked();
+
+    // 1. Multi-paragraph diagnostic: hidden line 14 is wider than lines 1..7, yet narrower than 75%.
+    let diag_collapsed = visual_cx
+        .debug_bounds("user-bubble:user-u-diag")
+        .expect("collapsed diagnostic bubble bounds");
+
+    let diag_expand_btn = visual_cx
+        .debug_bounds("user-bubble-expand:user-u-diag")
+        .expect("diagnostic bubble must start collapsed");
+
+    assert!(
+        f32::from(diag_collapsed.size.width) < 1400.0 * 0.70,
+        "diagnostic bubble ({:?}) should stay fit-content narrower than the 75% max width",
+        diag_collapsed.size.width
+    );
+
+    visual_cx.simulate_click(diag_expand_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(45));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    let diag_mid_expand = visual_cx
+        .debug_bounds("user-bubble:user-u-diag")
+        .expect("mid-expand diagnostic bubble bounds");
+
+    for _ in 0..8 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(45));
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+    }
+
+    let diag_expanded = visual_cx
+        .debug_bounds("user-bubble:user-u-diag")
+        .expect("expanded diagnostic bubble bounds");
+
+    let diag_collapse_btn = visual_cx
+        .debug_bounds("user-bubble-collapse:user-u-diag")
+        .expect("expanded diagnostic bubble must show collapse button");
+
+    assert!(
+        diag_expanded.size.height > diag_collapsed.size.height + px(40.0),
+        "expanding diagnostic bubble must increase height"
+    );
+    assert!(
+        (f32::from(diag_collapsed.size.width) - f32::from(diag_mid_expand.size.width)).abs() <= 0.5
+            && (f32::from(diag_collapsed.size.width) - f32::from(diag_expanded.size.width)).abs()
+                <= 0.5,
+        "diagnostic bubble width must stay constant across expand: collapsed={:?}, mid={:?}, expanded={:?}",
+        diag_collapsed.size.width,
+        diag_mid_expand.size.width,
+        diag_expanded.size.width
+    );
+    assert!(
+        (f32::from(diag_collapsed.origin.x) - f32::from(diag_expanded.origin.x)).abs() <= 0.5,
+        "diagnostic bubble left edge must not shift on expand: collapsed={:?}, expanded={:?}",
+        diag_collapsed.origin.x,
+        diag_expanded.origin.x
+    );
+
+    // Collapse back and ensure width stays frozen during and after settling.
+    visual_cx.simulate_click(diag_collapse_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    for _ in 0..9 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(45));
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+    }
+
+    let diag_recollapsed = visual_cx
+        .debug_bounds("user-bubble:user-u-diag")
+        .expect("re-collapsed diagnostic bubble bounds");
+
+    assert!(
+        (f32::from(diag_recollapsed.size.width) - f32::from(diag_collapsed.size.width)).abs()
+            <= 0.5,
+        "diagnostic bubble width must stay constant after collapse: collapsed={:?}, recollapsed={:?}",
+        diag_collapsed.size.width,
+        diag_recollapsed.size.width
+    );
+
+    // 2. Narrow 10-line message: toggle label switch ("Show more" / "Show less") must not shift width.
+    let narrow_collapsed = visual_cx
+        .debug_bounds("user-bubble:user-u-narrow")
+        .expect("collapsed narrow bubble bounds");
+
+    let narrow_expand_btn = visual_cx
+        .debug_bounds("user-bubble-expand:user-u-narrow")
+        .expect("narrow 10-line bubble must start collapsed");
+
+    assert!(
+        f32::from(narrow_collapsed.size.width) < f32::from(diag_collapsed.size.width) * 0.5,
+        "narrow 10-line bubble ({:?}) must stay compact compared to diagnostic bubble ({:?})",
+        narrow_collapsed.size.width,
+        diag_collapsed.size.width
+    );
+
+    visual_cx.simulate_click(narrow_expand_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    for _ in 0..9 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(45));
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+    }
+
+    let narrow_expanded = visual_cx
+        .debug_bounds("user-bubble:user-u-narrow")
+        .expect("expanded narrow bubble bounds");
+
+    assert!(
+        (f32::from(narrow_collapsed.size.width) - f32::from(narrow_expanded.size.width)).abs()
+            <= 0.5,
+        "narrow bubble width must not change between Show more and Show less: collapsed={:?}, expanded={:?}",
+        narrow_collapsed.size.width,
+        narrow_expanded.size.width
+    );
+
+    // 3. Large pasted message (> 4 KB) with a wide line buried at line 241.
+    let large_collapsed = visual_cx
+        .debug_bounds("user-bubble:user-u-large")
+        .expect("collapsed large-paste bubble bounds");
+
+    let large_expand_btn = visual_cx
+        .debug_bounds("user-bubble-expand:user-u-large")
+        .expect("large-paste bubble must start collapsed");
+
+    visual_cx.simulate_click(large_expand_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    for _ in 0..9 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(45));
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+    }
+
+    let large_expanded = visual_cx
+        .debug_bounds("user-bubble:user-u-large")
+        .expect("expanded large-paste bubble bounds");
+
+    assert!(
+        (f32::from(large_collapsed.size.width) - f32::from(large_expanded.size.width)).abs() <= 0.5,
+        "large-paste bubble width must stay constant across expand: collapsed={:?}, expanded={:?}",
+        large_collapsed.size.width,
+        large_expanded.size.width
+    );
+}
+
+#[gpui::test]
 fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
     cx: &mut TestAppContext,
 ) {

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ClickEvent, ContentMask, Div, Element, ElementId,
-    FontWeight, GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement,
+    Font, FontWeight, GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement,
     LayoutId, MouseButton, ObjectFit, ParentElement, Pixels, SharedString, SpringState, Stateful,
     StatefulInteractiveElement, Style, Styled, StyledImage, StyledText, TextRun, TextStyle,
     Transformation, Window, div, fill, img, linear_color_stop, linear_gradient, point, px, radians,
@@ -43,6 +43,9 @@ const USER_TOGGLE_FONT_SIZE_PX: f32 = 12.0;
 const USER_TOGGLE_ICON_SIZE_PX: f32 = 12.0;
 const USER_TOGGLE_ICON_GAP_PX: f32 = 4.0;
 const USER_TOGGLE_HORIZONTAL_PADDING_PX: f32 = 16.0;
+const HIDDEN_WIDTH_DIRECT_SCAN_BYTES: usize = 4096;
+const HIDDEN_WIDTH_PROBE_BUDGET: usize = 64;
+const HIDDEN_WIDTH_MAX_SCAN_BYTES: usize = 256 * 1024;
 
 const USER_SINGLE_IMAGE_MAX_WIDTH: f32 = 320.0;
 const USER_SINGLE_IMAGE_MAX_HEIGHT: f32 = 240.0;
@@ -167,11 +170,8 @@ pub fn render_user_bubble(
                 .selection
                 .map(|sel_ctx| sel_ctx.allocate_text_binding(row.text.as_ref()));
 
-            let toggle_label = if ctx.is_expanded {
-                tr!(cx, "chat.collapse_content")
-            } else {
-                tr!(cx, "chat.show_more")
-            };
+            let expand_label = tr!(cx, "chat.show_more");
+            let collapse_label = tr!(cx, "chat.collapse_content");
 
             let text_el = CollapsibleUserTextElement {
                 row_key: row_key.clone(),
@@ -179,7 +179,8 @@ pub fn render_user_bubble(
                 is_expanded: ctx.is_expanded,
                 animate_transitions: ctx.animate_transitions,
                 frame_interval: ctx.frame_interval,
-                toggle_label,
+                expand_label,
+                collapse_label,
                 toggle_style: ToggleButtonStyle {
                     ui_font_family: theme.ui_font_family.clone(),
                     surface_bg: surface,
@@ -683,6 +684,7 @@ struct UserTextMeasureResult {
     total_visual_lines: usize,
     overflows: bool,
     collapsed_byte_end: usize,
+    all_paragraphs_unwrapped: bool,
 }
 
 struct UserTextMeasureInput {
@@ -695,10 +697,144 @@ struct UserTextMeasureInput {
     min_toggle_width: Pixels,
 }
 
-struct UserTextSpringState {
+#[derive(Clone, Debug)]
+struct UserTextMeasureKey {
+    text: SharedString,
+    font: Font,
+    font_size_bits: u32,
+    line_height_bits: u32,
+    scale_factor_bits: u32,
+}
+
+impl UserTextMeasureKey {
+    fn matches(&self, other: &Self) -> bool {
+        self.font_size_bits == other.font_size_bits
+            && self.line_height_bits == other.line_height_bits
+            && self.scale_factor_bits == other.scale_factor_bits
+            && self.font == other.font
+            && shared_str_eq(&self.text, &other.text)
+    }
+}
+
+fn shared_str_eq(a: &SharedString, b: &SharedString) -> bool {
+    let (a_str, b_str) = (a.as_ref(), b.as_ref());
+
+    (a_str.as_ptr() == b_str.as_ptr() && a_str.len() == b_str.len()) || a_str == b_str
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CachedMeasureEntry {
+    wrap_width: Option<Pixels>,
+    is_full: bool,
+    result: UserTextMeasureResult,
+}
+
+#[derive(Default)]
+struct UserTextMeasureCache {
+    key: Option<UserTextMeasureKey>,
+    entries: [Option<CachedMeasureEntry>; 2],
+    next_slot: usize,
+    collapsed_preview: Option<(usize, SharedString)>,
+}
+
+impl UserTextMeasureCache {
+    fn reset_if_key_changed(&mut self, key: &UserTextMeasureKey) {
+        let unchanged = self.key.as_ref().is_some_and(|cached| cached.matches(key));
+
+        if !unchanged {
+            self.key = Some(key.clone());
+            self.entries = [None, None];
+            self.next_slot = 0;
+            self.collapsed_preview = None;
+        }
+    }
+
+    fn collapsed_preview(&mut self, text: &SharedString, byte_end: usize) -> SharedString {
+        if let Some((cached_end, cached_str)) = self.collapsed_preview.as_ref()
+            && *cached_end == byte_end
+        {
+            return cached_str.clone();
+        }
+
+        let preview = SharedString::from(text[..byte_end].to_string());
+
+        self.collapsed_preview = Some((byte_end, preview.clone()));
+
+        preview
+    }
+
+    fn lookup(&self, wrap_width: Option<Pixels>, need_full: bool) -> Option<UserTextMeasureResult> {
+        for entry in self.entries.iter().flatten() {
+            if need_full && !entry.is_full {
+                continue;
+            }
+
+            if opt_widths_match(entry.wrap_width, wrap_width) {
+                return Some(entry.result);
+            }
+
+            // When every paragraph fits without wrapping, widening or narrowing down to
+            // `content_width + 1px` keeps layout metrics identical.
+            if entry.result.all_paragraphs_unwrapped {
+                let fits_unwrapped = match wrap_width {
+                    None => true,
+                    Some(w) => f32::from(w) >= f32::from(entry.result.content_width) + 1.0,
+                };
+
+                if fits_unwrapped {
+                    return Some(entry.result);
+                }
+            }
+        }
+
+        None
+    }
+
+    fn store(&mut self, wrap_width: Option<Pixels>, is_full: bool, result: UserTextMeasureResult) {
+        for slot in &mut self.entries {
+            if let Some(entry) = slot
+                && opt_widths_match(entry.wrap_width, wrap_width)
+            {
+                if entry.is_full && !is_full {
+                    return;
+                }
+
+                *entry = CachedMeasureEntry {
+                    wrap_width,
+                    is_full,
+                    result,
+                };
+
+                return;
+            }
+        }
+
+        let idx = self.next_slot % self.entries.len();
+
+        self.entries[idx] = Some(CachedMeasureEntry {
+            wrap_width,
+            is_full,
+            result,
+        });
+
+        self.next_slot = idx + 1;
+    }
+}
+
+struct CachedToggleMetrics {
+    expand_label: SharedString,
+    collapse_label: SharedString,
+    ui_font_family: SharedString,
+    scale_factor_bits: u32,
+    min_toggle_width: Pixels,
+}
+
+struct UserTextElementState {
     spring: SpringState,
     target: f32,
     updated_at: Instant,
+    measure_cache: Rc<RefCell<UserTextMeasureCache>>,
+    toggle_metrics: Option<CachedToggleMetrics>,
 }
 
 struct ToggleButtonStyle {
@@ -710,28 +846,27 @@ struct ToggleButtonStyle {
     hover_bg: Hsla,
 }
 
-/// Custom GPUI `Element` that measures a user bubble's actual wrapped visual line count via
+/// Custom GPUI `Element` that measures a user bubble's wrapped visual line count via
 /// `WindowTextSystem::shape_text` at layout time, clamps overflowing messages to
-/// [`USER_BUBBLE_MAX_COLLAPSED_LINES`] (7) lines with a soft bottom fade scrim, and animates
-/// expand/collapse height, fade scrim, and chevron rotation on a critically damped spring
-/// (`CollapsibleMotion`) with zero idle redraws and instant snapping under `reduce_motion`.
+/// [`USER_BUBBLE_MAX_COLLAPSED_LINES`] (7) lines with a soft bottom fade scrim, keeps bubble
+/// width stable across expand/collapse transitions, and animates height, fade scrim, and
+/// chevron rotation on a critically damped spring (`CollapsibleMotion`).
 struct CollapsibleUserTextElement {
     row_key: SharedString,
     text: SharedString,
     is_expanded: bool,
     animate_transitions: bool,
     frame_interval: Option<Duration>,
-    toggle_label: SharedString,
+    expand_label: SharedString,
+    collapse_label: SharedString,
     toggle_style: ToggleButtonStyle,
     selection_binding: Option<TextSelectionBinding>,
     on_toggle: Option<UserToggleExpandHandler>,
 }
 
-type CachedUserTextMeasure = Rc<RefCell<Option<(Option<Pixels>, UserTextMeasureResult)>>>;
-
 struct CollapsibleUserTextLayoutState {
     input: Rc<UserTextMeasureInput>,
-    last_measure: CachedUserTextMeasure,
+    measure_cache: Rc<RefCell<UserTextMeasureCache>>,
     progress: f32,
     done: bool,
 }
@@ -756,11 +891,305 @@ fn opt_widths_match(a: Option<Pixels>, b: Option<Pixels>) -> bool {
     }
 }
 
-/// Counts actual wrapped visual lines at `wrap_width` using GPUI's text shaper.
+#[inline]
+fn ascii_char_em(b: u8) -> (f32, f32) {
+    match b {
+        b'\t' => (8.0, 4.0),
+        0x20..=0x7E => {
+            let est = match b {
+                b' ' | b'!' | b'\'' | b'(' | b')' | b',' | b'.' | b':' | b';' | b'I' | b'['
+                | b']' | b'f' | b'i' | b'j' | b'l' | b'r' | b't' | b'|' | b'1' => 0.38,
+                b'A'..=b'Z' | b'm' | b'w' | b'@' | b'%' | b'#' | b'&' => 0.82,
+                _ => 0.58,
+            };
+
+            (1.25, est)
+        }
+        _ => (1.0, 0.5),
+    }
+}
+
+/// Computes a conservative pixel upper bound and a heuristic width estimate for ranking
+/// hidden paragraphs without running full text shaping on every line.
+fn para_width_bounds(para: &str, font_px: f32) -> (f32, f32) {
+    let mut upper_em = 0.0f32;
+    let mut est_em = 0.0f32;
+
+    if para.is_ascii() {
+        for &b in para.as_bytes() {
+            let (u, e) = ascii_char_em(b);
+
+            upper_em += u;
+            est_em += e;
+        }
+    } else {
+        for ch in para.chars() {
+            let (u, e) = if ch.is_ascii() {
+                ascii_char_em(ch as u8)
+            } else {
+                (2.0, 1.05)
+            };
+
+            upper_em += u;
+            est_em += e;
+        }
+    }
+
+    (upper_em * font_px, est_em * font_px)
+}
+
+/// Bounds a hidden paragraph slice before probing its width against a definite `wrap_width`,
+/// so a single huge minified line saturates `wrap_width` without shaping the whole line.
+fn bounded_probe_slice(para: &str, font_size: Pixels, wrap_width: Option<Pixels>) -> &str {
+    let Some(w) = wrap_width else {
+        return para;
+    };
+
+    let min_char_px = f32::from(font_size).max(1.0) * 0.2;
+    let max_chars = ((f32::from(w) / min_char_px).ceil() as usize).clamp(128, 2048);
+
+    if para.len() <= max_chars {
+        return para;
+    }
+
+    match para.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => &para[..byte_idx],
+        None => para,
+    }
+}
+
+fn shape_paragraph(
+    para: &str,
+    text_style: &TextStyle,
+    font_size: Pixels,
+    line_height: Pixels,
+    wrap_width: Option<Pixels>,
+    window: &Window,
+) -> (Pixels, usize, bool) {
+    if para.is_empty() {
+        return (Pixels::ZERO, 1, false);
+    }
+
+    let run = text_style.to_run(para.len());
+
+    let shaped = window
+        .text_system()
+        .shape_text(SharedString::new(para), font_size, &[run], wrap_width, None)
+        .unwrap_or_default();
+
+    let mut width = Pixels::ZERO;
+    let mut vlines = 0usize;
+    let mut wrapped = false;
+
+    for line in &shaped {
+        if !line.wrap_boundaries.is_empty() {
+            wrapped = true;
+        }
+
+        let line_size = line.size(line_height);
+
+        width = width.max(line_size.width).ceil();
+        vlines += line.wrap_boundaries.len() + 1;
+    }
+
+    // Match CSS `fit-content`: any paragraph that wraps consumes the full available wrap width
+    // so wrapped bubbles stay flush and never shrink to a ragged line-break edge.
+    if wrapped && let Some(w) = wrap_width {
+        width = w;
+    }
+
+    (width, vlines.max(1), wrapped)
+}
+
+fn find_min_candidate(candidates: &[(f32, f32, &str)]) -> (usize, f32) {
+    let mut min_idx = 0usize;
+    let mut min_est = candidates[0].0;
+
+    for (idx, cand) in candidates.iter().enumerate().skip(1) {
+        if cand.0 < min_est {
+            min_idx = idx;
+            min_est = cand.0;
+        }
+    }
+
+    (min_idx, min_est)
+}
+
+/// Probes paragraphs hidden below the collapsed 7-line preview so collapsed and expanded
+/// bubbles share the exact same width without shaping every line of huge pasted logs.
 ///
-/// When `!measure_all` (settled collapsed), stops as soon as the wrapped visual line count
-/// exceeds [`USER_BUBBLE_MAX_COLLAPSED_LINES`] so huge multi-paragraph pasted messages never
-/// shape hidden paragraphs beyond the 7-line preview.
+/// Returns `true` only when every remaining paragraph was verified without hitting the
+/// scan/shaping budget or saturating `wrap_width` early.
+#[allow(clippy::too_many_arguments)]
+fn probe_hidden_paragraphs_width(
+    remaining: &str,
+    text_style: &TextStyle,
+    font_size: Pixels,
+    line_height: Pixels,
+    wrap_width: Option<Pixels>,
+    content_width: &mut Pixels,
+    any_wrapped: &mut bool,
+    window: &Window,
+) -> bool {
+    if remaining.is_empty() {
+        return true;
+    }
+
+    if wrap_width.is_some_and(|w| *content_width >= w) {
+        return false;
+    }
+
+    let font_px = f32::from(font_size).max(1.0);
+
+    // Small messages: zero-allocation linear scan skipping lines whose upper bound cannot widen.
+    if remaining.len() <= HIDDEN_WIDTH_DIRECT_SCAN_BYTES {
+        for para in remaining.split('\n') {
+            if para.is_empty() {
+                continue;
+            }
+
+            let probe = bounded_probe_slice(para, font_size, wrap_width);
+            let (upper_px, _) = para_width_bounds(probe, font_px);
+
+            if upper_px <= f32::from(*content_width) {
+                continue;
+            }
+
+            let (para_w, _, wrapped) = shape_paragraph(
+                probe,
+                text_style,
+                font_size,
+                line_height,
+                wrap_width,
+                window,
+            );
+
+            *content_width = (*content_width).max(para_w);
+            *any_wrapped |= wrapped;
+
+            if wrap_width.is_some_and(|w| *content_width >= w) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // Large pastes: cap scanned bytes, keep at most `HIDDEN_WIDTH_PROBE_BUDGET` candidates in
+    // memory, and probe likely-wrapping lines immediately to exit early without scanning further.
+    let (scan_slice, mut checked_all) = if remaining.len() > HIDDEN_WIDTH_MAX_SCAN_BYTES {
+        (
+            &remaining[..remaining.floor_char_boundary(HIDDEN_WIDTH_MAX_SCAN_BYTES)],
+            false,
+        )
+    } else {
+        (remaining, true)
+    };
+
+    let mut candidates: Vec<(f32, f32, &str)> = Vec::new();
+    let mut min_slot: Option<(usize, f32)> = None;
+    let mut shapes_used = 0usize;
+
+    for para in scan_slice.split('\n') {
+        if para.is_empty() {
+            continue;
+        }
+
+        let probe = bounded_probe_slice(para, font_size, wrap_width);
+        let (upper_px, est_px) = para_width_bounds(probe, font_px);
+
+        if upper_px <= f32::from(*content_width) {
+            continue;
+        }
+
+        if let Some(w) = wrap_width
+            && est_px >= f32::from(w)
+        {
+            if shapes_used >= HIDDEN_WIDTH_PROBE_BUDGET {
+                checked_all = false;
+
+                break;
+            }
+
+            shapes_used += 1;
+
+            let (para_w, _, wrapped) = shape_paragraph(
+                probe,
+                text_style,
+                font_size,
+                line_height,
+                wrap_width,
+                window,
+            );
+
+            *content_width = (*content_width).max(para_w);
+            *any_wrapped |= wrapped;
+
+            if *content_width >= w {
+                return false;
+            }
+
+            continue;
+        }
+
+        if candidates.len() < HIDDEN_WIDTH_PROBE_BUDGET {
+            candidates.push((est_px, upper_px, probe));
+
+            if candidates.len() == HIDDEN_WIDTH_PROBE_BUDGET {
+                min_slot = Some(find_min_candidate(&candidates));
+            }
+        } else {
+            checked_all = false;
+
+            if let Some((min_idx, min_est)) = min_slot
+                && est_px > min_est
+            {
+                candidates[min_idx] = (est_px, upper_px, probe);
+                min_slot = Some(find_min_candidate(&candidates));
+            }
+        }
+    }
+
+    candidates.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+
+    for &(_, upper_px, probe) in &candidates {
+        if upper_px <= f32::from(*content_width) {
+            continue;
+        }
+
+        if shapes_used >= HIDDEN_WIDTH_PROBE_BUDGET {
+            checked_all = false;
+
+            break;
+        }
+
+        shapes_used += 1;
+
+        let (para_w, _, wrapped) = shape_paragraph(
+            probe,
+            text_style,
+            font_size,
+            line_height,
+            wrap_width,
+            window,
+        );
+
+        *content_width = (*content_width).max(para_w);
+        *any_wrapped |= wrapped;
+
+        if wrap_width.is_some_and(|w| *content_width >= w) {
+            return false;
+        }
+    }
+
+    checked_all
+}
+
+/// Counts wrapped visual lines at `wrap_width` using GPUI's text shaper.
+///
+/// When `!measure_all` (settled collapsed), stops counting visual lines once the message
+/// exceeds [`USER_BUBBLE_MAX_COLLAPSED_LINES`] and probes hidden paragraphs for width stability
+/// so expand/collapse only animates height.
 fn measure_user_text(
     text: &SharedString,
     text_style: &TextStyle,
@@ -778,6 +1207,7 @@ fn measure_user_text(
             total_visual_lines: 0,
             overflows: false,
             collapsed_byte_end: 0,
+            all_paragraphs_unwrapped: true,
         };
     }
 
@@ -794,7 +1224,13 @@ fn measure_user_text(
             .shape_text(text.clone(), font_size, &[run], wrap_width, None)
             .unwrap_or_default();
 
+        let mut any_wrapped = false;
+
         for line in &lines {
+            if !line.wrap_boundaries.is_empty() {
+                any_wrapped = true;
+            }
+
             let line_size = line.size(line_height);
 
             content_width = content_width.max(line_size.width).ceil();
@@ -802,7 +1238,7 @@ fn measure_user_text(
         }
 
         if let Some(w) = wrap_width {
-            content_width = content_width.min(w);
+            content_width = if any_wrapped { w } else { content_width.min(w) };
         }
 
         return UserTextMeasureResult {
@@ -810,67 +1246,65 @@ fn measure_user_text(
             total_visual_lines,
             overflows: total_visual_lines > USER_BUBBLE_MAX_COLLAPSED_LINES,
             collapsed_byte_end: raw.len(),
+            all_paragraphs_unwrapped: !any_wrapped,
         };
     }
 
     let mut collapsed_byte_end = raw.len();
     let mut overflows = false;
+    let mut any_wrapped = false;
+    let mut all_paragraphs_checked = true;
     let mut byte_offset = 0usize;
     let mut paragraphs = raw.split('\n').peekable();
 
     while let Some(para) = paragraphs.next() {
         let para_end = byte_offset + para.len();
 
-        let para_visual_lines = if para.is_empty() {
-            1
-        } else {
-            let run = text_style.to_run(para.len());
+        let (para_w, para_visual_lines, wrapped) =
+            shape_paragraph(para, text_style, font_size, line_height, wrap_width, window);
 
-            let shaped = window
-                .text_system()
-                .shape_text(SharedString::new(para), font_size, &[run], wrap_width, None)
-                .unwrap_or_default();
-
-            let mut vlines = 0usize;
-
-            for line in &shaped {
-                let line_size = line.size(line_height);
-
-                content_width = content_width.max(line_size.width).ceil();
-                vlines += line.wrap_boundaries.len() + 1;
-            }
-
-            vlines.max(1)
-        };
-
+        content_width = content_width.max(para_w);
+        any_wrapped |= wrapped;
         total_visual_lines += para_visual_lines;
 
-        if total_visual_lines > USER_BUBBLE_MAX_COLLAPSED_LINES {
-            overflows = true;
-
-            if !measure_all {
+        if !overflows {
+            if total_visual_lines > USER_BUBBLE_MAX_COLLAPSED_LINES {
+                overflows = true;
+                collapsed_byte_end = para_end;
+            } else if total_visual_lines == USER_BUBBLE_MAX_COLLAPSED_LINES
+                && paragraphs.peek().is_some()
+            {
+                overflows = true;
                 collapsed_byte_end = para_end;
 
-                break;
-            }
-        } else if total_visual_lines == USER_BUBBLE_MAX_COLLAPSED_LINES
-            && paragraphs.peek().is_some()
-        {
-            overflows = true;
-
-            if !measure_all {
-                collapsed_byte_end = para_end;
-                total_visual_lines += 1;
-
-                break;
+                if !measure_all {
+                    total_visual_lines += 1;
+                }
             }
         }
 
         byte_offset = para_end + 1;
+
+        if overflows && !measure_all {
+            let remaining = raw.get(byte_offset..).unwrap_or("");
+
+            all_paragraphs_checked = probe_hidden_paragraphs_width(
+                remaining,
+                text_style,
+                font_size,
+                line_height,
+                wrap_width,
+                &mut content_width,
+                &mut any_wrapped,
+                window,
+            );
+
+            break;
+        }
     }
 
     if let Some(w) = wrap_width {
-        content_width = content_width.min(w);
+        content_width = if any_wrapped { w } else { content_width.min(w) };
     }
 
     UserTextMeasureResult {
@@ -878,6 +1312,7 @@ fn measure_user_text(
         total_visual_lines,
         overflows,
         collapsed_byte_end,
+        all_paragraphs_unwrapped: all_paragraphs_checked && !any_wrapped,
     }
 }
 
@@ -981,19 +1416,42 @@ impl Element for CollapsibleUserTextElement {
         let target = if self.is_expanded { 1.0 } else { 0.0 };
 
         let animate = self.animate_transitions && !cx.reduce_motion();
+        let text_style = window.text_style();
+        let rem_size = window.rem_size();
+        let font_size = text_style.font_size.to_pixels(rem_size);
 
-        let (progress, done) = window.with_element_state(
+        let line_height =
+            window.pixel_snap(text_style.line_height.to_pixels(font_size.into(), rem_size));
+
+        let scale_factor_bits = window.scale_factor().to_bits();
+
+        let measure_key = UserTextMeasureKey {
+            text: self.text.clone(),
+            font: text_style.font(),
+            font_size_bits: f32::from(font_size).to_bits(),
+            line_height_bits: f32::from(line_height).to_bits(),
+            scale_factor_bits,
+        };
+
+        let mut toggle_font = text_style.font();
+
+        toggle_font.family = self.toggle_style.ui_font_family.clone();
+        toggle_font.weight = FontWeight::MEDIUM;
+
+        let (progress, done, measure_cache, min_toggle_width) = window.with_element_state(
             global_id.expect("CollapsibleUserTextElement requires an ElementId"),
-            |state: Option<UserTextSpringState>, _window| {
+            |state: Option<UserTextElementState>, window| {
                 let now = cx.background_executor().now();
 
-                let mut state = state.unwrap_or(UserTextSpringState {
+                let mut state = state.unwrap_or_else(|| UserTextElementState {
                     spring: SpringState {
                         position: target,
                         velocity: 0.0,
                     },
                     target,
                     updated_at: now,
+                    measure_cache: Rc::new(RefCell::new(UserTextMeasureCache::default())),
+                    toggle_metrics: None,
                 });
 
                 let config = if self.is_expanded {
@@ -1044,46 +1502,87 @@ impl Element for CollapsibleUserTextElement {
 
                 let progress = state.spring.position.clamp(0.0, 1.0);
 
-                ((progress, done), state)
+                state
+                    .measure_cache
+                    .borrow_mut()
+                    .reset_if_key_changed(&measure_key);
+
+                let min_toggle_width = match state.toggle_metrics.as_ref() {
+                    Some(cached)
+                        if cached.scale_factor_bits == scale_factor_bits
+                            && shared_str_eq(&cached.expand_label, &self.expand_label)
+                            && shared_str_eq(&cached.collapse_label, &self.collapse_label)
+                            && shared_str_eq(
+                                &cached.ui_font_family,
+                                &self.toggle_style.ui_font_family,
+                            ) =>
+                    {
+                        cached.min_toggle_width
+                    }
+                    _ => {
+                        let expand_run = TextRun {
+                            len: self.expand_label.len(),
+                            font: toggle_font.clone(),
+                            color: self.toggle_style.fg_secondary,
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+
+                        let collapse_run = TextRun {
+                            len: self.collapse_label.len(),
+                            font: toggle_font.clone(),
+                            color: self.toggle_style.fg_secondary,
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+
+                        let expand_w = window
+                            .text_system()
+                            .shape_line(
+                                self.expand_label.clone(),
+                                px(USER_TOGGLE_FONT_SIZE_PX),
+                                &[expand_run],
+                                None,
+                            )
+                            .width;
+
+                        let collapse_w = window
+                            .text_system()
+                            .shape_line(
+                                self.collapse_label.clone(),
+                                px(USER_TOGGLE_FONT_SIZE_PX),
+                                &[collapse_run],
+                                None,
+                            )
+                            .width;
+
+                        // Reserve the wider of the two toggle labels so narrow bubbles never shift
+                        // horizontally when switching between "Show more" and "Show less".
+                        let width = (expand_w.max(collapse_w)
+                            + px(USER_TOGGLE_ICON_SIZE_PX
+                                + USER_TOGGLE_ICON_GAP_PX
+                                + USER_TOGGLE_HORIZONTAL_PADDING_PX))
+                        .ceil();
+
+                        state.toggle_metrics = Some(CachedToggleMetrics {
+                            expand_label: self.expand_label.clone(),
+                            collapse_label: self.collapse_label.clone(),
+                            ui_font_family: self.toggle_style.ui_font_family.clone(),
+                            scale_factor_bits,
+                            min_toggle_width: width,
+                        });
+
+                        width
+                    }
+                };
+
+                let measure_cache = Rc::clone(&state.measure_cache);
+
+                ((progress, done, measure_cache, min_toggle_width), state)
             },
         );
-
-        let text_style = window.text_style();
-        let rem_size = window.rem_size();
-        let font_size = text_style.font_size.to_pixels(rem_size);
-
-        let line_height =
-            window.pixel_snap(text_style.line_height.to_pixels(font_size.into(), rem_size));
-
-        let mut toggle_font = text_style.font();
-
-        toggle_font.family = self.toggle_style.ui_font_family.clone();
-        toggle_font.weight = FontWeight::MEDIUM;
-
-        let toggle_run = TextRun {
-            len: self.toggle_label.len(),
-            font: toggle_font,
-            color: self.toggle_style.fg_secondary,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-
-        let label_w = window
-            .text_system()
-            .shape_line(
-                self.toggle_label.clone(),
-                px(USER_TOGGLE_FONT_SIZE_PX),
-                &[toggle_run],
-                None,
-            )
-            .width;
-
-        let min_toggle_width = (label_w
-            + px(USER_TOGGLE_ICON_SIZE_PX
-                + USER_TOGGLE_ICON_GAP_PX
-                + USER_TOGGLE_HORIZONTAL_PADDING_PX))
-        .ceil();
 
         let need_full_measure = self.is_expanded || progress > 0.0;
 
@@ -1097,10 +1596,8 @@ impl Element for CollapsibleUserTextElement {
             min_toggle_width,
         });
 
-        let last_measure: CachedUserTextMeasure = Rc::new(RefCell::new(None));
-
         let input_cb = Rc::clone(&input);
-        let last_measure_cb = Rc::clone(&last_measure);
+        let cache_cb = Rc::clone(&measure_cache);
 
         let layout_id = window.request_measured_layout(
             Style::default(),
@@ -1113,26 +1610,30 @@ impl Element for CollapsibleUserTextElement {
                     })
                     .map(|w| w.max(px(1.0)));
 
-                let mut slot = last_measure_cb.borrow_mut();
+                let result = {
+                    let cached = cache_cb
+                        .borrow()
+                        .lookup(wrap_width, input_cb.need_full_measure);
 
-                let result = if let Some((cached_w, cached_res)) = slot.as_ref()
-                    && opt_widths_match(*cached_w, wrap_width)
-                {
-                    *cached_res
-                } else {
-                    let res = measure_user_text(
-                        &input_cb.text,
-                        &input_cb.text_style,
-                        input_cb.font_size,
-                        input_cb.line_height,
-                        wrap_width,
-                        input_cb.need_full_measure,
-                        window,
-                    );
+                    if let Some(res) = cached {
+                        res
+                    } else {
+                        let res = measure_user_text(
+                            &input_cb.text,
+                            &input_cb.text_style,
+                            input_cb.font_size,
+                            input_cb.line_height,
+                            wrap_width,
+                            input_cb.need_full_measure,
+                            window,
+                        );
 
-                    *slot = Some((wrap_width, res));
+                        cache_cb
+                            .borrow_mut()
+                            .store(wrap_width, input_cb.need_full_measure, res);
 
-                    res
+                        res
+                    }
                 };
 
                 let full_h = input_cb.line_height * (result.total_visual_lines as f32);
@@ -1177,7 +1678,7 @@ impl Element for CollapsibleUserTextElement {
             layout_id,
             CollapsibleUserTextLayoutState {
                 input,
-                last_measure,
+                measure_cache,
                 progress,
                 done,
             },
@@ -1195,17 +1696,18 @@ impl Element for CollapsibleUserTextElement {
     ) -> Self::PrepaintState {
         let wrap_width = bounds.size.width.max(px(1.0));
 
+        // Prepaint only uses `overflows` and `collapsed_byte_end`, so any cached measurement
+        // at this width (collapsed or full) satisfies it.
         let result = {
-            let cached = layout_state.last_measure.borrow();
+            let cached = layout_state
+                .measure_cache
+                .borrow()
+                .lookup(Some(wrap_width), false);
 
-            if let Some((Some(cached_w), cached_res)) = cached.as_ref()
-                && widths_match(*cached_w, wrap_width)
-            {
-                *cached_res
+            if let Some(res) = cached {
+                res
             } else {
-                drop(cached);
-
-                measure_user_text(
+                let res = measure_user_text(
                     &layout_state.input.text,
                     &layout_state.input.text_style,
                     layout_state.input.font_size,
@@ -1213,7 +1715,15 @@ impl Element for CollapsibleUserTextElement {
                     Some(wrap_width),
                     layout_state.input.need_full_measure,
                     window,
-                )
+                );
+
+                layout_state.measure_cache.borrow_mut().store(
+                    Some(wrap_width),
+                    layout_state.input.need_full_measure,
+                    res,
+                );
+
+                res
             }
         };
 
@@ -1247,7 +1757,10 @@ impl Element for CollapsibleUserTextElement {
             && overflows
             && result.collapsed_byte_end < self.text.len()
         {
-            SharedString::from(self.text[..result.collapsed_byte_end].to_string())
+            layout_state
+                .measure_cache
+                .borrow_mut()
+                .collapsed_preview(&self.text, result.collapsed_byte_end)
         } else {
             self.text.clone()
         };
@@ -1280,11 +1793,17 @@ impl Element for CollapsibleUserTextElement {
 
             let toggle_size = size(bounds.size.width, px(USER_TOGGLE_BAR_HEIGHT_PX));
 
+            let toggle_label = if self.is_expanded {
+                self.collapse_label.clone()
+            } else {
+                self.expand_label.clone()
+            };
+
             let mut btn = build_user_bubble_toggle_button(
                 &self.row_key,
                 self.is_expanded,
                 layout_state.progress,
-                self.toggle_label.clone(),
+                toggle_label,
                 &self.toggle_style,
                 self.on_toggle.as_ref(),
             );
