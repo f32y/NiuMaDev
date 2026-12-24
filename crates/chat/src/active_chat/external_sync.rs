@@ -49,7 +49,7 @@ impl ActiveChat {
         }
     }
 
-    pub(super) fn is_external_sync_monitoring_enabled(&self) -> bool {
+    pub(crate) fn is_external_sync_monitoring_enabled(&self) -> bool {
         self.external_sync
             .monitoring_enabled
             .load(Ordering::Relaxed)

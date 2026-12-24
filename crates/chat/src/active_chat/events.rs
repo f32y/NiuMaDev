@@ -822,6 +822,8 @@ impl ActiveChat {
 
                     core.client = None;
 
+                    self.is_live.store(false, Ordering::Release);
+
                     if core.publisher.slots().phase != ChatPhase::Closed {
                         let disconnect_turn = core.publisher.turn_counter();
 
@@ -852,7 +854,7 @@ impl ActiveChat {
 
                 core.publisher.flush();
             } else if schedule_coalesced_flush && !core.flush_scheduled {
-                let delay_ms = core.publisher.config().coalesce_ms;
+                let delay_ms = self.coalesce_ms.load(Ordering::Relaxed);
 
                 if delay_ms == 0 {
                     core.publisher.flush();

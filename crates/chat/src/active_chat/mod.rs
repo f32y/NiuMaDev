@@ -23,7 +23,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::size_of;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use nmd_base::FieldPatch;
@@ -686,6 +686,8 @@ pub struct ActiveChat {
     checkpoint_lock: AsyncMutex<()>,
     tasks: Mutex<ActiveChatTasks>,
     external_sync: Arc<ExternalSyncState>,
+    coalesce_ms: AtomicU64,
+    is_live: AtomicBool,
     host_observer_attached: AtomicBool,
     in_flight_subagent_loads: Mutex<HashSet<SubagentId>>,
 }
@@ -860,6 +862,9 @@ impl ActiveChat {
 
         let answered_async_questions = collect_answered_async_questions(&initial_items);
 
+        let initial_coalesce_ms = publisher_config.coalesce_ms;
+        let initial_is_live = client.is_some();
+
         let mut publisher = TranscriptReducer::new(
             record.chat_id.clone(),
             initial_items,
@@ -924,6 +929,8 @@ impl ActiveChat {
             checkpoint_lock: AsyncMutex::new(()),
             tasks: Mutex::new(ActiveChatTasks::default()),
             external_sync: Arc::new(ExternalSyncState::new()),
+            coalesce_ms: AtomicU64::new(initial_coalesce_ms),
+            is_live: AtomicBool::new(initial_is_live),
             host_observer_attached: AtomicBool::new(false),
             in_flight_subagent_loads: Mutex::new(HashSet::new()),
         });
@@ -1069,7 +1076,7 @@ impl ActiveChat {
     }
 
     pub fn is_live(&self) -> bool {
-        self.core.lock().client.is_some()
+        self.is_live.load(Ordering::Acquire)
     }
 
     pub fn is_queue_paused_by_error(&self) -> bool {
@@ -1105,7 +1112,7 @@ impl ActiveChat {
     }
 
     pub fn set_coalesce_ms(&self, coalesce_ms: u64) {
-        self.core.lock().publisher.set_coalesce_ms(coalesce_ms);
+        self.coalesce_ms.store(coalesce_ms, Ordering::Relaxed);
     }
 
     pub fn attach(
@@ -1214,6 +1221,9 @@ impl ActiveChat {
             core.external_chat_id = external_chat_id;
             core.capabilities = capabilities.clone();
             core.client = Some(client);
+
+            self.is_live.store(true, Ordering::Release);
+
             core.closed = false;
 
             core.publisher
@@ -1628,6 +1638,9 @@ impl ActiveChat {
         let mut core = self.core.lock();
 
         core.client = None;
+
+        self.is_live.store(false, Ordering::Release);
+
         core.tearing_down = false;
     }
 

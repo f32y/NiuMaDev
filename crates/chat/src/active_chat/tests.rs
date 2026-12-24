@@ -4437,3 +4437,79 @@ async fn async_question_submission_flushes_once_across_idle_queue_and_native_ste
         release.notify_waiters();
     }
 }
+
+#[tokio::test]
+async fn is_live_and_set_coalesce_ms_are_lock_free_and_track_client_lifecycle() {
+    let dir = TempDir::new().expect("temp dir");
+    let db = Database::open_in_memory().expect("in-memory sqlite");
+    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
+
+    let record = test_chat_record(
+        "chat-atomic-flags",
+        "ws-atomic",
+        ProviderKind::Claude,
+        "ext-atomic",
+        dir.path().to_string_lossy().into(),
+        "Atomic flags",
+    );
+
+    let active = ActiveChat::open_empty(ActiveChatInit {
+        record,
+        initial_items: Vec::new(),
+        initial_slots: ViewSlots::default(),
+        capabilities: ClientCapabilities::default(),
+        client: None,
+        events_rx: None,
+        publisher_config: ViewPublisherConfig::default(),
+        db,
+        blobs,
+        thought_level_memory: None,
+        mcp_approvals: None,
+        auto_allow_mcp_in_auto_mode: false,
+    });
+
+    assert!(!active.is_live());
+
+    // Both `is_live` and `set_coalesce_ms` must succeed without acquiring `core.lock()`.
+    {
+        let _guard = active.core.lock();
+
+        assert!(!active.is_live());
+
+        active.set_coalesce_ms(33);
+
+        assert_eq!(active.coalesce_ms.load(Ordering::Relaxed), 33);
+    }
+
+    let (events_tx, events_rx) = mpsc::unbounded_channel();
+
+    let client: SharedAgentClient = Arc::new(ImmediateReplyClient {
+        events_tx: events_tx.clone(),
+    });
+
+    active.attach_client(
+        ExternalChatId::from("ext-atomic"),
+        ClientCapabilities::default(),
+        client,
+        events_rx,
+    );
+
+    assert!(active.is_live());
+
+    // Disconnect clears both `core.client` and the atomic `is_live` flag.
+    events_tx
+        .send(ClientEvent::Disconnected {
+            reason: "eof".to_string(),
+        })
+        .expect("send disconnect");
+
+    timeout(Duration::from_secs(2), async {
+        while active.is_live() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("disconnect should clear is_live");
+
+    assert!(active.core.lock().client.is_none());
+}

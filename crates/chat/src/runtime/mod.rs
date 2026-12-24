@@ -449,26 +449,33 @@ impl ChatRuntime {
     /// Turning it off aborts pending follow-up timers; turning it on baselines live sessions so
     /// turns completed while disabled do not trigger false alerts.
     pub fn set_external_sync_monitoring_enabled(&self, enabled: bool) {
-        self.external_sync_monitoring_enabled
-            .store(enabled, Ordering::Relaxed);
+        if self
+            .external_sync_monitoring_enabled
+            .swap(enabled, Ordering::Relaxed)
+            == enabled
+        {
+            return;
+        }
 
         let chats: Vec<Arc<ActiveChat>> = self.active_chats.lock().values().cloned().collect();
 
-        let handle = self.resolve_tokio_handle();
-
-        for active in chats {
+        for active in &chats {
             active.set_external_sync_monitoring_enabled(enabled);
+        }
 
-            if enabled
-                && active.is_live()
-                && let Some(ref rt_handle) = handle
-            {
-                let active_for_sync = Arc::clone(&active);
+        if enabled && let Some(rt_handle) = self.resolve_tokio_handle() {
+            let live_chats: Vec<Arc<ActiveChat>> = chats
+                .into_iter()
+                .filter(|active| active.is_live())
+                .collect();
 
+            if !live_chats.is_empty() {
                 rt_handle.spawn(async move {
-                    active_for_sync
-                        .record_local_external_write_and_followup(true)
-                        .await;
+                    for active in live_chats {
+                        if active.is_external_sync_monitoring_enabled() && active.is_live() {
+                            active.record_local_external_write_and_followup(true).await;
+                        }
+                    }
                 });
             }
         }
@@ -476,7 +483,9 @@ impl ChatRuntime {
 
     /// Updates the streaming patch coalesce window for all live chats and future sessions.
     pub fn set_stream_coalesce_ms(&self, coalesce_ms: u64) {
-        self.coalesce_ms.store(coalesce_ms, Ordering::Relaxed);
+        if self.coalesce_ms.swap(coalesce_ms, Ordering::Relaxed) == coalesce_ms {
+            return;
+        }
 
         let chats: Vec<Arc<ActiveChat>> = self.active_chats.lock().values().cloned().collect();
 
