@@ -1,10 +1,8 @@
 //! Conversation turn rewind (chat-only and filesystem + chat checkpoint rollback).
 
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
-use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::{
     BackgroundTask, ChatPhase, RewindScope, RewoundPromptDraft, TranscriptItem, ViewSlotPatch,
     derive_last_model_activity_at_ms,
@@ -17,7 +15,6 @@ use super::config::{apply_client_full_access_overlay, config_options_have_native
 use super::{ActiveChat, ChatCore, RewindChatOutcome};
 use crate::agent_client::RewindChatRequest;
 use crate::error::ChatError;
-use crate::external_sessions::jsonl::read_file_watermark;
 use crate::metrics_tracker::MetricsUpdate;
 use crate::time::now_ms;
 
@@ -237,30 +234,7 @@ impl ActiveChat {
                 let monitoring_enabled = self.is_external_sync_monitoring_enabled();
 
                 let external_disk_watermark = if monitoring_enabled {
-                    let chat_id_read = chat_id.clone();
-
-                    let file_path = self
-                        .db
-                        .read(move |db| {
-                            Ok(db
-                                .get_chat(&chat_id_read)?
-                                .and_then(|record| record.backend_meta.external_import)
-                                .and_then(|meta| meta.file_path))
-                        })
-                        .await
-                        .ok()
-                        .flatten();
-
-                    match file_path {
-                        Some(path) => {
-                            let path_buf = PathBuf::from(path);
-
-                            spawn_blocking(move || read_file_watermark(&path_buf))
-                                .await
-                                .unwrap_or(None)
-                        }
-                        None => None,
-                    }
+                    self.read_external_disk_watermark().await
                 } else {
                     None
                 };

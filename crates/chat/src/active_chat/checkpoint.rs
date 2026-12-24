@@ -1,12 +1,10 @@
 //! Background storage checkpointing, custom title application, and metrics snapshot persistence.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use nmd_base::FieldPatch;
 use nmd_base::id::ChatId;
-use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::ViewSlotPatch;
 use nmd_storage::DbWrite;
 use nmd_storage::records::ChatRecordPatch;
@@ -14,7 +12,6 @@ use tokio::runtime::Handle as TokioHandle;
 
 use super::{ActiveChat, ChatCore};
 use crate::agent_client::normalize_chat_title;
-use crate::external_sessions::jsonl::read_file_watermark;
 use crate::metrics_tracker::{MetricsUpdate, write_cached_turn_metrics};
 use crate::subagent_coordinator::persist_dirty_subagents;
 use crate::time::now_ms;
@@ -140,30 +137,7 @@ impl ActiveChat {
             }
 
             let external_disk_watermark = if allow_external_sync {
-                let chat_id_read = chat_id.clone();
-
-                let file_path = self
-                    .db
-                    .read(move |db| {
-                        Ok(db
-                            .get_chat(&chat_id_read)?
-                            .and_then(|record| record.backend_meta.external_import)
-                            .and_then(|meta| meta.file_path))
-                    })
-                    .await
-                    .ok()
-                    .flatten();
-
-                match file_path {
-                    Some(path) => {
-                        let path_buf = PathBuf::from(path);
-
-                        spawn_blocking(move || read_file_watermark(&path_buf))
-                            .await
-                            .unwrap_or(None)
-                    }
-                    None => None,
-                }
+                self.read_external_disk_watermark().await
             } else {
                 None
             };

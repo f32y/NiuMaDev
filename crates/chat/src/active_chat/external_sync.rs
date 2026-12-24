@@ -1,14 +1,17 @@
 //! External session file watermark tracking, local-write suppression, and delayed sync follow-ups.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use nmd_base::id::ChatId;
+use nmd_platform::blocking::spawn_blocking;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::time::sleep;
 
 use super::ActiveChat;
+use crate::external_sessions::jsonl::{FileWatermark, read_file_watermark};
 use crate::external_sessions::{
     EXTERNAL_WATERMARK_FOLLOWUP_MS, EXTERNAL_WATERMARK_SECONDARY_FOLLOWUP_MS,
     LOCAL_WRITE_SUPPRESSION_MS, refresh_chat_sync_watermark,
@@ -53,6 +56,28 @@ impl ActiveChat {
         self.external_sync
             .monitoring_enabled
             .load(Ordering::Relaxed)
+    }
+
+    pub(super) async fn read_external_disk_watermark(&self) -> Option<FileWatermark> {
+        let chat_id = self.chat_id.clone();
+
+        let file_path = self
+            .db
+            .read(move |db| {
+                Ok(db
+                    .get_chat(&chat_id)?
+                    .and_then(|record| record.backend_meta.external_import)
+                    .and_then(|meta| meta.file_path))
+            })
+            .await
+            .ok()
+            .flatten()?;
+
+        let path_buf = PathBuf::from(file_path);
+
+        spawn_blocking(move || read_file_watermark(&path_buf))
+            .await
+            .unwrap_or(None)
     }
 
     pub fn note_local_external_activity(&self) {
