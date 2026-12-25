@@ -21,6 +21,7 @@ use nmd_storage::mcp::{
     McpKeyValueEntry, McpManagedLaunch, McpServerApproval, McpServerConfig, McpServerScope,
     McpServerTransport, McpSharedIdleShutdown, McpTransportConfig, normalize_mcp_server_key,
 };
+use nmd_storage::preferences::AppPreferencesPatch;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, OVERLAY_PRIORITY_DIALOG,
     Select, SelectAlign, SelectOption, SettingGroup, SettingRow, Spinner, TextAreaView,
@@ -30,7 +31,8 @@ use nmd_ui::{
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
-    OverlayToastExt, enum_segmented_control, inline_drawer_footer, observe_section_theme_and_locale,
+    OverlayToastExt, SettingsBinder, enum_segmented_control, inline_drawer_footer,
+    observe_section_theme_and_locale,
 };
 use crate::app_runtime::{McpVerifyOutcome, now_ms};
 use crate::app_state::AppState;
@@ -1427,28 +1429,22 @@ impl Render for McpSettingsPanel {
             .iter()
             .map(|policy| SelectOption::new(idle_shutdown_label(*policy, cx)))
             .collect();
-        let selected_idle_idx = McpSharedIdleShutdown::ALL
-            .iter()
-            .position(|policy| *policy == idle_shutdown)
-            .unwrap_or(1);
 
-        let idle_group = SettingGroup::new().row(
-            SettingRow::new(tr!(cx, "mcp.idle_shutdown_label"))
-                .description(tr!(cx, "mcp.idle_shutdown_desc"))
-                .control(
-                    Select::auto("mcp-idle-shutdown-select", idle_options, selected_idle_idx)
-                        .align(SelectAlign::Right)
-                        .min_width(px(150.0))
-                        .priority(MCP_SELECT_PRIORITY)
-                        .on_select(cx.listener(|this, &idx: &usize, _window, cx| {
-                            if let Some(&policy) = McpSharedIdleShutdown::ALL.get(idx) {
-                                this.store.update(cx, |store, cx| {
-                                    store.set_mcp_shared_idle_shutdown(policy, cx);
-                                });
-                            }
-                        })),
-                ),
-        );
+        let bind = SettingsBinder::new(&self.store);
+
+        let idle_group = SettingGroup::new().row(bind.select(
+            "mcp-idle-shutdown-select",
+            tr!(cx, "mcp.idle_shutdown_label"),
+            Some(tr!(cx, "mcp.idle_shutdown_desc")),
+            McpSharedIdleShutdown::ALL.to_vec(),
+            idle_options,
+            &idle_shutdown,
+            px(150.0),
+            |policy| AppPreferencesPatch {
+                mcp_shared_idle_shutdown: Some(policy),
+                ..AppPreferencesPatch::default()
+            },
+        ));
 
         let mut col = div()
             .flex()

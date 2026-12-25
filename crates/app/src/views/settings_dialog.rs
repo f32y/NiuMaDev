@@ -20,11 +20,11 @@ use nmd_platform::shell_integration::{
     is_shell_integration_registered, register_shell_integration, unregister_shell_integration,
 };
 use nmd_protocol::state::FrameRateLimit;
-use nmd_storage::preferences::{BusySubmitBehavior, SendShortcut};
+use nmd_storage::preferences::{AppPreferencesPatch, BusySubmitBehavior, SendShortcut};
 use nmd_ui::{
     ActiveTheme, Badge, Button, Icon, IconButton, IconName, Kbd, ModalDialog,
-    OVERLAY_PRIORITY_DIALOG, ScrollArea, Select, SelectAlign, SelectOption, SettingGroup,
-    SettingRow, Theme, UiSize, UiTone, dismiss_active_select, ensure_system_fonts_loaded,
+    OVERLAY_PRIORITY_DIALOG, ScrollArea, SelectOption, SettingGroup, SettingRow, Theme, UiSize,
+    UiTone, dismiss_active_select, ensure_system_fonts_loaded,
 };
 #[cfg(windows)]
 use nmd_ui::{Disableable, ToggleSwitch};
@@ -35,7 +35,7 @@ use super::ShellOverlayState;
 use super::settings_about::AboutSettingsPanel;
 use super::settings_appearance::AppearanceSettingsPanel;
 use super::settings_chat_recap::ChatRecapSettingsPanel;
-use super::settings_helpers::{OverlayToastExt, enum_segmented_control, pref_toggle_row};
+use super::settings_helpers::{OverlayToastExt, SettingsBinder};
 use super::settings_mcp::McpSettingsPanel;
 use super::settings_memory_panel::MemoryDiagnosticsPanel;
 use super::settings_notifications::{NotificationsPanelEvent, NotificationsSettingsPanel};
@@ -1142,11 +1142,6 @@ impl SettingsDialog {
         let frame_rate_limit = prefs.frame_rate_limit;
         let refresh_interval = store_ref.display_refresh_interval();
 
-        let selected_frame_rate_index = FrameRateLimit::ALL
-            .iter()
-            .position(|&candidate| candidate == frame_rate_limit)
-            .unwrap_or(0);
-
         let vsync_label = match refresh_interval.and_then(refresh_rate_hz) {
             Some(hz) => tr!(cx, "settings.frame_rate_vsync_hz", hz = hz),
             None => tr!(cx, "settings.frame_rate_vsync"),
@@ -1163,124 +1158,132 @@ impl SettingsDialog {
             })
             .collect();
 
-        let store_send = self.store.clone();
-        let store_queued = self.store.clone();
         let send_mod_label = send_shortcut_label(SendShortcut::ModEnter, cx);
+        let bind = SettingsBinder::new(&self.store);
 
         let group = SettingGroup::new()
-            .row(
-                SettingRow::new(tr!(cx, "settings.send_message")).control(enum_segmented_control(
-                    "settings-send-key",
-                    &[
-                        (SendShortcut::Enter, SharedString::new_static("Enter")),
-                        (SendShortcut::ModEnter, send_mod_label),
-                    ],
-                    send_shortcut,
-                    move |next, _window, cx| {
-                        store_send.update(cx, |store, cx| store.set_send_shortcut(next, cx));
-                    },
-                )),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.queued_messages"))
-                    .description(tr!(cx, "settings.queued_messages_desc"))
-                    .control(enum_segmented_control(
-                        "settings-queued",
-                        &[
-                            (BusySubmitBehavior::Queue, tr!(cx, "settings.queue_option")),
-                            (BusySubmitBehavior::Steer, tr!(cx, "settings.steer_option")),
-                        ],
-                        busy_submit,
-                        move |next, _window, cx| {
-                            store_queued
-                                .update(cx, |store, cx| store.set_busy_submit_behavior(next, cx));
-                        },
-                    )),
-            )
-            .row(pref_toggle_row(
+            .row(bind.segmented(
+                "settings-send-key",
+                tr!(cx, "settings.send_message"),
+                None,
+                &[
+                    (SendShortcut::Enter, SharedString::new_static("Enter")),
+                    (SendShortcut::ModEnter, send_mod_label),
+                ],
+                send_shortcut,
+                None,
+                false,
+                |value| AppPreferencesPatch {
+                    send_shortcut: Some(value),
+                    ..AppPreferencesPatch::default()
+                },
+            ))
+            .row(bind.segmented(
+                "settings-queued",
+                tr!(cx, "settings.queued_messages"),
+                Some(tr!(cx, "settings.queued_messages_desc")),
+                &[
+                    (BusySubmitBehavior::Queue, tr!(cx, "settings.queue_option")),
+                    (BusySubmitBehavior::Steer, tr!(cx, "settings.steer_option")),
+                ],
+                busy_submit,
+                None,
+                false,
+                |value| AppPreferencesPatch {
+                    busy_submit_behavior: Some(value),
+                    ..AppPreferencesPatch::default()
+                },
+            ))
+            .row(bind.toggle(
                 "settings-codex-merge-skills",
                 tr!(cx, "settings.codex_merge_skills"),
                 Some(tr!(cx, "settings.codex_merge_skills_desc")),
                 codex_merge_skills,
                 Some("settings-codex-merge-skills"),
-                &self.store,
-                AppState::set_merge_provider_skills_in_slash,
+                |enabled| AppPreferencesPatch {
+                    merge_provider_skills_in_slash: Some(enabled),
+                    ..AppPreferencesPatch::default()
+                },
             ))
-            .row(pref_toggle_row(
+            .row(bind.toggle(
                 "settings-auto-pre-trust",
                 tr!(cx, "settings.auto_pre_trust"),
                 Some(tr!(cx, "settings.auto_pre_trust_desc")),
                 auto_pre_trust,
                 None,
-                &self.store,
-                AppState::set_auto_pre_trust_workspaces,
+                |enabled| AppPreferencesPatch {
+                    auto_pre_trust_workspaces: Some(enabled),
+                    ..AppPreferencesPatch::default()
+                },
             ))
-            .row(pref_toggle_row(
+            .row(bind.toggle(
                 "settings-monitor-external-sessions",
                 tr!(cx, "settings.monitor_external_session_changes"),
                 Some(tr!(cx, "settings.monitor_external_session_changes_desc")),
                 monitor_external_sessions,
                 Some("settings-monitor-external-sessions"),
-                &self.store,
-                AppState::set_monitor_external_session_changes,
+                |enabled| AppPreferencesPatch {
+                    monitor_external_session_changes: Some(enabled),
+                    ..AppPreferencesPatch::default()
+                },
             ))
-            .row(pref_toggle_row(
+            .row(bind.toggle(
                 "settings-auto-load-external-images",
                 tr!(cx, "settings.auto_load_external_images"),
                 Some(tr!(cx, "settings.auto_load_external_images_desc")),
                 auto_load_external_images,
                 Some("settings-auto-load-external-images"),
-                &self.store,
-                AppState::set_auto_load_external_images,
+                |enabled| AppPreferencesPatch {
+                    auto_load_external_images: Some(enabled),
+                    ..AppPreferencesPatch::default()
+                },
             ))
-            .row(pref_toggle_row(
+            .row(bind.toggle(
                 "settings-confirm-close-tab",
                 tr!(cx, "settings.confirm_close_tab"),
                 None,
                 confirm_close_tab,
                 None,
-                &self.store,
-                AppState::set_confirm_before_close_tab,
+                |enabled| AppPreferencesPatch {
+                    confirm_before_close_tab: Some(enabled),
+                    ..AppPreferencesPatch::default()
+                },
             ))
-            .row(pref_toggle_row(
+            .row(bind.toggle(
                 "settings-confirm-close-window",
                 tr!(cx, "settings.confirm_close_window"),
                 None,
                 confirm_close_window,
                 None,
-                &self.store,
-                AppState::set_confirm_before_close_window,
+                |enabled| AppPreferencesPatch {
+                    confirm_before_close_window: Some(enabled),
+                    ..AppPreferencesPatch::default()
+                },
             ))
-            .row(pref_toggle_row(
+            .row(bind.toggle(
                 "settings-reduce-motion",
                 tr!(cx, "settings.reduce_motion"),
                 Some(tr!(cx, "settings.reduce_motion_desc")),
                 reduce_motion,
                 None,
-                &self.store,
-                AppState::set_reduce_motion,
+                |enabled| AppPreferencesPatch {
+                    reduce_motion: Some(enabled),
+                    ..AppPreferencesPatch::default()
+                },
             ))
-            .row(
-                SettingRow::new(tr!(cx, "settings.frame_rate_limit")).control(
-                    Select::auto(
-                        "settings-frame-rate-select",
-                        frame_rate_options,
-                        selected_frame_rate_index,
-                    )
-                    .align(SelectAlign::Right)
-                    .min_width(px(164.0))
-                    .priority(OVERLAY_PRIORITY_DIALOG + 5)
-                    .on_select(cx.listener(
-                        |this, &index: &usize, _window, cx| {
-                            if let Some(&limit) = FrameRateLimit::ALL.get(index) {
-                                this.store.update(cx, |store, cx| {
-                                    store.set_frame_rate_limit(limit, cx);
-                                });
-                            }
-                        },
-                    )),
-                ),
-            );
+            .row(bind.select(
+                "settings-frame-rate-select",
+                tr!(cx, "settings.frame_rate_limit"),
+                None,
+                FrameRateLimit::ALL.to_vec(),
+                frame_rate_options,
+                &frame_rate_limit,
+                px(164.0),
+                |limit| AppPreferencesPatch {
+                    frame_rate_limit: Some(limit),
+                    ..AppPreferencesPatch::default()
+                },
+            ));
 
         #[cfg(windows)]
         let group = group.row(

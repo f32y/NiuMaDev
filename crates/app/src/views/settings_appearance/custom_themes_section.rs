@@ -7,7 +7,10 @@ use gpui::{
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
 use nmd_i18n::tr;
-use nmd_ui::{ActiveTheme, Button, IconButton, IconName, SettingGroup, TextAreaView, UiSize};
+use nmd_ui::{
+    ActiveTheme, Button, IconButton, IconName, InlineImportDrawer, SettingGroup, TextAreaView,
+    UiSize,
+};
 
 use super::super::ShellOverlayState;
 use super::super::settings_dialog::SettingsSection;
@@ -315,53 +318,28 @@ impl CustomThemesSection {
         let mut body = div().flex().flex_col().gap(px(10.0)).child(actions);
 
         if self.theme_json_open {
-            let mut drawer = div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .p(px(10.0))
-                .rounded(px(10.0))
-                .border_1()
-                .border_color(theme.border_strong)
-                .bg(theme.bg_frame)
-                .child(self.theme_json_input.clone());
-
-            if let Some(error) = &self.theme_json_error {
-                drawer = drawer.child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme.danger)
-                        .child(error.clone()),
-                );
-            }
-
-            drawer = drawer.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .child(
-                        Button::new("settings-cancel-theme-json", tr!(cx, "common.cancel"))
-                            .size(UiSize::Xs)
-                            .ghost()
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.theme_json_open = false;
-                                this.theme_json_error = None;
-                                cx.notify();
-                            })),
+            body = body.child(
+                InlineImportDrawer::new(self.theme_json_input.clone())
+                    .strong_border(true)
+                    .error(self.theme_json_error.clone())
+                    .cancel_button(
+                        "settings-cancel-theme-json",
+                        tr!(cx, "common.cancel"),
+                        cx.listener(|this, _event, _window, cx| {
+                            this.theme_json_open = false;
+                            this.theme_json_error = None;
+                            cx.notify();
+                        }),
                     )
-                    .child(
-                        Button::new("settings-submit-theme-json", tr!(cx, "common.import"))
-                            .size(UiSize::Xs)
-                            .primary()
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.import_theme_from_json(cx);
-                            })),
+                    .submit_button(
+                        "settings-submit-theme-json",
+                        tr!(cx, "common.import"),
+                        false,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.import_theme_from_json(cx);
+                        }),
                     ),
             );
-
-            body = body.child(drawer);
         }
 
         if custom_themes.is_empty() {

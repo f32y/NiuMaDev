@@ -14,6 +14,7 @@ use nmd_chat_ui::{ImageActionNotice, ProviderIcon, ProviderLogo};
 use nmd_i18n::{UiLocale, tr, translate_in_app};
 use nmd_protocol::provider::{ModelDiscoverySource, ProviderStatus, ProviderType};
 use nmd_protocol::terminal::TerminalPreferencesPatch;
+use nmd_storage::preferences::AppPreferencesPatch;
 use nmd_storage::records::ChatRecord;
 use nmd_ui::{
     Button, Disableable, Icon, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG, SegmentOption,
@@ -220,28 +221,115 @@ pub(super) fn toggle_setting_row(
     row.control(control)
 }
 
-/// Builds a standard boolean preference `SettingRow` wired directly to an `AppState` setter.
-pub(super) fn pref_toggle_row(
-    id: &'static str,
-    title: impl Into<SharedString>,
-    description: Option<SharedString>,
-    checked: bool,
-    debug_selector: Option<&'static str>,
-    store: &Entity<AppState>,
-    setter: fn(&mut AppState, bool, &mut Context<AppState>),
-) -> SettingRow {
-    let store = store.clone();
+/// Declarative row builder binding settings controls directly to `AppState::patch_preferences`.
+pub(super) struct SettingsBinder<'a> {
+    store: &'a Entity<AppState>,
+}
 
-    toggle_setting_row(
-        id,
-        title,
-        description,
-        checked,
-        debug_selector,
-        move |&checked, _window, cx| {
-            store.update(cx, |store, cx| setter(store, checked, cx));
-        },
-    )
+impl<'a> SettingsBinder<'a> {
+    pub(super) fn new(store: &'a Entity<AppState>) -> Self {
+        Self { store }
+    }
+
+    pub(super) fn toggle(
+        &self,
+        id: &'static str,
+        title: impl Into<SharedString>,
+        description: Option<SharedString>,
+        checked: bool,
+        debug_selector: Option<&'static str>,
+        patch: fn(bool) -> AppPreferencesPatch,
+    ) -> SettingRow {
+        let store = self.store.clone();
+
+        toggle_setting_row(
+            id,
+            title,
+            description,
+            checked,
+            debug_selector,
+            move |&checked, _window, cx| {
+                store.update(cx, |store, cx| {
+                    store.patch_preferences(patch(checked), cx);
+                });
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn segmented<T: Copy + PartialEq + 'static>(
+        &self,
+        id: impl Into<SharedString>,
+        title: impl Into<SharedString>,
+        description: Option<SharedString>,
+        items: &[(T, SharedString)],
+        current: T,
+        debug_selector: Option<&'static str>,
+        compact: bool,
+        patch: fn(T) -> AppPreferencesPatch,
+    ) -> SettingRow {
+        let store = self.store.clone();
+
+        let control = enum_segmented_control(id, items, current, move |next, _window, cx| {
+            store.update(cx, |store, cx| {
+                store.patch_preferences(patch(next), cx);
+            });
+        })
+        .compact(compact);
+
+        let control_el: AnyElement = if let Some(selector) = debug_selector {
+            div()
+                .debug_selector(move || selector.to_string())
+                .child(control)
+                .into_any_element()
+        } else {
+            control.into_any_element()
+        };
+
+        let mut row = SettingRow::new(title);
+
+        if let Some(desc) = description {
+            row = row.description(desc);
+        }
+
+        row.control(control_el)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn select<T: Copy + PartialEq + 'static>(
+        &self,
+        id: &'static str,
+        title: impl Into<SharedString>,
+        description: Option<SharedString>,
+        values: Vec<T>,
+        options: Vec<SelectOption>,
+        current: &T,
+        min_width: Pixels,
+        patch: fn(T) -> AppPreferencesPatch,
+    ) -> SettingRow {
+        let store = self.store.clone();
+
+        let select = value_select(
+            id,
+            values,
+            options,
+            current,
+            min_width,
+            move |&next, _window, cx| {
+                store.update(cx, |store, cx| {
+                    store.patch_preferences(patch(next), cx);
+                });
+            },
+        );
+
+        let mut row = SettingRow::new(title);
+
+        if let Some(desc) = description {
+            row = row.description(desc);
+        }
+
+        row.control(select)
+    }
 }
 
 /// Builds a right-aligned settings `Select::for_value` backed by parallel typed values and options.

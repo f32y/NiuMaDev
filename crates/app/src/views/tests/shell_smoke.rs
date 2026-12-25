@@ -26,7 +26,9 @@ use nmd_protocol::chat::{
     TurnStatusItem, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
 };
 use nmd_protocol::state::FrameRateLimit;
-use nmd_storage::preferences::{LocalePreference, StatusBarItemId, ThemePreference};
+use nmd_storage::preferences::{
+    AppPreferencesPatch, LocalePreference, StatusBarItemId, ThemePreference,
+};
 use nmd_ui::{ActiveTheme, OverlayMotion, is_select_open};
 use parking_lot::Mutex;
 use tempfile::TempDir;
@@ -217,8 +219,15 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
         })));
         store.set_window_visible(true, cx);
         store.set_window_active(true, cx);
-        store.set_notify_on_approval(true, cx);
-        store.set_notify_on_turn_complete(true, cx);
+
+        store.patch_preferences(
+            AppPreferencesPatch {
+                notify_on_approval: Some(true),
+                notify_on_turn_complete: Some(true),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
 
         let ws = store
             .add_workspace(
@@ -375,8 +384,15 @@ async fn desktop_notifications_toggle_harness_output_preview_detail(cx: &mut Tes
         })));
         store.set_window_visible(true, cx);
         store.set_window_active(true, cx);
-        store.set_notify_on_approval(true, cx);
-        store.set_notify_on_turn_complete(true, cx);
+
+        store.patch_preferences(
+            AppPreferencesPatch {
+                notify_on_approval: Some(true),
+                notify_on_turn_complete: Some(true),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
 
         let ws = store
             .add_workspace(
@@ -434,7 +450,14 @@ async fn desktop_notifications_toggle_harness_output_preview_detail(cx: &mut Tes
 
     // Disabling notify_show_output_preview hides Harness output and uses generic localized text.
     store.update(visual_cx, |store, cx| {
-        store.set_notify_show_output_preview(false, cx);
+        store.patch_preferences(
+            AppPreferencesPatch {
+                notify_show_output_preview: Some(false),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+
         store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Prompting, cx);
         store.update_chat_phase(&bg_chat.chat_id, ChatPhase::AwaitingPermission, cx);
         store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Ready, cx);
@@ -723,8 +746,15 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
 
     for (limit, expected_ms) in cases {
         store.update(visual_cx, |store, cx| {
-            store.set_frame_rate_limit(limit, cx);
+            store.patch_preferences(
+                AppPreferencesPatch {
+                    frame_rate_limit: Some(limit),
+                    ..AppPreferencesPatch::default()
+                },
+                cx,
+            );
         });
+
         visual_cx.run_until_parked();
         assert_eq!(bridge.desired_stream_coalesce_ms(), expected_ms);
 
@@ -740,8 +770,15 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
 
     // Verify 30 fps pacing coalesces back-to-back streaming patches until the 33ms interval elapses.
     store.update(visual_cx, |store, cx| {
-        store.set_frame_rate_limit(FrameRateLimit::Fps30, cx);
+        store.patch_preferences(
+            AppPreferencesPatch {
+                frame_rate_limit: Some(FrameRateLimit::Fps30),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
     });
+
     overlays.update(visual_cx, |o, cx| {
         o.dismiss_dialogs(cx);
     });

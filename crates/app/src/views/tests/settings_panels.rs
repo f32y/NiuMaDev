@@ -22,8 +22,8 @@ use nmd_storage::mcp::{
     McpManagedLaunch, McpServerConfig, McpServerScope, McpSharedIdleShutdown, McpTransportConfig,
 };
 use nmd_storage::preferences::{
-    DEFAULT_STATUS_BAR_ITEMS, FontAntialiasing, StatusBarItemConfig, StatusBarItemId,
-    ThemePreference,
+    AppPreferencesPatch, DEFAULT_STATUS_BAR_ITEMS, FontAntialiasing, StatusBarItemConfig,
+    StatusBarItemId, ThemePreference,
 };
 use nmd_storage::provider::{ProviderApiConfig, ProviderOptions};
 use nmd_storage::records::{ChatRecord, WorkspaceConfig};
@@ -135,12 +135,18 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
     );
 
     store.update(visual_cx, |store, cx| {
-        store.set_auto_pre_trust_workspaces(false, cx);
-        store.set_merge_provider_skills_in_slash(true, cx);
-        store.set_monitor_external_session_changes(true, cx);
-        store.set_notify_on_turn_complete(true, cx);
-        store.set_notify_on_approval(false, cx);
-        store.set_reduce_motion(true, cx);
+        store.patch_preferences(
+            AppPreferencesPatch {
+                auto_pre_trust_workspaces: Some(false),
+                merge_provider_skills_in_slash: Some(true),
+                monitor_external_session_changes: Some(true),
+                notify_on_turn_complete: Some(true),
+                notify_on_approval: Some(false),
+                reduce_motion: Some(true),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
     });
 
     overlays.update(visual_cx, |overlays, cx| {
@@ -274,8 +280,15 @@ async fn settings_dialog_exit_transition_respects_reduce_motion(cx: &mut TestApp
     );
 
     store.update(visual_cx, |store, cx| {
-        store.set_reduce_motion(true, cx);
+        store.patch_preferences(
+            AppPreferencesPatch {
+                reduce_motion: Some(true),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
     });
+
     overlays.update(visual_cx, |overlays, cx| {
         overlays.open_settings(cx);
     });
@@ -1986,7 +1999,13 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
 
     // 3b. Shared Stdio-to-HTTP, hosted external HTTP, and shared idle shutdown preference persistence.
     let saved_hosted = store.update(visual_cx, |store, cx| {
-        store.set_mcp_shared_idle_shutdown(McpSharedIdleShutdown::TenMinutes, cx);
+        store.patch_preferences(
+            AppPreferencesPatch {
+                mcp_shared_idle_shutdown: Some(McpSharedIdleShutdown::TenMinutes),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
 
         store
             .save_mcp_server(

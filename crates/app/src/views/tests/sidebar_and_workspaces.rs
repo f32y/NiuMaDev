@@ -30,6 +30,7 @@ use nmd_protocol::terminal::{
 use nmd_protocol::trust::WorkspaceTrustPrepareResult;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
 use nmd_storage::Database;
+use nmd_storage::preferences::AppPreferencesPatch;
 use nmd_storage::provider::ProviderOptions;
 use nmd_storage::records::{ChatRecord, WorkspaceConfig};
 use nmd_ui::{CollapsibleMotion, OverlayMotion};
@@ -245,9 +246,17 @@ async fn sidebar_toggle_animates_width_smoothly_and_respects_reduce_motion(
 
     // With reduce_motion enabled, reopening snaps immediately without waiting on frames.
     store.update(visual_cx, |store, cx| {
-        store.set_reduce_motion(true, cx);
+        store.patch_preferences(
+            AppPreferencesPatch {
+                reduce_motion: Some(true),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+
         store.toggle_sidebar(cx);
     });
+
     visual_cx.run_until_parked();
     let reduced_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
     assert_eq!(

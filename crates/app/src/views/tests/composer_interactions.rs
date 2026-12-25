@@ -23,6 +23,7 @@ use nmd_protocol::chat::{
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
 use nmd_storage::mcp::McpServerConfig;
+use nmd_storage::preferences::AppPreferencesPatch;
 use nmd_storage::provider::{PromptCacheTtl, ProviderApiConfig};
 use nmd_storage::records::{ChatRecord, WorkspaceConfig};
 use nmd_ui::EditPaste;
@@ -1667,8 +1668,15 @@ async fn codex_skill_completion_slash_merge_toggle_and_prestart_cache(cx: &mut T
     );
 
     store.update(visual_cx, |store, cx| {
-        store.set_merge_provider_skills_in_slash(true, cx);
+        store.patch_preferences(
+            AppPreferencesPatch {
+                merge_provider_skills_in_slash: Some(true),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
     });
+
     visual_cx.run_until_parked();
 
     assert!(

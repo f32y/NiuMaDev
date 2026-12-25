@@ -18,17 +18,15 @@ use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
 use nmd_protocol::quota::QuotaDisplayMode;
 use nmd_protocol::remote::MobilePushQuietHoursPatch;
 use nmd_protocol::state::{
-    CHAT_FONT_SIZE_DEFAULT, ChatWidthPreference, FrameRateLimit, TRANSCRIPT_FONT_SIZE_DEFAULT,
-    UpdateChannel, normalize_font_family_preference,
+    CHAT_FONT_SIZE_DEFAULT, ChatWidthPreference, TRANSCRIPT_FONT_SIZE_DEFAULT,
+    normalize_font_family_preference,
 };
 use nmd_protocol::theme::ThemeAppearance;
-use nmd_storage::mcp::{
-    McpManagedLaunch, McpServerConfig, McpServerScope, McpSharedIdleShutdown, McpTransportConfig,
-};
+use nmd_storage::mcp::{McpManagedLaunch, McpServerConfig, McpServerScope, McpTransportConfig};
 use nmd_storage::preferences::{
-    AppPreferencesPatch, BusySubmitBehavior, FontAntialiasing, LocalePreference, SendShortcut,
-    StatusBarItemConfig, StatusBarItemId, ThemePreference, clamp_chat_font_size,
-    clamp_transcript_font_size, normalize_status_bar_items,
+    AppPreferencesPatch, FontAntialiasing, LocalePreference, SendShortcut, StatusBarItemConfig,
+    StatusBarItemId, ThemePreference, clamp_chat_font_size, clamp_transcript_font_size,
+    normalize_status_bar_items,
 };
 use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
 use nmd_storage::records::WorkspaceConfig;
@@ -176,26 +174,6 @@ impl AppState {
         );
     }
 
-    pub fn set_auto_check_updates(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                auto_check_updates: Some(enabled),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
-    pub fn set_update_channel(&mut self, channel: UpdateChannel, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                update_channel: Some(channel),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
     pub fn go_back(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(target) = self.nav_history.go_back() else {
             return false;
@@ -293,60 +271,6 @@ impl AppState {
         );
     }
 
-    pub fn set_busy_submit_behavior(
-        &mut self,
-        behavior: BusySubmitBehavior,
-        cx: &mut Context<Self>,
-    ) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                busy_submit_behavior: Some(behavior),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
-    pub fn set_merge_provider_skills_in_slash(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                merge_provider_skills_in_slash: Some(enabled),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
-    pub fn set_notify_on_turn_complete(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                notify_on_turn_complete: Some(enabled),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
-    pub fn set_notify_on_approval(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                notify_on_approval: Some(enabled),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
-    pub fn set_notify_show_output_preview(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                notify_show_output_preview: Some(enabled),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
     pub fn set_notify_mobile_push(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.patch_preferences(
             AppPreferencesPatch {
@@ -371,40 +295,10 @@ impl AppState {
         );
     }
 
-    pub fn set_auto_pre_trust_workspaces(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                auto_pre_trust_workspaces: Some(enabled),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
-    pub fn set_auto_load_external_images(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                auto_load_external_images: Some(enabled),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
     pub fn set_monitor_external_session_changes(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.patch_preferences(
             AppPreferencesPatch {
                 monitor_external_session_changes: Some(enabled),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
-    pub fn set_reduce_motion(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                reduce_motion: Some(enabled),
                 ..AppPreferencesPatch::default()
             },
             cx,
@@ -727,20 +621,6 @@ impl AppState {
         self.notify_changed(StateChange::SETTINGS, cx);
     }
 
-    pub fn set_mcp_shared_idle_shutdown(
-        &mut self,
-        policy: McpSharedIdleShutdown,
-        cx: &mut Context<Self>,
-    ) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                mcp_shared_idle_shutdown: Some(policy),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
     pub fn save_mcp_server(
         &mut self,
         mut server: McpServerConfig,
@@ -904,16 +784,6 @@ impl AppState {
                 Ok(report)
             })?
         })
-    }
-
-    pub fn set_frame_rate_limit(&mut self, limit: FrameRateLimit, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                frame_rate_limit: Some(limit),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
     }
 
     pub fn set_chat_width(&mut self, width: ChatWidthPreference, cx: &mut Context<Self>) {

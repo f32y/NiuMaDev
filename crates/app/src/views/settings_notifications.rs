@@ -16,6 +16,7 @@ use nmd_protocol::remote::{
 };
 use nmd_remote::push_sender::is_quiet_hours_active_now;
 use nmd_remote_core::protocol::RemoteHostStatus;
+use nmd_storage::preferences::AppPreferencesPatch;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Selectable, SettingGroup, SettingRow, TextInputEvent,
     TextInputView, Theme, ToggleSwitch, UiSize, UiTone,
@@ -23,7 +24,7 @@ use nmd_ui::{
 
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
-use super::settings_helpers::pref_toggle_row;
+use super::settings_helpers::SettingsBinder;
 use crate::app_state::AppState;
 
 pub(super) enum NotificationsPanelEvent {
@@ -516,34 +517,42 @@ impl Render for NotificationsSettingsPanel {
             )
         };
 
+        let bind = SettingsBinder::new(&self.store);
+
         let desktop_group = SettingGroup::new()
             .title(tr!(cx, "settings.notify_desktop_group"))
-            .row(pref_toggle_row(
+            .row(bind.toggle(
                 "settings-notify-turn",
                 tr!(cx, "settings.notify_turn_complete"),
                 Some(tr!(cx, "settings.notify_turn_complete_desc")),
                 notify_turn,
                 None,
-                &self.store,
-                AppState::set_notify_on_turn_complete,
+                |enabled| AppPreferencesPatch {
+                    notify_on_turn_complete: Some(enabled),
+                    ..AppPreferencesPatch::default()
+                },
             ))
-            .row(pref_toggle_row(
+            .row(bind.toggle(
                 "settings-notify-approval",
                 tr!(cx, "settings.notify_approval"),
                 Some(tr!(cx, "settings.notify_approval_desc")),
                 notify_approval,
                 None,
-                &self.store,
-                AppState::set_notify_on_approval,
+                |enabled| AppPreferencesPatch {
+                    notify_on_approval: Some(enabled),
+                    ..AppPreferencesPatch::default()
+                },
             ))
-            .row(pref_toggle_row(
+            .row(bind.toggle(
                 "settings-notify-show-output",
                 tr!(cx, "settings.notify_show_output_preview"),
                 Some(tr!(cx, "settings.notify_show_output_preview_desc")),
                 notify_show_output,
                 None,
-                &self.store,
-                AppState::set_notify_show_output_preview,
+                |enabled| AppPreferencesPatch {
+                    notify_show_output_preview: Some(enabled),
+                    ..AppPreferencesPatch::default()
+                },
             ));
 
         let mobile_hint = match &self.remote_status {

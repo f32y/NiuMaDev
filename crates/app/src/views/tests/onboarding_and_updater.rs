@@ -17,6 +17,7 @@ use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderType};
 use nmd_protocol::state::UpdateChannel;
 use nmd_protocol::workspace::WorkspaceType;
+use nmd_storage::preferences::AppPreferencesPatch;
 use nmd_storage::records::WorkspaceConfig;
 #[cfg(not(windows))]
 use nmd_updater::InstallError;
@@ -347,9 +348,16 @@ async fn settings_about_renders_actions_and_persists_update_preferences(cx: &mut
     );
 
     store.update(visual_cx, |store, cx| {
-        store.set_auto_check_updates(false, cx);
-        store.set_update_channel(UpdateChannel::Nightly, cx);
+        store.patch_preferences(
+            AppPreferencesPatch {
+                auto_check_updates: Some(false),
+                update_channel: Some(UpdateChannel::Nightly),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
     });
+
     visual_cx.run_until_parked();
     store
         .read_with(visual_cx, |s, _| s.runtime().clone())

@@ -10,6 +10,7 @@ use nmd_chat_ui::ChatViewEvent;
 use nmd_protocol::terminal::{
     TerminalPreferencesPatch, TerminalProfile, TerminalProfileIcon, TerminalProfileSource,
 };
+use nmd_storage::preferences::AppPreferencesPatch;
 use nmd_storage::records::TerminalPlacement;
 use nmd_terminal::{MockPty, MockPtyController, PtySize, SessionConfig, TerminalSession};
 use nmd_terminal_ui::{TerminalPane, TerminalPaneEvent, create_wake_hook};
@@ -1343,9 +1344,17 @@ async fn terminal_drawer_toggle_animates_with_spring_snaps_on_chat_switch_and_re
 
     // 5. Under reduce_motion, reopening snaps immediately with zero frames.
     store.update(visual_cx, |store, cx| {
-        store.set_reduce_motion(true, cx);
+        store.patch_preferences(
+            AppPreferencesPatch {
+                reduce_motion: Some(true),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+
         let _ = store.toggle_chat_drawer(&chat_a.chat_id, cx);
     });
+
     visual_cx.run_until_parked();
 
     assert_eq!(

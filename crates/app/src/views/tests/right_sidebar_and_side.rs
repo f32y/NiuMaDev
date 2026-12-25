@@ -13,6 +13,7 @@ use nmd_protocol::chat::{
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::state::ChatWidthPreference;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
+use nmd_storage::preferences::AppPreferencesPatch;
 use nmd_storage::records::{ChatRecord, WorkspaceConfig};
 use tempfile::TempDir;
 
@@ -54,7 +55,13 @@ async fn right_sidebar_toggle_btw_side_tabs_hide_reopen_delete_and_zero_sidebar_
 
         // Disable spring animations so redraw-count assertions measure store/layout isolation
         // instead of real-time wall-clock spring frames from Step 1's panel opening.
-        store.set_reduce_motion(true, cx);
+        store.patch_preferences(
+            AppPreferencesPatch {
+                reduce_motion: Some(true),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
 
         (ws, chat)
     });
@@ -505,9 +512,17 @@ async fn right_sidebar_toggle_animates_with_spring_snaps_on_chat_switch_and_resp
 
     // 4. Under reduce_motion, reopening snaps immediately with zero scheduled frames.
     store.update(visual_cx, |store, cx| {
-        store.set_reduce_motion(true, cx);
+        store.patch_preferences(
+            AppPreferencesPatch {
+                reduce_motion: Some(true),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+
         store.toggle_right_panel(&chat_a.chat_id, cx);
     });
+
     visual_cx.run_until_parked();
     let reduced_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
     assert_eq!(
@@ -1836,7 +1851,15 @@ async fn right_panel_wide_ratio_persistence_maximize_restore_left_inset_and_chat
         let chat = store
             .create_chat(Some(ws.id.clone()), None, Some("Wide Chat".to_string()), cx)
             .expect("main_chat");
-        store.set_reduce_motion(true, cx);
+
+        store.patch_preferences(
+            AppPreferencesPatch {
+                reduce_motion: Some(true),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+
         store.set_right_panel_open(&chat.chat_id, true, cx);
 
         chat
@@ -2140,7 +2163,15 @@ async fn right_sidebar_tab_strip_scrolls_horizontally_on_wheel_keeps_pill_width_
         let chat = store
             .create_chat(Some(ws.id.clone()), None, Some("Main Chat".to_string()), cx)
             .expect("main_chat");
-        store.set_reduce_motion(true, cx);
+
+        store.patch_preferences(
+            AppPreferencesPatch {
+                reduce_motion: Some(true),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+
         store.set_right_panel_open(&chat.chat_id, true, cx);
 
         chat

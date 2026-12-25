@@ -19,7 +19,7 @@ use nmd_protocol::provider::{
     DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderType,
 };
 use nmd_storage::mcp::McpServerConfig;
-use nmd_storage::preferences::BusySubmitBehavior;
+use nmd_storage::preferences::{AppPreferencesPatch, BusySubmitBehavior};
 use nmd_storage::provider::PromptCacheTtl;
 use nmd_ui::OverlayMotion;
 use parking_lot::Mutex;
@@ -1394,8 +1394,15 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
     };
 
     store.update(visual_cx, |store, cx| {
-        store.set_busy_submit_behavior(BusySubmitBehavior::Queue, cx);
+        store.patch_preferences(
+            AppPreferencesPatch {
+                busy_submit_behavior: Some(BusySubmitBehavior::Queue),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
     });
+
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("urgent interrupt", window, cx);
         window.focus(&composer.input_focus_handle(cx), cx);
@@ -1404,8 +1411,15 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
     visual_cx.run_until_parked();
     visual_cx.simulate_keystrokes(alt_submit_keystroke);
     visual_cx.run_until_parked();
+
     store.update(visual_cx, |store, cx| {
-        store.set_busy_submit_behavior(BusySubmitBehavior::Steer, cx);
+        store.patch_preferences(
+            AppPreferencesPatch {
+                busy_submit_behavior: Some(BusySubmitBehavior::Steer),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
     });
 
     composer.update_in(visual_cx, |composer, window, cx| {

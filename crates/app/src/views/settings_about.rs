@@ -8,15 +8,16 @@ use gpui::{
 };
 use nmd_i18n::tr;
 use nmd_protocol::state::UpdateChannel;
+use nmd_storage::preferences::AppPreferencesPatch;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, Icon, IconName, ProgressBar, SegmentOption,
-    SegmentedControl, SettingGroup, SettingRow, ToggleSwitch, UiSize, UiTone,
+    ActiveTheme, Badge, Button, Disableable, Icon, IconName, ProgressBar, SettingGroup, SettingRow,
+    UiSize, UiTone,
 };
 use nmd_updater::UpdateDownloadProgress;
 
 use super::ShellOverlayState;
 use super::onboarding_dialog::OnboardingMode;
-use super::settings_helpers::format_compact_byte_size;
+use super::settings_helpers::{SettingsBinder, format_compact_byte_size};
 use crate::APP_ICON_ASSET_PATH;
 use crate::app_identity::{GITHUB_RELEASES_URL, GITHUB_THIRD_PARTY_LICENSES_URL};
 use crate::app_state::AppState;
@@ -220,34 +221,7 @@ impl AboutSettingsPanel {
             )
         };
 
-        let store_auto = self.store.clone();
-        let store_channel = self.store.clone();
-
-        let channel_index = match channel {
-            UpdateChannel::Stable => 0,
-            UpdateChannel::Nightly => 1,
-        };
-
-        let channel_control = SegmentedControl::new(
-            "settings-update-channel",
-            vec![
-                SegmentOption::text(tr!(cx, "updates.channel_stable")),
-                SegmentOption::text(tr!(cx, "updates.channel_nightly")),
-            ],
-            channel_index,
-        )
-        .compact(true)
-        .on_select(move |index, _window, cx| {
-            let next_channel = if *index == 1 {
-                UpdateChannel::Nightly
-            } else {
-                UpdateChannel::Stable
-            };
-
-            store_channel.update(cx, |store, cx| {
-                store.set_update_channel(next_channel, cx);
-            });
-        });
+        let bind = SettingsBinder::new(&self.store);
 
         let (status_badge_label, status_badge_tone) =
             status_badge_parts(&update_state, waiting_for_idle, cx);
@@ -278,27 +252,33 @@ impl AboutSettingsPanel {
                 .row(SettingRow::new(tr!(cx, "about.version")).control(
                     Badge::new(update_state.current_version.clone()).tone(UiTone::Neutral),
                 ))
-                .row(
-                    SettingRow::new(tr!(cx, "updates.auto_check")).control(
-                        div()
-                            .debug_selector(|| "about-auto-check-toggle".to_string())
-                            .child(
-                                ToggleSwitch::new("settings-auto-check-updates", auto_check)
-                                    .on_toggle(move |next, _window, cx| {
-                                        store_auto.update(cx, |store, cx| {
-                                            store.set_auto_check_updates(*next, cx);
-                                        });
-                                    }),
-                            ),
-                    ),
-                )
-                .row(
-                    SettingRow::new(tr!(cx, "updates.channel")).control(
-                        div()
-                            .debug_selector(|| "about-update-channel".to_string())
-                            .child(channel_control),
-                    ),
-                )
+                .row(bind.toggle(
+                    "settings-auto-check-updates",
+                    tr!(cx, "updates.auto_check"),
+                    None,
+                    auto_check,
+                    Some("about-auto-check-toggle"),
+                    |enabled| AppPreferencesPatch {
+                        auto_check_updates: Some(enabled),
+                        ..AppPreferencesPatch::default()
+                    },
+                ))
+                .row(bind.segmented(
+                    "settings-update-channel",
+                    tr!(cx, "updates.channel"),
+                    None,
+                    &[
+                        (UpdateChannel::Stable, tr!(cx, "updates.channel_stable")),
+                        (UpdateChannel::Nightly, tr!(cx, "updates.channel_nightly")),
+                    ],
+                    channel,
+                    Some("about-update-channel"),
+                    true,
+                    |next| AppPreferencesPatch {
+                        update_channel: Some(next),
+                        ..AppPreferencesPatch::default()
+                    },
+                ))
                 .row(
                     SettingRow::new(tr!(cx, "updates.status_row"))
                         .description(status_description)

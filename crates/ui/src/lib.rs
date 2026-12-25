@@ -32,6 +32,7 @@ pub use crate::font_select::{
     FontChoice, FontSelect, FontSelectEvent, FontSelectPreset, SystemFontCatalogStore,
     ensure_system_fonts_loaded, set_system_font_catalog, system_font_catalog_snapshot,
 };
+pub use crate::form_field::{FormField, InlineImportDrawer, SecretInputField};
 pub use crate::hover_action_bar::{ACTION_FADE_SPRING, HoverActionBar, HoverActionItem};
 pub use crate::hover_popover::{
     HoverPopoverController, HoverPopoverMount, hover_popover_card, wrap_hover_popover,
@@ -120,6 +121,7 @@ mod file_icon;
 mod find_bar;
 mod floating_scroll_pill;
 mod font_select;
+mod form_field;
 mod hover_action_bar;
 mod hover_popover;
 mod icon;

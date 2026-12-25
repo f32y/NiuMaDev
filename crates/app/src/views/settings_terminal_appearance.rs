@@ -25,9 +25,10 @@ use nmd_terminal_ui::terminal_theme::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Button, FontChoice, FontSelect, FontSelectEvent, FontSelectPreset,
-    IconButton, IconName, OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select,
-    SelectAlign, SelectOption, SettingGroup, SettingRow, TextAreaView, TextInputView, Theme,
-    ToastTone, UiSize, UiTone, ValueStepper, dismiss_active_select, parse_css_color,
+    IconButton, IconName, InlineImportDrawer, OVERLAY_PRIORITY_DIALOG, SegmentOption,
+    SegmentedControl, Select, SelectAlign, SelectOption, SettingGroup, SettingRow, TextAreaView,
+    TextInputView, Theme, ToastTone, UiSize, UiTone, ValueStepper, dismiss_active_select,
+    parse_css_color,
 };
 use uuid::Uuid;
 
@@ -1260,33 +1261,10 @@ impl TerminalAppearanceSection {
             );
 
         if self.import_open {
-            let mut import_box = div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .p(px(12.0))
-                .rounded(px(10.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_frame)
-                .child(self.import_input.clone());
-
-            if let Some(err) = &self.import_error {
-                import_box = import_box.child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme.danger)
-                        .child(err.clone()),
-                );
-            }
-
-            import_box = import_box.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
+            body = body.child(
+                InlineImportDrawer::new(self.import_input.clone())
+                    .error(self.import_error.clone())
+                    .leading_action(
                         Button::new(
                             "terminal-scheme-import-file",
                             tr!(cx, "terminal_appearance.import_file"),
@@ -1298,44 +1276,25 @@ impl TerminalAppearanceSection {
                             this.pick_import_file(cx);
                         })),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                Button::new(
-                                    "terminal-scheme-import-cancel",
-                                    tr!(cx, "common.cancel"),
-                                )
-                                .size(UiSize::Xs)
-                                .ghost()
-                                .on_click(cx.listener(
-                                    |this, _ev, _window, cx| {
-                                        this.import_open = false;
-                                        this.import_error = None;
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                Button::new(
-                                    "terminal-scheme-import-apply",
-                                    tr!(cx, "terminal_appearance.import_apply"),
-                                )
-                                .size(UiSize::Xs)
-                                .primary()
-                                .on_click(cx.listener(
-                                    |this, _ev, _window, cx| {
-                                        let text = this.import_input.read(cx).text().to_string();
-                                        this.apply_import_text(text, None, cx);
-                                    },
-                                )),
-                            ),
+                    .cancel_button(
+                        "terminal-scheme-import-cancel",
+                        tr!(cx, "common.cancel"),
+                        cx.listener(|this, _ev, _window, cx| {
+                            this.import_open = false;
+                            this.import_error = None;
+                            cx.notify();
+                        }),
+                    )
+                    .submit_button(
+                        "terminal-scheme-import-apply",
+                        tr!(cx, "terminal_appearance.import_apply"),
+                        false,
+                        cx.listener(|this, _ev, _window, cx| {
+                            let text = this.import_input.read(cx).text().to_string();
+                            this.apply_import_text(text, None, cx);
+                        }),
                     ),
             );
-
-            body = body.child(import_box);
         }
 
         if let Some(editor) = &self.editor {

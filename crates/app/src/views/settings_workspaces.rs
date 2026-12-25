@@ -9,6 +9,7 @@ use gpui::{
 use nmd_base::id::{ProviderId, WorkspaceId};
 use nmd_i18n::tr;
 use nmd_protocol::trust::WorkspaceTrustPolicy;
+use nmd_storage::preferences::AppPreferencesPatch;
 use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Divider, Icon, IconButton, IconName, MasterDetailLayout, RailItem,
@@ -19,8 +20,8 @@ use nmd_ui::{
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
-    OverlayToastExt, enum_segmented_control, observe_settings_section, pick_single_path,
-    pref_toggle_row, rounded_text_input, value_select,
+    OverlayToastExt, SettingsBinder, enum_segmented_control, observe_settings_section,
+    pick_single_path, rounded_text_input, value_select,
 };
 use crate::app_state::AppState;
 
@@ -834,14 +835,18 @@ impl WorkspacesSettingsPanel {
                     ),
             );
 
-        let global_trust = SettingGroup::new().row(pref_toggle_row(
+        let bind = SettingsBinder::new(&self.store);
+
+        let global_trust = SettingGroup::new().row(bind.toggle(
             "settings-ws-auto-pre-trust",
             tr!(cx, "settings.auto_pre_trust"),
             Some(tr!(cx, "settings.auto_pre_trust_desc")),
             auto_pre_trust,
             None,
-            &self.store,
-            AppState::set_auto_pre_trust_workspaces,
+            |enabled| AppPreferencesPatch {
+                auto_pre_trust_workspaces: Some(enabled),
+                ..AppPreferencesPatch::default()
+            },
         ));
 
         let mut col = div()

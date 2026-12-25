@@ -12,8 +12,8 @@ use nmd_protocol::provider::{ProviderApiProtocol, ProviderStatus};
 use nmd_storage::provider::{PromptCacheTtl, ProviderOptions};
 use nmd_ui::{
     ActiveTheme, Badge, Button, ConfirmDialog, Disableable, Divider, Icon, IconButton, IconName,
-    RailItem, RailSectionLabel, SegmentOption, SegmentedControl, SelectOption, SettingGroup,
-    SettingRow, StatusDot, ToastTone, ToggleSwitch, UiSize, UiTone,
+    RailItem, RailSectionLabel, SecretInputField, SegmentOption, SegmentedControl, SelectOption,
+    SettingGroup, SettingRow, StatusDot, ToastTone, ToggleSwitch, UiSize, UiTone,
 };
 
 use super::env_editor::EnvEditorTarget;
@@ -535,27 +535,14 @@ impl ProvidersSettingsPanel {
         let api_key_redacted = draft.api_key_redacted;
         let api_key_revealed = draft.api_key_revealed;
 
-        let mut api_key_row = div().flex().items_center().gap(px(6.0)).w_full().child(
-            div()
-                .debug_selector(|| "provider-api-key".to_string())
-                .flex_1()
-                .min_w_0()
-                .child(draft.api_key_input.clone()),
-        );
+        let mut api_key_row =
+            SecretInputField::new(draft.api_key_input.clone()).debug_selector("provider-api-key");
 
         if api_key_has_typed {
-            api_key_row = api_key_row.child(
-                IconButton::new(
-                    "provider-api-key-reveal",
-                    if api_key_revealed {
-                        IconName::EyeOff
-                    } else {
-                        IconName::Eye
-                    },
-                )
-                .size(UiSize::Sm)
-                .ghost()
-                .on_click(cx.listener(|this, _event, _window, cx| {
+            api_key_row = api_key_row.reveal_toggle(
+                "provider-api-key-reveal",
+                api_key_revealed,
+                cx.listener(|this, _event, _window, cx| {
                     if let Some(draft) = &mut this.provider_draft {
                         draft.api_key_revealed = !draft.api_key_revealed;
                         let masked = !draft.api_key_revealed;
@@ -565,19 +552,15 @@ impl ProvidersSettingsPanel {
                         });
                         cx.notify();
                     }
-                })),
+                }),
             );
         }
 
         if api_key_redacted {
-            api_key_row = api_key_row.child(
-                Button::new(
-                    "provider-api-key-clear",
-                    tr!(cx, "providers_page.clear_api_key"),
-                )
-                .size(UiSize::Sm)
-                .secondary()
-                .on_click(cx.listener(|this, _event, _window, cx| {
+            api_key_row = api_key_row.clear_action(
+                "provider-api-key-clear",
+                tr!(cx, "providers_page.clear_api_key"),
+                cx.listener(|this, _event, _window, cx| {
                     if let Some(draft) = &mut this.provider_draft {
                         draft.sync_api_key_redaction(false, true, cx);
                         draft.text_dirty = true;
@@ -585,7 +568,7 @@ impl ProvidersSettingsPanel {
                     }
 
                     this.flush_pending_saves(cx);
-                })),
+                }),
             );
         }
 
