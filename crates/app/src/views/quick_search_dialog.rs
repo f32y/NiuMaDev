@@ -94,7 +94,10 @@ impl QuickSearchDialog {
 
         let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
             this.sync_input_placeholder(cx);
-            cx.notify();
+
+            if this.was_open {
+                cx.notify();
+            }
         });
 
         let input_sub =
@@ -161,7 +164,11 @@ impl QuickSearchDialog {
             }
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
+        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
+            if this.was_open {
+                cx.notify();
+            }
+        });
 
         Self {
             store,

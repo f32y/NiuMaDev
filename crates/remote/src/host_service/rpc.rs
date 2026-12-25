@@ -22,7 +22,7 @@ use nmd_remote_core::protocol::{
     UrlElicitationAction,
 };
 use nmd_storage::provider::ProviderConfig;
-use nmd_storage::records::{ChatRecord, RemoteDevicePushUpdate};
+use nmd_storage::records::{ChatRecord, RemoteDevicePushUpdate, TranscriptSliceFilter};
 use nmd_storage::utils::sha256_hex;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
@@ -315,15 +315,15 @@ impl RemoteHostService {
                 Ok(json!({ "ok": true }))
             }
             RemoteCommand::ChatArchive { chat_id } => {
+                // `ChatRuntime::archive_chat` already emits `HostEvent::ChatSummaryChanged`.
                 rt.archive_chat(&chat_id).await;
-                self.broadcast_chat_summary(&chat_id).await;
                 ok_json()
             }
             RemoteCommand::ChatUnarchive { chat_id } => {
+                // `ChatRuntime::set_chat_lifecycle` already emits `HostEvent::ChatSummaryChanged`.
                 rt.set_chat_lifecycle(&chat_id, ChatLifecycle::Open)
                     .await
                     .map_err(chat_err)?;
-                self.broadcast_chat_summary(&chat_id).await;
                 ok_json()
             }
             RemoteCommand::ChatDelete { chat_id } => {
@@ -345,11 +345,48 @@ impl RemoteHostService {
                     .await
                     .unwrap_or_default();
 
+                // Resolve 1-based turn boundaries in SQLite instead of using turn index as seq.
+                let max_seq_inclusive = match target_turn {
+                    Some(turn) => {
+                        let chat_id_read = chat_id.clone();
+
+                        let (total_items, slice) = rt
+                            .db()
+                            .read(move |db| {
+                                let total = db.get_transcript_tail(&chat_id_read, 1)?.total_items;
+
+                                let slice = db.get_transcript_slice(
+                                    &chat_id_read,
+                                    &TranscriptSliceFilter {
+                                        max_turn: Some(turn),
+                                        through_item_id: None,
+                                    },
+                                )?;
+
+                                Ok((total, slice))
+                            })
+                            .await
+                            .map_err(|err| {
+                                RemoteError::new(RemoteErrorCode::Internal, err.to_string())
+                            })?;
+
+                        if slice.items.is_empty() && total_items > 0 {
+                            return Err(RemoteError::new(
+                                RemoteErrorCode::NotFound,
+                                format!("Turn {turn} not found in source chat"),
+                            ));
+                        }
+
+                        usize::try_from(slice.max_seq).ok()
+                    }
+                    None => None,
+                };
+
                 let forked = rt
                     .fork_chat(ForkChatRequest {
                         source_chat_id: chat_id,
                         provider,
-                        max_seq_inclusive: target_turn.map(|t| t as usize),
+                        max_seq_inclusive,
                         mcp_servers,
                         allow_html_file_read: true,
                     })
@@ -920,6 +957,18 @@ impl RemoteHostService {
         &self,
         record: &ChatRecord,
     ) -> Result<ProviderConfig, RemoteError> {
+        if let Some(provider_id) = record.provider_id.clone()
+            && let Some(provider) = self
+                .inner
+                .runtime
+                .db()
+                .read(move |db| db.get_provider_redacted(&provider_id))
+                .await
+                .map_err(|err| RemoteError::new(RemoteErrorCode::Internal, err.to_string()))?
+        {
+            return Ok(provider);
+        }
+
         let providers = self
             .inner
             .runtime
@@ -927,14 +976,10 @@ impl RemoteHostService {
             .await
             .map_err(chat_err)?;
 
-        let matched = record
-            .provider_id
-            .as_ref()
-            .and_then(|id| providers.iter().find(|p| &p.id == id))
-            .or_else(|| providers.iter().find(|p| p.ty() == record.provider_type))
-            .cloned();
-
-        matched.ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Provider not found"))
+        providers
+            .into_iter()
+            .find(|p| p.ty() == record.provider_type)
+            .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Provider not found"))
     }
 }
 

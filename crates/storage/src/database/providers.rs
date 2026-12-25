@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use nmd_base::id::ProviderId;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderType};
@@ -202,11 +202,31 @@ impl DbRead<'_> {
         ))
     }
 
+    pub fn get_provider_redacted(
+        &self,
+        provider_id: &ProviderId,
+    ) -> Result<Option<ProviderConfig>, StorageError> {
+        let Some(mut provider) = self.get_provider(provider_id)? else {
+            return Ok(None);
+        };
+
+        let secrets = self.list_provider_secrets(&provider.id)?;
+        provider.env = redact_env_vars_for_client(&provider.env, &secrets);
+        let redacted_api = redact_custom_api_for_client(provider.options.custom_api(), &secrets);
+        provider.options.set_custom_api(redacted_api);
+
+        Ok(Some(provider))
+    }
+
     pub fn list_providers_redacted(&self) -> Result<Vec<ProviderConfig>, StorageError> {
         let mut providers = self.list_providers()?;
+        let mut secrets_by_provider = self.list_all_provider_secrets()?;
+        let empty = BTreeMap::new();
 
         for provider in &mut providers {
-            let secrets = self.list_provider_secrets(&provider.id)?;
+            let secrets = secrets_by_provider
+                .remove(&provider.id)
+                .unwrap_or_else(|| empty.clone());
             provider.env = redact_env_vars_for_client(&provider.env, &secrets);
             let redacted_api =
                 redact_custom_api_for_client(provider.options.custom_api(), &secrets);
@@ -268,6 +288,28 @@ impl DbRead<'_> {
             let env_name: String = row.get(0)?;
             let ciphertext: Vec<u8> = row.get(1)?;
             secrets.insert(env_name, ciphertext);
+        }
+
+        Ok(secrets)
+    }
+
+    pub(crate) fn list_all_provider_secrets(
+        &self,
+    ) -> Result<HashMap<ProviderId, BTreeMap<String, Vec<u8>>>, StorageError> {
+        let mut statement = self
+            .raw()
+            .prepare_cached("SELECT provider_id, env_name, ciphertext FROM provider_secrets")?;
+        let mut rows = statement.query([])?;
+        let mut secrets: HashMap<ProviderId, BTreeMap<String, Vec<u8>>> = HashMap::new();
+
+        while let Some(row) = rows.next()? {
+            let provider_id: String = row.get(0)?;
+            let env_name: String = row.get(1)?;
+            let ciphertext: Vec<u8> = row.get(2)?;
+            secrets
+                .entry(ProviderId::from(provider_id))
+                .or_default()
+                .insert(env_name, ciphertext);
         }
 
         Ok(secrets)

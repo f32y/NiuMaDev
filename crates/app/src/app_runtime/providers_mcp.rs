@@ -277,13 +277,11 @@ impl AppRuntime {
             if let Ok(all) = db.read().list_providers_redacted() {
                 chat_runtime.sync_quota_providers(all);
             }
+            // Emit after SQLite commits so remote subscribers observe the deleted state.
+            chat_runtime.host_events().emit(HostEvent::ProvidersChanged);
             Ok(())
         });
 
-        self.inner
-            .chat_runtime
-            .host_events()
-            .emit(HostEvent::ProvidersChanged);
         self.invalidate_provider_pools_async(Some(provider_id.clone()), cx);
     }
 
@@ -326,16 +324,15 @@ impl AppRuntime {
                 chat_runtime.sync_quota_providers(all);
             }
 
+            // Emit after SQLite commits so subscribers never observe pre-reset secrets.
+            chat_runtime.host_events().emit(HostEvent::ProvidersChanged);
+
             Ok(())
         });
 
         self.inner
             .chat_runtime
             .sync_provider_mcp_auto_allow(&template);
-        self.inner
-            .chat_runtime
-            .host_events()
-            .emit(HostEvent::ProvidersChanged);
         self.invalidate_provider_pools_async(Some(provider_id.clone()), cx);
 
         Ok(template)

@@ -524,12 +524,18 @@ impl AppRuntime {
             gpui_tokio::Tokio::handle(cx).spawn(async move {
                 runtime.close_chat(&target).await;
             });
+            return;
         }
 
         let chat_id_write = chat_id.clone();
         let now = now_ms();
+        let host_events = self.inner.chat_runtime.host_events().clone();
+
         self.inner.db.write_detached(move |db| {
             let _ = db.close_chat_tab(&chat_id_write, now)?;
+            host_events.emit(HostEvent::ChatSummaryChanged {
+                chat_id: chat_id_write,
+            });
             Ok(())
         });
     }
@@ -551,12 +557,18 @@ impl AppRuntime {
             gpui_tokio::Tokio::handle(cx).spawn(async move {
                 runtime.archive_chat(&target).await;
             });
+            return;
         }
 
         let chat_id_write = chat_id.clone();
         let now = now_ms();
+        let host_events = self.inner.chat_runtime.host_events().clone();
+
         self.inner.db.write_detached(move |db| {
             let _ = db.archive_chat(&chat_id_write, now)?;
+            host_events.emit(HostEvent::ChatSummaryChanged {
+                chat_id: chat_id_write,
+            });
             Ok(())
         });
     }

@@ -499,6 +499,14 @@ impl AppRuntime {
 
     /// Opens persistent SQLite, blob, and HTML render storage inside `data_dir`.
     pub fn open_at(data_dir: PathBuf) -> Result<Self> {
+        Self::open_at_with_factory(data_dir, None)
+    }
+
+    /// Opens persistent storage inside `data_dir` with an optional custom `AgentClientFactory`.
+    pub fn open_at_with_factory(
+        data_dir: PathBuf,
+        client_factory: Option<Arc<dyn AgentClientFactory>>,
+    ) -> Result<Self> {
         fs::create_dir_all(&data_dir)
             .with_context(|| format!("failed to create data directory {}", data_dir.display()))?;
         let db_path = data_dir.join(DATABASE_FILE_NAME);
@@ -539,7 +547,7 @@ impl AppRuntime {
             html_renders,
             themes,
             cipher,
-            None,
+            client_factory,
         )
     }
 
@@ -978,13 +986,10 @@ impl AppRuntime {
             .await?)
     }
 
-    /// Queries local Chat Recap statistics off-thread on the WAL read-only pool.
+    /// Queries local Chat Recap statistics off-thread, releasing the WAL reader pool before
+    /// aggregating rows in memory.
     pub async fn query_chat_recap(&self, query: ChatRecapQuery) -> Result<ChatRecapSnapshot> {
-        Ok(self
-            .inner
-            .db
-            .read(move |db| db.query_chat_recap(&query))
-            .await?)
+        Ok(self.inner.db.query_chat_recap(query).await?)
     }
 
     /// Starts the one-time background incremental Chat Recap stats backfill for pre-v14 databases.
@@ -1481,9 +1486,14 @@ impl AppRuntime {
 
     pub fn upsert_workspace(&self, workspace: &WorkspaceConfig) {
         let workspace_write = workspace.clone();
-        self.inner
-            .db
-            .write_detached(move |db| db.upsert_workspace(&workspace_write, None));
+        let host_events = self.inner.chat_runtime.host_events().clone();
+
+        self.inner.db.write_detached(move |db| {
+            db.upsert_workspace(&workspace_write, None)?;
+            host_events.emit(HostEvent::WorkspacesChanged);
+            Ok(())
+        });
+
         self.inner
             .chat_runtime
             .file_index()
@@ -1537,16 +1547,17 @@ impl AppRuntime {
             .collect();
         self.teardown_workspace_runtime(workspace_id, teardown_targets, cx);
         let workspace_id = workspace_id.clone();
+        let host_events = self.inner.chat_runtime.host_events().clone();
+
         self.inner.db.write_detached(move |db| {
             let _ = db.delete_workspace(&workspace_id)?;
+            host_events.emit(HostEvent::WorkspacesChanged);
+
+            for chat_id in chat_ids {
+                host_events.emit(HostEvent::ChatDeleted { chat_id });
+            }
             Ok(())
         });
-        let host_events = self.inner.chat_runtime.host_events();
-        host_events.emit(HostEvent::WorkspacesChanged);
-
-        for chat_id in chat_ids {
-            host_events.emit(HostEvent::ChatDeleted { chat_id });
-        }
     }
 
     pub fn remove_workspace_keep_data(
@@ -1559,14 +1570,13 @@ impl AppRuntime {
         // Checkpoint persisted live chats to SQLite before tearing down processes.
         self.teardown_workspace_runtime(workspace_id, chats, cx);
         let workspace_id = workspace_id.clone();
+        let host_events = self.inner.chat_runtime.host_events().clone();
+
         self.inner.db.write_detached(move |db| {
             let _ = db.remove_workspace_keep_data(&workspace_id, removed_at_ms)?;
+            host_events.emit(HostEvent::WorkspacesChanged);
             Ok(())
         });
-        self.inner
-            .chat_runtime
-            .host_events()
-            .emit(HostEvent::WorkspacesChanged);
     }
 
     pub async fn restore_workspace_and_hydrate(

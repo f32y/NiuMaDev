@@ -66,7 +66,8 @@ impl ResumeSessionDialog {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (search_input, locale_sub) = new_search_input_with_locale("resume.placeholder", cx);
+        let (search_input, locale_sub) =
+            new_search_input_with_locale("resume.placeholder", |this: &Self| this.was_open, cx);
 
         let input_sub =
             cx.subscribe(
@@ -137,7 +138,11 @@ impl ResumeSessionDialog {
             }
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
+        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
+            if this.was_open {
+                cx.notify();
+            }
+        });
 
         Self {
             store,

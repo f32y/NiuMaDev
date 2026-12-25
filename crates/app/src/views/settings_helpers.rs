@@ -624,9 +624,11 @@ pub(super) fn wrap_selection_index(current: usize, count: usize, delta: isize) -
 }
 
 /// Creates a search `TextInputView` paired with a `UiLocale` subscription that refreshes its
-/// translated placeholder whenever the active locale changes.
+/// translated placeholder whenever the active locale changes, skipping parent redraws while
+/// `is_visible` returns `false`.
 pub(super) fn new_search_input_with_locale<V: 'static>(
     placeholder_key: &'static str,
+    is_visible: fn(&V) -> bool,
     cx: &mut Context<V>,
 ) -> (Entity<TextInputView>, Subscription) {
     let search_input = cx.new(|cx| {
@@ -636,10 +638,13 @@ pub(super) fn new_search_input_with_locale<V: 'static>(
     });
     let input_for_locale = search_input.clone();
 
-    let locale_sub = cx.observe_global::<UiLocale>(move |_this, cx| {
+    let locale_sub = cx.observe_global::<UiLocale>(move |this, cx| {
         let placeholder = translate_in_app(cx, placeholder_key);
         input_for_locale.update(cx, |input, cx| input.set_placeholder(placeholder, cx));
-        cx.notify();
+
+        if is_visible(this) {
+            cx.notify();
+        }
     });
 
     (search_input, locale_sub)

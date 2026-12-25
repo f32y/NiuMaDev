@@ -96,7 +96,13 @@ impl SidebarTokenUsageButton {
         });
 
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+
+        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
+            // The compact trigger label is locale-independent, so skip redraws when closed.
+            if this.popover_presence.is_mounted() {
+                cx.notify();
+            }
+        });
 
         Self {
             store,

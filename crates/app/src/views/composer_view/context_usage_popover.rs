@@ -100,8 +100,18 @@ pub(crate) struct ContextUsagePopover {
 
 impl ContextUsagePopover {
     pub(super) fn new(cx: &mut Context<Self>) -> Self {
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
+            if is_context_usage_visible(this.usage) || this.popover_presence.is_mounted() {
+                cx.notify();
+            }
+        });
+
+        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
+            // The ring trigger renders no localized text, so only redraw while the popover is mounted.
+            if this.popover_presence.is_mounted() {
+                cx.notify();
+            }
+        });
 
         Self {
             usage: None,

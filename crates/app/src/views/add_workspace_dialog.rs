@@ -50,7 +50,11 @@ impl AddWorkspaceDialog {
             )
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
+        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
+            if this.open {
+                cx.notify();
+            }
+        });
 
         let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
             let path_ph = tr!(cx, "workspace.path_placeholder");
@@ -59,7 +63,10 @@ impl AddWorkspaceDialog {
                 .update(cx, |i, cx| i.set_placeholder(path_ph, cx));
             this.name_input
                 .update(cx, |i, cx| i.set_placeholder(name_ph, cx));
-            cx.notify();
+
+            if this.open {
+                cx.notify();
+            }
         });
 
         Self {
