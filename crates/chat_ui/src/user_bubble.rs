@@ -2,6 +2,7 @@
 //! and a bottom copy/rewind action bar.
 
 use std::cell::RefCell;
+use std::cmp::Reverse;
 use std::f32::consts::PI;
 use std::panic::Location;
 use std::rc::Rc;
@@ -13,8 +14,8 @@ use gpui::{
     Font, FontWeight, GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement,
     LayoutId, MouseButton, ObjectFit, ParentElement, Pixels, SharedString, SpringState, Stateful,
     StatefulInteractiveElement, Style, Styled, StyledImage, StyledText, TextRun, TextStyle,
-    Transformation, Window, div, fill, img, linear_color_stop, linear_gradient, point, px, radians,
-    relative, size, svg,
+    Transformation, Window, WrappedLine, div, fill, img, linear_color_stop, linear_gradient, point,
+    px, radians, relative, size, svg,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::FileReferenceType;
@@ -44,8 +45,7 @@ const USER_TOGGLE_FONT_SIZE_PX: f32 = 12.0;
 const USER_TOGGLE_ICON_SIZE_PX: f32 = 12.0;
 const USER_TOGGLE_ICON_GAP_PX: f32 = 4.0;
 const USER_TOGGLE_HORIZONTAL_PADDING_PX: f32 = 16.0;
-const HIDDEN_WIDTH_DIRECT_SCAN_BYTES: usize = 4096;
-const HIDDEN_WIDTH_PROBE_BUDGET: usize = 64;
+const HIDDEN_WIDTH_PROBE_BUDGET: usize = 32;
 const HIDDEN_WIDTH_MAX_SCAN_BYTES: usize = 256 * 1024;
 
 const USER_SINGLE_IMAGE_MAX_WIDTH: f32 = 320.0;
@@ -87,10 +87,6 @@ pub struct UserBubbleRenderContext<'a> {
 
 /// Renders a right-aligned user message (`max_w 75%`) with standalone image media or collage
 /// above an optional text/reference bubble (`20px` radius) and a bottom hover action bar.
-///
-/// Image-only user messages omit the text bubble shell; mixed messages stack the media block
-/// directly above the bubble. The bottom action row fades smoothly according to `show_actions`
-/// without shifting layout height.
 pub fn render_user_bubble(
     row: &UserRow,
     ctx: &UserBubbleRenderContext<'_>,
@@ -123,15 +119,15 @@ pub fn render_user_bubble(
             .map(ImageGalleryItem::from_blob_ref)
             .collect();
 
-        column = column.child(render_user_media_block(
-            row.key.as_ref(),
-            &gallery,
-            has_text_or_refs,
+        let mut media_ctx = UserMediaCtx {
+            row_key: row.key.as_ref(),
+            gallery: &gallery,
             pending_images,
-            ctx.on_open_image.as_ref(),
-            ctx.on_image_context_menu.as_ref(),
+            on_open_image: ctx.on_open_image.as_ref(),
+            on_context_menu: ctx.on_image_context_menu.as_ref(),
             cx,
-        ));
+        };
+        column = column.child(media_ctx.render_block(has_text_or_refs));
     }
 
     if has_text_or_refs || !has_images {
@@ -174,17 +170,14 @@ pub fn render_user_bubble(
                 )
             });
 
-            let expand_label = tr!(cx, "chat.show_more");
-            let collapse_label = tr!(cx, "chat.collapse_content");
-
             let text_el = CollapsibleUserTextElement {
                 row_key: row_key.clone(),
                 text: row.text.clone(),
                 is_expanded: ctx.is_expanded,
                 animate_transitions: ctx.animate_transitions,
                 frame_interval: ctx.frame_interval,
-                expand_label,
-                collapse_label,
+                expand_label: tr!(cx, "chat.show_more"),
+                collapse_label: tr!(cx, "chat.collapse_content"),
                 toggle_style: ToggleButtonStyle {
                     ui_font_family: theme.ui_font_family.clone(),
                     surface_bg: surface,
@@ -238,24 +231,20 @@ pub fn render_user_bubble(
     let has_rewind = ctx.on_rewind.is_some();
     let created_at_ms = row.created_at_ms;
     let now_ms = ctx.now_ms;
-    let has_timestamp = created_at_ms > 0;
-    let show_actions = ctx.show_actions;
-    let on_copy = ctx.on_copy.clone();
-    let on_rewind = ctx.on_rewind.clone();
     let turn = row.turn;
 
-    if has_copy || has_rewind || has_timestamp {
+    if has_copy || has_rewind || created_at_ms > 0 {
         if let Some(on_hover) = ctx.on_hover.clone() {
-            column = column.on_hover(move |hovered, window, cx| {
-                on_hover(*hovered, window, cx);
-            });
+            column = column.on_hover(move |hovered, window, cx| on_hover(*hovered, window, cx));
         }
 
         let copy_tooltip = tr!(cx, "chat.copy");
         let rewind_tooltip = tr!(cx, "chat.rewind");
         let row_key_lazy = row_key.clone();
+        let on_copy = ctx.on_copy.clone();
+        let on_rewind = ctx.on_rewind.clone();
 
-        let action_bar = HoverActionBar::new(format!("{row_key}-action-fade"), show_actions)
+        let action_bar = HoverActionBar::new(format!("{row_key}-action-fade"), ctx.show_actions)
             .height(px(22.0))
             .align_end()
             .pr(px(6.0))
@@ -275,9 +264,7 @@ pub fn render_user_bubble(
                             rewind_tooltip.clone(),
                         )
                         .with_debug_selector(format!("user-rewind:turn-{turn}"))
-                        .with_on_click(move |_event, window, cx| {
-                            handler(turn, window, cx);
-                        }),
+                        .with_on_click(move |_event, window, cx| handler(turn, window, cx)),
                     );
                 }
 
@@ -313,368 +300,257 @@ pub fn render_user_bubble(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_user_media_block(
-    row_key: &str,
-    gallery: &Rc<[ImageGalleryItem]>,
-    has_bubble_below: bool,
-    pending_images: &mut Vec<ImageDecodeRequest>,
-    on_open_image: Option<&ImageOpenHandler>,
-    on_context_menu: Option<&ImageContextMenuHandler>,
-    cx: &App,
-) -> AnyElement {
-    let theme = cx.theme();
-    let border_hover = theme.border_strong;
-    let media_debug_key = SharedString::from(format!("user-media:{row_key}"));
-
-    let mut frame = div()
-        .debug_selector(move || media_debug_key.to_string())
-        .max_w_full()
-        .rounded(px(USER_MEDIA_RADIUS))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .overflow_hidden()
-        .shadow(theme.shadow_glass.clone())
-        .hover(move |s| s.border_color(border_hover));
-
-    if has_bubble_below {
-        frame = frame.rounded_br(px(6.0));
-    }
-
-    match gallery.len() {
-        1 => {
-            let item = &gallery[0];
-            let cached =
-                peek_or_queue_image(&item.source, ImageLoadTier::Inline, 0, pending_images);
-
-            let natural_dims = match &cached {
-                Some(ImageCacheEntry::Ready(asset)) => {
-                    Some((asset.natural_width, asset.natural_height))
-                }
-                _ => peek_image_dimensions(&item.source),
-            };
-
-            let (w, h) = compute_inline_display_size_with_authored(
-                natural_dims,
-                item.authored_width_px,
-                item.authored_height_px,
-                USER_SINGLE_IMAGE_MAX_WIDTH,
-                USER_SINGLE_IMAGE_MAX_HEIGHT,
-            );
-
-            let tile = build_user_media_tile(
-                row_key,
-                gallery,
-                0,
-                cached,
-                ObjectFit::Contain,
-                on_open_image,
-                on_context_menu,
-                cx,
-            )
-            .size_full();
-
-            frame
-                .w(px(w))
-                .h(px(h))
-                .bg(theme.bg_panel)
-                .child(tile)
-                .into_any_element()
-        }
-        2 => {
-            let left = render_collage_tile(
-                row_key,
-                gallery,
-                0,
-                pending_images,
-                on_open_image,
-                on_context_menu,
-                cx,
-            )
-            .flex_1()
-            .h_full()
-            .min_w_0();
-
-            let right = render_collage_tile(
-                row_key,
-                gallery,
-                1,
-                pending_images,
-                on_open_image,
-                on_context_menu,
-                cx,
-            )
-            .flex_1()
-            .h_full()
-            .min_w_0();
-
-            frame
-                .w(px(USER_COLLAGE_WIDTH))
-                .h(px(USER_COLLAGE_TWO_HEIGHT))
-                .flex()
-                .flex_row()
-                .gap(px(1.0))
-                .bg(theme.border_subtle)
-                .child(left)
-                .child(right)
-                .into_any_element()
-        }
-        3 => {
-            let hero = render_collage_tile(
-                row_key,
-                gallery,
-                0,
-                pending_images,
-                on_open_image,
-                on_context_menu,
-                cx,
-            )
-            .w(relative(0.6))
-            .h_full()
-            .flex_shrink_0();
-
-            let top_right = render_collage_tile(
-                row_key,
-                gallery,
-                1,
-                pending_images,
-                on_open_image,
-                on_context_menu,
-                cx,
-            )
-            .flex_1()
-            .w_full()
-            .min_h_0();
-
-            let bottom_right = render_collage_tile(
-                row_key,
-                gallery,
-                2,
-                pending_images,
-                on_open_image,
-                on_context_menu,
-                cx,
-            )
-            .flex_1()
-            .w_full()
-            .min_h_0();
-
-            let right_col = div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .h_full()
-                .min_w_0()
-                .min_h_0()
-                .gap(px(1.0))
-                .child(top_right)
-                .child(bottom_right);
-
-            frame
-                .w(px(USER_COLLAGE_WIDTH))
-                .h(px(USER_COLLAGE_THREE_HEIGHT))
-                .flex()
-                .flex_row()
-                .gap(px(1.0))
-                .bg(theme.border_subtle)
-                .child(hero)
-                .child(right_col)
-                .into_any_element()
-        }
-        _ => {
-            let mut grid = frame
-                .w(px(USER_COLLAGE_WIDTH))
-                .flex()
-                .flex_col()
-                .gap(px(1.0))
-                .bg(theme.border_subtle);
-
-            let total = gallery.len();
-            let mut idx = 0;
-
-            while idx < total {
-                if idx + 1 < total {
-                    let first = render_collage_tile(
-                        row_key,
-                        gallery,
-                        idx,
-                        pending_images,
-                        on_open_image,
-                        on_context_menu,
-                        cx,
-                    )
-                    .flex_1()
-                    .h_full()
-                    .min_w_0();
-
-                    let second = render_collage_tile(
-                        row_key,
-                        gallery,
-                        idx + 1,
-                        pending_images,
-                        on_open_image,
-                        on_context_menu,
-                        cx,
-                    )
-                    .flex_1()
-                    .h_full()
-                    .min_w_0();
-
-                    grid = grid.child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .w_full()
-                            .h(px(USER_COLLAGE_PAIR_ROW_HEIGHT))
-                            .gap(px(1.0))
-                            .child(first)
-                            .child(second),
-                    );
-
-                    idx += 2;
-                } else {
-                    let lone = render_collage_tile(
-                        row_key,
-                        gallery,
-                        idx,
-                        pending_images,
-                        on_open_image,
-                        on_context_menu,
-                        cx,
-                    )
-                    .w_full()
-                    .h(px(USER_COLLAGE_LONE_ROW_HEIGHT));
-                    grid = grid.child(lone);
-
-                    idx += 1;
-                }
-            }
-
-            grid.into_any_element()
-        }
-    }
+struct UserMediaCtx<'a> {
+    row_key: &'a str,
+    gallery: &'a Rc<[ImageGalleryItem]>,
+    pending_images: &'a mut Vec<ImageDecodeRequest>,
+    on_open_image: Option<&'a ImageOpenHandler>,
+    on_context_menu: Option<&'a ImageContextMenuHandler>,
+    cx: &'a App,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_collage_tile(
-    row_key: &str,
-    gallery: &Rc<[ImageGalleryItem]>,
-    index: usize,
-    pending_images: &mut Vec<ImageDecodeRequest>,
-    on_open_image: Option<&ImageOpenHandler>,
-    on_context_menu: Option<&ImageContextMenuHandler>,
-    cx: &App,
-) -> Stateful<Div> {
-    let cached = peek_or_queue_image(
-        &gallery[index].source,
-        ImageLoadTier::Thumbnail,
-        0,
-        pending_images,
-    );
+impl UserMediaCtx<'_> {
+    fn render_block(&mut self, has_bubble_below: bool) -> AnyElement {
+        let theme = self.cx.theme();
+        let border_hover = theme.border_strong;
+        let media_debug_key = SharedString::from(format!("user-media:{}", self.row_key));
 
-    build_user_media_tile(
-        row_key,
-        gallery,
-        index,
-        cached,
-        ObjectFit::Cover,
-        on_open_image,
-        on_context_menu,
-        cx,
-    )
-}
+        let mut frame = div()
+            .debug_selector(move || media_debug_key.to_string())
+            .max_w_full()
+            .rounded(px(USER_MEDIA_RADIUS))
+            .border_1()
+            .border_color(theme.border_subtle)
+            .overflow_hidden()
+            .shadow(theme.shadow_glass.clone())
+            .hover(move |s| s.border_color(border_hover));
 
-#[allow(clippy::too_many_arguments)]
-fn build_user_media_tile(
-    row_key: &str,
-    gallery: &Rc<[ImageGalleryItem]>,
-    index: usize,
-    cached: Option<ImageCacheEntry>,
-    fit: ObjectFit,
-    on_open_image: Option<&ImageOpenHandler>,
-    on_context_menu: Option<&ImageContextMenuHandler>,
-    cx: &App,
-) -> Stateful<Div> {
-    let theme = cx.theme();
-    let item = &gallery[index];
-    let tile_id = SharedString::from(format!("{row_key}-att-img-{index}"));
-    let debug_id = tile_id.clone();
+        if has_bubble_below {
+            frame = frame.rounded_br(px(6.0));
+        }
 
-    let (inner, tooltip_label): (AnyElement, SharedString) = match cached {
-        Some(ImageCacheEntry::Ready(asset)) => (
-            img(Arc::clone(&asset.render_image))
-                .size_full()
-                .object_fit(fit)
-                .into_any_element(),
-            item.label.clone(),
-        ),
-        Some(ImageCacheEntry::Failed(reason)) => (
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(4.0))
-                .px(px(6.0))
-                .bg(theme.bg_control)
-                .child(
-                    Icon::new(IconName::CircleAlert)
-                        .size(px(15.0))
-                        .color(theme.fg_muted),
-                )
-                .into_any_element(),
-            reason,
-        ),
-        None => (
-            div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme.bg_control)
-                .child(
-                    Icon::new(IconName::Image)
-                        .size(px(18.0))
-                        .color(theme.fg_muted),
-                )
-                .into_any_element(),
-            item.label.clone(),
-        ),
-    };
+        match self.gallery.len() {
+            1 => {
+                let item = &self.gallery[0];
 
-    let mut tile = div()
-        .id(tile_id)
-        .debug_selector(move || debug_id.to_string())
-        .bg(theme.bg_panel)
-        .overflow_hidden()
-        .cursor_pointer()
-        .tooltip(tooltip_text(tooltip_label))
-        .child(inner);
-
-    if let Some(handler) = on_open_image.cloned() {
-        let gallery_for_click = Rc::clone(gallery);
-
-        tile = tile
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-            })
-            .on_click(move |_event: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-
-                handler(
-                    ImageLightboxRequest {
-                        images: gallery_for_click.to_vec(),
-                        initial_index: index,
-                    },
-                    window,
-                    cx,
+                let cached = peek_or_queue_image(
+                    &item.source,
+                    ImageLoadTier::Inline,
+                    0,
+                    self.pending_images,
                 );
-            });
+
+                let natural_dims = match &cached {
+                    Some(ImageCacheEntry::Ready(asset)) => {
+                        Some((asset.natural_width, asset.natural_height))
+                    }
+                    _ => peek_image_dimensions(&item.source),
+                };
+
+                let (w, h) = compute_inline_display_size_with_authored(
+                    natural_dims,
+                    item.authored_width_px,
+                    item.authored_height_px,
+                    USER_SINGLE_IMAGE_MAX_WIDTH,
+                    USER_SINGLE_IMAGE_MAX_HEIGHT,
+                );
+
+                let tile = self.build_tile(0, cached, ObjectFit::Contain).size_full();
+
+                frame
+                    .w(px(w))
+                    .h(px(h))
+                    .bg(theme.bg_panel)
+                    .child(tile)
+                    .into_any_element()
+            }
+            2 => {
+                let left = self.collage_tile(0).flex_1().h_full().min_w_0();
+                let right = self.collage_tile(1).flex_1().h_full().min_w_0();
+
+                frame
+                    .w(px(USER_COLLAGE_WIDTH))
+                    .h(px(USER_COLLAGE_TWO_HEIGHT))
+                    .flex()
+                    .flex_row()
+                    .gap(px(1.0))
+                    .bg(theme.border_subtle)
+                    .child(left)
+                    .child(right)
+                    .into_any_element()
+            }
+            3 => {
+                let hero = self
+                    .collage_tile(0)
+                    .w(relative(0.6))
+                    .h_full()
+                    .flex_shrink_0();
+
+                let top_right = self.collage_tile(1).flex_1().w_full().min_h_0();
+                let bottom_right = self.collage_tile(2).flex_1().w_full().min_h_0();
+
+                let right_col = div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .h_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .gap(px(1.0))
+                    .child(top_right)
+                    .child(bottom_right);
+
+                frame
+                    .w(px(USER_COLLAGE_WIDTH))
+                    .h(px(USER_COLLAGE_THREE_HEIGHT))
+                    .flex()
+                    .flex_row()
+                    .gap(px(1.0))
+                    .bg(theme.border_subtle)
+                    .child(hero)
+                    .child(right_col)
+                    .into_any_element()
+            }
+            total => {
+                let mut grid = frame
+                    .w(px(USER_COLLAGE_WIDTH))
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .bg(theme.border_subtle);
+
+                let mut idx = 0;
+
+                while idx < total {
+                    if idx + 1 < total {
+                        let first = self.collage_tile(idx).flex_1().h_full().min_w_0();
+                        let second = self.collage_tile(idx + 1).flex_1().h_full().min_w_0();
+
+                        grid = grid.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .w_full()
+                                .h(px(USER_COLLAGE_PAIR_ROW_HEIGHT))
+                                .gap(px(1.0))
+                                .child(first)
+                                .child(second),
+                        );
+
+                        idx += 2;
+                    } else {
+                        let lone = self
+                            .collage_tile(idx)
+                            .w_full()
+                            .h(px(USER_COLLAGE_LONE_ROW_HEIGHT));
+                        grid = grid.child(lone);
+                        idx += 1;
+                    }
+                }
+
+                grid.into_any_element()
+            }
+        }
     }
 
-    attach_image_context_menu(tile, Rc::clone(gallery), index, on_context_menu)
+    fn collage_tile(&mut self, index: usize) -> Stateful<Div> {
+        let cached = peek_or_queue_image(
+            &self.gallery[index].source,
+            ImageLoadTier::Thumbnail,
+            0,
+            self.pending_images,
+        );
+
+        self.build_tile(index, cached, ObjectFit::Cover)
+    }
+
+    fn build_tile(
+        &self,
+        index: usize,
+        cached: Option<ImageCacheEntry>,
+        fit: ObjectFit,
+    ) -> Stateful<Div> {
+        let theme = self.cx.theme();
+        let item = &self.gallery[index];
+        let tile_id = SharedString::from(format!("{}-att-img-{index}", self.row_key));
+        let debug_id = tile_id.clone();
+
+        let (inner, tooltip_label): (AnyElement, SharedString) = match cached {
+            Some(ImageCacheEntry::Ready(asset)) => (
+                img(Arc::clone(&asset.render_image))
+                    .size_full()
+                    .object_fit(fit)
+                    .into_any_element(),
+                item.label.clone(),
+            ),
+            Some(ImageCacheEntry::Failed(reason)) => (
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(4.0))
+                    .px(px(6.0))
+                    .bg(theme.bg_control)
+                    .child(
+                        Icon::new(IconName::CircleAlert)
+                            .size(px(15.0))
+                            .color(theme.fg_muted),
+                    )
+                    .into_any_element(),
+                reason,
+            ),
+            None => (
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(theme.bg_control)
+                    .child(
+                        Icon::new(IconName::Image)
+                            .size(px(18.0))
+                            .color(theme.fg_muted),
+                    )
+                    .into_any_element(),
+                item.label.clone(),
+            ),
+        };
+
+        let mut tile = div()
+            .id(tile_id)
+            .debug_selector(move || debug_id.to_string())
+            .bg(theme.bg_panel)
+            .overflow_hidden()
+            .cursor_pointer()
+            .tooltip(tooltip_text(tooltip_label))
+            .child(inner);
+
+        if let Some(handler) = self.on_open_image.cloned() {
+            let gallery_for_click = Rc::clone(self.gallery);
+
+            tile = tile
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_click(move |_event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+
+                    handler(
+                        ImageLightboxRequest {
+                            images: gallery_for_click.to_vec(),
+                            initial_index: index,
+                        },
+                        window,
+                        cx,
+                    );
+                });
+        }
+
+        attach_image_context_menu(tile, Rc::clone(self.gallery), index, self.on_context_menu)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -720,6 +596,14 @@ fn shared_str_eq(a: &SharedString, b: &SharedString) -> bool {
     (a_str.as_ptr() == b_str.as_ptr() && a_str.len() == b_str.len()) || a_str == b_str
 }
 
+fn opt_widths_match(a: Option<Pixels>, b: Option<Pixels>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => (f32::from(a) - f32::from(b)).abs() < 0.5,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct CachedMeasureEntry {
     wrap_width: Option<Pixels>,
@@ -737,9 +621,7 @@ struct UserTextMeasureCache {
 
 impl UserTextMeasureCache {
     fn reset_if_key_changed(&mut self, key: &UserTextMeasureKey) {
-        let unchanged = self.key.as_ref().is_some_and(|cached| cached.matches(key));
-
-        if !unchanged {
+        if !self.key.as_ref().is_some_and(|cached| cached.matches(key)) {
             self.key = Some(key.clone());
             self.entries = [None, None];
             self.next_slot = 0;
@@ -768,18 +650,11 @@ impl UserTextMeasureCache {
             if opt_widths_match(entry.wrap_width, wrap_width) {
                 return Some(entry.result);
             }
-
-            // When every paragraph fits without wrapping, widening or narrowing down to
-            // `content_width + 1px` keeps layout metrics identical.
-            if entry.result.all_paragraphs_unwrapped {
-                let fits_unwrapped = match wrap_width {
-                    None => true,
-                    Some(w) => f32::from(w) >= f32::from(entry.result.content_width) + 1.0,
-                };
-
-                if fits_unwrapped {
-                    return Some(entry.result);
-                }
+            if entry.result.all_paragraphs_unwrapped
+                && wrap_width
+                    .is_none_or(|w| f32::from(w) >= f32::from(entry.result.content_width) + 1.0)
+            {
+                return Some(entry.result);
             }
         }
 
@@ -791,15 +666,13 @@ impl UserTextMeasureCache {
             if let Some(entry) = slot
                 && opt_widths_match(entry.wrap_width, wrap_width)
             {
-                if entry.is_full && !is_full {
-                    return;
+                if !(entry.is_full && !is_full) {
+                    *entry = CachedMeasureEntry {
+                        wrap_width,
+                        is_full,
+                        result,
+                    };
                 }
-
-                *entry = CachedMeasureEntry {
-                    wrap_width,
-                    is_full,
-                    result,
-                };
 
                 return;
             }
@@ -814,6 +687,33 @@ impl UserTextMeasureCache {
         });
 
         self.next_slot = idx + 1;
+    }
+
+    fn lookup_or_measure(
+        &mut self,
+        input: &UserTextMeasureInput,
+        wrap_width: Option<Pixels>,
+        require_full: bool,
+        window: &Window,
+    ) -> UserTextMeasureResult {
+        if let Some(cached) = self.lookup(wrap_width, require_full) {
+            return cached;
+        }
+
+        let res = measure_user_text(
+            &input.text,
+            TextMeasureMetrics {
+                text_style: &input.text_style,
+                font_size: input.font_size,
+                line_height: input.line_height,
+                wrap_width,
+            },
+            input.need_full_measure,
+            window,
+        );
+        self.store(wrap_width, input.need_full_measure, res);
+
+        res
     }
 }
 
@@ -842,11 +742,8 @@ struct ToggleButtonStyle {
     hover_bg: Hsla,
 }
 
-/// Custom GPUI `Element` that measures a user bubble's wrapped visual line count via
-/// `WindowTextSystem::shape_text` at layout time, clamps overflowing messages to
-/// [`USER_BUBBLE_MAX_COLLAPSED_LINES`] (7) lines with a soft bottom fade scrim, keeps bubble
-/// width stable across expand/collapse transitions, and animates height, fade scrim, and
-/// chevron rotation on a critically damped spring (`CollapsibleMotion`).
+/// Custom GPUI `Element` clamping overflowing user bubbles to [`USER_BUBBLE_MAX_COLLAPSED_LINES`]
+/// lines with a bottom fade scrim, stable expand/collapse width, and critically damped spring motion.
 struct CollapsibleUserTextElement {
     row_key: SharedString,
     text: SharedString,
@@ -875,116 +772,23 @@ struct CollapsibleUserTextPrepaint {
     toggle_el: Option<AnyElement>,
 }
 
-fn widths_match(a: Pixels, b: Pixels) -> bool {
-    (f32::from(a) - f32::from(b)).abs() < 0.5
-}
-
-fn opt_widths_match(a: Option<Pixels>, b: Option<Pixels>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => widths_match(a, b),
-        (None, None) => true,
-        _ => false,
-    }
-}
-
-#[inline]
-fn ascii_char_em(b: u8) -> (f32, f32) {
-    match b {
-        b'\t' => (8.0, 4.0),
-        0x20..=0x7E => {
-            let est = match b {
-                b' ' | b'!' | b'\'' | b'(' | b')' | b',' | b'.' | b':' | b';' | b'I' | b'['
-                | b']' | b'f' | b'i' | b'j' | b'l' | b'r' | b't' | b'|' | b'1' => 0.38,
-                b'A'..=b'Z' | b'm' | b'w' | b'@' | b'%' | b'#' | b'&' => 0.82,
-                _ => 0.58,
-            };
-
-            (1.25, est)
-        }
-        _ => (1.0, 0.5),
-    }
-}
-
-/// Computes a conservative pixel upper bound and a heuristic width estimate for ranking
-/// hidden paragraphs without running full text shaping on every line.
-fn para_width_bounds(para: &str, font_px: f32) -> (f32, f32) {
-    let mut upper_em = 0.0f32;
-    let mut est_em = 0.0f32;
-
-    if para.is_ascii() {
-        for &b in para.as_bytes() {
-            let (u, e) = ascii_char_em(b);
-            upper_em += u;
-            est_em += e;
-        }
-    } else {
-        for ch in para.chars() {
-            let (u, e) = if ch.is_ascii() {
-                ascii_char_em(ch as u8)
-            } else {
-                (2.0, 1.05)
-            };
-
-            upper_em += u;
-            est_em += e;
-        }
-    }
-
-    (upper_em * font_px, est_em * font_px)
-}
-
-/// Bounds a hidden paragraph slice before probing its width against a definite `wrap_width`,
-/// so a single huge minified line saturates `wrap_width` without shaping the whole line.
-fn bounded_probe_slice(para: &str, font_size: Pixels, wrap_width: Option<Pixels>) -> &str {
-    let Some(w) = wrap_width else {
-        return para;
-    };
-
-    let min_char_px = f32::from(font_size).max(1.0) * 0.2;
-    let max_chars = ((f32::from(w) / min_char_px).ceil() as usize).clamp(128, 2048);
-
-    if para.len() <= max_chars {
-        return para;
-    }
-
-    match para.char_indices().nth(max_chars) {
-        Some((byte_idx, _)) => &para[..byte_idx],
-        None => para,
-    }
-}
-
-fn shape_paragraph(
-    para: &str,
-    text_style: &TextStyle,
-    font_size: Pixels,
+fn line_metrics(
+    lines: &[WrappedLine],
     line_height: Pixels,
     wrap_width: Option<Pixels>,
-    window: &Window,
 ) -> (Pixels, usize, bool) {
-    if para.is_empty() {
-        return (Pixels::ZERO, 1, false);
-    }
-
-    let run = text_style.to_run(para.len());
-    let shaped = window
-        .text_system()
-        .shape_text(SharedString::new(para), font_size, &[run], wrap_width, None)
-        .unwrap_or_default();
     let mut width = Pixels::ZERO;
     let mut vlines = 0usize;
     let mut wrapped = false;
 
-    for line in &shaped {
+    for line in lines {
         if !line.wrap_boundaries.is_empty() {
             wrapped = true;
         }
-        let line_size = line.size(line_height);
-        width = width.max(line_size.width).ceil();
+        width = width.max(line.size(line_height).width).ceil();
         vlines += line.wrap_boundaries.len() + 1;
     }
 
-    // Match CSS `fit-content`: any paragraph that wraps consumes the full available wrap width
-    // so wrapped bubbles stay flush and never shrink to a ragged line-break edge.
     if wrapped && let Some(w) = wrap_width {
         width = w;
     }
@@ -992,32 +796,71 @@ fn shape_paragraph(
     (width, vlines.max(1), wrapped)
 }
 
-fn find_min_candidate(candidates: &[(f32, f32, &str)]) -> (usize, f32) {
-    let mut min_idx = 0usize;
-    let mut min_est = candidates[0].0;
-
-    for (idx, cand) in candidates.iter().enumerate().skip(1) {
-        if cand.0 < min_est {
-            min_idx = idx;
-            min_est = cand.0;
-        }
-    }
-
-    (min_idx, min_est)
-}
-
-/// Probes paragraphs hidden below the collapsed 7-line preview so collapsed and expanded
-/// bubbles share the exact same width without shaping every line of huge pasted logs.
-///
-/// Returns `true` only when every remaining paragraph was verified without hitting the
-/// scan/shaping budget or saturating `wrap_width` early.
-#[allow(clippy::too_many_arguments)]
-fn probe_hidden_paragraphs_width(
-    remaining: &str,
-    text_style: &TextStyle,
+#[derive(Clone, Copy)]
+struct TextMeasureMetrics<'a> {
+    text_style: &'a TextStyle,
     font_size: Pixels,
     line_height: Pixels,
     wrap_width: Option<Pixels>,
+}
+
+fn shape_paragraph(
+    para: &str,
+    metrics: TextMeasureMetrics<'_>,
+    window: &Window,
+) -> (Pixels, usize, bool) {
+    if para.is_empty() {
+        return (Pixels::ZERO, 1, false);
+    }
+
+    let run = metrics.text_style.to_run(para.len());
+
+    let shaped = window
+        .text_system()
+        .shape_text(
+            SharedString::new(para),
+            metrics.font_size,
+            &[run],
+            metrics.wrap_width,
+            None,
+        )
+        .unwrap_or_default();
+
+    line_metrics(&shaped, metrics.line_height, metrics.wrap_width)
+}
+
+fn bounded_probe_slice(para: &str, font_size: Pixels, wrap_width: Option<Pixels>) -> &str {
+    let Some(w) = wrap_width else {
+        return para;
+    };
+
+    let max_chars =
+        ((f32::from(w) / (f32::from(font_size).max(1.0) * 0.2)).ceil() as usize).clamp(128, 2048);
+
+    if para.len() <= max_chars {
+        return para;
+    }
+
+    para.char_indices()
+        .nth(max_chars)
+        .map_or(para, |(idx, _)| &para[..idx])
+}
+
+fn rough_visual_units(para: &str) -> usize {
+    if para.is_ascii() {
+        para.len()
+    } else {
+        para.chars()
+            .map(|ch| if ch.is_ascii() { 1 } else { 2 })
+            .sum()
+    }
+}
+
+/// Probes the widest hidden paragraphs below the collapsed preview so collapsed and expanded
+/// bubbles keep identical width without shaping every line of huge pasted logs.
+fn probe_hidden_paragraphs_width(
+    remaining: &str,
+    metrics: TextMeasureMetrics<'_>,
     content_width: &mut Pixels,
     any_wrapped: &mut bool,
     window: &Window,
@@ -1025,47 +868,10 @@ fn probe_hidden_paragraphs_width(
     if remaining.is_empty() {
         return true;
     }
-    if wrap_width.is_some_and(|w| *content_width >= w) {
+    if metrics.wrap_width.is_some_and(|w| *content_width >= w) {
         return false;
     }
 
-    let font_px = f32::from(font_size).max(1.0);
-
-    // Small messages: zero-allocation linear scan skipping lines whose upper bound cannot widen.
-    if remaining.len() <= HIDDEN_WIDTH_DIRECT_SCAN_BYTES {
-        for para in remaining.split('\n') {
-            if para.is_empty() {
-                continue;
-            }
-
-            let probe = bounded_probe_slice(para, font_size, wrap_width);
-            let (upper_px, _) = para_width_bounds(probe, font_px);
-
-            if upper_px <= f32::from(*content_width) {
-                continue;
-            }
-
-            let (para_w, _, wrapped) = shape_paragraph(
-                probe,
-                text_style,
-                font_size,
-                line_height,
-                wrap_width,
-                window,
-            );
-            *content_width = (*content_width).max(para_w);
-            *any_wrapped |= wrapped;
-
-            if wrap_width.is_some_and(|w| *content_width >= w) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    // Large pastes: cap scanned bytes, keep at most `HIDDEN_WIDTH_PROBE_BUDGET` candidates in
-    // memory, and probe likely-wrapping lines immediately to exit early without scanning further.
     let (scan_slice, mut checked_all) = if remaining.len() > HIDDEN_WIDTH_MAX_SCAN_BYTES {
         (
             &remaining[..remaining.floor_char_boundary(HIDDEN_WIDTH_MAX_SCAN_BYTES)],
@@ -1075,92 +881,43 @@ fn probe_hidden_paragraphs_width(
         (remaining, true)
     };
 
-    let mut candidates: Vec<(f32, f32, &str)> = Vec::new();
-    let mut min_slot: Option<(usize, f32)> = None;
-    let mut shapes_used = 0usize;
+    let mut top: Vec<(usize, &str)> = Vec::with_capacity(HIDDEN_WIDTH_PROBE_BUDGET);
 
     for para in scan_slice.split('\n') {
         if para.is_empty() {
             continue;
         }
 
-        let probe = bounded_probe_slice(para, font_size, wrap_width);
-        let (upper_px, est_px) = para_width_bounds(probe, font_px);
+        let probe = bounded_probe_slice(para, metrics.font_size, metrics.wrap_width);
+        let units = rough_visual_units(probe);
 
-        if upper_px <= f32::from(*content_width) {
-            continue;
-        }
-
-        if let Some(w) = wrap_width
-            && est_px >= f32::from(w)
-        {
-            if shapes_used >= HIDDEN_WIDTH_PROBE_BUDGET {
-                checked_all = false;
-                break;
-            }
-
-            shapes_used += 1;
-
-            let (para_w, _, wrapped) = shape_paragraph(
-                probe,
-                text_style,
-                font_size,
-                line_height,
-                wrap_width,
-                window,
-            );
-            *content_width = (*content_width).max(para_w);
-            *any_wrapped |= wrapped;
-
-            if *content_width >= w {
-                return false;
-            }
-
-            continue;
-        }
-
-        if candidates.len() < HIDDEN_WIDTH_PROBE_BUDGET {
-            candidates.push((est_px, upper_px, probe));
-            if candidates.len() == HIDDEN_WIDTH_PROBE_BUDGET {
-                min_slot = Some(find_min_candidate(&candidates));
-            }
+        if top.len() < HIDDEN_WIDTH_PROBE_BUDGET {
+            top.push((units, probe));
         } else {
             checked_all = false;
 
-            if let Some((min_idx, min_est)) = min_slot
-                && est_px > min_est
+            if let Some((min_idx, &(min_units, _))) =
+                top.iter().enumerate().min_by_key(|(_, (u, _))| *u)
+                && units > min_units
             {
-                candidates[min_idx] = (est_px, upper_px, probe);
-                min_slot = Some(find_min_candidate(&candidates));
+                top[min_idx] = (units, probe);
             }
         }
     }
 
-    candidates.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+    top.sort_unstable_by_key(|&(units, _)| Reverse(units));
+    let font_px = f32::from(metrics.font_size).max(1.0);
 
-    for &(_, upper_px, probe) in &candidates {
-        if upper_px <= f32::from(*content_width) {
-            continue;
-        }
-        if shapes_used >= HIDDEN_WIDTH_PROBE_BUDGET {
-            checked_all = false;
+    for &(units, probe) in &top {
+        if (units as f32) * font_px * 1.25 <= f32::from(*content_width) {
             break;
         }
 
-        shapes_used += 1;
-
-        let (para_w, _, wrapped) = shape_paragraph(
-            probe,
-            text_style,
-            font_size,
-            line_height,
-            wrap_width,
-            window,
-        );
+        let (para_w, _, wrapped) = shape_paragraph(probe, metrics, window);
         *content_width = (*content_width).max(para_w);
         *any_wrapped |= wrapped;
 
-        if wrap_width.is_some_and(|w| *content_width >= w) {
+        if metrics.wrap_width.is_some_and(|w| *content_width >= w) {
             return false;
         }
     }
@@ -1168,17 +925,9 @@ fn probe_hidden_paragraphs_width(
     checked_all
 }
 
-/// Counts wrapped visual lines at `wrap_width` using GPUI's text shaper.
-///
-/// When `!measure_all` (settled collapsed), stops counting visual lines once the message
-/// exceeds [`USER_BUBBLE_MAX_COLLAPSED_LINES`] and probes hidden paragraphs for width stability
-/// so expand/collapse only animates height.
 fn measure_user_text(
     text: &SharedString,
-    text_style: &TextStyle,
-    font_size: Pixels,
-    line_height: Pixels,
-    wrap_width: Option<Pixels>,
+    metrics: TextMeasureMetrics<'_>,
     measure_all: bool,
     window: &Window,
 ) -> UserTextMeasureResult {
@@ -1194,29 +943,24 @@ fn measure_user_text(
         };
     }
 
-    let mut content_width = Pixels::ZERO;
-    let mut total_visual_lines = 0usize;
-
-    // Single-paragraph fast path: zero String allocation and direct `line_layout_cache` sharing
-    // with `StyledText`.
+    // Single-paragraph fast path shares `SharedString` directly with GPUI's line layout cache.
     if !raw.contains('\n') {
-        let run = text_style.to_run(raw.len());
+        let run = metrics.text_style.to_run(raw.len());
+
         let lines = window
             .text_system()
-            .shape_text(text.clone(), font_size, &[run], wrap_width, None)
+            .shape_text(
+                text.clone(),
+                metrics.font_size,
+                &[run],
+                metrics.wrap_width,
+                None,
+            )
             .unwrap_or_default();
-        let mut any_wrapped = false;
+        let (mut content_width, total_visual_lines, any_wrapped) =
+            line_metrics(&lines, metrics.line_height, metrics.wrap_width);
 
-        for line in &lines {
-            if !line.wrap_boundaries.is_empty() {
-                any_wrapped = true;
-            }
-            let line_size = line.size(line_height);
-            content_width = content_width.max(line_size.width).ceil();
-            total_visual_lines += line.wrap_boundaries.len() + 1;
-        }
-
-        if let Some(w) = wrap_width {
+        if let Some(w) = metrics.wrap_width {
             content_width = if any_wrapped { w } else { content_width.min(w) };
         }
 
@@ -1229,6 +973,8 @@ fn measure_user_text(
         };
     }
 
+    let mut content_width = Pixels::ZERO;
+    let mut total_visual_lines = 0usize;
     let mut collapsed_byte_end = raw.len();
     let mut overflows = false;
     let mut any_wrapped = false;
@@ -1238,8 +984,7 @@ fn measure_user_text(
 
     while let Some(para) = paragraphs.next() {
         let para_end = byte_offset + para.len();
-        let (para_w, para_visual_lines, wrapped) =
-            shape_paragraph(para, text_style, font_size, line_height, wrap_width, window);
+        let (para_w, para_visual_lines, wrapped) = shape_paragraph(para, metrics, window);
         content_width = content_width.max(para_w);
         any_wrapped |= wrapped;
         total_visual_lines += para_visual_lines;
@@ -1266,10 +1011,7 @@ fn measure_user_text(
 
             all_paragraphs_checked = probe_hidden_paragraphs_width(
                 remaining,
-                text_style,
-                font_size,
-                line_height,
-                wrap_width,
+                metrics,
                 &mut content_width,
                 &mut any_wrapped,
                 window,
@@ -1279,7 +1021,7 @@ fn measure_user_text(
         }
     }
 
-    if let Some(w) = wrap_width {
+    if let Some(w) = metrics.wrap_width {
         content_width = if any_wrapped { w } else { content_width.min(w) };
     }
 
@@ -1290,6 +1032,80 @@ fn measure_user_text(
         collapsed_byte_end,
         all_paragraphs_unwrapped: all_paragraphs_checked && !any_wrapped,
     }
+}
+
+fn measure_toggle_label_width(
+    window: &Window,
+    label: &SharedString,
+    font: &Font,
+    color: Hsla,
+) -> Pixels {
+    let run = TextRun {
+        len: label.len(),
+        font: font.clone(),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+
+    window
+        .text_system()
+        .shape_line(label.clone(), px(USER_TOGGLE_FONT_SIZE_PX), &[run], None)
+        .width
+}
+
+fn step_expand_spring(
+    state: &mut UserTextElementState,
+    is_expanded: bool,
+    target: f32,
+    animate: bool,
+    now: Instant,
+) -> (f32, bool) {
+    let config = if is_expanded {
+        CollapsibleMotion::EXPAND_SPRING
+    } else {
+        CollapsibleMotion::COLLAPSE_SPRING
+    };
+
+    if !animate {
+        state.spring = SpringState {
+            position: target,
+            velocity: 0.0,
+        };
+    } else {
+        let elapsed = now.duration_since(state.updated_at).as_secs_f32();
+
+        if elapsed > 0.0 {
+            let prev_config = if state.target >= 0.5 {
+                CollapsibleMotion::EXPAND_SPRING
+            } else {
+                CollapsibleMotion::COLLAPSE_SPRING
+            };
+
+            state.spring = prev_config.step(state.spring, state.target, elapsed);
+        }
+    }
+
+    state.target = target;
+    state.updated_at = now;
+
+    let done = if !animate {
+        true
+    } else {
+        let settled = config.is_settled(state.spring, target, CollapsibleMotion::EPSILON);
+
+        if settled {
+            state.spring = SpringState {
+                position: target,
+                velocity: 0.0,
+            };
+        }
+
+        settled
+    };
+
+    (state.spring.position.clamp(0.0, 1.0), done)
 }
 
 fn build_user_bubble_toggle_button(
@@ -1309,14 +1125,15 @@ fn build_user_bubble_toggle_button(
     let selector_key = row_key.clone();
     let hover_bg = style.hover_bg;
     let hover_fg = style.fg_primary;
-    let chevron_angle = progress.clamp(0.0, 1.0) * PI;
 
     let chevron = svg()
         .path(IconName::ChevronDown.path())
         .size(px(USER_TOGGLE_ICON_SIZE_PX))
         .flex_shrink_0()
         .text_color(style.fg_secondary)
-        .with_transformation(Transformation::rotate(radians(chevron_angle)));
+        .with_transformation(Transformation::rotate(radians(
+            progress.clamp(0.0, 1.0) * PI,
+        )));
 
     let mut btn = div()
         .id(SharedString::from(format!("{row_key}-user-expand-toggle")))
@@ -1425,53 +1242,8 @@ impl Element for CollapsibleUserTextElement {
                     toggle_metrics: None,
                 });
 
-                let config = if self.is_expanded {
-                    CollapsibleMotion::EXPAND_SPRING
-                } else {
-                    CollapsibleMotion::COLLAPSE_SPRING
-                };
-
-                if !animate {
-                    state.spring = SpringState {
-                        position: target,
-                        velocity: 0.0,
-                    };
-                } else {
-                    let elapsed = now.duration_since(state.updated_at).as_secs_f32();
-
-                    if elapsed > 0.0 {
-                        // Advance toward the previous target first so idle time before a toggle
-                        // doesn't instantaneously jump the spring to the newly flipped target.
-                        let prev_config = if state.target >= 0.5 {
-                            CollapsibleMotion::EXPAND_SPRING
-                        } else {
-                            CollapsibleMotion::COLLAPSE_SPRING
-                        };
-
-                        state.spring = prev_config.step(state.spring, state.target, elapsed);
-                    }
-                }
-
-                state.target = target;
-                state.updated_at = now;
-
-                let done = if !animate {
-                    true
-                } else {
-                    let settled =
-                        config.is_settled(state.spring, target, CollapsibleMotion::EPSILON);
-
-                    if settled {
-                        state.spring = SpringState {
-                            position: target,
-                            velocity: 0.0,
-                        };
-                    }
-
-                    settled
-                };
-
-                let progress = state.spring.position.clamp(0.0, 1.0);
+                let (progress, done) =
+                    step_expand_spring(&mut state, self.is_expanded, target, animate, now);
                 state
                     .measure_cache
                     .borrow_mut()
@@ -1490,46 +1262,20 @@ impl Element for CollapsibleUserTextElement {
                         cached.min_toggle_width
                     }
                     _ => {
-                        let expand_run = TextRun {
-                            len: self.expand_label.len(),
-                            font: toggle_font.clone(),
-                            color: self.toggle_style.fg_secondary,
-                            background_color: None,
-                            underline: None,
-                            strikethrough: None,
-                        };
+                        let expand_w = measure_toggle_label_width(
+                            window,
+                            &self.expand_label,
+                            &toggle_font,
+                            self.toggle_style.fg_secondary,
+                        );
 
-                        let collapse_run = TextRun {
-                            len: self.collapse_label.len(),
-                            font: toggle_font.clone(),
-                            color: self.toggle_style.fg_secondary,
-                            background_color: None,
-                            underline: None,
-                            strikethrough: None,
-                        };
+                        let collapse_w = measure_toggle_label_width(
+                            window,
+                            &self.collapse_label,
+                            &toggle_font,
+                            self.toggle_style.fg_secondary,
+                        );
 
-                        let expand_w = window
-                            .text_system()
-                            .shape_line(
-                                self.expand_label.clone(),
-                                px(USER_TOGGLE_FONT_SIZE_PX),
-                                &[expand_run],
-                                None,
-                            )
-                            .width;
-
-                        let collapse_w = window
-                            .text_system()
-                            .shape_line(
-                                self.collapse_label.clone(),
-                                px(USER_TOGGLE_FONT_SIZE_PX),
-                                &[collapse_run],
-                                None,
-                            )
-                            .width;
-
-                        // Reserve the wider of the two toggle labels so narrow bubbles never shift
-                        // horizontally when switching between "Show more" and "Show less".
                         let width = (expand_w.max(collapse_w)
                             + px(USER_TOGGLE_ICON_SIZE_PX
                                 + USER_TOGGLE_ICON_GAP_PX
@@ -1552,14 +1298,13 @@ impl Element for CollapsibleUserTextElement {
                 ((progress, done, measure_cache, min_toggle_width), state)
             },
         );
-        let need_full_measure = self.is_expanded || progress > 0.0;
 
         let input = Rc::new(UserTextMeasureInput {
             text: self.text.clone(),
             text_style,
             font_size,
             line_height,
-            need_full_measure,
+            need_full_measure: self.is_expanded || progress > 0.0,
             progress,
             min_toggle_width,
         });
@@ -1577,31 +1322,12 @@ impl Element for CollapsibleUserTextElement {
                     })
                     .map(|w| w.max(px(1.0)));
 
-                let result = {
-                    let cached = cache_cb
-                        .borrow()
-                        .lookup(wrap_width, input_cb.need_full_measure);
-
-                    if let Some(res) = cached {
-                        res
-                    } else {
-                        let res = measure_user_text(
-                            &input_cb.text,
-                            &input_cb.text_style,
-                            input_cb.font_size,
-                            input_cb.line_height,
-                            wrap_width,
-                            input_cb.need_full_measure,
-                            window,
-                        );
-
-                        cache_cb
-                            .borrow_mut()
-                            .store(wrap_width, input_cb.need_full_measure, res);
-
-                        res
-                    }
-                };
+                let result = cache_cb.borrow_mut().lookup_or_measure(
+                    &input_cb,
+                    wrap_width,
+                    input_cb.need_full_measure,
+                    window,
+                );
 
                 let full_h = input_cb.line_height * (result.total_visual_lines as f32);
 
@@ -1661,37 +1387,12 @@ impl Element for CollapsibleUserTextElement {
     ) -> Self::PrepaintState {
         let wrap_width = bounds.size.width.max(px(1.0));
 
-        // Prepaint only uses `overflows` and `collapsed_byte_end`, so any cached measurement
-        // at this width (collapsed or full) satisfies it.
-        let result = {
-            let cached = layout_state
-                .measure_cache
-                .borrow()
-                .lookup(Some(wrap_width), false);
-
-            if let Some(res) = cached {
-                res
-            } else {
-                let res = measure_user_text(
-                    &layout_state.input.text,
-                    &layout_state.input.text_style,
-                    layout_state.input.font_size,
-                    layout_state.input.line_height,
-                    Some(wrap_width),
-                    layout_state.input.need_full_measure,
-                    window,
-                );
-
-                layout_state.measure_cache.borrow_mut().store(
-                    Some(wrap_width),
-                    layout_state.input.need_full_measure,
-                    res,
-                );
-
-                res
-            }
-        };
-
+        let result = layout_state.measure_cache.borrow_mut().lookup_or_measure(
+            &layout_state.input,
+            Some(wrap_width),
+            false,
+            window,
+        );
         let overflows = result.overflows;
 
         if overflows && !layout_state.done {
@@ -1750,12 +1451,11 @@ impl Element for CollapsibleUserTextElement {
             cx,
         );
 
-        let toggle_el = if overflows {
+        let toggle_el = overflows.then(|| {
             let toggle_origin = point(
                 bounds.origin.x,
                 text_bounds.bottom() + px(USER_TOGGLE_TOP_GAP_PX),
             );
-            let toggle_size = size(bounds.size.width, px(USER_TOGGLE_BAR_HEIGHT_PX));
 
             let toggle_label = if self.is_expanded {
                 self.collapse_label.clone()
@@ -1775,17 +1475,15 @@ impl Element for CollapsibleUserTextElement {
             btn.prepaint_as_root(
                 toggle_origin,
                 size(
-                    AvailableSpace::Definite(toggle_size.width),
-                    AvailableSpace::Definite(toggle_size.height),
+                    AvailableSpace::Definite(bounds.size.width),
+                    AvailableSpace::Definite(px(USER_TOGGLE_BAR_HEIGHT_PX)),
                 ),
                 window,
                 cx,
             );
 
-            Some(btn)
-        } else {
-            None
-        };
+            btn
+        });
 
         CollapsibleUserTextPrepaint {
             text_el,
