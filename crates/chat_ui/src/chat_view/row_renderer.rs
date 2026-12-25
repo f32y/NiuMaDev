@@ -23,6 +23,7 @@ use crate::background_task_card::{
 };
 use crate::chat_find::FindSegmentKey;
 use crate::diff_summary::{TurnFooterRenderContext, render_turn_footer};
+use crate::disclosures::{DisclosureKind, DisclosureMountQuery, DisclosureStateExt};
 use crate::grouper::{
     ForkBannerInfo, NoticeRow, PreparedRow, QuestionAnswerRow, format_elapsed_duration,
 };
@@ -177,10 +178,13 @@ impl ChatView {
             PreparedRow::PlanCard(plan_card) => render_plan_card(plan_card, cx),
             PreparedRow::PlanChip(plan_chip) => render_standalone_plan_chip(
                 plan_chip,
-                self.expanded_plan_chips.is_open(&plan_chip.key),
-                self.expanded_plan_chips.is_mounted(&plan_chip.key),
-                self.expanded_plan_chips.initial_open(&plan_chip.key),
-                Some(Rc::clone(&cbs.on_toggle_plan_chip)),
+                self.disclosures
+                    .is_kind_open(DisclosureKind::PlanChip, plan_chip.key.as_ref()),
+                self.disclosures
+                    .is_kind_mounted(DisclosureKind::PlanChip, plan_chip.key.as_ref()),
+                self.disclosures
+                    .kind_initial_open(DisclosureKind::PlanChip, plan_chip.key.as_ref()),
+                Some(Rc::clone(&cbs.on_toggle_disclosure)),
                 cx,
             ),
             PreparedRow::AssistantMarkdown(assistant) => {
@@ -398,17 +402,11 @@ impl ChatView {
                     owner_id: Some(entity.entity_id()),
                     workspace_root: self.workspace_root.as_deref(),
                     local_media_epoch: self.local_media_epoch,
-                    expanded_groups: &self.expanded_work_groups,
-                    expanded_plan_chips: &self.expanded_plan_chips,
-                    semantic_groups: &self.semantic_groups,
-                    expanded_steps: &self.expanded_tool_steps,
+                    disclosures: &self.disclosures,
                     markdown_view_toggles: Some(&self.markdown_view_toggles),
                     selection: Some(&sel_ctx),
                     stream_fade: fade_lookup,
-                    on_toggle_group: Some(Rc::clone(&cbs.on_toggle_work_group)),
-                    on_toggle_plan_chip: Some(Rc::clone(&cbs.on_toggle_plan_chip)),
-                    on_toggle_semantic_group: Some(Rc::clone(&cbs.on_toggle_semantic_group)),
-                    on_toggle_step: Some(Rc::clone(&cbs.on_toggle_tool_step)),
+                    on_toggle_disclosure: Some(Rc::clone(&cbs.on_toggle_disclosure)),
                     on_toggle_markdown_view: Some(Rc::clone(&cbs.on_toggle_markdown_view)),
                     on_copy_output: Some(Rc::clone(&cbs.on_copy_text)),
                     on_open_file: Some(Rc::clone(&cbs.on_open_file)),
@@ -428,14 +426,12 @@ impl ChatView {
                     now_ms: frame_now_ms,
                     workspace_root: self.workspace_root.as_deref(),
                     show_actions,
-                    expanded_diff_footers: &self.expanded_diff_footers,
+                    disclosures: &self.disclosures,
                     expanded_diff_file_lists: &self.expanded_diff_file_lists,
-                    expanded_diff_files: &self.expanded_diff_files,
                     markdown_view_toggles: Some(&self.markdown_view_toggles),
-                    on_toggle_footer: Some(Rc::clone(&cbs.on_toggle_diff_footer)),
+                    on_toggle_disclosure: Some(Rc::clone(&cbs.on_toggle_disclosure)),
                     on_review_footer: Some(Rc::clone(&cbs.on_review_diff_footer)),
                     on_show_all_files: Some(Rc::clone(&cbs.on_show_all_diff_files)),
-                    on_toggle_file: Some(Rc::clone(&cbs.on_toggle_diff_file)),
                     on_toggle_markdown_view: Some(Rc::clone(&cbs.on_toggle_markdown_view)),
                     on_copy: Some(Rc::clone(&cbs.on_copy_text)),
                     on_copy_turn: Some(Rc::clone(&cbs.on_copy_turn)),
@@ -458,14 +454,12 @@ impl ChatView {
                     now_ms: frame_now_ms,
                     workspace_root: self.workspace_root.as_deref(),
                     attention_subagents: &self.attention_subagents,
-                    expanded_groups: &self.expanded_subagent_groups,
-                    expanded_cards: &self.expanded_subagent_cards,
+                    disclosures: &self.disclosures,
                     expanded_code_blocks: &self.expanded_code_blocks,
                     markdown_view_toggles: Some(&self.markdown_view_toggles),
                     table_col_widths: (!self.table_col_widths.is_empty())
                         .then_some(&self.table_col_widths),
-                    on_toggle_group: Some(Rc::clone(&cbs.on_toggle_subagent_group)),
-                    on_toggle_card: Some(Rc::clone(&cbs.on_toggle_subagent_card)),
+                    on_toggle_disclosure: Some(Rc::clone(&cbs.on_toggle_disclosure)),
                     on_open_subagent: Some(Rc::clone(&cbs.on_open_subagent)),
                     on_stop_subagent: Some(Rc::clone(&cbs.on_stop_subagent)),
                     on_copy_code: Some(Rc::clone(&cbs.on_copy_text)),
@@ -488,7 +482,7 @@ impl ChatView {
                 let bg_ctx = BackgroundTaskCardRenderContext {
                     now_ms: frame_now_ms,
                     workspace_root: self.workspace_root.as_deref(),
-                    expanded_entries: &self.expanded_background_tasks,
+                    disclosures: &self.disclosures,
                     output_states: &self.bg_task_outputs,
                     on_toggle_entry: Some(Rc::clone(&cbs.on_toggle_background_task_entry)),
                     on_open_task: Some(Rc::clone(&cbs.on_open_background_task)),

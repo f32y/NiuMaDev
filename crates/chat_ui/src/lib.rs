@@ -160,6 +160,7 @@ mod diff_card;
 mod diff_stats;
 mod diff_summary;
 mod diff_theme;
+mod disclosures;
 mod external_sync_banner;
 mod feed_card;
 mod grouper;

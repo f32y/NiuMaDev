@@ -6,12 +6,12 @@ use std::ops::Range;
 
 use gpui::{Context, SharedString, Window};
 use nmd_base::id::BackgroundTaskId;
-use nmd_ui::AnimatedDisclosureSet;
 
 use super::{ChatView, ChatViewEvent};
 use crate::background_task_card::{BackgroundTaskOutputState, PreformattedInlineOutput};
 use crate::diff_card::diff_body_toggle_key;
 use crate::diff_summary::INITIAL_VISIBLE_DIFF_FILES;
+use crate::disclosures::{DisclosureKind, DisclosureStateExt};
 use crate::grouper::{GrouperUpdate, PreparedRow};
 use crate::html_frame::{
     HtmlFramePhase, HtmlPreviewAction, close_html_preview, open_html_preview, peek_html_frame,
@@ -20,35 +20,49 @@ use crate::html_frame::{
 use crate::markdown::TableColWidths;
 
 impl ChatView {
-    pub(super) fn toggle_disclosure_entry(
+    fn on_disclosure_unmount(&mut self, namespaced_key: &SharedString, _cx: &mut Context<Self>) {
+        self.rows_generation = self.rows_generation.wrapping_add(1);
+
+        if let Some((kind, raw_key)) = DisclosureKind::decode(namespaced_key.as_ref()) {
+            if kind.remeasure_by_prefix() {
+                self.remeasure_row_by_prefix(raw_key);
+            } else {
+                self.remeasure_row_by_key(&SharedString::from(raw_key.to_owned()));
+            }
+        } else {
+            self.remeasure_row_by_prefix(namespaced_key.as_ref());
+        }
+    }
+
+    pub(super) fn toggle_disclosure(
         &mut self,
+        kind: DisclosureKind,
         key: SharedString,
-        accessor: fn(&mut Self) -> &mut AnimatedDisclosureSet,
-        by_prefix: bool,
-        focus_composer: bool,
         cx: &mut Context<Self>,
     ) {
         if self.is_turn_active() {
             self.list_state.pause_following_tail();
         }
 
-        let on_unmount: fn(&mut Self, &SharedString, &mut Context<Self>) = if by_prefix {
-            |this, id, _cx| {
-                this.rows_generation = this.rows_generation.wrapping_add(1);
-                this.remeasure_row_by_prefix(id);
+        let focus_composer = match kind {
+            DisclosureKind::SubagentGroup | DisclosureKind::SubagentCard => {
+                !self.compact_subagent_mode
             }
-        } else {
-            |this, id, _cx| {
-                this.rows_generation = this.rows_generation.wrapping_add(1);
-                this.remeasure_row_by_key(id);
-            }
+            DisclosureKind::BackgroundTask => false,
+            _ => true,
         };
 
         self.rows_generation = self.rows_generation.wrapping_add(1);
-        accessor(self).toggle(key.clone(), accessor, on_unmount, cx);
 
-        if by_prefix {
-            self.remeasure_row_by_prefix(&key);
+        self.disclosures.toggle(
+            kind.encode(key.as_ref()),
+            |this| &mut this.disclosures,
+            Self::on_disclosure_unmount,
+            cx,
+        );
+
+        if kind.remeasure_by_prefix() {
+            self.remeasure_row_by_prefix(key.as_ref());
         } else {
             self.remeasure_row_by_key(&key);
         }
@@ -83,7 +97,7 @@ impl ChatView {
     }
 
     pub fn toggle_work_group(&mut self, key: SharedString, cx: &mut Context<Self>) {
-        self.toggle_disclosure_entry(key, |this| &mut this.expanded_work_groups, false, true, cx);
+        self.toggle_disclosure(DisclosureKind::WorkGroup, key, cx);
     }
 
     /// Opens a `WorkGroup` and/or its inner `semantic_group` immediately for in-chat Find without
@@ -97,16 +111,22 @@ impl ChatView {
         let mut changed = false;
 
         if let Some(key) = work_key
-            && !self.expanded_work_groups.is_open(key)
+            && !self
+                .disclosures
+                .is_kind_open(DisclosureKind::WorkGroup, key.as_ref())
         {
-            self.expanded_work_groups.open_immediately(key.clone());
+            self.disclosures
+                .open_immediately(DisclosureKind::WorkGroup.encode(key.as_ref()));
             changed = true;
         }
 
         if let Some(group_id) = semantic_group_id
-            && !self.semantic_groups.is_open(group_id)
+            && !self
+                .disclosures
+                .is_kind_open(DisclosureKind::SemanticGroup, group_id.as_ref())
         {
-            self.semantic_groups.open_immediately(group_id.clone());
+            self.disclosures
+                .open_immediately(DisclosureKind::SemanticGroup.encode(group_id.as_ref()));
             changed = true;
         }
 
@@ -121,46 +141,20 @@ impl ChatView {
         changed
     }
 
-    pub(super) fn toggle_plan_chip(&mut self, key: SharedString, cx: &mut Context<Self>) {
-        self.toggle_disclosure_entry(key, |this| &mut this.expanded_plan_chips, false, true, cx);
-    }
-
     pub fn toggle_semantic_group(&mut self, group_id: SharedString, cx: &mut Context<Self>) {
-        self.toggle_disclosure_entry(group_id, |this| &mut this.semantic_groups, true, true, cx);
+        self.toggle_disclosure(DisclosureKind::SemanticGroup, group_id, cx);
     }
 
     pub fn toggle_tool_step(&mut self, step_id: SharedString, cx: &mut Context<Self>) {
-        self.toggle_disclosure_entry(
-            step_id,
-            |this| &mut this.expanded_tool_steps,
-            true,
-            true,
-            cx,
-        );
+        self.toggle_disclosure(DisclosureKind::ToolStep, step_id, cx);
     }
 
     pub fn toggle_subagent_group(&mut self, key: SharedString, cx: &mut Context<Self>) {
-        let focus = !self.compact_subagent_mode;
-
-        self.toggle_disclosure_entry(
-            key,
-            |this| &mut this.expanded_subagent_groups,
-            false,
-            focus,
-            cx,
-        );
+        self.toggle_disclosure(DisclosureKind::SubagentGroup, key, cx);
     }
 
     pub fn toggle_subagent_card(&mut self, card_key: SharedString, cx: &mut Context<Self>) {
-        let focus = !self.compact_subagent_mode;
-
-        self.toggle_disclosure_entry(
-            card_key,
-            |this| &mut this.expanded_subagent_cards,
-            true,
-            focus,
-            cx,
-        );
+        self.toggle_disclosure(DisclosureKind::SubagentCard, card_key, cx);
     }
 
     pub fn toggle_background_task_entry(
@@ -175,12 +169,14 @@ impl ChatView {
             self.list_state.pause_following_tail();
         }
 
-        let opening = !self.expanded_background_tasks.is_open(&entry_key);
+        let opening = !self
+            .disclosures
+            .is_kind_open(DisclosureKind::BackgroundTask, entry_key.as_ref());
 
-        self.expanded_background_tasks.toggle(
-            entry_key,
-            |this| &mut this.expanded_background_tasks,
-            |this, id, _cx| this.remeasure_row_by_prefix(id),
+        self.disclosures.toggle(
+            DisclosureKind::BackgroundTask.encode(entry_key.as_ref()),
+            |this| &mut this.disclosures,
+            Self::on_disclosure_unmount,
             cx,
         );
 
@@ -281,7 +277,7 @@ impl ChatView {
     }
 
     pub fn toggle_diff_footer(&mut self, key: SharedString, cx: &mut Context<Self>) {
-        self.toggle_disclosure_entry(key, |this| &mut this.expanded_diff_footers, false, true, cx);
+        self.toggle_disclosure(DisclosureKind::DiffFooter, key, cx);
     }
 
     pub fn review_diff_footer(&mut self, key: SharedString, cx: &mut Context<Self>) {
@@ -289,12 +285,14 @@ impl ChatView {
             self.list_state.pause_following_tail();
         }
 
-        let footer_was_open = self.expanded_diff_footers.is_open(&key);
+        let footer_was_open = self
+            .disclosures
+            .is_kind_open(DisclosureKind::DiffFooter, key.as_ref());
 
-        self.expanded_diff_footers.open(
-            key.clone(),
-            |this| &mut this.expanded_diff_footers,
-            |this, key, _cx| this.remeasure_row_by_key(key),
+        self.disclosures.open(
+            DisclosureKind::DiffFooter.encode(key.as_ref()),
+            |this| &mut this.disclosures,
+            Self::on_disclosure_unmount,
             cx,
         );
 
@@ -315,17 +313,17 @@ impl ChatView {
         };
 
         for file_idx in 0..visible_limit {
-            let file_key = SharedString::from(format!("{key}-file-{file_idx}"));
+            let file_key = DisclosureKind::DiffFile.encode(&format!("{key}-file-{file_idx}"));
 
             if footer_was_open {
-                self.expanded_diff_files.open(
+                self.disclosures.open(
                     file_key,
-                    |this| &mut this.expanded_diff_files,
-                    |this, id, _cx| this.remeasure_row_by_prefix(id),
+                    |this| &mut this.disclosures,
+                    Self::on_disclosure_unmount,
                     cx,
                 );
             } else {
-                self.expanded_diff_files.open_immediately(file_key);
+                self.disclosures.open_immediately(file_key);
             }
         }
 
@@ -344,16 +342,6 @@ impl ChatView {
         }
 
         cx.emit(ChatViewEvent::FocusComposer);
-    }
-
-    pub(super) fn toggle_diff_file(&mut self, file_key: SharedString, cx: &mut Context<Self>) {
-        self.toggle_disclosure_entry(
-            file_key,
-            |this| &mut this.expanded_diff_files,
-            true,
-            true,
-            cx,
-        );
     }
 
     pub fn toggle_diff_body(&mut self, card_key: SharedString, cx: &mut Context<Self>) {

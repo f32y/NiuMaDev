@@ -34,9 +34,7 @@ impl ChatView {
             self.grouper.rows(),
             selection,
             &self.expanded_code_blocks,
-            &self.expanded_work_groups,
-            &self.semantic_groups,
-            &self.expanded_tool_steps,
+            &self.disclosures,
         )
     }
 
@@ -65,9 +63,7 @@ impl ChatView {
             self.grouper.rows(),
             selection,
             &self.expanded_code_blocks,
-            &self.expanded_work_groups,
-            &self.semantic_groups,
-            &self.expanded_tool_steps,
+            &self.disclosures,
             max_chars,
         )
     }
@@ -102,9 +98,7 @@ impl ChatView {
             self.grouper.rows(),
             &selection,
             &self.expanded_code_blocks,
-            &self.expanded_work_groups,
-            &self.semantic_groups,
-            &self.expanded_tool_steps,
+            &self.disclosures,
         ) else {
             return false;
         };
@@ -715,9 +709,7 @@ impl ChatView {
             self.grouper.rows(),
             selection,
             &self.expanded_code_blocks,
-            &self.expanded_work_groups,
-            &self.semantic_groups,
-            &self.expanded_tool_steps,
+            &self.disclosures,
         );
 
         let detected = if has_text {
@@ -725,9 +717,7 @@ impl ChatView {
                 self.grouper.rows(),
                 selection,
                 &self.expanded_code_blocks,
-                &self.expanded_work_groups,
-                &self.semantic_groups,
-                &self.expanded_tool_steps,
+                &self.disclosures,
                 MAX_SELECTION_TARGET_SCAN_CHARS,
             )
             .and_then(|prefix| detect_target_from_selection(&prefix))

@@ -15,6 +15,7 @@ use rustc_hash::FxHashMap;
 
 use super::{ChatView, ChatViewEvent};
 use crate::chat_find::{ChatFindMatch, FindRowInputCache, RowFindHighlights, compute_find_index};
+use crate::disclosures::{DisclosureKind, DisclosureMountQuery, DisclosureStateExt};
 use crate::selection::FindHighlightSpec;
 
 const MAX_PREFILL_SELECTION_CHARS: usize = 120;
@@ -794,9 +795,17 @@ impl ChatView {
 
         if target.expand_work_group.is_some() || target.expand_semantic_group.is_some() {
             let was_exiting = target.expand_work_group.as_ref().is_some_and(|key| {
-                self.expanded_work_groups.is_mounted(key) && !self.expanded_work_groups.is_open(key)
+                self.disclosures
+                    .is_kind_mounted(DisclosureKind::WorkGroup, key.as_ref())
+                    && !self
+                        .disclosures
+                        .is_kind_open(DisclosureKind::WorkGroup, key.as_ref())
             }) || target.expand_semantic_group.as_ref().is_some_and(|key| {
-                self.semantic_groups.is_mounted(key) && !self.semantic_groups.is_open(key)
+                self.disclosures
+                    .is_kind_mounted(DisclosureKind::SemanticGroup, key.as_ref())
+                    && !self
+                        .disclosures
+                        .is_kind_open(DisclosureKind::SemanticGroup, key.as_ref())
             });
 
             if self.open_work_group_for_find(
@@ -882,6 +891,7 @@ mod tests {
     use nmd_protocol::state::ChatWidthPreference;
 
     use super::{ChatView, FIND_INPUT_DEBOUNCE, STREAM_REINDEX_THROTTLE};
+    use crate::disclosures::{DisclosureKind, DisclosureStateExt};
 
     fn init_env(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -1342,9 +1352,18 @@ mod tests {
 
         // Match 0 opened both outer WorkGroup and inner sg0, without emitting FocusComposer.
         view.read_with(visual_cx, |v, _| {
-            assert!(v.expanded_work_groups.is_open(&work_key));
-            assert!(v.semantic_groups.is_open(&sg0_id));
-            assert!(!v.semantic_groups.is_open(&sg1_id));
+            assert!(
+                v.disclosures
+                    .is_kind_open(DisclosureKind::WorkGroup, work_key.as_ref())
+            );
+            assert!(
+                v.disclosures
+                    .is_kind_open(DisclosureKind::SemanticGroup, sg0_id.as_ref())
+            );
+            assert!(
+                !v.disclosures
+                    .is_kind_open(DisclosureKind::SemanticGroup, sg1_id.as_ref())
+            );
             assert!(v.find.active_rect.get().is_some());
         });
 
@@ -1369,14 +1388,19 @@ mod tests {
         // Collapse sg0 so an earlier semantic_group is unmounted, then jump to Match 1 in sg1:
         // sg1 must still open and report active_rect with zero ordinal shift.
         view.update(visual_cx, |view, cx| {
-            view.semantic_groups.close_immediately(&sg0_id);
+            view.disclosures
+                .close_kind_immediately(DisclosureKind::SemanticGroup, sg0_id.as_ref());
             view.find_next(cx);
         });
+
         pump_frames(visual_cx, 4, 20);
 
         view.read_with(visual_cx, |v, _| {
             assert_eq!(v.find.active_index, Some(1));
-            assert!(v.semantic_groups.is_open(&sg1_id));
+            assert!(
+                v.disclosures
+                    .is_kind_open(DisclosureKind::SemanticGroup, sg1_id.as_ref())
+            );
             assert!(
                 v.find.active_rect.get().is_some(),
                 "match in second semantic_group must highlight even when first group is collapsed"

@@ -17,6 +17,7 @@ use nmd_ui::{
     ScrollArea, Theme, render_rotating_chevron, tooltip_text,
 };
 
+use crate::disclosures::{DisclosureKind, DisclosureMountQuery, DisclosureStateExt};
 use crate::grouper::{BackgroundTaskEntry, BackgroundTaskGroupRow, format_elapsed_duration};
 
 pub type BackgroundTaskActionHandler = Rc<dyn Fn(BackgroundTaskId, &mut Window, &mut App)>;
@@ -83,7 +84,7 @@ pub enum BackgroundTaskOutputState {
 pub struct BackgroundTaskCardRenderContext<'a> {
     pub now_ms: u64,
     pub workspace_root: Option<&'a str>,
-    pub expanded_entries: &'a AnimatedDisclosureSet,
+    pub disclosures: &'a AnimatedDisclosureSet,
     pub output_states: &'a HashMap<BackgroundTaskId, BackgroundTaskOutputState>,
     pub on_toggle_entry: Option<BackgroundTaskToggleHandler>,
     pub on_open_task: Option<BackgroundTaskActionHandler>,
@@ -205,9 +206,16 @@ fn render_inline_background_task_row(
     let active = is_background_task_active(entry.status);
     let hover_fg = theme.fg_primary;
     let entry_key = SharedString::from(format!("{group_key}::{}", entry.item_id.as_str()));
-    let is_open = ctx.expanded_entries.is_open(&entry_key);
-    let is_mounted = ctx.expanded_entries.is_mounted(&entry_key);
-    let initial_open = ctx.expanded_entries.initial_open(&entry_key);
+    let is_open = ctx
+        .disclosures
+        .is_kind_open(DisclosureKind::BackgroundTask, entry_key.as_ref());
+
+    let is_mounted = ctx
+        .disclosures
+        .is_kind_mounted(DisclosureKind::BackgroundTask, entry_key.as_ref());
+    let initial_open = ctx
+        .disclosures
+        .kind_initial_open(DisclosureKind::BackgroundTask, entry_key.as_ref());
 
     let command_text = entry
         .command

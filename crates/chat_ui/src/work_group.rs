@@ -21,6 +21,9 @@ use crate::diff_card::{
     render_diff_stat_counts,
 };
 use crate::diff_theme::ActiveDiffTheme;
+use crate::disclosures::{
+    DisclosureKind, DisclosureMountQuery, DisclosureStateExt, DisclosureToggleHandler,
+};
 use crate::grouper::{
     SemanticWorkGroup, WorkGroupRow, WorkGroupViewedImageSource, WorkStep, format_elapsed_duration,
 };
@@ -84,17 +87,11 @@ pub struct WorkGroupRenderContext<'a> {
     pub owner_id: Option<EntityId>,
     pub workspace_root: Option<&'a str>,
     pub local_media_epoch: u64,
-    pub expanded_groups: &'a AnimatedDisclosureSet,
-    pub expanded_plan_chips: &'a AnimatedDisclosureSet,
-    pub semantic_groups: &'a AnimatedDisclosureSet,
-    pub expanded_steps: &'a AnimatedDisclosureSet,
+    pub disclosures: &'a AnimatedDisclosureSet,
     pub markdown_view_toggles: Option<&'a HashSet<SharedString>>,
     pub selection: Option<&'a SelectionRenderContext<'a>>,
     pub stream_fade: Option<StreamFadeLookup<'a>>,
-    pub on_toggle_group: Option<WorkToggleHandler>,
-    pub on_toggle_plan_chip: Option<WorkToggleHandler>,
-    pub on_toggle_semantic_group: Option<WorkToggleHandler>,
-    pub on_toggle_step: Option<WorkToggleHandler>,
+    pub on_toggle_disclosure: Option<DisclosureToggleHandler>,
     pub on_toggle_markdown_view: Option<WorkToggleHandler>,
     pub on_copy_output: Option<WorkCopyHandler>,
     pub on_open_file: Option<WorkCopyHandler>,
@@ -118,9 +115,16 @@ pub fn render_work_group(
 ) -> AnyElement {
     let theme = cx.theme();
     let typo = WorkGroupTypography::from_theme(theme);
-    let is_open = ctx.expanded_groups.is_open(&row.key);
-    let is_mounted = ctx.expanded_groups.is_mounted(&row.key);
-    let initial_open = ctx.expanded_groups.initial_open(&row.key);
+    let is_open = ctx
+        .disclosures
+        .is_kind_open(DisclosureKind::WorkGroup, row.key.as_ref());
+    let is_mounted = ctx
+        .disclosures
+        .is_kind_mounted(DisclosureKind::WorkGroup, row.key.as_ref());
+
+    let initial_open = ctx
+        .disclosures
+        .kind_initial_open(DisclosureKind::WorkGroup, row.key.as_ref());
     let hover_fg = theme.fg_primary;
     let elapsed_ms = row
         .ended_at_ms
@@ -219,16 +223,26 @@ pub fn render_work_group(
             theme.fg_muted,
         ));
 
-    if let Some(on_toggle) = ctx.on_toggle_group.as_ref().map(Rc::clone) {
+    if let Some(on_toggle) = ctx.on_toggle_disclosure.as_ref().map(Rc::clone) {
         header = header.on_click(move |_event: &ClickEvent, window, cx| {
-            on_toggle(group_key.clone(), window, cx);
+            on_toggle(DisclosureKind::WorkGroup, group_key.clone(), window, cx);
         });
     }
 
     let show_plan_chip = !row.streaming && !row.plan_steps.is_empty();
-    let plan_chip_open = show_plan_chip && ctx.expanded_plan_chips.is_open(&row.key);
-    let plan_chip_mounted = show_plan_chip && ctx.expanded_plan_chips.is_mounted(&row.key);
-    let plan_chip_initial_open = show_plan_chip && ctx.expanded_plan_chips.initial_open(&row.key);
+    let plan_chip_open = show_plan_chip
+        && ctx
+            .disclosures
+            .is_kind_open(DisclosureKind::PlanChip, row.key.as_ref());
+
+    let plan_chip_mounted = show_plan_chip
+        && ctx
+            .disclosures
+            .is_kind_mounted(DisclosureKind::PlanChip, row.key.as_ref());
+    let plan_chip_initial_open = show_plan_chip
+        && ctx
+            .disclosures
+            .kind_initial_open(DisclosureKind::PlanChip, row.key.as_ref());
 
     let mut header_row = div()
         .flex()
@@ -244,7 +258,7 @@ pub fn render_work_group(
             row.plan_completed,
             row.plan_total,
             plan_chip_open,
-            ctx.on_toggle_plan_chip.as_ref().map(Rc::clone),
+            ctx.on_toggle_disclosure.as_ref().map(Rc::clone),
             cx,
         ));
     }
@@ -414,9 +428,15 @@ fn render_semantic_group(
     pending_images: &mut Vec<ImageDecodeRequest>,
     cx: &App,
 ) -> AnyElement {
-    let is_open = ctx.semantic_groups.is_open(&group.id);
-    let is_mounted = ctx.semantic_groups.is_mounted(&group.id);
-    let initial_open = ctx.semantic_groups.initial_open(&group.id);
+    let is_open = ctx
+        .disclosures
+        .is_kind_open(DisclosureKind::SemanticGroup, group.id.as_ref());
+    let is_mounted = ctx
+        .disclosures
+        .is_kind_mounted(DisclosureKind::SemanticGroup, group.id.as_ref());
+    let initial_open = ctx
+        .disclosures
+        .kind_initial_open(DisclosureKind::SemanticGroup, group.id.as_ref());
 
     let hover_fg = theme.fg_primary;
     let group_id = group.id.clone();
@@ -439,7 +459,7 @@ fn render_semantic_group(
             theme.fg_muted,
         ));
 
-    if let Some(on_toggle) = ctx.on_toggle_semantic_group.as_ref().map(Rc::clone) {
+    if let Some(on_toggle) = ctx.on_toggle_disclosure.as_ref().map(Rc::clone) {
         header = header
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
@@ -447,7 +467,7 @@ fn render_semantic_group(
             })
             .on_click(move |_event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                on_toggle(group_id.clone(), window, cx);
+                on_toggle(DisclosureKind::SemanticGroup, group_id.clone(), window, cx);
             });
     }
 
@@ -562,9 +582,15 @@ fn render_work_step(
             output_display,
             images,
         } => {
-            let is_open = ctx.expanded_steps.is_open(id);
-            let is_mounted = ctx.expanded_steps.is_mounted(id);
-            let initial_open = ctx.expanded_steps.initial_open(id);
+            let is_open = ctx
+                .disclosures
+                .is_kind_open(DisclosureKind::ToolStep, id.as_ref());
+            let is_mounted = ctx
+                .disclosures
+                .is_kind_mounted(DisclosureKind::ToolStep, id.as_ref());
+            let initial_open = ctx
+                .disclosures
+                .kind_initial_open(DisclosureKind::ToolStep, id.as_ref());
             let step_key = id.clone();
 
             let status_icon: AnyElement = match status {
@@ -650,7 +676,7 @@ fn render_work_step(
                 theme.fg_muted,
             ));
 
-            if let Some(on_toggle) = ctx.on_toggle_step.as_ref().map(Rc::clone) {
+            if let Some(on_toggle) = ctx.on_toggle_disclosure.as_ref().map(Rc::clone) {
                 row = row
                     .on_mouse_down(MouseButton::Left, |_, window, cx| {
                         window.prevent_default();
@@ -658,7 +684,7 @@ fn render_work_step(
                     })
                     .on_click(move |_event: &ClickEvent, window, cx| {
                         cx.stop_propagation();
-                        on_toggle(step_key.clone(), window, cx);
+                        on_toggle(DisclosureKind::ToolStep, step_key.clone(), window, cx);
                     });
             }
 
@@ -818,9 +844,15 @@ fn render_work_step(
             summary,
             status,
         } => {
-            let is_open = ctx.expanded_steps.is_open(id);
-            let is_mounted = ctx.expanded_steps.is_mounted(id);
-            let initial_open = ctx.expanded_steps.initial_open(id);
+            let is_open = ctx
+                .disclosures
+                .is_kind_open(DisclosureKind::ToolStep, id.as_ref());
+            let is_mounted = ctx
+                .disclosures
+                .is_kind_mounted(DisclosureKind::ToolStep, id.as_ref());
+            let initial_open = ctx
+                .disclosures
+                .kind_initial_open(DisclosureKind::ToolStep, id.as_ref());
             let step_key = id.clone();
             let row_group = SharedString::from(format!("{id}-edit-hover-group"));
             let can_open = summary.change_type != ToolDiffChangeType::Deleted;
@@ -913,7 +945,7 @@ fn render_work_step(
                 .child(left)
                 .child(quick_actions);
 
-            if let Some(on_toggle) = ctx.on_toggle_step.as_ref().map(Rc::clone) {
+            if let Some(on_toggle) = ctx.on_toggle_disclosure.as_ref().map(Rc::clone) {
                 row = row
                     .on_mouse_down(MouseButton::Left, |_, window, cx| {
                         window.prevent_default();
@@ -921,7 +953,7 @@ fn render_work_step(
                     })
                     .on_click(move |_event: &ClickEvent, window, cx| {
                         cx.stop_propagation();
-                        on_toggle(step_key.clone(), window, cx);
+                        on_toggle(DisclosureKind::ToolStep, step_key.clone(), window, cx);
                     });
             }
 
@@ -993,9 +1025,18 @@ fn render_work_step(
             };
 
             let has_detail = input.is_some() || output.is_some() || !gallery_items.is_empty();
-            let is_open = has_detail && ctx.expanded_steps.is_open(id);
-            let is_mounted = has_detail && ctx.expanded_steps.is_mounted(id);
-            let initial_open = ctx.expanded_steps.initial_open(id);
+            let is_open = has_detail
+                && ctx
+                    .disclosures
+                    .is_kind_open(DisclosureKind::ToolStep, id.as_ref());
+
+            let is_mounted = has_detail
+                && ctx
+                    .disclosures
+                    .is_kind_mounted(DisclosureKind::ToolStep, id.as_ref());
+            let initial_open = ctx
+                .disclosures
+                .kind_initial_open(DisclosureKind::ToolStep, id.as_ref());
             let step_key = id.clone();
 
             let verb = match ty {
@@ -1067,7 +1108,7 @@ fn render_work_step(
                     theme.fg_muted,
                 ));
 
-                if let Some(on_toggle) = ctx.on_toggle_step.as_ref().map(Rc::clone) {
+                if let Some(on_toggle) = ctx.on_toggle_disclosure.as_ref().map(Rc::clone) {
                     row = row
                         .on_mouse_down(MouseButton::Left, |_, window, cx| {
                             window.prevent_default();
@@ -1075,7 +1116,7 @@ fn render_work_step(
                         })
                         .on_click(move |_event: &ClickEvent, window, cx| {
                             cx.stop_propagation();
-                            on_toggle(step_key.clone(), window, cx);
+                            on_toggle(DisclosureKind::ToolStep, step_key.clone(), window, cx);
                         });
                 }
             }

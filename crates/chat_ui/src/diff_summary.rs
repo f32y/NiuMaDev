@@ -21,6 +21,9 @@ use crate::diff_card::{
 };
 use crate::diff_stats::split_display_file_path;
 use crate::diff_theme::ActiveDiffTheme;
+use crate::disclosures::{
+    DisclosureKind, DisclosureMountQuery, DisclosureStateExt, DisclosureToggleHandler,
+};
 use crate::grouper::TurnFooterRow;
 use crate::highlight::HighlightRequest;
 
@@ -37,14 +40,12 @@ pub struct TurnFooterRenderContext<'a> {
     pub now_ms: u64,
     pub workspace_root: Option<&'a str>,
     pub show_actions: bool,
-    pub expanded_diff_footers: &'a AnimatedDisclosureSet,
+    pub disclosures: &'a AnimatedDisclosureSet,
     pub expanded_diff_file_lists: &'a HashSet<SharedString>,
-    pub expanded_diff_files: &'a AnimatedDisclosureSet,
     pub markdown_view_toggles: Option<&'a HashSet<SharedString>>,
-    pub on_toggle_footer: Option<KeyToggleHandler>,
+    pub on_toggle_disclosure: Option<DisclosureToggleHandler>,
     pub on_review_footer: Option<KeyToggleHandler>,
     pub on_show_all_files: Option<KeyToggleHandler>,
-    pub on_toggle_file: Option<KeyToggleHandler>,
     pub on_toggle_markdown_view: Option<KeyToggleHandler>,
     pub on_copy: Option<CopyTextHandler>,
     pub on_copy_turn: Option<ForkTurnHandler>,
@@ -85,9 +86,15 @@ fn render_diff_summary_card(
     pending_highlights: &mut Vec<HighlightRequest>,
     cx: &App,
 ) -> AnyElement {
-    let is_open = ctx.expanded_diff_footers.is_open(&row.key);
-    let is_mounted = ctx.expanded_diff_footers.is_mounted(&row.key);
-    let initial_open = ctx.expanded_diff_footers.initial_open(&row.key);
+    let is_open = ctx
+        .disclosures
+        .is_kind_open(DisclosureKind::DiffFooter, row.key.as_ref());
+    let is_mounted = ctx
+        .disclosures
+        .is_kind_mounted(DisclosureKind::DiffFooter, row.key.as_ref());
+    let initial_open = ctx
+        .disclosures
+        .kind_initial_open(DisclosureKind::DiffFooter, row.key.as_ref());
     let file_count = row.diff_files.len();
 
     let files_label = if file_count == 1 {
@@ -128,9 +135,14 @@ fn render_diff_summary_card(
             theme.fg_muted,
         ));
 
-    if let Some(on_toggle) = ctx.on_toggle_footer.as_ref().map(Rc::clone) {
+    if let Some(on_toggle) = ctx.on_toggle_disclosure.as_ref().map(Rc::clone) {
         left_summary = left_summary.on_click(move |_event: &ClickEvent, window, cx| {
-            on_toggle(footer_key_left.clone(), window, cx);
+            on_toggle(
+                DisclosureKind::DiffFooter,
+                footer_key_left.clone(),
+                window,
+                cx,
+            );
         });
     }
 
@@ -209,9 +221,15 @@ fn render_diff_summary_card(
 
         for (file_idx, file) in row.diff_files.iter().take(visible_count).enumerate() {
             let file_key = SharedString::from(format!("{}-file-{file_idx}", row.key));
-            let file_open = ctx.expanded_diff_files.is_open(&file_key);
-            let file_mounted = ctx.expanded_diff_files.is_mounted(&file_key);
-            let file_initial_open = ctx.expanded_diff_files.initial_open(&file_key);
+            let file_open = ctx
+                .disclosures
+                .is_kind_open(DisclosureKind::DiffFile, file_key.as_ref());
+            let file_mounted = ctx
+                .disclosures
+                .is_kind_mounted(DisclosureKind::DiffFile, file_key.as_ref());
+            let file_initial_open = ctx
+                .disclosures
+                .kind_initial_open(DisclosureKind::DiffFile, file_key.as_ref());
 
             let toggle_key = file_key.clone();
             let row_selector_key = file_key.clone();
@@ -323,7 +341,7 @@ fn render_diff_summary_card(
                 file_header = file_header.border_t_1().border_color(theme.border_subtle);
             }
 
-            if let Some(on_toggle_file) = ctx.on_toggle_file.as_ref().map(Rc::clone) {
+            if let Some(on_toggle_file) = ctx.on_toggle_disclosure.as_ref().map(Rc::clone) {
                 file_header = file_header
                     .on_mouse_down(MouseButton::Left, |_, window, cx| {
                         window.prevent_default();
@@ -331,7 +349,7 @@ fn render_diff_summary_card(
                     })
                     .on_click(move |_event: &ClickEvent, window, cx| {
                         cx.stop_propagation();
-                        on_toggle_file(toggle_key.clone(), window, cx);
+                        on_toggle_file(DisclosureKind::DiffFile, toggle_key.clone(), window, cx);
                     });
             }
 

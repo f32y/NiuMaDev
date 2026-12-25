@@ -19,6 +19,9 @@ use nmd_ui::{
 use rustc_hash::FxHashMap;
 
 use crate::agent_status::{AgentStatusIcon, AgentVisualStatus, resolve_agent_visual_status};
+use crate::disclosures::{
+    DisclosureKind, DisclosureMountQuery, DisclosureStateExt, DisclosureToggleHandler,
+};
 use crate::grouper::{SubagentEntry, SubagentGroupRow, format_elapsed_duration};
 use crate::markdown::{
     MarkdownPendingRequests, MarkdownRenderContext, TableColResizeHandler, TableColWidths,
@@ -38,13 +41,11 @@ pub struct SubagentCardRenderContext<'a> {
     pub now_ms: u64,
     pub workspace_root: Option<&'a str>,
     pub attention_subagents: &'a HashSet<SubagentId>,
-    pub expanded_groups: &'a AnimatedDisclosureSet,
-    pub expanded_cards: &'a AnimatedDisclosureSet,
+    pub disclosures: &'a AnimatedDisclosureSet,
     pub expanded_code_blocks: &'a HashSet<SharedString>,
     pub markdown_view_toggles: Option<&'a HashSet<SharedString>>,
     pub table_col_widths: Option<&'a FxHashMap<SharedString, TableColWidths>>,
-    pub on_toggle_group: Option<SubagentToggleHandler>,
-    pub on_toggle_card: Option<SubagentToggleHandler>,
+    pub on_toggle_disclosure: Option<DisclosureToggleHandler>,
     pub on_open_subagent: Option<SubagentActionHandler>,
     pub on_stop_subagent: Option<SubagentActionHandler>,
     pub on_copy_code: Option<SubagentTextHandler>,
@@ -168,9 +169,15 @@ fn render_subagent_group_card(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let is_open = ctx.expanded_groups.is_open(&row.key);
-    let is_mounted = ctx.expanded_groups.is_mounted(&row.key);
-    let initial_open = ctx.expanded_groups.initial_open(&row.key);
+    let is_open = ctx
+        .disclosures
+        .is_kind_open(DisclosureKind::SubagentGroup, row.key.as_ref());
+    let is_mounted = ctx
+        .disclosures
+        .is_kind_mounted(DisclosureKind::SubagentGroup, row.key.as_ref());
+    let initial_open = ctx
+        .disclosures
+        .kind_initial_open(DisclosureKind::SubagentGroup, row.key.as_ref());
 
     let stats = aggregate_group_stats(&row.entries, ctx.now_ms);
     let any_attention = row
@@ -294,9 +301,9 @@ fn render_subagent_group_card(
         .child(left)
         .child(right);
 
-    if let Some(on_toggle) = ctx.on_toggle_group.as_ref().map(Rc::clone) {
+    if let Some(on_toggle) = ctx.on_toggle_disclosure.as_ref().map(Rc::clone) {
         header = header.on_click(move |_event: &ClickEvent, window, cx| {
-            on_toggle(group_key.clone(), window, cx);
+            on_toggle(DisclosureKind::SubagentGroup, group_key.clone(), window, cx);
         });
     }
 
@@ -361,9 +368,16 @@ fn render_subagent_run_card(
     let theme = cx.theme();
     let summary = &entry.summary;
     let card_key = SharedString::from(format!("{row_key}-card-{}", summary.subagent_id.as_str()));
-    let is_open = ctx.expanded_cards.is_open(&card_key);
-    let is_mounted = ctx.expanded_cards.is_mounted(&card_key);
-    let initial_open = ctx.expanded_cards.initial_open(&card_key);
+    let is_open = ctx
+        .disclosures
+        .is_kind_open(DisclosureKind::SubagentCard, card_key.as_ref());
+
+    let is_mounted = ctx
+        .disclosures
+        .is_kind_mounted(DisclosureKind::SubagentCard, card_key.as_ref());
+    let initial_open = ctx
+        .disclosures
+        .kind_initial_open(DisclosureKind::SubagentCard, card_key.as_ref());
     let is_active = summary.status.is_active();
     let needs_attention = ctx.attention_subagents.contains(&summary.subagent_id);
     let hover_group = SharedString::from(format!("{card_key}-hover-grp"));
@@ -584,9 +598,9 @@ fn render_subagent_run_card(
         .child(left)
         .child(right);
 
-    if let Some(on_toggle) = ctx.on_toggle_card.as_ref().map(Rc::clone) {
+    if let Some(on_toggle) = ctx.on_toggle_disclosure.as_ref().map(Rc::clone) {
         header = header.on_click(move |_event: &ClickEvent, window, cx| {
-            on_toggle(toggle_key.clone(), window, cx);
+            on_toggle(DisclosureKind::SubagentCard, toggle_key.clone(), window, cx);
         });
     }
 

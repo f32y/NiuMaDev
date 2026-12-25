@@ -22,6 +22,7 @@ use nmd_ui::{AnimatedDisclosureSet, DisclosureMountSnapshot};
 use rustc_hash::FxHashMap;
 
 use crate::chat_find::{FindSegmentKey, RowFindHighlights};
+use crate::disclosures::{DisclosureKind, DisclosureMountQuery};
 use crate::grouper::{PreparedRow, WorkStep};
 use crate::markdown::{
     INITIAL_VISIBLE_CODE_LINES, INITIAL_VISIBLE_TABLE_ROWS, ListItemBlock, MarkdownBlock,
@@ -1586,22 +1587,6 @@ struct RowTextPiece {
     join_before: &'static str,
 }
 
-trait DisclosureMountLookup {
-    fn is_mounted(&self, key: &SharedString) -> bool;
-}
-
-impl DisclosureMountLookup for AnimatedDisclosureSet {
-    fn is_mounted(&self, key: &SharedString) -> bool {
-        AnimatedDisclosureSet::is_mounted(self, key)
-    }
-}
-
-impl DisclosureMountLookup for DisclosureMountSnapshot {
-    fn is_mounted(&self, key: &SharedString) -> bool {
-        DisclosureMountSnapshot::is_mounted(self, key)
-    }
-}
-
 /// Returns how many rows `selection` spans within `row_count` (0 when collapsed or empty).
 pub fn selection_row_span(selection: &TranscriptSelection, row_count: usize) -> usize {
     if selection.is_collapsed() || row_count == 0 {
@@ -1614,30 +1599,20 @@ pub fn selection_row_span(selection: &TranscriptSelection, row_count: usize) -> 
     row_to.saturating_sub(row_from) + 1
 }
 
-fn visit_selected_row_slices<'a, R, D1, D2, D3, F>(
+fn visit_selected_row_slices<'a, R, D, F>(
     rows: impl Iterator<Item = (usize, &'a PreparedRow)>,
     selection: &TranscriptSelection,
     expanded_code_blocks: &HashSet<SharedString>,
-    expanded_work_groups: &D1,
-    semantic_groups: &D2,
-    expanded_tool_steps: &D3,
+    disclosures: &D,
     mut visit: F,
 ) where
-    D1: DisclosureMountLookup,
-    D2: DisclosureMountLookup,
-    D3: DisclosureMountLookup,
+    D: DisclosureMountQuery,
     F: FnMut(&str, &str) -> ControlFlow<R>,
 {
     let mut emitted_any = false;
 
     for (row_idx, row) in rows {
-        let pieces = collect_row_text_pieces(
-            row,
-            expanded_code_blocks,
-            expanded_work_groups,
-            semantic_groups,
-            expanded_tool_steps,
-        );
+        let pieces = collect_row_text_pieces(row, expanded_code_blocks, disclosures);
 
         let mut row_started = false;
 
@@ -1685,9 +1660,7 @@ pub fn has_non_whitespace_selection(
     rows: &[Rc<PreparedRow>],
     selection: &TranscriptSelection,
     expanded_code_blocks: &HashSet<SharedString>,
-    expanded_work_groups: &AnimatedDisclosureSet,
-    semantic_groups: &AnimatedDisclosureSet,
-    expanded_tool_steps: &AnimatedDisclosureSet,
+    disclosures: &AnimatedDisclosureSet,
 ) -> bool {
     if selection.is_collapsed() || rows.is_empty() {
         return false;
@@ -1706,9 +1679,7 @@ pub fn has_non_whitespace_selection(
             .map(|(idx, row)| (idx, row.as_ref())),
         selection,
         expanded_code_blocks,
-        expanded_work_groups,
-        semantic_groups,
-        expanded_tool_steps,
+        disclosures,
         |_sep, slice| {
             if slice.chars().any(|ch| !ch.is_whitespace()) {
                 found = true;
@@ -1729,9 +1700,7 @@ pub fn extract_selected_text_prefix(
     rows: &[Rc<PreparedRow>],
     selection: &TranscriptSelection,
     expanded_code_blocks: &HashSet<SharedString>,
-    expanded_work_groups: &AnimatedDisclosureSet,
-    semantic_groups: &AnimatedDisclosureSet,
-    expanded_tool_steps: &AnimatedDisclosureSet,
+    disclosures: &AnimatedDisclosureSet,
     max_chars: usize,
 ) -> Option<String> {
     if selection.is_collapsed() || rows.is_empty() || max_chars == 0 {
@@ -1756,9 +1725,7 @@ pub fn extract_selected_text_prefix(
             .map(|(idx, row)| (idx, row.as_ref())),
         selection,
         expanded_code_blocks,
-        expanded_work_groups,
-        semantic_groups,
-        expanded_tool_steps,
+        disclosures,
         |sep, slice| {
             for ch in sep.chars().chain(slice.chars()) {
                 if ch.is_whitespace() {
@@ -1808,9 +1775,7 @@ pub struct SelectionExtractionJob {
     rows: Vec<(usize, PreparedRow)>,
     selection: TranscriptSelection,
     expanded_code_blocks: HashSet<SharedString>,
-    expanded_work_groups: DisclosureMountSnapshot,
-    semantic_groups: DisclosureMountSnapshot,
-    expanded_tool_steps: DisclosureMountSnapshot,
+    disclosures: DisclosureMountSnapshot,
 }
 
 impl SelectionExtractionJob {
@@ -1818,9 +1783,7 @@ impl SelectionExtractionJob {
         rows: &[Rc<PreparedRow>],
         selection: &TranscriptSelection,
         expanded_code_blocks: &HashSet<SharedString>,
-        expanded_work_groups: &AnimatedDisclosureSet,
-        semantic_groups: &AnimatedDisclosureSet,
-        expanded_tool_steps: &AnimatedDisclosureSet,
+        disclosures: &AnimatedDisclosureSet,
     ) -> Option<Self> {
         if selection.is_collapsed() || rows.is_empty() {
             return None;
@@ -1837,7 +1800,9 @@ impl SelectionExtractionJob {
                 | PreparedRow::AssistantMarkdown(_)
                 | PreparedRow::Notice(_)
                 | PreparedRow::QuestionAnswer(_) => true,
-                PreparedRow::WorkGroup(group) => expanded_work_groups.is_mounted(&group.key),
+                PreparedRow::WorkGroup(group) => {
+                    disclosures.is_kind_mounted(DisclosureKind::WorkGroup, group.key.as_ref())
+                }
                 _ => false,
             };
 
@@ -1850,9 +1815,7 @@ impl SelectionExtractionJob {
             rows: captured,
             selection: selection.clone(),
             expanded_code_blocks: expanded_code_blocks.clone(),
-            expanded_work_groups: expanded_work_groups.mount_snapshot(),
-            semantic_groups: semantic_groups.mount_snapshot(),
-            expanded_tool_steps: expanded_tool_steps.mount_snapshot(),
+            disclosures: disclosures.mount_snapshot(),
         })
     }
 
@@ -1863,9 +1826,7 @@ impl SelectionExtractionJob {
             self.rows.iter().map(|(idx, row)| (*idx, row)),
             &self.selection,
             &self.expanded_code_blocks,
-            &self.expanded_work_groups,
-            &self.semantic_groups,
-            &self.expanded_tool_steps,
+            &self.disclosures,
             |sep, slice| {
                 output.push_str(sep);
                 output.push_str(slice);
@@ -1883,9 +1844,7 @@ pub fn extract_selected_text(
     rows: &[Rc<PreparedRow>],
     selection: &TranscriptSelection,
     expanded_code_blocks: &HashSet<SharedString>,
-    expanded_work_groups: &AnimatedDisclosureSet,
-    semantic_groups: &AnimatedDisclosureSet,
-    expanded_tool_steps: &AnimatedDisclosureSet,
+    disclosures: &AnimatedDisclosureSet,
 ) -> String {
     if selection.is_collapsed() || rows.is_empty() {
         return String::new();
@@ -1904,9 +1863,7 @@ pub fn extract_selected_text(
             .map(|(idx, row)| (idx, row.as_ref())),
         selection,
         expanded_code_blocks,
-        expanded_work_groups,
-        semantic_groups,
-        expanded_tool_steps,
+        disclosures,
         |sep, slice| {
             output.push_str(sep);
             output.push_str(slice);
@@ -1917,17 +1874,13 @@ pub fn extract_selected_text(
     output
 }
 
-fn collect_row_text_pieces<D1, D2, D3>(
+fn collect_row_text_pieces<D>(
     row: &PreparedRow,
     expanded_code_blocks: &HashSet<SharedString>,
-    expanded_work_groups: &D1,
-    semantic_groups: &D2,
-    expanded_tool_steps: &D3,
+    disclosures: &D,
 ) -> Vec<RowTextPiece>
 where
-    D1: DisclosureMountLookup,
-    D2: DisclosureMountLookup,
-    D3: DisclosureMountLookup,
+    D: DisclosureMountQuery,
 {
     let mut pieces = Vec::new();
 
@@ -1952,9 +1905,11 @@ where
             }
         }
         PreparedRow::WorkGroup(group) => {
-            if expanded_work_groups.is_mounted(&group.key) {
+            if disclosures.is_kind_mounted(DisclosureKind::WorkGroup, group.key.as_ref()) {
                 for semantic in &group.semantic_groups {
-                    if !semantic_groups.is_mounted(&semantic.id) {
+                    if !disclosures
+                        .is_kind_mounted(DisclosureKind::SemanticGroup, semantic.id.as_ref())
+                    {
                         continue;
                     }
 
@@ -1983,7 +1938,9 @@ where
                                 output,
                                 output_display,
                                 ..
-                            } if expanded_tool_steps.is_mounted(id) => {
+                            } if disclosures
+                                .is_kind_mounted(DisclosureKind::ToolStep, id.as_ref()) =>
+                            {
                                 if let Some(display) = input_display
                                     .clone()
                                     .or_else(|| input.as_ref().map(format_tool_input_display))
@@ -2772,8 +2729,6 @@ mod tests {
             &selection,
             &HashSet::new(),
             &AnimatedDisclosureSet::new(),
-            &AnimatedDisclosureSet::new(),
-            &AnimatedDisclosureSet::new(),
         );
 
         assert_eq!(
@@ -2823,8 +2778,6 @@ mod tests {
             &rows,
             &selection,
             &HashSet::new(),
-            &AnimatedDisclosureSet::new(),
-            &AnimatedDisclosureSet::new(),
             &AnimatedDisclosureSet::new(),
         );
 
@@ -2947,19 +2900,9 @@ mod tests {
             &ws_only,
             &empty_set,
             &empty_disclosures,
-            &empty_disclosures,
-            &empty_disclosures,
         ));
         assert_eq!(
-            extract_selected_text_prefix(
-                &rows,
-                &ws_only,
-                &empty_set,
-                &empty_disclosures,
-                &empty_disclosures,
-                &empty_disclosures,
-                64,
-            ),
+            extract_selected_text_prefix(&rows, &ws_only, &empty_set, &empty_disclosures, 64,),
             None
         );
 
@@ -2983,31 +2926,13 @@ mod tests {
             &single_line,
             &empty_set,
             &empty_disclosures,
-            &empty_disclosures,
-            &empty_disclosures,
         ));
         assert_eq!(
-            extract_selected_text_prefix(
-                &rows,
-                &single_line,
-                &empty_set,
-                &empty_disclosures,
-                &empty_disclosures,
-                &empty_disclosures,
-                64,
-            ),
+            extract_selected_text_prefix(&rows, &single_line, &empty_set, &empty_disclosures, 64,),
             Some("src/main.rs:42".to_string())
         );
         assert_eq!(
-            extract_selected_text_prefix(
-                &rows,
-                &single_line,
-                &empty_set,
-                &empty_disclosures,
-                &empty_disclosures,
-                &empty_disclosures,
-                8,
-            ),
+            extract_selected_text_prefix(&rows, &single_line, &empty_set, &empty_disclosures, 8,),
             None
         );
 
@@ -3027,15 +2952,7 @@ mod tests {
         };
 
         assert_eq!(
-            extract_selected_text_prefix(
-                &rows,
-                &cross_row,
-                &empty_set,
-                &empty_disclosures,
-                &empty_disclosures,
-                &empty_disclosures,
-                64,
-            ),
+            extract_selected_text_prefix(&rows, &cross_row, &empty_set, &empty_disclosures, 64,),
             None
         );
     }
@@ -3047,9 +2964,7 @@ mod tests {
         use crate::grouper::{SemanticWorkGroup, WorkGroupRow, WorkStep};
 
         let mut rows = Vec::with_capacity(80);
-        let mut work_groups = AnimatedDisclosureSet::new();
-        let mut semantic_groups = AnimatedDisclosureSet::new();
-        let mut tool_steps = AnimatedDisclosureSet::new();
+        let mut disclosures = AnimatedDisclosureSet::new();
 
         for idx in 0..80usize {
             let key = SharedString::from(format!("row-{idx}"));
@@ -3059,9 +2974,11 @@ mod tests {
                 let step_id = SharedString::from(format!("step-{idx}"));
 
                 if idx == 10 {
-                    work_groups.open_immediately(key.clone());
-                    semantic_groups.open_immediately(semantic_id.clone());
-                    tool_steps.open_immediately(step_id.clone());
+                    disclosures.open_immediately(DisclosureKind::WorkGroup.encode(key.as_ref()));
+                    disclosures.open_immediately(
+                        DisclosureKind::SemanticGroup.encode(semantic_id.as_ref()),
+                    );
+                    disclosures.open_immediately(DisclosureKind::ToolStep.encode(step_id.as_ref()));
                 }
 
                 rows.push(Rc::new(PreparedRow::WorkGroup(WorkGroupRow {
@@ -3130,24 +3047,10 @@ mod tests {
         };
         assert!(selection_row_span(&selection, rows.len()) > ASYNC_SELECTION_EXTRACT_ROW_THRESHOLD);
 
-        let expected = extract_selected_text(
-            &rows,
-            &selection,
-            &HashSet::new(),
-            &work_groups,
-            &semantic_groups,
-            &tool_steps,
-        );
+        let expected = extract_selected_text(&rows, &selection, &HashSet::new(), &disclosures);
 
-        let job = SelectionExtractionJob::prepare(
-            &rows,
-            &selection,
-            &HashSet::new(),
-            &work_groups,
-            &semantic_groups,
-            &tool_steps,
-        )
-        .expect("large selection should build a background job");
+        let job = SelectionExtractionJob::prepare(&rows, &selection, &HashSet::new(), &disclosures)
+            .expect("large selection should build a background job");
         let actual = job.run();
 
         assert_eq!(actual, expected);

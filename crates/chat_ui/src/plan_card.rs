@@ -14,9 +14,8 @@ use nmd_ui::{
     ScrollArea, UiTone, render_rotating_chevron,
 };
 
+use crate::disclosures::{DisclosureKind, DisclosureToggleHandler};
 use crate::grouper::{PlanCardRow, PlanChipRow};
-
-pub type PlanChipToggleHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
 pub const PLAN_CARD_RADIUS_PX: f32 = 14.0;
 pub const PLAN_CARD_PADDING_X_PX: f32 = 14.0;
@@ -179,12 +178,12 @@ pub fn render_plan_card(row: &PlanCardRow, cx: &App) -> AnyElement {
 
 /// Renders the compact settled-turn step progress chip (`[ring] X/Y steps >`) placed beside
 /// `Worked for` or on a standalone fallback row.
-pub fn render_plan_progress_chip(
+pub(crate) fn render_plan_progress_chip(
     key: &SharedString,
     completed: usize,
     total: usize,
     expanded: bool,
-    on_toggle: Option<PlanChipToggleHandler>,
+    on_toggle: Option<DisclosureToggleHandler>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -260,7 +259,7 @@ pub fn render_plan_progress_chip(
 
     if let Some(on_toggle) = on_toggle {
         chip = chip.on_click(move |_event: &ClickEvent, window, cx| {
-            on_toggle(toggle_key.clone(), window, cx);
+            on_toggle(DisclosureKind::PlanChip, toggle_key.clone(), window, cx);
         });
     }
 
@@ -269,12 +268,12 @@ pub fn render_plan_progress_chip(
 
 /// Renders a standalone settled-turn plan chip row when the turn recorded steps without a
 /// `WorkGroup` row to host the chip inline beside `Worked for`.
-pub fn render_standalone_plan_chip(
+pub(crate) fn render_standalone_plan_chip(
     row: &PlanChipRow,
     open: bool,
     mounted: bool,
     initial_open: bool,
-    on_toggle: Option<PlanChipToggleHandler>,
+    on_toggle: Option<DisclosureToggleHandler>,
     cx: &App,
 ) -> AnyElement {
     let total = row.steps.len();

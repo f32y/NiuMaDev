@@ -67,7 +67,11 @@ pub struct DisclosureMountSnapshot {
 }
 
 impl DisclosureMountSnapshot {
-    pub fn is_mounted(&self, key: &SharedString) -> bool {
+    pub fn is_empty(&self) -> bool {
+        self.mounted_overrides.is_empty()
+    }
+
+    pub fn is_mounted(&self, key: &str) -> bool {
         self.mounted_overrides
             .get(key)
             .copied()
@@ -117,15 +121,20 @@ impl AnimatedDisclosureSet {
         }
     }
 
+    /// Returns whether no explicit per-key disclosure overrides are currently stored.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     /// Returns the logical open state (`true` immediately on open, `false` immediately on close).
-    pub fn is_open(&self, key: &SharedString) -> bool {
+    pub fn is_open(&self, key: &str) -> bool {
         self.entries
             .get(key)
             .map_or(self.default_open, |entry| entry.open)
     }
 
     /// Returns whether the collapsible subtree should currently be mounted (open or exiting).
-    pub fn is_mounted(&self, key: &SharedString) -> bool {
+    pub fn is_mounted(&self, key: &str) -> bool {
         self.entries
             .get(key)
             .map_or(self.default_open, |entry| entry.mounted)
@@ -134,7 +143,7 @@ impl AnimatedDisclosureSet {
     /// Returns whether a freshly mounted `CollapsibleReveal` for `key` should begin settled open.
     /// Freshly user-opened entries return `false` so they glide from `0 -> 1`, while settled or
     /// default-open entries return `true` so virtualized list scrolling never replays enter motion.
-    pub fn initial_open(&self, key: &SharedString) -> bool {
+    pub fn initial_open(&self, key: &str) -> bool {
         self.entries
             .get(key)
             .map_or(self.default_open, |entry| !entry.animate_enter)
@@ -325,9 +334,9 @@ impl AnimatedDisclosureSet {
     }
 
     /// Immediately resets `key` to closed and unmounted without running an exit transition.
-    pub fn close_immediately(&mut self, key: &SharedString) {
+    pub fn close_immediately(&mut self, key: &str) {
         if self.default_open {
-            match self.entries.entry(key.clone()) {
+            match self.entries.entry(SharedString::from(key.to_owned())) {
                 Entry::Occupied(mut occupied) => {
                     let entry = occupied.get_mut();
                     entry.open = false;
