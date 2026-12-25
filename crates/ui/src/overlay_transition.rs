@@ -146,7 +146,7 @@ impl<T: 'static> AnimatedPresence<T> {
     pub fn close<E: 'static>(
         &mut self,
         duration: Duration,
-        accessor: fn(&mut E) -> &mut Self,
+        accessor: impl FnOnce(&mut E) -> &mut Self + 'static,
         cx: &mut Context<E>,
     ) {
         if !self.open {

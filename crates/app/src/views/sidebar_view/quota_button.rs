@@ -3,15 +3,13 @@
 //! Subscribes only to `(quota_revision, providers_revision)` and skips redraws whenever the
 //! popover is closed and the trigger icon's health tone is unchanged.
 
-use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    Anchor, AnyElement, App, Bounds, Context, Entity, FontWeight, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, anchored, canvas, deferred,
-    div, point, px, svg,
+    AnyElement, App, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, div, px, svg,
 };
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::{ActiveLocale, ResolvedLocale, UiLocale, tr};
@@ -20,8 +18,8 @@ use nmd_protocol::quota::{
     remaining_quota_percent,
 };
 use nmd_ui::{
-    ActiveTheme, AnimatedPresence, Icon, IconName, OVERLAY_PRIORITY_POPOVER, OverlayMotion,
-    Spinner, Theme, overlay_surface_transition, tooltip_text,
+    ActiveTheme, HoverPopoverController, Icon, IconName, Spinner, Theme, hover_popover_card,
+    tooltip_text, wrap_hover_popover,
 };
 
 use crate::app_runtime::now_ms;
@@ -74,9 +72,7 @@ pub(super) struct SidebarQuotaButton {
     last_revisions: (u64, u64),
     last_tone: Option<QuotaHealthTone>,
     popover_cache: Option<Rc<PopoverQuotaCache>>,
-    trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    popover_presence: AnimatedPresence<Bounds<Pixels>>,
-    close_task: Option<Task<()>>,
+    popover: HoverPopoverController,
     countdown_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -108,7 +104,7 @@ impl SidebarQuotaButton {
             let tone_changed = next_tone != this.last_tone;
             this.last_tone = next_tone;
 
-            if tone_changed || this.popover_presence.is_mounted() {
+            if tone_changed || this.popover.is_mounted() {
                 cx.notify();
             }
         });
@@ -116,7 +112,7 @@ impl SidebarQuotaButton {
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
 
         let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
-            if this.popover_presence.is_mounted() {
+            if this.popover.is_mounted() {
                 cx.notify();
             }
         });
@@ -127,68 +123,22 @@ impl SidebarQuotaButton {
             last_revisions: initial_revs,
             last_tone: initial_tone,
             popover_cache: None,
-            trigger_bounds: Rc::new(Cell::new(None)),
-            popover_presence: AnimatedPresence::closed(),
-            close_task: None,
+            popover: HoverPopoverController::new(Duration::ZERO, HOVER_CLOSE_DELAY),
             countdown_task: None,
             _subscriptions: vec![store_sub, theme_sub, locale_sub],
         }
     }
 
-    fn cancel_close_timer(&mut self) {
-        self.close_task = None;
-    }
-
-    fn open_popover(&mut self, cx: &mut Context<Self>) {
-        self.cancel_close_timer();
-
-        let Some(bounds) = self.trigger_bounds.get() else {
-            return;
-        };
-
-        if !self.popover_presence.is_open() {
-            self.popover_presence.open(bounds, cx);
-            self.schedule_countdown_tick(cx);
-            cx.notify();
-        }
-    }
-
-    fn schedule_close_popover(&mut self, cx: &mut Context<Self>) {
-        self.cancel_close_timer();
-
-        self.close_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(HOVER_CLOSE_DELAY).await;
-            let _ = this.update(cx, |this, cx| {
-                this.close_task = None;
-                this.close_popover(cx);
-            });
-        }));
-    }
-
-    fn close_popover(&mut self, cx: &mut Context<Self>) {
-        self.cancel_close_timer();
-        self.countdown_task = None;
-
-        if self.popover_presence.is_open() {
-            self.popover_presence.close(
-                OverlayMotion::POPOVER_EXIT_DURATION,
-                |this| &mut this.popover_presence,
-                cx,
-            );
-        }
-    }
-
     fn navigate_to_usage(&mut self, cx: &mut Context<Self>) {
-        self.cancel_close_timer();
         self.countdown_task = None;
-        self.popover_presence.close_immediately(cx);
+        self.popover.close_immediately(cx);
         self.overlays.update(cx, |overlays, cx| {
             overlays.open_usage_settings(cx);
         });
     }
 
     fn schedule_countdown_tick(&mut self, cx: &mut Context<Self>) {
-        if !self.popover_presence.is_open() {
+        if !self.popover.is_open() {
             self.countdown_task = None;
             return;
         }
@@ -197,7 +147,7 @@ impl SidebarQuotaButton {
             COUNTDOWN_TICK_MS,
             cx,
             |this, cx| {
-                if this.popover_presence.is_open() {
+                if this.popover.is_open() {
                     this.schedule_countdown_tick(cx);
                     cx.notify();
                 } else {
@@ -571,26 +521,10 @@ impl SidebarQuotaButton {
             .child(tr!(cx, "quota.popover_footer_hint"))
             .child(Icon::new(IconName::ChevronRight).size(px(13.0)));
 
-        div()
-            .id("sidebar-quota-popover")
-            .debug_selector(|| "sidebar-quota-popover".to_string())
-            .w(px(POPOVER_WIDTH_PX))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border_strong)
-            .bg(theme.bg_popover)
-            .shadow(theme.shadow_popover.clone())
-            .overflow_hidden()
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-                cx.stop_propagation();
-            })
+        hover_popover_card("sidebar-quota-popover", theme, px(POPOVER_WIDTH_PX))
             .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                if *hovered {
-                    this.cancel_close_timer();
-                } else {
-                    this.schedule_close_popover(cx);
-                }
+                this.popover
+                    .on_popover_hover(*hovered, |v| &mut v.popover, cx);
             }))
             .child(header)
             .child(body)
@@ -618,16 +552,6 @@ impl Render for SidebarQuotaButton {
         };
 
         let quota_group = SharedString::new_static("nav-quota-btn");
-        let bounds_cell = Rc::clone(&self.trigger_bounds);
-
-        let bounds_probe = canvas(
-            move |bounds, _window, _cx| {
-                bounds_cell.set(Some(bounds));
-            },
-            |_bounds, _state, _window, _cx| {},
-        )
-        .absolute()
-        .inset_0();
 
         let trigger = div()
             .id("nav-quota")
@@ -643,16 +567,17 @@ impl Render for SidebarQuotaButton {
             .cursor_pointer()
             .hover(move |style| style.bg(hover_surface))
             .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                if *hovered {
-                    this.open_popover(cx);
-                } else {
-                    this.schedule_close_popover(cx);
+                if this
+                    .popover
+                    .on_trigger_hover(*hovered, |v| &mut v.popover, cx)
+                {
+                    this.schedule_countdown_tick(cx);
                 }
             }))
             .on_click(cx.listener(|this, _event, _window, cx| {
                 this.navigate_to_usage(cx);
             }))
-            .child(bounds_probe)
+            .child(self.popover.bounds_probe())
             .child(
                 svg()
                     .path(IconName::Kanban.path())
@@ -661,33 +586,13 @@ impl Render for SidebarQuotaButton {
                     .text_color(icon_color)
                     .group_hover(quota_group, move |style| style.text_color(hover_icon_color)),
             );
-        let mut container = div().flex().items_center().flex_shrink_0().child(trigger);
 
-        if let Some((&bounds, is_open)) = self.popover_presence.current() {
-            let open_epoch = self.popover_presence.open_epoch();
-            let popover_body = self.render_popover_body(cx);
+        let popover = self.popover.mount_state().map(|mount| {
+            let body = self.render_popover_body(cx);
+            mount.render_above_right("sidebar-quota-popover-anim", px(8.0), body)
+        });
 
-            let animated = overlay_surface_transition(
-                ("sidebar-quota-popover-anim", open_epoch as usize),
-                is_open,
-                OverlayMotion::popover(point(1.0, 1.0), px(4.0)),
-                popover_body,
-            );
-
-            container = container.child(
-                deferred(
-                    anchored()
-                        .attach(bounds, Anchor::TopRight)
-                        .anchor(Anchor::BottomRight)
-                        .offset(point(px(0.0), px(-8.0)))
-                        .snap_to_window_with_margin(px(8.0))
-                        .child(animated),
-                )
-                .with_priority(OVERLAY_PRIORITY_POPOVER),
-            );
-        }
-
-        container
+        wrap_hover_popover(trigger, popover)
     }
 }
 

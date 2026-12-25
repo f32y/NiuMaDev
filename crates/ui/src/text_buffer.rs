@@ -7,10 +7,10 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    Action, App, ClipboardItem, Context, Div, EventEmitter, FocusHandle, InteractiveElement,
-    KeyBinding, KeyBindingContextPredicate, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, OperatingSystem, Pixels, Point, SharedString, TextRun, UTF16Selection,
-    UnderlineStyle, Window, actions, px,
+    Action, App, Bounds, ClipboardItem, Context, Div, EventEmitter, FocusHandle,
+    InteractiveElement, KeyBinding, KeyBindingContextPredicate, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, Point, SharedString, TextRun,
+    UTF16Selection, UnderlineStyle, Window, actions, px,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -932,27 +932,122 @@ fn sanitize_text(raw: &str, multiline: bool) -> Cow<'_, str> {
 }
 
 /// Shared editing, navigation, mouse selection, IME, and context-menu behavior for
-/// `TextInputView` and `TextAreaView`.
+/// Shared interactive state owned by both `TextInputView` and `TextAreaView`.
+pub(crate) struct TextEditorCore {
+    pub(crate) focus_handle: FocusHandle,
+    pub(crate) buffer: TextBuffer,
+    pub(crate) placeholder: SharedString,
+    pub(crate) disabled: bool,
+    pub(crate) last_bounds: Option<Bounds<Pixels>>,
+    pub(crate) is_selecting: bool,
+    pub(crate) context_menu_position: Option<Point<Pixels>>,
+    pub(crate) context_menu_epoch: u64,
+}
+
+impl TextEditorCore {
+    pub(crate) fn new(focus_handle: FocusHandle, multiline: bool) -> Self {
+        Self {
+            focus_handle,
+            buffer: TextBuffer::new("", multiline),
+            placeholder: SharedString::default(),
+            disabled: false,
+            last_bounds: None,
+            is_selecting: false,
+            context_menu_position: None,
+            context_menu_epoch: 0,
+        }
+    }
+
+    pub(crate) fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) -> bool {
+        let next = placeholder.into();
+
+        if self.placeholder != next {
+            self.placeholder = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn set_disabled(&mut self, disabled: bool) -> bool {
+        if self.disabled != disabled {
+            self.disabled = disabled;
+            if disabled {
+                self.context_menu_position = None;
+            }
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Shared editing behavior across `TextInputView` and `TextAreaView`.
 pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'static {
-    fn buffer(&self) -> &TextBuffer;
+    fn core(&self) -> &TextEditorCore;
 
-    fn buffer_mut(&mut self) -> &mut TextBuffer;
+    fn core_mut(&mut self) -> &mut TextEditorCore;
 
-    fn focus_handle_ref(&self) -> &FocusHandle;
+    fn buffer(&self) -> &TextBuffer {
+        &self.core().buffer
+    }
 
-    fn is_disabled(&self) -> bool;
+    fn buffer_mut(&mut self) -> &mut TextBuffer {
+        &mut self.core_mut().buffer
+    }
+
+    fn focus_handle_ref(&self) -> &FocusHandle {
+        &self.core().focus_handle
+    }
+
+    fn is_disabled(&self) -> bool {
+        self.core().disabled
+    }
 
     fn is_masked(&self) -> bool {
         false
     }
 
-    fn context_menu_pos_mut(&mut self) -> &mut Option<Point<Pixels>>;
+    fn context_menu_pos_mut(&mut self) -> &mut Option<Point<Pixels>> {
+        &mut self.core_mut().context_menu_position
+    }
 
-    fn context_menu_epoch_mut(&mut self) -> &mut u64;
+    fn context_menu_epoch_mut(&mut self) -> &mut u64 {
+        &mut self.core_mut().context_menu_epoch
+    }
 
-    fn is_selecting_mut(&mut self) -> &mut bool;
+    fn is_selecting_mut(&mut self) -> &mut bool {
+        &mut self.core_mut().is_selecting
+    }
 
-    fn has_last_bounds(&self) -> bool;
+    fn has_last_bounds(&self) -> bool {
+        self.core().last_bounds.is_some()
+    }
+
+    fn render_context_menu_if_open(
+        &self,
+        menu_id: &'static str,
+        item_id_prefix: &'static str,
+        cx: &Context<Self>,
+    ) -> Option<ContextMenu> {
+        let core = self.core();
+        let menu_pos = core.context_menu_position?;
+        let has_selection = core.buffer.selected_text().is_some();
+        let has_content = !core.buffer.is_empty();
+        let masked = self.is_masked();
+
+        Some(render_shared_text_edit_context_menu(
+            menu_id,
+            item_id_prefix,
+            menu_pos,
+            core.context_menu_epoch,
+            !core.disabled && !masked && has_selection,
+            !masked && has_selection,
+            !core.disabled,
+            has_content,
+            cx,
+        ))
+    }
 
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize;
 

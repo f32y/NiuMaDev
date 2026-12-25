@@ -3,17 +3,14 @@
 //! Subscribes only to `token_usage_revision` and skips redraws whenever the popover is closed
 //! and the trigger readout label is unchanged.
 
-use std::cell::Cell;
 use std::cmp::Reverse;
-use std::rc::Rc;
 use std::time::Duration;
 
 use chrono::{Local, NaiveDate};
 use gpui::{
-    Anchor, AnyElement, App, Bounds, Context, Entity, FontWeight, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, anchored, canvas, deferred,
-    div, point, px, relative,
+    AnyElement, App, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, px, relative,
 };
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::{UiLocale, tr};
@@ -22,8 +19,8 @@ use nmd_protocol::token_usage::{
     format_compact_token_count,
 };
 use nmd_ui::{
-    ActiveTheme, AnimatedPresence, Icon, IconName, OVERLAY_PRIORITY_POPOVER, OverlayMotion,
-    Spinner, Theme, overlay_surface_transition, tooltip_text,
+    ActiveTheme, HoverPopoverController, Icon, IconName, Spinner, Theme, hover_popover_card,
+    tooltip_text, wrap_hover_popover,
 };
 
 use crate::app_state::AppState;
@@ -60,9 +57,7 @@ pub(super) struct SidebarTokenUsageButton {
     last_revision: u64,
     last_label: String,
     popover_cache: Option<PopoverTodayCache>,
-    trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    popover_presence: AnimatedPresence<Bounds<Pixels>>,
-    close_task: Option<Task<()>>,
+    popover: HoverPopoverController,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -90,7 +85,7 @@ impl SidebarTokenUsageButton {
             let label_changed = next_label != this.last_label;
             this.last_label = next_label;
 
-            if label_changed || this.popover_presence.is_mounted() {
+            if label_changed || this.popover.is_mounted() {
                 cx.notify();
             }
         });
@@ -99,7 +94,7 @@ impl SidebarTokenUsageButton {
 
         let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
             // The compact trigger label is locale-independent, so skip redraws when closed.
-            if this.popover_presence.is_mounted() {
+            if this.popover.is_mounted() {
                 cx.notify();
             }
         });
@@ -110,57 +105,13 @@ impl SidebarTokenUsageButton {
             last_revision: initial_rev,
             last_label: initial_label,
             popover_cache: None,
-            trigger_bounds: Rc::new(Cell::new(None)),
-            popover_presence: AnimatedPresence::closed(),
-            close_task: None,
+            popover: HoverPopoverController::new(Duration::ZERO, HOVER_CLOSE_DELAY),
             _subscriptions: vec![store_sub, theme_sub, locale_sub],
         }
     }
 
-    fn cancel_close_timer(&mut self) {
-        self.close_task = None;
-    }
-
-    fn open_popover(&mut self, cx: &mut Context<Self>) {
-        self.cancel_close_timer();
-
-        let Some(bounds) = self.trigger_bounds.get() else {
-            return;
-        };
-        if !self.popover_presence.is_open() {
-            self.popover_presence.open(bounds, cx);
-            cx.notify();
-        }
-    }
-
-    fn schedule_close_popover(&mut self, cx: &mut Context<Self>) {
-        self.cancel_close_timer();
-
-        self.close_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(HOVER_CLOSE_DELAY).await;
-            let _ = this.update(cx, |this, cx| {
-                this.close_task = None;
-                this.close_popover(cx);
-            });
-        }));
-    }
-
-    fn close_popover(&mut self, cx: &mut Context<Self>) {
-        self.cancel_close_timer();
-
-        if self.popover_presence.is_open() {
-            self.popover_presence.close(
-                OverlayMotion::POPOVER_EXIT_DURATION,
-                |this| &mut this.popover_presence,
-                cx,
-            );
-        }
-    }
-
     fn navigate_to_token_stats(&mut self, cx: &mut Context<Self>) {
-        self.cancel_close_timer();
-
-        self.popover_presence.close_immediately(cx);
+        self.popover.close_immediately(cx);
         self.overlays.update(cx, |overlays, cx| {
             overlays.open_token_stats_settings(cx);
         });
@@ -617,26 +568,10 @@ impl SidebarTokenUsageButton {
             .child(tr!(cx, "token_usage.popover_footer_hint"))
             .child(Icon::new(IconName::ChevronRight).size(px(13.0)));
 
-        div()
-            .id("sidebar-token-usage-popover")
-            .debug_selector(|| "sidebar-token-usage-popover".to_string())
-            .w(px(POPOVER_WIDTH_PX))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border_strong)
-            .bg(theme.bg_popover)
-            .shadow(theme.shadow_popover.clone())
-            .overflow_hidden()
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-                cx.stop_propagation();
-            })
+        hover_popover_card("sidebar-token-usage-popover", theme, px(POPOVER_WIDTH_PX))
             .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                if *hovered {
-                    this.cancel_close_timer();
-                } else {
-                    this.schedule_close_popover(cx);
-                }
+                this.popover
+                    .on_popover_hover(*hovered, |v| &mut v.popover, cx);
             }))
             .child(header)
             .child(body)
@@ -683,17 +618,6 @@ impl Render for SidebarTokenUsageButton {
         let fg_primary = theme.fg_primary;
         let label = self.last_label.clone();
 
-        let bounds_cell = Rc::clone(&self.trigger_bounds);
-
-        let bounds_probe = canvas(
-            move |bounds, _window, _cx| {
-                bounds_cell.set(Some(bounds));
-            },
-            |_bounds, _state, _window, _cx| {},
-        )
-        .absolute()
-        .inset_0();
-
         let trigger = div()
             .id("nav-token-usage")
             .debug_selector(|| "nav-token-usage".to_string())
@@ -712,44 +636,21 @@ impl Render for SidebarTokenUsageButton {
             .cursor_pointer()
             .hover(move |style| style.bg(hover_surface).text_color(fg_primary))
             .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                if *hovered {
-                    this.open_popover(cx);
-                } else {
-                    this.schedule_close_popover(cx);
-                }
+                this.popover
+                    .on_trigger_hover(*hovered, |v| &mut v.popover, cx);
             }))
             .on_click(cx.listener(|this, _event, _window, cx| {
                 this.navigate_to_token_stats(cx);
             }))
-            .child(bounds_probe)
+            .child(self.popover.bounds_probe())
             .child(label);
-        let mut container = div().flex().items_center().flex_shrink_0().child(trigger);
 
-        if let Some((&bounds, is_open)) = self.popover_presence.current() {
-            let open_epoch = self.popover_presence.open_epoch();
-            let popover_body = self.render_popover_body(cx);
+        let popover = self.popover.mount_state().map(|mount| {
+            let body = self.render_popover_body(cx);
+            mount.render_above_right("sidebar-token-usage-popover-anim", px(8.0), body)
+        });
 
-            let animated = overlay_surface_transition(
-                ("sidebar-token-usage-popover-anim", open_epoch as usize),
-                is_open,
-                OverlayMotion::popover(point(1.0, 1.0), px(4.0)),
-                popover_body,
-            );
-
-            container = container.child(
-                deferred(
-                    anchored()
-                        .attach(bounds, Anchor::TopRight)
-                        .anchor(Anchor::BottomRight)
-                        .offset(point(px(0.0), px(-8.0)))
-                        .snap_to_window_with_margin(px(8.0))
-                        .child(animated),
-                )
-                .with_priority(OVERLAY_PRIORITY_POPOVER),
-            );
-        }
-
-        container
+        wrap_hover_popover(trigger, popover)
     }
 }
 

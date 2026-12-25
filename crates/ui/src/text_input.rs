@@ -14,8 +14,8 @@ use gpui::{
 use crate::assets::IconName;
 use crate::icon::Icon;
 use crate::text_buffer::{
-    EditableTextView, EnterKey, TextBuffer, TextInputEvent, attach_shared_text_edit_handlers,
-    build_text_runs, render_shared_text_edit_context_menu,
+    EditableTextView, EnterKey, TextEditorCore, TextInputEvent, attach_shared_text_edit_handlers,
+    build_text_runs,
 };
 use crate::theme::ActiveTheme;
 
@@ -38,9 +38,7 @@ struct CachedInputLine {
 /// Single-line interactive text input with full IME composition, selection, undo/redo,
 /// password masking, and optional Antigravity search-pill styling.
 pub struct TextInputView {
-    focus_handle: FocusHandle,
-    buffer: TextBuffer,
-    placeholder: SharedString,
+    core: TextEditorCore,
     suffix: Option<SharedString>,
     height: Pixels,
     search_style: bool,
@@ -48,30 +46,23 @@ pub struct TextInputView {
     borderless_style: bool,
     pill: bool,
     masked: bool,
-    disabled: bool,
     scroll_offset_x: Pixels,
     last_layout: Option<Rc<ShapedLine>>,
     shaped_cache: RefCell<Option<CachedInputLine>>,
-    last_bounds: Option<Bounds<Pixels>>,
-    is_selecting: bool,
-    context_menu_position: Option<Point<Pixels>>,
-    context_menu_epoch: u64,
 }
 
 impl EventEmitter<TextInputEvent> for TextInputView {}
 
 impl Focusable for TextInputView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus_handle.clone()
+        self.core.focus_handle.clone()
     }
 }
 
 impl TextInputView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
-            focus_handle: cx.focus_handle(),
-            buffer: TextBuffer::new("", false),
-            placeholder: SharedString::default(),
+            core: TextEditorCore::new(cx.focus_handle(), false),
             suffix: None,
             height: px(32.0),
             search_style: false,
@@ -79,19 +70,14 @@ impl TextInputView {
             borderless_style: false,
             pill: true,
             masked: false,
-            disabled: false,
             scroll_offset_x: px(0.0),
             last_layout: None,
             shaped_cache: RefCell::new(None),
-            last_bounds: None,
-            is_selecting: false,
-            context_menu_position: None,
-            context_menu_epoch: 0,
         }
     }
 
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
-        self.placeholder = placeholder.into();
+        self.core.placeholder = placeholder.into();
         self
     }
 
@@ -100,15 +86,17 @@ impl TextInputView {
         placeholder: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) {
-        let next = placeholder.into();
-        if self.placeholder != next {
-            self.placeholder = next;
+        if self.core.set_placeholder(placeholder) {
             cx.notify();
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.core.buffer.is_empty()
+    }
+
     pub fn value(mut self, initial: impl AsRef<str>) -> Self {
-        self.buffer.set_text(initial);
+        self.core.buffer.set_text(initial);
         self
     }
 
@@ -167,26 +155,22 @@ impl TextInputView {
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
+        self.core.disabled = disabled;
         self
     }
 
     pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
-        if self.disabled != disabled {
-            self.disabled = disabled;
-            if disabled {
-                self.context_menu_position = None;
-            }
+        if self.core.set_disabled(disabled) {
             cx.notify();
         }
     }
 
     pub fn text(&self) -> &str {
-        self.buffer.text()
+        self.core.buffer.text()
     }
 
     pub fn selected_text(&self) -> Option<&str> {
-        self.buffer.selected_text()
+        self.core.buffer.selected_text()
     }
 
     pub fn select_all_text(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -195,44 +179,44 @@ impl TextInputView {
 
     pub fn set_value(&mut self, value: impl AsRef<str>, cx: &mut Context<Self>) {
         let next = value.as_ref();
-        let unchanged = self.buffer.text() == next
-            && self.buffer.marked_range().is_none()
-            && self.buffer.selected_range() == (next.len()..next.len())
+        let unchanged = self.core.buffer.text() == next
+            && self.core.buffer.marked_range().is_none()
+            && self.core.buffer.selected_range() == (next.len()..next.len())
             && self.scroll_offset_x == px(0.0);
 
         if unchanged {
             return;
         }
 
-        self.buffer.set_text(next);
+        self.core.buffer.set_text(next);
         self.scroll_offset_x = px(0.0);
         cx.notify();
     }
 
     pub fn set_text(&mut self, value: impl AsRef<str>, window: &Window, cx: &mut Context<Self>) {
         let next = value.as_ref();
-        let unchanged = self.buffer.text() == next
-            && self.buffer.marked_range().is_none()
-            && self.buffer.selected_range() == (next.len()..next.len())
+        let unchanged = self.core.buffer.text() == next
+            && self.core.buffer.marked_range().is_none()
+            && self.core.buffer.selected_range() == (next.len()..next.len())
             && self.scroll_offset_x == px(0.0);
 
         if unchanged {
             return;
         }
 
-        self.buffer.set_text(next);
+        self.core.buffer.set_text(next);
         self.scroll_offset_x = px(0.0);
-        window.notify_text_input_changed(&self.focus_handle);
+        window.notify_text_input_changed(&self.core.focus_handle);
         cx.notify();
     }
 
     pub fn clear(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let closed_menu = self.context_menu_position.take().is_some();
+        let closed_menu = self.core.context_menu_position.take().is_some();
 
-        if self.buffer.clear() {
+        if self.core.buffer.clear() {
             self.scroll_offset_x = px(0.0);
-            window.notify_text_input_changed(&self.focus_handle);
-            cx.emit(TextInputEvent::Changed(self.buffer.shared_text()));
+            window.notify_text_input_changed(&self.core.focus_handle);
+            cx.emit(TextInputEvent::Changed(self.core.buffer.shared_text()));
 
             cx.notify();
         } else if closed_menu {
@@ -241,19 +225,19 @@ impl TextInputView {
     }
 
     fn submit(&mut self, _: &EnterKey, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled {
+        if self.core.disabled {
             return;
         }
-        self.context_menu_position = None;
-        cx.emit(TextInputEvent::Submit(self.buffer.shared_text()));
+        self.core.context_menu_position = None;
+        cx.emit(TextInputEvent::Submit(self.core.buffer.shared_text()));
     }
 
     fn display_content(&self) -> SharedString {
         if self.masked {
-            let count = self.buffer.text().chars().count();
+            let count = self.core.buffer.text().chars().count();
             SharedString::from("•".repeat(count))
         } else {
-            self.buffer.shared_text()
+            self.core.buffer.shared_text()
         }
     }
 
@@ -264,14 +248,14 @@ impl TextInputView {
         color: Hsla,
         window: &mut Window,
     ) -> Rc<ShapedLine> {
-        let is_empty = self.buffer.is_empty();
+        let is_empty = self.core.buffer.is_empty();
 
         let key = InputShapeKey {
-            content_revision: self.buffer.content_revision(),
+            content_revision: self.core.buffer.content_revision(),
             masked: self.masked,
             is_empty,
             placeholder: if is_empty {
-                self.placeholder.clone()
+                self.core.placeholder.clone()
             } else {
                 SharedString::default()
             },
@@ -287,7 +271,7 @@ impl TextInputView {
         }
 
         let display_text = if is_empty {
-            self.placeholder.clone()
+            self.core.placeholder.clone()
         } else {
             self.display_content()
         };
@@ -295,7 +279,7 @@ impl TextInputView {
         let marked = if is_empty || self.masked {
             None
         } else {
-            self.buffer.marked_range()
+            self.core.buffer.marked_range()
         };
 
         let base_run = TextRun {
@@ -327,7 +311,7 @@ impl TextInputView {
             return raw_byte_index;
         }
 
-        let char_count = self.buffer.text()[..raw_byte_index.min(self.buffer.len())]
+        let char_count = self.core.buffer.text()[..raw_byte_index.min(self.core.buffer.len())]
             .chars()
             .count();
 
@@ -336,24 +320,26 @@ impl TextInputView {
 
     fn raw_byte_index_from_display(&self, display_index: usize) -> usize {
         if !self.masked {
-            return display_index.min(self.buffer.len());
+            return display_index.min(self.core.buffer.len());
         }
 
         let bullet_len = '•'.len_utf8();
         let char_index = display_index / bullet_len;
 
-        self.buffer
+        self.core
+            .buffer
             .text()
             .char_indices()
             .nth(char_index)
-            .map_or(self.buffer.len(), |(byte_idx, _)| byte_idx)
+            .map_or(self.core.buffer.len(), |(byte_idx, _)| byte_idx)
     }
 
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
-        if self.buffer.is_empty() {
+        if self.core.buffer.is_empty() {
             return 0;
         }
-        let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
+        let (Some(bounds), Some(line)) =
+            (self.core.last_bounds.as_ref(), self.last_layout.as_ref())
         else {
             return 0;
         };
@@ -361,7 +347,7 @@ impl TextInputView {
             return 0;
         }
         if position.y > bounds.bottom() {
-            return self.buffer.len();
+            return self.core.buffer.len();
         }
 
         let display_idx =
@@ -371,40 +357,16 @@ impl TextInputView {
 }
 
 impl EditableTextView for TextInputView {
-    fn buffer(&self) -> &TextBuffer {
-        &self.buffer
+    fn core(&self) -> &TextEditorCore {
+        &self.core
     }
 
-    fn buffer_mut(&mut self) -> &mut TextBuffer {
-        &mut self.buffer
-    }
-
-    fn focus_handle_ref(&self) -> &FocusHandle {
-        &self.focus_handle
-    }
-
-    fn is_disabled(&self) -> bool {
-        self.disabled
+    fn core_mut(&mut self) -> &mut TextEditorCore {
+        &mut self.core
     }
 
     fn is_masked(&self) -> bool {
         self.masked
-    }
-
-    fn context_menu_pos_mut(&mut self) -> &mut Option<Point<Pixels>> {
-        &mut self.context_menu_position
-    }
-
-    fn context_menu_epoch_mut(&mut self) -> &mut u64 {
-        &mut self.context_menu_epoch
-    }
-
-    fn is_selecting_mut(&mut self) -> &mut bool {
-        &mut self.is_selecting
-    }
-
-    fn has_last_bounds(&self) -> bool {
-        self.last_bounds.is_some()
     }
 
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
@@ -412,12 +374,12 @@ impl EditableTextView for TextInputView {
     }
 
     fn paste_from_clipboard_impl(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled {
+        if self.core.disabled {
             return;
         }
 
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
-            && self.buffer.replace_text_in_range(None, &text)
+            && self.core.buffer.replace_text_in_range(None, &text)
         {
             self.emit_text_change(window, cx);
         }
@@ -435,7 +397,7 @@ impl EntityInputHandler for TextInputView {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let last_layout = self.last_layout.as_ref()?;
-        let range = self.buffer.range_from_utf16(&range_utf16);
+        let range = self.core.buffer.range_from_utf16(&range_utf16);
         let start_x = last_layout.x_for_index(self.display_byte_index(range.start));
         let end_x = last_layout.x_for_index(self.display_byte_index(range.end));
 
@@ -466,11 +428,11 @@ impl EntityInputHandler for TextInputView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        let local = self.last_bounds?.localize(&pt)?;
+        let local = self.core.last_bounds?.localize(&pt)?;
         let last_layout = self.last_layout.as_ref()?;
         let display_idx = last_layout.closest_index_for_x(local.x + self.scroll_offset_x);
         let raw_idx = self.raw_byte_index_from_display(display_idx);
-        Some(self.buffer.offset_to_utf16(raw_idx))
+        Some(self.core.buffer.offset_to_utf16(raw_idx))
     }
 }
 
@@ -521,7 +483,7 @@ impl Element for SingleLineTextElement {
                     let theme = cx.theme();
                     let input = input_entity.read(cx);
 
-                    let color = if input.buffer.is_empty() {
+                    let color = if input.core.buffer.is_empty() {
                         theme.fg_muted
                     } else {
                         theme.fg_primary
@@ -570,10 +532,10 @@ impl Element for SingleLineTextElement {
         let text_fg = theme.fg_primary;
 
         let input = self.input.read(cx);
-        let is_empty = input.buffer.is_empty();
+        let is_empty = input.core.buffer.is_empty();
 
-        let selected = input.buffer.selected_range();
-        let cursor_display = input.display_byte_index(input.buffer.cursor_offset());
+        let selected = input.core.buffer.selected_range();
+        let cursor_display = input.display_byte_index(input.core.buffer.cursor_offset());
         let sel_start_display = input.display_byte_index(selected.start);
         let sel_end_display = input.display_byte_index(selected.end);
         let mut scroll_offset_x = input.scroll_offset_x;
@@ -645,7 +607,7 @@ impl Element for SingleLineTextElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let focus_handle = self.input.read(cx).focus_handle.clone();
+        let focus_handle = self.input.read(cx).core.focus_handle.clone();
 
         window.handle_input(
             &focus_handle,
@@ -680,7 +642,7 @@ impl Element for SingleLineTextElement {
             self.input.update(cx, |input, _cx| {
                 input.scroll_offset_x = scroll_offset_x;
                 input.last_layout = Some(line);
-                input.last_bounds = Some(bounds);
+                input.core.last_bounds = Some(bounds);
             });
         }
     }
@@ -689,8 +651,8 @@ impl Element for SingleLineTextElement {
 impl Render for TextInputView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let is_focused = self.focus_handle.is_focused(window);
-        let has_content = !self.buffer.is_empty();
+        let is_focused = self.core.focus_handle.is_focused(window);
+        let has_content = !self.core.buffer.is_empty();
 
         let bg = if self.borderless_style {
             gpui::transparent_black()
@@ -733,7 +695,7 @@ impl Render for TextInputView {
                 .text_size(px(13.0))
                 .line_height(px(18.0))
                 .key_context("NmdTextInput")
-                .track_focus(&self.focus_handle)
+                .track_focus(&self.core.focus_handle)
                 .cursor(CursorStyle::IBeam),
             cx,
         )
@@ -757,7 +719,7 @@ impl Render for TextInputView {
             }
         }
 
-        if self.disabled {
+        if self.core.disabled {
             container = container.opacity(0.5);
         }
 
@@ -795,7 +757,7 @@ impl Render for TextInputView {
             );
         }
 
-        if self.search_style && has_content && !self.disabled {
+        if self.search_style && has_content && !self.core.disabled {
             let hover_fg = theme.fg_primary;
 
             container = container.child(
@@ -819,20 +781,10 @@ impl Render for TextInputView {
             );
         }
 
-        if let Some(menu_pos) = self.context_menu_position {
-            let has_selection = self.buffer.selected_text().is_some();
-
-            container = container.child(render_shared_text_edit_context_menu(
-                "text-input-context-menu",
-                "text-input-menu",
-                menu_pos,
-                self.context_menu_epoch,
-                !self.disabled && !self.masked && has_selection,
-                !self.masked && has_selection,
-                !self.disabled,
-                has_content,
-                cx,
-            ));
+        if let Some(menu) =
+            self.render_context_menu_if_open("text-input-context-menu", "text-input-menu", cx)
+        {
+            container = container.child(menu);
         }
 
         container

@@ -14,9 +14,8 @@ use gpui::{
 use crate::scrollbar::{SCROLLBAR_TRACK_WIDTH, Scrollbar};
 use crate::text_buffer::{
     CmdEnterKey, CmdShiftEnterKey, Down, EditableTextView, EnterKey, PageDown, PageUp, SelectDown,
-    SelectUp, ShiftEnterKey, SubmitShortcut, TabKey, TextBuffer, TextBufferSnapshot,
+    SelectUp, ShiftEnterKey, SubmitShortcut, TabKey, TextBufferSnapshot, TextEditorCore,
     TextInputEvent, Up, attach_shared_text_edit_handlers, build_text_runs,
-    render_shared_text_edit_context_menu,
 };
 use crate::theme::ActiveTheme;
 
@@ -100,16 +99,13 @@ struct CachedTextAreaLayout {
 /// Multi-line auto-growing wrapped text input with full IME composition,
 /// Enter / Cmd+Enter submit modes, and vertical overflow scrolling.
 pub struct TextAreaView {
-    focus_handle: FocusHandle,
+    core: TextEditorCore,
     scroll_handle: ScrollHandle,
-    buffer: TextBuffer,
-    placeholder: SharedString,
     submit_shortcut: SubmitShortcut,
     min_lines: usize,
     max_lines: usize,
     frameless: bool,
     content_padding: Option<Edges<Pixels>>,
-    disabled: bool,
     capture_navigation_keys: bool,
     capture_up_at_top: bool,
     capture_down_at_bottom: bool,
@@ -120,13 +116,9 @@ pub struct TextAreaView {
     /// 2-slot width cache so Taffy intrinsic-width probing does not thrash definite-width shaping.
     shaped_cache: RefCell<[Option<CachedTextAreaLayout>; 2]>,
 
-    last_bounds: Option<Bounds<Pixels>>,
     measured_content_height: Pixels,
-    is_selecting: bool,
     pending_ime_sync: bool,
     pending_scroll_cursor_into_view: bool,
-    context_menu_position: Option<Point<Pixels>>,
-    context_menu_epoch: u64,
 }
 
 impl EventEmitter<TextInputEvent> for TextAreaView {}
@@ -135,23 +127,20 @@ impl EventEmitter<TextAreaEvent> for TextAreaView {}
 
 impl Focusable for TextAreaView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus_handle.clone()
+        self.core.focus_handle.clone()
     }
 }
 
 impl TextAreaView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
-            focus_handle: cx.focus_handle(),
+            core: TextEditorCore::new(cx.focus_handle(), true),
             scroll_handle: ScrollHandle::new(),
-            buffer: TextBuffer::new("", true),
-            placeholder: SharedString::default(),
             submit_shortcut: SubmitShortcut::Enter,
             min_lines: 2,
             max_lines: 8,
             frameless: false,
             content_padding: None,
-            disabled: false,
             capture_navigation_keys: false,
             capture_up_at_top: false,
             capture_down_at_bottom: false,
@@ -159,18 +148,14 @@ impl TextAreaView {
             last_paragraphs: Rc::new(Vec::new()),
             last_paragraphs_revision: None,
             shaped_cache: RefCell::new([None, None]),
-            last_bounds: None,
             measured_content_height: px(2.0 * LINE_HEIGHT),
-            is_selecting: false,
             pending_ime_sync: false,
             pending_scroll_cursor_into_view: false,
-            context_menu_position: None,
-            context_menu_epoch: 0,
         }
     }
 
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
-        self.placeholder = placeholder.into();
+        self.core.placeholder = placeholder.into();
         self
     }
 
@@ -179,9 +164,7 @@ impl TextAreaView {
         placeholder: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) {
-        let next = placeholder.into();
-        if self.placeholder != next {
-            self.placeholder = next;
+        if self.core.set_placeholder(placeholder) {
             cx.notify();
         }
     }
@@ -221,12 +204,16 @@ impl TextAreaView {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.buffer.is_empty()
+        self.core.buffer.is_empty()
     }
 
     pub fn value(mut self, initial: impl AsRef<str>) -> Self {
-        self.buffer.set_text(initial);
+        self.core.buffer.set_text(initial);
         self
+    }
+
+    pub fn set_value(&mut self, value: impl AsRef<str>, cx: &mut Context<Self>) {
+        self.set_text_with_cursor(value, false, None, cx);
     }
 
     pub fn submit_shortcut(mut self, shortcut: SubmitShortcut) -> Self {
@@ -263,8 +250,14 @@ impl TextAreaView {
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
+        self.core.disabled = disabled;
         self
+    }
+
+    pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+        if self.core.set_disabled(disabled) {
+            cx.notify();
+        }
     }
 
     /// Registers a predicate that intercepts matching clipboard items on paste and emits
@@ -289,7 +282,7 @@ impl TextAreaView {
     }
 
     pub fn cursor_offset(&self) -> usize {
-        self.buffer.cursor_offset()
+        self.core.buffer.cursor_offset()
     }
 
     pub fn scroll_handle(&self) -> &ScrollHandle {
@@ -298,7 +291,7 @@ impl TextAreaView {
 
     /// Returns the most recently painted bounds of the inner text content region.
     pub fn text_bounds(&self) -> Option<Bounds<Pixels>> {
-        self.last_bounds
+        self.core.last_bounds
     }
 
     pub fn replace_byte_range(
@@ -308,9 +301,10 @@ impl TextAreaView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let utf16_range = self.buffer.range_to_utf16(&range);
+        let utf16_range = self.core.buffer.range_to_utf16(&range);
 
         if self
+            .core
             .buffer
             .replace_text_in_range(Some(utf16_range), replacement)
         {
@@ -319,11 +313,11 @@ impl TextAreaView {
     }
 
     pub fn text(&self) -> &str {
-        self.buffer.text()
+        self.core.buffer.text()
     }
 
     pub fn selected_text(&self) -> Option<&str> {
-        self.buffer.selected_text()
+        self.core.buffer.selected_text()
     }
 
     pub fn set_text(&mut self, value: impl AsRef<str>, window: &Window, cx: &mut Context<Self>) {
@@ -339,23 +333,23 @@ impl TextAreaView {
     ) {
         let next = value.as_ref();
         let target_cursor = if cursor_at_start { 0 } else { next.len() };
-        let unchanged = self.buffer.text() == next
-            && self.buffer.marked_range().is_none()
-            && self.buffer.selected_range() == (target_cursor..target_cursor)
+        let unchanged = self.core.buffer.text() == next
+            && self.core.buffer.marked_range().is_none()
+            && self.core.buffer.selected_range() == (target_cursor..target_cursor)
             && !self.pending_ime_sync;
 
         if unchanged {
             return;
         }
 
-        self.buffer.set_text_with_cursor(next, cursor_at_start);
-        self.is_selecting = false;
-        self.context_menu_position = None;
+        self.core.buffer.set_text_with_cursor(next, cursor_at_start);
+        self.core.is_selecting = false;
+        self.core.context_menu_position = None;
         self.pending_scroll_cursor_into_view = true;
 
         if let Some(window) = window {
             self.pending_ime_sync = false;
-            window.notify_text_input_changed(&self.focus_handle);
+            window.notify_text_input_changed(&self.core.focus_handle);
         } else {
             self.pending_ime_sync = true;
         }
@@ -369,24 +363,24 @@ impl TextAreaView {
         window: Option<&Window>,
         cx: &mut Context<Self>,
     ) {
-        self.buffer.set_text(value);
+        self.core.buffer.set_text(value);
         self.pending_scroll_cursor_into_view = true;
 
         if let Some(window) = window {
             self.pending_ime_sync = false;
-            window.notify_text_input_changed(&self.focus_handle);
+            window.notify_text_input_changed(&self.core.focus_handle);
         } else {
             self.pending_ime_sync = true;
         }
 
-        cx.emit(TextInputEvent::Changed(self.buffer.shared_text()));
+        cx.emit(TextInputEvent::Changed(self.core.buffer.shared_text()));
 
         cx.notify();
     }
 
     pub fn snapshot(&self) -> TextAreaSnapshot {
         TextAreaSnapshot {
-            buffer: self.buffer.export_snapshot(),
+            buffer: self.core.buffer.export_snapshot(),
             scroll_offset: self.scroll_handle.offset(),
             measured_content_height: Some(self.measured_content_height),
         }
@@ -398,10 +392,10 @@ impl TextAreaView {
         window: Option<&Window>,
         cx: &mut Context<Self>,
     ) {
-        self.buffer.restore_snapshot(snapshot.buffer);
-        self.is_selecting = false;
+        self.core.buffer.restore_snapshot(snapshot.buffer);
+        self.core.is_selecting = false;
         self.pending_scroll_cursor_into_view = false;
-        self.context_menu_position = None;
+        self.core.context_menu_position = None;
         self.scroll_handle.set_offset(snapshot.scroll_offset);
         let min_h = self.min_lines as f32 * LINE_HEIGHT;
         let max_h = self.max_lines as f32 * LINE_HEIGHT;
@@ -416,7 +410,7 @@ impl TextAreaView {
 
         if let Some(window) = window {
             self.pending_ime_sync = false;
-            window.notify_text_input_changed(&self.focus_handle);
+            window.notify_text_input_changed(&self.core.focus_handle);
         } else {
             self.pending_ime_sync = true;
         }
@@ -425,15 +419,15 @@ impl TextAreaView {
     }
 
     pub fn clear(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let closed_menu = self.context_menu_position.take().is_some();
+        let closed_menu = self.core.context_menu_position.take().is_some();
 
-        if self.buffer.clear() {
+        if self.core.buffer.clear() {
             self.pending_ime_sync = false;
             self.pending_scroll_cursor_into_view = false;
             self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
 
-            window.notify_text_input_changed(&self.focus_handle);
-            cx.emit(TextInputEvent::Changed(self.buffer.shared_text()));
+            window.notify_text_input_changed(&self.core.focus_handle);
+            cx.emit(TextInputEvent::Changed(self.core.buffer.shared_text()));
 
             cx.notify();
         } else if closed_menu {
@@ -442,17 +436,17 @@ impl TextAreaView {
     }
 
     fn insert_newline(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.buffer.replace_text_in_range(None, "\n") {
+        if self.core.buffer.replace_text_in_range(None, "\n") {
             self.emit_text_change(window, cx);
         }
     }
 
     fn enter_key(&mut self, _: &EnterKey, window: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled {
+        if self.core.disabled {
             return;
         }
 
-        self.context_menu_position = None;
+        self.core.context_menu_position = None;
 
         if self.capture_navigation_keys {
             cx.emit(TextAreaEvent::InterceptedKey(TextAreaKey::Enter));
@@ -461,7 +455,7 @@ impl TextAreaView {
 
         match self.submit_shortcut {
             SubmitShortcut::Enter => {
-                cx.emit(TextInputEvent::Submit(self.buffer.shared_text()));
+                cx.emit(TextInputEvent::Submit(self.core.buffer.shared_text()));
             }
             SubmitShortcut::CmdEnter => {
                 self.insert_newline(window, cx);
@@ -470,7 +464,7 @@ impl TextAreaView {
     }
 
     fn tab_key(&mut self, _: &TabKey, _window: &mut Window, cx: &mut Context<Self>) {
-        if !self.disabled && self.capture_navigation_keys {
+        if !self.core.disabled && self.capture_navigation_keys {
             cx.emit(TextAreaEvent::InterceptedKey(TextAreaKey::Tab));
         } else {
             cx.propagate();
@@ -478,17 +472,17 @@ impl TextAreaView {
     }
 
     fn shift_enter_key(&mut self, _: &ShiftEnterKey, window: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled {
+        if self.core.disabled {
             return;
         }
         self.insert_newline(window, cx);
     }
 
     fn cmd_enter_key(&mut self, _: &CmdEnterKey, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled {
+        if self.core.disabled {
             return;
         }
-        cx.emit(TextInputEvent::Submit(self.buffer.shared_text()));
+        cx.emit(TextInputEvent::Submit(self.core.buffer.shared_text()));
     }
 
     fn cmd_shift_enter_key(
@@ -497,25 +491,27 @@ impl TextAreaView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.disabled {
+        if self.core.disabled {
             return;
         }
-        cx.emit(TextAreaEvent::SecondarySubmit(self.buffer.shared_text()));
+        cx.emit(TextAreaEvent::SecondarySubmit(
+            self.core.buffer.shared_text(),
+        ));
     }
 
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu_position = None;
+        self.core.context_menu_position = None;
 
         if self.capture_navigation_keys {
             cx.emit(TextAreaEvent::InterceptedKey(TextAreaKey::Up));
             return;
         }
 
-        if !self.disabled
-            && self.buffer.marked_range().is_none()
-            && self.buffer.selected_range().is_empty()
+        if !self.core.disabled
+            && self.core.buffer.marked_range().is_none()
+            && self.core.buffer.selected_range().is_empty()
         {
-            if self.buffer.is_empty() {
+            if self.core.buffer.is_empty() {
                 cx.emit(TextAreaEvent::UpAtEmpty);
                 return;
             }
@@ -529,16 +525,16 @@ impl TextAreaView {
     }
 
     fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu_position = None;
+        self.core.context_menu_position = None;
 
         if self.capture_navigation_keys {
             cx.emit(TextAreaEvent::InterceptedKey(TextAreaKey::Down));
             return;
         }
-        if !self.disabled
+        if !self.core.disabled
             && self.capture_down_at_bottom
-            && self.buffer.marked_range().is_none()
-            && self.buffer.selected_range().is_empty()
+            && self.core.buffer.marked_range().is_none()
+            && self.core.buffer.selected_range().is_empty()
             && self.is_cursor_on_last_visual_line()
         {
             cx.emit(TextAreaEvent::DownAtBottom);
@@ -549,8 +545,8 @@ impl TextAreaView {
     }
 
     fn fresh_cursor_position(&self) -> Option<Point<Pixels>> {
-        if self.last_bounds.is_none()
-            || self.last_paragraphs_revision != Some(self.buffer.content_revision())
+        if self.core.last_bounds.is_none()
+            || self.last_paragraphs_revision != Some(self.core.buffer.content_revision())
             || self.last_paragraphs.is_empty()
         {
             return None;
@@ -558,24 +554,24 @@ impl TextAreaView {
 
         position_for_byte_index(
             &self.last_paragraphs,
-            self.buffer.cursor_offset(),
+            self.core.buffer.cursor_offset(),
             px(LINE_HEIGHT),
         )
     }
 
     fn is_cursor_on_first_visual_line(&self) -> bool {
-        if self.buffer.is_empty() {
+        if self.core.buffer.is_empty() {
             return true;
         }
         if let Some(pos) = self.fresh_cursor_position() {
             return pos.y < px(LINE_HEIGHT * 0.5);
         }
 
-        !self.buffer.text()[..self.buffer.cursor_offset()].contains('\n')
+        !self.core.buffer.text()[..self.core.buffer.cursor_offset()].contains('\n')
     }
 
     fn is_cursor_on_last_visual_line(&self) -> bool {
-        if self.buffer.is_empty() {
+        if self.core.buffer.is_empty() {
             return true;
         }
         if let Some(pos) = self.fresh_cursor_position() {
@@ -586,28 +582,28 @@ impl TextAreaView {
             return pos.y + px(LINE_HEIGHT * 1.5) > total_height;
         }
 
-        !self.buffer.text()[self.buffer.cursor_offset()..].contains('\n')
+        !self.core.buffer.text()[self.core.buffer.cursor_offset()..].contains('\n')
     }
 
     fn page_up(&mut self, _: &PageUp, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu_position = None;
+        self.core.context_menu_position = None;
         let lines = self.page_line_count();
         self.move_vertically(-lines, false, window, cx);
     }
 
     fn page_down(&mut self, _: &PageDown, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu_position = None;
+        self.core.context_menu_position = None;
         let lines = self.page_line_count();
         self.move_vertically(lines, false, window, cx);
     }
 
     fn select_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu_position = None;
+        self.core.context_menu_position = None;
         self.move_vertically(-1, true, window, cx);
     }
 
     fn select_down(&mut self, _: &SelectDown, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu_position = None;
+        self.core.context_menu_position = None;
         self.move_vertically(1, true, window, cx);
     }
 
@@ -642,7 +638,7 @@ impl TextAreaView {
 
         let Some(cursor_pos) = position_for_byte_index(
             &self.last_paragraphs,
-            self.buffer.cursor_offset(),
+            self.core.buffer.cursor_offset(),
             px(LINE_HEIGHT),
         ) else {
             return false;
@@ -684,12 +680,12 @@ impl TextAreaView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if self.last_bounds.is_none() {
+        if self.core.last_bounds.is_none() {
             return;
         }
         let Some(cursor_pos) = position_for_byte_index(
             &self.last_paragraphs,
-            self.buffer.cursor_offset(),
+            self.core.buffer.cursor_offset(),
             px(LINE_HEIGHT),
         ) else {
             return;
@@ -704,27 +700,27 @@ impl TextAreaView {
                 &self.last_paragraphs,
                 point(cursor_pos.x, target_y),
                 px(LINE_HEIGHT),
-                self.buffer.len(),
+                self.core.buffer.len(),
             )
         };
 
         if select {
-            self.buffer.select_to(target_index);
+            self.core.buffer.select_to(target_index);
         } else {
-            self.buffer.move_to(target_index);
-            cx.emit(TextAreaEvent::CursorMoved(self.buffer.cursor_offset()));
+            self.core.buffer.move_to(target_index);
+            cx.emit(TextAreaEvent::CursorMoved(self.core.buffer.cursor_offset()));
         }
 
         self.scroll_cursor_into_view();
-        window.notify_text_selection_changed(&self.focus_handle);
+        window.notify_text_selection_changed(&self.core.focus_handle);
         cx.notify();
     }
 
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
-        if self.buffer.is_empty() {
+        if self.core.buffer.is_empty() {
             return 0;
         }
-        let Some(bounds) = self.last_bounds else {
+        let Some(bounds) = self.core.last_bounds else {
             return 0;
         };
 
@@ -734,42 +730,18 @@ impl TextAreaView {
             &self.last_paragraphs,
             local,
             px(LINE_HEIGHT),
-            self.buffer.len(),
+            self.core.buffer.len(),
         )
     }
 }
 
 impl EditableTextView for TextAreaView {
-    fn buffer(&self) -> &TextBuffer {
-        &self.buffer
+    fn core(&self) -> &TextEditorCore {
+        &self.core
     }
 
-    fn buffer_mut(&mut self) -> &mut TextBuffer {
-        &mut self.buffer
-    }
-
-    fn focus_handle_ref(&self) -> &FocusHandle {
-        &self.focus_handle
-    }
-
-    fn is_disabled(&self) -> bool {
-        self.disabled
-    }
-
-    fn context_menu_pos_mut(&mut self) -> &mut Option<Point<Pixels>> {
-        &mut self.context_menu_position
-    }
-
-    fn context_menu_epoch_mut(&mut self) -> &mut u64 {
-        &mut self.context_menu_epoch
-    }
-
-    fn is_selecting_mut(&mut self) -> &mut bool {
-        &mut self.is_selecting
-    }
-
-    fn has_last_bounds(&self) -> bool {
-        self.last_bounds.is_some()
+    fn core_mut(&mut self) -> &mut TextEditorCore {
+        &mut self.core
     }
 
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
@@ -777,7 +749,7 @@ impl EditableTextView for TextAreaView {
     }
 
     fn paste_from_clipboard_impl(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled {
+        if self.core.disabled {
             return;
         }
         let Some(item) = cx.read_from_clipboard() else {
@@ -795,7 +767,7 @@ impl EditableTextView for TextAreaView {
         }
 
         if let Some(text) = item.text()
-            && self.buffer.replace_text_in_range(None, &text)
+            && self.core.buffer.replace_text_in_range(None, &text)
         {
             self.emit_text_change(window, cx);
         }
@@ -805,7 +777,7 @@ impl EditableTextView for TextAreaView {
         if scroll && self.scroll_cursor_into_view() {
             cx.notify();
         }
-        cx.emit(TextAreaEvent::CursorMoved(self.buffer.cursor_offset()));
+        cx.emit(TextAreaEvent::CursorMoved(self.core.buffer.cursor_offset()));
     }
 
     fn after_selection_extend(&mut self) {
@@ -827,7 +799,7 @@ impl EntityInputHandler for TextAreaView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let range = self.buffer.range_from_utf16(&range_utf16);
+        let range = self.core.buffer.range_from_utf16(&range_utf16);
         let line_height = px(LINE_HEIGHT);
         let start = position_for_byte_index(&self.last_paragraphs, range.start, line_height)?;
         let end = position_for_byte_index(&self.last_paragraphs, range.end, line_height)?;
@@ -843,16 +815,16 @@ impl EntityInputHandler for TextAreaView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        let local = self.last_bounds?.localize(&pt)?;
+        let local = self.core.last_bounds?.localize(&pt)?;
 
         let byte_idx = index_for_local_point(
             &self.last_paragraphs,
             local,
             px(LINE_HEIGHT),
-            self.buffer.len(),
+            self.core.buffer.len(),
         );
 
-        Some(self.buffer.offset_to_utf16(byte_idx))
+        Some(self.core.buffer.offset_to_utf16(byte_idx))
     }
 }
 
@@ -933,10 +905,10 @@ impl Element for MultiLineTextElement {
         let paragraphs = shape_paragraphs(&self.input, wrap_width, window, cx);
 
         let view = self.input.read(cx);
-        let is_empty = view.buffer.is_empty();
-        let content_revision = (!is_empty).then_some(view.buffer.content_revision());
-        let selected = view.buffer.selected_range();
-        let cursor_offset = view.buffer.cursor_offset();
+        let is_empty = view.core.buffer.is_empty();
+        let content_revision = (!is_empty).then_some(view.core.buffer.content_revision());
+        let selected = view.core.buffer.selected_range();
+        let cursor_offset = view.core.buffer.cursor_offset();
         let mut selections = Vec::new();
         let mut cursor = None;
 
@@ -1071,7 +1043,7 @@ impl Element for MultiLineTextElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let focus_handle = self.input.read(cx).focus_handle.clone();
+        let focus_handle = self.input.read(cx).core.focus_handle.clone();
 
         window.handle_input(
             &focus_handle,
@@ -1115,7 +1087,7 @@ impl Element for MultiLineTextElement {
         self.input.update(cx, |input, cx| {
             input.last_paragraphs = stored;
             input.last_paragraphs_revision = prepaint.content_revision;
-            input.last_bounds = Some(bounds);
+            input.core.last_bounds = Some(bounds);
             let min_h = input.min_lines as f32 * LINE_HEIGHT;
             let max_h = input.max_lines as f32 * LINE_HEIGHT;
             let clamped = px(f32::from(content_height).clamp(min_h, max_h));
@@ -1150,7 +1122,7 @@ impl Render for TextAreaView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.pending_ime_sync {
             self.pending_ime_sync = false;
-            window.notify_text_input_changed(&self.focus_handle);
+            window.notify_text_input_changed(&self.core.focus_handle);
         }
 
         let theme = cx.theme();
@@ -1165,7 +1137,7 @@ impl Render for TextAreaView {
                 .text_size(px(FONT_SIZE))
                 .line_height(px(LINE_HEIGHT))
                 .key_context("NmdTextInput")
-                .track_focus(&self.focus_handle)
+                .track_focus(&self.core.focus_handle)
                 .cursor(CursorStyle::IBeam),
             cx,
         )
@@ -1189,7 +1161,7 @@ impl Render for TextAreaView {
                 .bg(theme.bg_panel);
         }
 
-        if self.disabled {
+        if self.core.disabled {
             container = container.opacity(0.5);
         }
 
@@ -1235,21 +1207,10 @@ impl Render for TextAreaView {
                     .child(Scrollbar::vertical(self.scroll_handle.clone())),
             );
 
-        if let Some(menu_pos) = self.context_menu_position {
-            let has_selection = self.buffer.selected_text().is_some();
-            let has_content = !self.buffer.is_empty();
-
-            rendered = rendered.child(render_shared_text_edit_context_menu(
-                "text-area-context-menu",
-                "text-area-menu",
-                menu_pos,
-                self.context_menu_epoch,
-                !self.disabled && has_selection,
-                has_selection,
-                !self.disabled,
-                has_content,
-                cx,
-            ));
+        if let Some(menu) =
+            self.render_context_menu_if_open("text-area-context-menu", "text-area-menu", cx)
+        {
+            rendered = rendered.child(menu);
         }
 
         rendered
@@ -1264,7 +1225,7 @@ fn shape_paragraphs(
 ) -> Rc<Vec<ParagraphLayout>> {
     let theme = cx.theme();
     let view = input.read(cx);
-    let is_empty = view.buffer.is_empty();
+    let is_empty = view.core.buffer.is_empty();
     let style = window.text_style();
     let font = style.font();
 
@@ -1278,11 +1239,11 @@ fn shape_paragraphs(
     let quantized_width = (f32::from(wrap_width) * 2.0).round() / 2.0;
 
     let key = TextAreaShapeKey {
-        content_revision: view.buffer.content_revision(),
+        content_revision: view.core.buffer.content_revision(),
         wrap_width_bits: quantized_width.to_bits(),
         is_empty,
         placeholder: if is_empty {
-            view.placeholder.clone()
+            view.core.placeholder.clone()
         } else {
             SharedString::default()
         },
@@ -1301,15 +1262,15 @@ fn shape_paragraphs(
     }
 
     let display_text = if is_empty {
-        view.placeholder.clone()
+        view.core.placeholder.clone()
     } else {
-        view.buffer.shared_text()
+        view.core.buffer.shared_text()
     };
 
     let marked = if is_empty {
         None
     } else {
-        view.buffer.marked_range()
+        view.core.buffer.marked_range()
     };
 
     let font_size = px(FONT_SIZE);

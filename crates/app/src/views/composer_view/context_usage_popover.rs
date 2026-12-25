@@ -5,15 +5,16 @@
 
 use std::cell::Cell;
 use std::cmp::Reverse;
-use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Anchor, AnyElement, App, Bounds, Context, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, anchored, canvas, deferred, div, point, px, relative,
+    AnyElement, App, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    px, relative,
 };
+#[cfg(test)]
+use gpui::{Bounds, point};
 use nmd_base::format::{format_compact_tokens, format_elapsed_duration_ms};
 use nmd_chat_ui::ContextUsageRing;
 use nmd_i18n::{UiLocale, tr};
@@ -22,8 +23,7 @@ use nmd_protocol::chat::{
     TokenUsageBreakdown,
 };
 use nmd_ui::{
-    ActiveTheme, AnimatedPresence, OVERLAY_PRIORITY_POPOVER, OverlayMotion, ScrollArea, Theme,
-    overlay_surface_transition,
+    ActiveTheme, HoverPopoverController, ScrollArea, Theme, hover_popover_card, wrap_hover_popover,
 };
 
 const POPOVER_WIDTH_PX: f32 = 264.0;
@@ -90,10 +90,7 @@ pub(crate) struct ContextUsagePopover {
     composition: Option<ContextComposition>,
     session_stats: Option<ChatSessionStats>,
     last_trigger_visual: TriggerVisualFingerprint,
-    trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    popover_presence: AnimatedPresence<Bounds<Pixels>>,
-    open_task: Option<Task<()>>,
-    close_task: Option<Task<()>>,
+    popover: HoverPopoverController,
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
@@ -101,14 +98,14 @@ pub(crate) struct ContextUsagePopover {
 impl ContextUsagePopover {
     pub(super) fn new(cx: &mut Context<Self>) -> Self {
         let theme_sub = cx.observe_global::<Theme>(|this, cx| {
-            if is_context_usage_visible(this.usage) || this.popover_presence.is_mounted() {
+            if is_context_usage_visible(this.usage) || this.popover.is_mounted() {
                 cx.notify();
             }
         });
 
         let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
             // The ring trigger renders no localized text, so only redraw while the popover is mounted.
-            if this.popover_presence.is_mounted() {
+            if this.popover.is_mounted() {
                 cx.notify();
             }
         });
@@ -118,10 +115,7 @@ impl ContextUsagePopover {
             composition: None,
             session_stats: None,
             last_trigger_visual: TriggerVisualFingerprint::from_usage(None),
-            trigger_bounds: Rc::new(Cell::new(None)),
-            popover_presence: AnimatedPresence::closed(),
-            open_task: None,
-            close_task: None,
+            popover: HoverPopoverController::new(HOVER_OPEN_DELAY, HOVER_CLOSE_DELAY),
             render_count: Cell::new(0),
             _subscriptions: vec![theme_sub, locale_sub],
         }
@@ -134,13 +128,15 @@ impl ContextUsagePopover {
 
     #[cfg(test)]
     pub(crate) fn is_popover_open(&self) -> bool {
-        self.popover_presence.is_open()
+        self.popover.is_open()
     }
 
     #[cfg(test)]
     pub(crate) fn open_popover_for_test(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
-        self.trigger_bounds.set(Some(bounds));
-        self.open_popover_now(cx);
+        self.popover.set_trigger_bounds(bounds);
+        if self.is_visible() {
+            self.popover.open_now(cx);
+        }
     }
 
     pub(super) fn is_visible(&self) -> bool {
@@ -160,8 +156,7 @@ impl ContextUsagePopover {
             || self.session_stats != session_stats;
 
         if reset_popover {
-            self.cancel_timers();
-            self.popover_presence.close_immediately(cx);
+            self.popover.close_immediately(cx);
         }
         if !data_changed {
             return;
@@ -175,84 +170,10 @@ impl ContextUsagePopover {
         self.last_trigger_visual = next_visual;
 
         if !next_visual.visible {
-            self.cancel_timers();
-            self.popover_presence.close_immediately(cx);
+            self.popover.close_immediately(cx);
         }
-        if visual_changed || self.popover_presence.is_mounted() {
+        if visual_changed || self.popover.is_mounted() {
             cx.notify();
-        }
-    }
-
-    fn cancel_open_timer(&mut self) {
-        self.open_task = None;
-    }
-
-    fn cancel_close_timer(&mut self) {
-        self.close_task = None;
-    }
-
-    fn cancel_timers(&mut self) {
-        self.open_task = None;
-        self.close_task = None;
-    }
-
-    fn schedule_open_popover(&mut self, cx: &mut Context<Self>) {
-        self.cancel_close_timer();
-
-        if self.popover_presence.is_open() || self.open_task.is_some() {
-            return;
-        }
-
-        self.open_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(HOVER_OPEN_DELAY).await;
-            let _ = this.update(cx, |this, cx| {
-                this.open_task = None;
-                this.open_popover_now(cx);
-            });
-        }));
-    }
-
-    fn open_popover_now(&mut self, cx: &mut Context<Self>) {
-        self.cancel_timers();
-
-        if !self.is_visible() {
-            return;
-        }
-        let Some(bounds) = self.trigger_bounds.get() else {
-            return;
-        };
-        if !self.popover_presence.is_open() {
-            self.popover_presence.open(bounds, cx);
-            cx.notify();
-        }
-    }
-
-    fn schedule_close_popover(&mut self, cx: &mut Context<Self>) {
-        self.cancel_open_timer();
-        self.cancel_close_timer();
-
-        if !self.popover_presence.is_open() {
-            return;
-        }
-
-        self.close_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(HOVER_CLOSE_DELAY).await;
-            let _ = this.update(cx, |this, cx| {
-                this.close_task = None;
-                this.close_popover(cx);
-            });
-        }));
-    }
-
-    fn close_popover(&mut self, cx: &mut Context<Self>) {
-        self.cancel_timers();
-
-        if self.popover_presence.is_open() {
-            self.popover_presence.close(
-                OverlayMotion::POPOVER_EXIT_DURATION,
-                |this| &mut this.popover_presence,
-                cx,
-            );
         }
     }
 
@@ -439,31 +360,17 @@ impl ContextUsagePopover {
             ));
         }
 
-        div()
-            .id("composer-context-usage-popover")
-            .debug_selector(|| "composer-context-usage-popover".to_string())
-            .w(px(POPOVER_WIDTH_PX))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border_strong)
-            .bg(theme.bg_popover)
-            .shadow(theme.shadow_popover.clone())
-            .overflow_hidden()
-            .occlude()
-            .flex()
-            .flex_col()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                if *hovered {
-                    this.cancel_close_timer();
-                } else {
-                    this.schedule_close_popover(cx);
-                }
-            }))
-            .child(content)
-            .into_any_element()
+        hover_popover_card(
+            "composer-context-usage-popover",
+            theme,
+            px(POPOVER_WIDTH_PX),
+        )
+        .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+            this.popover
+                .on_popover_hover(*hovered, |v| &mut v.popover, cx);
+        }))
+        .child(content)
+        .into_any_element()
     }
 }
 
@@ -476,17 +383,6 @@ impl Render for ContextUsagePopover {
         };
 
         let ratio = usage.used_ratio().unwrap_or(0.0);
-        let bounds_cell = Rc::clone(&self.trigger_bounds);
-
-        let bounds_probe = canvas(
-            move |bounds, _window, _cx| {
-                bounds_cell.set(Some(bounds));
-            },
-            |_bounds, _state, _window, _cx| {},
-        )
-        .absolute()
-        .inset_0();
-
         let hover_surface = cx.theme().bg_control_hover;
 
         let trigger = div()
@@ -501,41 +397,22 @@ impl Render for ContextUsagePopover {
             .bg(Hsla::transparent_black())
             .hover(move |style| style.bg(hover_surface))
             .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                if *hovered {
-                    this.schedule_open_popover(cx);
-                } else {
-                    this.schedule_close_popover(cx);
+                if *hovered && !this.is_visible() {
+                    return;
                 }
+                this.popover
+                    .on_trigger_hover(*hovered, |v| &mut v.popover, cx);
             }))
-            .child(bounds_probe)
+            .child(self.popover.bounds_probe())
             .child(ContextUsageRing::new(ratio).size(18.0));
-        let mut container = div().flex().items_center().flex_shrink_0().child(trigger);
 
-        if let Some((&bounds, is_open)) = self.popover_presence.current() {
-            let open_epoch = self.popover_presence.open_epoch();
-            let popover_card = self.render_popover_card(usage, window, cx);
+        let popover = self.popover.render_above_right(
+            "composer-context-usage-popover-anim",
+            px(POPOVER_VIEWPORT_MARGIN_PX),
+            || self.render_popover_card(usage, window, cx),
+        );
 
-            let animated = overlay_surface_transition(
-                ("composer-context-usage-popover-anim", open_epoch as usize),
-                is_open,
-                OverlayMotion::popover(point(1.0, 1.0), px(4.0)),
-                popover_card,
-            );
-
-            container = container.child(
-                deferred(
-                    anchored()
-                        .attach(bounds, Anchor::TopRight)
-                        .anchor(Anchor::BottomRight)
-                        .offset(point(px(0.0), px(-8.0)))
-                        .snap_to_window_with_margin(px(POPOVER_VIEWPORT_MARGIN_PX))
-                        .child(animated),
-                )
-                .with_priority(OVERLAY_PRIORITY_POPOVER),
-            );
-        }
-
-        container.into_any_element()
+        wrap_hover_popover(trigger, popover).into_any_element()
     }
 }
 
