@@ -6,9 +6,9 @@ use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::ChatLifecycle;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
-use serde::{Deserialize, Serialize};
 
-use super::{DbRead, DbWrite, i64_to_u64, now_ms, u64_to_i64};
+use super::query_helpers::{BackfillCursor, RowCursor};
+use super::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
 use crate::error::StorageError;
 use crate::migrations::SEARCH_INDEX_BACKFILL_STATE_KEY;
 use crate::records::{
@@ -25,14 +25,6 @@ use crate::search_extract::{
 const MAX_CONTENT_CANDIDATE_ROWS: i64 = 500;
 const DEFAULT_RESULT_LIMIT: usize = 50;
 const BACKFILL_BATCH_MAX_TEXT_BYTES: usize = 128 * 1024;
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SearchBackfillState {
-    done: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    before_rowid: Option<i64>,
-}
 
 struct ChatMetaRow {
     chat_id: ChatId,
@@ -190,65 +182,6 @@ pub(super) fn copy_search_docs_prefix(
     Ok(())
 }
 
-fn read_backfill_state(conn: &Connection) -> Result<SearchBackfillState, StorageError> {
-    let raw: Option<String> = conn
-        .prepare_cached("SELECT value_json FROM app_state WHERE key = ?1")?
-        .query_row([SEARCH_INDEX_BACKFILL_STATE_KEY], |row| row.get(0))
-        .optional()?;
-
-    let Some(raw) = raw else {
-        return Ok(SearchBackfillState {
-            done: true,
-            before_rowid: None,
-        });
-    };
-
-    let trimmed = raw.trim();
-
-    if trimmed == "true" {
-        return Ok(SearchBackfillState {
-            done: true,
-            before_rowid: None,
-        });
-    }
-    if trimmed == "false" {
-        return Ok(SearchBackfillState {
-            done: false,
-            before_rowid: None,
-        });
-    }
-
-    Ok(
-        serde_json::from_str::<SearchBackfillState>(trimmed).unwrap_or(SearchBackfillState {
-            done: true,
-            before_rowid: None,
-        }),
-    )
-}
-
-fn write_backfill_state(
-    conn: &Connection,
-    state: &SearchBackfillState,
-) -> Result<(), StorageError> {
-    let encoded = serde_json::to_string(state)?;
-    let updated_at = u64_to_i64(now_ms());
-
-    conn.prepare_cached(
-        "INSERT INTO app_state (key, value_json, updated_at_ms)
-         VALUES (?1, ?2, ?3)
-         ON CONFLICT(key) DO UPDATE SET
-           value_json = excluded.value_json,
-           updated_at_ms = excluded.updated_at_ms",
-    )?
-    .execute(params![
-        SEARCH_INDEX_BACKFILL_STATE_KEY,
-        encoded,
-        updated_at
-    ])?;
-
-    Ok(())
-}
-
 /// Executes a global search across conversations (titles + transcript content) and workspaces
 /// using any SQLite connection (read-write or WAL read-only).
 pub fn execute_global_search(
@@ -262,7 +195,7 @@ pub fn execute_global_search(
     };
 
     let terms = tokenize_query_terms(&query.raw_query);
-    let indexing_in_progress = !read_backfill_state(conn)?.done;
+    let indexing_in_progress = !BackfillCursor::read(conn, SEARCH_INDEX_BACKFILL_STATE_KEY)?.done;
 
     let conversations = if matches!(
         query.scope,
@@ -887,7 +820,7 @@ impl DbRead<'_> {
     }
 
     pub fn is_search_index_backfill_pending(&self) -> Result<bool, StorageError> {
-        Ok(!read_backfill_state(self.raw())?.done)
+        Ok(!BackfillCursor::read(self.raw(), SEARCH_INDEX_BACKFILL_STATE_KEY)?.done)
     }
 }
 
@@ -898,7 +831,7 @@ impl DbWrite<'_> {
         &mut self,
         batch_size: usize,
     ) -> Result<SearchBackfillProgress, StorageError> {
-        let state = read_backfill_state(self.raw())?;
+        let state = BackfillCursor::read(self.raw(), SEARCH_INDEX_BACKFILL_STATE_KEY)?;
 
         if state.done {
             return Ok(SearchBackfillProgress {
@@ -921,15 +854,17 @@ impl DbWrite<'_> {
                 )?;
 
                 let mapped = stmt.query_map(params![state.before_rowid, safe_batch], |row| {
+                    let mut c = RowCursor::new(row);
+
                     Ok(BackfillItemRow {
-                        rowid: row.get(0)?,
-                        chat_id: row.get(1)?,
-                        seq: row.get(2)?,
-                        item_id: row.get(3)?,
-                        turn: row.get(4)?,
-                        kind: row.get(5)?,
-                        payload_json: row.get(6)?,
-                        created_at_ms: row.get(7)?,
+                        rowid: c.next()?,
+                        chat_id: c.text()?,
+                        seq: c.next()?,
+                        item_id: c.text()?,
+                        turn: c.next()?,
+                        kind: c.text()?,
+                        payload_json: c.text()?,
+                        created_at_ms: c.next()?,
                     })
                 })?;
 
@@ -937,13 +872,11 @@ impl DbWrite<'_> {
             };
 
             if rows.is_empty() {
-                write_backfill_state(
-                    tx.raw(),
-                    &SearchBackfillState {
-                        done: true,
-                        before_rowid: None,
-                    },
-                )?;
+                BackfillCursor {
+                    done: true,
+                    before_rowid: None,
+                }
+                .write(tx.raw(), SEARCH_INDEX_BACKFILL_STATE_KEY)?;
 
                 return Ok(SearchBackfillProgress {
                     indexed_docs: 0,
@@ -1002,13 +935,11 @@ impl DbWrite<'_> {
 
             let done = reached_end || remaining_items == 0;
 
-            write_backfill_state(
-                tx.raw(),
-                &SearchBackfillState {
-                    done,
-                    before_rowid: (!done).then_some(min_rowid),
-                },
-            )?;
+            BackfillCursor {
+                done,
+                before_rowid: (!done).then_some(min_rowid),
+            }
+            .write(tx.raw(), SEARCH_INDEX_BACKFILL_STATE_KEY)?;
 
             Ok(SearchBackfillProgress {
                 indexed_docs,

@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use tracing::warn;
 
+use super::query_helpers::parse_json_logged;
 use super::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
 use crate::mcp::PersistedMcpApprovals;
@@ -28,14 +29,11 @@ fn collect_draft_rows(
         let chat_id: String = row.get(0)?;
         let raw: String = row.get(1)?;
 
-        match serde_json::from_str::<StoredComposerDraft>(&raw) {
-            Ok(draft) if !draft.is_empty() => {
-                drafts.insert(ChatId::from(chat_id), draft);
-            }
-            Ok(_) => {}
-            Err(error) => {
-                warn!(chat_id = %chat_id, %error, "ignoring corrupted chat_drafts.draft_json");
-            }
+        if let Some(draft) =
+            parse_json_logged::<StoredComposerDraft>(&raw, "chat_drafts.draft_json")
+            && !draft.is_empty()
+        {
+            drafts.insert(ChatId::from(chat_id), draft);
         }
     }
 
@@ -51,18 +49,10 @@ impl DbRead<'_> {
             .query_row([chat_id.as_str()], |row| row.get(0))
             .optional()?;
 
-        let Some(raw) = raw else {
-            return Ok(None);
-        };
-
-        match serde_json::from_str::<StoredComposerDraft>(&raw) {
-            Ok(draft) if !draft.is_empty() => Ok(Some(draft)),
-            Ok(_) => Ok(None),
-            Err(error) => {
-                warn!(chat_id = %chat_id, %error, "ignoring corrupted chat_drafts.draft_json");
-                Ok(None)
-            }
-        }
+        Ok(raw
+            .as_deref()
+            .and_then(|raw| parse_json_logged::<StoredComposerDraft>(raw, "chat_drafts.draft_json"))
+            .filter(|draft| !draft.is_empty()))
     }
 
     pub fn get_app_state_raw(&self, key: &str) -> Result<Option<Value>, StorageError> {
@@ -71,17 +61,9 @@ impl DbRead<'_> {
             .prepare_cached("SELECT value_json FROM app_state WHERE key = ?1")?;
         let raw: Option<String> = statement.query_row([key], |row| row.get(0)).optional()?;
 
-        let Some(raw) = raw else {
-            return Ok(None);
-        };
-
-        match serde_json::from_str::<Value>(&raw) {
-            Ok(value) => Ok(Some(value)),
-            Err(error) => {
-                warn!(key, %error, "ignoring corrupted app_state.value_json");
-                Ok(None)
-            }
-        }
+        Ok(raw
+            .as_deref()
+            .and_then(|raw| parse_json_logged::<Value>(raw, "app_state.value_json")))
     }
 
     pub fn get_preferences(&self) -> Result<AppPreferences, StorageError> {

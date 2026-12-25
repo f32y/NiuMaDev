@@ -11,6 +11,7 @@ mod chats;
 mod external_cache;
 mod mcp;
 mod providers;
+mod query_helpers;
 mod recap;
 mod remote;
 mod search;

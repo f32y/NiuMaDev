@@ -2,7 +2,8 @@ use nmd_base::id::DeviceId;
 use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushType};
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
 
-use super::{DbRead, DbWrite, i64_to_u64, parse_validated_array_json, u64_to_i64};
+use super::query_helpers::RowCursor;
+use super::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::{
     RemoteDeviceHandshakeUpdate, RemoteDevicePushUpdate, StoredRemoteHostConfig,
@@ -26,37 +27,31 @@ fn map_wt_cert(
 }
 
 fn map_remote_host_config_row(row: &Row<'_>) -> SqliteResult<StoredRemoteHostConfig> {
-    let enabled: i64 = row.get(0)?;
-    let device_name: String = row.get(1)?;
-    let lan_enabled: i64 = row.get(2)?;
-    let lan_port: i64 = row.get(3)?;
-    let lan_announce: i64 = row.get(4)?;
-    let lan_wss_urls_json: Option<String> = row.get(5)?;
-    let web_app_url: Option<String> = row.get(6)?;
-    let relay_url: Option<String> = row.get(7)?;
-    let relay_fallback_url: Option<String> = row.get(8)?;
-    let relay_access_key_enc: Option<Vec<u8>> = row.get(9)?;
-    let relay_host_token_enc: Option<Vec<u8>> = row.get(10)?;
-    let device_private_key_enc: Vec<u8> = row.get(11)?;
-    let device_public_key_b64: String = row.get(12)?;
-    let wt_current_der: Option<Vec<u8>> = row.get(13)?;
-    let wt_current_key_enc: Option<Vec<u8>> = row.get(14)?;
-    let wt_current_expires_ms: Option<i64> = row.get(15)?;
-    let wt_next_der: Option<Vec<u8>> = row.get(16)?;
-    let wt_next_key_enc: Option<Vec<u8>> = row.get(17)?;
-    let wt_next_expires_ms: Option<i64> = row.get(18)?;
-    let updated_at_ms: i64 = row.get(19)?;
+    let mut c = RowCursor::new(row);
+    let enabled = c.bool_eq_one()?;
+    let device_name = c.text()?;
+    let lan_enabled = c.bool_eq_one()?;
+    let lan_port = u16::try_from(c.next::<i64>()?).unwrap_or(47470);
+    let lan_announce = c.bool_eq_one()?;
+    let lan_wss_urls = c.json_array::<String>("remote_host_config.lan_wss_urls_json")?;
+    let web_app_url = c.opt_text()?;
+    let relay_url = c.opt_text()?;
+    let relay_fallback_url = c.opt_text()?;
+    let relay_access_key_enc: Option<Vec<u8>> = c.next()?;
+    let relay_host_token_enc: Option<Vec<u8>> = c.next()?;
+    let device_private_key_enc: Vec<u8> = c.next()?;
+    let device_public_key_b64 = c.text()?;
+    let wt_cert_current = map_wt_cert(c.next()?, c.next()?, c.next()?);
+    let wt_cert_next = map_wt_cert(c.next()?, c.next()?, c.next()?);
+    let updated_at_ms = c.u64_ms()?;
 
     Ok(StoredRemoteHostConfig {
-        enabled: enabled == 1,
+        enabled,
         device_name,
-        lan_enabled: lan_enabled == 1,
-        lan_port: u16::try_from(lan_port).unwrap_or(47470),
-        lan_announce: lan_announce == 1,
-        lan_wss_urls: parse_validated_array_json::<String>(
-            lan_wss_urls_json.as_deref(),
-            "remote_host_config.lan_wss_urls_json",
-        ),
+        lan_enabled,
+        lan_port,
+        lan_announce,
+        lan_wss_urls,
         web_app_url,
         relay_url,
         relay_fallback_url,
@@ -64,46 +59,47 @@ fn map_remote_host_config_row(row: &Row<'_>) -> SqliteResult<StoredRemoteHostCon
         relay_host_token_enc,
         device_private_key_enc,
         device_public_key_b64,
-        wt_cert_current: map_wt_cert(wt_current_der, wt_current_key_enc, wt_current_expires_ms),
-        wt_cert_next: map_wt_cert(wt_next_der, wt_next_key_enc, wt_next_expires_ms),
-        updated_at_ms: i64_to_u64(updated_at_ms),
+        wt_cert_current,
+        wt_cert_next,
+        updated_at_ms,
     })
 }
 
 fn map_remote_paired_device_row(row: &Row<'_>) -> SqliteResult<StoredRemotePairedDevice> {
-    let device_id: String = row.get(0)?;
-    let public_key_b64: String = row.get(1)?;
-    let name: String = row.get(2)?;
-    let platform: String = row.get(3)?;
-    let app_version: String = row.get(4)?;
-    let paired_at_ms: i64 = row.get(5)?;
-    let last_seen_at_ms: i64 = row.get(6)?;
-    let last_hello_ms: i64 = row.get(7)?;
-    let push_endpoint: Option<String> = row.get(8)?;
-    let push_token: Option<String> = row.get(9)?;
-    let push_environment: Option<String> = row.get(10)?;
-    let push_key_enc: Option<Vec<u8>> = row.get(11)?;
-    let push_kinds_json: Option<String> = row.get(12)?;
+    let mut c = RowCursor::new(row);
+    let device_id: DeviceId = c.id()?;
+    let public_key_b64 = c.text()?;
+    let name = c.text()?;
+    let platform = RemoteDevicePlatform::parse(&c.text()?);
+    let app_version = c.text()?;
+    let paired_at_ms = c.u64_ms()?;
+    let last_seen_at_ms = c.u64_ms()?;
+    let last_hello_ms = c.u64_ms()?;
+    let push_endpoint = c.opt_text()?;
+    let push_token = c.opt_text()?;
+
+    let push_environment = c
+        .opt_text()?
+        .as_deref()
+        .and_then(RemotePushEnvironment::parse);
+
+    let push_key_enc: Option<Vec<u8>> = c.next()?;
+    let push_types = c.json_array::<RemotePushType>("remote_paired_devices.push_kinds_json")?;
 
     Ok(StoredRemotePairedDevice {
-        device_id: DeviceId::from(device_id),
+        device_id,
         public_key_b64,
         name,
-        platform: RemoteDevicePlatform::parse(&platform),
+        platform,
         app_version,
-        paired_at_ms: i64_to_u64(paired_at_ms),
-        last_seen_at_ms: i64_to_u64(last_seen_at_ms),
-        last_hello_ms: i64_to_u64(last_hello_ms),
+        paired_at_ms,
+        last_seen_at_ms,
+        last_hello_ms,
         push_endpoint,
         push_token,
-        push_environment: push_environment
-            .as_deref()
-            .and_then(RemotePushEnvironment::parse),
+        push_environment,
         push_key_enc,
-        push_types: parse_validated_array_json::<RemotePushType>(
-            push_kinds_json.as_deref(),
-            "remote_paired_devices.push_kinds_json",
-        ),
+        push_types,
     })
 }
 

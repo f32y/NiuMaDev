@@ -7,7 +7,8 @@ use nmd_protocol::chat::{
 use rusqlite::{Result as SqliteResult, Row, params};
 use serde::Deserialize;
 
-use super::{DbRead, DbWrite, i64_to_u64, now_ms, parse_validated_array_json, u64_to_i64};
+use super::query_helpers::RowCursor;
+use super::{DbRead, DbWrite, now_ms, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::StoredBackgroundTaskRecord;
 
@@ -18,64 +19,65 @@ struct BackgroundTaskPayloadRef {
 }
 
 fn decode_background_task_row(row: &Row<'_>) -> SqliteResult<StoredBackgroundTaskRecord> {
-    let task_id: String = row.get(0)?;
-    let group_id: String = row.get(1)?;
-    let turn: i64 = row.get(2)?;
-    let task_kind: String = row.get(3)?;
-    let label: String = row.get(4)?;
-    let command: Option<String> = row.get(5)?;
-    let cwd: Option<String> = row.get(6)?;
-    let status: String = row.get(7)?;
-    let exit_code: Option<i64> = row.get(8)?;
-    let progress: Option<String> = row.get(9)?;
-    let summary_text: Option<String> = row.get(10)?;
-    let error: Option<String> = row.get(11)?;
-    let output_preview: Option<String> = row.get(12)?;
-    let output_file: Option<String> = row.get(13)?;
-    let resource_links_json: Option<String> = row.get(14)?;
-    let parent_tool_call_id: Option<String> = row.get(15)?;
-    let parent_subagent_id: Option<String> = row.get(16)?;
-    let started_at_ms: i64 = row.get(17)?;
-    let settled_at_ms: Option<i64> = row.get(18)?;
-    let duration_ms: Option<i64> = row.get(19)?;
-    let can_stop: i64 = row.get(20)?;
-    let has_output: i64 = row.get(21)?;
-    let updated_at_ms: i64 = row.get(22)?;
+    let mut c = RowCursor::new(row);
+    let task_id: BackgroundTaskId = c.id()?;
+    let group_id = c.text()?;
+    let turn = c.u32_clamped()?;
+    let task_type = BackgroundTaskType::parse(&c.text()?);
+    let label = c.text()?;
+    let command = c.opt_text()?;
+    let cwd = c.opt_text()?;
+    let status = BackgroundTaskStatus::parse(&c.text()?);
+    let exit_code = c
+        .next::<Option<i64>>()?
+        .and_then(|value| i32::try_from(value).ok());
 
-    let links = parse_validated_array_json::<BackgroundTaskResourceLink>(
-        resource_links_json.as_deref(),
-        "chat_background_tasks.resource_links_json",
-    );
+    let progress = c.opt_text()?;
+    let summary_text = c.opt_text()?;
+    let error = c.opt_text()?;
+    let output_preview = c.opt_text()?;
+    let output_file = c.opt_text()?;
+
+    let links =
+        c.json_array::<BackgroundTaskResourceLink>("chat_background_tasks.resource_links_json")?;
+    let parent_tool_call_id = c.opt_text()?.map(ToolCallId::from);
+    let parent_subagent_id = c.opt_text()?.map(SubagentId::from);
+    let started_at_ms = c.u64_ms()?;
+    let settled_at_ms = c.opt_u64_ms()?;
+    let duration_ms = c.opt_u64_ms()?;
+    let can_stop = c.bool_nonzero()?;
+    let has_output = c.bool_nonzero()?;
+    let updated_at_ms = c.u64_ms()?;
 
     let summary = BackgroundTask {
-        task_id: BackgroundTaskId::from(task_id),
+        task_id,
         group_id,
-        turn: turn.max(0) as u32,
-        task_type: BackgroundTaskType::parse(&task_kind),
+        turn,
+        task_type,
         label,
         command,
         cwd,
-        status: BackgroundTaskStatus::parse(&status),
-        started_at_ms: i64_to_u64(started_at_ms),
-        settled_at_ms: settled_at_ms.map(i64_to_u64),
-        duration_ms: duration_ms.map(i64_to_u64),
-        exit_code: exit_code.and_then(|value| i32::try_from(value).ok()),
+        status,
+        started_at_ms,
+        settled_at_ms,
+        duration_ms,
+        exit_code,
         progress,
         summary: summary_text,
         error,
         output_preview,
         output_file,
         resource_links: (!links.is_empty()).then_some(links),
-        parent_tool_call_id: parent_tool_call_id.map(ToolCallId::from),
-        parent_subagent_id: parent_subagent_id.map(SubagentId::from),
-        can_stop: Some(can_stop != 0),
-        has_output: Some(has_output != 0),
+        parent_tool_call_id,
+        parent_subagent_id,
+        can_stop: Some(can_stop),
+        has_output: Some(has_output),
         is_daemon: None,
     };
 
     Ok(StoredBackgroundTaskRecord {
         summary,
-        updated_at_ms: i64_to_u64(updated_at_ms),
+        updated_at_ms,
     })
 }
 

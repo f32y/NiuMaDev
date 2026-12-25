@@ -7,10 +7,10 @@ use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params, params_from_iter};
-use tracing::warn;
 
+use super::query_helpers::{RowCursor, UpdateBuilder};
 use super::search::delete_search_docs_for_chat;
-use super::{DbRead, DbWrite, i64_to_u64, now_ms, parse_validated_array_json, u64_to_i64};
+use super::{DbRead, DbWrite, i64_to_u64, now_ms, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::{ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch};
 
@@ -29,34 +29,35 @@ const UPSERT_TOMBSTONE_SQL: &str =
        deleted_at_ms = excluded.deleted_at_ms";
 
 fn map_chat_row(row: &Row<'_>) -> SqliteResult<ChatRecord> {
-    let chat_id: String = row.get(0)?;
-    let workspace_id: String = row.get(1)?;
-    let provider_id: Option<String> = row.get(2)?;
-    let provider_kind_raw: String = row.get(3)?;
-    let external_chat_id: String = row.get(4)?;
-    let cwd: String = row.get(5)?;
-    let title: String = row.get(6)?;
-    let custom_title: Option<String> = row.get(7)?;
-    let lifecycle: String = row.get(8)?;
-    let hibernated: i64 = row.get(9)?;
-    let pinned: i64 = row.get(10)?;
-    let chat_kind: Option<String> = row.get(11)?;
-    let parent_chat_id: Option<String> = row.get(12)?;
-    let forked_from_turn: Option<i64> = row.get(13)?;
-    let forked_from_item_id: Option<String> = row.get(14)?;
-    let pending_handoff_text: Option<String> = row.get(15)?;
-    let tab_order: i64 = row.get(16)?;
-    let last_mode_id: Option<String> = row.get(17)?;
-    let last_model_id: Option<String> = row.get(18)?;
-    let last_thought_level: Option<String> = row.get(19)?;
-    let usage_used: Option<i64> = row.get(20)?;
-    let usage_window: Option<i64> = row.get(21)?;
-    let plan_json: Option<String> = row.get(22)?;
-    let backend_meta_json: String = row.get(23)?;
-    let created_at_ms: i64 = row.get(24)?;
-    let updated_at_ms: i64 = row.get(25)?;
-    let last_activity_at_ms: Option<i64> = row.get(26)?;
-    let archived_at_ms: Option<i64> = row.get(27)?;
+    let mut c = RowCursor::new(row);
+    let chat_id: ChatId = c.id()?;
+    let workspace_id: WorkspaceId = c.id()?;
+    let provider_id: Option<ProviderId> = c.opt_id()?;
+    let provider_kind_raw = c.text()?;
+    let external_chat_id: ExternalChatId = c.id()?;
+    let cwd = c.text()?;
+    let title = c.text()?;
+    let custom_title = c.opt_text()?.filter(|value| !value.trim().is_empty());
+    let lifecycle = c.text()?;
+    let hibernated = c.bool_nonzero()?;
+    let pinned = c.bool_nonzero()?;
+    let chat_kind = c.opt_text()?;
+    let parent_chat_id: Option<ChatId> = c.opt_text()?.map(ChatId::from);
+    let forked_from_turn = c.opt_u32_clamped()?;
+    let forked_from_item_id = c.opt_text()?.map(TranscriptItemId::from);
+    let pending_handoff_text = c.opt_text()?;
+    let tab_order: i64 = c.next()?;
+    let last_mode_id = c.opt_text()?;
+    let last_model_id = c.opt_text()?;
+    let last_thought_level = c.opt_text()?;
+    let usage_used: Option<i64> = c.next()?;
+    let usage_window: Option<i64> = c.next()?;
+    let plan = c.json_array::<PlanStep>("chats.plan_json")?;
+    let backend_meta: ChatBackendMeta = c.json_or_default("chats.backend_meta_json")?;
+    let created_at_ms = c.u64_ms()?;
+    let updated_at_ms = c.u64_ms()?;
+    let last_activity_at_ms = c.opt_u64_ms()?;
+    let archived_at_ms = c.opt_u64_ms()?;
 
     let usage = match (usage_used, usage_window) {
         (Some(used), Some(window)) if window > 0 || used > 0 => {
@@ -65,44 +66,34 @@ fn map_chat_row(row: &Row<'_>) -> SqliteResult<ChatRecord> {
         _ => None,
     };
 
-    let backend_meta = match serde_json::from_str::<ChatBackendMeta>(&backend_meta_json) {
-        Ok(meta) => meta,
-        Err(error) => {
-            warn!(chat_id = %chat_id, %error, "ignoring corrupted chats.backend_meta_json");
-            ChatBackendMeta::default()
-        }
-    };
-
     Ok(ChatRecord {
-        chat_id: ChatId::from(chat_id),
-        workspace_id: WorkspaceId::from(workspace_id),
-        provider_id: provider_id
-            .filter(|value| !value.is_empty())
-            .map(ProviderId::from),
+        chat_id,
+        workspace_id,
+        provider_id,
         provider_type: ProviderType::parse(&provider_kind_raw).unwrap_or(ProviderType::Acp),
-        external_chat_id: ExternalChatId::from(external_chat_id),
+        external_chat_id,
         cwd,
         title,
-        custom_title: custom_title.filter(|value| !value.trim().is_empty()),
+        custom_title,
         lifecycle: ChatLifecycle::parse(&lifecycle),
-        hibernated: hibernated != 0,
-        pinned: pinned != 0,
+        hibernated,
+        pinned,
         chat_type: ChatType::parse(chat_kind.as_deref()),
-        parent_chat_id: parent_chat_id.map(ChatId::from),
-        forked_from_turn: forked_from_turn.map(|value| value.max(0) as u32),
-        forked_from_item_id: forked_from_item_id.map(TranscriptItemId::from),
+        parent_chat_id,
+        forked_from_turn,
+        forked_from_item_id,
         pending_handoff_text,
         tab_order,
         last_mode_id,
         last_model_id,
         last_thought_level,
         usage,
-        plan: parse_validated_array_json::<PlanStep>(plan_json.as_deref(), "chats.plan_json"),
+        plan,
         backend_meta,
-        created_at_ms: i64_to_u64(created_at_ms),
-        updated_at_ms: i64_to_u64(updated_at_ms),
-        last_activity_at_ms: last_activity_at_ms.map(i64_to_u64),
-        archived_at_ms: archived_at_ms.map(i64_to_u64),
+        created_at_ms,
+        updated_at_ms,
+        last_activity_at_ms,
+        archived_at_ms,
     })
 }
 
@@ -371,85 +362,42 @@ impl DbWrite<'_> {
         chat_id: &ChatId,
         patch: &ChatRecordPatch,
     ) -> Result<Option<ChatRecord>, StorageError> {
-        let mut sets = Vec::new();
-        let mut values: Vec<SqlValue> = Vec::new();
+        let mut builder = UpdateBuilder::new();
 
-        macro_rules! push_set {
-            ($col:literal, $val:expr) => {{
-                sets.push(concat!($col, " = ?"));
-                values.push($val);
-            }};
-        }
-
-        macro_rules! push_patch_text {
-            ($col:literal, $patch:expr) => {
-                match $patch.as_deref() {
-                    FieldPatch::Unchanged => {}
-                    FieldPatch::Clear => push_set!($col, SqlValue::Null),
-                    FieldPatch::Set(value) => push_set!($col, SqlValue::Text(value.to_string())),
-                }
-            };
-        }
-
-        macro_rules! push_patch_int {
-            ($col:literal, $patch:expr, $conv:expr) => {
-                match $patch {
-                    FieldPatch::Unchanged => {}
-                    FieldPatch::Clear => push_set!($col, SqlValue::Null),
-                    FieldPatch::Set(value) => push_set!($col, SqlValue::Integer($conv(value))),
-                }
-            };
-        }
-
-        push_patch_text!("provider_id", patch.provider_id);
-
-        if let Some(v) = &patch.title {
-            push_set!("title", SqlValue::Text(v.clone()));
-        }
-
-        push_patch_text!("custom_title", patch.custom_title);
-
-        if let Some(v) = patch.lifecycle {
-            push_set!("lifecycle", SqlValue::Text(v.as_str().to_string()));
-        }
-        if let Some(v) = patch.hibernated {
-            push_set!("hibernated", SqlValue::Integer(i64::from(v)));
-        }
-        if let Some(v) = patch.pinned {
-            push_set!("pinned", SqlValue::Integer(i64::from(v)));
-        }
-        if let Some(v) = patch.chat_type {
-            push_set!("chat_kind", SqlValue::Text(v.as_str().to_string()));
-        }
-
-        push_patch_text!("parent_chat_id", patch.parent_chat_id);
-        push_patch_int!("forked_from_turn", patch.forked_from_turn, i64::from);
-        push_patch_text!("forked_from_item_id", patch.forked_from_item_id);
-        push_patch_text!("pending_handoff_text", patch.pending_handoff_text);
-
-        if let Some(v) = patch.tab_order {
-            push_set!("tab_order", SqlValue::Integer(v));
-        }
-
-        push_patch_text!("last_mode_id", patch.last_mode_id);
-        push_patch_text!("last_model_id", patch.last_model_id);
-        push_patch_text!("last_thought_level", patch.last_thought_level);
+        builder
+            .patch_text("provider_id", &patch.provider_id)
+            .set_opt_text("title", patch.title.as_deref())
+            .patch_text("custom_title", &patch.custom_title)
+            .set_opt_mapped_text("lifecycle", patch.lifecycle, ChatLifecycle::as_str)
+            .set_opt_bool("hibernated", patch.hibernated)
+            .set_opt_bool("pinned", patch.pinned)
+            .set_opt_mapped_text("chat_kind", patch.chat_type, ChatType::as_str)
+            .patch_text("parent_chat_id", &patch.parent_chat_id)
+            .patch_u32("forked_from_turn", patch.forked_from_turn)
+            .patch_text("forked_from_item_id", &patch.forked_from_item_id)
+            .patch_text("pending_handoff_text", &patch.pending_handoff_text)
+            .set_opt_i64("tab_order", patch.tab_order)
+            .patch_text("last_mode_id", &patch.last_mode_id)
+            .patch_text("last_model_id", &patch.last_model_id)
+            .patch_text("last_thought_level", &patch.last_thought_level);
 
         match patch.usage {
             FieldPatch::Unchanged => {}
             FieldPatch::Clear => {
-                push_set!("usage_used_tokens", SqlValue::Null);
-                push_set!("usage_window_tokens", SqlValue::Null);
+                builder
+                    .set("usage_used_tokens", SqlValue::Null)
+                    .set("usage_window_tokens", SqlValue::Null);
             }
             FieldPatch::Set(usage) => {
-                push_set!(
-                    "usage_used_tokens",
-                    SqlValue::Integer(u64_to_i64(usage.used_tokens))
-                );
-                push_set!(
-                    "usage_window_tokens",
-                    SqlValue::Integer(u64_to_i64(usage.window_tokens))
-                );
+                builder
+                    .set(
+                        "usage_used_tokens",
+                        SqlValue::Integer(u64_to_i64(usage.used_tokens)),
+                    )
+                    .set(
+                        "usage_window_tokens",
+                        SqlValue::Integer(u64_to_i64(usage.window_tokens)),
+                    );
             }
         }
 
@@ -460,41 +408,30 @@ impl DbWrite<'_> {
                 SqlValue::Text(serde_json::to_string(plan)?)
             };
 
-            push_set!("plan_json", plan_json);
+            builder.set("plan_json", plan_json);
         }
 
         if let Some(v) = &patch.backend_meta {
-            push_set!(
-                "backend_meta_json",
-                SqlValue::Text(serde_json::to_string(v)?)
-            );
+            builder.set_text("backend_meta_json", serde_json::to_string(v)?);
         }
 
-        if let Some(v) = patch.updated_at_ms {
-            push_set!("updated_at_ms", SqlValue::Integer(u64_to_i64(v)));
-        }
+        builder
+            .set_opt_u64("updated_at_ms", patch.updated_at_ms)
+            .patch_u64("last_activity_at_ms", patch.last_activity_at_ms)
+            .patch_u64("archived_at_ms", patch.archived_at_ms);
 
-        push_patch_int!("last_activity_at_ms", patch.last_activity_at_ms, u64_to_i64);
-        push_patch_int!("archived_at_ms", patch.archived_at_ms, u64_to_i64);
-
-        if sets.is_empty() {
+        if builder.is_empty() {
             return self.read().get_chat(chat_id);
         }
 
-        values.push(SqlValue::Text(chat_id.as_str().to_string()));
-
-        let sql = format!(
-            "UPDATE chats
-             SET {}
-             WHERE chat_id = ?
-             RETURNING {CHAT_SELECT_COLUMNS}",
-            sets.join(", ")
-        );
-        let mut statement = self.raw().prepare(&sql)?;
-        statement
-            .query_row(params_from_iter(values), map_chat_row)
-            .optional()
-            .map_err(StorageError::from)
+        builder.execute_returning(
+            self.raw(),
+            "chats",
+            "chat_id",
+            chat_id.as_str(),
+            CHAT_SELECT_COLUMNS,
+            map_chat_row,
+        )
     }
 
     pub fn update_chat_auto_title(

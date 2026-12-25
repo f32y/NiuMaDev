@@ -2,7 +2,8 @@ use nmd_base::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_protocol::terminal::normalize_terminal_custom_title;
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
 
-use super::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
+use super::query_helpers::RowCursor;
+use super::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::{TerminalPlacement, TerminalRecord};
 
@@ -14,41 +15,40 @@ const TERMINAL_SELECT_COLUMNS_ALIASED: &str =
   t.title, t.custom_title, t.hibernated, t.drawer_open, t.created_at_ms, t.updated_at_ms";
 
 fn map_terminal_row(row: &Row<'_>) -> SqliteResult<TerminalRecord> {
-    let id: String = row.get(0)?;
-    let workspace_id: String = row.get(1)?;
-    let chat_id: Option<String> = row.get(2)?;
-    let profile_id: Option<String> = row.get(3)?;
-    let cwd: String = row.get(4)?;
-    let shell: String = row.get(5)?;
-    let title: String = row.get(6)?;
-    let custom_title: Option<String> = row.get(7)?;
-    let hibernated: i64 = row.get(8)?;
-    let drawer_open: i64 = row.get(9)?;
-    let created_at_ms: i64 = row.get(10)?;
-    let updated_at_ms: i64 = row.get(11)?;
+    let mut c = RowCursor::new(row);
+    let id: TerminalId = c.id()?;
+    let workspace_id: WorkspaceId = c.id()?;
+    let chat_id = c.opt_non_empty_text()?;
+    let profile_id: Option<TerminalProfileId> = c.opt_id()?;
+    let cwd = c.text()?;
+    let shell = c.text()?;
+    let title = c.text()?;
+    let custom_title = normalize_terminal_custom_title(c.opt_text()?.as_deref());
+    let hibernated = c.bool_eq_one()?;
+    let drawer_open = c.bool_eq_one()?;
+    let created_at_ms = c.u64_ms()?;
+    let updated_at_ms = c.u64_ms()?;
 
-    let placement = match chat_id.filter(|value| !value.is_empty()) {
+    let placement = match chat_id {
         Some(chat_id) => TerminalPlacement::ChatDrawer {
             chat_id: ChatId::from(chat_id),
-            open: drawer_open == 1,
+            open: drawer_open,
         },
         None => TerminalPlacement::WorkspaceTab,
     };
 
     Ok(TerminalRecord {
-        id: TerminalId::from(id),
-        workspace_id: WorkspaceId::from(workspace_id),
+        id,
+        workspace_id,
         placement,
-        profile_id: profile_id
-            .filter(|value| !value.is_empty())
-            .map(TerminalProfileId::from),
+        profile_id,
         cwd,
         shell,
         title,
-        custom_title: normalize_terminal_custom_title(custom_title.as_deref()),
-        hibernated: hibernated == 1,
-        created_at_ms: i64_to_u64(created_at_ms),
-        updated_at_ms: i64_to_u64(updated_at_ms),
+        custom_title,
+        hibernated,
+        created_at_ms,
+        updated_at_ms,
     })
 }
 

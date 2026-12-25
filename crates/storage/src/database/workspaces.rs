@@ -6,12 +6,11 @@ use nmd_protocol::trust::{RepoScriptFileDigest, WorkspaceTrustPolicy};
 use nmd_protocol::workspace::WorkspaceType;
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
 
+use super::query_helpers::RowCursor;
 use super::search::{
     delete_search_docs_for_temporary_workspaces, delete_search_docs_for_workspace,
 };
-use super::{
-    DbRead, DbWrite, i64_to_u64, parse_string_array_json, parse_validated_array_json, u64_to_i64,
-};
+use super::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::{RepoScriptTrustRecord, WorkspaceConfig};
 
@@ -37,67 +36,53 @@ pub fn normalize_workspace_path_key(raw: &str) -> String {
 }
 
 fn map_workspace_row(row: &Row<'_>) -> SqliteResult<WorkspaceConfig> {
-    let id: String = row.get(0)?;
-    let name: String = row.get(1)?;
-    let root_path: String = row.get(2)?;
-    let additional_dirs_json: Option<String> = row.get(3)?;
-    let trust_policy: Option<String> = row.get(4)?;
-    let default_provider_id: Option<String> = row.get(5)?;
-    let workspace_type_raw: Option<String> = row.get(6)?;
-    let bot_id: Option<String> = row.get(7)?;
-    let temporary: i64 = row.get(8)?;
-    let pinned: i64 = row.get(9)?;
-    let created_at_ms: i64 = row.get(10)?;
-    let updated_at_ms: i64 = row.get(11)?;
+    let mut c = RowCursor::new(row);
+    let id: WorkspaceId = c.id()?;
+    let name = c.text()?;
+    let root_path = c.text()?;
+    let additional_dirs = c.string_array("workspaces.additional_dirs_json")?;
+    let trust_policy = c
+        .opt_text()?
+        .as_deref()
+        .map(|value| WorkspaceTrustPolicy::parse(Some(value)));
+
+    let default_provider_id: Option<ProviderId> = c.opt_id()?;
+    let workspace_type = WorkspaceType::parse(c.opt_text()?.as_deref());
+    let bot_id: Option<BotId> = c.opt_id()?;
+    let temporary = c.bool_nonzero()?;
+    let pinned = c.bool_nonzero()?;
+    let created_at_ms = c.u64_ms()?;
+    let updated_at_ms = c.u64_ms()?;
 
     Ok(WorkspaceConfig {
-        id: WorkspaceId::from(id),
+        id,
         name,
         root_path,
-        additional_dirs: parse_string_array_json(
-            additional_dirs_json.as_deref(),
-            "workspaces.additional_dirs_json",
-        ),
-        trust_policy: trust_policy
-            .as_deref()
-            .map(|value| WorkspaceTrustPolicy::parse(Some(value))),
-        default_provider_id: default_provider_id
-            .filter(|value| !value.is_empty())
-            .map(ProviderId::from),
-        workspace_type: WorkspaceType::parse(workspace_type_raw.as_deref()),
-        bot_id: bot_id.filter(|value| !value.is_empty()).map(BotId::from),
-        temporary: temporary != 0,
-        pinned: pinned != 0,
-        created_at_ms: i64_to_u64(created_at_ms),
-        updated_at_ms: i64_to_u64(updated_at_ms),
+        additional_dirs,
+        trust_policy,
+        default_provider_id,
+        workspace_type,
+        bot_id,
+        temporary,
+        pinned,
+        created_at_ms,
+        updated_at_ms,
     })
 }
 
 fn map_repo_script_trust_row(row: &Row<'_>) -> SqliteResult<RepoScriptTrustRecord> {
-    let workspace_id: String = row.get(0)?;
-    let target_key: String = row.get(1)?;
-    let latest_hash: Option<String> = row.get(2)?;
-    let previous_hashes_json: Option<String> = row.get(3)?;
-    let always_trust: i64 = row.get(4)?;
-    let approved_files_json: Option<String> = row.get(5)?;
-    let approved_at_ms: i64 = row.get(6)?;
-    let updated_at_ms: i64 = row.get(7)?;
+    let mut c = RowCursor::new(row);
 
     Ok(RepoScriptTrustRecord {
-        workspace_id: WorkspaceId::from(workspace_id),
-        target_key,
-        latest_hash,
-        previous_hashes: parse_string_array_json(
-            previous_hashes_json.as_deref(),
-            "repo_script_trust.previous_hashes_json",
-        ),
-        always_trust: always_trust == 1,
-        approved_files: parse_validated_array_json::<RepoScriptFileDigest>(
-            approved_files_json.as_deref(),
-            "repo_script_trust.approved_files_json",
-        ),
-        approved_at_ms: i64_to_u64(approved_at_ms),
-        updated_at_ms: i64_to_u64(updated_at_ms),
+        workspace_id: c.id()?,
+        target_key: c.text()?,
+        latest_hash: c.opt_text()?,
+        previous_hashes: c.string_array("repo_script_trust.previous_hashes_json")?,
+        always_trust: c.bool_eq_one()?,
+        approved_files: c
+            .json_array::<RepoScriptFileDigest>("repo_script_trust.approved_files_json")?,
+        approved_at_ms: c.u64_ms()?,
+        updated_at_ms: c.u64_ms()?,
     })
 }
 

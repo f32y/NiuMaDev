@@ -3,7 +3,8 @@ use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::ExternalChatSource;
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
 
-use super::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
+use super::query_helpers::RowCursor;
+use super::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::ExternalChatCacheRecord;
 
@@ -12,36 +13,37 @@ const EXTERNAL_CACHE_SELECT_COLUMNS: &str = "file_path, source, provider_kind, e
   created_at_ms, updated_at_ms, skipped, cached_at_ms";
 
 fn map_external_cache_row(row: &Row<'_>) -> SqliteResult<ExternalChatCacheRecord> {
-    let file_path: String = row.get(0)?;
-    let source: String = row.get(1)?;
-    let provider_kind_raw: String = row.get(2)?;
-    let external_chat_id: String = row.get(3)?;
-    let mtime_ms: i64 = row.get(4)?;
-    let size_bytes: i64 = row.get(5)?;
-    let cwd: Option<String> = row.get(6)?;
-    let title: String = row.get(7)?;
-    let preview_snippet: Option<String> = row.get(8)?;
-    let message_count: i64 = row.get(9)?;
-    let created_at_ms: i64 = row.get(10)?;
-    let updated_at_ms: i64 = row.get(11)?;
-    let skipped: i64 = row.get(12)?;
-    let cached_at_ms: i64 = row.get(13)?;
+    let mut c = RowCursor::new(row);
+    let file_path = c.text()?;
+    let source = ExternalChatSource::parse(&c.text()?);
+    let provider_type = ProviderType::parse(&c.text()?).unwrap_or(ProviderType::Acp);
+    let external_chat_id: ExternalChatId = c.id()?;
+    let mtime_ms: i64 = c.next()?;
+    let size_bytes = c.u64_ms()?;
+    let cwd = c.opt_text()?;
+    let title = c.text()?;
+    let preview_snippet = c.opt_text()?;
+    let message_count = c.u64_ms()?;
+    let created_at_ms = c.u64_ms()?;
+    let updated_at_ms = c.u64_ms()?;
+    let skipped = c.bool_eq_one()?;
+    let cached_at_ms = c.u64_ms()?;
 
     Ok(ExternalChatCacheRecord {
         file_path,
-        source: ExternalChatSource::parse(&source),
-        provider_type: ProviderType::parse(&provider_kind_raw).unwrap_or(ProviderType::Acp),
-        external_chat_id: ExternalChatId::from(external_chat_id),
+        source,
+        provider_type,
+        external_chat_id,
         mtime_ms,
-        size_bytes: i64_to_u64(size_bytes),
+        size_bytes,
         cwd,
         title,
         preview_snippet,
-        message_count: i64_to_u64(message_count),
-        created_at_ms: i64_to_u64(created_at_ms),
-        updated_at_ms: i64_to_u64(updated_at_ms),
-        skipped: skipped == 1,
-        cached_at_ms: i64_to_u64(cached_at_ms),
+        message_count,
+        created_at_ms,
+        updated_at_ms,
+        skipped,
+        cached_at_ms,
     })
 }
 

@@ -6,6 +6,7 @@ use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
 use serde_json::{Value, json};
 use tracing::warn;
 
+use super::query_helpers::RowCursor;
 use super::{DbRead, DbWrite, parse_validated_array_json, u64_to_i64};
 use crate::error::StorageError;
 use crate::provider::{
@@ -43,18 +44,22 @@ fn deserialize_provider_options(
 }
 
 fn decode_provider_row(row: &Row<'_>) -> SqliteResult<Option<ProviderConfig>> {
-    let id: String = row.get(0)?;
-    let kind_raw: String = row.get(1)?;
-    let name: String = row.get(2)?;
-    let icon: String = row.get(3)?;
-    let accent_color: Option<String> = row.get(4)?;
-    let enabled: i64 = row.get(5)?;
-    let is_builtin: i64 = row.get(6)?;
-    let options_json: String = row.get(7)?;
-    let env_json: String = row.get(8)?;
-    let models_json: Option<String> = row.get(9)?;
-    let cache_ttl_json: Option<String> = row.get(10)?;
-    let sort_order: i64 = row.get(11)?;
+    let mut c = RowCursor::new(row);
+    let id = c.text()?;
+    let kind_raw = c.text()?;
+    let name = c.text()?;
+    let icon = c.text()?;
+    let accent_color = c.opt_text()?;
+    let enabled = c.bool_eq_one()?;
+    let is_builtin = c.bool_eq_one()?;
+    let options_json = c.text()?;
+    let env = c.json_array::<ProviderEnvVar>("providers.env_json")?;
+    let models = c.opt_json::<ProviderModelSettings>("providers.models_json")?;
+
+    let prompt_cache_ttl = c
+        .opt_json::<PromptCacheTtl>("providers.cache_ttl_json")?
+        .and_then(PromptCacheTtl::normalize);
+    let sort_order = c.u32_clamped()?;
 
     let Some(ty) = ProviderType::parse(&kind_raw) else {
         warn!(provider_id = %id, kind = %kind_raw, "skipping provider row with unknown kind");
@@ -69,40 +74,18 @@ fn decode_provider_row(row: &Row<'_>) -> SqliteResult<Option<ProviderConfig>> {
         }
     };
 
-    let env = parse_validated_array_json::<ProviderEnvVar>(Some(&env_json), "providers.env_json");
-
-    let models = models_json.as_deref().and_then(|raw| {
-        match serde_json::from_str::<ProviderModelSettings>(raw) {
-            Ok(settings) => Some(settings),
-            Err(error) => {
-                warn!(provider_id = %id, %error, "ignoring corrupted providers.models_json");
-                None
-            }
-        }
-    });
-
-    let prompt_cache_ttl = cache_ttl_json.as_deref().and_then(|raw| {
-        match serde_json::from_str::<PromptCacheTtl>(raw) {
-            Ok(ttl) => ttl.normalize(),
-            Err(error) => {
-                warn!(provider_id = %id, %error, "ignoring corrupted providers.cache_ttl_json");
-                None
-            }
-        }
-    });
-
     Ok(Some(ProviderConfig {
         id: ProviderId::from(id),
         name,
         icon,
         accent_color,
-        enabled: enabled == 1,
-        is_builtin: is_builtin == 1,
+        enabled,
+        is_builtin,
         options,
         env,
         models,
         prompt_cache_ttl,
-        sort_order: sort_order.max(0) as u32,
+        sort_order,
     }))
 }
 

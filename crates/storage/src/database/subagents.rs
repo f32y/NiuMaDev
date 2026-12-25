@@ -6,6 +6,7 @@ use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
 use serde::Deserialize;
 use tracing::warn;
 
+use super::query_helpers::RowCursor;
 use super::transcripts::{
     build_keyset_page, insert_media_refs_for_item, replace_media_refs_for_item,
 };
@@ -38,51 +39,50 @@ fn subagent_media_prefix_pattern(subagent_id: &SubagentId) -> String {
 }
 
 fn decode_subagent_row(row: &Row<'_>) -> SqliteResult<StoredSubagentRecord> {
-    let subagent_id: String = row.get(0)?;
-    let parent_subagent_id: Option<String> = row.get(1)?;
-    let turn: i64 = row.get(2)?;
-    let label: String = row.get(3)?;
-    let agent_type: Option<String> = row.get(4)?;
-    let model: Option<String> = row.get(5)?;
-    let effort: Option<String> = row.get(6)?;
-    let status: String = row.get(7)?;
-    let tokens: Option<i64> = row.get(8)?;
-    let tool_count: Option<i64> = row.get(9)?;
-    let started_at_ms: i64 = row.get(10)?;
-    let settled_at_ms: Option<i64> = row.get(11)?;
-    let last_message: Option<String> = row.get(12)?;
-    let error: Option<String> = row.get(13)?;
-    let is_background: i64 = row.get(14)?;
-    let can_stop: i64 = row.get(15)?;
-    let has_transcript: i64 = row.get(16)?;
-    let updated_at_ms: i64 = row.get(17)?;
+    let mut c = RowCursor::new(row);
+    let subagent_id: SubagentId = c.id()?;
+    let parent_subagent_id: Option<SubagentId> = c.opt_id()?;
+    let turn = c.u32_clamped()?;
+    let label = c.text()?;
+    let agent_type = c.opt_non_empty_text()?;
+    let model = c.opt_non_empty_text()?;
+    let effort = c.opt_non_empty_text()?;
+    let status = SubagentStatus::parse(&c.text()?);
+    let tokens = c.opt_u64_ms()?;
+    let tool_count = c.opt_u32_clamped()?;
+    let started_at_ms = c.u64_ms()?;
+    let settled_at_ms = c.opt_u64_ms()?;
+    let last_message = c.opt_text()?;
+    let error = c.opt_text()?;
+    let is_background = c.bool_nonzero()?;
+    let can_stop = c.bool_nonzero()?;
+    let has_transcript = c.bool_nonzero()?;
+    let updated_at_ms = c.u64_ms()?;
 
     let summary = SubagentSummary {
-        subagent_id: SubagentId::from(subagent_id),
-        parent_subagent_id: parent_subagent_id
-            .filter(|value| !value.is_empty())
-            .map(SubagentId::from),
-        turn: turn.max(0) as u32,
+        subagent_id,
+        parent_subagent_id,
+        turn,
         label,
-        agent_type: agent_type.filter(|value| !value.is_empty()),
-        model: model.filter(|value| !value.is_empty()),
-        effort: effort.filter(|value| !value.is_empty()),
-        status: SubagentStatus::parse(&status),
-        started_at_ms: i64_to_u64(started_at_ms),
-        settled_at_ms: settled_at_ms.map(i64_to_u64),
-        tokens: tokens.map(i64_to_u64),
-        tool_count: tool_count.map(|value| value.max(0) as u32),
+        agent_type,
+        model,
+        effort,
+        status,
+        started_at_ms,
+        settled_at_ms,
+        tokens,
+        tool_count,
         current_operation: None,
         last_message,
         error,
-        is_background: is_background != 0,
-        can_stop: can_stop != 0,
-        has_transcript: has_transcript != 0,
+        is_background,
+        can_stop,
+        has_transcript,
     };
 
     Ok(StoredSubagentRecord {
         summary,
-        updated_at_ms: i64_to_u64(updated_at_ms),
+        updated_at_ms,
     })
 }
 
@@ -227,12 +227,14 @@ impl DbRead<'_> {
         )?;
 
         let rows = statement.query_map(params![chat_id.as_str(), subagent_id.as_str()], |row| {
+            let mut c = RowCursor::new(row);
+
             Ok(RawSubagentItem {
-                item_id: row.get(0)?,
-                turn: row.get(1)?,
-                kind: row.get(2)?,
-                payload_json: row.get(3)?,
-                created_at_ms: row.get(4)?,
+                item_id: c.text()?,
+                turn: c.next()?,
+                kind: c.text()?,
+                payload_json: c.text()?,
+                created_at_ms: c.next()?,
             })
         })?;
 
