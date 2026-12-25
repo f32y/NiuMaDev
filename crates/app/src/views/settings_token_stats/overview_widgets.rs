@@ -1,14 +1,13 @@
 //! KPI cards, daily intensity heatmap, token mix bar, and per-agent usage cards.
 
 use gpui::{
-    AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window, div,
 };
 use nmd_i18n::{ResolvedLocale, tr};
 use nmd_protocol::token_usage::format_compact_token_count;
 use nmd_ui::{
     ActiveTheme, HeatmapCell, IconName, IntensityHeatmapCard, MetricCard, ProportionBarCard,
-    ProportionLegendLayout, ProportionSegment, ProviderIcon, ProviderLogo, Theme, proportion_track,
+    ProportionLegendLayout, ProportionSegment, ProviderLogo, ProviderShareCard, Theme,
 };
 
 use crate::views::token_stats_helpers::{
@@ -186,7 +185,6 @@ pub(super) fn render_agent_usage_card(
         0.0
     };
 
-    let logo = ProviderLogo::from_icon_key(&row.agent);
     let agent_id = row.agent.clone();
 
     let active_days_text = if row.active_days == 1 {
@@ -205,117 +203,35 @@ pub(super) fn render_agent_usage_card(
         .map(SharedString::from)
         .unwrap_or_else(|| tr!(cx, "token_usage.provider_no_model"));
 
-    let hover_bg = theme.bg_control_hover;
-    let hover_border = theme.border_strong;
-
-    div()
-        .id(("token-stats-agent-card", index))
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_w_0()
-        .p(px(13.0))
-        .rounded(px(12.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_frame.opacity(0.55))
-        .cursor_pointer()
-        .hover(move |style| style.bg(hover_bg).border_color(hover_border))
-        .on_click(move |_event, window, cx| {
-            on_select(agent_id.clone(), window, cx);
-        })
-        .child(
-            div()
-                .flex()
-                .items_start()
-                .justify_between()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .min_w_0()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(28.0))
-                                .flex_shrink_0()
-                                .rounded(px(8.0))
-                                .border_1()
-                                .border_color(theme.border_subtle)
-                                .bg(theme.bg_panel)
-                                .child(
-                                    ProviderIcon::new(logo)
-                                        .size(px(14.0))
-                                        .color(theme.fg_primary),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.fg_primary)
-                                        .truncate()
-                                        .child(row.label.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(theme.fg_muted)
-                                        .truncate()
-                                        .child(model_subtitle),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(px(6.0))
-                        .bg(theme.bg_control)
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(px(10.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_muted)
-                        .child(format!("{share_pct}%")),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .mt(px(10.0))
-                .text_size(px(11.0))
-                .text_color(theme.fg_muted)
-                .child(
-                    div()
-                        .font_family(theme.mono_font_family.clone())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_primary)
-                        .child(tr!(
-                            cx,
-                            "token_usage.provider_tokens_label",
-                            tokens = format_compact_token_count(row.total_tokens)
-                        )),
-                )
-                .child(active_days_text)
-                .child(
-                    div()
-                        .font_family(theme.mono_font_family.clone())
-                        .child(format_usd_cost(row.total_cost)),
-                ),
-        )
-        .child(proportion_track(bar_ratio, px(6.0), theme.accent, theme).mt(px(8.0)))
-        .into_any_element()
+    ProviderShareCard::new(
+        ("token-stats-agent-card", index),
+        ProviderLogo::from_icon_key(&row.agent),
+        row.label.clone(),
+        model_subtitle,
+        share_pct,
+        bar_ratio,
+    )
+    .flex_fill(true)
+    .meta_mono(false)
+    .meta_item(
+        div()
+            .font_family(theme.mono_font_family.clone())
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.fg_primary)
+            .child(tr!(
+                cx,
+                "token_usage.provider_tokens_label",
+                tokens = format_compact_token_count(row.total_tokens)
+            )),
+    )
+    .meta_item(active_days_text)
+    .meta_item(
+        div()
+            .font_family(theme.mono_font_family.clone())
+            .child(format_usd_cost(row.total_cost)),
+    )
+    .on_click(move |_event, window, cx| {
+        on_select(agent_id.clone(), window, cx);
+    })
+    .into_any_element()
 }

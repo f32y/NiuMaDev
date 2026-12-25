@@ -522,6 +522,26 @@ pub(super) fn observe_section_theme_and_locale<V: 'static>(
     [theme_sub, locale_sub]
 }
 
+/// Subscribes a view with an explicit `active` flag to `Theme` and `UiLocale` changes.
+pub(crate) fn observe_active_theme_locale<V: 'static>(
+    cx: &mut Context<V>,
+    is_active: fn(&V) -> bool,
+) -> [Subscription; 2] {
+    let theme_sub = cx.observe_global::<Theme>(move |this, cx| {
+        if is_active(this) {
+            cx.notify();
+        }
+    });
+
+    let locale_sub = cx.observe_global::<UiLocale>(move |this, cx| {
+        if is_active(this) {
+            cx.notify();
+        }
+    });
+
+    [theme_sub, locale_sub]
+}
+
 /// Subscribes a settings panel to active-section `settings_revision`, `Theme`, and `UiLocale` changes.
 pub(super) fn observe_settings_section<V: 'static>(
     store: &Entity<AppState>,

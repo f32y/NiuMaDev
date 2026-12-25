@@ -12,8 +12,9 @@ use nmd_protocol::chat_recap::{
     RecapToolTypeRow, RecapWorkspaceRow,
 };
 use nmd_ui::{
-    ActiveTheme, Card, Icon, IconName, MetricCard, ProviderIcon, ProviderLogo, Theme,
-    analytics_card_header, mono_pill, proportion_track, table_expand_toggle, tooltip_text,
+    ActiveTheme, AnalyticsTableCard, Card, IconName, MetricCard, ProviderIcon, ProviderLogo,
+    ProviderShareCard, RankedBarRow, RankedBreakdownCard, TableColumn, Theme,
+    analytics_card_header, mono_pill, mono_table_cell, tooltip_text,
 };
 
 use super::helpers::tool_type_label;
@@ -72,139 +73,41 @@ pub(super) fn render_harness_breakdown(
         let share_pct = (share * 100.0).round() as u32;
         let bar_ratio = (share as f32).clamp(0.02, 1.0);
         let is_selected = selected_filter == Some(row.filter_key.as_str());
-        let logo = ProviderLogo::from_icon_key(&row.icon_key);
-
-        let next_filter = if is_selected {
-            None
-        } else {
-            Some(row.filter_key.clone())
-        };
-
+        let next_filter = (!is_selected).then(|| row.filter_key.clone());
         let on_click_cb = on_select.clone();
-        let hover_bg = theme.bg_control_hover;
-        let hover_border = theme.border_strong;
         let subtitle = row
             .top_model
             .clone()
             .unwrap_or_else(|| row.provider_type.as_str().to_string());
 
-        let border_color = if is_selected {
-            theme.accent
-        } else {
-            theme.border_subtle
-        };
-
         list = list.child(
-            div()
-                .id(("chat-recap-harness-card", idx))
-                .flex()
-                .flex_col()
-                .p(px(11.0))
-                .rounded(px(10.0))
-                .border_1()
-                .border_color(border_color)
-                .bg(if is_selected {
-                    theme.accent.opacity(0.08)
-                } else {
-                    theme.bg_frame.opacity(0.55)
-                })
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover_bg).border_color(hover_border))
-                .on_click(move |_event, window, cx| {
-                    on_click_cb(next_filter.clone(), window, cx);
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .size(px(26.0))
-                                        .flex_shrink_0()
-                                        .rounded(px(7.0))
-                                        .border_1()
-                                        .border_color(theme.border_subtle)
-                                        .bg(theme.bg_panel)
-                                        .child(
-                                            ProviderIcon::new(logo)
-                                                .size(px(13.5))
-                                                .color(theme.fg_primary),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .text_size(px(12.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(theme.fg_primary)
-                                                .truncate()
-                                                .child(row.name.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(10.5))
-                                                .text_color(theme.fg_muted)
-                                                .truncate()
-                                                .child(subtitle),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .px(px(6.0))
-                                .py(px(2.0))
-                                .rounded(px(5.0))
-                                .bg(theme.bg_control)
-                                .font_family(theme.mono_font_family.clone())
-                                .text_size(px(10.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.fg_primary)
-                                .child(format!("{share_pct}%")),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(6.0))
-                        .mt(px(8.0))
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(px(10.5))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(
-                            cx,
-                            "chat_recap.harness_prompts_meta",
-                            prompts = format_integer_grouped(row.prompt_count)
-                        ))
-                        .child(tr!(
-                            cx,
-                            "chat_recap.harness_tools_meta",
-                            tools = format_integer_grouped(row.tool_call_count)
-                        ))
-                        .child(tr!(
-                            cx,
-                            "chat_recap.harness_sessions_meta",
-                            sessions = format_integer_grouped(row.session_count)
-                        )),
-                )
-                .child(proportion_track(bar_ratio, px(5.0), theme.accent, theme).mt(px(6.0))),
+            ProviderShareCard::new(
+                ("chat-recap-harness-card", idx),
+                ProviderLogo::from_icon_key(&row.icon_key),
+                row.name.clone(),
+                subtitle,
+                share_pct,
+                bar_ratio,
+            )
+            .selected(is_selected)
+            .meta_item(tr!(
+                cx,
+                "chat_recap.harness_prompts_meta",
+                prompts = format_integer_grouped(row.prompt_count)
+            ))
+            .meta_item(tr!(
+                cx,
+                "chat_recap.harness_tools_meta",
+                tools = format_integer_grouped(row.tool_call_count)
+            ))
+            .meta_item(tr!(
+                cx,
+                "chat_recap.harness_sessions_meta",
+                sessions = format_integer_grouped(row.session_count)
+            ))
+            .on_click(move |_event, window, cx| {
+                on_click_cb(next_filter.clone(), window, cx);
+            }),
         );
     }
 
@@ -239,12 +142,85 @@ pub(super) fn render_tool_breakdown_card(
 ) -> AnyElement {
     let theme = cx.theme();
     let total_calls = summary.tool_call_count.max(1);
+
     let success_badge = summary.tool_success_rate().map(|rate| {
         let pct = (rate * 100.0).round() as u32;
-        tr!(cx, "chat_recap.tool_success_badge", pct = pct)
+
+        mono_pill(
+            tr!(cx, "chat_recap.tool_success_badge", pct = pct),
+            theme.ok,
+            theme,
+        )
+        .into_any_element()
     });
 
-    let header = analytics_card_header(
+    let rows = tool_types
+        .iter()
+        .take(6)
+        .map(|row| {
+            let share = row.call_count as f64 / total_calls as f64;
+            let pct = (share * 100.0).round() as u32;
+            let ratio = (share as f32).clamp(0.02, 1.0);
+
+            RankedBarRow::new(
+                tool_type_label(row.tool_type, cx),
+                format_integer_grouped(row.call_count),
+                ratio,
+                theme.ok.opacity(0.80),
+            )
+            .value_secondary(format!("({pct}%)"))
+        })
+        .collect();
+
+    let footer = (!top_tools.is_empty()).then(|| {
+        let mut pills = div().flex().flex_wrap().gap(px(6.0));
+
+        for tool in top_tools.iter().take(6) {
+            pills = pills.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .px(px(7.0))
+                    .py(px(3.0))
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(theme.border_subtle)
+                    .bg(theme.bg_panel)
+                    .font_family(theme.mono_font_family.clone())
+                    .text_size(px(10.5))
+                    .child(
+                        div()
+                            .max_w(px(128.0))
+                            .truncate()
+                            .text_color(theme.fg_primary)
+                            .child(tool.tool_name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_color(theme.fg_muted)
+                            .child(format_compact_tokens(tool.call_count)),
+                    ),
+            );
+        }
+
+        div()
+            .pt(px(8.0))
+            .border_t_1()
+            .border_color(theme.border_subtle)
+            .child(
+                div()
+                    .mb(px(6.0))
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.fg_muted)
+                    .child(tr!(cx, "chat_recap.top_tools_label")),
+            )
+            .child(pills)
+            .into_any_element()
+    });
+
+    RankedBreakdownCard::new(
         tr!(cx, "chat_recap.tools_title"),
         tr!(
             cx,
@@ -252,132 +228,14 @@ pub(super) fn render_tool_breakdown_card(
             subagents = summary.subagent_count,
             bg_tasks = summary.background_task_count
         ),
-        success_badge.map(|badge| mono_pill(badge, theme.ok, theme).into_any_element()),
-        px(10.0),
-        theme,
-    );
-
-    let body: AnyElement = if tool_types.is_empty() {
-        div()
-            .py(px(12.0))
-            .text_size(px(11.5))
-            .text_color(theme.fg_muted)
-            .child(tr!(cx, "chat_recap.tools_empty"))
-            .into_any_element()
-    } else {
-        let mut type_rows = div().flex().flex_col().gap(px(8.0));
-
-        for row in tool_types.iter().take(6) {
-            let share = row.call_count as f64 / total_calls as f64;
-            let pct = (share * 100.0).round() as u32;
-            let ratio = (share as f32).clamp(0.02, 1.0);
-
-            type_rows = type_rows.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .text_size(px(11.5))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.fg_primary)
-                                    .child(tool_type_label(row.tool_type, cx)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_baseline()
-                                    .gap(px(4.0))
-                                    .font_family(theme.mono_font_family.clone())
-                                    .child(
-                                        div()
-                                            .text_color(theme.fg_primary)
-                                            .child(format_integer_grouped(row.call_count)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(10.0))
-                                            .text_color(theme.fg_muted)
-                                            .child(format!("({pct}%)")),
-                                    ),
-                            ),
-                    )
-                    .child(proportion_track(
-                        ratio,
-                        px(5.0),
-                        theme.ok.opacity(0.80),
-                        theme,
-                    )),
-            );
-        }
-
-        let mut container = div().flex().flex_col().gap(px(10.0)).child(type_rows);
-
-        if !top_tools.is_empty() {
-            let mut pills = div().flex().flex_wrap().gap(px(6.0));
-
-            for tool in top_tools.iter().take(6) {
-                pills = pills.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.0))
-                        .px(px(7.0))
-                        .py(px(3.0))
-                        .rounded(px(6.0))
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .bg(theme.bg_panel)
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(px(10.5))
-                        .child(
-                            div()
-                                .max_w(px(128.0))
-                                .truncate()
-                                .text_color(theme.fg_primary)
-                                .child(tool.tool_name.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_color(theme.fg_muted)
-                                .child(format_compact_tokens(tool.call_count)),
-                        ),
-                );
-            }
-
-            container = container.child(
-                div()
-                    .pt(px(8.0))
-                    .border_t_1()
-                    .border_color(theme.border_subtle)
-                    .child(
-                        div()
-                            .mb(px(6.0))
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "chat_recap.top_tools_label")),
-                    )
-                    .child(pills),
-            );
-        }
-
-        container.into_any_element()
-    };
-
-    Card::new()
-        .hairline()
-        .fill_height()
-        .padding(14.0)
-        .child(div().flex().flex_col().w_full().child(header).child(body))
-        .into_any_element()
+        rows,
+        tr!(cx, "chat_recap.tools_empty"),
+    )
+    .trailing(success_badge)
+    .footer(footer)
+    .row_gap(px(8.0))
+    .fill_height(true)
+    .into_any_element()
 }
 
 pub(super) fn render_workspace_breakdown_card(
@@ -394,153 +252,73 @@ pub(super) fn render_workspace_breakdown_card(
         .fold(0, u64::saturating_add)
         .max(1);
 
-    let body: AnyElement =
-        if workspaces.is_empty() {
-            div()
-                .py(px(10.0))
-                .text_size(px(11.5))
-                .text_color(theme.fg_muted)
-                .child(tr!(cx, "chat_recap.workspaces_empty"))
-                .into_any_element()
-        } else {
-            let mut list = div().flex().flex_col().gap(px(9.0));
+    let rows = workspaces
+        .iter()
+        .take(6)
+        .enumerate()
+        .map(|(idx, ws)| {
+            let share = ws.prompt_count as f64 / total_prompts as f64;
+            let ratio = (share as f32).clamp(0.02, 1.0);
+            let is_selected = selected_workspace == Some(&ws.workspace_id);
+            let next = (!is_selected).then(|| ws.workspace_id.clone());
+            let cb = on_select.clone();
 
-            for (idx, ws) in workspaces.iter().take(6).enumerate() {
-                let share = ws.prompt_count as f64 / total_prompts as f64;
-                let ratio = (share as f32).clamp(0.02, 1.0);
-                let is_selected = selected_workspace == Some(&ws.workspace_id);
-                let next = (!is_selected).then(|| ws.workspace_id.clone());
-                let cb = on_select.clone();
-                let hover_bg = theme.bg_control_hover;
-
-                let mut meta_row = div()
+            let diff_right = (ws.diff_added_lines > 0 || ws.diff_deleted_lines > 0).then(|| {
+                div()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(px(10.5))
-                    .text_color(theme.fg_muted)
-                    .child(tr!(
-                        cx,
-                        "chat_recap.workspace_meta",
-                        sessions = ws.session_count,
-                        tools = format_compact_tokens(ws.tool_call_count)
-                    ));
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_color(theme.ok)
+                            .child(format!("+{}", format_compact_tokens(ws.diff_added_lines))),
+                    )
+                    .child(
+                        div()
+                            .text_color(theme.danger)
+                            .child(format!("-{}", format_compact_tokens(ws.diff_deleted_lines))),
+                    )
+            });
 
-                if ws.diff_added_lines > 0 || ws.diff_deleted_lines > 0 {
-                    meta_row =
-                        meta_row.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .child(div().text_color(theme.ok).child(format!(
-                                    "+{}",
-                                    format_compact_tokens(ws.diff_added_lines)
-                                )))
-                                .child(div().text_color(theme.danger).child(format!(
-                                    "-{}",
-                                    format_compact_tokens(ws.diff_deleted_lines)
-                                ))),
-                        );
-                }
+            RankedBarRow::new(
+                ws.name.clone(),
+                tr!(
+                    cx,
+                    "chat_recap.harness_prompts_meta",
+                    prompts = format_integer_grouped(ws.prompt_count)
+                ),
+                ratio,
+                theme.accent.opacity(0.85),
+            )
+            .leading_icon(IconName::Folder)
+            .bar_height(px(4.5))
+            .meta(
+                tr!(
+                    cx,
+                    "chat_recap.workspace_meta",
+                    sessions = ws.session_count,
+                    tools = format_compact_tokens(ws.tool_call_count)
+                ),
+                diff_right,
+                true,
+            )
+            .interactive(
+                ("chat-recap-workspace-row", idx),
+                is_selected,
+                move |_event, window, cx| cb(next.clone(), window, cx),
+            )
+        })
+        .collect();
 
-                list = list.child(
-                    div()
-                        .id(("chat-recap-workspace-row", idx))
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .p(px(7.0))
-                        .rounded(px(8.0))
-                        .border_1()
-                        .border_color(if is_selected {
-                            theme.accent
-                        } else {
-                            theme.border_subtle.opacity(0.6)
-                        })
-                        .bg(if is_selected {
-                            theme.accent.opacity(0.08)
-                        } else {
-                            theme.bg_panel.opacity(0.45)
-                        })
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(hover_bg))
-                        .on_click(move |_event, window, cx| {
-                            cb(next.clone(), window, cx);
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(8.0))
-                                .text_size(px(11.5))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(5.0))
-                                        .min_w_0()
-                                        .child(
-                                            Icon::new(IconName::Folder)
-                                                .size(px(12.5))
-                                                .color(theme.fg_muted),
-                                        )
-                                        .child(
-                                            div()
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(theme.fg_primary)
-                                                .truncate()
-                                                .child(ws.name.clone()),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .font_family(theme.mono_font_family.clone())
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.fg_primary)
-                                        .child(tr!(
-                                            cx,
-                                            "chat_recap.harness_prompts_meta",
-                                            prompts = format_integer_grouped(ws.prompt_count)
-                                        )),
-                                ),
-                        )
-                        .child(proportion_track(
-                            ratio,
-                            px(4.5),
-                            theme.accent.opacity(0.85),
-                            theme,
-                        ))
-                        .child(meta_row),
-                );
-            }
-
-            list.into_any_element()
-        };
-
-    Card::new()
-        .hairline()
-        .fill_height()
-        .padding(14.0)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .child(analytics_card_header(
-                    tr!(cx, "chat_recap.workspaces_title"),
-                    tr!(cx, "chat_recap.workspaces_desc"),
-                    None,
-                    px(10.0),
-                    theme,
-                ))
-                .child(body),
-        )
-        .into_any_element()
+    RankedBreakdownCard::new(
+        tr!(cx, "chat_recap.workspaces_title"),
+        tr!(cx, "chat_recap.workspaces_desc"),
+        rows,
+        tr!(cx, "chat_recap.workspaces_empty"),
+    )
+    .row_gap(px(9.0))
+    .fill_height(true)
+    .into_any_element()
 }
 
 pub(super) fn render_model_breakdown_card(models: &[RecapModelRow], cx: &App) -> AnyElement {
@@ -552,101 +330,45 @@ pub(super) fn render_model_breakdown_card(models: &[RecapModelRow], cx: &App) ->
         .fold(0, u64::saturating_add)
         .max(1);
 
-    let body: AnyElement = if models.is_empty() {
-        div()
-            .py(px(10.0))
-            .text_size(px(11.5))
-            .text_color(theme.fg_muted)
-            .child(tr!(cx, "chat_recap.models_empty"))
-            .into_any_element()
-    } else {
-        let mut list = div().flex().flex_col().gap(px(10.0));
-
-        for row in models.iter().take(6) {
+    let rows = models
+        .iter()
+        .take(6)
+        .map(|row| {
             let share = row.prompt_count as f64 / total_prompts as f64;
             let pct = (share * 100.0).round() as u32;
             let ratio = (share as f32).clamp(0.02, 1.0);
 
-            list = list.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .text_size(px(11.5))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.fg_primary)
-                                    .child(row.model_id.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .text_color(theme.fg_primary)
-                                    .child(format!("{pct}%")),
-                            ),
-                    )
-                    .child(proportion_track(
-                        ratio,
-                        px(5.0),
-                        theme.accent.opacity(0.75),
-                        theme,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .font_family(theme.mono_font_family.clone())
-                            .text_size(px(10.5))
-                            .text_color(theme.fg_muted)
-                            .child(tr!(
-                                cx,
-                                "chat_recap.model_prompts_sessions",
-                                prompts = format_integer_grouped(row.prompt_count),
-                                sessions = row.session_count
-                            ))
-                            .child(tr!(
-                                cx,
-                                "chat_recap.model_output_chars",
-                                chars = format_compact_tokens(row.output_chars)
-                            )),
-                    ),
-            );
-        }
+            RankedBarRow::new(
+                row.model_id.clone(),
+                format!("{pct}%"),
+                ratio,
+                theme.accent.opacity(0.75),
+            )
+            .meta(
+                tr!(
+                    cx,
+                    "chat_recap.model_prompts_sessions",
+                    prompts = format_integer_grouped(row.prompt_count),
+                    sessions = row.session_count
+                ),
+                Some(tr!(
+                    cx,
+                    "chat_recap.model_output_chars",
+                    chars = format_compact_tokens(row.output_chars)
+                )),
+                true,
+            )
+        })
+        .collect();
 
-        list.into_any_element()
-    };
-
-    Card::new()
-        .hairline()
-        .fill_height()
-        .padding(14.0)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .child(analytics_card_header(
-                    tr!(cx, "chat_recap.models_title"),
-                    tr!(cx, "chat_recap.models_desc"),
-                    None,
-                    px(10.0),
-                    theme,
-                ))
-                .child(body),
-        )
-        .into_any_element()
+    RankedBreakdownCard::new(
+        tr!(cx, "chat_recap.models_title"),
+        tr!(cx, "chat_recap.models_desc"),
+        rows,
+        tr!(cx, "chat_recap.models_empty"),
+    )
+    .fill_height(true)
+    .into_any_element()
 }
 
 pub(super) fn render_top_sessions_card(
@@ -665,70 +387,12 @@ pub(super) fn render_top_sessions_card(
     };
 
     let visible = &sessions[..visible_count];
-    let has_more = sessions.len() > INITIAL_VISIBLE_SESSIONS;
+    let last_idx = visible.len().saturating_sub(1);
 
-    let body: AnyElement = if visible.is_empty() {
-        div()
-            .py(px(10.0))
-            .text_size(px(11.5))
-            .text_color(theme.fg_muted)
-            .child(tr!(cx, "chat_recap.sessions_empty"))
-            .into_any_element()
-    } else {
-        let mut table = div().flex().flex_col().w_full();
-
-        table = table.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .py(px(6.0))
-                .border_b_1()
-                .border_color(theme.border_subtle)
-                .text_size(px(10.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_muted)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(tr!(cx, "chat_recap.session_col_title")),
-                )
-                .child(
-                    div()
-                        .w(px(112.0))
-                        .flex_shrink_0()
-                        .child(tr!(cx, "chat_recap.session_col_harness")),
-                )
-                .child(
-                    div()
-                        .w(px(58.0))
-                        .flex_shrink_0()
-                        .flex()
-                        .justify_end()
-                        .child(tr!(cx, "chat_recap.session_col_prompts")),
-                )
-                .child(
-                    div()
-                        .w(px(52.0))
-                        .flex_shrink_0()
-                        .flex()
-                        .justify_end()
-                        .child(tr!(cx, "chat_recap.session_col_tools")),
-                )
-                .child(
-                    div()
-                        .w(px(64.0))
-                        .flex_shrink_0()
-                        .flex()
-                        .justify_end()
-                        .child(tr!(cx, "chat_recap.session_col_output")),
-                ),
-        );
-
-        let last_idx = visible.len().saturating_sub(1);
-
-        for (idx, session) in visible.iter().enumerate() {
+    let rows = visible
+        .iter()
+        .enumerate()
+        .map(|(idx, session)| {
             let logo = ProviderLogo::from_icon_key(&session.harness_icon_key);
             let title = display_chat_title(&session.title, cx);
             let row_clone = session.clone();
@@ -797,39 +461,24 @@ pub(super) fn render_top_sessions_card(
                                 .child(session.harness_name.clone()),
                         ),
                 )
-                .child(
-                    div()
-                        .w(px(58.0))
-                        .flex_shrink_0()
-                        .flex()
-                        .justify_end()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(px(11.0))
-                        .text_color(theme.fg_primary)
-                        .child(format_integer_grouped(session.prompt_count)),
-                )
-                .child(
-                    div()
-                        .w(px(52.0))
-                        .flex_shrink_0()
-                        .flex()
-                        .justify_end()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(px(11.0))
-                        .text_color(theme.fg_muted)
-                        .child(format_integer_grouped(session.tool_call_count)),
-                )
-                .child(
-                    div()
-                        .w(px(64.0))
-                        .flex_shrink_0()
-                        .flex()
-                        .justify_end()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(px(11.0))
-                        .text_color(theme.fg_muted)
-                        .child(format_compact_tokens(session.output_chars)),
-                );
+                .child(mono_table_cell(
+                    px(58.0),
+                    format_integer_grouped(session.prompt_count),
+                    theme.fg_primary,
+                    theme,
+                ))
+                .child(mono_table_cell(
+                    px(52.0),
+                    format_integer_grouped(session.tool_call_count),
+                    theme.fg_muted,
+                    theme,
+                ))
+                .child(mono_table_cell(
+                    px(64.0),
+                    format_compact_tokens(session.output_chars),
+                    theme.fg_muted,
+                    theme,
+                ));
 
             if idx < last_idx {
                 row = row
@@ -837,49 +486,43 @@ pub(super) fn render_top_sessions_card(
                     .border_color(theme.border_subtle.opacity(0.55));
             }
 
-            table = table.child(row);
-        }
+            row.into_any_element()
+        })
+        .collect();
 
-        if has_more {
-            table = table.child(table_expand_toggle(
-                "chat-recap-sessions-expand",
-                sessions.len(),
-                INITIAL_VISIBLE_SESSIONS,
-                expanded,
-                theme,
-                on_toggle_expand,
-            ));
-        }
+    let columns = vec![
+        TableColumn::flex(tr!(cx, "chat_recap.session_col_title")),
+        TableColumn::fixed(tr!(cx, "chat_recap.session_col_harness"), px(112.0)),
+        TableColumn::numeric(tr!(cx, "chat_recap.session_col_prompts"), px(58.0)),
+        TableColumn::numeric(tr!(cx, "chat_recap.session_col_tools"), px(52.0)),
+        TableColumn::numeric(tr!(cx, "chat_recap.session_col_output"), px(64.0)),
+    ];
 
-        table.into_any_element()
-    };
+    let badge = mono_pill(
+        tr!(
+            cx,
+            "chat_recap.sessions_count_badge",
+            count = sessions.len()
+        ),
+        theme.fg_muted,
+        theme,
+    )
+    .into_any_element();
 
-    Card::new()
-        .hairline()
-        .padding(14.0)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .child(analytics_card_header(
-                    tr!(cx, "chat_recap.sessions_title"),
-                    tr!(cx, "chat_recap.sessions_desc"),
-                    Some(
-                        mono_pill(
-                            tr!(
-                                cx,
-                                "chat_recap.sessions_count_badge",
-                                count = sessions.len()
-                            ),
-                            theme.fg_muted,
-                            theme,
-                        )
-                        .into_any_element(),
-                    ),
-                    px(10.0),
-                    theme,
-                ))
-                .child(body),
-        )
-        .into_any_element()
+    AnalyticsTableCard::new(
+        tr!(cx, "chat_recap.sessions_title"),
+        tr!(cx, "chat_recap.sessions_desc"),
+        columns,
+        rows,
+        tr!(cx, "chat_recap.sessions_empty"),
+    )
+    .trailing(Some(badge))
+    .expand_toggle(
+        "chat-recap-sessions-expand",
+        sessions.len(),
+        INITIAL_VISIBLE_SESSIONS,
+        expanded,
+        on_toggle_expand,
+    )
+    .into_any_element()
 }

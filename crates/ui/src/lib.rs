@@ -1,9 +1,10 @@
 pub use crate::analytics::{
-    HeatmapCell, HeatmapIntensity, IntensityHeatmapCard, MetricCard, ProportionBarCard,
-    ProportionLegendLayout, ProportionSegment, StackedBarChartCard, StackedBarColumn,
-    StructuredTooltipData, StructuredTooltipFooterRow, StructuredTooltipRow, StructuredTooltipView,
+    AnalyticsTableCard, HeatmapCell, HeatmapIntensity, IntensityHeatmapCard, Memoized, MetricCard,
+    ProportionBarCard, ProportionLegendLayout, ProportionSegment, ProviderShareCard, RankedBarRow,
+    RankedBreakdownCard, StackedBarChartCard, StackedBarColumn, StructuredTooltipData,
+    StructuredTooltipFooterRow, StructuredTooltipRow, StructuredTooltipView, TableColumn,
     analytics_card_header, compute_heatmap_intensity, compute_stacked_bar_heights,
-    heatmap_intensity_colors, mono_pill, proportion_track, table_expand_toggle,
+    heatmap_intensity_colors, mono_pill, mono_table_cell, proportion_track, table_expand_toggle,
 };
 pub use crate::assets::{IconName, UiAssets};
 pub use crate::badge::{Badge, Chip, Kbd, StatusDot};
@@ -37,7 +38,8 @@ pub use crate::form_field::{
 };
 pub use crate::hover_action_bar::{ACTION_FADE_SPRING, HoverActionBar, HoverActionItem};
 pub use crate::hover_popover::{
-    HoverPopoverController, HoverPopoverMount, hover_popover_card, wrap_hover_popover,
+    HoverPopoverController, HoverPopoverMount, hover_popover_card, hover_popover_frame,
+    popover_empty_state, popover_loading_row, wrap_hover_popover,
 };
 pub use crate::icon::{Icon, Spinner};
 pub use crate::labels::UiLabels;

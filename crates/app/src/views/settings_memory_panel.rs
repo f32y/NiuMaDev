@@ -8,10 +8,11 @@ use gpui::{
     Render, SharedString, StatefulInteractiveElement, Styled, Task, WeakEntity, Window, div, px,
 };
 use nmd_base::format::format_iec_bytes;
-use nmd_i18n::{UiLocale, tr};
-use nmd_ui::{ActiveTheme, Badge, Button, Icon, IconName, Theme, UiSize, UiTone};
+use nmd_i18n::tr;
+use nmd_ui::{ActiveTheme, Badge, Button, Icon, IconName, UiSize, UiTone};
 
 use super::ShellOverlayState;
+use super::settings_helpers::observe_active_theme_locale;
 use super::workspace_view::WorkspaceView;
 use crate::app_state::AppState;
 use crate::memory::format_mib;
@@ -77,17 +78,7 @@ impl MemoryDiagnosticsPanel {
         workspace: WeakEntity<WorkspaceView>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
-            if this.active {
-                cx.notify();
-            }
-        });
-
-        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
-            if this.active {
-                cx.notify();
-            }
-        });
+        let [theme_sub, locale_sub] = observe_active_theme_locale(cx, |this| this.active);
 
         Self {
             store,

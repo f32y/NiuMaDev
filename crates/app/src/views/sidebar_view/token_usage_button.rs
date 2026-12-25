@@ -18,8 +18,9 @@ use nmd_protocol::token_usage::{
     format_compact_token_count,
 };
 use nmd_ui::{
-    ActiveTheme, HoverPopoverController, Icon, IconName, ProviderIcon, ProviderLogo, Spinner,
-    Theme, hover_popover_card, tooltip_text, wrap_hover_popover,
+    ActiveTheme, HoverPopoverController, Icon, IconName, Memoized, ProviderIcon, ProviderLogo,
+    Spinner, Theme, hover_popover_frame, popover_empty_state, popover_loading_row, tooltip_text,
+    wrap_hover_popover,
 };
 
 use crate::app_state::AppState;
@@ -44,8 +45,6 @@ struct CachedTodayPopoverData {
 }
 
 struct PopoverTodayCache {
-    revision: u64,
-    anchor_date: NaiveDate,
     today_key: SharedString,
     today: Option<CachedTodayPopoverData>,
 }
@@ -55,7 +54,7 @@ pub(super) struct SidebarTokenUsageButton {
     overlays: Entity<ShellOverlayState>,
     last_revision: u64,
     last_label: String,
-    popover_cache: Option<PopoverTodayCache>,
+    popover_cache: Memoized<(u64, NaiveDate), PopoverTodayCache>,
     popover: HoverPopoverController,
     _subscriptions: Vec<Subscription>,
 }
@@ -105,7 +104,7 @@ impl SidebarTokenUsageButton {
             overlays,
             last_revision: initial_rev,
             last_label: initial_label,
-            popover_cache: None,
+            popover_cache: Memoized::new(),
             popover: HoverPopoverController::new(Duration::ZERO, HOVER_CLOSE_DELAY),
             _subscriptions: vec![store_sub, theme_sub, locale_sub],
         }
@@ -122,73 +121,65 @@ impl SidebarTokenUsageButton {
         let usage = self.store.read(cx).token_usage_store().read(cx);
         let rev = usage.revision();
         let anchor_date = Local::now().date_naive();
-        let is_valid = self
-            .popover_cache
-            .as_ref()
-            .is_some_and(|cache| cache.revision == rev && cache.anchor_date == anchor_date);
-
-        if !is_valid {
-            let snapshot = usage.snapshot();
-            let today_key = SharedString::from(anchor_date.format("%Y-%m-%d").to_string());
-
-            let today = get_today_day_entry(snapshot, anchor_date)
-                .filter(|entry| entry.total_tokens > 0)
-                .map(|entry| {
-                    let cache_tokens = entry
-                        .cache_read_tokens
-                        .saturating_add(entry.cache_creation_tokens);
-                    let known_parts = entry
-                        .input_tokens
-                        .saturating_add(entry.output_tokens)
-                        .saturating_add(cache_tokens);
-                    let other_tokens = entry.total_tokens.saturating_sub(known_parts);
-                    let mut sorted_agents = entry.agents.clone();
-                    sorted_agents.sort_by_key(|agent| Reverse(agent.total_tokens));
-
-                    let mut top_models = entry.model_breakdowns.clone();
-                    top_models.sort_by_key(|model| Reverse(model.total_tokens));
-                    top_models.truncate(4);
-
-                    CachedTodayPopoverData {
-                        input_tokens: entry.input_tokens,
-                        output_tokens: entry.output_tokens,
-                        cache_tokens,
-                        other_tokens,
-                        total_tokens: entry.total_tokens,
-                        total_cost: entry.total_cost,
-                        sorted_agents,
-                        top_models,
-                    }
-                });
-
-            self.popover_cache = Some(PopoverTodayCache {
-                revision: rev,
-                anchor_date,
-                today_key,
-                today,
-            });
-        }
 
         self.popover_cache
-            .as_ref()
-            .expect("popover cache populated above")
+            .get_or_insert_with((rev, anchor_date), || {
+                let snapshot = usage.snapshot();
+                let today_key = SharedString::from(anchor_date.format("%Y-%m-%d").to_string());
+
+                let today = get_today_day_entry(snapshot, anchor_date)
+                    .filter(|entry| entry.total_tokens > 0)
+                    .map(|entry| {
+                        let cache_tokens = entry
+                            .cache_read_tokens
+                            .saturating_add(entry.cache_creation_tokens);
+                        let known_parts = entry
+                            .input_tokens
+                            .saturating_add(entry.output_tokens)
+                            .saturating_add(cache_tokens);
+                        let other_tokens = entry.total_tokens.saturating_sub(known_parts);
+                        let mut sorted_agents = entry.agents.clone();
+                        sorted_agents.sort_by_key(|agent| Reverse(agent.total_tokens));
+
+                        let mut top_models = entry.model_breakdowns.clone();
+                        top_models.sort_by_key(|model| Reverse(model.total_tokens));
+                        top_models.truncate(4);
+
+                        CachedTodayPopoverData {
+                            input_tokens: entry.input_tokens,
+                            output_tokens: entry.output_tokens,
+                            cache_tokens,
+                            other_tokens,
+                            total_tokens: entry.total_tokens,
+                            total_cost: entry.total_cost,
+                            sorted_agents,
+                            top_models,
+                        }
+                    });
+
+                PopoverTodayCache { today_key, today }
+            })
     }
 
     fn render_popover_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        self.ensure_popover_cache(cx);
-        let cache = self
-            .popover_cache
-            .as_ref()
-            .expect("popover cache populated above");
         let theme = cx.theme();
-        let usage = self.store.read(cx).token_usage_store().read(cx);
-        let snapshot = usage.snapshot();
-        let has_snapshot_data = snapshot.updated_at_ms.is_some();
-        let is_fetching = usage.is_refreshing();
+
+        let (has_snapshot_data, is_fetching, status) = {
+            let usage = self.store.read(cx).token_usage_store().read(cx);
+            let snapshot = usage.snapshot();
+
+            (
+                snapshot.updated_at_ms.is_some(),
+                usage.is_refreshing(),
+                snapshot.status,
+            )
+        };
+
+        let cache = self.ensure_popover_cache(cx);
         let today_key = cache.today_key.clone();
         let mut header_status = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
 
-        if snapshot.status == TokenUsageStatus::Error && has_snapshot_data {
+        if status == TokenUsageStatus::Error && has_snapshot_data {
             header_status = header_status.child(
                 div()
                     .id("sidebar-token-usage-error-hint")
@@ -208,39 +199,27 @@ impl SidebarTokenUsageButton {
                 header_status.child(Spinner::new().size(px(12.0)).color(theme.fg_muted));
         }
 
-        let header = div()
+        let header_left = div()
             .flex()
             .items_center()
-            .justify_between()
             .gap(px(8.0))
-            .px(px(12.0))
-            .py(px(8.0))
-            .border_b_1()
-            .border_color(theme.border_subtle)
+            .min_w_0()
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.fg_primary)
-                            .truncate()
-                            .child(tr!(cx, "token_usage.popover_title")),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_size(px(10.0))
-                            .text_color(theme.fg_muted)
-                            .child(today_key),
-                    ),
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.fg_primary)
+                    .truncate()
+                    .child(tr!(cx, "token_usage.popover_title")),
             )
-            .child(header_status);
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_size(px(10.0))
+                    .text_color(theme.fg_muted)
+                    .child(today_key),
+            );
 
         let mut body = div()
             .id("sidebar-token-usage-popover-body")
@@ -488,96 +467,44 @@ impl SidebarTokenUsageButton {
 
                 body = body.child(models_box);
             }
-        } else if snapshot.status == TokenUsageStatus::Unavailable {
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .py(px(2.0))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_primary)
-                            .child(tr!(cx, "token_usage.popover_unavailable_title")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "token_usage.popover_unavailable_desc")),
-                    ),
-            );
+        } else if status == TokenUsageStatus::Unavailable {
+            body = body.child(popover_empty_state(
+                tr!(cx, "token_usage.popover_unavailable_title"),
+                tr!(cx, "token_usage.popover_unavailable_desc"),
+                theme,
+            ));
         } else if is_fetching && !has_snapshot_data {
-            body = body.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .py(px(4.0))
-                    .text_size(px(12.0))
-                    .text_color(theme.fg_muted)
-                    .child(Spinner::new().size(px(13.0)).color(theme.fg_muted))
-                    .child(tr!(cx, "token_usage.popover_loading")),
-            );
+            body = body.child(popover_loading_row(
+                tr!(cx, "token_usage.popover_loading"),
+                theme,
+            ));
         } else {
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .py(px(2.0))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_primary)
-                            .child(tr!(cx, "token_usage.popover_empty_title")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "token_usage.popover_empty_desc")),
-                    ),
-            );
+            body = body.child(popover_empty_state(
+                tr!(cx, "token_usage.popover_empty_title"),
+                tr!(cx, "token_usage.popover_empty_desc"),
+                theme,
+            ));
         }
 
-        let hover_bg = theme.bg_control_hover;
-        let fg_primary = theme.fg_primary;
-
-        let footer = div()
-            .id("sidebar-token-usage-popover-footer")
-            .flex()
-            .items_center()
-            .justify_between()
-            .w_full()
-            .px(px(12.0))
-            .py(px(8.0))
-            .border_t_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_frame)
-            .text_size(px(11.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.fg_muted)
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover_bg).text_color(fg_primary))
-            .on_click(cx.listener(|this, _event, _window, cx| {
-                this.navigate_to_token_stats(cx);
-            }))
-            .child(tr!(cx, "token_usage.popover_footer_hint"))
-            .child(Icon::new(IconName::ChevronRight).size(px(13.0)));
-
-        hover_popover_card("sidebar-token-usage-popover", theme, px(POPOVER_WIDTH_PX))
-            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+        hover_popover_frame(
+            "sidebar-token-usage-popover",
+            px(POPOVER_WIDTH_PX),
+            header_left,
+            Some(header_status.into_any_element()),
+            body.into_any_element(),
+            Some((
+                "sidebar-token-usage-popover-footer",
+                tr!(cx, "token_usage.popover_footer_hint"),
+                Box::new(cx.listener(|this, _event, _window, cx| {
+                    this.navigate_to_token_stats(cx);
+                })),
+            )),
+            cx.listener(|this, hovered: &bool, _window, cx| {
                 this.popover
                     .on_popover_hover(*hovered, |v| &mut v.popover, cx);
-            }))
-            .child(header)
-            .child(body)
-            .child(footer)
-            .into_any_element()
+            }),
+            theme,
+        )
     }
 }
 

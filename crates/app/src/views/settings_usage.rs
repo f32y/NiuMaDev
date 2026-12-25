@@ -13,7 +13,7 @@ use nmd_base::id::ProviderId;
 use nmd_chat::drivers::driver_for_kind;
 use nmd_chat::quota::is_subscription_quota_provider;
 use nmd_chat_ui::{ProviderIcon, ProviderLogo, format_exact_timestamp};
-use nmd_i18n::{ActiveLocale, ResolvedLocale, UiLocale, tr};
+use nmd_i18n::{ActiveLocale, ResolvedLocale, tr};
 use nmd_protocol::quota::{
     ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus,
     ProviderQuotaUnavailableReason, QuotaDisplayMode, QuotaExtraUsage, QuotaHealthTone,
@@ -22,7 +22,7 @@ use nmd_protocol::quota::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Card, Disableable, EmptyState, Icon, IconButton, IconName,
-    SegmentOption, SegmentedControl, Spinner, Theme, UiSize, UiTone, tooltip_text,
+    Memoized, SegmentOption, SegmentedControl, Spinner, UiSize, UiTone, tooltip_text,
 };
 
 use super::ShellOverlayState;
@@ -30,6 +30,7 @@ use super::quota_helpers::{
     build_quota_progress_bar, format_credits_balance, format_currency_amount, format_plan_label,
     format_quota_reset_duration, format_quota_window_label, group_quota_windows,
 };
+use super::settings_helpers::observe_active_theme_locale;
 use crate::app_runtime::now_ms;
 use crate::app_state::AppState;
 use crate::utils::{resolve_provider_logo, schedule_relative_time_refresh};
@@ -77,7 +78,6 @@ struct CachedUsageProviderCard {
 }
 
 struct UsageViewCache {
-    key: (u64, u64, ResolvedLocale),
     refreshing_all: bool,
     display_mode: QuotaDisplayMode,
     signed_in_count: usize,
@@ -91,7 +91,7 @@ pub(crate) struct UsageSettingsPanel {
     overlays: Entity<ShellOverlayState>,
     active: bool,
     last_revisions: (u64, u64),
-    view_cache: Option<Rc<UsageViewCache>>,
+    view_cache: Memoized<(u64, u64, ResolvedLocale), Rc<UsageViewCache>>,
     countdown_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -124,24 +124,14 @@ impl UsageSettingsPanel {
             }
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
-            if this.active {
-                cx.notify();
-            }
-        });
-
-        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
-            if this.active {
-                cx.notify();
-            }
-        });
+        let [theme_sub, locale_sub] = observe_active_theme_locale(cx, |this| this.active);
 
         Self {
             store,
             overlays,
             active: false,
             last_revisions: initial_revs,
-            view_cache: None,
+            view_cache: Memoized::new(),
             countdown_task: None,
             _subscriptions: vec![store_sub, theme_sub, locale_sub],
         }
@@ -203,208 +193,203 @@ impl UsageSettingsPanel {
         let quota = state.quota_store().read(cx);
         let key = (quota.revision(), quota.providers_revision(), locale);
 
-        if let Some(cached) = self.view_cache.as_ref()
-            && cached.key == key
-        {
-            return Rc::clone(cached);
-        }
+        Rc::clone(self.view_cache.get_or_insert_with(key, || {
+            let quotas_map = quota.quotas();
+            let refreshing_all = quota.is_refreshing_all(state.providers());
+            let display_mode = quota.display_mode();
+            let mut signed_in_count = 0usize;
+            let mut latest_checked_ms = 0u64;
+            let mut has_enabled_supported = false;
+            let mut cards = Vec::new();
 
-        let quotas_map = quota.quotas();
-        let refreshing_all = quota.is_refreshing_all(state.providers());
-        let display_mode = quota.display_mode();
-        let mut signed_in_count = 0usize;
-        let mut latest_checked_ms = 0u64;
-        let mut has_enabled_supported = false;
-        let mut cards = Vec::new();
-
-        for provider in state
-            .providers()
-            .iter()
-            .filter(|p| is_subscription_quota_provider(p))
-        {
-            if provider.enabled {
-                has_enabled_supported = true;
-            }
-
-            let snapshot = quotas_map.get(&provider.id);
-            let has_data = snapshot.is_some_and(ProviderQuotaSnapshot::has_display_data);
-
-            if provider.enabled && has_data {
-                signed_in_count += 1;
-            }
-            if let Some(snap) = snapshot {
-                latest_checked_ms = latest_checked_ms.max(snap.checked_at_ms);
-            }
-
-            let logo = resolve_provider_logo(Some(provider.ty()), Some(&provider.icon));
-            let driver_name = driver_for_kind(provider.ty()).metadata().display_name;
-            let plan_label = snapshot.and_then(|s| format_plan_label(s.plan_type.as_deref()));
-            let is_fetching = snapshot.is_some_and(|s| s.status == ProviderQuotaStatus::Fetching);
-            let source = snapshot.and_then(|s| s.source);
-
-            let source_label = source.map(|src| match src {
-                ProviderQuotaSource::Live => tr!(cx, "quota.source_live"),
-                ProviderQuotaSource::Sdk => tr!(cx, "quota.source_sdk"),
-                ProviderQuotaSource::Rpc => tr!(cx, "quota.source_rpc"),
-                ProviderQuotaSource::Cli => tr!(cx, "quota.source_cli"),
-            });
-
-            let window_groups = if let Some(snap) = snapshot
-                && has_data
+            for provider in state
+                .providers()
+                .iter()
+                .filter(|p| is_subscription_quota_provider(p))
             {
-                group_quota_windows(&snap.windows)
-                    .into_iter()
-                    .map(|group| CachedUsageWindowGroup {
-                        title: group.title.map(|t| SharedString::from(t.to_string())),
-                        description: group.description.map(|d| SharedString::from(d.to_string())),
-                        windows: group
-                            .windows
-                            .into_iter()
-                            .map(|window| {
-                                let left_pct = remaining_quota_percent(window.used_percent);
-                                let used_pct = used_quota_display_percent(window.used_percent);
+                if provider.enabled {
+                    has_enabled_supported = true;
+                }
 
-                                let value_text = match display_mode {
-                                    QuotaDisplayMode::Remaining => {
-                                        tr!(cx, "quota.remaining_percent", pct = left_pct)
-                                    }
-                                    QuotaDisplayMode::Used => {
-                                        tr!(cx, "quota.used_percent", pct = used_pct)
-                                    }
-                                };
+                let snapshot = quotas_map.get(&provider.id);
+                let has_data = snapshot.is_some_and(ProviderQuotaSnapshot::has_display_data);
 
-                                CachedUsageWindow {
-                                    label: format_quota_window_label(window, cx),
-                                    value_text,
-                                    tone: quota_health_tone(window.used_percent),
-                                    pace_id: SharedString::from(format!(
-                                        "quota-pace-{}-{}",
-                                        snap.provider_id.as_str(),
-                                        window.id
-                                    )),
-                                    window: window.clone(),
-                                }
-                            })
-                            .collect(),
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
+                if provider.enabled && has_data {
+                    signed_in_count += 1;
+                }
+                if let Some(snap) = snapshot {
+                    latest_checked_ms = latest_checked_ms.max(snap.checked_at_ms);
+                }
 
-            let extra_usage = snapshot
-                .filter(|_| has_data)
-                .and_then(|snap| snap.extra_usage.as_ref())
-                .map(|extra| {
-                    let enabled = extra.is_enabled();
+                let logo = resolve_provider_logo(Some(provider.ty()), Some(&provider.icon));
+                let driver_name = driver_for_kind(provider.ty()).metadata().display_name;
+                let plan_label = snapshot.and_then(|s| format_plan_label(s.plan_type.as_deref()));
+                let is_fetching =
+                    snapshot.is_some_and(|s| s.status == ProviderQuotaStatus::Fetching);
+                let source = snapshot.and_then(|s| s.source);
 
-                    let detail_text = if enabled {
-                        match extra {
-                            QuotaExtraUsage::Credits {
-                                balance, unlimited, ..
-                            } => {
-                                if *unlimited {
-                                    Some(tr!(cx, "quota.extra_credits_unlimited"))
-                                } else {
-                                    balance.map(|val| {
-                                        let formatted = format_credits_balance(val);
-                                        tr!(
-                                            cx,
-                                            "quota.extra_credits_balance",
-                                            amount = formatted.as_str()
-                                        )
-                                    })
-                                }
-                            }
-                            QuotaExtraUsage::Currency {
-                                currency_code,
-                                spent,
-                                limit,
-                                spent_percent,
-                                ..
-                            } => match (spent, limit) {
-                                (Some(s), Some(l)) => {
-                                    let s_str = format_currency_amount(*s, currency_code);
-                                    let l_str = format_currency_amount(*l, currency_code);
-
-                                    Some(tr!(
-                                        cx,
-                                        "quota.extra_usage_spend",
-                                        spent = s_str.as_str(),
-                                        limit = l_str.as_str()
-                                    ))
-                                }
-                                (Some(s), None) => {
-                                    let s_str = format_currency_amount(*s, currency_code);
-                                    Some(tr!(
-                                        cx,
-                                        "quota.extra_usage_spent_only",
-                                        spent = s_str.as_str()
-                                    ))
-                                }
-                                (None, _) => spent_percent.map(|pct| {
-                                    let rounded = pct.round().clamp(0.0, 100.0) as u8;
-                                    tr!(cx, "quota.used_percent", pct = rounded)
-                                }),
-                            },
-                        }
-                    } else {
-                        None
-                    };
-
-                    let spent_percent = match extra {
-                        QuotaExtraUsage::Currency {
-                            enabled: true,
-                            spent_percent,
-                            ..
-                        } => *spent_percent,
-                        _ => None,
-                    };
-
-                    CachedUsageExtra {
-                        enabled,
-                        detail_text,
-                        spent_percent,
-                    }
+                let source_label = source.map(|src| match src {
+                    ProviderQuotaSource::Live => tr!(cx, "quota.source_live"),
+                    ProviderQuotaSource::Sdk => tr!(cx, "quota.source_sdk"),
+                    ProviderQuotaSource::Rpc => tr!(cx, "quota.source_rpc"),
+                    ProviderQuotaSource::Cli => tr!(cx, "quota.source_cli"),
                 });
 
-            cards.push(CachedUsageProviderCard {
-                provider_id: provider.id.clone(),
-                provider_name: SharedString::from(provider.name.clone()),
-                accent_color: provider.accent_color.clone(),
-                enabled: provider.enabled,
-                logo,
-                driver_name,
-                plan_label,
-                email: snapshot
-                    .and_then(|s| s.email.as_deref())
-                    .map(|e| SharedString::from(e.to_string())),
-                source,
-                source_label,
-                has_data,
-                is_fetching,
-                status: snapshot.map(|s| s.status),
-                error: snapshot
-                    .and_then(|s| s.error.as_deref())
-                    .map(|e| SharedString::from(e.to_string())),
-                unavailable_reason: snapshot.and_then(|s| s.unavailable_reason),
-                window_groups,
-                extra_usage,
-            });
-        }
+                let window_groups = if let Some(snap) = snapshot
+                    && has_data
+                {
+                    group_quota_windows(&snap.windows)
+                        .into_iter()
+                        .map(|group| CachedUsageWindowGroup {
+                            title: group.title.map(|t| SharedString::from(t.to_string())),
+                            description: group
+                                .description
+                                .map(|d| SharedString::from(d.to_string())),
+                            windows: group
+                                .windows
+                                .into_iter()
+                                .map(|window| {
+                                    let left_pct = remaining_quota_percent(window.used_percent);
+                                    let used_pct = used_quota_display_percent(window.used_percent);
 
-        let built = Rc::new(UsageViewCache {
-            key,
-            refreshing_all,
-            display_mode,
-            signed_in_count,
-            latest_checked_ms,
-            has_enabled_supported,
-            cards,
-        });
-        self.view_cache = Some(Rc::clone(&built));
+                                    let value_text = match display_mode {
+                                        QuotaDisplayMode::Remaining => {
+                                            tr!(cx, "quota.remaining_percent", pct = left_pct)
+                                        }
+                                        QuotaDisplayMode::Used => {
+                                            tr!(cx, "quota.used_percent", pct = used_pct)
+                                        }
+                                    };
 
-        built
+                                    CachedUsageWindow {
+                                        label: format_quota_window_label(window, cx),
+                                        value_text,
+                                        tone: quota_health_tone(window.used_percent),
+                                        pace_id: SharedString::from(format!(
+                                            "quota-pace-{}-{}",
+                                            snap.provider_id.as_str(),
+                                            window.id
+                                        )),
+                                        window: window.clone(),
+                                    }
+                                })
+                                .collect(),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+
+                let extra_usage = snapshot
+                    .filter(|_| has_data)
+                    .and_then(|snap| snap.extra_usage.as_ref())
+                    .map(|extra| {
+                        let enabled = extra.is_enabled();
+
+                        let detail_text = if enabled {
+                            match extra {
+                                QuotaExtraUsage::Credits {
+                                    balance, unlimited, ..
+                                } => {
+                                    if *unlimited {
+                                        Some(tr!(cx, "quota.extra_credits_unlimited"))
+                                    } else {
+                                        balance.map(|val| {
+                                            let formatted = format_credits_balance(val);
+                                            tr!(
+                                                cx,
+                                                "quota.extra_credits_balance",
+                                                amount = formatted.as_str()
+                                            )
+                                        })
+                                    }
+                                }
+                                QuotaExtraUsage::Currency {
+                                    currency_code,
+                                    spent,
+                                    limit,
+                                    spent_percent,
+                                    ..
+                                } => match (spent, limit) {
+                                    (Some(s), Some(l)) => {
+                                        let s_str = format_currency_amount(*s, currency_code);
+                                        let l_str = format_currency_amount(*l, currency_code);
+
+                                        Some(tr!(
+                                            cx,
+                                            "quota.extra_usage_spend",
+                                            spent = s_str.as_str(),
+                                            limit = l_str.as_str()
+                                        ))
+                                    }
+                                    (Some(s), None) => {
+                                        let s_str = format_currency_amount(*s, currency_code);
+                                        Some(tr!(
+                                            cx,
+                                            "quota.extra_usage_spent_only",
+                                            spent = s_str.as_str()
+                                        ))
+                                    }
+                                    (None, _) => spent_percent.map(|pct| {
+                                        let rounded = pct.round().clamp(0.0, 100.0) as u8;
+                                        tr!(cx, "quota.used_percent", pct = rounded)
+                                    }),
+                                },
+                            }
+                        } else {
+                            None
+                        };
+
+                        let spent_percent = match extra {
+                            QuotaExtraUsage::Currency {
+                                enabled: true,
+                                spent_percent,
+                                ..
+                            } => *spent_percent,
+                            _ => None,
+                        };
+
+                        CachedUsageExtra {
+                            enabled,
+                            detail_text,
+                            spent_percent,
+                        }
+                    });
+
+                cards.push(CachedUsageProviderCard {
+                    provider_id: provider.id.clone(),
+                    provider_name: SharedString::from(provider.name.clone()),
+                    accent_color: provider.accent_color.clone(),
+                    enabled: provider.enabled,
+                    logo,
+                    driver_name,
+                    plan_label,
+                    email: snapshot
+                        .and_then(|s| s.email.as_deref())
+                        .map(|e| SharedString::from(e.to_string())),
+                    source,
+                    source_label,
+                    has_data,
+                    is_fetching,
+                    status: snapshot.map(|s| s.status),
+                    error: snapshot
+                        .and_then(|s| s.error.as_deref())
+                        .map(|e| SharedString::from(e.to_string())),
+                    unavailable_reason: snapshot.and_then(|s| s.unavailable_reason),
+                    window_groups,
+                    extra_usage,
+                });
+            }
+
+            Rc::new(UsageViewCache {
+                refreshing_all,
+                display_mode,
+                signed_in_count,
+                latest_checked_ms,
+                has_enabled_supported,
+                cards,
+            })
+        }))
     }
 
     fn render_provider_card(

@@ -19,9 +19,9 @@ use nmd_protocol::token_usage::{
     TOKEN_USAGE_DEFAULT_RANGE_DAYS, TokenUsageStatus, format_compact_token_count,
 };
 use nmd_ui::{
-    ActiveTheme, Banner, Button, Card, Disableable, EmptyState, Icon, IconName,
+    ActiveTheme, Banner, Button, Card, Disableable, EmptyState, Icon, IconName, Memoized,
     OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
-    Spinner, Theme, UiSize, UiTone,
+    Spinner, UiSize, UiTone,
 };
 
 use self::breakdown_sessions::{
@@ -33,6 +33,7 @@ use self::overview_widgets::{
 };
 use crate::app_runtime::now_ms;
 use crate::app_state::AppState;
+use crate::views::settings_helpers::observe_active_theme_locale;
 use crate::views::token_stats_helpers::{
     TokenStatsViewModel, build_token_stats_view_model, format_agent_display_name, format_usd_cost,
 };
@@ -55,7 +56,7 @@ pub(crate) struct TokenStatsSettingsPanel {
     selected_agent: String,
     hidden_chart_series: DailySeriesSet,
     sessions_expanded: bool,
-    cached_view_model: Option<(CachedViewModelKey, TokenStatsViewModel)>,
+    cached_view_model: Memoized<CachedViewModelKey, TokenStatsViewModel>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -78,17 +79,7 @@ impl TokenStatsSettingsPanel {
             }
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
-            if this.active {
-                cx.notify();
-            }
-        });
-
-        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
-            if this.active {
-                cx.notify();
-            }
-        });
+        let [theme_sub, locale_sub] = observe_active_theme_locale(cx, |this| this.active);
 
         Self {
             store,
@@ -98,7 +89,7 @@ impl TokenStatsSettingsPanel {
             selected_agent: "all".to_string(),
             hidden_chart_series: DailySeriesSet::default(),
             sessions_expanded: false,
-            cached_view_model: None,
+            cached_view_model: Memoized::new(),
             _subscriptions: vec![store_sub, theme_sub, locale_sub],
         }
     }
@@ -172,31 +163,14 @@ impl Render for TokenStatsSettingsPanel {
             anchor_date,
         };
 
-        let cache_hit = self
-            .cached_view_model
-            .as_ref()
-            .is_some_and(|(key, _)| *key == cache_key);
+        let range_days = self.range_days;
+        let selected_agent = self.selected_agent.as_str();
+        let store = &self.store;
 
-        if !cache_hit {
-            let vm = {
-                let usage = self.store.read(cx).token_usage_store().read(cx);
-
-                build_token_stats_view_model(
-                    usage.snapshot(),
-                    self.range_days,
-                    &self.selected_agent,
-                    anchor_date,
-                )
-            };
-
-            self.cached_view_model = Some((cache_key, vm));
-        }
-
-        let view_model = &self
-            .cached_view_model
-            .as_ref()
-            .expect("view model just populated")
-            .1;
+        let view_model = self.cached_view_model.get_or_insert_with(cache_key, || {
+            let usage = store.read(cx).token_usage_store().read(cx);
+            build_token_stats_view_model(usage.snapshot(), range_days, selected_agent, anchor_date)
+        });
 
         let has_any_snapshot_data = snapshot_updated_at_ms.is_some();
         let has_visible_tokens =
@@ -1042,9 +1016,9 @@ mod tests {
 
         panel.read_with(visual_cx, |panel, _| {
             assert_eq!(panel.range_days, 1);
-            let (_, vm) = panel
+            let vm = panel
                 .cached_view_model
-                .as_ref()
+                .value()
                 .expect("cached view model for Today");
             assert_eq!(vm.totals.total_tokens, 46_700_000);
             assert_eq!(vm.active_days, 1);

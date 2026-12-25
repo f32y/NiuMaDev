@@ -19,8 +19,9 @@ use nmd_protocol::quota::{
     quota_health_tone, remaining_quota_percent,
 };
 use nmd_ui::{
-    ActiveTheme, HoverPopoverController, Icon, IconName, ProviderIcon, ProviderLogo, Spinner,
-    Theme, hover_popover_card, tooltip_text, wrap_hover_popover,
+    ActiveTheme, HoverPopoverController, Icon, IconName, Memoized, ProviderIcon, ProviderLogo,
+    Spinner, Theme, hover_popover_frame, popover_empty_state, popover_loading_row, tooltip_text,
+    wrap_hover_popover,
 };
 
 use crate::app_runtime::now_ms;
@@ -62,7 +63,6 @@ struct CachedPopoverProvider {
 }
 
 struct PopoverQuotaCache {
-    key: (u64, u64, ResolvedLocale),
     any_fetching: bool,
     entries: Vec<CachedPopoverProvider>,
 }
@@ -72,7 +72,7 @@ pub(super) struct SidebarQuotaButton {
     overlays: Entity<ShellOverlayState>,
     last_revisions: (u64, u64),
     last_tone: Option<QuotaHealthTone>,
-    popover_cache: Option<Rc<PopoverQuotaCache>>,
+    popover_cache: Memoized<(u64, u64, ResolvedLocale), Rc<PopoverQuotaCache>>,
     popover: HoverPopoverController,
     countdown_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -127,7 +127,7 @@ impl SidebarQuotaButton {
             overlays,
             last_revisions: initial_revs,
             last_tone: initial_tone,
-            popover_cache: None,
+            popover_cache: Memoized::new(),
             popover: HoverPopoverController::new(Duration::ZERO, HOVER_CLOSE_DELAY),
             countdown_task: None,
             _subscriptions: vec![store_sub, theme_sub, locale_sub],
@@ -168,69 +168,65 @@ impl SidebarQuotaButton {
         let quota = state.quota_store().read(cx);
         let key = (quota.revision(), quota.providers_revision(), locale);
 
-        if let Some(cached) = self.popover_cache.as_ref()
-            && cached.key == key
-        {
-            return Rc::clone(cached);
-        }
+        Rc::clone(self.popover_cache.get_or_insert_with(key, || {
+            let any_fetching = quota.is_refreshing_all(state.providers());
 
-        let any_fetching = quota.is_refreshing_all(state.providers());
+            let entries = signed_in_quota_entries(state.providers(), quota.quotas())
+                .into_iter()
+                .map(|(provider, snapshot)| {
+                    let logo = resolve_provider_logo(Some(provider.ty()), Some(&provider.icon));
+                    let plan_label = format_plan_label(snapshot.plan_type.as_deref());
+                    let extra_text = snapshot
+                        .extra_usage
+                        .as_ref()
+                        .and_then(|extra| format_extra_usage_compact(extra, cx));
+                    let stale_id = (snapshot.status == ProviderQuotaStatus::Error).then(|| {
+                        SharedString::from(format!("quota-popover-stale-{}", provider.id.as_str()))
+                    });
 
-        let entries = signed_in_quota_entries(state.providers(), quota.quotas())
-            .into_iter()
-            .map(|(provider, snapshot)| {
-                let logo = resolve_provider_logo(Some(provider.ty()), Some(&provider.icon));
-                let plan_label = format_plan_label(snapshot.plan_type.as_deref());
-                let extra_text = snapshot
-                    .extra_usage
-                    .as_ref()
-                    .and_then(|extra| format_extra_usage_compact(extra, cx));
-                let stale_id = (snapshot.status == ProviderQuotaStatus::Error).then(|| {
-                    SharedString::from(format!("quota-popover-stale-{}", provider.id.as_str()))
-                });
+                    let window_groups = group_quota_windows(&snapshot.windows)
+                        .into_iter()
+                        .map(|group| CachedPopoverWindowGroup {
+                            title: group.title.map(|t| SharedString::from(t.to_string())),
+                            windows: group
+                                .windows
+                                .into_iter()
+                                .map(|window| {
+                                    let left_pct = remaining_quota_percent(window.used_percent);
 
-                let window_groups = group_quota_windows(&snapshot.windows)
-                    .into_iter()
-                    .map(|group| CachedPopoverWindowGroup {
-                        title: group.title.map(|t| SharedString::from(t.to_string())),
-                        windows: group
-                            .windows
-                            .into_iter()
-                            .map(|window| {
-                                let left_pct = remaining_quota_percent(window.used_percent);
+                                    CachedPopoverWindow {
+                                        label: format_quota_window_label(window, cx),
+                                        value_text: tr!(
+                                            cx,
+                                            "quota.remaining_percent",
+                                            pct = left_pct
+                                        ),
+                                        used_percent: window.used_percent,
+                                        tone: quota_health_tone(window.used_percent),
+                                        resets_at_ms: window.resets_at_ms,
+                                    }
+                                })
+                                .collect(),
+                        })
+                        .collect();
 
-                                CachedPopoverWindow {
-                                    label: format_quota_window_label(window, cx),
-                                    value_text: tr!(cx, "quota.remaining_percent", pct = left_pct),
-                                    used_percent: window.used_percent,
-                                    tone: quota_health_tone(window.used_percent),
-                                    resets_at_ms: window.resets_at_ms,
-                                }
-                            })
-                            .collect(),
-                    })
-                    .collect();
+                    CachedPopoverProvider {
+                        provider_name: SharedString::from(provider.name.clone()),
+                        accent_color: provider.accent_color.clone(),
+                        logo,
+                        plan_label,
+                        stale_id,
+                        window_groups,
+                        extra_text,
+                    }
+                })
+                .collect();
 
-                CachedPopoverProvider {
-                    provider_name: SharedString::from(provider.name.clone()),
-                    accent_color: provider.accent_color.clone(),
-                    logo,
-                    plan_label,
-                    stale_id,
-                    window_groups,
-                    extra_text,
-                }
+            Rc::new(PopoverQuotaCache {
+                any_fetching,
+                entries,
             })
-            .collect();
-
-        let built = Rc::new(PopoverQuotaCache {
-            key,
-            any_fetching,
-            entries,
-        });
-        self.popover_cache = Some(Rc::clone(&built));
-
-        built
+        }))
     }
 
     fn render_popover_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -238,37 +234,29 @@ impl SidebarQuotaButton {
         let cache = self.ensure_popover_cache(cx);
         let current_ms = now_ms();
 
-        let mut header = div()
+        let header_left = div()
             .flex()
             .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .px(px(12.0))
-            .py(px(8.0))
-            .border_b_1()
-            .border_color(theme.border_subtle)
+            .gap(px(6.0))
+            .child(
+                Icon::new(IconName::Kanban)
+                    .size(px(13.0))
+                    .color(theme.fg_muted),
+            )
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        Icon::new(IconName::Kanban)
-                            .size(px(13.0))
-                            .color(theme.fg_muted),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.fg_primary)
-                            .child(tr!(cx, "quota.popover_title")),
-                    ),
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.fg_primary)
+                    .child(tr!(cx, "quota.popover_title")),
             );
 
-        if cache.any_fetching {
-            header = header.child(Spinner::new().size(px(12.0)).color(theme.fg_muted));
-        }
+        let header_right = cache.any_fetching.then(|| {
+            Spinner::new()
+                .size(px(12.0))
+                .color(theme.fg_muted)
+                .into_any_element()
+        });
 
         let mut body = div()
             .id("sidebar-quota-popover-body")
@@ -465,77 +453,34 @@ impl SidebarQuotaButton {
                 );
             }
         } else if cache.any_fetching {
-            body = body.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .py(px(6.0))
-                    .child(Spinner::new().size(px(13.0)).color(theme.fg_muted))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "quota.popover_loading")),
-                    ),
-            );
+            body = body.child(popover_loading_row(tr!(cx, "quota.popover_loading"), theme));
         } else {
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .py(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_primary)
-                            .child(tr!(cx, "quota.popover_empty_title")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "quota.popover_empty_desc")),
-                    ),
-            );
+            body = body.child(popover_empty_state(
+                tr!(cx, "quota.popover_empty_title"),
+                tr!(cx, "quota.popover_empty_desc"),
+                theme,
+            ));
         }
 
-        let hover_bg = theme.bg_control_hover;
-        let fg_primary = theme.fg_primary;
-
-        let footer = div()
-            .id("sidebar-quota-popover-footer")
-            .flex()
-            .items_center()
-            .justify_between()
-            .w_full()
-            .px(px(12.0))
-            .py(px(8.0))
-            .border_t_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_frame)
-            .text_size(px(11.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.fg_muted)
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover_bg).text_color(fg_primary))
-            .on_click(cx.listener(|this, _event, _window, cx| {
-                this.navigate_to_usage(cx);
-            }))
-            .child(tr!(cx, "quota.popover_footer_hint"))
-            .child(Icon::new(IconName::ChevronRight).size(px(13.0)));
-
-        hover_popover_card("sidebar-quota-popover", theme, px(POPOVER_WIDTH_PX))
-            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+        hover_popover_frame(
+            "sidebar-quota-popover",
+            px(POPOVER_WIDTH_PX),
+            header_left,
+            header_right,
+            body.into_any_element(),
+            Some((
+                "sidebar-quota-popover-footer",
+                tr!(cx, "quota.popover_footer_hint"),
+                Box::new(cx.listener(|this, _event, _window, cx| {
+                    this.navigate_to_usage(cx);
+                })),
+            )),
+            cx.listener(|this, hovered: &bool, _window, cx| {
                 this.popover
                     .on_popover_hover(*hovered, |v| &mut v.popover, cx);
-            }))
-            .child(header)
-            .child(body)
-            .child(footer)
-            .into_any_element()
+            }),
+            theme,
+        )
     }
 }
 

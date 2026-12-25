@@ -24,8 +24,8 @@ use nmd_protocol::chat_recap::{
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_ui::{
     ActiveTheme, Banner, Button, Card, Disableable, EmptyState, Icon, IconButton, IconName,
-    OVERLAY_PRIORITY_DIALOG, ProviderLogo, SegmentOption, SegmentedControl, Select, SelectAlign,
-    SelectOption, Spinner, Theme, UiSize, UiTone,
+    Memoized, OVERLAY_PRIORITY_DIALOG, ProviderLogo, SegmentOption, SegmentedControl, Select,
+    SelectAlign, SelectOption, Spinner, Theme, UiSize, UiTone,
 };
 
 use self::breakdowns::{
@@ -72,7 +72,7 @@ pub(crate) struct ChatRecapSettingsPanel {
     sessions_expanded: bool,
     snapshot: Option<ChatRecapSnapshot>,
     snapshot_seq: u64,
-    cached_derived: Option<(CachedRecapDerivedKey, CachedRecapDerived)>,
+    cached_derived: Memoized<CachedRecapDerivedKey, CachedRecapDerived>,
     loading: bool,
     error: Option<String>,
     request_seq: u64,
@@ -111,7 +111,7 @@ impl ChatRecapSettingsPanel {
             sessions_expanded: false,
             snapshot: None,
             snapshot_seq: 0,
-            cached_derived: None,
+            cached_derived: Memoized::new(),
             loading: false,
             error: None,
             request_seq: 0,
@@ -264,15 +264,14 @@ impl ChatRecapSettingsPanel {
             locale,
         };
 
-        let cache_hit = self
-            .cached_derived
-            .as_ref()
-            .is_some_and(|(cached_key, _)| *cached_key == key);
+        let granularity = self.granularity;
+        let anchor_date = self.anchor_date;
+        let snapshot = self.snapshot.as_ref();
 
-        if !cache_hit {
-            let period_title = format_period_title(self.granularity, self.anchor_date, locale);
+        self.cached_derived.get_or_insert_with(key, || {
+            let period_title = format_period_title(granularity, anchor_date, locale);
 
-            let (peak_bucket, top_harness_name, top_harness_share) = match self.snapshot.as_ref() {
+            let (peak_bucket, top_harness_name, top_harness_share) = match snapshot {
                 Some(snap) => {
                     let peak = snap.peak_bucket().cloned();
 
@@ -301,22 +300,13 @@ impl ChatRecapSettingsPanel {
                 None => (None, None, None),
             };
 
-            self.cached_derived = Some((
-                key,
-                CachedRecapDerived {
-                    period_title,
-                    peak_bucket,
-                    top_harness_name,
-                    top_harness_share,
-                },
-            ));
-        }
-
-        &self
-            .cached_derived
-            .as_ref()
-            .expect("derived cache just populated")
-            .1
+            CachedRecapDerived {
+                period_title,
+                peak_bucket,
+                top_harness_name,
+                top_harness_share,
+            }
+        })
     }
 
     fn copy_markdown_summary(&mut self, cx: &mut Context<Self>) {

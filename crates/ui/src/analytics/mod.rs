@@ -2,20 +2,24 @@
 //! stacked bar charts, intensity heatmaps, and proportional mix bars.
 
 pub use self::bar_chart::{StackedBarChartCard, StackedBarColumn};
+pub use self::breakdown::{ProviderShareCard, RankedBarRow, RankedBreakdownCard};
 pub use self::heatmap::{
     HeatmapCell, HeatmapIntensity, IntensityHeatmapCard, compute_heatmap_intensity,
     heatmap_intensity_colors,
 };
 pub use self::metric_card::MetricCard;
 pub use self::proportion_bar::{ProportionBarCard, ProportionLegendLayout, ProportionSegment};
+pub use self::table::{AnalyticsTableCard, TableColumn, mono_table_cell};
 pub use self::tooltip::{
     StructuredTooltipData, StructuredTooltipFooterRow, StructuredTooltipRow, StructuredTooltipView,
 };
 
 mod bar_chart;
+mod breakdown;
 mod heatmap;
 mod metric_card;
 mod proportion_bar;
+mod table;
 mod tooltip;
 
 use gpui::{
@@ -24,6 +28,45 @@ use gpui::{
 };
 
 use crate::theme::Theme;
+
+/// Key-checked single-slot cache for derived dashboard and popover view models.
+#[derive(Debug)]
+pub struct Memoized<K, V> {
+    slot: Option<(K, V)>,
+}
+
+impl<K, V> Default for Memoized<K, V> {
+    fn default() -> Self {
+        Self { slot: None }
+    }
+}
+
+impl<K, V> Memoized<K, V> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn value(&self) -> Option<&V> {
+        self.slot.as_ref().map(|(_, value)| value)
+    }
+
+    pub fn get_or_insert_with(&mut self, key: K, build: impl FnOnce() -> V) -> &V
+    where
+        K: PartialEq,
+    {
+        let hit = self
+            .slot
+            .as_ref()
+            .is_some_and(|(cached_key, _)| *cached_key == key);
+
+        if !hit {
+            let value = build();
+            self.slot = Some((key, value));
+        }
+
+        &self.slot.as_ref().expect("memoized slot populated above").1
+    }
+}
 
 /// Renders a standard analytics card header with title, subtitle, and optional right-side badge or control.
 pub fn analytics_card_header(
@@ -174,7 +217,30 @@ pub fn compute_stacked_bar_heights(
 mod tests {
     use gpui::hsla;
 
-    use super::{HeatmapIntensity, compute_heatmap_intensity, compute_stacked_bar_heights};
+    use super::{
+        HeatmapIntensity, Memoized, compute_heatmap_intensity, compute_stacked_bar_heights,
+    };
+
+    #[test]
+    fn memoized_recomputes_only_when_key_changes() {
+        let mut cache = Memoized::new();
+        let mut builds = 0usize;
+
+        let first = *cache.get_or_insert_with((1u64, "a"), || {
+            builds += 1;
+            42
+        });
+        let second = *cache.get_or_insert_with((1u64, "a"), || {
+            builds += 1;
+            99
+        });
+        let third = *cache.get_or_insert_with((2u64, "a"), || {
+            builds += 1;
+            7
+        });
+
+        assert_eq!((first, second, third, builds), (42, 42, 7, 2));
+    }
 
     #[test]
     fn compute_stacked_bar_heights_filters_zeros_and_clamps_overflow() {

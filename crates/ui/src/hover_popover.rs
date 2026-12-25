@@ -9,11 +9,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    Anchor, AnyElement, Bounds, Context, Div, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, Stateful, Styled, Task, anchored, canvas, deferred, div, point,
-    px,
+    Anchor, AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Pixels, Point, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Task, Window, anchored, canvas, deferred, div, point, px,
 };
 
+use crate::assets::IconName;
+use crate::icon::{Icon, Spinner};
 use crate::overlay_host::OVERLAY_PRIORITY_POPOVER;
 use crate::overlay_transition::{AnimatedPresence, OverlayMotion, overlay_surface_transition};
 use crate::popover_menu::{popover_motion_params, popover_surface_div};
@@ -323,4 +325,110 @@ pub fn wrap_hover_popover(trigger: impl IntoElement, popover: Option<AnyElement>
     }
 
     container
+}
+
+type PopoverClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// Optional clickable footer link `(id, label, on_click)` rendered at the bottom of a hover popover.
+pub type PopoverFooterLink = (&'static str, SharedString, PopoverClickHandler);
+
+/// Renders a standard bordered hover popover frame with header, scrollable body, and optional footer link.
+#[allow(clippy::too_many_arguments)]
+pub fn hover_popover_frame(
+    id: &'static str,
+    width: Pixels,
+    header_left: impl IntoElement,
+    header_right: Option<AnyElement>,
+    body: AnyElement,
+    footer: Option<PopoverFooterLink>,
+    on_hover: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    theme: &Theme,
+) -> AnyElement {
+    let mut header = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .px(px(12.0))
+        .py(px(8.0))
+        .border_b_1()
+        .border_color(theme.border_subtle)
+        .child(header_left);
+
+    if let Some(right) = header_right {
+        header = header.child(right);
+    }
+
+    let mut card = hover_popover_card(id, theme, width)
+        .on_hover(on_hover)
+        .child(header)
+        .child(body);
+
+    if let Some((footer_id, footer_label, on_click)) = footer {
+        let hover_bg = theme.bg_control_hover;
+        let fg_primary = theme.fg_primary;
+
+        card = card.child(
+            div()
+                .id(footer_id)
+                .flex()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .px(px(12.0))
+                .py(px(8.0))
+                .border_t_1()
+                .border_color(theme.border_subtle)
+                .bg(theme.bg_frame)
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg_muted)
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover_bg).text_color(fg_primary))
+                .on_click(move |event, window, cx| on_click(event, window, cx))
+                .child(footer_label)
+                .child(Icon::new(IconName::ChevronRight).size(px(13.0))),
+        );
+    }
+
+    card.into_any_element()
+}
+
+/// Renders a compact loading spinner row inside a hover popover body.
+pub fn popover_loading_row(label: impl Into<SharedString>, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .py(px(5.0))
+        .text_size(px(12.0))
+        .text_color(theme.fg_muted)
+        .child(Spinner::new().size(px(13.0)).color(theme.fg_muted))
+        .child(label.into())
+}
+
+/// Renders a compact empty/unavailable message block inside a hover popover body.
+pub fn popover_empty_state(
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    theme: &Theme,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .py(px(3.0))
+        .child(
+            div()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg_primary)
+                .child(title.into()),
+        )
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(theme.fg_muted)
+                .child(description.into()),
+        )
 }
