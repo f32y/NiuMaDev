@@ -43,11 +43,11 @@ async fn quick_search_dialog_renders_centered_filters_and_selects_match(cx: &mut
     init_test_app(cx);
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
-    let (store, overlays, quick_search) = view.read_with(visual_cx, |main_view, _| {
+    let (store, overlays, quick_search) = view.update(visual_cx, |main_view, cx| {
         (
             main_view.state().clone(),
             main_view.overlays().clone(),
-            main_view.quick_search().clone(),
+            main_view.quick_search(cx),
         )
     });
 
@@ -140,11 +140,11 @@ async fn quick_search_dialog_searches_transcript_content_filters_and_reopens_arc
     init_test_app(cx);
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
-    let (store, overlays, quick_search) = view.read_with(visual_cx, |main_view, _| {
+    let (store, overlays, quick_search) = view.update(visual_cx, |main_view, cx| {
         (
             main_view.state().clone(),
             main_view.overlays().clone(),
-            main_view.quick_search().clone(),
+            main_view.quick_search(cx),
         )
     });
 
@@ -1088,7 +1088,7 @@ async fn theme_contrast_non_active_workspace_provider_and_shortcut_recording_pau
     overlays.update(visual_cx, |o, cx| o.open_settings(cx));
 
     visual_cx.run_until_parked();
-    let settings_dialog = view.read_with(visual_cx, |v, _| v.settings_dialog().clone());
+    let settings_dialog = view.update(visual_cx, |v, cx| v.settings_dialog(cx));
     settings_dialog.update(visual_cx, |d, cx| {
         d.set_section_for_test(SettingsSection::Shortcuts, cx);
     });
@@ -1140,11 +1140,11 @@ async fn shortcut_recording_pauses_global_hotkeys_and_captures_existing_chords(
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
-    let (store, overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
+    let (store, overlays, settings_dialog) = view.update(visual_cx, |v, cx| {
         (
             v.state().clone(),
             v.overlays().clone(),
-            v.settings_dialog().clone(),
+            v.settings_dialog(cx),
         )
     });
 

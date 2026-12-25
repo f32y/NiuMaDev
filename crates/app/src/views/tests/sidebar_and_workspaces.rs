@@ -1306,13 +1306,13 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays, sidebar, settings_dialog, project_history) =
-        view.read_with(visual_cx, |v, _| {
+        view.update(visual_cx, |v, cx| {
             (
                 v.state().clone(),
                 v.overlays().clone(),
                 v.sidebar().clone(),
-                v.settings_dialog().clone(),
-                v.project_history().clone(),
+                v.settings_dialog(cx),
+                v.project_history(cx),
             )
         });
 

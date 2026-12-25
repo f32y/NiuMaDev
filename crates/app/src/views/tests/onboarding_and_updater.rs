@@ -1469,11 +1469,11 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
     init_test_app(cx);
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
-    let (store, overlays, onboarding) = view.read_with(visual_cx, |v, _| {
+    let (store, overlays, onboarding) = view.update(visual_cx, |v, cx| {
         (
             v.state().clone(),
             v.overlays().clone(),
-            v.onboarding_dialog().clone(),
+            v.onboarding_dialog(cx),
         )
     });
 
@@ -1745,11 +1745,11 @@ async fn onboarding_skip_marks_completed_and_composer_tracks_refreshing(cx: &mut
     init_test_app(cx);
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
-    let (store, overlays, onboarding) = view.read_with(visual_cx, |v, _| {
+    let (store, overlays, onboarding) = view.update(visual_cx, |v, cx| {
         (
             v.state().clone(),
             v.overlays().clone(),
-            v.onboarding_dialog().clone(),
+            v.onboarding_dialog(cx),
         )
     });
 

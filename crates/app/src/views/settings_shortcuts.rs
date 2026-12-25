@@ -770,7 +770,7 @@ mod tests {
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, cx) = mount_main_view(runtime, cx);
 
-        let dialog = view.read_with(cx, |v, _| v.settings_dialog().clone());
+        let dialog = view.update(cx, |v, cx| v.settings_dialog(cx));
         let panel = dialog.update(cx, |d, cx| d.shortcuts_panel_for_test(cx));
 
         let (rows_ptr, total_visible) = panel.update(cx, |p, cx| {
@@ -833,7 +833,7 @@ mod tests {
         let (view, cx) = mount_main_view(runtime, cx);
 
         let store = view.read_with(cx, |v, _| v.store.clone());
-        let dialog = view.read_with(cx, |v, _| v.settings_dialog().clone());
+        let dialog = view.update(cx, |v, cx| v.settings_dialog(cx));
 
         let (appearance, workspaces, providers, shortcuts, mcp, terminal, sessions) = dialog
             .update(cx, |d, cx| {

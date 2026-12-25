@@ -1,10 +1,10 @@
-//! Confirmation dialogs (13 destructive/workflow confirmation flows) and the interactive
-//! `RewindScope` modal rendered inside `ShellOverlayHostView`.
+//! Confirmation dialogs (14 destructive/workflow confirmation flows) and specialized
+//! workspace-removal and `RewindScope` modals rendered inside `ShellOverlayHostView`.
 
 use std::fmt::Display;
 
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
     OperatingSystem, ParentElement, SharedString, Styled, Window, div, px,
 };
 use nmd_base::id::{ChatId, WorkspaceId};
@@ -13,7 +13,7 @@ use nmd_protocol::chat::{RewindChatOutcome, RewindScope};
 use nmd_storage::provider::ProviderConfig;
 use nmd_ui::{
     ActiveTheme, Button, ChoiceCard, ConfirmDialog, ConfirmTone, Icon, IconName, ModalDialog,
-    OVERLAY_PRIORITY_CONFIRM, Selectable, ToastTone,
+    OVERLAY_PRIORITY_CONFIRM, Selectable, ToastTone, h_stack, v_stack,
 };
 
 use super::cache_expiry::{format_cache_minutes_label, format_elapsed_cache_duration};
@@ -23,57 +23,117 @@ use super::shell_overlays::{ConfirmTarget, ShellOverlayState};
 use crate::app_runtime::AppRuntime;
 use crate::app_state::{AppState, WorkspaceRemovalMode};
 
-impl ShellOverlayHostView {
-    #[allow(clippy::too_many_arguments)]
-    fn build_confirm_dialog(
-        &self,
+type ConfirmCallback = Box<dyn Fn(&mut Window, &mut App)>;
+
+struct ConfirmSpec {
+    id: &'static str,
+    title: SharedString,
+    message: SharedString,
+    confirm_label: SharedString,
+    tone: ConfirmTone,
+    detail: Option<SharedString>,
+    checkbox_label: Option<SharedString>,
+    use_focus: bool,
+    on_confirm: ConfirmCallback,
+    on_cancel: Option<ConfirmCallback>,
+}
+
+impl ConfirmSpec {
+    fn new(
         id: &'static str,
         title: SharedString,
         message: SharedString,
         confirm_label: SharedString,
         tone: ConfirmTone,
-        is_open: bool,
-        show_dont_ask_again: bool,
-        detail: Option<SharedString>,
-        focus_handle: Option<FocusHandle>,
         on_confirm: impl Fn(&mut Window, &mut App) + 'static,
-        cx: &Context<Self>,
-    ) -> ConfirmDialog {
-        let overlays_cancel = self.overlays.clone();
+    ) -> Self {
+        Self {
+            id,
+            title,
+            message,
+            confirm_label,
+            tone,
+            detail: None,
+            checkbox_label: None,
+            use_focus: true,
+            on_confirm: Box::new(on_confirm),
+            on_cancel: None,
+        }
+    }
 
-        let mut confirm = ConfirmDialog::new(id, title, message)
+    fn detail(mut self, detail: Option<SharedString>) -> Self {
+        self.detail = detail;
+        self
+    }
+
+    fn checkbox(mut self, label: SharedString) -> Self {
+        self.checkbox_label = Some(label);
+        self
+    }
+
+    fn dont_ask_again(self, enabled: bool, cx: &App) -> Self {
+        if enabled {
+            self.checkbox(tr!(cx, "confirm.dont_ask_again"))
+        } else {
+            self
+        }
+    }
+
+    fn without_focus(mut self) -> Self {
+        self.use_focus = false;
+        self
+    }
+
+    fn on_cancel(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_cancel = Some(Box::new(handler));
+        self
+    }
+}
+
+impl ShellOverlayHostView {
+    fn render_confirm_spec(
+        &self,
+        spec: ConfirmSpec,
+        is_open: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let overlays_cancel = self.overlays.clone();
+        let on_confirm = spec.on_confirm;
+
+        let mut confirm = ConfirmDialog::new(spec.id, spec.title, spec.message)
             .open(is_open)
-            .confirm_label(confirm_label)
+            .confirm_label(spec.confirm_label)
             .cancel_label(tr!(cx, "common.cancel"))
-            .tone(tone)
-            .on_confirm(on_confirm)
-            .on_cancel(move |_window, cx| {
+            .tone(spec.tone)
+            .on_confirm(move |window, cx| on_confirm(window, cx));
+
+        if let Some(on_cancel) = spec.on_cancel {
+            confirm = confirm.on_cancel(move |window, cx| on_cancel(window, cx));
+        } else {
+            confirm = confirm.on_cancel(move |_window, cx| {
                 overlays_cancel.update(cx, |overlays, cx| overlays.dismiss_confirm(cx));
             });
-
-        if let Some(handle) = focus_handle {
-            confirm = confirm.focus_handle(handle);
         }
-        if let Some(detail) = detail {
+
+        if spec.use_focus {
+            confirm = confirm.focus_handle(self.confirm_focus_handle.clone());
+        }
+        if let Some(detail) = spec.detail {
             confirm = confirm.detail(detail);
         }
 
-        if show_dont_ask_again {
-            let dont_ask_again = self.overlays.read(cx).confirm_dont_ask_again();
+        if let Some(label) = spec.checkbox_label {
+            let checked = self.overlays.read(cx).confirm_dont_ask_again();
             let overlays_check = self.overlays.clone();
 
-            confirm = confirm.checkbox(
-                tr!(cx, "confirm.dont_ask_again"),
-                dont_ask_again,
-                move |&checked, _window, cx| {
-                    overlays_check.update(cx, |overlays, cx| {
-                        overlays.set_confirm_dont_ask_again(checked, cx);
-                    });
-                },
-            );
+            confirm = confirm.checkbox(label, checked, move |&next, _window, cx| {
+                overlays_check.update(cx, |overlays, cx| {
+                    overlays.set_confirm_dont_ask_again(next, cx);
+                });
+            });
         }
 
-        confirm
+        confirm.into_any_element()
     }
 
     pub(super) fn render_confirm_overlay(
@@ -81,76 +141,48 @@ impl ShellOverlayHostView {
         target: ConfirmTarget,
         is_open: bool,
         cx: &Context<Self>,
-    ) -> gpui::AnyElement {
-        let focus = Some(self.confirm_focus_handle.clone());
+    ) -> AnyElement {
         let store = self.store.clone();
         let overlays = self.overlays.clone();
 
-        match target {
-            ConfirmTarget::DeleteChat { chat_id, title } => self
-                .build_confirm_dialog(
-                    "confirm-delete-chat",
-                    tr!(cx, "confirm.delete_chat_title"),
-                    tr!(cx, "confirm.delete_chat_message", title = title),
-                    tr!(cx, "common.delete"),
-                    ConfirmTone::Danger,
+        let spec = match target {
+            ConfirmTarget::DeleteWorkspace { workspace_id, name } => {
+                return render_delete_workspace_modal(
                     is_open,
-                    false,
-                    None,
-                    focus,
-                    move |_window, cx| {
-                        let res = store.update(cx, |s, cx| s.delete_chat(&chat_id, cx));
-                        finish_confirm_result(&overlays, res, None, "Delete failed", cx);
-                    },
+                    workspace_id,
+                    name,
+                    Some(self.confirm_focus_handle.clone()),
+                    store,
+                    overlays,
                     cx,
                 )
-                .into_any_element(),
-            ConfirmTarget::DeleteWorkspace { workspace_id, name } => render_delete_workspace_modal(
-                is_open,
-                workspace_id,
-                name,
-                focus,
-                store,
-                overlays,
-                cx,
-            )
-            .into_any_element(),
-            ConfirmTarget::DeleteBot { bot_id, name } => {
-                let remove_home = self.overlays.read(cx).confirm_dont_ask_again();
-                let overlays_cancel = self.overlays.clone();
-                let overlays_check = self.overlays.clone();
-                let overlays_confirm = overlays.clone();
-                let store_confirm = store.clone();
-
-                let mut confirm = ConfirmDialog::new(
-                    "confirm-delete-bot",
-                    tr!(cx, "bot.delete_title"),
-                    tr!(cx, "bot.delete_message", name = name),
-                )
-                .open(is_open)
-                .confirm_label(tr!(cx, "bot.delete_confirm"))
-                .cancel_label(tr!(cx, "common.cancel"))
-                .tone(ConfirmTone::Danger)
-                .checkbox(
-                    tr!(cx, "bot.delete_remove_home_checkbox"),
-                    remove_home,
-                    move |&checked, _window, cx| {
-                        overlays_check.update(cx, |overlays, cx| {
-                            overlays.set_confirm_dont_ask_again(checked, cx);
-                        });
-                    },
-                )
-                .on_cancel(move |_window, cx| {
-                    overlays_cancel.update(cx, |overlays, cx| overlays.dismiss_confirm(cx));
-                })
-                .on_confirm(move |_window, cx| {
-                    let remove_home_dir = overlays_confirm.read(cx).confirm_dont_ask_again();
-                    let runtime = store_confirm.read(cx).runtime().clone();
+                .into_any_element();
+            }
+            ConfirmTarget::DeleteChat { chat_id, title } => ConfirmSpec::new(
+                "confirm-delete-chat",
+                tr!(cx, "confirm.delete_chat_title"),
+                tr!(cx, "confirm.delete_chat_message", title = title),
+                tr!(cx, "common.delete"),
+                ConfirmTone::Danger,
+                move |_window, cx| {
+                    let res = store.update(cx, |s, cx| s.delete_chat(&chat_id, cx));
+                    finish_confirm_result(&overlays, res, None, "Delete failed", cx);
+                },
+            ),
+            ConfirmTarget::DeleteBot { bot_id, name } => ConfirmSpec::new(
+                "confirm-delete-bot",
+                tr!(cx, "bot.delete_title"),
+                tr!(cx, "bot.delete_message", name = name),
+                tr!(cx, "bot.delete_confirm"),
+                ConfirmTone::Danger,
+                move |_window, cx| {
+                    let remove_home_dir = overlays.read(cx).confirm_dont_ask_again();
+                    let runtime = store.read(cx).runtime().clone();
                     let target_bot_id = bot_id.clone();
                     let delete_fut = runtime.delete_bot(target_bot_id.clone(), remove_home_dir, cx);
-                    let store_weak = store_confirm.downgrade();
-                    let overlays_weak = overlays_confirm.downgrade();
-                    overlays_confirm.update(cx, |o, cx| o.dismiss_confirm(cx));
+                    let store_weak = store.downgrade();
+                    let overlays_weak = overlays.downgrade();
+                    overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
 
                     cx.spawn(async move |cx| match delete_fut.await {
                         Ok(deleted_chat_ids) => {
@@ -183,195 +215,142 @@ impl ShellOverlayHostView {
                         }
                     })
                     .detach();
-                });
-
-                if let Some(handle) = focus {
-                    confirm = confirm.focus_handle(handle);
-                }
-
-                confirm.into_any_element()
-            }
-            ConfirmTarget::HibernateChat { chat_id, title } => self
-                .build_confirm_dialog(
-                    "confirm-hibernate-chat",
-                    tr!(cx, "confirm.hibernate_chat_title"),
-                    tr!(cx, "confirm.hibernate_chat_message", title = title),
-                    tr!(cx, "confirm.hibernate_confirm"),
-                    ConfirmTone::Warning,
-                    is_open,
-                    false,
-                    None,
-                    focus,
-                    move |_window, cx| {
-                        store.update(cx, |s, cx| s.hibernate_chat(&chat_id, cx));
-                        overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
-                    },
-                    cx,
-                )
-                .into_any_element(),
-            ConfirmTarget::ArchiveChat { chat_id, title } => self
-                .build_confirm_dialog(
-                    "confirm-archive-chat",
-                    tr!(cx, "confirm.archive_chat_title"),
-                    tr!(cx, "confirm.archive_chat_message", title = title),
-                    tr!(cx, "confirm.archive_confirm"),
-                    ConfirmTone::Warning,
-                    is_open,
-                    false,
-                    None,
-                    focus,
-                    move |_window, cx| {
-                        let res = store.update(cx, |s, cx| s.archive_chat(&chat_id, cx));
-                        let ok = tr!(cx, "chat.archived_toast");
-                        finish_confirm_result(&overlays, res, Some(ok), "Archive failed", cx);
-                    },
-                    cx,
-                )
-                .into_any_element(),
+                },
+            )
+            .checkbox(tr!(cx, "bot.delete_remove_home_checkbox")),
+            ConfirmTarget::HibernateChat { chat_id, title } => ConfirmSpec::new(
+                "confirm-hibernate-chat",
+                tr!(cx, "confirm.hibernate_chat_title"),
+                tr!(cx, "confirm.hibernate_chat_message", title = title),
+                tr!(cx, "confirm.hibernate_confirm"),
+                ConfirmTone::Warning,
+                move |_window, cx| {
+                    store.update(cx, |s, cx| s.hibernate_chat(&chat_id, cx));
+                    overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
+                },
+            ),
+            ConfirmTarget::ArchiveChat { chat_id, title } => ConfirmSpec::new(
+                "confirm-archive-chat",
+                tr!(cx, "confirm.archive_chat_title"),
+                tr!(cx, "confirm.archive_chat_message", title = title),
+                tr!(cx, "confirm.archive_confirm"),
+                ConfirmTone::Warning,
+                move |_window, cx| {
+                    let res = store.update(cx, |s, cx| s.archive_chat(&chat_id, cx));
+                    let ok = tr!(cx, "chat.archived_toast");
+                    finish_confirm_result(&overlays, res, Some(ok), "Archive failed", cx);
+                },
+            ),
             ConfirmTarget::CloseChat {
                 chat_id,
                 title,
                 is_busy,
-            } => {
-                let message = if is_busy {
+            } => ConfirmSpec::new(
+                "confirm-close-chat",
+                tr!(cx, "confirm.close_chat_title"),
+                if is_busy {
                     tr!(cx, "confirm.close_chat_busy_message", title = title)
                 } else {
                     tr!(cx, "confirm.close_chat_message", title = title)
-                };
-
-                let tone = if is_busy {
+                },
+                tr!(cx, "confirm.close_tab_confirm"),
+                if is_busy {
                     ConfirmTone::Warning
                 } else {
                     ConfirmTone::Neutral
-                };
+                },
+                move |_window, cx| {
+                    let skip = !is_busy && overlays.read(cx).confirm_dont_ask_again();
 
-                self.build_confirm_dialog(
-                    "confirm-close-chat",
-                    tr!(cx, "confirm.close_chat_title"),
-                    message,
-                    tr!(cx, "confirm.close_tab_confirm"),
-                    tone,
-                    is_open,
-                    !is_busy,
-                    None,
-                    focus,
-                    move |_window, cx| {
-                        let skip = !is_busy && overlays.read(cx).confirm_dont_ask_again();
-
-                        let res = store.update(cx, |s, cx| {
-                            if skip {
-                                s.update_prefs(|p| p.confirm_before_close_tab = Some(false), cx);
-                            }
-                            s.close_chat_tab(&chat_id, cx)
-                        });
-                        finish_confirm_result(&overlays, res, None, "Close failed", cx);
-                    },
-                    cx,
-                )
-                .into_any_element()
-            }
+                    let res = store.update(cx, |s, cx| {
+                        if skip {
+                            s.update_prefs(|p| p.confirm_before_close_tab = Some(false), cx);
+                        }
+                        s.close_chat_tab(&chat_id, cx)
+                    });
+                    finish_confirm_result(&overlays, res, None, "Close failed", cx);
+                },
+            )
+            .dont_ask_again(!is_busy, cx),
             ConfirmTarget::CloseTerminal {
                 terminal_id,
                 title,
                 is_busy,
-            } => {
-                let message = if is_busy {
+            } => ConfirmSpec::new(
+                "confirm-close-terminal",
+                tr!(cx, "confirm.close_terminal_title"),
+                if is_busy {
                     tr!(cx, "confirm.close_terminal_busy_message", title = title)
                 } else {
                     tr!(cx, "confirm.close_terminal_message", title = title)
-                };
-
-                let tone = if is_busy {
+                },
+                tr!(cx, "confirm.close_tab_confirm"),
+                if is_busy {
                     ConfirmTone::Danger
                 } else {
                     ConfirmTone::Neutral
-                };
+                },
+                move |_window, cx| {
+                    let skip = !is_busy && overlays.read(cx).confirm_dont_ask_again();
 
-                self.build_confirm_dialog(
-                    "confirm-close-terminal",
-                    tr!(cx, "confirm.close_terminal_title"),
-                    message,
-                    tr!(cx, "confirm.close_tab_confirm"),
-                    tone,
-                    is_open,
-                    !is_busy,
-                    None,
-                    focus,
-                    move |_window, cx| {
-                        let skip = !is_busy && overlays.read(cx).confirm_dont_ask_again();
-
-                        let res = store.update(cx, |s, cx| {
-                            if skip {
-                                s.update_prefs(|p| p.confirm_before_close_tab = Some(false), cx);
-                            }
-                            s.close_terminal_tab(&terminal_id, cx)
-                        });
-                        finish_confirm_result(&overlays, res, None, "Close failed", cx);
-                    },
-                    cx,
-                )
-                .into_any_element()
-            }
-            ConfirmTarget::HibernateTerminal { terminal_id, title } => self
-                .build_confirm_dialog(
-                    "confirm-hibernate-terminal",
-                    tr!(cx, "confirm.hibernate_terminal_title"),
-                    tr!(cx, "confirm.hibernate_terminal_message", title = title),
-                    tr!(cx, "confirm.hibernate_confirm"),
-                    ConfirmTone::Warning,
-                    is_open,
-                    false,
-                    None,
-                    focus,
-                    move |_window, cx| {
-                        store.update(cx, |s, cx| s.hibernate_terminal(&terminal_id, cx));
-                        overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
-                    },
-                    cx,
-                )
-                .into_any_element(),
+                    let res = store.update(cx, |s, cx| {
+                        if skip {
+                            s.update_prefs(|p| p.confirm_before_close_tab = Some(false), cx);
+                        }
+                        s.close_terminal_tab(&terminal_id, cx)
+                    });
+                    finish_confirm_result(&overlays, res, None, "Close failed", cx);
+                },
+            )
+            .dont_ask_again(!is_busy, cx),
+            ConfirmTarget::HibernateTerminal { terminal_id, title } => ConfirmSpec::new(
+                "confirm-hibernate-terminal",
+                tr!(cx, "confirm.hibernate_terminal_title"),
+                tr!(cx, "confirm.hibernate_terminal_message", title = title),
+                tr!(cx, "confirm.hibernate_confirm"),
+                ConfirmTone::Warning,
+                move |_window, cx| {
+                    store.update(cx, |s, cx| s.hibernate_terminal(&terminal_id, cx));
+                    overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
+                },
+            ),
             ConfirmTarget::HibernateWorkspaceChats {
                 workspace_id,
                 name,
                 busy_count,
-            } => self
-                .build_confirm_dialog(
-                    "confirm-hibernate-workspace-chats",
-                    tr!(cx, "confirm.hibernate_all_title", name = name),
-                    tr!(cx, "confirm.hibernate_all_busy_message", count = busy_count),
-                    tr!(cx, "confirm.hibernate_confirm"),
-                    ConfirmTone::Warning,
-                    is_open,
-                    false,
-                    None,
-                    focus,
-                    move |_window, cx| {
-                        let count = store
-                            .update(cx, |s, cx| s.hibernate_workspace_chats(&workspace_id, cx));
+            } => ConfirmSpec::new(
+                "confirm-hibernate-workspace-chats",
+                tr!(cx, "confirm.hibernate_all_title", name = name),
+                tr!(cx, "confirm.hibernate_all_busy_message", count = busy_count),
+                tr!(cx, "confirm.hibernate_confirm"),
+                ConfirmTone::Warning,
+                move |_window, cx| {
+                    let count =
+                        store.update(cx, |s, cx| s.hibernate_workspace_chats(&workspace_id, cx));
 
-                        overlays.update(cx, |o, cx| {
-                            o.dismiss_confirm(cx);
+                    overlays.update(cx, |o, cx| {
+                        o.dismiss_confirm(cx);
 
-                            if count > 0 {
-                                o.push_toast(
-                                    ToastTone::Success,
-                                    tr!(cx, "workspace.hibernated_all_toast", count = count),
-                                    None,
-                                    cx,
-                                );
-                            }
-                        });
-                    },
-                    cx,
-                )
-                .into_any_element(),
+                        if count > 0 {
+                            o.push_toast(
+                                ToastTone::Success,
+                                tr!(cx, "workspace.hibernated_all_toast", count = count),
+                                None,
+                                cx,
+                            );
+                        }
+                    });
+                },
+            ),
             ConfirmTarget::CloseWorkspaceTabs {
                 workspace_id,
                 name,
                 tab_count,
                 busy_count,
-            } => {
-                let message = if busy_count > 0 {
+            } => ConfirmSpec::new(
+                "confirm-close-workspace-tabs",
+                tr!(cx, "confirm.close_all_title", name = name),
+                if busy_count > 0 {
                     tr!(
                         cx,
                         "confirm.close_all_busy_message",
@@ -380,45 +359,32 @@ impl ShellOverlayHostView {
                     )
                 } else {
                     tr!(cx, "confirm.close_all_message", count = tab_count)
-                };
-
-                let tone = if busy_count > 0 {
+                },
+                tr!(cx, "confirm.close_all_confirm"),
+                if busy_count > 0 {
                     ConfirmTone::Warning
                 } else {
                     ConfirmTone::Neutral
-                };
+                },
+                move |_window, cx| {
+                    let skip = busy_count == 0 && overlays.read(cx).confirm_dont_ask_again();
 
-                self.build_confirm_dialog(
-                    "confirm-close-workspace-tabs",
-                    tr!(cx, "confirm.close_all_title", name = name),
-                    message,
-                    tr!(cx, "confirm.close_all_confirm"),
-                    tone,
-                    is_open,
-                    busy_count == 0,
-                    None,
-                    focus,
-                    move |_window, cx| {
-                        let skip = busy_count == 0 && overlays.read(cx).confirm_dont_ask_again();
+                    let res = store.update(cx, |s, cx| {
+                        if skip {
+                            s.update_prefs(|p| p.confirm_before_close_tab = Some(false), cx);
+                        }
+                        s.close_workspace_tabs(&workspace_id, cx)
+                    });
 
-                        let res = store.update(cx, |s, cx| {
-                            if skip {
-                                s.update_prefs(|p| p.confirm_before_close_tab = Some(false), cx);
-                            }
-                            s.close_workspace_tabs(&workspace_id, cx)
-                        });
-
-                        let ok = res
-                            .as_ref()
-                            .ok()
-                            .filter(|&&count| count > 0)
-                            .map(|&count| tr!(cx, "workspace.closed_all_toast", count = count));
-                        finish_confirm_result(&overlays, res, ok, "Close failed", cx);
-                    },
-                    cx,
-                )
-                .into_any_element()
-            }
+                    let ok = res
+                        .as_ref()
+                        .ok()
+                        .filter(|&&count| count > 0)
+                        .map(|&count| tr!(cx, "workspace.closed_all_toast", count = count));
+                    finish_confirm_result(&overlays, res, ok, "Close failed", cx);
+                },
+            )
+            .dont_ask_again(busy_count == 0, cx),
             ConfirmTarget::CloseWindow {
                 busy_count,
                 quit_app,
@@ -448,23 +414,17 @@ impl ShellOverlayHostView {
                     ),
                 };
 
-                let tone = if busy_count > 0 {
-                    ConfirmTone::Warning
-                } else {
-                    ConfirmTone::Neutral
-                };
-
-                self.build_confirm_dialog(
+                ConfirmSpec::new(
                     "confirm-close-window",
                     title,
                     message,
                     confirm_label,
-                    tone,
-                    is_open,
-                    busy_count == 0,
-                    None,
-                    focus,
-                    move |window, cx| {
+                    if busy_count > 0 {
+                        ConfirmTone::Warning
+                    } else {
+                        ConfirmTone::Neutral
+                    },
+                    move |_window, cx| {
                         if busy_count == 0 && overlays.read(cx).confirm_dont_ask_again() {
                             store.update(cx, |s, cx| {
                                 s.update_prefs(|p| p.confirm_before_close_window = Some(false), cx);
@@ -473,13 +433,11 @@ impl ShellOverlayHostView {
 
                         overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
                         this_close.update(cx, |this, cx| {
-                            let _ = window;
                             this.emit_confirmed_window_close(quit_app, cx);
                         });
                     },
-                    cx,
                 )
-                .into_any_element()
+                .dont_ask_again(busy_count == 0, cx)
             }
             ConfirmTarget::ForkTurn {
                 chat_id,
@@ -489,22 +447,16 @@ impl ShellOverlayHostView {
             } => {
                 let workspace_focus = self.workspace_view.clone();
 
-                let message = if is_latest_turn {
-                    tr!(cx, "confirm.fork_turn_latest_message", turn = turn)
-                } else {
-                    tr!(cx, "confirm.fork_turn_truncated_message", turn = turn)
-                };
-
-                self.build_confirm_dialog(
+                ConfirmSpec::new(
                     "confirm-fork-turn",
                     tr!(cx, "confirm.fork_turn_title", turn = turn),
-                    message,
+                    if is_latest_turn {
+                        tr!(cx, "confirm.fork_turn_latest_message", turn = turn)
+                    } else {
+                        tr!(cx, "confirm.fork_turn_truncated_message", turn = turn)
+                    },
                     tr!(cx, "confirm.fork_confirm"),
                     ConfirmTone::Neutral,
-                    is_open,
-                    false,
-                    preview,
-                    focus,
                     move |window, cx| {
                         let task = store
                             .update(cx, |s, cx| s.fork_chat_from_turn(&chat_id, Some(turn), cx));
@@ -537,9 +489,8 @@ impl ShellOverlayHostView {
                         })
                         .detach();
                     },
-                    cx,
                 )
-                .into_any_element()
+                .detail(preview)
             }
             ConfirmTarget::RewindTurn {
                 chat_id,
@@ -614,7 +565,7 @@ impl ShellOverlayHostView {
                 };
 
                 if capabilities.conversation && capabilities.files {
-                    render_rewind_scope_modal(
+                    return render_rewind_scope_modal(
                         is_open,
                         turn,
                         preview,
@@ -624,31 +575,26 @@ impl ShellOverlayHostView {
                         overlays_cancel,
                         cx,
                     )
-                    .into_any_element()
-                } else {
-                    let scope = capabilities
-                        .default_scope()
-                        .unwrap_or(RewindScope::ConversationOnly);
-
-                    self.build_confirm_dialog(
-                        "confirm-rewind-turn",
-                        tr!(cx, "confirm.rewind_turn_title", turn = turn),
-                        tr!(
-                            cx,
-                            "confirm.rewind_turn_conversation_only_message",
-                            turn = turn
-                        ),
-                        tr!(cx, "confirm.rewind_confirm"),
-                        ConfirmTone::Danger,
-                        is_open,
-                        false,
-                        preview,
-                        focus,
-                        move |window, cx| run_rewind(scope, window, cx),
-                        cx,
-                    )
-                    .into_any_element()
+                    .into_any_element();
                 }
+
+                let scope = capabilities
+                    .default_scope()
+                    .unwrap_or(RewindScope::ConversationOnly);
+
+                ConfirmSpec::new(
+                    "confirm-rewind-turn",
+                    tr!(cx, "confirm.rewind_turn_title", turn = turn),
+                    tr!(
+                        cx,
+                        "confirm.rewind_turn_conversation_only_message",
+                        turn = turn
+                    ),
+                    tr!(cx, "confirm.rewind_confirm"),
+                    ConfirmTone::Danger,
+                    move |window, cx| run_rewind(scope, window, cx),
+                )
+                .detail(preview)
             }
             ConfirmTarget::CacheExpiredSend {
                 chat_id,
@@ -665,21 +611,12 @@ impl ShellOverlayHostView {
                 let elapsed = format_elapsed_cache_duration(elapsed_ms, cx);
                 let ttl = format_cache_minutes_label(ttl_minutes, cx);
 
-                self.build_confirm_dialog(
+                ConfirmSpec::new(
                     "confirm-cache-expired-send",
                     tr!(cx, "composer.cache_expired_confirm_title"),
                     tr!(cx, "composer.cache_expired_confirm_message"),
                     tr!(cx, "composer.cache_expired_confirm_send"),
                     ConfirmTone::Warning,
-                    is_open,
-                    false,
-                    Some(tr!(
-                        cx,
-                        "composer.cache_expired_confirm_detail",
-                        elapsed = elapsed,
-                        ttl = ttl
-                    )),
-                    None,
                     move |window, cx| {
                         overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
 
@@ -695,16 +632,23 @@ impl ShellOverlayHostView {
                             );
                         });
                     },
-                    cx,
                 )
+                .detail(Some(tr!(
+                    cx,
+                    "composer.cache_expired_confirm_detail",
+                    elapsed = elapsed,
+                    ttl = ttl
+                )))
+                .without_focus()
                 .on_cancel(move |window, cx| {
                     overlays_cancel.update(cx, |o, cx| o.dismiss_confirm(cx));
                     let handle = workspace_cancel.read(cx).composer_focus_handle(cx);
                     window.focus(&handle, cx);
                 })
-                .into_any_element()
             }
-        }
+        };
+
+        self.render_confirm_spec(spec, is_open, cx)
     }
 }
 
@@ -798,49 +742,41 @@ fn render_delete_workspace_modal(
     let overlays_with_data = overlays.clone();
     let ws_with_data = workspace_id.clone();
 
-    let delete_with_data_btn = Button::new(
-        ("confirm-delete-workspace", 11usize),
-        tr!(cx, "confirm.delete_workspace_with_data"),
-    )
-    .danger()
-    .on_click(move |_event, _window, cx| {
-        let res = store_with_data.update(cx, |s, cx| {
-            s.remove_workspace(&ws_with_data, WorkspaceRemovalMode::DeleteWithData, cx)
-        });
-        finish_confirm_result(&overlays_with_data, res, None, "Remove failed", cx);
-    });
+    let delete_with_data_slot = div()
+        .debug_selector(|| "confirm-ok:confirm-delete-workspace".to_string())
+        .child(
+            Button::new(
+                ("confirm-delete-workspace", 11usize),
+                tr!(cx, "confirm.delete_workspace_with_data"),
+            )
+            .danger()
+            .on_click(move |_event, _window, cx| {
+                let res = store_with_data.update(cx, |s, cx| {
+                    s.remove_workspace(&ws_with_data, WorkspaceRemovalMode::DeleteWithData, cx)
+                });
+                finish_confirm_result(&overlays_with_data, res, None, "Remove failed", cx);
+            }),
+        );
 
     let overlays_keep_data = overlays.clone();
 
-    let delete_only_btn = Button::new(
-        ("confirm-delete-workspace", 12usize),
-        tr!(cx, "confirm.delete_workspace_only"),
-    )
-    .warning()
-    .on_click(move |_event, _window, cx| {
-        let res = store.update(cx, |s, cx| {
-            s.remove_workspace(&workspace_id, WorkspaceRemovalMode::RemoveOnly, cx)
-        });
-        finish_confirm_result(&overlays_keep_data, res, None, "Remove failed", cx);
-    });
-
-    let overlays_cancel = overlays.clone();
-
-    let cancel_btn = Button::new(
-        ("confirm-delete-workspace", 10usize),
-        tr!(cx, "common.cancel"),
-    )
-    .secondary()
-    .on_click(move |_event, _window, cx| {
-        overlays_cancel.update(cx, |o, cx| o.dismiss_confirm(cx));
-    });
-
-    let delete_with_data_slot = div()
-        .debug_selector(|| "confirm-ok:confirm-delete-workspace".to_string())
-        .child(delete_with_data_btn);
     let delete_only_slot = div()
         .debug_selector(|| "confirm-keep-data:confirm-delete-workspace".to_string())
-        .child(delete_only_btn);
+        .child(
+            Button::new(
+                ("confirm-delete-workspace", 12usize),
+                tr!(cx, "confirm.delete_workspace_only"),
+            )
+            .warning()
+            .on_click(move |_event, _window, cx| {
+                let res = store.update(cx, |s, cx| {
+                    s.remove_workspace(&workspace_id, WorkspaceRemovalMode::RemoveOnly, cx)
+                });
+                finish_confirm_result(&overlays_keep_data, res, None, "Remove failed", cx);
+            }),
+        );
+
+    let overlays_cancel = overlays.clone();
 
     let cancel_slot = div()
         .debug_selector(|| "confirm-cancel:confirm-delete-workspace".to_string())
@@ -848,21 +784,24 @@ fn render_delete_workspace_modal(
         .p(px(1.5))
         .border_1()
         .border_color(theme.accent_border)
-        .child(cancel_btn);
+        .child(
+            Button::new(
+                ("confirm-delete-workspace", 10usize),
+                tr!(cx, "common.cancel"),
+            )
+            .secondary()
+            .on_click(move |_event, _window, cx| {
+                overlays_cancel.update(cx, |o, cx| o.dismiss_confirm(cx));
+            }),
+        );
 
     let footer = if is_windows {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
+        h_stack(8.0)
             .child(delete_with_data_slot)
             .child(delete_only_slot)
             .child(cancel_slot)
     } else {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
+        h_stack(8.0)
             .child(cancel_slot)
             .child(delete_only_slot)
             .child(delete_with_data_slot)
@@ -929,7 +868,7 @@ fn render_rewind_scope_modal(
     let theme = cx.theme();
     let overlays_close = overlays_cancel.clone();
 
-    let mut body = div().flex().flex_col().gap(px(10.0)).child(
+    let mut body = v_stack(10.0).child(
         div()
             .text_size(px(13.0))
             .line_height(px(19.0))
@@ -979,10 +918,9 @@ fn render_rewind_scope_modal(
         ),
     ];
 
-    let mut scope_list = div().flex().flex_col().gap(px(6.0));
+    let mut scope_list = v_stack(6.0);
 
     for (scope, slug, title, desc) in options {
-        let active = selected_scope == scope;
         let overlays_click = overlays_scope.clone();
 
         scope_list = scope_list.child(
@@ -991,7 +929,7 @@ fn render_rewind_scope_modal(
                 title,
             )
             .description(desc)
-            .selected(active)
+            .selected(selected_scope == scope)
             .debug_selector(move || format!("rewind-scope:{slug}"))
             .on_click(move |_event, _window, cx| {
                 overlays_click.update(cx, |overlays, cx| {
@@ -1052,10 +990,7 @@ fn render_rewind_scope_modal(
         .title(tr!(cx, "confirm.rewind_turn_title", turn = turn))
         .body(body)
         .footer(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
+            h_stack(8.0)
                 .child(
                     div()
                         .debug_selector(|| "confirm-cancel:confirm-rewind-turn".to_string())

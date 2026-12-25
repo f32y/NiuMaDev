@@ -154,6 +154,7 @@ impl QuickSearchDialog {
     }
 
     pub fn reset_and_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.was_open = true;
         self.state.clear_query();
         self.scroll_handle.scroll_to_item(0);
         reset_and_focus_search_input(&self.search_input, window, cx);

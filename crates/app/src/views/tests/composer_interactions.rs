@@ -215,7 +215,7 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
 
     // Clicking the draft thumbnail must open the image lightbox preview.
     visual_cx.simulate_click(thumb_bounds.center(), Modifiers::none());
-    let lightbox = view.read_with(visual_cx, |v, _| v.image_lightbox().clone());
+    let lightbox = view.update(visual_cx, |v, cx| v.image_lightbox(cx));
     wait_until(visual_cx, 60, 10, |visual_cx| {
         lightbox.read_with(visual_cx, |lb, _| lb.is_ready())
     })
@@ -1160,7 +1160,7 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
     }));
     assert!(visual_cx.debug_bounds("resume-session-modal").is_some());
 
-    let resume_dialog = view.read_with(visual_cx, |v, _| v.resume_session_dialog().clone());
+    let resume_dialog = view.update(visual_cx, |v, cx| v.resume_session_dialog(cx));
     resume_dialog.update_in(visual_cx, |dialog, window, cx| {
         dialog.set_query_for_test("Important History", window, cx);
     });
@@ -1362,7 +1362,7 @@ async fn resume_command_replaces_empty_tab_in_place_and_keeps_non_empty_tab(
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
     });
-    let resume_dialog = view.read_with(visual_cx, |v, _| v.resume_session_dialog().clone());
+    let resume_dialog = view.update(visual_cx, |v, cx| v.resume_session_dialog(cx));
 
     // 1. `/resume` in empty middle tab replaces `empty_mid` at exact index 1 and deletes it from DB.
     composer.update_in(visual_cx, |composer, window, cx| {

@@ -48,11 +48,11 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
     init_test_app(cx);
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
-    let (store, overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
+    let (store, overlays, settings_dialog) = view.update(visual_cx, |main_view, cx| {
         (
             main_view.state().clone(),
             main_view.overlays().clone(),
-            main_view.settings_dialog().clone(),
+            main_view.settings_dialog(cx),
         )
     });
 
@@ -183,11 +183,11 @@ async fn settings_dialog_preserves_zoom_when_leaving_non_appearance_pages(cx: &m
     let runtime = AppRuntime::open_in_memory(dir.path()).expect("in-memory runtime");
     let (view, visual_cx) = mount_main_view(runtime, cx);
 
-    let (store, overlays, dialog) = view.read_with(visual_cx, |v, _| {
+    let (store, overlays, dialog) = view.update(visual_cx, |v, cx| {
         (
             v.state().clone(),
             v.overlays().clone(),
-            v.settings_dialog().clone(),
+            v.settings_dialog(cx),
         )
     });
 
@@ -323,11 +323,8 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
     init_test_app(cx);
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
-    let (overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
-        (
-            main_view.overlays().clone(),
-            main_view.settings_dialog().clone(),
-        )
+    let (overlays, settings_dialog) = view.update(visual_cx, |main_view, cx| {
+        (main_view.overlays().clone(), main_view.settings_dialog(cx))
     });
 
     overlays.update(visual_cx, |overlays, cx| {
@@ -588,11 +585,8 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     init_test_app(cx);
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
-    let (overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
-        (
-            main_view.overlays().clone(),
-            main_view.settings_dialog().clone(),
-        )
+    let (overlays, settings_dialog) = view.update(visual_cx, |main_view, cx| {
+        (main_view.overlays().clone(), main_view.settings_dialog(cx))
     });
 
     overlays.update(visual_cx, |overlays, cx| {
@@ -1029,11 +1023,11 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     init_test_app(cx);
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
-    let (store, overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
+    let (store, overlays, settings_dialog) = view.update(visual_cx, |v, cx| {
         (
             v.state().clone(),
             v.overlays().clone(),
-            v.settings_dialog().clone(),
+            v.settings_dialog(cx),
         )
     });
     overlays.update(visual_cx, |o, cx| o.open_settings(cx));
@@ -1547,11 +1541,11 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
     init_test_app(cx);
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
-    let (store, overlays, settings_dialog, status_bar) = view.read_with(visual_cx, |v, cx| {
+    let (store, overlays, settings_dialog, status_bar) = view.update(visual_cx, |v, cx| {
         (
             v.state().clone(),
             v.overlays().clone(),
-            v.settings_dialog().clone(),
+            v.settings_dialog(cx),
             v.workspace_view().read(cx).status_bar().clone(),
         )
     });
@@ -1775,11 +1769,11 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
     init_test_app(cx);
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
-    let (store, overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
+    let (store, overlays, settings_dialog) = view.update(visual_cx, |v, cx| {
         (
             v.state().clone(),
             v.overlays().clone(),
-            v.settings_dialog().clone(),
+            v.settings_dialog(cx),
         )
     });
 
@@ -2124,11 +2118,11 @@ async fn terminal_settings_profiles_scroll_does_not_scroll_outer_dialog(cx: &mut
     init_test_app(cx);
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
-    let (store, overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
+    let (store, overlays, settings_dialog) = view.update(visual_cx, |main_view, cx| {
         (
             main_view.state().clone(),
             main_view.overlays().clone(),
-            main_view.settings_dialog().clone(),
+            main_view.settings_dialog(cx),
         )
     });
 
@@ -2221,8 +2215,8 @@ async fn remote_settings_pair_ios_button_stays_within_card_bounds(cx: &mut TestA
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
     init_test_app(cx);
     let (view, visual_cx) = mount_main_view(bridge, cx);
-    let (overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
-        (v.overlays().clone(), v.settings_dialog().clone())
+    let (overlays, settings_dialog) = view.update(visual_cx, |v, cx| {
+        (v.overlays().clone(), v.settings_dialog(cx))
     });
     overlays.update(visual_cx, |o, cx| o.open_settings(cx));
     let remote_panel = settings_dialog.update(visual_cx, |dialog, cx| {
@@ -2301,11 +2295,8 @@ async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_cle
 
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
-    let (overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
-        (
-            main_view.overlays().clone(),
-            main_view.settings_dialog().clone(),
-        )
+    let (overlays, settings_dialog) = view.update(visual_cx, |main_view, cx| {
+        (main_view.overlays().clone(), main_view.settings_dialog(cx))
     });
 
     overlays.update(visual_cx, |overlays, cx| {
@@ -2448,10 +2439,10 @@ async fn provider_settings_protocol_override_persists_and_shows_fallback_warning
 
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
-    let (overlays, settings_dialog, store) = view.read_with(visual_cx, |main_view, _| {
+    let (overlays, settings_dialog, store) = view.update(visual_cx, |main_view, cx| {
         (
             main_view.overlays().clone(),
-            main_view.settings_dialog().clone(),
+            main_view.settings_dialog(cx),
             main_view.state().clone(),
         )
     });
@@ -2553,11 +2544,8 @@ async fn provider_env_editor_uses_preset_select_and_type_dropdown_after_checkbox
 
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
-    let (overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
-        (
-            main_view.overlays().clone(),
-            main_view.settings_dialog().clone(),
-        )
+    let (overlays, settings_dialog) = view.update(visual_cx, |main_view, cx| {
+        (main_view.overlays().clone(), main_view.settings_dialog(cx))
     });
 
     overlays.update(visual_cx, |overlays, cx| {
@@ -2874,8 +2862,8 @@ async fn settings_chat_recap_panel_loads_metrics_across_day_week_and_month(
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
-    let (overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
-        (v.overlays.clone(), v.settings_dialog.clone())
+    let (overlays, settings_dialog) = view.update(visual_cx, |v, cx| {
+        (v.overlays.clone(), v.settings_dialog(cx))
     });
     overlays.update(visual_cx, |o, cx| {
         o.open_settings(cx);

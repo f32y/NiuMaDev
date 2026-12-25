@@ -196,8 +196,17 @@ impl OnboardingDialog {
             }
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
+            if this.was_open {
+                cx.notify();
+            }
+        });
+
+        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
+            if this.was_open {
+                cx.notify();
+            }
+        });
 
         Self {
             store,
@@ -224,6 +233,7 @@ impl OnboardingDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.was_open = true;
         self.mode = mode;
         self.step = OnboardingStep::Appearance;
         self.rows.clear();

@@ -879,12 +879,8 @@ mod tests {
         let (view, visual_cx) = mount_main_view(runtime.clone(), cx);
         wait_for_runtime(&runtime, visual_cx).await;
 
-        let (store, overlays, dialog) = view.read_with(visual_cx, |v, _| {
-            (
-                v.store.clone(),
-                v.overlays().clone(),
-                v.settings_dialog().clone(),
-            )
+        let (store, overlays, dialog) = view.update(visual_cx, |v, cx| {
+            (v.store.clone(), v.overlays().clone(), v.settings_dialog(cx))
         });
         overlays.update(visual_cx, |o, cx| o.open_settings(cx));
         let panel = dialog.update(visual_cx, |d, cx| {

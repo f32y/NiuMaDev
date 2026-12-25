@@ -683,11 +683,11 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
     init_test_app(cx);
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
-    let (store, overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
+    let (store, overlays, settings_dialog) = view.update(visual_cx, |main_view, cx| {
         (
             main_view.state().clone(),
             main_view.overlays().clone(),
-            main_view.settings_dialog().clone(),
+            main_view.settings_dialog(cx),
         )
     });
 

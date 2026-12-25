@@ -2075,11 +2075,11 @@ mod tests {
 
         let (view, cx) = mount_main_view(runtime, cx);
 
-        let (store, overlays, dialog) = view.read_with(cx, |v, _| {
+        let (store, overlays, dialog) = view.update(cx, |v, cx| {
             (
                 v.state().clone(),
                 v.overlays().clone(),
-                v.settings_dialog().clone(),
+                v.settings_dialog(cx),
             )
         });
         let panel = dialog.update(cx, |d, cx| d.sessions_panel_for_test(cx));
@@ -2152,7 +2152,7 @@ mod tests {
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, cx) = mount_main_view(runtime, cx);
 
-        let dialog = view.read_with(cx, |v, _| v.settings_dialog().clone());
+        let dialog = view.update(cx, |v, cx| v.settings_dialog(cx));
         let panel = dialog.update(cx, |d, cx| d.sessions_panel_for_test(cx));
 
         let count = Rc::new(Cell::new(0));

@@ -16,10 +16,8 @@ mod confirm_overlays;
 mod feed_view;
 mod onboarding_dialog;
 mod overlay_host_view;
-mod project_history_dialog;
 mod quick_search_dialog;
 mod quota_helpers;
-mod resume_session_dialog;
 mod right_sidebar;
 mod settings_about;
 mod settings_appearance;
@@ -46,6 +44,7 @@ mod terminal_panes;
 mod token_stats_helpers;
 mod topbar_view;
 mod update_card;
+mod workspace_history_dialog;
 mod workspace_view;
 
 #[cfg(test)]
@@ -64,6 +63,7 @@ use gpui::{
 };
 use gpui_tokio::Tokio;
 use nmd_base::id::{ChatId, TerminalId};
+#[cfg(test)]
 use nmd_chat_ui::ImageLightboxView;
 use nmd_i18n::tr;
 #[cfg(not(test))]
@@ -75,17 +75,20 @@ use nmd_ui::{
 use tracing::warn;
 
 use self::feed_view::FeedView;
+#[cfg(test)]
 use self::onboarding_dialog::OnboardingDialog;
 #[cfg(not(test))]
 use self::onboarding_dialog::OnboardingMode;
 use self::overlay_host_view::{OverlayHostEvent, ShellOverlayHostInit, ShellOverlayHostView};
-use self::project_history_dialog::ProjectHistoryDialog;
+#[cfg(test)]
 use self::quick_search_dialog::QuickSearchDialog;
-use self::resume_session_dialog::ResumeSessionDialog;
+#[cfg(test)]
 use self::settings_dialog::SettingsDialog;
 use self::settings_helpers::OverlayToastExt;
 use self::sidebar_view::{SidebarEvent, SidebarView};
 use self::topbar_view::{TopbarEvent, TopbarLeftCluster, TopbarRightCluster, TopbarView};
+#[cfg(test)]
+use self::workspace_history_dialog::WorkspaceHistoryDialog;
 use crate::app_runtime::{AppRuntime, HydratedShellState};
 use crate::app_state::{
     ActiveSurface, AppState, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
@@ -125,18 +128,6 @@ pub struct MainView {
     workspace_view: Entity<WorkspaceView>,
     feed_view: Entity<FeedView>,
     overlay_host: Entity<ShellOverlayHostView>,
-    #[cfg(test)]
-    quick_search: Entity<QuickSearchDialog>,
-    #[cfg(test)]
-    resume_session: Entity<ResumeSessionDialog>,
-    #[cfg(test)]
-    project_history: Entity<ProjectHistoryDialog>,
-    #[cfg(test)]
-    settings_dialog: Entity<SettingsDialog>,
-    #[cfg(test)]
-    onboarding_dialog: Entity<OnboardingDialog>,
-    #[cfg(test)]
-    image_lightbox: Entity<ImageLightboxView>,
     animate_sidebar: bool,
     allow_window_close: Rc<Cell<bool>>,
     window_bounds_save_task: Option<Task<()>>,
@@ -244,27 +235,6 @@ impl MainView {
             WorkspaceView::new(store.clone(), overlays.clone(), topbar.clone(), window, cx)
         });
         let feed_view = cx.new(|cx| FeedView::new(store.clone(), cx));
-        let quick_search = cx.new(|cx| QuickSearchDialog::new(store.clone(), overlays.clone(), cx));
-        let resume_session =
-            cx.new(|cx| ResumeSessionDialog::new(store.clone(), overlays.clone(), cx));
-        let project_history =
-            cx.new(|cx| ProjectHistoryDialog::new(store.clone(), overlays.clone(), cx));
-
-        let settings_dialog = cx.new(|cx| {
-            SettingsDialog::new(
-                started_at,
-                store.clone(),
-                overlays.clone(),
-                updater.clone(),
-                workspace_view.downgrade(),
-                cx,
-            )
-        });
-
-        let onboarding_dialog =
-            cx.new(|cx| OnboardingDialog::new(store.clone(), overlays.clone(), cx));
-        let lightbox_loader = bridge.image_byte_loader(cx);
-        let image_lightbox = cx.new(|cx| ImageLightboxView::new(Some(lightbox_loader), cx));
 
         let store_for_boot = store.downgrade();
 
@@ -531,24 +501,16 @@ impl MainView {
             overlays.update(cx, |overlays, cx| {
                 overlays.open_onboarding(OnboardingMode::FirstLaunch, cx);
             });
-            onboarding_dialog.update(cx, |dialog, cx| {
-                dialog.open_and_focus(OnboardingMode::FirstLaunch, window, cx);
-            });
         }
 
         let overlay_host = cx.new(|cx| {
             ShellOverlayHostView::new(
                 ShellOverlayHostInit {
+                    started_at,
                     store: store.clone(),
                     overlays: overlays.clone(),
                     updater: updater.clone(),
                     workspace_view: workspace_view.clone(),
-                    quick_search: quick_search.clone(),
-                    resume_session: resume_session.clone(),
-                    project_history: project_history.clone(),
-                    settings_dialog: settings_dialog.clone(),
-                    onboarding_dialog: onboarding_dialog.clone(),
-                    image_lightbox: image_lightbox.clone(),
                 },
                 window,
                 cx,
@@ -609,18 +571,6 @@ impl MainView {
             workspace_view,
             feed_view,
             overlay_host,
-            #[cfg(test)]
-            quick_search,
-            #[cfg(test)]
-            resume_session,
-            #[cfg(test)]
-            project_history,
-            #[cfg(test)]
-            settings_dialog,
-            #[cfg(test)]
-            onboarding_dialog,
-            #[cfg(test)]
-            image_lightbox,
             animate_sidebar: false,
             allow_window_close,
             window_bounds_save_task: None,
@@ -932,33 +882,39 @@ impl MainView {
     }
 
     #[cfg(test)]
-    pub(crate) fn quick_search(&self) -> &Entity<QuickSearchDialog> {
-        &self.quick_search
+    pub(crate) fn quick_search(&self, cx: &mut App) -> Entity<QuickSearchDialog> {
+        self.overlay_host
+            .update(cx, |host, cx| host.ensure_quick_search(cx))
     }
 
     #[cfg(test)]
-    pub(crate) fn resume_session_dialog(&self) -> &Entity<ResumeSessionDialog> {
-        &self.resume_session
+    pub(crate) fn resume_session_dialog(&self, cx: &mut App) -> Entity<WorkspaceHistoryDialog> {
+        self.overlay_host
+            .update(cx, |host, cx| host.ensure_resume_session(cx))
     }
 
     #[cfg(test)]
-    pub(crate) fn project_history(&self) -> &Entity<ProjectHistoryDialog> {
-        &self.project_history
+    pub(crate) fn project_history(&self, cx: &mut App) -> Entity<WorkspaceHistoryDialog> {
+        self.overlay_host
+            .update(cx, |host, cx| host.ensure_project_history(cx))
     }
 
     #[cfg(test)]
-    pub(crate) fn settings_dialog(&self) -> &Entity<SettingsDialog> {
-        &self.settings_dialog
+    pub(crate) fn settings_dialog(&self, cx: &mut App) -> Entity<SettingsDialog> {
+        self.overlay_host
+            .update(cx, |host, cx| host.ensure_settings_dialog(cx))
     }
 
     #[cfg(test)]
-    pub(crate) fn onboarding_dialog(&self) -> &Entity<OnboardingDialog> {
-        &self.onboarding_dialog
+    pub(crate) fn onboarding_dialog(&self, cx: &mut App) -> Entity<OnboardingDialog> {
+        self.overlay_host
+            .update(cx, |host, cx| host.ensure_onboarding_dialog(cx))
     }
 
     #[cfg(test)]
-    pub(crate) fn image_lightbox(&self) -> &Entity<ImageLightboxView> {
-        &self.image_lightbox
+    pub(crate) fn image_lightbox(&self, cx: &mut App) -> Entity<ImageLightboxView> {
+        self.overlay_host
+            .update(cx, |host, cx| host.ensure_image_lightbox(cx))
     }
 
     #[cfg(test)]

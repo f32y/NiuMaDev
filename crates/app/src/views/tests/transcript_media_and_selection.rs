@@ -437,7 +437,7 @@ async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
         Modifiers::none(),
     );
 
-    let lightbox = view.read_with(visual_cx, |v, _| v.image_lightbox().clone());
+    let lightbox = view.update(visual_cx, |v, cx| v.image_lightbox(cx));
     wait_until(visual_cx, 60, 10, |visual_cx| {
         lightbox.read_with(visual_cx, |lb, _| lb.is_ready())
     })
@@ -601,7 +601,7 @@ async fn dismissing_image_lightbox_via_blank_backdrop_never_selects_transcript_t
     let user_thumb_bounds = visual_cx
         .debug_bounds("user-u-lb-sel-att-img-0")
         .expect("user attachment thumbnail bounds");
-    let lightbox = view.read_with(visual_cx, |v, _| v.image_lightbox().clone());
+    let lightbox = view.update(visual_cx, |v, cx| v.image_lightbox(cx));
     let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
 
     for (label, target_pos, flush_between_backdrop_down_and_up) in [
@@ -822,7 +822,7 @@ async fn mermaid_diagrams_render_toggle_fallback_and_open_lightbox(cx: &mut Test
     // Click diagram to open unified Lightbox in Mermaid mode.
     visual_cx.simulate_click(stage_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-    let lightbox = view.read_with(visual_cx, |v, _| v.image_lightbox().clone());
+    let lightbox = view.update(visual_cx, |v, cx| v.image_lightbox(cx));
 
     assert!(
         visual_cx.debug_bounds("image-lightbox-dialog").is_some(),

@@ -429,38 +429,8 @@ impl SettingsDialog {
             }
         });
 
-        let overlay_sub = cx.observe(&overlays, |this, overlays, cx| {
-            let state = overlays.read(cx);
-
-            if state.is_settings_open() {
-                if let Some((seq, target)) = state.settings_request()
-                    && *seq != this.applied_settings_request_seq
-                {
-                    this.applied_settings_request_seq = *seq;
-                    this.navigate_to(target.clone(), cx);
-                } else if !this.was_open {
-                    this.select_section(this.section, cx);
-                }
-
-                this.was_open = true;
-            } else if this.was_open {
-                this.was_open = false;
-                this.close_all_transient_popovers(cx);
-
-                if this.section == SettingsSection::Providers {
-                    this.providers_panel.flush_if_init(cx);
-                }
-                if this.section == SettingsSection::Notifications {
-                    this.notifications_panel.flush_if_init(cx);
-                }
-
-                this.remote_panel.deactivate_if_init(cx);
-                this.memory_panel.deactivate_if_init(cx);
-                this.usage_panel.deactivate_if_init(cx);
-                this.chat_recap_panel.deactivate_if_init(cx);
-                this.token_stats_panel.deactivate_if_init(cx);
-                cx.notify();
-            }
+        let overlay_sub = cx.observe(&overlays, |this, _overlays, cx| {
+            this.sync_from_overlays(cx);
         });
 
         let theme_sub = cx.observe_global::<Theme>(|this, cx| {
@@ -645,7 +615,47 @@ impl SettingsDialog {
         })
     }
 
+    fn sync_from_overlays(&mut self, cx: &mut Context<Self>) {
+        let (is_open, pending_target) = {
+            let state = self.overlays.read(cx);
+            let pending = state
+                .settings_request()
+                .filter(|(seq, _)| *seq != self.applied_settings_request_seq)
+                .cloned();
+            (state.is_settings_open(), pending)
+        };
+
+        if is_open {
+            if let Some((seq, target)) = pending_target {
+                self.applied_settings_request_seq = seq;
+                self.navigate_to(target, cx);
+            } else if !self.was_open {
+                self.select_section(self.section, cx);
+            }
+
+            self.was_open = true;
+        } else if self.was_open {
+            self.was_open = false;
+            self.close_all_transient_popovers(cx);
+
+            if self.section == SettingsSection::Providers {
+                self.providers_panel.flush_if_init(cx);
+            }
+            if self.section == SettingsSection::Notifications {
+                self.notifications_panel.flush_if_init(cx);
+            }
+
+            self.remote_panel.deactivate_if_init(cx);
+            self.memory_panel.deactivate_if_init(cx);
+            self.usage_panel.deactivate_if_init(cx);
+            self.chat_recap_panel.deactivate_if_init(cx);
+            self.token_stats_panel.deactivate_if_init(cx);
+            cx.notify();
+        }
+    }
+
     pub fn focus_on_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_from_overlays(cx);
         ensure_system_fonts_loaded(cx, false);
         window.focus(&self.focus_handle, cx);
     }
@@ -1835,8 +1845,8 @@ mod tests {
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, visual_cx) = mount_main_view(runtime, cx);
 
-        let (overlays, dialog) = view.read_with(visual_cx, |v, _| {
-            (v.overlays().clone(), v.settings_dialog().clone())
+        let (overlays, dialog) = view.update(visual_cx, |v, cx| {
+            (v.overlays().clone(), v.settings_dialog(cx))
         });
 
         // Cold start must allocate zero section panels before Settings is visited.

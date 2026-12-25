@@ -3,7 +3,10 @@
 //!
 //! Isolating overlay, toast, and updater observations inside this entity prevents toasts, confirm
 //! checkbox toggles, modal transitions, and updater download ticks from triggering root
-//! `MainView::render()`.
+//! `MainView::render()`. Modal dialog entities are instantiated lazily on first open so cold
+//! startup allocates zero dialog state.
+
+use std::time::Instant;
 
 use gpui::{
     AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
@@ -16,13 +19,12 @@ use nmd_ui::{OverlayHost, OverlayLayer, Theme, ToastViewport};
 use super::add_workspace_dialog::AddWorkspaceDialog;
 use super::bot_create_dialog::BotFormDialog;
 use super::onboarding_dialog::OnboardingDialog;
-use super::project_history_dialog::ProjectHistoryDialog;
 use super::quick_search_dialog::QuickSearchDialog;
-use super::resume_session_dialog::ResumeSessionDialog;
 use super::settings_dialog::SettingsDialog;
 use super::settings_helpers::OverlayToastExt;
 use super::shell_overlays::{ActiveDialog, ActiveDialogType, ShellOverlayState};
 use super::update_card::render_update_notification_card;
+use super::workspace_history_dialog::{HistoryDialogMode, WorkspaceHistoryDialog};
 use super::workspace_view::WorkspaceView;
 use crate::app_state::AppState;
 use crate::update::UpdaterController;
@@ -35,32 +37,29 @@ pub(crate) enum OverlayHostEvent {
 }
 
 pub(crate) struct ShellOverlayHostInit {
+    pub started_at: Instant,
     pub store: Entity<AppState>,
     pub overlays: Entity<ShellOverlayState>,
     pub updater: Entity<UpdaterController>,
     pub workspace_view: Entity<WorkspaceView>,
-    pub quick_search: Entity<QuickSearchDialog>,
-    pub resume_session: Entity<ResumeSessionDialog>,
-    pub project_history: Entity<ProjectHistoryDialog>,
-    pub settings_dialog: Entity<SettingsDialog>,
-    pub onboarding_dialog: Entity<OnboardingDialog>,
-    pub image_lightbox: Entity<ImageLightboxView>,
 }
 
 pub(crate) struct ShellOverlayHostView {
     pub(super) confirm_focus_handle: FocusHandle,
+    started_at: Instant,
     pub(super) store: Entity<AppState>,
     pub(super) overlays: Entity<ShellOverlayState>,
     pub(super) updater: Entity<UpdaterController>,
     pub(super) workspace_view: Entity<WorkspaceView>,
-    quick_search: Entity<QuickSearchDialog>,
-    resume_session: Entity<ResumeSessionDialog>,
-    project_history: Entity<ProjectHistoryDialog>,
-    settings_dialog: Entity<SettingsDialog>,
-    onboarding_dialog: Entity<OnboardingDialog>,
-    image_lightbox: Entity<ImageLightboxView>,
-    add_workspace: Entity<AddWorkspaceDialog>,
-    bot_form: Entity<BotFormDialog>,
+    quick_search: Option<Entity<QuickSearchDialog>>,
+    resume_session: Option<Entity<WorkspaceHistoryDialog>>,
+    project_history: Option<Entity<WorkspaceHistoryDialog>>,
+    settings_dialog: Option<Entity<SettingsDialog>>,
+    onboarding_dialog: Option<Entity<OnboardingDialog>>,
+    image_lightbox: Option<Entity<ImageLightboxView>>,
+    image_lightbox_sub: Option<Subscription>,
+    add_workspace: Option<Entity<AddWorkspaceDialog>>,
+    bot_form: Option<Entity<BotFormDialog>>,
     last_busy_chat_count: usize,
     last_updater_card_shown: bool,
     last_open_dialog: Option<ActiveDialogType>,
@@ -78,20 +77,12 @@ impl ShellOverlayHostView {
         cx: &mut Context<Self>,
     ) -> Self {
         let ShellOverlayHostInit {
+            started_at,
             store,
             overlays,
             updater,
             workspace_view,
-            quick_search,
-            resume_session,
-            project_history,
-            settings_dialog,
-            onboarding_dialog,
-            image_lightbox,
         } = init;
-        let add_workspace =
-            cx.new(|cx| AddWorkspaceDialog::new(store.clone(), overlays.clone(), window, cx));
-        let bot_form = cx.new(|cx| BotFormDialog::new(store.clone(), overlays.clone(), window, cx));
 
         let last_busy_chat_count = store.read(cx).busy_chat_count();
         let last_updater_card_shown = updater.read(cx).should_show_floating_card();
@@ -142,69 +133,39 @@ impl ShellOverlayHostView {
             let open_kind = open_dialog.as_ref().map(ActiveDialog::ty);
 
             if open_kind != this.last_open_dialog {
-                if this.last_open_dialog == Some(ActiveDialogType::ImageLightbox) {
-                    this.image_lightbox
-                        .update(cx, |lightbox, cx| lightbox.set_open(false, cx));
-                }
-                if this.last_open_dialog == Some(ActiveDialogType::AddWorkspace) {
-                    this.add_workspace
-                        .update(cx, |dialog, cx| dialog.set_open(false, cx));
-                }
-                if this.last_open_dialog == Some(ActiveDialogType::BotForm) {
-                    this.bot_form
-                        .update(cx, |dialog, cx| dialog.set_open(false, cx));
+                match this.last_open_dialog {
+                    Some(ActiveDialogType::ImageLightbox) => {
+                        if let Some(lb) = &this.image_lightbox {
+                            lb.update(cx, |lightbox, cx| lightbox.set_open(false, cx));
+                        }
+                    }
+                    Some(ActiveDialogType::AddWorkspace) => {
+                        if let Some(dialog) = &this.add_workspace {
+                            dialog.update(cx, |dialog, cx| dialog.set_open(false, cx));
+                        }
+                    }
+                    Some(ActiveDialogType::BotForm) => {
+                        if let Some(dialog) = &this.bot_form {
+                            dialog.update(cx, |dialog, cx| dialog.set_open(false, cx));
+                        }
+                    }
+                    _ => {}
                 }
 
                 if let Some(dialog) = open_dialog {
-                    match dialog {
-                        ActiveDialog::AddWorkspace => {
-                            this.add_workspace
-                                .update(cx, |d, cx| d.focus_on_open(window, cx));
-                        }
-                        ActiveDialog::BotForm(bot_id) => {
-                            this.bot_form
-                                .update(cx, |d, cx| d.open_for_bot(bot_id, window, cx));
-                        }
-                        ActiveDialog::QuickSearch => {
-                            this.quick_search
-                                .update(cx, |d, cx| d.reset_and_focus(window, cx));
-                        }
-                        ActiveDialog::ResumeSession {
-                            workspace_id,
-                            source_chat_id,
-                        } => {
-                            this.resume_session.update(cx, |d, cx| {
-                                d.open_and_focus(workspace_id, source_chat_id, window, cx);
-                            });
-                        }
-                        ActiveDialog::ProjectHistory(ws_id) => {
-                            this.project_history
-                                .update(cx, |d, cx| d.reset_and_focus(ws_id, window, cx));
-                        }
-                        ActiveDialog::Settings => {
-                            this.settings_dialog
-                                .update(cx, |d, cx| d.focus_on_open(window, cx));
-                        }
-                        ActiveDialog::Onboarding(mode) => {
-                            this.onboarding_dialog
-                                .update(cx, |d, cx| d.open_and_focus(mode, window, cx));
-                        }
-                        ActiveDialog::ImageLightbox(payload) => {
-                            this.image_lightbox
-                                .update(cx, |lb, cx| lb.open_payload(payload, cx));
-                            let handle = this.image_lightbox.focus_handle(cx);
-                            window.focus(&handle, cx);
-                        }
-                    }
+                    this.activate_dialog(dialog, window, cx);
                 }
             }
 
             if confirm_open && !this.confirm_was_open {
                 window.focus(&this.confirm_focus_handle, cx);
             }
-            if !lightbox_mounted && this.image_lightbox_was_mounted {
-                this.image_lightbox
-                    .update(cx, |lightbox, cx| lightbox.release_resources(cx));
+
+            if !lightbox_mounted
+                && this.image_lightbox_was_mounted
+                && let Some(lb) = &this.image_lightbox
+            {
+                lb.update(cx, |lightbox, cx| lightbox.release_resources(cx));
             }
 
             let any_was_open = this.last_open_dialog.is_some() || this.confirm_was_open;
@@ -220,35 +181,6 @@ impl ShellOverlayHostView {
             cx.notify();
         });
 
-        let lightbox_sub = cx.subscribe(&image_lightbox, |this, _lb, event, cx| match event {
-            ImageLightboxEvent::Close => {
-                this.overlays
-                    .update(cx, |overlays, cx| overlays.dismiss_image_lightbox(cx));
-            }
-            ImageLightboxEvent::CopySuccess => {
-                this.overlays
-                    .toast_image_action(&ImageActionNotice::Copied, cx);
-            }
-            ImageLightboxEvent::SourceCopied => {
-                let title = tr!(cx, "lightbox.source_copied");
-                this.overlays.toast_ok(title, None, cx);
-            }
-            ImageLightboxEvent::CopyFailed(err) => {
-                this.overlays
-                    .toast_image_action(&ImageActionNotice::CopyFailed(err.clone()), cx);
-            }
-            ImageLightboxEvent::SaveSuccess(filename) => {
-                this.overlays
-                    .toast_image_action(&ImageActionNotice::Saved(filename.clone()), cx);
-            }
-            ImageLightboxEvent::SaveFailed(err) => {
-                this.overlays
-                    .toast_image_action(&ImageActionNotice::SaveFailed(err.clone()), cx);
-            }
-            ImageLightboxEvent::OpenFile(path) => cx.open_with_system(path),
-            ImageLightboxEvent::RevealFile(path) => cx.reveal_path(path),
-        });
-
         let toast_queue = overlays.read(cx).toasts.clone();
         let toast_sub = cx.observe(&toast_queue, |_this, _toasts, cx| cx.notify());
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
@@ -261,40 +193,252 @@ impl ShellOverlayHostView {
                 state
                     .active_dialog
                     .current()
-                    .and_then(|(dialog, open)| open.then(|| dialog.ty())),
+                    .and_then(|(dialog, open)| open.then(|| dialog.clone())),
                 state.is_image_lightbox_mounted(),
                 state.is_confirm_open(),
             )
         };
 
-        Self {
+        let mut host = Self {
             confirm_focus_handle: cx.focus_handle(),
+            started_at,
             store,
             overlays,
             updater,
             workspace_view,
-            quick_search,
-            resume_session,
-            project_history,
-            settings_dialog,
-            onboarding_dialog,
-            image_lightbox,
-            add_workspace,
-            bot_form,
+            quick_search: None,
+            resume_session: None,
+            project_history: None,
+            settings_dialog: None,
+            onboarding_dialog: None,
+            image_lightbox: None,
+            image_lightbox_sub: None,
+            add_workspace: None,
+            bot_form: None,
             last_busy_chat_count,
             last_updater_card_shown,
-            last_open_dialog: initial_dialog,
+            last_open_dialog: initial_dialog.as_ref().map(ActiveDialog::ty),
             image_lightbox_was_mounted: initial_lightbox_mounted,
             confirm_was_open: initial_confirm_open,
             _subscriptions: vec![
                 store_sub,
                 updater_sub,
                 overlay_sub,
-                lightbox_sub,
                 toast_sub,
                 theme_sub,
                 locale_sub,
             ],
+        };
+
+        if let Some(dialog) = initial_dialog {
+            host.activate_dialog(dialog, window, cx);
+        }
+
+        host
+    }
+
+    pub(crate) fn ensure_quick_search(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Entity<QuickSearchDialog> {
+        let store = self.store.clone();
+        let overlays = self.overlays.clone();
+        self.quick_search
+            .get_or_insert_with(|| cx.new(|cx| QuickSearchDialog::new(store, overlays, cx)))
+            .clone()
+    }
+
+    pub(crate) fn ensure_resume_session(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Entity<WorkspaceHistoryDialog> {
+        let store = self.store.clone();
+        let overlays = self.overlays.clone();
+
+        self.resume_session
+            .get_or_insert_with(|| {
+                cx.new(|cx| {
+                    WorkspaceHistoryDialog::new(
+                        HistoryDialogMode::ResumeSession,
+                        store,
+                        overlays,
+                        cx,
+                    )
+                })
+            })
+            .clone()
+    }
+
+    pub(crate) fn ensure_project_history(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Entity<WorkspaceHistoryDialog> {
+        let store = self.store.clone();
+        let overlays = self.overlays.clone();
+
+        self.project_history
+            .get_or_insert_with(|| {
+                cx.new(|cx| {
+                    WorkspaceHistoryDialog::new(
+                        HistoryDialogMode::ProjectHistory,
+                        store,
+                        overlays,
+                        cx,
+                    )
+                })
+            })
+            .clone()
+    }
+
+    pub(crate) fn ensure_settings_dialog(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Entity<SettingsDialog> {
+        let started_at = self.started_at;
+        let store = self.store.clone();
+        let overlays = self.overlays.clone();
+        let updater = self.updater.clone();
+        let workspace = self.workspace_view.downgrade();
+
+        self.settings_dialog
+            .get_or_insert_with(|| {
+                cx.new(|cx| {
+                    SettingsDialog::new(started_at, store, overlays, updater, workspace, cx)
+                })
+            })
+            .clone()
+    }
+
+    pub(crate) fn ensure_onboarding_dialog(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Entity<OnboardingDialog> {
+        let store = self.store.clone();
+        let overlays = self.overlays.clone();
+        self.onboarding_dialog
+            .get_or_insert_with(|| cx.new(|cx| OnboardingDialog::new(store, overlays, cx)))
+            .clone()
+    }
+
+    pub(crate) fn ensure_image_lightbox(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Entity<ImageLightboxView> {
+        if let Some(lb) = &self.image_lightbox {
+            return lb.clone();
+        }
+
+        let loader = self.store.read(cx).runtime().image_byte_loader(cx);
+        let lightbox = cx.new(|cx| ImageLightboxView::new(Some(loader), cx));
+
+        self.image_lightbox_sub =
+            Some(cx.subscribe(&lightbox, |this, _lb, event, cx| match event {
+                ImageLightboxEvent::Close => {
+                    this.overlays
+                        .update(cx, |overlays, cx| overlays.dismiss_image_lightbox(cx));
+                }
+                ImageLightboxEvent::CopySuccess => {
+                    this.overlays
+                        .toast_image_action(&ImageActionNotice::Copied, cx);
+                }
+                ImageLightboxEvent::SourceCopied => {
+                    let title = tr!(cx, "lightbox.source_copied");
+                    this.overlays.toast_ok(title, None, cx);
+                }
+                ImageLightboxEvent::CopyFailed(err) => {
+                    this.overlays
+                        .toast_image_action(&ImageActionNotice::CopyFailed(err.clone()), cx);
+                }
+                ImageLightboxEvent::SaveSuccess(filename) => {
+                    this.overlays
+                        .toast_image_action(&ImageActionNotice::Saved(filename.clone()), cx);
+                }
+                ImageLightboxEvent::SaveFailed(err) => {
+                    this.overlays
+                        .toast_image_action(&ImageActionNotice::SaveFailed(err.clone()), cx);
+                }
+                ImageLightboxEvent::OpenFile(path) => cx.open_with_system(path),
+                ImageLightboxEvent::RevealFile(path) => cx.reveal_path(path),
+            }));
+
+        self.image_lightbox = Some(lightbox.clone());
+
+        lightbox
+    }
+
+    fn ensure_add_workspace(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<AddWorkspaceDialog> {
+        let store = self.store.clone();
+        let overlays = self.overlays.clone();
+
+        self.add_workspace
+            .get_or_insert_with(|| {
+                cx.new(|cx| AddWorkspaceDialog::new(store, overlays, window, cx))
+            })
+            .clone()
+    }
+
+    fn ensure_bot_form(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<BotFormDialog> {
+        let store = self.store.clone();
+        let overlays = self.overlays.clone();
+        self.bot_form
+            .get_or_insert_with(|| cx.new(|cx| BotFormDialog::new(store, overlays, window, cx)))
+            .clone()
+    }
+
+    fn activate_dialog(
+        &mut self,
+        dialog: ActiveDialog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match dialog {
+            ActiveDialog::AddWorkspace => {
+                let d = self.ensure_add_workspace(window, cx);
+                d.update(cx, |d, cx| d.focus_on_open(window, cx));
+            }
+            ActiveDialog::BotForm(bot_id) => {
+                let d = self.ensure_bot_form(window, cx);
+                d.update(cx, |d, cx| d.open_for_bot(bot_id, window, cx));
+            }
+            ActiveDialog::QuickSearch => {
+                let d = self.ensure_quick_search(cx);
+                d.update(cx, |d, cx| d.reset_and_focus(window, cx));
+            }
+            ActiveDialog::ResumeSession {
+                workspace_id,
+                source_chat_id,
+            } => {
+                let d = self.ensure_resume_session(cx);
+                d.update(cx, |d, cx| {
+                    d.open_and_focus(workspace_id, source_chat_id, window, cx);
+                });
+            }
+            ActiveDialog::ProjectHistory(ws_id) => {
+                let d = self.ensure_project_history(cx);
+                d.update(cx, |d, cx| d.open_and_focus(ws_id, None, window, cx));
+            }
+            ActiveDialog::Settings => {
+                let d = self.ensure_settings_dialog(cx);
+                d.update(cx, |d, cx| d.focus_on_open(window, cx));
+            }
+            ActiveDialog::Onboarding(mode) => {
+                let d = self.ensure_onboarding_dialog(cx);
+                d.update(cx, |d, cx| d.open_and_focus(mode, window, cx));
+            }
+            ActiveDialog::ImageLightbox(payload) => {
+                let lb = self.ensure_image_lightbox(cx);
+                lb.update(cx, |lb, cx| lb.open_payload(payload, cx));
+                let handle = lb.focus_handle(cx);
+                window.focus(&handle, cx);
+            }
         }
     }
 
@@ -304,7 +448,7 @@ impl ShellOverlayHostView {
 }
 
 impl Render for ShellOverlayHostView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let overlays_ref = self.overlays.read(cx);
         let toasts = overlays_ref.toasts.clone();
         let active_dialog = overlays_ref
@@ -319,28 +463,36 @@ impl Render for ShellOverlayHostView {
 
         match active_dialog {
             Some((ActiveDialogType::Onboarding, _)) => {
-                host = host.mount(OverlayLayer::Dialog, self.onboarding_dialog.clone());
+                let dialog = self.ensure_onboarding_dialog(cx);
+                host = host.mount(OverlayLayer::Dialog, dialog);
             }
             Some((ActiveDialogType::QuickSearch, _)) => {
-                host = host.mount(OverlayLayer::Dialog, self.quick_search.clone());
+                let dialog = self.ensure_quick_search(cx);
+                host = host.mount(OverlayLayer::Dialog, dialog);
             }
             Some((ActiveDialogType::ResumeSession, _)) => {
-                host = host.mount(OverlayLayer::Dialog, self.resume_session.clone());
+                let dialog = self.ensure_resume_session(cx);
+                host = host.mount(OverlayLayer::Dialog, dialog);
             }
             Some((ActiveDialogType::ProjectHistory, _)) => {
-                host = host.mount(OverlayLayer::Dialog, self.project_history.clone());
+                let dialog = self.ensure_project_history(cx);
+                host = host.mount(OverlayLayer::Dialog, dialog);
             }
             Some((ActiveDialogType::Settings, _)) => {
-                host = host.mount(OverlayLayer::Dialog, self.settings_dialog.clone());
+                let dialog = self.ensure_settings_dialog(cx);
+                host = host.mount(OverlayLayer::Dialog, dialog);
             }
             Some((ActiveDialogType::ImageLightbox, _)) => {
-                host = host.mount(OverlayLayer::Lightbox, self.image_lightbox.clone());
+                let lb = self.ensure_image_lightbox(cx);
+                host = host.mount(OverlayLayer::Lightbox, lb);
             }
             Some((ActiveDialogType::AddWorkspace, _)) => {
-                host = host.mount(OverlayLayer::Dialog, self.add_workspace.clone());
+                let dialog = self.ensure_add_workspace(window, cx);
+                host = host.mount(OverlayLayer::Dialog, dialog);
             }
             Some((ActiveDialogType::BotForm, _)) => {
-                host = host.mount(OverlayLayer::Dialog, self.bot_form.clone());
+                let dialog = self.ensure_bot_form(window, cx);
+                host = host.mount(OverlayLayer::Dialog, dialog);
             }
             None => {}
         }

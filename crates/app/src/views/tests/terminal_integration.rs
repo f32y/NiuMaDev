@@ -742,7 +742,7 @@ async fn terminal_settings_appearance_and_diagnostics_mount_and_persist(cx: &mut
     visual_cx.run_until_parked();
 
     view.update(visual_cx, |main_view, cx| {
-        main_view.settings_dialog().update(cx, |dialog, cx| {
+        main_view.settings_dialog(cx).update(cx, |dialog, cx| {
             dialog.set_section_for_test(SettingsSection::Appearance, cx);
         });
     });
@@ -750,7 +750,7 @@ async fn terminal_settings_appearance_and_diagnostics_mount_and_persist(cx: &mut
     visual_cx.run_until_parked();
 
     view.update(visual_cx, |main_view, cx| {
-        main_view.settings_dialog().update(cx, |dialog, cx| {
+        main_view.settings_dialog(cx).update(cx, |dialog, cx| {
             dialog.set_section_for_test(SettingsSection::Diagnostics, cx);
         });
     });
@@ -769,9 +769,7 @@ async fn terminal_settings_scan_system_shells_runs_on_tokio_runtime(cx: &mut Tes
     init_terminal_test_app(cx);
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
-    let dialog = view.read_with(visual_cx, |main_view, _| {
-        main_view.settings_dialog().clone()
-    });
+    let dialog = view.update(visual_cx, |main_view, cx| main_view.settings_dialog(cx));
     let terminal_panel = dialog.update(visual_cx, |d, cx| d.terminal_panel_for_test(cx));
 
     terminal_panel.update(visual_cx, |panel, cx| {

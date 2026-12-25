@@ -687,10 +687,10 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
     // 2. Open Provider Settings -> Settings opens on Providers with Claude selected.
     click_debug(visual_cx, "auth-open-settings-btn");
 
-    let (settings_open, dialog) = view.read_with(visual_cx, |v, cx| {
+    let (settings_open, dialog) = view.update(visual_cx, |v, cx| {
         (
             v.overlays().read(cx).is_settings_open(),
-            v.settings_dialog().clone(),
+            v.settings_dialog(cx),
         )
     });
     let is_providers_tab =
