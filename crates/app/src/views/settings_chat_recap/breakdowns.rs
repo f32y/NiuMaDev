@@ -6,15 +6,14 @@ use gpui::{
 };
 use nmd_base::format::{format_compact_tokens, format_integer_grouped};
 use nmd_base::id::WorkspaceId;
-use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::tr;
 use nmd_protocol::chat_recap::{
     RecapCoreSummary, RecapHarnessRow, RecapModelRow, RecapSessionRow, RecapToolNameRow,
     RecapToolTypeRow, RecapWorkspaceRow,
 };
 use nmd_ui::{
-    ActiveTheme, Card, Icon, IconName, MetricCard, Theme, analytics_card_header, mono_pill,
-    proportion_track, table_expand_toggle, tooltip_text,
+    ActiveTheme, Card, Icon, IconName, MetricCard, ProviderIcon, ProviderLogo, Theme,
+    analytics_card_header, mono_pill, proportion_track, table_expand_toggle, tooltip_text,
 };
 
 use super::helpers::tool_type_label;

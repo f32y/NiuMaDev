@@ -4,12 +4,11 @@ use gpui::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
-use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::{ResolvedLocale, tr};
 use nmd_protocol::token_usage::format_compact_token_count;
 use nmd_ui::{
     ActiveTheme, HeatmapCell, IconName, IntensityHeatmapCard, MetricCard, ProportionBarCard,
-    ProportionLegendLayout, ProportionSegment, Theme, proportion_track,
+    ProportionLegendLayout, ProportionSegment, ProviderIcon, ProviderLogo, Theme, proportion_track,
 };
 
 use crate::views::token_stats_helpers::{

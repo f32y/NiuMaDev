@@ -26,7 +26,6 @@ use nmd_chat::provider_ops::{
     build_command_preview_from_parts, format_shell_args, is_provider_runtime_equal,
     parse_shell_args,
 };
-use nmd_chat_ui::ProviderLogo;
 use nmd_i18n::tr;
 use nmd_protocol::provider::{ModelDiscoverySource, ProviderApiProtocol, ProviderStatusSnapshot};
 use nmd_storage::provider::{
@@ -34,8 +33,8 @@ use nmd_storage::provider::{
     ProviderOptions,
 };
 use nmd_ui::{
-    MasterDetailLayout, OVERLAY_PRIORITY_DIALOG, TextInputEvent, TextInputView, ToastTone,
-    dismiss_active_select,
+    MasterDetailLayout, OVERLAY_PRIORITY_DIALOG, ProviderLogo, TextInputEvent, TextInputView,
+    ToastTone, dismiss_active_select,
 };
 
 use self::env_editor::{EnvDraftList, EnvEditorTarget, GlobalEnvDraft, PasteEnvDialog};

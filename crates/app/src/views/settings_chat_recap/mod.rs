@@ -16,7 +16,6 @@ use gpui::{
 };
 use nmd_base::format::{format_compact_tokens, format_elapsed_duration_ms, format_integer_grouped};
 use nmd_base::id::WorkspaceId;
-use nmd_chat_ui::ProviderLogo;
 use nmd_i18n::{ResolvedLocale, UiLocale, tr};
 use nmd_protocol::chat_recap::{
     CHAT_RECAP_DEFAULT_TOP_SESSIONS_LIMIT, ChatRecapQuery, ChatRecapSnapshot, RecapBucketPoint,
@@ -25,8 +24,8 @@ use nmd_protocol::chat_recap::{
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_ui::{
     ActiveTheme, Banner, Button, Card, Disableable, EmptyState, Icon, IconButton, IconName,
-    OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
-    Spinner, Theme, UiSize, UiTone,
+    OVERLAY_PRIORITY_DIALOG, ProviderLogo, SegmentOption, SegmentedControl, Select, SelectAlign,
+    SelectOption, Spinner, Theme, UiSize, UiTone,
 };
 
 use self::breakdowns::{

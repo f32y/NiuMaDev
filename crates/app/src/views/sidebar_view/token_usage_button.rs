@@ -12,15 +12,14 @@ use gpui::{
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
     div, px, relative,
 };
-use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::token_usage::{
     TokenUsageAgentBreakdown, TokenUsageModelBreakdown, TokenUsageSnapshot, TokenUsageStatus,
     format_compact_token_count,
 };
 use nmd_ui::{
-    ActiveTheme, HoverPopoverController, Icon, IconName, Spinner, Theme, hover_popover_card,
-    tooltip_text, wrap_hover_popover,
+    ActiveTheme, HoverPopoverController, Icon, IconName, ProviderIcon, ProviderLogo, Spinner,
+    Theme, hover_popover_card, tooltip_text, wrap_hover_popover,
 };
 
 use crate::app_state::AppState;

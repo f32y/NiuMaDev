@@ -11,7 +11,6 @@ use gpui::{
 use nmd_base::id::ProviderId;
 use nmd_chat::drivers::{ACP_PRESETS, AcpPreset, all_drivers, driver_for_kind};
 use nmd_chat::provider_ops::parse_shell_args;
-use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::{ActiveLocale, tr};
 use nmd_protocol::provider::{ProviderApiProtocol, ProviderStatusSnapshot, ProviderType};
 use nmd_storage::provider::{
@@ -19,8 +18,8 @@ use nmd_storage::provider::{
     DshProviderOptions, ProviderApiConfig, ProviderConfig, ProviderOptions,
 };
 use nmd_ui::{
-    ActiveTheme, Button, Disableable, IconName, ModalDialog, Scrollbar, Select, SelectAlign,
-    TextInputEvent, TextInputView, ToastTone, UiSize,
+    ActiveTheme, Button, Disableable, IconName, ModalDialog, ProviderIcon, ProviderLogo, Scrollbar,
+    Select, SelectAlign, TextInputEvent, TextInputView, ToastTone, UiSize,
 };
 use uuid::Uuid;
 

@@ -13,15 +13,14 @@ use gpui::{
     Window, div, px, svg,
 };
 use nmd_base::id::ProviderId;
-use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::{ActiveLocale, ResolvedLocale, UiLocale, tr};
 use nmd_protocol::quota::{
     ProviderQuotaSnapshot, ProviderQuotaStatus, QuotaDisplayMode, QuotaHealthTone,
     quota_health_tone, remaining_quota_percent,
 };
 use nmd_ui::{
-    ActiveTheme, HoverPopoverController, Icon, IconName, Spinner, Theme, hover_popover_card,
-    tooltip_text, wrap_hover_popover,
+    ActiveTheme, HoverPopoverController, Icon, IconName, ProviderIcon, ProviderLogo, Spinner,
+    Theme, hover_popover_card, tooltip_text, wrap_hover_popover,
 };
 
 use crate::app_runtime::now_ms;

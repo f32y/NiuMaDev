@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
@@ -25,7 +26,8 @@ use crate::chat_find::FindSegmentKey;
 use crate::diff_summary::{TurnFooterRenderContext, render_turn_footer};
 use crate::disclosures::{DisclosureKind, DisclosureMountQuery, DisclosureStateExt};
 use crate::grouper::{
-    ForkBannerInfo, NoticeRow, PreparedRow, QuestionAnswerRow, format_elapsed_duration,
+    ArtifactRow, AssistantAsyncQuestionsRow, AssistantRow, ForkBannerInfo, NoticeRow,
+    PendingStatusRow, PreparedRow, QuestionAnswerRow, UserRow, format_elapsed_duration,
 };
 use crate::highlight::HighlightRequest;
 use crate::image_cache::{
@@ -108,73 +110,16 @@ impl ChatView {
         let content = match row.as_ref() {
             PreparedRow::ForkBanner(banner) => render_fork_banner(&banner.info, entity.clone(), cx),
             PreparedRow::ForkBoundary(_) => render_fork_boundary(cx),
-            PreparedRow::UserMessage(user) => {
-                let entity_hover = entity.clone();
-                let hover_key = user.key.clone();
-                let show_actions =
-                    active_target.as_ref() == Some(&MessageActionTarget::User(user.key.clone()));
-                let rewind_caps = self.slots.rewind_capabilities.unwrap_or_default();
-
-                let on_rewind = (!self.compact_subagent_mode
-                    && !self.is_turn_active()
-                    && rewind_caps.any())
-                .then(|| {
-                    let entity_rewind = entity.clone();
-                    let chat_id = self.chat_id.clone();
-                    let user_text = user.text.clone();
-
-                    Rc::new(move |turn, _window: &mut Window, cx: &mut App| {
-                        let chat_id = chat_id.clone();
-                        let preview = format_assistant_reply_preview(user_text.as_ref(), 160)
-                            .map(SharedString::from);
-
-                        entity_rewind.update(cx, |_this, cx| {
-                            cx.emit(ChatViewEvent::RewindTurn {
-                                chat_id,
-                                turn,
-                                preview,
-                                capabilities: rewind_caps,
-                            });
-                        });
-                    }) as Rc<dyn Fn(u32, &mut Window, &mut App)>
-                });
-                let has_actions =
-                    !user.text.is_empty() || user.created_at_ms > 0 || on_rewind.is_some();
-
-                let on_hover = has_actions.then(|| {
-                    Rc::new(move |hovered: bool, _window: &mut Window, cx: &mut App| {
-                        let key = hover_key.clone();
-
-                        entity_hover.update(cx, |this, cx| {
-                            this.set_message_row_hover(
-                                key.clone(),
-                                MessageActionTarget::User(key),
-                                hovered,
-                                cx,
-                            );
-                        });
-                    }) as Rc<dyn Fn(bool, &mut Window, &mut App)>
-                });
-
-                let user_expand_key = user_bubble_expand_key(user.key.as_ref());
-
-                let user_ctx = UserBubbleRenderContext {
-                    now_ms: frame_now_ms,
-                    show_actions,
-                    is_expanded: self.expanded_code_blocks.contains(&user_expand_key),
-                    animate_transitions: self.window_visible && !cx.reduce_motion(),
-                    frame_interval: fade_frame_interval,
-                    selection: Some(&sel_ctx),
-                    on_hover,
-                    on_copy: Some(Rc::clone(&cbs.on_copy_text)),
-                    on_rewind,
-                    on_toggle_expand: Some(Rc::clone(&cbs.on_toggle_code_expand)),
-                    on_open_image: Some(Rc::clone(&cbs.on_open_image)),
-                    on_image_context_menu: Some(Rc::clone(&cbs.on_image_context_menu)),
-                };
-
-                render_user_bubble(user, &user_ctx, pending_images, cx)
-            }
+            PreparedRow::UserMessage(user) => self.render_user_message_row(
+                user,
+                frame_now_ms,
+                &active_target,
+                fade_frame_interval,
+                &sel_ctx,
+                &entity,
+                pending_images,
+                cx,
+            ),
             PreparedRow::PlanCard(plan_card) => render_plan_card(plan_card, cx),
             PreparedRow::PlanChip(plan_chip) => render_standalone_plan_chip(
                 plan_chip,
@@ -187,215 +132,17 @@ impl ChatView {
                 Some(Rc::clone(&cbs.on_toggle_disclosure)),
                 cx,
             ),
-            PreparedRow::AssistantMarkdown(assistant) => {
-                let image_bundle = collect_message_image_gallery(
-                    assistant.key.as_ref(),
-                    assistant.blocks.iter().map(Arc::as_ref),
-                    &assistant.images,
-                    self.workspace_root.as_deref(),
-                    cx.theme().is_dark(),
-                    self.auto_load_external_images,
-                    Some(&self.markdown_view_toggles),
-                );
-
-                let message_gallery = image_bundle
-                    .as_ref()
-                    .and_then(|bundle| bundle.gallery.clone());
-                let resolved_markdown_images =
-                    image_bundle.as_ref().map(|bundle| &bundle.resolved_blocks);
-
-                let md_ctx = MarkdownRenderContext {
-                    row_key: assistant.key.as_ref(),
-                    workspace_root: self.workspace_root.as_deref(),
-                    local_media_epoch: self.local_media_epoch,
-                    allow_local_file_images: true,
-                    auto_load_external_images: self.auto_load_external_images,
-                    message_image_gallery: message_gallery.clone(),
-                    resolved_markdown_images,
-                    expanded_code_blocks: &self.expanded_code_blocks,
-                    markdown_view_toggles: Some(&self.markdown_view_toggles),
-                    table_col_widths: (!self.table_col_widths.is_empty())
-                        .then_some(&self.table_col_widths),
-                    selection: Some(&sel_ctx),
-                    stream_fade: fade_lookup
-                        .and_then(|lookup| lookup.binding_for(&assistant.item_id)),
-                    stable_block_count: assistant.stable_block_count,
-                    on_copy_code: Some(Rc::clone(&cbs.on_copy_text)),
-                    on_toggle_code_expand: Some(Rc::clone(&cbs.on_toggle_code_expand)),
-                    on_toggle_markdown_view: Some(Rc::clone(&cbs.on_toggle_markdown_view)),
-                    on_resize_table_columns: Some(Rc::clone(&cbs.on_resize_table_columns)),
-                    on_open_image: Some(Rc::clone(&cbs.on_open_image)),
-                    on_image_context_menu: Some(Rc::clone(&cbs.on_image_context_menu)),
-                    on_open_mermaid: Some(Rc::clone(&cbs.on_open_mermaid)),
-                    on_open_url: Some(Rc::clone(&cbs.on_open_url)),
-                    on_open_file: Some(Rc::clone(&cbs.on_open_file)),
-                    html_preview_owner: Some(entity.entity_id()),
-                    on_html_preview_action: Some(Rc::clone(&cbs.on_html_preview_action)),
-                };
-
-                let mut body = div().flex().flex_col().gap(px(8.0)).w_full().py(px(4.0));
-
-                if !assistant.blocks.is_empty() {
-                    let mut pending_md = MarkdownPendingRequests {
-                        highlights: pending_highlights,
-                        images: pending_images,
-                        mermaid: pending_mermaid,
-                        math: pending_math,
-                    };
-
-                    body = body.child(render_markdown_block_iter(
-                        assistant.blocks.iter().map(Arc::as_ref),
-                        &md_ctx,
-                        &mut pending_md,
-                        cx,
-                    ));
-                }
-
-                if !assistant.images.is_empty() {
-                    let mut gallery_items: Vec<ImageGalleryItem> =
-                        Vec::with_capacity(assistant.images.len());
-
-                    for blob in &assistant.images {
-                        let candidate = ImageGalleryItem::from_blob_ref(blob);
-
-                        if !gallery_items
-                            .iter()
-                            .any(|existing| existing.source == candidate.source)
-                        {
-                            gallery_items.push(candidate);
-                        }
-                    }
-
-                    let shared_gallery = message_gallery.as_ref().and_then(|gallery| {
-                        gallery_items.first().and_then(|first| {
-                            gallery
-                                .iter()
-                                .position(|candidate| candidate.source == first.source)
-                                .map(|base_idx| (gallery, base_idx))
-                        })
-                    });
-
-                    body = body.child(render_inline_image_gallery(
-                        &format!("{}-resp", assistant.key),
-                        &gallery_items,
-                        520.0,
-                        360.0,
-                        InlineImageRenderOpts {
-                            media_epoch: self.local_media_epoch,
-                            shared_gallery,
-                            on_context_menu: Some(&cbs.on_image_context_menu),
-                            on_open_url: Some(&cbs.on_open_url),
-                        },
-                        pending_images,
-                        Some(&cbs.on_open_image),
-                        cx,
-                    ));
-                }
-
-                if let Some(async_q) = &assistant.async_questions {
-                    let theme = cx.theme();
-
-                    let count_label = if async_q.question_count == 1 {
-                        tr!(cx, "prompt.questions_count_one")
-                    } else {
-                        tr!(cx, "prompt.questions_count", count = async_q.question_count)
-                    };
-
-                    let queued = self.slots.queued_prompts.as_deref().is_some_and(|items| {
-                        items.iter().any(|item| {
-                            item.async_question_message_id.as_deref()
-                                == Some(async_q.message_id.as_ref())
-                        })
-                    });
-
-                    let status_badge = if async_q.answered {
-                        Badge::new(tr!(cx, "prompt.outcome_answered")).tone(UiTone::Neutral)
-                    } else if queued {
-                        Badge::new(tr!(cx, "prompt.queued_badge")).tone(UiTone::Neutral)
-                    } else {
-                        Badge::new(tr!(cx, "prompt.unanswered_badge")).tone(UiTone::Accent)
-                    };
-
-                    let mut bar = div()
-                        .debug_selector({
-                            let msg_id = async_q.message_id.clone();
-                            move || format!("assistant-async-questions-bar:{msg_id}")
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .w_full()
-                        .px(px(10.0))
-                        .py(px(6.0))
-                        .rounded(px(10.0))
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .bg(theme.bg_control.opacity(0.45))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .min_w_0()
-                                .child(
-                                    Icon::new(IconName::LiveHelp)
-                                        .size(px(13.5))
-                                        .color(theme.accent),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.fg_primary)
-                                        .child(count_label),
-                                )
-                                .child(status_badge),
-                        );
-
-                    if !async_q.answered && !queued && !self.compact_subagent_mode {
-                        let chat_id = self.chat_id.clone();
-                        let message_id = async_q.message_id.clone();
-                        let entity_reopen = entity.clone();
-
-                        bar = bar.child(
-                            div()
-                                .debug_selector({
-                                    let msg_id = async_q.message_id.clone();
-                                    move || format!("reopen-async-question-btn:{msg_id}")
-                                })
-                                .child(
-                                    Button::new(
-                                        SharedString::from(format!(
-                                            "reopen-async-q-{}",
-                                            async_q.message_id
-                                        )),
-                                        tr!(cx, "prompt.open_questions"),
-                                    )
-                                    .size(UiSize::Xs)
-                                    .secondary()
-                                    .on_click(
-                                        move |_event, _window, cx| {
-                                            let chat_id = chat_id.clone();
-                                            let message_id = message_id.clone();
-
-                                            entity_reopen.update(cx, |_this, cx| {
-                                                cx.emit(ChatViewEvent::ReopenAsyncQuestion {
-                                                    chat_id,
-                                                    message_id,
-                                                });
-                                            });
-                                        },
-                                    ),
-                                ),
-                        );
-                    }
-
-                    body = body.child(bar);
-                }
-
-                body.into_any_element()
-            }
+            PreparedRow::AssistantMarkdown(assistant) => self.render_assistant_markdown_row(
+                assistant,
+                &sel_ctx,
+                fade_lookup,
+                &entity,
+                pending_highlights,
+                pending_images,
+                pending_mermaid,
+                pending_math,
+                cx,
+            ),
             PreparedRow::WorkGroup(work) => {
                 let wg_ctx = WorkGroupRenderContext {
                     now_ms: frame_now_ms,
@@ -492,121 +239,9 @@ impl ChatView {
 
                 render_background_task_group_row(group, &bg_ctx, cx)
             }
-            PreparedRow::Artifact(artifact) => {
-                let data = PlanArtifactCardData {
-                    artifact_id: artifact.artifact_id.clone(),
-                    artifact_type: artifact.artifact_type,
-                    title: artifact.title.clone(),
-                    summary: artifact.summary.clone(),
-                    path: artifact.path.clone(),
-                    request_feedback: artifact.request_feedback,
-                    status: artifact.status,
-                };
-
-                let chat_id_proceed = self.chat_id.clone();
-                let artifact_id_proceed = artifact.artifact_id.clone();
-                let title_proceed = artifact.title.clone();
-                let path_proceed = artifact.path.clone();
-                let entity_proceed = entity.clone();
-
-                let on_proceed: Option<ArtifactActionHandler> =
-                    Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
-                        let chat_id = chat_id_proceed.clone();
-                        let artifact_id = artifact_id_proceed.clone();
-                        let title = title_proceed.clone();
-                        let path = path_proceed.clone();
-
-                        entity_proceed.update(cx, |_this, cx| {
-                            cx.emit(ChatViewEvent::ProceedArtifact {
-                                chat_id,
-                                artifact_id,
-                                title,
-                                path,
-                            });
-                        });
-                    }));
-
-                let chat_id_open = self.chat_id.clone();
-                let title_open = artifact.title.clone();
-                let path_open = artifact.path.clone();
-                let entity_open = entity.clone();
-
-                let on_open: Option<ArtifactActionHandler> = artifact.path.as_ref().map(|_| {
-                    Rc::new(move |_window: &mut Window, cx: &mut App| {
-                        let chat_id = chat_id_open.clone();
-                        let title = title_open.clone();
-                        let path = path_open.clone();
-
-                        entity_open.update(cx, |_this, cx| {
-                            cx.emit(ChatViewEvent::OpenArtifact {
-                                chat_id,
-                                title,
-                                path,
-                            });
-                        });
-                    }) as ArtifactActionHandler
-                });
-
-                PlanArtifactCard::new(artifact.key.clone(), data)
-                    .variant(ArtifactCardVariant::Card)
-                    .on_proceed(on_proceed)
-                    .on_open(on_open)
-                    .into_any_element()
-            }
+            PreparedRow::Artifact(artifact) => self.render_artifact_row(artifact, &entity),
             PreparedRow::PendingStatus(status) => {
-                if status.waiting_approval {
-                    let theme = cx.theme();
-
-                    let (icon, label, color) = if status.waiting_input {
-                        (IconName::Info, tr!(cx, "chat.waiting_input"), theme.accent)
-                    } else {
-                        (
-                            IconName::Shield,
-                            tr!(cx, "chat.phase_waiting_approval"),
-                            theme.warn,
-                        )
-                    };
-
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.0))
-                        .min_h(px(24.0))
-                        .my(px(6.0))
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(color)
-                        .child(Icon::new(icon).size(px(13.0)).color(color))
-                        .child(label)
-                        .into_any_element()
-                } else {
-                    let label = if status.stopping {
-                        tr!(cx, "chat.stopping")
-                    } else if let Some(custom) = &status.label {
-                        custom.clone()
-                    } else if let Some(started_at) = status.started_at_ms {
-                        let duration =
-                            format_elapsed_duration(frame_now_ms.saturating_sub(started_at));
-                        tr!(cx, "chat.working_for", duration = duration)
-                    } else {
-                        tr!(cx, "chat.working")
-                    };
-
-                    div()
-                        .flex()
-                        .items_center()
-                        .min_w_0()
-                        .max_w_full()
-                        .min_h(px(24.0))
-                        .my(px(6.0))
-                        .child(
-                            ShimmerText::new(status.key.clone(), label)
-                                .active(true)
-                                .truncate()
-                                .font_size(px(13.0)),
-                        )
-                        .into_any_element()
-                }
+                render_pending_status_row(status, frame_now_ms, cx)
             }
         };
 
@@ -638,12 +273,386 @@ impl ChatView {
             column.child(content).into_any_element()
         };
 
+        self.wrap_row_with_frame_probe(index, row.as_ref(), column_el)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_user_message_row(
+        &self,
+        user: &UserRow,
+        frame_now_ms: u64,
+        active_target: &Option<MessageActionTarget>,
+        fade_frame_interval: Option<Duration>,
+        sel_ctx: &SelectionRenderContext<'_>,
+        entity: &Entity<Self>,
+        pending_images: &mut Vec<ImageDecodeRequest>,
+        cx: &App,
+    ) -> AnyElement {
+        let cbs = &self.row_callbacks;
+        let entity_hover = entity.clone();
+        let hover_key = user.key.clone();
+        let show_actions =
+            active_target.as_ref() == Some(&MessageActionTarget::User(user.key.clone()));
+        let rewind_caps = self.slots.rewind_capabilities.unwrap_or_default();
+
+        let on_rewind = (!self.compact_subagent_mode
+            && !self.is_turn_active()
+            && rewind_caps.any())
+        .then(|| {
+            let entity_rewind = entity.clone();
+            let chat_id = self.chat_id.clone();
+            let user_text = user.text.clone();
+
+            Rc::new(move |turn, _window: &mut Window, cx: &mut App| {
+                let chat_id = chat_id.clone();
+                let preview =
+                    format_assistant_reply_preview(user_text.as_ref(), 160).map(SharedString::from);
+
+                entity_rewind.update(cx, |_this, cx| {
+                    cx.emit(ChatViewEvent::RewindTurn {
+                        chat_id,
+                        turn,
+                        preview,
+                        capabilities: rewind_caps,
+                    });
+                });
+            }) as Rc<dyn Fn(u32, &mut Window, &mut App)>
+        });
+        let has_actions = !user.text.is_empty() || user.created_at_ms > 0 || on_rewind.is_some();
+
+        let on_hover = has_actions.then(|| {
+            Rc::new(move |hovered: bool, _window: &mut Window, cx: &mut App| {
+                let key = hover_key.clone();
+
+                entity_hover.update(cx, |this, cx| {
+                    this.set_message_row_hover(
+                        key.clone(),
+                        MessageActionTarget::User(key),
+                        hovered,
+                        cx,
+                    );
+                });
+            }) as Rc<dyn Fn(bool, &mut Window, &mut App)>
+        });
+
+        let user_expand_key = user_bubble_expand_key(user.key.as_ref());
+
+        let user_ctx = UserBubbleRenderContext {
+            now_ms: frame_now_ms,
+            show_actions,
+            is_expanded: self.expanded_code_blocks.contains(&user_expand_key),
+            animate_transitions: self.window_visible && !cx.reduce_motion(),
+            frame_interval: fade_frame_interval,
+            selection: Some(sel_ctx),
+            on_hover,
+            on_copy: Some(Rc::clone(&cbs.on_copy_text)),
+            on_rewind,
+            on_toggle_expand: Some(Rc::clone(&cbs.on_toggle_code_expand)),
+            on_open_image: Some(Rc::clone(&cbs.on_open_image)),
+            on_image_context_menu: Some(Rc::clone(&cbs.on_image_context_menu)),
+        };
+
+        render_user_bubble(user, &user_ctx, pending_images, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_assistant_markdown_row(
+        &self,
+        assistant: &AssistantRow,
+        sel_ctx: &SelectionRenderContext<'_>,
+        fade_lookup: Option<StreamFadeLookup<'_>>,
+        entity: &Entity<Self>,
+        pending_highlights: &mut Vec<HighlightRequest>,
+        pending_images: &mut Vec<ImageDecodeRequest>,
+        pending_mermaid: &mut Vec<MermaidRenderRequest>,
+        pending_math: &mut Vec<MathRenderRequest>,
+        cx: &App,
+    ) -> AnyElement {
+        let cbs = &self.row_callbacks;
+
+        let image_bundle = collect_message_image_gallery(
+            assistant.key.as_ref(),
+            assistant.blocks.iter().map(Arc::as_ref),
+            &assistant.images,
+            self.workspace_root.as_deref(),
+            cx.theme().is_dark(),
+            self.auto_load_external_images,
+            Some(&self.markdown_view_toggles),
+        );
+
+        let message_gallery = image_bundle
+            .as_ref()
+            .and_then(|bundle| bundle.gallery.clone());
+        let resolved_markdown_images = image_bundle.as_ref().map(|bundle| &bundle.resolved_blocks);
+
+        let md_ctx = MarkdownRenderContext {
+            row_key: assistant.key.as_ref(),
+            workspace_root: self.workspace_root.as_deref(),
+            local_media_epoch: self.local_media_epoch,
+            allow_local_file_images: true,
+            auto_load_external_images: self.auto_load_external_images,
+            message_image_gallery: message_gallery.clone(),
+            resolved_markdown_images,
+            expanded_code_blocks: &self.expanded_code_blocks,
+            markdown_view_toggles: Some(&self.markdown_view_toggles),
+            table_col_widths: (!self.table_col_widths.is_empty()).then_some(&self.table_col_widths),
+            selection: Some(sel_ctx),
+            stream_fade: fade_lookup.and_then(|lookup| lookup.binding_for(&assistant.item_id)),
+            stable_block_count: assistant.stable_block_count,
+            on_copy_code: Some(Rc::clone(&cbs.on_copy_text)),
+            on_toggle_code_expand: Some(Rc::clone(&cbs.on_toggle_code_expand)),
+            on_toggle_markdown_view: Some(Rc::clone(&cbs.on_toggle_markdown_view)),
+            on_resize_table_columns: Some(Rc::clone(&cbs.on_resize_table_columns)),
+            on_open_image: Some(Rc::clone(&cbs.on_open_image)),
+            on_image_context_menu: Some(Rc::clone(&cbs.on_image_context_menu)),
+            on_open_mermaid: Some(Rc::clone(&cbs.on_open_mermaid)),
+            on_open_url: Some(Rc::clone(&cbs.on_open_url)),
+            on_open_file: Some(Rc::clone(&cbs.on_open_file)),
+            html_preview_owner: Some(entity.entity_id()),
+            on_html_preview_action: Some(Rc::clone(&cbs.on_html_preview_action)),
+        };
+
+        let mut body = div().flex().flex_col().gap(px(8.0)).w_full().py(px(4.0));
+
+        if !assistant.blocks.is_empty() {
+            let mut pending_md = MarkdownPendingRequests {
+                highlights: pending_highlights,
+                images: pending_images,
+                mermaid: pending_mermaid,
+                math: pending_math,
+            };
+
+            body = body.child(render_markdown_block_iter(
+                assistant.blocks.iter().map(Arc::as_ref),
+                &md_ctx,
+                &mut pending_md,
+                cx,
+            ));
+        }
+
+        if !assistant.images.is_empty() {
+            let mut gallery_items: Vec<ImageGalleryItem> =
+                Vec::with_capacity(assistant.images.len());
+
+            for blob in &assistant.images {
+                let candidate = ImageGalleryItem::from_blob_ref(blob);
+
+                if !gallery_items
+                    .iter()
+                    .any(|existing| existing.source == candidate.source)
+                {
+                    gallery_items.push(candidate);
+                }
+            }
+
+            let shared_gallery = message_gallery.as_ref().and_then(|gallery| {
+                gallery_items.first().and_then(|first| {
+                    gallery
+                        .iter()
+                        .position(|candidate| candidate.source == first.source)
+                        .map(|base_idx| (gallery, base_idx))
+                })
+            });
+
+            body = body.child(render_inline_image_gallery(
+                &format!("{}-resp", assistant.key),
+                &gallery_items,
+                520.0,
+                360.0,
+                InlineImageRenderOpts {
+                    media_epoch: self.local_media_epoch,
+                    shared_gallery,
+                    on_context_menu: Some(&cbs.on_image_context_menu),
+                    on_open_url: Some(&cbs.on_open_url),
+                },
+                pending_images,
+                Some(&cbs.on_open_image),
+                cx,
+            ));
+        }
+
+        if let Some(async_q) = &assistant.async_questions {
+            body = body.child(self.render_async_questions_bar(async_q, entity, cx));
+        }
+
+        body.into_any_element()
+    }
+
+    fn render_async_questions_bar(
+        &self,
+        async_q: &AssistantAsyncQuestionsRow,
+        entity: &Entity<Self>,
+        cx: &App,
+    ) -> AnyElement {
+        let theme = cx.theme();
+
+        let count_label = if async_q.question_count == 1 {
+            tr!(cx, "prompt.questions_count_one")
+        } else {
+            tr!(cx, "prompt.questions_count", count = async_q.question_count)
+        };
+
+        let queued = self.slots.queued_prompts.as_deref().is_some_and(|items| {
+            items.iter().any(|item| {
+                item.async_question_message_id.as_deref() == Some(async_q.message_id.as_ref())
+            })
+        });
+
+        let status_badge = if async_q.answered {
+            Badge::new(tr!(cx, "prompt.outcome_answered")).tone(UiTone::Neutral)
+        } else if queued {
+            Badge::new(tr!(cx, "prompt.queued_badge")).tone(UiTone::Neutral)
+        } else {
+            Badge::new(tr!(cx, "prompt.unanswered_badge")).tone(UiTone::Accent)
+        };
+
+        let mut bar = div()
+            .debug_selector({
+                let msg_id = async_q.message_id.clone();
+                move || format!("assistant-async-questions-bar:{msg_id}")
+            })
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .w_full()
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(theme.border_subtle)
+            .bg(theme.bg_control.opacity(0.45))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .min_w_0()
+                    .child(
+                        Icon::new(IconName::LiveHelp)
+                            .size(px(13.5))
+                            .color(theme.accent),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.fg_primary)
+                            .child(count_label),
+                    )
+                    .child(status_badge),
+            );
+
+        if !async_q.answered && !queued && !self.compact_subagent_mode {
+            let chat_id = self.chat_id.clone();
+            let message_id = async_q.message_id.clone();
+            let entity_reopen = entity.clone();
+
+            bar = bar.child(
+                div()
+                    .debug_selector({
+                        let msg_id = async_q.message_id.clone();
+                        move || format!("reopen-async-question-btn:{msg_id}")
+                    })
+                    .child(
+                        Button::new(
+                            SharedString::from(format!("reopen-async-q-{}", async_q.message_id)),
+                            tr!(cx, "prompt.open_questions"),
+                        )
+                        .size(UiSize::Xs)
+                        .secondary()
+                        .on_click(move |_event, _window, cx| {
+                            let chat_id = chat_id.clone();
+                            let message_id = message_id.clone();
+
+                            entity_reopen.update(cx, |_this, cx| {
+                                cx.emit(ChatViewEvent::ReopenAsyncQuestion {
+                                    chat_id,
+                                    message_id,
+                                });
+                            });
+                        }),
+                    ),
+            );
+        }
+
+        bar.into_any_element()
+    }
+
+    fn render_artifact_row(&self, artifact: &ArtifactRow, entity: &Entity<Self>) -> AnyElement {
+        let data = PlanArtifactCardData {
+            artifact_id: artifact.artifact_id.clone(),
+            artifact_type: artifact.artifact_type,
+            title: artifact.title.clone(),
+            summary: artifact.summary.clone(),
+            path: artifact.path.clone(),
+            request_feedback: artifact.request_feedback,
+            status: artifact.status,
+        };
+
+        let chat_id_proceed = self.chat_id.clone();
+        let artifact_id_proceed = artifact.artifact_id.clone();
+        let title_proceed = artifact.title.clone();
+        let path_proceed = artifact.path.clone();
+        let entity_proceed = entity.clone();
+
+        let on_proceed: Option<ArtifactActionHandler> =
+            Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
+                let chat_id = chat_id_proceed.clone();
+                let artifact_id = artifact_id_proceed.clone();
+                let title = title_proceed.clone();
+                let path = path_proceed.clone();
+
+                entity_proceed.update(cx, |_this, cx| {
+                    cx.emit(ChatViewEvent::ProceedArtifact {
+                        chat_id,
+                        artifact_id,
+                        title,
+                        path,
+                    });
+                });
+            }));
+
+        let chat_id_open = self.chat_id.clone();
+        let title_open = artifact.title.clone();
+        let path_open = artifact.path.clone();
+        let entity_open = entity.clone();
+
+        let on_open: Option<ArtifactActionHandler> = artifact.path.as_ref().map(|_| {
+            Rc::new(move |_window: &mut Window, cx: &mut App| {
+                let chat_id = chat_id_open.clone();
+                let title = title_open.clone();
+                let path = path_open.clone();
+
+                entity_open.update(cx, |_this, cx| {
+                    cx.emit(ChatViewEvent::OpenArtifact {
+                        chat_id,
+                        title,
+                        path,
+                    });
+                });
+            }) as ArtifactActionHandler
+        });
+
+        PlanArtifactCard::new(artifact.key.clone(), data)
+            .variant(ArtifactCardVariant::Card)
+            .on_proceed(on_proceed)
+            .on_open(on_open)
+            .into_any_element()
+    }
+
+    fn wrap_row_with_frame_probe(
+        &self,
+        index: usize,
+        row: &PreparedRow,
+        column_el: AnyElement,
+    ) -> AnyElement {
         let mut wrapper = div().w_full().px(px(24.0)).child(column_el);
-        let record_plan_card = matches!(row.as_ref(), PreparedRow::PlanCard(_));
+        let record_plan_card = matches!(row, PreparedRow::PlanCard(_));
 
         let record_active_subagent = !self.compact_subagent_mode
             && matches!(
-                row.as_ref(),
+                row,
                 PreparedRow::SubagentGroup(group)
                     if group
                         .entries
@@ -684,6 +693,61 @@ impl ChatView {
         }
 
         wrapper.into_any_element()
+    }
+}
+
+fn render_pending_status_row(status: &PendingStatusRow, frame_now_ms: u64, cx: &App) -> AnyElement {
+    if status.waiting_approval {
+        let theme = cx.theme();
+
+        let (icon, label, color) = if status.waiting_input {
+            (IconName::Info, tr!(cx, "chat.waiting_input"), theme.accent)
+        } else {
+            (
+                IconName::Shield,
+                tr!(cx, "chat.phase_waiting_approval"),
+                theme.warn,
+            )
+        };
+
+        div()
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .min_h(px(24.0))
+            .my(px(6.0))
+            .text_size(px(13.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(color)
+            .child(Icon::new(icon).size(px(13.0)).color(color))
+            .child(label)
+            .into_any_element()
+    } else {
+        let label = if status.stopping {
+            tr!(cx, "chat.stopping")
+        } else if let Some(custom) = &status.label {
+            custom.clone()
+        } else if let Some(started_at) = status.started_at_ms {
+            let duration = format_elapsed_duration(frame_now_ms.saturating_sub(started_at));
+            tr!(cx, "chat.working_for", duration = duration)
+        } else {
+            tr!(cx, "chat.working")
+        };
+
+        div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .max_w_full()
+            .min_h(px(24.0))
+            .my(px(6.0))
+            .child(
+                ShimmerText::new(status.key.clone(), label)
+                    .active(true)
+                    .truncate()
+                    .font_size(px(13.0)),
+            )
+            .into_any_element()
     }
 }
 

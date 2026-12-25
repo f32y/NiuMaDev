@@ -54,6 +54,7 @@ pub use crate::picker_list::{PickerList, PickerSectionLabel, SearchablePickerBod
 pub use crate::placeholder_card::StatusPlaceholderCard;
 pub use crate::popover_menu::{MenuTrigger, PopoverMenu};
 pub use crate::progress::{ProgressBar, ProgressRing};
+pub use crate::provider_assets::{ProviderAssets, ProviderIcon, ProviderLogo};
 pub use crate::radio::Radio;
 pub use crate::resizable_split::{ResizableSplit, SplitAxis, SplitDirection};
 pub use crate::scroll_area::{
@@ -135,6 +136,7 @@ mod picker_list;
 mod placeholder_card;
 mod popover_menu;
 mod progress;
+mod provider_assets;
 mod radio;
 mod resizable_split;
 mod scroll_area;

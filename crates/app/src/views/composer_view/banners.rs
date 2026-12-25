@@ -7,13 +7,12 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, px,
 };
 use nmd_base::id::ProviderId;
-use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::tr;
 use nmd_protocol::chat::{ChatConfigOption, ChatPhase};
 use nmd_storage::provider::{PromptCacheTtl, ProviderConfig};
 use nmd_ui::{
-    ActiveTheme, Disableable, Icon, IconName, OVERLAY_PRIORITY_SELECT, Select, SelectAlign,
-    SelectOption, tooltip_text,
+    ActiveTheme, Disableable, Icon, IconName, OVERLAY_PRIORITY_SELECT, ProviderIcon, ProviderLogo,
+    Select, SelectAlign, SelectOption, tooltip_text,
 };
 
 use super::super::cache_expiry::{

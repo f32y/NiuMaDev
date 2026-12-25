@@ -14,15 +14,14 @@ use nmd_base::id::ProviderId;
 use nmd_chat::provider_ops::{
     OnboardingDetectState, OnboardingHarnessCandidate, build_acp_preset_provider_config,
 };
-use nmd_chat_ui::ProviderIcon;
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::provider::ProviderType;
 use nmd_storage::preferences::{LocalePreference, ThemePreference};
 use nmd_storage::provider::ProviderOptions;
 use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Disableable, Icon, IconButton, IconName, ModalDialog,
-    ScrollArea, SegmentOption, SegmentedControl, SettingGroup, SettingRow, Spinner, Theme,
-    ToastTone, ToggleSwitch, UiSize, UiTone, tooltip_text,
+    ProviderIcon, ScrollArea, SegmentOption, SegmentedControl, SettingGroup, SettingRow, Spinner,
+    Theme, ToastTone, ToggleSwitch, UiSize, UiTone, tooltip_text,
 };
 
 use super::ShellOverlayState;

@@ -8,11 +8,12 @@ use gpui::{
     MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText,
     Window, div, px,
 };
+use nmd_base::id::TranscriptItemId;
 use nmd_i18n::tr;
-use nmd_protocol::chat::{ToolCallStatus, ToolCallType, ToolDiffChangeType, TurnOutcome};
+use nmd_protocol::chat::{BlobRef, ToolCallStatus, ToolCallType, ToolDiffChangeType, TurnOutcome};
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, DotPulseSpinner, FileIcon, Icon,
-    IconName, ShimmerText, Theme, render_rotating_chevron,
+    ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, DotPulseSpinner, FileIcon, FileIconId,
+    Icon, IconName, ShimmerText, Theme, render_rotating_chevron,
 };
 
 use crate::chat_find::FindSegmentKey;
@@ -20,6 +21,7 @@ use crate::diff_card::{
     DiffCardRenderContext, diff_body_toggle_key, render_diff_card, render_diff_quick_actions,
     render_diff_stat_counts,
 };
+use crate::diff_stats::FileDiffSummary;
 use crate::diff_theme::ActiveDiffTheme;
 use crate::disclosures::{
     DisclosureKind, DisclosureMountQuery, DisclosureStateExt, DisclosureToggleHandler,
@@ -528,48 +530,9 @@ fn render_work_step(
     pending_images: &mut Vec<ImageDecodeRequest>,
     cx: &App,
 ) -> AnyElement {
-    let hover_fg = theme.fg_primary;
-
     match step {
         WorkStep::Thought { id, item_id, text } => {
-            let text_el: AnyElement = if !text.is_empty()
-                && let Some(sel_ctx) = ctx.selection
-            {
-                let fade_spec = ctx
-                    .stream_fade
-                    .and_then(|lookup| lookup.binding_for(item_id))
-                    .map(|binding| StreamFadeSpec::Keyed {
-                        segment: id.clone(),
-                        binding,
-                    });
-
-                sel_ctx
-                    .wrap_streaming_text(
-                        text.clone(),
-                        Vec::new(),
-                        Vec::new(),
-                        None,
-                        fade_spec,
-                        Some(FindSegmentLookup::Full(FindSegmentKey::work_thought(
-                            group_idx, step_idx,
-                        ))),
-                    )
-                    .into_any_element()
-            } else {
-                text.clone().into_any_element()
-            };
-
-            div()
-                .w_full()
-                .pl(px(10.0))
-                .py(px(2.0))
-                .border_l_2()
-                .border_color(theme.border_subtle)
-                .text_size(px(typo.primary))
-                .line_height(px(typo.thought_line_height))
-                .text_color(theme.fg_muted)
-                .child(text_el)
-                .into_any_element()
+            render_thought_step(id, item_id, text, group_idx, step_idx, typo, ctx, theme)
         }
         WorkStep::Command {
             id,
@@ -581,168 +544,22 @@ fn render_work_step(
             output,
             output_display,
             images,
-        } => {
-            let is_open = ctx
-                .disclosures
-                .is_kind_open(DisclosureKind::ToolStep, id.as_ref());
-            let is_mounted = ctx
-                .disclosures
-                .is_kind_mounted(DisclosureKind::ToolStep, id.as_ref());
-            let initial_open = ctx
-                .disclosures
-                .kind_initial_open(DisclosureKind::ToolStep, id.as_ref());
-            let step_key = id.clone();
-
-            let status_icon: AnyElement = match status {
-                ToolCallStatus::Pending | ToolCallStatus::InProgress => {
-                    DotPulseSpinner::new(SharedString::from(format!("{id}-cmd-dots")))
-                        .size(px(12.0))
-                        .color(theme.fg_muted)
-                        .into_any_element()
-                }
-                ToolCallStatus::Failed | ToolCallStatus::Cancelled => {
-                    Icon::new(IconName::TriangleAlert)
-                        .size(px(12.0))
-                        .color(theme.danger)
-                        .into_any_element()
-                }
-                ToolCallStatus::Completed => Icon::new(IconName::Shield)
-                    .size(px(12.0))
-                    .color(theme.fg_muted)
-                    .into_any_element(),
-            };
-
-            let mut row = div()
-                .id(SharedString::from(format!("{id}-row")))
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .min_h(px(24.0))
-                .cursor_pointer()
-                .hover(move |s| s.text_color(hover_fg))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(typo.step))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "chat.ran_command")),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(typo.step))
-                        .text_color(theme.fg_secondary)
-                        .child(summary.clone()),
-                )
-                .child(status_icon);
-
-            if let Some(code) = exit_code
-                && *code != 0
-            {
-                row = row.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(typo.io_code))
-                        .text_color(theme.danger)
-                        .child(tr!(cx, "background_task.exit_code", code = *code)),
-                );
-            }
-
-            if !images.is_empty() {
-                row = row.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(3.0))
-                        .flex_shrink_0()
-                        .text_size(px(typo.meta))
-                        .text_color(theme.fg_muted)
-                        .child(
-                            Icon::new(IconName::Image)
-                                .size(px(typo.meta))
-                                .color(theme.fg_muted),
-                        )
-                        .child(images.len().to_string()),
-                );
-            }
-
-            row = row.child(render_rotating_chevron(
-                SharedString::from(format!("{id}-cmd-chevron")),
-                is_open,
-                px(12.0),
-                theme.fg_muted,
-            ));
-
-            if let Some(on_toggle) = ctx.on_toggle_disclosure.as_ref().map(Rc::clone) {
-                row = row
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |_event: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        on_toggle(DisclosureKind::ToolStep, step_key.clone(), window, cx);
-                    });
-            }
-
-            let mut col = div().flex().flex_col().w_full().child(row);
-
-            if is_mounted {
-                let reveal_selector = id.clone();
-                let mut body = div().flex().flex_col().gap(px(6.0)).w_full().pt(px(4.0));
-
-                if input.is_some() || output.is_some() || images.is_empty() {
-                    body = body.child(render_tool_io_box(
-                        id,
-                        input.as_ref(),
-                        input_display.as_ref(),
-                        tr!(cx, "chat.command_label"),
-                        output.as_ref(),
-                        output_display.as_ref(),
-                        images.is_empty(),
-                        typo,
-                        ctx,
-                        theme,
-                        cx,
-                    ));
-                }
-
-                if !images.is_empty() {
-                    let gallery_items: Vec<ImageGalleryItem> =
-                        images.iter().map(ImageGalleryItem::from_blob_ref).collect();
-
-                    body = body.child(render_image_thumbnail_strip_with_epoch(
-                        &format!("{id}-cmd"),
-                        &gallery_items,
-                        88.0,
-                        ctx.local_media_epoch,
-                        pending_images,
-                        ctx.on_open_image.as_ref(),
-                        ctx.on_image_context_menu.as_ref(),
-                        cx,
-                    ));
-                }
-
-                col = col.child(
-                    div()
-                        .w_full()
-                        .debug_selector(move || format!("tool-step-reveal:{reveal_selector}"))
-                        .child(
-                            CollapsibleReveal::new(
-                                SharedString::from(format!("{id}-cmd-reveal")),
-                                is_open,
-                                body,
-                            )
-                            .initial_open(initial_open),
-                        ),
-                );
-            }
-
-            col.into_any_element()
-        }
+        } => render_command_step(
+            id,
+            summary,
+            *status,
+            *exit_code,
+            input.as_ref(),
+            input_display.as_ref(),
+            output.as_ref(),
+            output_display.as_ref(),
+            images,
+            typo,
+            ctx,
+            theme,
+            pending_images,
+            cx,
+        ),
         WorkStep::Read {
             id,
             path,
@@ -750,255 +567,33 @@ fn render_work_step(
             line_hint,
             icon,
             status,
-        } => {
-            let local_image =
-                if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
-                    None
-                } else {
-                    resolve_local_image_gallery_item(
-                        path.as_ref(),
-                        ctx.workspace_root,
-                        Some(display_name.clone()),
-                    )
-                };
-
-            let mut row = div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .min_h(px(24.0))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(typo.step))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "chat.analyzed_file")),
-                )
-                .child(FileIcon::new(*icon).size(px(typo.file_icon)))
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(typo.step))
-                        .text_color(theme.fg_secondary)
-                        .child(display_name.clone()),
-                );
-
-            if let Some(hint) = line_hint {
-                row = row.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(typo.detail))
-                        .text_color(theme.fg_muted)
-                        .child(hint.clone()),
-                );
-            }
-
-            if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
-                row = row.child(
-                    DotPulseSpinner::new(SharedString::from(format!("{id}-read-dots")))
-                        .size(px(12.0))
-                        .color(theme.fg_muted),
-                );
-            } else if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
-                row = row.child(
-                    Icon::new(IconName::TriangleAlert)
-                        .size(px(12.0))
-                        .color(theme.danger),
-                );
-            } else if local_image.is_some() {
-                row = row.child(
-                    Icon::new(IconName::Image)
-                        .size(px(11.5))
-                        .color(theme.fg_muted),
-                );
-            }
-
-            if let Some(image_item) = local_image {
-                div()
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .child(row)
-                    .child(div().w_full().pt(px(4.0)).pl(px(12.0)).child(
-                        render_image_thumbnail_strip_with_epoch(
-                            &format!("{id}-local"),
-                            &[image_item],
-                            88.0,
-                            ctx.local_media_epoch,
-                            pending_images,
-                            ctx.on_open_image.as_ref(),
-                            ctx.on_image_context_menu.as_ref(),
-                            cx,
-                        ),
-                    ))
-                    .into_any_element()
-            } else {
-                row.into_any_element()
-            }
-        }
+        } => render_read_step(
+            id,
+            path,
+            display_name,
+            line_hint.as_ref(),
+            *icon,
+            *status,
+            typo,
+            ctx,
+            theme,
+            pending_images,
+            cx,
+        ),
         WorkStep::Edit {
             id,
             summary,
             status,
-        } => {
-            let is_open = ctx
-                .disclosures
-                .is_kind_open(DisclosureKind::ToolStep, id.as_ref());
-            let is_mounted = ctx
-                .disclosures
-                .is_kind_mounted(DisclosureKind::ToolStep, id.as_ref());
-            let initial_open = ctx
-                .disclosures
-                .kind_initial_open(DisclosureKind::ToolStep, id.as_ref());
-            let step_key = id.clone();
-            let row_group = SharedString::from(format!("{id}-edit-hover-group"));
-            let can_open = summary.change_type != ToolDiffChangeType::Deleted;
-
-            let verb = match summary.change_type {
-                ToolDiffChangeType::Added => tr!(cx, "chat.created_file"),
-                ToolDiffChangeType::Deleted => tr!(cx, "chat.deleted_file"),
-                ToolDiffChangeType::Edited => tr!(cx, "chat.edited_file"),
-            };
-
-            let mut file_icon = FileIcon::new(summary.icon).size(px(typo.file_icon));
-
-            if !can_open {
-                file_icon = file_icon.opacity(0.65);
-            }
-
-            let mut left = div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .min_w_0()
-                .flex_1()
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(typo.step))
-                        .text_color(theme.fg_muted)
-                        .child(verb),
-                )
-                .child(file_icon)
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(typo.step))
-                        .text_color(theme.fg_secondary)
-                        .child(summary.display_name.clone()),
-                )
-                .child(render_diff_stat_counts(
-                    summary.added,
-                    summary.deleted,
-                    px(typo.detail),
-                    cx.diff_theme(),
-                ));
-
-            if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
-                left = left.child(
-                    DotPulseSpinner::new(SharedString::from(format!("{id}-edit-dots")))
-                        .size(px(12.0))
-                        .color(theme.fg_muted),
-                );
-            } else {
-                left = left.child(render_rotating_chevron(
-                    SharedString::from(format!("{id}-edit-chevron")),
-                    is_open,
-                    px(12.0),
-                    theme.fg_muted,
-                ));
-            }
-
-            let quick_actions = render_diff_quick_actions(
-                id,
-                row_group.clone(),
-                is_open,
-                can_open,
-                summary,
-                "open-file",
-                "diff-open",
-                "reveal-file",
-                "diff-reveal",
-                ctx.on_copy_output.as_ref(),
-                ctx.on_open_file.as_ref(),
-                ctx.on_reveal_file.as_ref(),
-                theme,
-                cx,
-            );
-
-            let mut row = div()
-                .id(SharedString::from(format!("{id}-edit-row")))
-                .group(row_group)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .w_full()
-                .min_h(px(24.0))
-                .cursor_pointer()
-                .child(left)
-                .child(quick_actions);
-
-            if let Some(on_toggle) = ctx.on_toggle_disclosure.as_ref().map(Rc::clone) {
-                row = row
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |_event: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        on_toggle(DisclosureKind::ToolStep, step_key.clone(), window, cx);
-                    });
-            }
-
-            let mut col = div().flex().flex_col().w_full().child(row);
-
-            if is_mounted {
-                let diff_toggle_key = diff_body_toggle_key(id.as_ref());
-
-                let diff_ctx = DiffCardRenderContext {
-                    card_key: id.clone(),
-                    expanded_all: ctx
-                        .markdown_view_toggles
-                        .is_some_and(|set| set.contains(&diff_toggle_key)),
-                    on_toggle_expand_all: ctx.on_toggle_markdown_view.as_ref().map(Rc::clone),
-                };
-
-                let body = div().w_full().pt(px(4.0)).child(
-                    div()
-                        .w_full()
-                        .rounded(px(8.0))
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .overflow_hidden()
-                        .child(render_diff_card(summary, &diff_ctx, pending_highlights, cx)),
-                );
-
-                let reveal_selector = id.clone();
-
-                col = col.child(
-                    div()
-                        .w_full()
-                        .debug_selector(move || format!("tool-step-reveal:{reveal_selector}"))
-                        .child(
-                            CollapsibleReveal::new(
-                                SharedString::from(format!("{id}-edit-reveal")),
-                                is_open,
-                                body,
-                            )
-                            .initial_open(initial_open),
-                        ),
-                );
-            }
-
-            col.into_any_element()
-        }
+        } => render_edit_step(
+            id,
+            summary,
+            *status,
+            typo,
+            ctx,
+            theme,
+            pending_highlights,
+            cx,
+        ),
         WorkStep::GenericTool {
             id,
             ty,
@@ -1010,170 +605,703 @@ fn render_work_step(
             output_display,
             images,
             local_image_paths,
-        } => {
-            let gallery_items: Vec<ImageGalleryItem> = if !images.is_empty() {
-                images.iter().map(ImageGalleryItem::from_blob_ref).collect()
-            } else if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
-                Vec::new()
-            } else {
-                local_image_paths
-                    .iter()
-                    .filter_map(|path| {
-                        resolve_local_image_gallery_item(path.as_ref(), ctx.workspace_root, None)
-                    })
-                    .collect()
-            };
+        } => render_generic_tool_step(
+            id,
+            *ty,
+            label,
+            *status,
+            input.as_ref(),
+            input_display.as_ref(),
+            output.as_ref(),
+            output_display.as_ref(),
+            images,
+            local_image_paths,
+            typo,
+            ctx,
+            theme,
+            pending_images,
+            cx,
+        ),
+    }
+}
 
-            let has_detail = input.is_some() || output.is_some() || !gallery_items.is_empty();
-            let is_open = has_detail
-                && ctx
-                    .disclosures
-                    .is_kind_open(DisclosureKind::ToolStep, id.as_ref());
+#[allow(clippy::too_many_arguments)]
+fn render_thought_step(
+    id: &SharedString,
+    item_id: &TranscriptItemId,
+    text: &SharedString,
+    group_idx: usize,
+    step_idx: usize,
+    typo: WorkGroupTypography,
+    ctx: &WorkGroupRenderContext<'_>,
+    theme: &Theme,
+) -> AnyElement {
+    let text_el: AnyElement = if !text.is_empty()
+        && let Some(sel_ctx) = ctx.selection
+    {
+        let fade_spec = ctx
+            .stream_fade
+            .and_then(|lookup| lookup.binding_for(item_id))
+            .map(|binding| StreamFadeSpec::Keyed {
+                segment: id.clone(),
+                binding,
+            });
 
-            let is_mounted = has_detail
-                && ctx
-                    .disclosures
-                    .is_kind_mounted(DisclosureKind::ToolStep, id.as_ref());
-            let initial_open = ctx
-                .disclosures
-                .kind_initial_open(DisclosureKind::ToolStep, id.as_ref());
-            let step_key = id.clone();
+        sel_ctx
+            .wrap_streaming_text(
+                text.clone(),
+                Vec::new(),
+                Vec::new(),
+                None,
+                fade_spec,
+                Some(FindSegmentLookup::Full(FindSegmentKey::work_thought(
+                    group_idx, step_idx,
+                ))),
+            )
+            .into_any_element()
+    } else {
+        text.clone().into_any_element()
+    };
 
-            let verb = match ty {
-                ToolCallType::Read => tr!(cx, "chat.analyzed_file"),
-                ToolCallType::Search => tr!(cx, "chat.searched"),
-                ToolCallType::Fetch => tr!(cx, "chat.fetched"),
-                _ => tr!(cx, "chat.called_tool"),
-            };
+    div()
+        .w_full()
+        .pl(px(10.0))
+        .py(px(2.0))
+        .border_l_2()
+        .border_color(theme.border_subtle)
+        .text_size(px(typo.primary))
+        .line_height(px(typo.thought_line_height))
+        .text_color(theme.fg_muted)
+        .child(text_el)
+        .into_any_element()
+}
 
-            let mut row = div()
-                .id(SharedString::from(format!("{id}-gen-row")))
+#[allow(clippy::too_many_arguments)]
+fn render_command_step(
+    id: &SharedString,
+    summary: &SharedString,
+    status: ToolCallStatus,
+    exit_code: Option<i32>,
+    input: Option<&SharedString>,
+    input_display: Option<&SharedString>,
+    output: Option<&SharedString>,
+    output_display: Option<&SharedString>,
+    images: &[BlobRef],
+    typo: WorkGroupTypography,
+    ctx: &WorkGroupRenderContext<'_>,
+    theme: &Theme,
+    pending_images: &mut Vec<ImageDecodeRequest>,
+    cx: &App,
+) -> AnyElement {
+    let hover_fg = theme.fg_primary;
+    let is_open = ctx
+        .disclosures
+        .is_kind_open(DisclosureKind::ToolStep, id.as_ref());
+    let is_mounted = ctx
+        .disclosures
+        .is_kind_mounted(DisclosureKind::ToolStep, id.as_ref());
+    let initial_open = ctx
+        .disclosures
+        .kind_initial_open(DisclosureKind::ToolStep, id.as_ref());
+    let step_key = id.clone();
+
+    let status_icon: AnyElement = match status {
+        ToolCallStatus::Pending | ToolCallStatus::InProgress => {
+            DotPulseSpinner::new(SharedString::from(format!("{id}-cmd-dots")))
+                .size(px(12.0))
+                .color(theme.fg_muted)
+                .into_any_element()
+        }
+        ToolCallStatus::Failed | ToolCallStatus::Cancelled => Icon::new(IconName::TriangleAlert)
+            .size(px(12.0))
+            .color(theme.danger)
+            .into_any_element(),
+        ToolCallStatus::Completed => Icon::new(IconName::Shield)
+            .size(px(12.0))
+            .color(theme.fg_muted)
+            .into_any_element(),
+    };
+
+    let mut row = div()
+        .id(SharedString::from(format!("{id}-row")))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .min_h(px(24.0))
+        .cursor_pointer()
+        .hover(move |s| s.text_color(hover_fg))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(typo.step))
+                .text_color(theme.fg_muted)
+                .child(tr!(cx, "chat.ran_command")),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(typo.step))
+                .text_color(theme.fg_secondary)
+                .child(summary.clone()),
+        )
+        .child(status_icon);
+
+    if let Some(code) = exit_code
+        && code != 0
+    {
+        row = row.child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(typo.io_code))
+                .text_color(theme.danger)
+                .child(tr!(cx, "background_task.exit_code", code = code)),
+        );
+    }
+
+    if !images.is_empty() {
+        row = row.child(
+            div()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
-                .min_h(px(24.0))
+                .gap(px(3.0))
+                .flex_shrink_0()
+                .text_size(px(typo.meta))
+                .text_color(theme.fg_muted)
                 .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(typo.step))
-                        .text_color(theme.fg_muted)
-                        .child(verb),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(typo.step))
-                        .text_color(theme.fg_secondary)
-                        .child(label.clone()),
-                );
-
-            if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
-                row = row.child(
-                    DotPulseSpinner::new(SharedString::from(format!("{id}-tool-dots")))
-                        .size(px(12.0))
+                    Icon::new(IconName::Image)
+                        .size(px(typo.meta))
                         .color(theme.fg_muted),
-                );
-            } else if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
-                row = row.child(
-                    Icon::new(IconName::TriangleAlert)
-                        .size(px(12.0))
-                        .color(theme.danger),
-                );
-            } else if has_detail {
-                if !gallery_items.is_empty() {
-                    row = row.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(3.0))
-                            .flex_shrink_0()
-                            .text_size(px(typo.meta))
-                            .text_color(theme.fg_muted)
-                            .child(
-                                Icon::new(IconName::Image)
-                                    .size(px(typo.meta))
-                                    .color(theme.fg_muted),
-                            )
-                            .child(gallery_items.len().to_string()),
-                    );
-                }
+                )
+                .child(images.len().to_string()),
+        );
+    }
 
-                row = row.cursor_pointer().child(render_rotating_chevron(
-                    SharedString::from(format!("{id}-gen-chevron")),
-                    is_open,
-                    px(12.0),
-                    theme.fg_muted,
-                ));
+    row = row.child(render_rotating_chevron(
+        SharedString::from(format!("{id}-cmd-chevron")),
+        is_open,
+        px(12.0),
+        theme.fg_muted,
+    ));
 
-                if let Some(on_toggle) = ctx.on_toggle_disclosure.as_ref().map(Rc::clone) {
-                    row = row
-                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                        })
-                        .on_click(move |_event: &ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            on_toggle(DisclosureKind::ToolStep, step_key.clone(), window, cx);
-                        });
-                }
-            }
+    if let Some(on_toggle) = ctx.on_toggle_disclosure.as_ref().map(Rc::clone) {
+        row = row
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                on_toggle(DisclosureKind::ToolStep, step_key.clone(), window, cx);
+            });
+    }
 
-            let mut col = div().flex().flex_col().w_full().child(row);
+    let mut col = div().flex().flex_col().w_full().child(row);
 
-            if is_mounted {
-                let reveal_selector = id.clone();
-                let mut body = div().flex().flex_col().gap(px(6.0)).w_full().pt(px(4.0));
+    if is_mounted {
+        let reveal_selector = id.clone();
+        let mut body = div().flex().flex_col().gap(px(6.0)).w_full().pt(px(4.0));
 
-                if input.is_some() || output.is_some() {
-                    body = body.child(render_tool_io_box(
-                        id,
-                        input.as_ref(),
-                        input_display.as_ref(),
-                        tr!(cx, "chat.input_label"),
-                        output.as_ref(),
-                        output_display.as_ref(),
-                        false,
-                        typo,
-                        ctx,
-                        theme,
-                        cx,
-                    ));
-                }
+        if input.is_some() || output.is_some() || images.is_empty() {
+            body = body.child(render_tool_io_box(
+                id,
+                input,
+                input_display,
+                tr!(cx, "chat.command_label"),
+                output,
+                output_display,
+                images.is_empty(),
+                typo,
+                ctx,
+                theme,
+                cx,
+            ));
+        }
 
-                if !gallery_items.is_empty() {
-                    body = body.child(render_image_thumbnail_strip_with_epoch(
-                        &format!("{id}-gen"),
-                        &gallery_items,
-                        88.0,
-                        ctx.local_media_epoch,
-                        pending_images,
-                        ctx.on_open_image.as_ref(),
-                        ctx.on_image_context_menu.as_ref(),
-                        cx,
-                    ));
-                }
+        if !images.is_empty() {
+            let gallery_items: Vec<ImageGalleryItem> =
+                images.iter().map(ImageGalleryItem::from_blob_ref).collect();
 
-                col = col.child(
-                    div()
-                        .w_full()
-                        .debug_selector(move || format!("tool-step-reveal:{reveal_selector}"))
-                        .child(
-                            CollapsibleReveal::new(
-                                SharedString::from(format!("{id}-gen-reveal")),
-                                is_open,
-                                body,
-                            )
-                            .initial_open(initial_open),
-                        ),
-                );
-            }
+            body = body.child(render_image_thumbnail_strip_with_epoch(
+                &format!("{id}-cmd"),
+                &gallery_items,
+                88.0,
+                ctx.local_media_epoch,
+                pending_images,
+                ctx.on_open_image.as_ref(),
+                ctx.on_image_context_menu.as_ref(),
+                cx,
+            ));
+        }
 
-            col.into_any_element()
+        col = col.child(
+            div()
+                .w_full()
+                .debug_selector(move || format!("tool-step-reveal:{reveal_selector}"))
+                .child(
+                    CollapsibleReveal::new(
+                        SharedString::from(format!("{id}-cmd-reveal")),
+                        is_open,
+                        body,
+                    )
+                    .initial_open(initial_open),
+                ),
+        );
+    }
+
+    col.into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_read_step(
+    id: &SharedString,
+    path: &SharedString,
+    display_name: &SharedString,
+    line_hint: Option<&SharedString>,
+    icon: FileIconId,
+    status: ToolCallStatus,
+    typo: WorkGroupTypography,
+    ctx: &WorkGroupRenderContext<'_>,
+    theme: &Theme,
+    pending_images: &mut Vec<ImageDecodeRequest>,
+    cx: &App,
+) -> AnyElement {
+    let local_image = if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
+        None
+    } else {
+        resolve_local_image_gallery_item(
+            path.as_ref(),
+            ctx.workspace_root,
+            Some(display_name.clone()),
+        )
+    };
+
+    let mut row = div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .min_h(px(24.0))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(typo.step))
+                .text_color(theme.fg_muted)
+                .child(tr!(cx, "chat.analyzed_file")),
+        )
+        .child(FileIcon::new(icon).size(px(typo.file_icon)))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(typo.step))
+                .text_color(theme.fg_secondary)
+                .child(display_name.clone()),
+        );
+
+    if let Some(hint) = line_hint {
+        row = row.child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(typo.detail))
+                .text_color(theme.fg_muted)
+                .child(hint.clone()),
+        );
+    }
+
+    if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
+        row = row.child(
+            DotPulseSpinner::new(SharedString::from(format!("{id}-read-dots")))
+                .size(px(12.0))
+                .color(theme.fg_muted),
+        );
+    } else if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
+        row = row.child(
+            Icon::new(IconName::TriangleAlert)
+                .size(px(12.0))
+                .color(theme.danger),
+        );
+    } else if local_image.is_some() {
+        row = row.child(
+            Icon::new(IconName::Image)
+                .size(px(11.5))
+                .color(theme.fg_muted),
+        );
+    }
+
+    if let Some(image_item) = local_image {
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .child(row)
+            .child(div().w_full().pt(px(4.0)).pl(px(12.0)).child(
+                render_image_thumbnail_strip_with_epoch(
+                    &format!("{id}-local"),
+                    &[image_item],
+                    88.0,
+                    ctx.local_media_epoch,
+                    pending_images,
+                    ctx.on_open_image.as_ref(),
+                    ctx.on_image_context_menu.as_ref(),
+                    cx,
+                ),
+            ))
+            .into_any_element()
+    } else {
+        row.into_any_element()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_edit_step(
+    id: &SharedString,
+    summary: &FileDiffSummary,
+    status: ToolCallStatus,
+    typo: WorkGroupTypography,
+    ctx: &WorkGroupRenderContext<'_>,
+    theme: &Theme,
+    pending_highlights: &mut Vec<HighlightRequest>,
+    cx: &App,
+) -> AnyElement {
+    let is_open = ctx
+        .disclosures
+        .is_kind_open(DisclosureKind::ToolStep, id.as_ref());
+    let is_mounted = ctx
+        .disclosures
+        .is_kind_mounted(DisclosureKind::ToolStep, id.as_ref());
+    let initial_open = ctx
+        .disclosures
+        .kind_initial_open(DisclosureKind::ToolStep, id.as_ref());
+    let step_key = id.clone();
+    let row_group = SharedString::from(format!("{id}-edit-hover-group"));
+    let can_open = summary.change_type != ToolDiffChangeType::Deleted;
+
+    let verb = match summary.change_type {
+        ToolDiffChangeType::Added => tr!(cx, "chat.created_file"),
+        ToolDiffChangeType::Deleted => tr!(cx, "chat.deleted_file"),
+        ToolDiffChangeType::Edited => tr!(cx, "chat.edited_file"),
+    };
+
+    let mut file_icon = FileIcon::new(summary.icon).size(px(typo.file_icon));
+
+    if !can_open {
+        file_icon = file_icon.opacity(0.65);
+    }
+
+    let mut left = div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .min_w_0()
+        .flex_1()
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(typo.step))
+                .text_color(theme.fg_muted)
+                .child(verb),
+        )
+        .child(file_icon)
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(typo.step))
+                .text_color(theme.fg_secondary)
+                .child(summary.display_name.clone()),
+        )
+        .child(render_diff_stat_counts(
+            summary.added,
+            summary.deleted,
+            px(typo.detail),
+            cx.diff_theme(),
+        ));
+
+    if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
+        left = left.child(
+            DotPulseSpinner::new(SharedString::from(format!("{id}-edit-dots")))
+                .size(px(12.0))
+                .color(theme.fg_muted),
+        );
+    } else {
+        left = left.child(render_rotating_chevron(
+            SharedString::from(format!("{id}-edit-chevron")),
+            is_open,
+            px(12.0),
+            theme.fg_muted,
+        ));
+    }
+
+    let quick_actions = render_diff_quick_actions(
+        id,
+        row_group.clone(),
+        is_open,
+        can_open,
+        summary,
+        "open-file",
+        "diff-open",
+        "reveal-file",
+        "diff-reveal",
+        ctx.on_copy_output.as_ref(),
+        ctx.on_open_file.as_ref(),
+        ctx.on_reveal_file.as_ref(),
+        theme,
+        cx,
+    );
+
+    let mut row = div()
+        .id(SharedString::from(format!("{id}-edit-row")))
+        .group(row_group)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .w_full()
+        .min_h(px(24.0))
+        .cursor_pointer()
+        .child(left)
+        .child(quick_actions);
+
+    if let Some(on_toggle) = ctx.on_toggle_disclosure.as_ref().map(Rc::clone) {
+        row = row
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                on_toggle(DisclosureKind::ToolStep, step_key.clone(), window, cx);
+            });
+    }
+
+    let mut col = div().flex().flex_col().w_full().child(row);
+
+    if is_mounted {
+        let diff_toggle_key = diff_body_toggle_key(id.as_ref());
+
+        let diff_ctx = DiffCardRenderContext {
+            card_key: id.clone(),
+            expanded_all: ctx
+                .markdown_view_toggles
+                .is_some_and(|set| set.contains(&diff_toggle_key)),
+            on_toggle_expand_all: ctx.on_toggle_markdown_view.as_ref().map(Rc::clone),
+        };
+
+        let body = div().w_full().pt(px(4.0)).child(
+            div()
+                .w_full()
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(theme.border_subtle)
+                .overflow_hidden()
+                .child(render_diff_card(summary, &diff_ctx, pending_highlights, cx)),
+        );
+
+        let reveal_selector = id.clone();
+
+        col = col.child(
+            div()
+                .w_full()
+                .debug_selector(move || format!("tool-step-reveal:{reveal_selector}"))
+                .child(
+                    CollapsibleReveal::new(
+                        SharedString::from(format!("{id}-edit-reveal")),
+                        is_open,
+                        body,
+                    )
+                    .initial_open(initial_open),
+                ),
+        );
+    }
+
+    col.into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_generic_tool_step(
+    id: &SharedString,
+    ty: ToolCallType,
+    label: &SharedString,
+    status: ToolCallStatus,
+    input: Option<&SharedString>,
+    input_display: Option<&SharedString>,
+    output: Option<&SharedString>,
+    output_display: Option<&SharedString>,
+    images: &[BlobRef],
+    local_image_paths: &[SharedString],
+    typo: WorkGroupTypography,
+    ctx: &WorkGroupRenderContext<'_>,
+    theme: &Theme,
+    pending_images: &mut Vec<ImageDecodeRequest>,
+    cx: &App,
+) -> AnyElement {
+    let gallery_items: Vec<ImageGalleryItem> = if !images.is_empty() {
+        images.iter().map(ImageGalleryItem::from_blob_ref).collect()
+    } else if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
+        Vec::new()
+    } else {
+        local_image_paths
+            .iter()
+            .filter_map(|path| {
+                resolve_local_image_gallery_item(path.as_ref(), ctx.workspace_root, None)
+            })
+            .collect()
+    };
+
+    let has_detail = input.is_some() || output.is_some() || !gallery_items.is_empty();
+    let is_open = has_detail
+        && ctx
+            .disclosures
+            .is_kind_open(DisclosureKind::ToolStep, id.as_ref());
+
+    let is_mounted = has_detail
+        && ctx
+            .disclosures
+            .is_kind_mounted(DisclosureKind::ToolStep, id.as_ref());
+    let initial_open = ctx
+        .disclosures
+        .kind_initial_open(DisclosureKind::ToolStep, id.as_ref());
+    let step_key = id.clone();
+
+    let verb = match ty {
+        ToolCallType::Read => tr!(cx, "chat.analyzed_file"),
+        ToolCallType::Search => tr!(cx, "chat.searched"),
+        ToolCallType::Fetch => tr!(cx, "chat.fetched"),
+        _ => tr!(cx, "chat.called_tool"),
+    };
+
+    let mut row = div()
+        .id(SharedString::from(format!("{id}-gen-row")))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .min_h(px(24.0))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(typo.step))
+                .text_color(theme.fg_muted)
+                .child(verb),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(typo.step))
+                .text_color(theme.fg_secondary)
+                .child(label.clone()),
+        );
+
+    if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
+        row = row.child(
+            DotPulseSpinner::new(SharedString::from(format!("{id}-tool-dots")))
+                .size(px(12.0))
+                .color(theme.fg_muted),
+        );
+    } else if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
+        row = row.child(
+            Icon::new(IconName::TriangleAlert)
+                .size(px(12.0))
+                .color(theme.danger),
+        );
+    } else if has_detail {
+        if !gallery_items.is_empty() {
+            row = row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(3.0))
+                    .flex_shrink_0()
+                    .text_size(px(typo.meta))
+                    .text_color(theme.fg_muted)
+                    .child(
+                        Icon::new(IconName::Image)
+                            .size(px(typo.meta))
+                            .color(theme.fg_muted),
+                    )
+                    .child(gallery_items.len().to_string()),
+            );
+        }
+
+        row = row.cursor_pointer().child(render_rotating_chevron(
+            SharedString::from(format!("{id}-gen-chevron")),
+            is_open,
+            px(12.0),
+            theme.fg_muted,
+        ));
+
+        if let Some(on_toggle) = ctx.on_toggle_disclosure.as_ref().map(Rc::clone) {
+            row = row
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_click(move |_event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    on_toggle(DisclosureKind::ToolStep, step_key.clone(), window, cx);
+                });
         }
     }
+
+    let mut col = div().flex().flex_col().w_full().child(row);
+
+    if is_mounted {
+        let reveal_selector = id.clone();
+        let mut body = div().flex().flex_col().gap(px(6.0)).w_full().pt(px(4.0));
+
+        if input.is_some() || output.is_some() {
+            body = body.child(render_tool_io_box(
+                id,
+                input,
+                input_display,
+                tr!(cx, "chat.input_label"),
+                output,
+                output_display,
+                false,
+                typo,
+                ctx,
+                theme,
+                cx,
+            ));
+        }
+
+        if !gallery_items.is_empty() {
+            body = body.child(render_image_thumbnail_strip_with_epoch(
+                &format!("{id}-gen"),
+                &gallery_items,
+                88.0,
+                ctx.local_media_epoch,
+                pending_images,
+                ctx.on_open_image.as_ref(),
+                ctx.on_image_context_menu.as_ref(),
+                cx,
+            ));
+        }
+
+        col = col.child(
+            div()
+                .w_full()
+                .debug_selector(move || format!("tool-step-reveal:{reveal_selector}"))
+                .child(
+                    CollapsibleReveal::new(
+                        SharedString::from(format!("{id}-gen-reveal")),
+                        is_open,
+                        body,
+                    )
+                    .initial_open(initial_open),
+                ),
+        );
+    }
+
+    col.into_any_element()
 }
 
 /// Formats truncated tool input identically for rendering and selection extraction.

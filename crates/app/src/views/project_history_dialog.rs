@@ -7,13 +7,12 @@ use gpui::{
     div, px,
 };
 use nmd_base::id::{ChatId, WorkspaceId};
-use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::{ResolvedLocale, UiLocale, tr};
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_storage::records::ChatRecord;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Icon, IconButton, IconName, SearchablePickerBody, TextInputEvent,
-    TextInputView, Theme, UiSize, UiTone, tooltip_text,
+    ActiveTheme, Badge, Button, Icon, IconButton, IconName, ProviderIcon, ProviderLogo,
+    SearchablePickerBody, TextInputEvent, TextInputView, Theme, UiSize, UiTone, tooltip_text,
 };
 
 use super::ShellOverlayState;

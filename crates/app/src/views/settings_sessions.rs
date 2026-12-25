@@ -11,7 +11,6 @@ use gpui::{
 use nmd_base::id::{ExternalChatId, ProviderId, WorkspaceId};
 use nmd_chat::drivers::does_backend_require_cwd_match;
 use nmd_chat::external_sessions::DEFAULT_PREVIEW_MAX_MESSAGES;
-use nmd_chat_ui::ProviderIcon;
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{
@@ -22,8 +21,9 @@ use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Checkbox, Disableable, Divider, Icon, IconName,
-    OVERLAY_PRIORITY_DIALOG, Scrollbar, Select, SelectAlign, SelectOption, Spinner, TextInputEvent,
-    TextInputView, Theme, ToastTone, ToggleSwitch, UiSize, UiTone, dismiss_active_select,
+    OVERLAY_PRIORITY_DIALOG, ProviderIcon, Scrollbar, Select, SelectAlign, SelectOption, Spinner,
+    TextInputEvent, TextInputView, Theme, ToastTone, ToggleSwitch, UiSize, UiTone,
+    dismiss_active_select,
 };
 
 use super::ShellOverlayState;

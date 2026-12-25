@@ -16,7 +16,8 @@ use nmd_ui::{
 };
 
 use super::question_state::{
-    QuestionDraftState, QuestionFieldDraft, effective_choice_options, parse_boolean_option_id,
+    QuestionDraftState, QuestionFieldDraft, QuestionFieldValidation, effective_choice_options,
+    parse_boolean_option_id,
 };
 use super::url_card::is_safe_http_url;
 use super::{
@@ -104,14 +105,206 @@ pub fn render_question_card(
         draft.summarize_validation(prompt, safe_index, cx);
     let is_last = safe_index + 1 >= total;
 
+    let header = render_question_header(
+        prompt,
+        active_field,
+        safe_index,
+        total,
+        batch_index,
+        pending_count,
+        answered_count,
+        submitting,
+        draft,
+        disclosure,
+        &handlers,
+        subagent_ctx,
+        theme,
+        cx,
+    );
+
+    let card_focus = draft.focus_handle().clone();
+    let card_focus_click = card_focus.clone();
+    let on_interact = handlers.on_interact.clone();
+
+    let mut card = prompt_card_shell(border_color, surface, theme)
+        .debug_selector(move || {
+            if open {
+                "question-prompt-card".to_string()
+            } else {
+                "question-card-collapsed".to_string()
+            }
+        })
+        .track_focus(&card_focus)
+        .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
+            if let Some(on_interact) = on_interact.as_ref() {
+                on_interact(window, cx);
+            }
+            if open && !card_focus_click.contains_focused(window, cx) {
+                window.focus(&card_focus_click, cx);
+            }
+        })
+        .child(header);
+
+    if !disclosure.mounted {
+        return card.into_any_element();
+    }
+
+    let body = render_question_body(
+        prompt,
+        active_field,
+        safe_index,
+        draft,
+        &active_validation,
+        &handlers,
+        cx,
+    );
+
+    let footer = render_question_footer(
+        prompt,
+        active_field,
+        safe_index,
+        total,
+        is_last,
+        submitting,
+        &active_validation,
+        all_valid,
+        &handlers,
+        cx,
+    );
+
+    let reveal_content = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .child(body)
+        .child(footer);
+
+    let height_cb = Rc::clone(&handlers.on_height_change);
+    let reveal_id = SharedString::from(format!("question-reveal-{}", prompt.question_request_id));
+
+    card = card.child(
+        div()
+            .w_full()
+            .debug_selector(|| "question-body-reveal".to_string())
+            .child(
+                CollapsibleReveal::new(reveal_id, open, reveal_content)
+                    .initial_open(disclosure.initial_open)
+                    .on_height_change(move |height, window, cx| {
+                        height_cb(height, window, cx);
+                    }),
+            ),
+    );
+
+    card.into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_question_header(
+    prompt: &QuestionPrompt,
+    active_field: &QuestionField,
+    safe_index: usize,
+    total: usize,
+    batch_index: usize,
+    pending_count: usize,
+    answered_count: usize,
+    submitting: bool,
+    draft: &QuestionDraftState,
+    disclosure: QuestionDisclosureState,
+    handlers: &QuestionCardHandlers,
+    subagent_ctx: &PromptSubagentContext,
+    theme: &Theme,
+    cx: &App,
+) -> AnyElement {
+    let open = disclosure.open;
+    let header_hover = theme.bg_control_hover;
+
+    let header_left = render_question_header_left(
+        prompt,
+        active_field,
+        safe_index,
+        total,
+        pending_count,
+        open,
+        draft,
+        handlers,
+        subagent_ctx,
+        theme,
+        cx,
+    );
+
+    let header_right = render_question_header_right(
+        prompt,
+        total,
+        batch_index,
+        pending_count,
+        answered_count,
+        open,
+        submitting,
+        handlers,
+        theme,
+        cx,
+    );
+
+    let on_toggle = Rc::clone(&handlers.on_set_collapsed);
+
+    let mut header = div()
+        .id("question-header-toggle")
+        .debug_selector(|| "question-header-toggle".to_string())
+        .flex()
+        .justify_between()
+        .gap(px(8.0))
+        .w_full()
+        .min_w_0()
+        .px(px(12.0))
+        .py(px(8.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(header_hover))
+        .on_click(move |_event, window, cx| {
+            on_toggle(open, window, cx);
+        })
+        .child(header_left)
+        .child(header_right);
+
+    if open {
+        header = header.items_start();
+    } else {
+        header = header.items_center();
+    }
+
+    if disclosure.mounted {
+        header = header
+            .rounded_t(px(13.0))
+            .border_b_1()
+            .border_color(theme.border_subtle)
+            .bg(theme.bg_control.opacity(0.45));
+    } else {
+        header = header.rounded(px(13.0));
+    }
+
+    header.into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_question_header_left(
+    prompt: &QuestionPrompt,
+    active_field: &QuestionField,
+    safe_index: usize,
+    total: usize,
+    pending_count: usize,
+    open: bool,
+    draft: &QuestionDraftState,
+    handlers: &QuestionCardHandlers,
+    subagent_ctx: &PromptSubagentContext,
+    theme: &Theme,
+    cx: &App,
+) -> AnyElement {
     let preview_title = active_field
         .header
         .as_deref()
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .unwrap_or(active_field.prompt.as_str());
-
-    let header_hover = theme.bg_control_hover;
 
     let header_title = if open {
         active_field
@@ -125,7 +318,7 @@ pub fn render_question_card(
         tr!(cx, "prompt.question_title")
     };
 
-    let header_left = if open {
+    if open {
         let mut content = div()
             .flex()
             .flex_wrap()
@@ -218,6 +411,7 @@ pub fn render_question_card(
                     .child(Icon::new(IconName::Info).size(px(14.0)).color(theme.accent)),
             )
             .child(content)
+            .into_any_element()
     } else {
         let mut row = div()
             .flex()
@@ -264,9 +458,23 @@ pub fn render_question_card(
                 .text_color(theme.fg_muted)
                 .child(preview_title.to_string()),
         )
-    };
+        .into_any_element()
+    }
+}
 
-    let on_toggle = Rc::clone(&handlers.on_set_collapsed);
+#[allow(clippy::too_many_arguments)]
+fn render_question_header_right(
+    prompt: &QuestionPrompt,
+    total: usize,
+    batch_index: usize,
+    pending_count: usize,
+    answered_count: usize,
+    open: bool,
+    submitting: bool,
+    handlers: &QuestionCardHandlers,
+    theme: &Theme,
+    cx: &App,
+) -> AnyElement {
     let on_cancel = Rc::clone(&handlers.on_cancel);
 
     let mut header_right = div()
@@ -337,7 +545,7 @@ pub fn render_question_card(
 
     let chevron_id = SharedString::from(format!("question-chevron-{}", prompt.question_request_id));
 
-    header_right = header_right
+    header_right
         .child(
             div()
                 .debug_selector(|| "question-collapse-btn".to_string())
@@ -364,69 +572,19 @@ pub fn render_question_card(
                             on_cancel(window, cx);
                         }),
                 ),
-        );
+        )
+        .into_any_element()
+}
 
-    let mut header = div()
-        .id("question-header-toggle")
-        .debug_selector(|| "question-header-toggle".to_string())
-        .flex()
-        .justify_between()
-        .gap(px(8.0))
-        .w_full()
-        .min_w_0()
-        .px(px(12.0))
-        .py(px(8.0))
-        .cursor_pointer()
-        .hover(move |s| s.bg(header_hover))
-        .on_click(move |_event, window, cx| {
-            on_toggle(open, window, cx);
-        })
-        .child(header_left)
-        .child(header_right);
-
-    if open {
-        header = header.items_start();
-    } else {
-        header = header.items_center();
-    }
-
-    if disclosure.mounted {
-        header = header
-            .rounded_t(px(13.0))
-            .border_b_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_control.opacity(0.45));
-    } else {
-        header = header.rounded(px(13.0));
-    }
-
-    let card_focus = draft.focus_handle().clone();
-    let card_focus_click = card_focus.clone();
-    let on_interact = handlers.on_interact.clone();
-
-    let mut card = prompt_card_shell(border_color, surface, theme)
-        .debug_selector(move || {
-            if open {
-                "question-prompt-card".to_string()
-            } else {
-                "question-card-collapsed".to_string()
-            }
-        })
-        .track_focus(&card_focus)
-        .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
-            if let Some(on_interact) = on_interact.as_ref() {
-                on_interact(window, cx);
-            }
-            if open && !card_focus_click.contains_focused(window, cx) {
-                window.focus(&card_focus_click, cx);
-            }
-        })
-        .child(header);
-
-    if !disclosure.mounted {
-        return card.into_any_element();
-    }
-
+fn render_question_body(
+    prompt: &QuestionPrompt,
+    active_field: &QuestionField,
+    safe_index: usize,
+    draft: &QuestionDraftState,
+    active_validation: &QuestionFieldValidation,
+    handlers: &QuestionCardHandlers,
+    cx: &mut Context<PromptCardsPanel>,
+) -> AnyElement {
     let mut body = ScrollArea::keyed(SharedString::from(format!(
         "question-form-scroll-{}",
         prompt.question_request_id
@@ -444,13 +602,15 @@ pub fn render_question_card(
             .map(str::trim)
             .filter(|text| !text.is_empty())
     {
+        let muted = cx.theme().fg_muted;
+
         body = body.child(
             div()
                 .w_full()
                 .min_w_0()
                 .text_size(px(12.0))
                 .line_height(px(17.0))
-                .text_color(theme.fg_muted)
+                .text_color(muted)
                 .child(message.to_string()),
         );
     }
@@ -463,26 +623,44 @@ pub fn render_question_card(
         cx,
     ));
 
-    let theme = cx.theme();
-
     body = body.child(render_active_question_controls(
         active_field,
         draft,
-        &handlers,
+        handlers,
         cx,
     ));
 
     if let Some(error_text) = &active_validation.error {
+        let danger = cx.theme().danger;
+
         body = body.child(
             div()
                 .debug_selector(|| "question-validation-error".to_string())
                 .w_full()
                 .min_w_0()
                 .text_size(px(11.5))
-                .text_color(theme.danger)
+                .text_color(danger)
                 .child(error_text.clone()),
         );
     }
+
+    body.into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_question_footer(
+    prompt: &QuestionPrompt,
+    active_field: &QuestionField,
+    safe_index: usize,
+    total: usize,
+    is_last: bool,
+    submitting: bool,
+    active_validation: &QuestionFieldValidation,
+    all_valid: bool,
+    handlers: &QuestionCardHandlers,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
 
     let is_choice_field = matches!(
         active_field.input_type,
@@ -620,7 +798,7 @@ pub fn render_question_card(
             })),
     );
 
-    let footer = div()
+    div()
         .flex()
         .items_center()
         .justify_between()
@@ -632,33 +810,8 @@ pub fn render_question_card(
         .border_color(theme.border_subtle)
         .bg(theme.bg_control.opacity(0.35))
         .child(footer_left)
-        .child(footer_right);
-
-    let reveal_content = div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .min_w_0()
-        .child(body)
-        .child(footer);
-
-    let height_cb = Rc::clone(&handlers.on_height_change);
-    let reveal_id = SharedString::from(format!("question-reveal-{}", prompt.question_request_id));
-
-    card = card.child(
-        div()
-            .w_full()
-            .debug_selector(|| "question-body-reveal".to_string())
-            .child(
-                CollapsibleReveal::new(reveal_id, open, reveal_content)
-                    .initial_open(disclosure.initial_open)
-                    .on_height_change(move |height, window, cx| {
-                        height_cb(height, window, cx);
-                    }),
-            ),
-    );
-
-    card.into_any_element()
+        .child(footer_right)
+        .into_any_element()
 }
 
 fn render_question_prompt_markdown(

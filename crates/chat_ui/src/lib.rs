@@ -1,3 +1,5 @@
+pub use nmd_ui::{ProviderAssets, ProviderIcon, ProviderLogo};
+
 pub use crate::agent_status::{
     AgentStatusIcon, AgentVisualStatus, ContextUsageRing, resolve_agent_visual_status,
 };
@@ -112,7 +114,6 @@ pub use crate::prompt_cards::{
     is_safe_http_url, render_auth_required_card, render_permission_card, render_plan_bar,
     render_question_card, render_url_card, render_workspace_trust_modal,
 };
-pub use crate::provider_assets::{ProviderAssets, ProviderIcon, ProviderLogo};
 pub use crate::queued_prompts_panel::{
     QueuedPromptsPanel, QueuedPromptsPanelEvent, VISIBLE_QUEUE_ROWS, is_queued_item_expandable,
 };
@@ -177,7 +178,6 @@ mod minimap;
 mod model_options_picker;
 mod plan_card;
 mod prompt_cards;
-mod provider_assets;
 mod queued_prompts_panel;
 mod running_items_tray;
 mod selection;

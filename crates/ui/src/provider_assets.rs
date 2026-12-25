@@ -6,7 +6,8 @@ use gpui::{
     App, AssetSource, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, Result, SharedString,
     Styled, Window, div, px, svg,
 };
-use nmd_ui::{ActiveTheme, IconName, parse_css_color};
+
+use crate::{ActiveTheme, IconName, parse_css_color};
 
 macro_rules! define_provider_logos {
     ($( $variant:ident => $file:literal ),+ $(,)?) => {

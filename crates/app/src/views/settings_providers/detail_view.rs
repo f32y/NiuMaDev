@@ -6,14 +6,14 @@ use gpui::{
 };
 use nmd_chat::drivers::driver_for_kind;
 use nmd_chat::provider_ops::{default_mode_option_for_provider, resolve_provider_default_mode};
-use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::tr;
 use nmd_protocol::provider::{ProviderApiProtocol, ProviderStatus};
 use nmd_storage::provider::{PromptCacheTtl, ProviderOptions};
 use nmd_ui::{
     ActiveTheme, Badge, Button, ConfirmDialog, Disableable, Divider, Icon, IconButton, IconName,
-    RailItem, RailSectionLabel, SecretInputField, SegmentOption, SegmentedControl, SelectOption,
-    SettingGroup, SettingRow, StatusDot, ToastTone, ToggleSwitch, UiSize, UiTone,
+    ProviderIcon, ProviderLogo, RailItem, RailSectionLabel, SecretInputField, SegmentOption,
+    SegmentedControl, SelectOption, SettingGroup, SettingRow, StatusDot, ToastTone, ToggleSwitch,
+    UiSize, UiTone,
 };
 
 use super::env_editor::EnvEditorTarget;

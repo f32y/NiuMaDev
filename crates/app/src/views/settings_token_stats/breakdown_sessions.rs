@@ -4,12 +4,11 @@ use gpui::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
-use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::{ResolvedLocale, tr};
 use nmd_protocol::token_usage::{TokenUsageSessionEntry, format_compact_token_count};
 use nmd_ui::{
-    ActiveTheme, Card, Spinner, analytics_card_header, mono_pill, proportion_track,
-    table_expand_toggle, tooltip_text,
+    ActiveTheme, Card, ProviderIcon, ProviderLogo, Spinner, analytics_card_header, mono_pill,
+    proportion_track, table_expand_toggle, tooltip_text,
 };
 
 use crate::views::token_stats_helpers::{

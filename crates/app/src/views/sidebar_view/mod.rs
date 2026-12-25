@@ -23,13 +23,12 @@ use gpui::{
     WindowControlArea, canvas, div, hsla, px, svg,
 };
 use nmd_base::id::{ChatId, TerminalId, WorkspaceId};
-use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::ChatPhase;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, CollapsibleReveal,
-    DragPreviewPill, Icon, IconName, TextInputEvent, TextInputView, Theme, UiTone, blend_hsla,
-    hex_hsla, tooltip_text,
+    DragPreviewPill, Icon, IconName, ProviderIcon, ProviderLogo, TextInputEvent, TextInputView,
+    Theme, UiTone, blend_hsla, hex_hsla, tooltip_text,
 };
 
 use self::bots_section::SidebarBotsSection;

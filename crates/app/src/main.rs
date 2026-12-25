@@ -34,9 +34,8 @@ use gpui::{App, AppContext, AssetSource, Result, SharedString, WindowAppearance,
 use gpui_platform::application;
 use mimalloc::MiMalloc;
 use nmd_chat::mcp::{MCP_BRIDGE_TOKEN_ENV, parse_mcp_bridge_url_arg, run_mcp_stdio_bridge};
-use nmd_chat_ui::ProviderAssets;
 use nmd_profiling::allocation::ProfilingAllocator;
-use nmd_ui::UiAssets;
+use nmd_ui::{ProviderAssets, UiAssets};
 use nmd_updater::{cleanup_startup_update, wait_for_startup_predecessor};
 use tokio::runtime::Builder;
 use tracing::{error, warn};

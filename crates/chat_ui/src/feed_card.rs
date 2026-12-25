@@ -13,11 +13,9 @@ use nmd_base::format::truncate_chars;
 use nmd_base::id::ChatId;
 use nmd_i18n::tr;
 use nmd_ui::{
-    ActiveTheme, Button, DotPulseSpinner, Icon, IconName, ProgressBar, ShimmerText, SurfaceRim,
-    UiSize, UiTone, render_status_dot_ring,
+    ActiveTheme, Button, DotPulseSpinner, Icon, IconName, ProgressBar, ProviderIcon, ProviderLogo,
+    ShimmerText, SurfaceRim, UiSize, UiTone, render_status_dot_ring,
 };
-
-use crate::provider_assets::{ProviderIcon, ProviderLogo};
 
 pub type FeedCardAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
