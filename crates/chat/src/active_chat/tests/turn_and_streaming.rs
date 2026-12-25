@@ -15,7 +15,7 @@ use tokio::time::{sleep, timeout};
 use super::super::*;
 use super::{ImmediateReplyClient, test_chat_record, test_workspace};
 use crate::agent_client::{BoxFuture, InlineImageSource, ToolCallUpdateData, TranscriptEvent};
-use crate::test_support::TestAgentClient;
+use crate::test_support::{ScriptedAgentClient, TurnScript};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn finish_turn_drains_enqueued_client_events_before_turn_status() {
@@ -242,22 +242,18 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
     const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
     const TINY_GIF_B64: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 
-    struct InlineImageMockClient {
-        events_tx: mpsc::UnboundedSender<ClientEvent>,
-    }
+    let dir = TempDir::new().expect("temp dir");
+    let gif_bytes = BASE64_STANDARD.decode(TINY_GIF_B64).expect("decode gif");
+    fs::write(dir.path().join("local_shot.gif"), &gif_bytes).expect("write local gif");
+    let db = Database::open_in_memory().expect("in-memory sqlite");
 
-    impl TestAgentClient for InlineImageMockClient {
-        fn send_prompt(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-            let tx = self.events_tx.clone();
+    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
+    let tool_id = ToolCallId::from("tc-shot-1");
 
-            Box::pin(async move {
-                let tool_id = ToolCallId::from("tc-shot-1");
-
-                let _ = tx.send(ClientEvent::ToolCallStarted {
+    let (scripted, events_rx, _handle) = ScriptedAgentClient::builder()
+        .on_next_turn(TurnScript::EmitAndFinish(
+            vec![
+                ClientEvent::ToolCallStarted {
                     tool_call_id: tool_id.clone(),
                     name: "screenshot".to_string(),
                     title: "Take screenshot".to_string(),
@@ -265,9 +261,8 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
                     status: ToolCallStatus::InProgress,
                     locations: Vec::new(),
                     input_text: None,
-                });
-
-                let _ = tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
+                },
+                ClientEvent::ToolCallUpdated(ToolCallUpdateData {
                     tool_call_id: tool_id,
                     name: Some("screenshot".to_string()),
                     status: Some(ToolCallStatus::Completed),
@@ -289,36 +284,26 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
                         },
                     ],
                     ..ToolCallUpdateData::default()
-                }));
-
-                let _ = tx.send(ClientEvent::AssistantImage(InlineImageSource::Base64 {
+                }),
+                ClientEvent::AssistantImage(InlineImageSource::Base64 {
                     media_type: Some("image/png".to_string()),
                     base64_data: TINY_PNG_B64.to_string(),
-                }));
-                let _ = tx.send(ClientEvent::AssistantTextDelta {
+                }),
+                ClientEvent::AssistantTextDelta {
                     delta: "Here is the rendered screenshot.".to_string(),
-                });
-                let _ = tx.send(ClientEvent::AssistantImage(InlineImageSource::Base64 {
+                },
+                ClientEvent::AssistantImage(InlineImageSource::Base64 {
                     media_type: Some("image/png".to_string()),
                     base64_data: TINY_PNG_B64.to_string(),
-                }));
-
-                Ok(PromptOutcome {
-                    stop_reason: PromptStopReason::EndTurn,
-                    usage: None,
-                })
-            })
-        }
-    }
-
-    let dir = TempDir::new().expect("temp dir");
-    let gif_bytes = BASE64_STANDARD.decode(TINY_GIF_B64).expect("decode gif");
-    fs::write(dir.path().join("local_shot.gif"), &gif_bytes).expect("write local gif");
-    let db = Database::open_in_memory().expect("in-memory sqlite");
-
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
-    let (events_tx, events_rx) = mpsc::unbounded_channel();
-    let client: SharedAgentClient = Arc::new(InlineImageMockClient { events_tx });
+                }),
+            ],
+            PromptOutcome {
+                stop_reason: PromptStopReason::EndTurn,
+                usage: None,
+            },
+        ))
+        .build();
+    let client: SharedAgentClient = Arc::new(scripted);
     let chat_id = ChatId::from("chat-inline-images");
 
     let record = test_chat_record(
@@ -442,25 +427,15 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
 
 #[tokio::test]
 async fn active_chat_open_hydrates_last_model_activity_and_error_turn_preserves_it() {
-    struct ImmediateErrorClient;
-
-    impl TestAgentClient for ImmediateErrorClient {
-        fn send_prompt(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-            Box::pin(async { Err(ChatError::internal("network unreachable")) })
-        }
-    }
-
     let dir = TempDir::new().expect("temp dir");
 
     let db = Database::open_in_memory().expect("in-memory sqlite");
 
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
-    let (_events_tx, events_rx) = mpsc::unbounded_channel();
-    let client: SharedAgentClient = Arc::new(ImmediateErrorClient);
+    let (scripted, events_rx, _handle) = ScriptedAgentClient::builder()
+        .on_next_turn(TurnScript::Fail(ChatError::internal("network unreachable")))
+        .build();
+    let client: SharedAgentClient = Arc::new(scripted);
     let prior_ended_at_ms = 1_700_000_123_456u64;
 
     let record = test_chat_record(
@@ -556,17 +531,19 @@ async fn active_chat_open_hydrates_last_model_activity_and_error_turn_preserves_
 async fn active_chat_multi_step_tool_turn_tracks_step_decode_time_excluding_ttft_and_tool_wait() {
     use crate::agent_client::{TurnUsageMetricsSample, TurnUsageMetricsScope};
 
-    struct MultiStepMetricsClient {
-        events_tx: mpsc::UnboundedSender<ClientEvent>,
-    }
+    let dir = TempDir::new().expect("tempdir");
+    let db = Database::open_in_memory().expect("db");
+    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
 
-    impl TestAgentClient for MultiStepMetricsClient {
-        fn send_prompt(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-            let events_tx = self.events_tx.clone();
+    let workspace = test_workspace(
+        "ws-multi-step",
+        "MultiStep",
+        dir.path().to_string_lossy().to_string(),
+    );
+
+    let (scripted, events_rx, _handle) = ScriptedAgentClient::builder()
+        .on_next_turn(TurnScript::Custom(Arc::new(|_sub, tx| {
+            let events_tx = tx.clone();
 
             Box::pin(async move {
                 // Step 1: pre-TTFT wait (~80ms), then decode (~50ms) before tool handoff.
@@ -622,22 +599,9 @@ async fn active_chat_multi_step_tool_turn_tracks_step_decode_time_excluding_ttft
                     usage: None,
                 })
             })
-        }
-    }
-
-    let dir = TempDir::new().expect("tempdir");
-    let db = Database::open_in_memory().expect("db");
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
-
-    let workspace = test_workspace(
-        "ws-multi-step",
-        "MultiStep",
-        dir.path().to_string_lossy().to_string(),
-    );
-
-    let (events_tx, events_rx) = mpsc::unbounded_channel();
-
-    let client: SharedAgentClient = Arc::new(MultiStepMetricsClient { events_tx });
+        })))
+        .build();
+    let client: SharedAgentClient = Arc::new(scripted);
 
     let record = test_chat_record(
         "chat-multi-step",
@@ -721,42 +685,6 @@ async fn active_chat_multi_step_tool_turn_tracks_step_decode_time_excluding_ttft
 
 #[tokio::test]
 async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not_block_on_db() {
-    struct DeferredReplyClient {
-        prompt_started_tx: Mutex<Option<oneshot::Sender<()>>>,
-        release_reply_rx: Mutex<Option<oneshot::Receiver<()>>>,
-        events_tx: mpsc::UnboundedSender<ClientEvent>,
-    }
-
-    impl TestAgentClient for DeferredReplyClient {
-        fn send_prompt(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-            let started_tx = self.prompt_started_tx.lock().take();
-            let release_rx = self.release_reply_rx.lock().take();
-            let events_tx = self.events_tx.clone();
-
-            Box::pin(async move {
-                if let Some(tx) = started_tx {
-                    let _ = tx.send(());
-                }
-                if let Some(rx) = release_rx {
-                    let _ = rx.await;
-                }
-
-                let _ = events_tx.send(ClientEvent::AssistantTextDelta {
-                    delta: "second reply".to_string(),
-                });
-
-                Ok(PromptOutcome {
-                    stop_reason: PromptStopReason::EndTurn,
-                    usage: None,
-                })
-            })
-        }
-    }
-
     let dir = TempDir::new().expect("temp dir");
     let db = Database::open_in_memory().expect("db");
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
@@ -838,15 +766,12 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
     .await
     .expect("seed incremental test");
 
-    let (events_tx, events_rx) = mpsc::unbounded_channel();
-    let (prompt_started_tx, prompt_started_rx) = oneshot::channel();
-    let (release_reply_tx, release_reply_rx) = oneshot::channel();
-
-    let client: SharedAgentClient = Arc::new(DeferredReplyClient {
-        prompt_started_tx: Mutex::new(Some(prompt_started_tx)),
-        release_reply_rx: Mutex::new(Some(release_reply_rx)),
-        events_tx,
-    });
+    let (scripted, events_rx, handle) = ScriptedAgentClient::builder()
+        .on_next_turn(TurnScript::HoldUntilLatch {
+            on_start: Vec::new(),
+        })
+        .build();
+    let client: SharedAgentClient = Arc::new(scripted);
 
     let active = ActiveChat::open(ActiveChatInit {
         record,
@@ -904,15 +829,17 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
     active
         .submit_prompt("turn 2 prompt".to_string(), Vec::new(), Vec::new())
         .expect("submit prompt while db writer is busy");
-    timeout(Duration::from_secs(2), prompt_started_rx)
+    let turn_latch = timeout(Duration::from_secs(2), handle.next_latch())
         .await
-        .expect("send_prompt must start even while db writer is busy")
-        .expect("started channel");
+        .expect("send_prompt must start even while db writer is busy");
     let _ = release_db_tx.send(());
     db_blocker.await.expect("join db blocker");
 
     // Release the mock turn reply and wait until turn 2 settles.
-    let _ = release_reply_tx.send(());
+    handle.emit(ClientEvent::AssistantTextDelta {
+        delta: "second reply".to_string(),
+    });
+    turn_latch.end_turn();
     let mut settled = false;
 
     for _ in 0..50 {
@@ -1016,41 +943,6 @@ async fn is_live_and_set_coalesce_ms_are_lock_free_and_track_client_lifecycle() 
     assert!(active.core.lock().client.is_none());
 }
 
-struct RecordingPromptClient {
-    events_tx: mpsc::UnboundedSender<ClientEvent>,
-    submissions: Arc<Mutex<Vec<PromptSubmission>>>,
-    fail_next: Arc<AtomicBool>,
-}
-
-impl TestAgentClient for RecordingPromptClient {
-    fn send_prompt(
-        &self,
-        _external_chat_id: ExternalChatId,
-        submission: PromptSubmission,
-    ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-        let events_tx = self.events_tx.clone();
-        let submissions = Arc::clone(&self.submissions);
-        let should_fail = self.fail_next.swap(false, Ordering::AcqRel);
-
-        Box::pin(async move {
-            submissions.lock().push(submission);
-
-            if should_fail {
-                return Err(ChatError::internal("simulated prompt failure"));
-            }
-
-            let _ = events_tx.send(ClientEvent::AssistantTextDelta {
-                delta: "Ack".to_string(),
-            });
-
-            Ok(PromptOutcome {
-                stop_reason: PromptStopReason::EndTurn,
-                usage: None,
-            })
-        })
-    }
-}
-
 struct SequencePromptInjector {
     prefixes: Mutex<Vec<Option<String>>>,
     settled_outcomes: Arc<Mutex<Vec<TurnOutcome>>>,
@@ -1097,15 +989,15 @@ async fn prompt_injector_prepends_invisible_prefix_and_reports_outcomes() {
     let dir = TempDir::new().expect("temp dir");
     let db = Database::open_in_memory().expect("in-memory sqlite");
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
-    let (events_tx, events_rx) = mpsc::unbounded_channel();
-    let submissions = Arc::new(Mutex::new(Vec::new()));
-    let fail_next = Arc::new(AtomicBool::new(false));
 
-    let client: SharedAgentClient = Arc::new(RecordingPromptClient {
-        events_tx,
-        submissions: Arc::clone(&submissions),
-        fail_next: Arc::clone(&fail_next),
-    });
+    let (scripted, events_rx, handle) = ScriptedAgentClient::builder()
+        .on_next_turn(TurnScript::Reply("Ack".to_string()))
+        .on_next_turn(TurnScript::Reply("Ack".to_string()))
+        .on_next_turn(TurnScript::Fail(ChatError::internal(
+            "simulated prompt failure",
+        )))
+        .build();
+    let client: SharedAgentClient = Arc::new(scripted);
 
     let settled_outcomes = Arc::new(Mutex::new(Vec::new()));
     let settled_notify = Arc::new(Notify::new());
@@ -1161,7 +1053,7 @@ async fn prompt_injector_prepends_invisible_prefix_and_reports_outcomes() {
         .expect("turn 1 settled");
 
     {
-        let sent = submissions.lock();
+        let sent = handle.recorded_prompts();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].text, "[BOT PREAMBLE]\n\nHello bot");
         assert_eq!(sent[0].title_prompt.as_deref(), Some("Hello bot"));
@@ -1189,7 +1081,7 @@ async fn prompt_injector_prepends_invisible_prefix_and_reports_outcomes() {
         .expect("turn 2 settled");
 
     {
-        let sent = submissions.lock();
+        let sent = handle.recorded_prompts();
         assert_eq!(sent.len(), 2);
         assert_eq!(sent[1].text, "Second message");
     }
@@ -1200,7 +1092,6 @@ async fn prompt_injector_prepends_invisible_prefix_and_reports_outcomes() {
     );
 
     // Turn 3: Failed turn reports TurnOutcome::Error to on_turn_finished.
-    fail_next.store(true, Ordering::Release);
     active
         .submit_prompt("Will fail".to_string(), Vec::new(), Vec::new())
         .expect("submit turn 3");

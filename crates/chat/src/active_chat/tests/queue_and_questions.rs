@@ -3,14 +3,13 @@ use std::time::Duration;
 use nmd_protocol::chat::{QuestionAnswerOutcome, QuestionField};
 use serde_json::Value;
 use tempfile::TempDir;
-use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 
 use super::super::interactions::build_question_receipt;
 use super::super::*;
 use super::{test_chat_record, test_workspace};
-use crate::agent_client::{BoxFuture, QuestionDecision};
-use crate::test_support::TestAgentClient;
+use crate::agent_client::QuestionDecision;
+use crate::test_support::{ScriptedAgentClient, TurnScript};
 
 #[test]
 fn build_question_receipt_resolves_option_labels_and_folds_optional_freeform() {
@@ -201,39 +200,6 @@ async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
     use nmd_base::error::DomainErrorCode;
     use nmd_protocol::chat::{FileReference, FileReferenceType};
 
-    struct CapturingQueueClient {
-        release_turn: Arc<Notify>,
-        submissions: Arc<Mutex<Vec<PromptSubmission>>>,
-    }
-
-    impl TestAgentClient for CapturingQueueClient {
-        fn send_prompt(
-            &self,
-            _external_chat_id: ExternalChatId,
-            submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-            let release_turn = Arc::clone(&self.release_turn);
-            let submissions = Arc::clone(&self.submissions);
-
-            Box::pin(async move {
-                let first = {
-                    let mut guard = submissions.lock();
-                    guard.push(submission);
-                    guard.len() == 1
-                };
-
-                if first {
-                    release_turn.notified().await;
-                }
-
-                Ok(PromptOutcome {
-                    stop_reason: PromptStopReason::EndTurn,
-                    usage: None,
-                })
-            })
-        }
-    }
-
     let dir = TempDir::new().expect("temp dir");
     let db = Database::open_in_memory().expect("in-memory db");
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
@@ -258,13 +224,12 @@ async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
         .await
         .expect("insert chat");
 
-    let release_turn = Arc::new(Notify::new());
-    let submissions = Arc::new(Mutex::new(Vec::new()));
-    let client: SharedAgentClient = Arc::new(CapturingQueueClient {
-        release_turn: Arc::clone(&release_turn),
-        submissions: Arc::clone(&submissions),
-    });
-    let (_events_tx, events_rx) = mpsc::unbounded_channel();
+    let (scripted, events_rx, handle) = ScriptedAgentClient::builder()
+        .on_next_turn(TurnScript::HoldUntilLatch {
+            on_start: Vec::new(),
+        })
+        .build();
+    let client: SharedAgentClient = Arc::new(scripted);
 
     let active = ActiveChat::open(ActiveChatInit {
         record,
@@ -336,7 +301,10 @@ async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
         .expect_err("steering locked item must fail");
     assert_eq!(steer_err.code(), DomainErrorCode::Busy);
     assert!(active.steer_queued_prompt("missing").await.is_ok());
-    release_turn.notify_one();
+    let latch = timeout(Duration::from_secs(2), handle.next_latch())
+        .await
+        .expect("turn 1 started");
+    latch.end_turn();
 
     for _ in 0..50 {
         if active.phase() == ChatPhase::Ready {
@@ -346,7 +314,7 @@ async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
     }
 
     assert_eq!(active.phase(), ChatPhase::Ready);
-    assert_eq!(submissions.lock().len(), 1);
+    assert_eq!(handle.recorded_prompts().len(), 1);
 
     // 5. Updating locked front item with attachment + reference unlocks and starts turn 2,
     //    then auto-drains turn 3 in reordered order.
@@ -368,13 +336,13 @@ async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
     );
 
     for _ in 0..80 {
-        if submissions.lock().len() >= 3 && active.phase() == ChatPhase::Ready {
+        if handle.recorded_prompts().len() >= 3 && active.phase() == ChatPhase::Ready {
             break;
         }
         sleep(Duration::from_millis(10)).await;
     }
 
-    let sent = submissions.lock();
+    let sent = handle.recorded_prompts();
     assert_eq!(sent.len(), 3);
     assert_eq!(sent[1].text, "updated-2");
     assert_eq!(sent[1].images.len(), 1);
@@ -391,35 +359,6 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
         QuestionFieldType, QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource,
     };
     use serde_json::json;
-
-    struct BlockingSteerUnsupportedClient {
-        release: Arc<Notify>,
-    }
-
-    impl TestAgentClient for BlockingSteerUnsupportedClient {
-        fn send_prompt(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-            let release = Arc::clone(&self.release);
-
-            Box::pin(async move {
-                release.notified().await;
-                Ok(PromptOutcome {
-                    stop_reason: PromptStopReason::EndTurn,
-                    usage: None,
-                })
-            })
-        }
-
-        fn cancel_turn(
-            &self,
-            _external_chat_id: ExternalChatId,
-        ) -> BoxFuture<'_, Result<(), ChatError>> {
-            Box::pin(async { Ok(()) })
-        }
-    }
 
     let dir = TempDir::new().expect("temp dir");
     let db = Database::open_in_memory().expect("in-memory sqlite");
@@ -449,11 +388,12 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
     .await
     .expect("chat");
 
-    let (events_tx, events_rx) = mpsc::unbounded_channel();
-    let release = Arc::new(Notify::new());
-    let client: SharedAgentClient = Arc::new(BlockingSteerUnsupportedClient {
-        release: Arc::clone(&release),
-    });
+    let (scripted, events_rx, handle) = ScriptedAgentClient::builder()
+        .on_next_turn(TurnScript::HoldUntilLatch {
+            on_start: Vec::new(),
+        })
+        .build();
+    let client: SharedAgentClient = Arc::new(scripted);
 
     let active = ActiveChat::open_empty(ActiveChatInit {
         record,
@@ -506,13 +446,11 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
         .submit_prompt("start turn".into(), vec![], vec![])
         .expect("start turn");
 
-    events_tx
-        .send(ClientEvent::AsyncQuestionMessage {
-            message_id: "msg-1".into(),
-            text: "Proceed?".into(),
-            prompt,
-        })
-        .expect("emit async question");
+    handle.emit(ClientEvent::AsyncQuestionMessage {
+        message_id: "msg-1".into(),
+        text: "Proceed?".into(),
+        prompt,
+    });
 
     timeout(Duration::from_secs(2), async {
         while active
@@ -762,50 +700,6 @@ async fn async_question_submission_flushes_once_across_idle_queue_and_native_ste
     };
     use serde_json::json;
 
-    struct ConfigurableSteerClient {
-        release: Arc<Notify>,
-        native_steer: bool,
-    }
-
-    impl TestAgentClient for ConfigurableSteerClient {
-        fn send_prompt(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-            let release = Arc::clone(&self.release);
-
-            Box::pin(async move {
-                release.notified().await;
-                Ok(PromptOutcome {
-                    stop_reason: PromptStopReason::EndTurn,
-                    usage: None,
-                })
-            })
-        }
-
-        fn steer_turn(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<SteerOutcome, ChatError>> {
-            let outcome = if self.native_steer {
-                SteerOutcome::Steered
-            } else {
-                SteerOutcome::Unsupported
-            };
-
-            Box::pin(async move { Ok(outcome) })
-        }
-
-        fn cancel_turn(
-            &self,
-            _external_chat_id: ExternalChatId,
-        ) -> BoxFuture<'_, Result<(), ChatError>> {
-            Box::pin(async { Ok(()) })
-        }
-    }
-
     let make_prompt = |msg_id: &str| QuestionPrompt {
         question_request_id: format!("async-msg:{msg_id}"),
         source: QuestionPromptSource::AsyncMessage,
@@ -865,12 +759,19 @@ async fn async_question_submission_flushes_once_across_idle_queue_and_native_ste
         .await
         .expect("chat");
 
-        let (events_tx, events_rx) = mpsc::unbounded_channel();
-        let release = Arc::new(Notify::new());
-        let client: SharedAgentClient = Arc::new(ConfigurableSteerClient {
-            release: Arc::clone(&release),
-            native_steer,
-        });
+        let (scripted, events_rx, handle) = ScriptedAgentClient::builder()
+            .on_next_turn(TurnScript::HoldUntilLatch {
+                on_start: Vec::new(),
+            })
+            .on_steer(move |_| {
+                if native_steer {
+                    SteerOutcome::Steered
+                } else {
+                    SteerOutcome::Unsupported
+                }
+            })
+            .build();
+        let client: SharedAgentClient = Arc::new(scripted);
 
         let active = ActiveChat::open_empty(ActiveChatInit {
             record,
@@ -897,13 +798,11 @@ async fn async_question_submission_flushes_once_across_idle_queue_and_native_ste
                 .expect("start busy turn");
         }
 
-        events_tx
-            .send(ClientEvent::AsyncQuestionMessage {
-                message_id: "msg-1".into(),
-                text: "Proceed?".into(),
-                prompt: make_prompt("msg-1"),
-            })
-            .expect("emit async question");
+        handle.emit(ClientEvent::AsyncQuestionMessage {
+            message_id: "msg-1".into(),
+            text: "Proceed?".into(),
+            prompt: make_prompt("msg-1"),
+        });
 
         timeout(Duration::from_secs(2), async {
             while active
@@ -946,6 +845,6 @@ async fn async_question_submission_flushes_once_across_idle_queue_and_native_ste
             "{label}: single patch must clear pending_questions"
         );
 
-        release.notify_waiters();
+        active.close().await;
     }
 }

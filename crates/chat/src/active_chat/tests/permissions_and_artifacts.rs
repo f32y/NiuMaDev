@@ -13,7 +13,7 @@ use tokio::time::sleep;
 use super::super::*;
 use super::ImmediateReplyClient;
 use crate::agent_client::{ArtifactUpsertData, BoxFuture};
-use crate::test_support::TestAgentClient;
+use crate::test_support::{ScriptedAgentClient, TestAgentClient, TurnScript};
 
 #[tokio::test]
 async fn client_managed_mcp_permissions_support_session_and_always_allow() {
@@ -967,53 +967,6 @@ fn dismiss_superseded_artifact_reviews_uses_turn_order() {
 
 #[tokio::test]
 async fn turn_status_persists_completed_plan_and_clears_slot_on_next_turn() {
-    struct PlanOnFirstTurnClient {
-        events_tx: mpsc::UnboundedSender<ClientEvent>,
-        prompts: Mutex<usize>,
-    }
-
-    impl TestAgentClient for PlanOnFirstTurnClient {
-        fn send_prompt(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-            let tx = self.events_tx.clone();
-
-            let turn_num = {
-                let mut count = self.prompts.lock();
-                *count += 1;
-                *count
-            };
-
-            Box::pin(async move {
-                if turn_num == 1 {
-                    let _ = tx.send(ClientEvent::PlanUpdated(vec![
-                        PlanStep {
-                            content: "Inspect layout".to_string(),
-                            status: PlanStepStatus::Completed,
-                            priority: None,
-                        },
-                        PlanStep {
-                            content: "Render chip".to_string(),
-                            status: PlanStepStatus::Completed,
-                            priority: None,
-                        },
-                    ]));
-                }
-
-                let _ = tx.send(ClientEvent::AssistantTextDelta {
-                    delta: format!("Reply {turn_num}"),
-                });
-
-                Ok(PromptOutcome {
-                    stop_reason: PromptStopReason::EndTurn,
-                    usage: None,
-                })
-            })
-        }
-    }
-
     let dir = TempDir::new().expect("temp dir");
     let db = Database::open_in_memory().expect("db");
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
@@ -1072,11 +1025,33 @@ async fn turn_status_persists_completed_plan_and_clears_slot_on_next_turn() {
     .await
     .expect("seed");
 
-    let (events_tx, events_rx) = mpsc::unbounded_channel();
-    let client: SharedAgentClient = Arc::new(PlanOnFirstTurnClient {
-        events_tx,
-        prompts: Mutex::new(0),
-    });
+    let (scripted, events_rx, _handle) = ScriptedAgentClient::builder()
+        .on_next_turn(TurnScript::EmitAndFinish(
+            vec![
+                ClientEvent::PlanUpdated(vec![
+                    PlanStep {
+                        content: "Inspect layout".to_string(),
+                        status: PlanStepStatus::Completed,
+                        priority: None,
+                    },
+                    PlanStep {
+                        content: "Render chip".to_string(),
+                        status: PlanStepStatus::Completed,
+                        priority: None,
+                    },
+                ]),
+                ClientEvent::AssistantTextDelta {
+                    delta: "Reply 1".to_string(),
+                },
+            ],
+            PromptOutcome {
+                stop_reason: PromptStopReason::EndTurn,
+                usage: None,
+            },
+        ))
+        .on_next_turn(TurnScript::Reply("Reply 2".to_string()))
+        .build();
+    let client: SharedAgentClient = Arc::new(scripted);
 
     let active = ActiveChat::open(ActiveChatInit {
         record,
@@ -1168,102 +1143,6 @@ async fn turn_status_persists_completed_plan_and_clears_slot_on_next_turn() {
 
 #[tokio::test]
 async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snapshot() {
-    struct TrailingInProgressPlanClient {
-        events_tx: mpsc::UnboundedSender<ClientEvent>,
-        prompts: Mutex<u32>,
-    }
-
-    impl TestAgentClient for TrailingInProgressPlanClient {
-        fn send_prompt(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-            let tx = self.events_tx.clone();
-
-            let turn_num = {
-                let mut count = self.prompts.lock();
-                *count += 1;
-                *count
-            };
-
-            Box::pin(async move {
-                match turn_num {
-                    1 => {
-                        let _ = tx.send(ClientEvent::PlanUpdated(vec![
-                            PlanStep {
-                                content: "Rename worker".to_string(),
-                                status: PlanStepStatus::Completed,
-                                priority: None,
-                            },
-                            PlanStep {
-                                content: "Fix CI token permissions".to_string(),
-                                status: PlanStepStatus::InProgress,
-                                priority: None,
-                            },
-                        ]));
-
-                        let _ = tx.send(ClientEvent::AssistantTextDelta {
-                            delta: "All done.".to_string(),
-                        });
-
-                        Ok(PromptOutcome {
-                            stop_reason: PromptStopReason::EndTurn,
-                            usage: None,
-                        })
-                    }
-                    2 => {
-                        let _ = tx.send(ClientEvent::PlanUpdated(vec![
-                            PlanStep {
-                                content: "Step 1".to_string(),
-                                status: PlanStepStatus::Completed,
-                                priority: None,
-                            },
-                            PlanStep {
-                                content: "Step 2".to_string(),
-                                status: PlanStepStatus::InProgress,
-                                priority: None,
-                            },
-                            PlanStep {
-                                content: "Step 3".to_string(),
-                                status: PlanStepStatus::Pending,
-                                priority: None,
-                            },
-                        ]));
-
-                        let _ = tx.send(ClientEvent::AssistantTextDelta {
-                            delta: "Need confirmation before step 3.".to_string(),
-                        });
-
-                        Ok(PromptOutcome {
-                            stop_reason: PromptStopReason::EndTurn,
-                            usage: None,
-                        })
-                    }
-                    _ => {
-                        let _ = tx.send(ClientEvent::PlanUpdated(vec![
-                            PlanStep {
-                                content: "Step A".to_string(),
-                                status: PlanStepStatus::Completed,
-                                priority: None,
-                            },
-                            PlanStep {
-                                content: "Step B".to_string(),
-                                status: PlanStepStatus::InProgress,
-                                priority: None,
-                            },
-                        ]));
-
-                        Ok(PromptOutcome {
-                            stop_reason: PromptStopReason::Cancelled,
-                            usage: None,
-                        })
-                    }
-                }
-            })
-        }
-    }
-
     let dir = TempDir::new().expect("temp dir");
 
     let db = Database::open_in_memory().expect("open db");
@@ -1325,11 +1204,78 @@ async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snap
     .await
     .expect("seed");
 
-    let (events_tx, events_rx) = mpsc::unbounded_channel();
-    let client: SharedAgentClient = Arc::new(TrailingInProgressPlanClient {
-        events_tx,
-        prompts: Mutex::new(0),
-    });
+    let (scripted, events_rx, _handle) = ScriptedAgentClient::builder()
+        .on_next_turn(TurnScript::EmitAndFinish(
+            vec![
+                ClientEvent::PlanUpdated(vec![
+                    PlanStep {
+                        content: "Rename worker".to_string(),
+                        status: PlanStepStatus::Completed,
+                        priority: None,
+                    },
+                    PlanStep {
+                        content: "Fix CI token permissions".to_string(),
+                        status: PlanStepStatus::InProgress,
+                        priority: None,
+                    },
+                ]),
+                ClientEvent::AssistantTextDelta {
+                    delta: "All done.".to_string(),
+                },
+            ],
+            PromptOutcome {
+                stop_reason: PromptStopReason::EndTurn,
+                usage: None,
+            },
+        ))
+        .on_next_turn(TurnScript::EmitAndFinish(
+            vec![
+                ClientEvent::PlanUpdated(vec![
+                    PlanStep {
+                        content: "Step 1".to_string(),
+                        status: PlanStepStatus::Completed,
+                        priority: None,
+                    },
+                    PlanStep {
+                        content: "Step 2".to_string(),
+                        status: PlanStepStatus::InProgress,
+                        priority: None,
+                    },
+                    PlanStep {
+                        content: "Step 3".to_string(),
+                        status: PlanStepStatus::Pending,
+                        priority: None,
+                    },
+                ]),
+                ClientEvent::AssistantTextDelta {
+                    delta: "Need confirmation before step 3.".to_string(),
+                },
+            ],
+            PromptOutcome {
+                stop_reason: PromptStopReason::EndTurn,
+                usage: None,
+            },
+        ))
+        .on_next_turn(TurnScript::EmitAndFinish(
+            vec![ClientEvent::PlanUpdated(vec![
+                PlanStep {
+                    content: "Step A".to_string(),
+                    status: PlanStepStatus::Completed,
+                    priority: None,
+                },
+                PlanStep {
+                    content: "Step B".to_string(),
+                    status: PlanStepStatus::InProgress,
+                    priority: None,
+                },
+            ])],
+            PromptOutcome {
+                stop_reason: PromptStopReason::Cancelled,
+                usage: None,
+            },
+        ))
+        .build();
+    let client: SharedAgentClient = Arc::new(scripted);
 
     let active = ActiveChat::open(ActiveChatInit {
         record,

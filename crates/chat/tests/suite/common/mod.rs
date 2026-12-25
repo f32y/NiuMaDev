@@ -1,4 +1,4 @@
-#![allow(dead_code)]
+pub mod conformance;
 
 use std::fs;
 use std::path::PathBuf;
@@ -184,4 +184,12 @@ pub async fn wait_for_url(chat: &Arc<ActiveChat>) -> String {
             .map(|p| p.elicitation_request_id.clone())
     })
     .await
+}
+
+pub async fn wait_until_phase(chat: &Arc<ActiveChat>, target: ChatPhase) {
+    wait_for_phase(chat, target, DEFAULT_WAIT).await;
+}
+
+pub async fn wait_for_turn_count(chat: &Arc<ActiveChat>, expected_turn_statuses: usize) {
+    wait_for_turns(chat, expected_turn_statuses, DEFAULT_WAIT).await;
 }
