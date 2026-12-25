@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use nmd_base::id::{ExternalChatId, ProviderId, TranscriptItemId};
-use nmd_protocol::chat::{ChatPhase, QueuePauseReason};
+use nmd_protocol::chat::{ChatPhase, QueuePauseReason, TranscriptItem};
 use nmd_protocol::provider::ProviderType;
 use parking_lot::MutexGuard;
 use tokio::sync::watch;
@@ -32,15 +32,38 @@ pub(super) struct SessionStatusSnapshot {
     pub(super) busy_for_external_sync: bool,
 }
 
+fn sync_value<T: PartialEq>(dst: &mut T, next: T) -> bool {
+    if *dst == next {
+        return false;
+    }
+    *dst = next;
+    true
+}
+
+fn sync_cloned<T: PartialEq + Clone>(dst: &mut T, next: &T) -> bool {
+    if dst == next {
+        return false;
+    }
+    *dst = next.clone();
+    true
+}
+
+fn sync_opt_cloned<T: PartialEq + Clone>(dst: &mut Option<T>, next: Option<&T>) -> bool {
+    if dst.as_ref() == next {
+        return false;
+    }
+    *dst = next.cloned();
+    true
+}
+
 impl SessionStatusSnapshot {
     pub(super) fn from_core(core: &ChatCore) -> Self {
         let items = core.publisher.items();
         let phase = core.publisher.slots().phase;
-        let is_live = core.client.is_some();
 
         Self {
             phase,
-            is_live,
+            is_live: core.client.is_some(),
             closed: core.closed,
             provider_id: core.provider_id.clone(),
             provider_kind: core.provider_kind,
@@ -59,11 +82,22 @@ impl SessionStatusSnapshot {
     pub(super) fn sync_from(&mut self, core: &ChatCore) -> bool {
         let items = core.publisher.items();
         let phase = core.publisher.slots().phase;
-        let is_live = core.client.is_some();
-        let is_queue_paused_by_error = core.queue.paused_reason() == Some(QueuePauseReason::Error);
-        let transcript_item_count = items.len();
-        let next_last_item_id = items.last().map(|item| item.id());
-        let busy_for_external_sync = compute_busy_for_external_sync(core, phase);
+
+        let mut changed = false;
+        changed |= sync_value(&mut self.phase, phase);
+        changed |= sync_value(&mut self.is_live, core.client.is_some());
+        changed |= sync_value(&mut self.closed, core.closed);
+        changed |= sync_cloned(&mut self.provider_id, &core.provider_id);
+        changed |= sync_value(&mut self.provider_kind, core.provider_kind);
+        changed |= sync_cloned(&mut self.external_chat_id, &core.external_chat_id);
+        changed |= sync_value(
+            &mut self.is_queue_paused_by_error,
+            core.queue.paused_reason() == Some(QueuePauseReason::Error),
+        );
+
+        changed |= sync_value(&mut self.transcript_item_count, items.len());
+        changed |= sync_opt_cloned(&mut self.last_item_id, items.last().map(TranscriptItem::id));
+        changed |= sync_cloned(&mut self.pending_handoff_text, &core.pending_handoff_text);
 
         let client_changed = match (&self.client, &core.client) {
             (Some(prev), Some(next)) => !Arc::ptr_eq(prev, next),
@@ -71,55 +105,17 @@ impl SessionStatusSnapshot {
             _ => true,
         };
 
-        let last_id_changed = self.last_item_id.as_ref() != next_last_item_id;
-        let handoff_changed = self.pending_handoff_text != core.pending_handoff_text;
-
-        if self.phase == phase
-            && self.is_live == is_live
-            && self.closed == core.closed
-            && self.provider_id == core.provider_id
-            && self.provider_kind == core.provider_kind
-            && self.external_chat_id == core.external_chat_id
-            && self.is_queue_paused_by_error == is_queue_paused_by_error
-            && self.transcript_item_count == transcript_item_count
-            && !last_id_changed
-            && !handoff_changed
-            && !client_changed
-            && self.busy_for_external_sync == busy_for_external_sync
-        {
-            return false;
-        }
-
-        self.phase = phase;
-        self.is_live = is_live;
-        self.closed = core.closed;
-
-        if self.provider_id != core.provider_id {
-            self.provider_id = core.provider_id.clone();
-        }
-
-        self.provider_kind = core.provider_kind;
-
-        if self.external_chat_id != core.external_chat_id {
-            self.external_chat_id = core.external_chat_id.clone();
-        }
-
-        self.is_queue_paused_by_error = is_queue_paused_by_error;
-        self.transcript_item_count = transcript_item_count;
-
-        if last_id_changed {
-            self.last_item_id = next_last_item_id.cloned();
-        }
-        if handoff_changed {
-            self.pending_handoff_text = core.pending_handoff_text.clone();
-        }
         if client_changed {
             self.client = core.client.clone();
+            changed = true;
         }
 
-        self.busy_for_external_sync = busy_for_external_sync;
+        changed |= sync_value(
+            &mut self.busy_for_external_sync,
+            compute_busy_for_external_sync(core, phase),
+        );
 
-        true
+        changed
     }
 }
 
@@ -130,7 +126,7 @@ fn compute_busy_for_external_sync(core: &ChatCore, phase: ChatPhase) -> bool {
             || core.waiting_for_background_work
             || core.has_awaited_background_work()
             || core.publisher.has_in_progress_tool_calls()
-            || core.has_pending_interactions()
+            || core.has_blocking_pending_interactions()
             || core.subagents.has_active())
 }
 

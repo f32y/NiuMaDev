@@ -1,15 +1,13 @@
 //! Background storage checkpointing, custom title application, and metrics snapshot persistence.
 
-use std::sync::atomic::Ordering;
-
 use nmd_base::FieldPatch;
 use nmd_base::id::ChatId;
 use nmd_protocol::chat::ViewSlotPatch;
 use nmd_storage::DbWrite;
 use nmd_storage::records::ChatRecordPatch;
-use tokio::sync::oneshot;
 
-use super::supervisor::{SupervisorBoot, SupervisorCmd, SupervisorLocal};
+use super::external_sync::stamp_external_import_watermark;
+use super::supervisor::{SupervisorCmd, SupervisorLocal};
 use super::{ActiveChat, ChatCore};
 use crate::agent_client::normalize_chat_title;
 use crate::metrics_tracker::{MetricsUpdate, write_cached_turn_metrics};
@@ -59,11 +57,16 @@ impl ActiveChat {
         effective
     }
 
+    pub(super) async fn persist_chat_patch(&self, patch: ChatRecordPatch) {
+        let chat_id = self.chat_id.clone();
+        let _ = self
+            .db
+            .write(move |db| db.update_chat(&chat_id, &patch))
+            .await;
+    }
+
     pub(super) fn schedule_background_checkpoint(&self) {
-        self.send_supervisor(SupervisorCmd::ScheduleCheckpoint {
-            skip_if_closed: true,
-            schedule_followup: true,
-        });
+        self.run_on_supervisor(|local| local.queue_background_checkpoint(true, true));
     }
 
     pub async fn checkpoint_to_storage(&self) {
@@ -75,20 +78,13 @@ impl ActiveChat {
         skip_if_closed: bool,
         schedule_followup: bool,
     ) {
-        let _ = SupervisorBoot::ensure_started(&self.supervisor_boot);
-        let (reply_tx, reply_rx) = oneshot::channel();
-
-        if self
-            .supervisor_tx
-            .send(SupervisorCmd::CheckpointNow {
+        let _ = self
+            .request_supervisor(|reply| SupervisorCmd::CheckpointNow {
                 skip_if_closed,
                 schedule_followup,
-                reply: reply_tx,
+                reply,
             })
-            .is_ok()
-        {
-            let _ = reply_rx.await;
-        }
+            .await;
     }
 
     pub(super) async fn execute_checkpoint_inline(
@@ -129,13 +125,7 @@ impl ActiveChat {
         };
 
         let checkpoint_now = now_ms();
-        let monitoring_enabled = self.is_external_sync_monitoring_enabled();
-
-        let allow_external_sync = monitoring_enabled
-            && self
-                .external_sync
-                .allow_local_watermark_sync
-                .load(Ordering::Relaxed);
+        let allow_external_sync = self.should_sync_external_watermark();
 
         if allow_external_sync {
             self.note_local_external_activity();
@@ -149,7 +139,7 @@ impl ActiveChat {
 
         let chat_id_write = chat_id.clone();
 
-        let write_result = self
+        let (transcript_failed, failed_subagents, has_external_file) = self
             .db
             .write(move |db| {
                 let transcript_failed =
@@ -172,28 +162,13 @@ impl ActiveChat {
                 next_meta.turn_checkpoints = turn_checkpoints;
                 write_cached_turn_metrics(&mut next_meta, last_turn_metrics.as_ref());
 
-                let has_external_file = if allow_external_sync
-                    && let Some(import_meta) = next_meta.external_import.as_mut()
-                {
-                    import_meta.last_local_write_at_ms = Some(checkpoint_now);
+                let has_external_file = allow_external_sync
+                    && stamp_external_import_watermark(
+                        &mut next_meta,
+                        external_disk_watermark,
+                        checkpoint_now,
+                    );
 
-                    if import_meta.file_path.is_some() {
-                        if let Some(disk) = external_disk_watermark {
-                            import_meta.synced_mtime_ms = Some(disk.mtime_ms);
-                            import_meta.synced_size_bytes = Some(disk.size_bytes);
-                            import_meta.dismissed_mtime_ms = None;
-                            import_meta.dismissed_size_bytes = None;
-                        }
-
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                };
-
-                let backend_meta = (next_meta != existing_meta).then_some(next_meta);
                 let has_activity_changes =
                     !matches!(transcript_plan, TranscriptPersistencePlan::NoChange)
                         || !dirty_subagents.is_empty();
@@ -202,7 +177,7 @@ impl ActiveChat {
                     title: (!auto_title.is_empty()).then_some(auto_title),
                     usage: FieldPatch::from_option(usage),
                     plan: Some(plan),
-                    backend_meta,
+                    backend_meta: (next_meta != existing_meta).then_some(next_meta),
                     updated_at_ms: has_activity_changes.then_some(checkpoint_now),
                     last_activity_at_ms: if has_activity_changes {
                         FieldPatch::Set(checkpoint_now)
@@ -215,12 +190,8 @@ impl ActiveChat {
 
                 Ok((transcript_failed, failed_subagents, has_external_file))
             })
-            .await;
-
-        let (transcript_failed, failed_subagents, has_external_file) = match write_result {
-            Ok(outcome) => outcome,
-            Err(_) => (true, Vec::new(), false),
-        };
+            .await
+            .unwrap_or((true, Vec::new(), false));
 
         if transcript_failed || !failed_subagents.is_empty() {
             let mut core = self.lock_core_mut();
@@ -234,14 +205,7 @@ impl ActiveChat {
             }
         }
 
-        if schedule_followup
-            && has_external_file
-            && self.is_external_sync_monitoring_enabled()
-            && self
-                .external_sync
-                .allow_local_watermark_sync
-                .load(Ordering::Relaxed)
-        {
+        if schedule_followup && has_external_file && self.should_sync_external_watermark() {
             local.schedule_external_watermark(chat_id);
         }
     }
@@ -271,12 +235,9 @@ pub(super) fn apply_metrics_update(
     update: MetricsUpdate,
     flush_immediately: &mut bool,
 ) {
-    match update {
-        MetricsUpdate::None => {}
-        MetricsUpdate::EmitNow(metrics) => {
-            core.publisher
-                .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
-            *flush_immediately = true;
-        }
+    if let MetricsUpdate::EmitNow(metrics) = update {
+        core.publisher
+            .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+        *flush_immediately = true;
     }
 }

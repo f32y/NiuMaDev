@@ -20,7 +20,7 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use super::{ActiveChat, AsyncQuestionSource, ChatCore, REACTIVE_AFTER_TASK_SETTLE_MS};
+use super::{ActiveChat, AsyncQuestionSource, ChatCore};
 use crate::agent_client::{PermissionDecision, QuestionDecision, SteerOutcome, UrlDecision};
 use crate::error::ChatError;
 use crate::mcp_approvals::find_native_mcp_allow_option_id;
@@ -149,10 +149,18 @@ impl PendingInteractionStore {
         (perms, questions, urls, has_blocking)
     }
 
-    pub(super) fn cancel_blocking(&mut self) {
+    fn cancel_permissions_and_urls(&mut self) {
         for pending in self.permissions.drain(..) {
             let _ = pending.responder.send(PermissionDecision::Cancelled);
         }
+
+        for pending in self.urls.drain(..) {
+            let _ = pending.responder.send(UrlDecision::Cancelled);
+        }
+    }
+
+    pub(super) fn cancel_blocking(&mut self) {
+        self.cancel_permissions_and_urls();
 
         let mut remaining_questions = Vec::new();
 
@@ -165,23 +173,13 @@ impl PendingInteractionStore {
         }
 
         self.questions = remaining_questions;
-
-        for pending in self.urls.drain(..) {
-            let _ = pending.responder.send(UrlDecision::Cancelled);
-        }
     }
 
     pub(super) fn cancel_all(&mut self) {
-        for pending in self.permissions.drain(..) {
-            let _ = pending.responder.send(PermissionDecision::Cancelled);
-        }
+        self.cancel_permissions_and_urls();
 
         for pending in self.questions.drain(..) {
             pending.cancel_if_blocking();
-        }
-
-        for pending in self.urls.drain(..) {
-            let _ = pending.responder.send(UrlDecision::Cancelled);
         }
     }
 
@@ -193,34 +191,22 @@ impl PendingInteractionStore {
     ) -> bool {
         let mut changed = false;
 
-        for entry in &mut self.permissions {
-            changed |= rebind_prompt_subagent(
-                &mut entry.prompt.subagent_id,
-                &mut entry.prompt.subagent_label,
-                from,
-                to,
-                resolved_label,
-            );
-        }
-
-        for entry in &mut self.questions {
-            changed |= rebind_prompt_subagent(
-                &mut entry.prompt.subagent_id,
-                &mut entry.prompt.subagent_label,
-                from,
-                to,
-                resolved_label,
-            );
-        }
-
-        for entry in &mut self.urls {
-            changed |= rebind_prompt_subagent(
-                &mut entry.prompt.subagent_id,
-                &mut entry.prompt.subagent_label,
-                from,
-                to,
-                resolved_label,
-            );
+        for (id, label) in self
+            .permissions
+            .iter_mut()
+            .map(|e| (&mut e.prompt.subagent_id, &mut e.prompt.subagent_label))
+            .chain(
+                self.questions
+                    .iter_mut()
+                    .map(|e| (&mut e.prompt.subagent_id, &mut e.prompt.subagent_label)),
+            )
+            .chain(
+                self.urls
+                    .iter_mut()
+                    .map(|e| (&mut e.prompt.subagent_id, &mut e.prompt.subagent_label)),
+            )
+        {
+            changed |= rebind_prompt_subagent(id, label, from, to, resolved_label);
         }
 
         changed
@@ -388,14 +374,7 @@ impl ActiveChat {
                     .drain_matching_mcp_permissions(|key| key == allowed_key);
             }
 
-            core.sync_metrics_external_wait(now);
-            core.sync_pending_slots();
-            core.publisher.flush();
-
-            (
-                core.reactive_settle_plan(REACTIVE_AFTER_TASK_SETTLE_MS),
-                persisted_snapshot,
-            )
+            (core.finish_interaction_update(now), persisted_snapshot)
         };
 
         if let Some(persisted) = persisted_mcp_approvals {
@@ -408,9 +387,7 @@ impl ActiveChat {
                 });
         }
 
-        if let Some((epoch, delay_ms)) = reschedule {
-            self.schedule_reactive_settle(epoch, delay_ms);
-        }
+        self.maybe_schedule_reactive_settle(reschedule);
 
         Ok(())
     }
@@ -437,16 +414,10 @@ impl ActiveChat {
                 return;
             }
 
-            core.sync_metrics_external_wait(now_ms());
-            core.sync_pending_slots();
-            core.publisher.flush();
-
-            core.reactive_settle_plan(REACTIVE_AFTER_TASK_SETTLE_MS)
+            core.finish_interaction_update(now_ms())
         };
 
-        if let Some((epoch, delay_ms)) = reschedule {
-            self.schedule_reactive_settle(epoch, delay_ms);
-        }
+        self.maybe_schedule_reactive_settle(reschedule);
     }
 
     /// Updates whether Antigravity Auto mode automatically approves all MCP tool calls.
@@ -536,13 +507,8 @@ impl ActiveChat {
 
                     core.publisher
                         .push_item(TranscriptItem::QuestionAnswer(Box::new(receipt)));
-                    core.sync_metrics_external_wait(now_ms());
-                    core.sync_pending_slots();
-                    core.publisher.flush();
 
-                    QuestionDispatch::BlockingSettled(
-                        core.reactive_settle_plan(REACTIVE_AFTER_TASK_SETTLE_MS),
-                    )
+                    QuestionDispatch::BlockingSettled(core.finish_interaction_update(now_ms()))
                 }
                 PendingQuestionChannel::Async {
                     source_message_id,
@@ -590,9 +556,7 @@ impl ActiveChat {
 
         match dispatch {
             QuestionDispatch::BlockingSettled(reschedule) => {
-                if let Some((epoch, delay_ms)) = reschedule {
-                    self.schedule_reactive_settle(epoch, delay_ms);
-                }
+                self.maybe_schedule_reactive_settle(reschedule);
                 Ok(())
             }
             QuestionDispatch::AsyncDismissed => Ok(()),
@@ -758,18 +722,27 @@ impl ActiveChat {
                 let _ = pending.responder.send(decision);
                 core.publisher
                     .push_item(TranscriptItem::QuestionAnswer(Box::new(receipt)));
-                core.sync_metrics_external_wait(now_ms());
-                core.sync_pending_slots();
-                core.publisher.flush();
 
-                core.reactive_settle_plan(REACTIVE_AFTER_TASK_SETTLE_MS)
+                core.finish_interaction_update(now_ms())
             };
 
-        if let Some((epoch, delay_ms)) = reschedule {
-            self.schedule_reactive_settle(epoch, delay_ms);
-        }
+        self.maybe_schedule_reactive_settle(reschedule);
 
         Ok(())
+    }
+}
+
+fn format_combined_answer(
+    primary_answer: &str,
+    write_in_answer: Option<String>,
+    tag_write_in: bool,
+) -> String {
+    match (primary_answer.trim(), write_in_answer, tag_write_in) {
+        ("", Some(write_in), true) => format!("{write_in} (write-in)"),
+        ("", Some(write_in), false) => write_in,
+        (primary, Some(write_in), true) => format!("{primary}, {write_in} (write-in)"),
+        (primary, Some(write_in), false) => format!("{primary}, {write_in}"),
+        (primary, None, _) => primary.to_string(),
     }
 }
 
@@ -790,15 +763,9 @@ pub(super) fn build_question_receipt(
                         extract_field_answer_parts(field, answers);
                     let has_write_in = write_in_answer.is_some();
 
-                    let answer_text = match (primary_answer.trim(), write_in_answer) {
-                        ("", Some(write_in)) => format!("{write_in} (write-in)"),
-                        (primary, Some(write_in)) => format!("{primary}, {write_in} (write-in)"),
-                        (primary, None) => primary.to_string(),
-                    };
-
                     QuestionAnswerReceiptEntry {
                         question: field.prompt.clone(),
-                        answer: answer_text,
+                        answer: format_combined_answer(&primary_answer, write_in_answer, true),
                         skipped: (!(has_primary || has_write_in)).then_some(true),
                     }
                 })
@@ -848,12 +815,7 @@ pub(super) fn build_async_question_reply_entries(
 
         let (primary_answer, write_in_answer, _has_primary) =
             extract_field_answer_parts(field, answers);
-
-        let answer_text = match (primary_answer.trim(), write_in_answer) {
-            ("", Some(write_in)) => write_in,
-            (primary, Some(write_in)) => format!("{primary}, {write_in}"),
-            (primary, None) => primary.to_string(),
-        };
+        let answer_text = format_combined_answer(&primary_answer, write_in_answer, false);
 
         let trimmed = answer_text.trim();
 

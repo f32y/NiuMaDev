@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use gpui_tokio::spawn_blocking;
 use nmd_base::id::ChatId;
+use nmd_protocol::chat::ChatBackendMeta;
 use tokio::runtime::Handle as TokioHandle;
 
 use super::ActiveChat;
@@ -29,6 +30,33 @@ impl ExternalSyncState {
     }
 }
 
+/// Updates an imported chat's `external_import` watermark metadata after a local write and
+/// returns `true` when the chat is backed by an external transcript file on disk.
+pub(super) fn stamp_external_import_watermark(
+    meta: &mut ChatBackendMeta,
+    disk_watermark: Option<FileWatermark>,
+    write_now_ms: u64,
+) -> bool {
+    let Some(import_meta) = meta.external_import.as_mut() else {
+        return false;
+    };
+
+    import_meta.last_local_write_at_ms = Some(write_now_ms);
+
+    if import_meta.file_path.is_none() {
+        return false;
+    }
+
+    if let Some(disk) = disk_watermark {
+        import_meta.synced_mtime_ms = Some(disk.mtime_ms);
+        import_meta.synced_size_bytes = Some(disk.size_bytes);
+        import_meta.dismissed_mtime_ms = None;
+        import_meta.dismissed_size_bytes = None;
+    }
+
+    true
+}
+
 impl ActiveChat {
     pub fn set_allow_local_external_watermark_sync(&self, allow: bool) {
         self.external_sync
@@ -49,6 +77,14 @@ impl ActiveChat {
         self.external_sync
             .monitoring_enabled
             .load(Ordering::Relaxed)
+    }
+
+    pub(super) fn should_sync_external_watermark(&self) -> bool {
+        self.is_external_sync_monitoring_enabled()
+            && self
+                .external_sync
+                .allow_local_watermark_sync
+                .load(Ordering::Relaxed)
     }
 
     pub(super) async fn read_external_disk_watermark(&self) -> Option<FileWatermark> {
@@ -92,44 +128,31 @@ impl ActiveChat {
             return true;
         }
 
-        if self.status_rx.borrow().busy_for_external_sync {
-            return true;
-        }
-
-        self.supervisor_flags.is_active()
+        self.status_rx.borrow().busy_for_external_sync || self.supervisor_flags.is_active()
     }
 
     pub async fn record_local_external_write_and_followup(&self, force_enable_sync: bool) {
         if force_enable_sync {
-            self.external_sync
-                .allow_local_watermark_sync
-                .store(true, Ordering::Relaxed);
+            self.set_allow_local_external_watermark_sync(true);
         }
 
-        if !self.is_external_sync_monitoring_enabled()
-            || !self
-                .external_sync
-                .allow_local_watermark_sync
-                .load(Ordering::Relaxed)
-        {
+        if !self.should_sync_external_watermark() {
             return;
         }
 
         self.note_local_external_activity();
         self.cancel_external_watermark_followup();
 
-        if !refresh_chat_sync_watermark(&self.db, &self.chat_id, true)
+        if refresh_chat_sync_watermark(&self.db, &self.chat_id, true)
             .await
             .unwrap_or(false)
         {
-            return;
+            self.schedule_external_watermark_followup(self.chat_id.clone());
         }
-
-        self.schedule_external_watermark_followup(self.chat_id.clone());
     }
 
     pub(super) fn cancel_external_watermark_followup(&self) {
-        self.send_supervisor(SupervisorCmd::CancelExternalWatermark);
+        self.run_on_supervisor(|local| local.cancel_external_watermark());
     }
 
     pub(crate) fn set_tokio_handle(&self, handle: Option<TokioHandle>) {
@@ -147,12 +170,7 @@ impl ActiveChat {
     }
 
     pub(super) fn schedule_external_watermark_followup(&self, chat_id: ChatId) {
-        if !self.is_external_sync_monitoring_enabled()
-            || !self
-                .external_sync
-                .allow_local_watermark_sync
-                .load(Ordering::Relaxed)
-        {
+        if !self.should_sync_external_watermark() {
             self.cancel_external_watermark_followup();
             return;
         }

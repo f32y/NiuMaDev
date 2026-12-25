@@ -1,15 +1,58 @@
 //! Background task registry indices, rebinding, artifact upserts, and review settlement.
 
+use std::collections::HashMap;
+
 use nmd_base::id::{BackgroundTaskId, TranscriptItemId};
 use nmd_protocol::chat::{
     ArtifactItem, ArtifactStatus, ArtifactType, BACKGROUND_TASK_SETTLED_ID_PREFIX, BackgroundTask,
     BackgroundTaskItem, TranscriptItem, ViewSlotPatch,
 };
 
-use super::ChatCore;
+use super::{BackgroundTaskSlot, ChatCore};
 use crate::agent_client::ArtifactUpsertData;
 
+pub(super) fn scan_transcript_indices(
+    items: &[TranscriptItem],
+    background_tasks: &mut HashMap<BackgroundTaskId, BackgroundTaskSlot>,
+    artifact_indices: &mut HashMap<String, usize>,
+) -> Option<ArtifactItem> {
+    let mut latest_plan_artifact = None;
+
+    for (index, item) in items.iter().enumerate() {
+        match item {
+            TranscriptItem::BackgroundTask(task) => {
+                let slot = background_tasks.entry(task.task_id.clone()).or_default();
+
+                if task.is_settlement_entry() {
+                    slot.settled_index = Some(index);
+                } else {
+                    slot.start_index = Some(index);
+                }
+            }
+            TranscriptItem::Artifact(artifact) => {
+                artifact_indices.insert(artifact.artifact_id.clone(), index);
+                if artifact.artifact_type == ArtifactType::Plan {
+                    latest_plan_artifact = Some((**artifact).clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    latest_plan_artifact
+}
+
 impl ChatCore {
+    pub(super) fn sync_background_tasks_slot(&mut self) {
+        let list: Vec<BackgroundTask> = self
+            .background_tasks
+            .values()
+            .filter_map(|slot| slot.task.clone())
+            .collect();
+        self.publisher
+            .replace_slot(ViewSlotPatch::BackgroundTasks(list));
+    }
+
     pub(super) fn rebuild_background_task_indices(&mut self) {
         for slot in self.background_tasks.values_mut() {
             slot.start_index = None;
@@ -18,31 +61,34 @@ impl ChatCore {
 
         self.artifact_indices.clear();
 
-        for (index, item) in self.publisher.items().iter().enumerate() {
-            match item {
-                TranscriptItem::BackgroundTask(task) => {
-                    let slot = self
-                        .background_tasks
-                        .entry(task.task_id.clone())
-                        .or_default();
+        let ChatCore {
+            publisher,
+            background_tasks,
+            artifact_indices,
+            ..
+        } = self;
+        scan_transcript_indices(publisher.items(), background_tasks, artifact_indices);
 
-                    if task.is_settlement_entry() {
-                        slot.settled_index = Some(index);
-                    } else {
-                        slot.start_index = Some(index);
-                    }
-                }
-                TranscriptItem::Artifact(artifact) => {
-                    self.artifact_indices
-                        .insert(artifact.artifact_id.clone(), index);
-                }
-                _ => {}
-            }
-        }
-
-        self.background_tasks.retain(|_, slot| {
+        background_tasks.retain(|_, slot| {
             slot.task.is_some() || slot.start_index.is_some() || slot.settled_index.is_some()
         });
+    }
+}
+
+fn rebind_task_transcript_entry(
+    core: &mut ChatCore,
+    index: usize,
+    to_task_id: &BackgroundTaskId,
+    item_id: TranscriptItemId,
+) {
+    if let Some(TranscriptItem::BackgroundTask(existing)) =
+        core.publisher.items().get(index).cloned()
+    {
+        let mut rebound = *existing;
+        rebound.id = item_id;
+        rebound.task_id = to_task_id.clone();
+        core.publisher
+            .replace_item(index, TranscriptItem::BackgroundTask(Box::new(rebound)));
     }
 }
 
@@ -56,58 +102,57 @@ pub(super) fn rebind_background_task(
     }
 
     if let Some(mut slot) = core.background_tasks.remove(from_task_id) {
-        let target = core.background_tasks.entry(to_task_id.clone()).or_default();
+        let mut rebind_start = None;
+        let mut rebind_settled = None;
 
-        if target.task.is_none()
-            && let Some(mut task) = slot.task.take()
         {
-            task.task_id = to_task_id.clone();
-            target.task = Some(task);
-        }
+            let target = core.background_tasks.entry(to_task_id.clone()).or_default();
 
-        if target.start_index.is_none()
-            && let Some(index) = slot.start_index
-        {
-            if let Some(TranscriptItem::BackgroundTask(existing)) =
-                core.publisher.items().get(index).cloned()
+            if target.task.is_none()
+                && let Some(mut task) = slot.task.take()
             {
-                let mut rebound = *existing;
-                rebound.id = TranscriptItemId::from(format!("bgtask-{}", to_task_id.as_str()));
-                rebound.task_id = to_task_id.clone();
-                core.publisher
-                    .replace_item(index, TranscriptItem::BackgroundTask(Box::new(rebound)));
+                task.task_id = to_task_id.clone();
+                target.task = Some(task);
             }
 
-            target.start_index = Some(index);
+            if target.start_index.is_none()
+                && let Some(index) = slot.start_index
+            {
+                target.start_index = Some(index);
+                rebind_start = Some(index);
+            }
+
+            if target.settled_index.is_none()
+                && let Some(index) = slot.settled_index
+            {
+                target.settled_index = Some(index);
+                rebind_settled = Some(index);
+            }
         }
 
-        if target.settled_index.is_none()
-            && let Some(index) = slot.settled_index
-        {
-            if let Some(TranscriptItem::BackgroundTask(existing)) =
-                core.publisher.items().get(index).cloned()
-            {
-                let mut rebound = *existing;
-                rebound.id = TranscriptItemId::from(format!(
+        if let Some(index) = rebind_start {
+            rebind_task_transcript_entry(
+                core,
+                index,
+                to_task_id,
+                TranscriptItemId::from(format!("bgtask-{}", to_task_id.as_str())),
+            );
+        }
+
+        if let Some(index) = rebind_settled {
+            rebind_task_transcript_entry(
+                core,
+                index,
+                to_task_id,
+                TranscriptItemId::from(format!(
                     "{BACKGROUND_TASK_SETTLED_ID_PREFIX}{}",
                     to_task_id.as_str()
-                ));
-                rebound.task_id = to_task_id.clone();
-                core.publisher
-                    .replace_item(index, TranscriptItem::BackgroundTask(Box::new(rebound)));
-            }
-
-            target.settled_index = Some(index);
+                )),
+            );
         }
     }
 
-    let list: Vec<BackgroundTask> = core
-        .background_tasks
-        .values()
-        .filter_map(|slot| slot.task.clone())
-        .collect();
-    core.publisher
-        .replace_slot(ViewSlotPatch::BackgroundTasks(list));
+    core.sync_background_tasks_slot();
 }
 
 pub(super) fn build_background_task_item(
@@ -146,7 +191,6 @@ pub(super) fn build_background_task_item(
 
 pub(super) fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, now: u64) {
     let task_id = task.task_id.clone();
-
     let is_settled = !task.status.is_active();
     let current_turn = task.turn.max(core.publisher.turn_counter());
     let start_id = TranscriptItemId::from(format!("bgtask-{}", task_id.as_str()));
@@ -207,13 +251,7 @@ pub(super) fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, 
         }
     }
 
-    let list: Vec<BackgroundTask> = core
-        .background_tasks
-        .values()
-        .filter_map(|slot| slot.task.clone())
-        .collect();
-    core.publisher
-        .replace_slot(ViewSlotPatch::BackgroundTasks(list));
+    core.sync_background_tasks_slot();
 }
 
 pub(super) fn upsert_artifact(core: &mut ChatCore, data: ArtifactUpsertData, now: u64) {

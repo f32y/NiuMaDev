@@ -54,18 +54,13 @@ fn begin_cancel_for_steer(
 }
 
 impl ActiveChat {
-    pub(super) fn start_queued_item(
+    fn dispatch_queued_item_with_rollback(
         self: &Arc<Self>,
         item: QueuedPromptItem,
+        dispatch: impl FnOnce(&Arc<Self>, QueuedPromptItem) -> Result<(), ChatError>,
     ) -> Result<(), ChatError> {
-        let async_question_message_id = item.async_question_message_id;
-
-        let result = self.start_turn(
-            item.text,
-            item.attachments,
-            item.references.unwrap_or_default(),
-            None,
-        );
+        let async_question_message_id = item.async_question_message_id.clone();
+        let result = dispatch(self, item);
 
         if result.is_err()
             && let Some(id) = async_question_message_id.as_deref()
@@ -76,30 +71,36 @@ impl ActiveChat {
         result
     }
 
+    pub(super) fn start_queued_item(
+        self: &Arc<Self>,
+        item: QueuedPromptItem,
+    ) -> Result<(), ChatError> {
+        self.dispatch_queued_item_with_rollback(item, |this, item| {
+            this.start_turn(
+                item.text,
+                item.attachments,
+                item.references.unwrap_or_default(),
+                None,
+            )
+        })
+    }
+
     fn fallback_submit_queued_item(
         self: &Arc<Self>,
         item: QueuedPromptItem,
     ) -> Result<(), ChatError> {
-        let async_question_message_id = item.async_question_message_id.clone();
-
-        let result = self.submit_prompt_with_source(
-            item.text,
-            item.attachments,
-            item.references.unwrap_or_default(),
-            item.async_question_message_id
-                .map(|message_id| AsyncQuestionSource {
-                    message_id,
-                    pending_request_id: None,
-                }),
-        );
-
-        if result.is_err()
-            && let Some(id) = async_question_message_id.as_deref()
-        {
-            self.lock_core_mut().release_async_question_reservation(id);
-        }
-
-        result
+        self.dispatch_queued_item_with_rollback(item, |this, item| {
+            this.submit_prompt_with_source(
+                item.text,
+                item.attachments,
+                item.references.unwrap_or_default(),
+                item.async_question_message_id
+                    .map(|message_id| AsyncQuestionSource {
+                        message_id,
+                        pending_request_id: None,
+                    }),
+            )
+        })
     }
 
     fn mutate_queue_and_drain(
@@ -115,29 +116,21 @@ impl ActiveChat {
 
         // Only an explicit removal or replacement releases the reservation. Draining the
         // next item below must keep it reserved until the reply appears in the transcript.
-        let ChatCore {
-            publisher,
-            queue,
-            pending_steer,
-            answered_async_questions,
-            ..
-        } = &mut *core;
+        let prev_reply_ids: Vec<String> = core
+            .publisher
+            .slots()
+            .queued_prompts
+            .as_ref()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.async_question_message_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
 
-        if let Some(previous) = &publisher.slots().queued_prompts {
-            for id in previous
-                .iter()
-                .filter_map(|item| item.async_question_message_id.as_deref())
-            {
-                let still_queued = queue.contains_reply(id)
-                    || pending_steer
-                        .as_ref()
-                        .and_then(|item| item.async_question_message_id.as_deref())
-                        == Some(id);
-
-                if !still_queued {
-                    answered_async_questions.remove(id);
-                }
-            }
+        for id in &prev_reply_ids {
+            core.release_async_question_reservation(id);
         }
 
         let popped = if allow_drain && core.is_ready_for_turn() {
@@ -193,21 +186,20 @@ impl ActiveChat {
     }
 
     pub fn clear_queued_prompt_editing(self: &Arc<Self>) -> Result<bool, ChatError> {
-        let editing_ids: Vec<String> = {
-            let core = self.core.lock();
-
-            core.publisher
-                .slots()
-                .queued_prompts
-                .as_ref()
-                .map(|list| {
-                    list.iter()
-                        .filter(|entry| entry.editing == Some(true))
-                        .map(|entry| entry.id.clone())
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
+        let editing_ids: Vec<String> = self
+            .core
+            .lock()
+            .publisher
+            .slots()
+            .queued_prompts
+            .as_ref()
+            .map(|list| {
+                list.iter()
+                    .filter(|entry| entry.editing == Some(true))
+                    .map(|entry| entry.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
 
         let mut cleared_any = false;
 
@@ -285,18 +277,12 @@ impl ActiveChat {
                     };
 
                     if core.waiting_for_background_work && !core.turn_in_flight {
-                        core.cancel_blocking_pending_interactions();
-                        core.waiting_for_background_work = false;
-                        core.reactive_activity_epoch =
-                            core.reactive_activity_epoch.saturating_add(1);
+                        core.abort_background_wait();
                         core.sync_queue_slots();
                         core.publisher.flush();
 
                         SteerPlan::StartNow(item)
-                    } else if core.turn_in_flight
-                        && core.publisher.slots().phase == ChatPhase::Prompting
-                        && !core.has_blocking_pending_interactions()
-                    {
+                    } else if core.can_try_native_steer() {
                         core.sync_queue_slots();
                         core.publisher.flush();
                         SteerPlan::TryNativeSteer(item)
@@ -374,12 +360,9 @@ impl ActiveChat {
                 && core.pending_steer.is_none()
             {
                 if core.waiting_for_background_work && !core.turn_in_flight {
-                    core.waiting_for_background_work = false;
-                    core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
-                    core.cancel_blocking_pending_interactions();
+                    core.abort_background_wait();
                     drop(core);
-                    self.cancel_reactive_settle();
-                    self.cancel_background_work_poller();
+                    self.cancel_reactive_and_background_timers();
 
                     return self.start_queued_item(item);
                 }
@@ -442,10 +425,7 @@ impl ActiveChat {
         let try_native = {
             let core = self.core.lock();
             let _ = require_live_client(&core)?;
-            core.turn_in_flight
-                && core.publisher.slots().phase == ChatPhase::Prompting
-                && !core.has_blocking_pending_interactions()
-                && core.pending_steer.is_none()
+            core.can_try_native_steer()
         };
 
         if try_native {

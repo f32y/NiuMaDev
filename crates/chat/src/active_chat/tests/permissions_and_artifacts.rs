@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use nmd_protocol::chat::{
-    ConfigSelectOption, MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID,
-    McpPermissionTarget, PlanStepStatus,
+    ArtifactItem, ArtifactType, ConfigSelectOption, MCP_ALLOW_ALWAYS_OPTION_ID,
+    MCP_ALLOW_SESSION_OPTION_ID, McpPermissionTarget, PlanStepStatus,
 };
 use tokio::sync::Notify;
 use tokio::time::sleep;

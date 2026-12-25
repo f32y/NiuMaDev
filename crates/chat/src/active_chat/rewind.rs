@@ -1,17 +1,16 @@
 //! Conversation turn rewind (chat-only and filesystem + chat checkpoint rollback).
 
 use std::collections::HashSet;
-use std::sync::atomic::Ordering;
 
 use nmd_protocol::chat::{
-    BackgroundTask, ChatPhase, RewindScope, RewoundPromptDraft, TranscriptItem, ViewSlotPatch,
+    ChatPhase, RewindScope, RewoundPromptDraft, TranscriptItem, ViewSlotPatch,
     derive_last_model_activity_at_ms,
 };
 use nmd_storage::mcp::McpServerConfig;
 
 use super::background_tasks::latest_plan_artifact_from_items;
 use super::checkpoint::apply_transcript_persistence_plan;
-use super::config::{apply_client_full_access_overlay, config_options_have_native_full_access};
+use super::external_sync::stamp_external_import_watermark;
 use super::{ActiveChat, ChatCore, RewindChatOutcome};
 use crate::agent_client::RewindChatRequest;
 use crate::error::ChatError;
@@ -39,9 +38,11 @@ impl ActiveChat {
                 return Err(ChatError::not_ready("Chat client is not running"));
             };
 
-            let rewind_caps = core.capabilities.rewind_capabilities();
-
-            if !rewind_caps.supports_scope(scope) {
+            if !core
+                .capabilities
+                .rewind_capabilities()
+                .supports_scope(scope)
+            {
                 return Err(ChatError::invalid_request(
                     "Selected rewind mode is not supported by this provider",
                 ));
@@ -138,14 +139,7 @@ impl ActiveChat {
                     });
 
                     core.turn_checkpoints.retain(|&turn, _| turn < target_turn);
-
-                    let bg_tasks: Vec<BackgroundTask> = core
-                        .background_tasks
-                        .values()
-                        .filter_map(|slot| slot.task.clone())
-                        .collect();
-                    core.publisher
-                        .replace_slot(ViewSlotPatch::BackgroundTasks(bg_tasks));
+                    core.sync_background_tasks_slot();
                     core.turn_plan_updated = false;
                     core.publisher.replace_slot(ViewSlotPatch::Plan(Vec::new()));
 
@@ -181,17 +175,10 @@ impl ActiveChat {
                         core.external_chat_id = new_ext;
                     }
 
-                    if let Some(mut options) = client_outcome.config_options.clone()
+                    if let Some(options) = client_outcome.config_options.clone()
                         && !options.is_empty()
                     {
-                        core.driver_has_native_full_access =
-                            config_options_have_native_full_access(&options);
-                        apply_client_full_access_overlay(
-                            &mut options,
-                            &mut core.full_access_active,
-                        );
-                        core.publisher
-                            .replace_slot(ViewSlotPatch::ConfigOptions(options));
+                        core.set_config_options(options);
                     }
 
                     if let Some(commands) = client_outcome.commands.clone()
@@ -238,22 +225,12 @@ impl ActiveChat {
                             let rewind_now = now_ms();
                             record.backend_meta.turn_checkpoints = checkpoints;
 
-                            if monitoring_enabled
-                                && let Some(import_meta) =
-                                    record.backend_meta.external_import.as_mut()
-                            {
-                                import_meta.last_local_write_at_ms = Some(rewind_now);
-
-                                if import_meta.file_path.is_some() {
-                                    if let Some(disk) = external_disk_watermark {
-                                        import_meta.synced_mtime_ms = Some(disk.mtime_ms);
-                                        import_meta.synced_size_bytes = Some(disk.size_bytes);
-                                        import_meta.dismissed_mtime_ms = None;
-                                        import_meta.dismissed_size_bytes = None;
-                                    }
-
-                                    has_external_file = true;
-                                }
+                            if monitoring_enabled {
+                                has_external_file = stamp_external_import_watermark(
+                                    &mut record.backend_meta,
+                                    external_disk_watermark,
+                                    rewind_now,
+                                );
                             }
 
                             let has_remaining_items = db
@@ -281,9 +258,7 @@ impl ActiveChat {
                 (chat_id, has_external_file, monitoring_enabled)
             };
 
-            self.external_sync
-                .allow_local_watermark_sync
-                .store(true, Ordering::Relaxed);
+            self.set_allow_local_external_watermark_sync(true);
 
             if monitoring_enabled {
                 self.note_local_external_activity();

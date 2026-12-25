@@ -13,28 +13,22 @@ use nmd_protocol::chat::{
     TurnOutcome, ViewSlotPatch,
 };
 use nmd_storage::mcp::normalize_mcp_server_key;
-use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::background_tasks::{rebind_background_task, upsert_artifact, upsert_background_task};
 use super::checkpoint::apply_metrics_update;
-use super::config::{
-    apply_client_full_access_overlay, config_options_have_native_full_access,
-    extract_selected_model_and_thought,
-};
-use super::inline_images::{
-    persist_inline_image, persist_inline_images, take_transcript_event_images,
-};
+use super::config::extract_selected_model_and_thought;
+use super::inline_images::{persist_inline_images, take_transcript_event_images};
 use super::interactions::{PendingPermission, PendingQuestion, PendingQuestionChannel, PendingUrl};
-use super::supervisor::{SupervisorBoot, SupervisorCmd, SupervisorLocal};
+use super::supervisor::{SupervisorCmd, SupervisorLocal};
 use super::{ActiveChat, ChatCore, REACTIVE_AFTER_TASK_SETTLE_MS, ReactiveSettleAction};
 use crate::agent_client::{
     ClientEvent, InlineImageSource, PermissionDecision, TranscriptEvent, TurnCheckpointType,
     normalize_chat_title,
 };
 use crate::mcp_approvals::{find_native_mcp_allow_option_id, inject_client_mcp_permission_options};
-use crate::metrics_tracker::MetricsUpdate;
 use crate::time::now_ms;
+use crate::transcript_reducer::ReducerOutcome;
 
 #[derive(Default)]
 struct EventEffects {
@@ -47,18 +41,19 @@ struct EventEffects {
     cancel_bg_poller: bool,
 }
 
+impl EventEffects {
+    fn merge_reducer_outcome(&mut self, outcome: ReducerOutcome) {
+        self.flush_immediately |= outcome.flush_immediately;
+        self.schedule_coalesced_flush |= outcome.schedule_coalesced_flush;
+        self.checkpoint_needed |= outcome.checkpoint_needed;
+    }
+}
+
 impl ActiveChat {
     pub(super) async fn drain_pending_events(&self) {
-        let _ = SupervisorBoot::ensure_started(&self.supervisor_boot);
-        let (ack_tx, ack_rx) = oneshot::channel();
-
-        if self
-            .supervisor_tx
-            .send(SupervisorCmd::DrainEvents { reply: ack_tx })
-            .is_ok()
-        {
-            let _ = ack_rx.await;
-        }
+        let _ = self
+            .request_supervisor(|reply| SupervisorCmd::DrainEvents { reply })
+            .await;
     }
 
     pub(super) async fn handle_client_event(
@@ -158,54 +153,30 @@ impl ActiveChat {
     }
 
     async fn persist_event_images(&self, event: &mut ClientEvent) -> Vec<BlobRef> {
-        match event {
-            ClientEvent::AssistantImage(source) => {
-                let blobs = Arc::clone(&self.blobs);
-                let source = source.clone();
-                let cwd =
-                    matches!(source, InlineImageSource::LocalFile { .. }).then(|| self.cwd.clone());
-
-                spawn_blocking(move || {
-                    persist_inline_image(&blobs, &source, cwd.as_deref())
-                        .into_iter()
-                        .collect()
-                })
-                .await
-                .unwrap_or_default()
-            }
+        let raw_images = match event {
+            ClientEvent::AssistantImage(source) => vec![source.clone()],
             ClientEvent::ToolCallUpdated(update) if !update.images.is_empty() => {
-                let raw_images = mem::take(&mut update.images);
-                let needs_cwd = raw_images
-                    .iter()
-                    .any(|src| matches!(src, InlineImageSource::LocalFile { .. }));
-                let blobs = Arc::clone(&self.blobs);
-                let cwd = needs_cwd.then(|| self.cwd.clone());
-
-                spawn_blocking(move || persist_inline_images(&blobs, &raw_images, cwd.as_deref()))
-                    .await
-                    .unwrap_or_default()
+                mem::take(&mut update.images)
             }
             ClientEvent::SubagentTranscript { event: inner, .. } => {
-                let raw_images = take_transcript_event_images(inner);
-
-                if raw_images.is_empty() {
-                    Vec::new()
-                } else {
-                    let needs_cwd = raw_images
-                        .iter()
-                        .any(|src| matches!(src, InlineImageSource::LocalFile { .. }));
-                    let blobs = Arc::clone(&self.blobs);
-                    let cwd = needs_cwd.then(|| self.cwd.clone());
-
-                    spawn_blocking(move || {
-                        persist_inline_images(&blobs, &raw_images, cwd.as_deref())
-                    })
-                    .await
-                    .unwrap_or_default()
-                }
+                take_transcript_event_images(inner)
             }
             _ => Vec::new(),
+        };
+
+        if raw_images.is_empty() {
+            return Vec::new();
         }
+
+        let needs_cwd = raw_images
+            .iter()
+            .any(|src| matches!(src, InlineImageSource::LocalFile { .. }));
+        let blobs = Arc::clone(&self.blobs);
+        let cwd = needs_cwd.then(|| self.cwd.clone());
+
+        spawn_blocking(move || persist_inline_images(&blobs, &raw_images, cwd.as_deref()))
+            .await
+            .unwrap_or_default()
     }
 
     async fn prepare_subagent_event_rehydration(
@@ -239,12 +210,7 @@ impl ActiveChat {
     }
 
     async fn maybe_schedule_idle_watermark_followup(&self, local: &mut SupervisorLocal) {
-        if !self.is_external_sync_monitoring_enabled()
-            || !self
-                .external_sync
-                .allow_local_watermark_sync
-                .load(Ordering::Relaxed)
-        {
+        if !self.should_sync_external_watermark() {
             return;
         }
 
@@ -356,9 +322,7 @@ fn apply_transcript_event(
                 Vec::new(),
                 now,
             );
-            effects.flush_immediately |= outcome.flush_immediately;
-            effects.schedule_coalesced_flush |= outcome.schedule_coalesced_flush;
-            effects.checkpoint_needed |= outcome.checkpoint_needed;
+            effects.merge_reducer_outcome(outcome);
         }
         ClientEvent::AssistantImage(source) => {
             if !persisted_images.is_empty() {
@@ -370,9 +334,7 @@ fn apply_transcript_event(
                     persisted_images,
                     now,
                 );
-                effects.flush_immediately |= outcome.flush_immediately;
-                effects.schedule_coalesced_flush |= outcome.schedule_coalesced_flush;
-                effects.checkpoint_needed |= outcome.checkpoint_needed;
+                effects.merge_reducer_outcome(outcome);
             }
         }
         ClientEvent::ThoughtTextDelta { delta } => {
@@ -386,9 +348,7 @@ fn apply_transcript_event(
                 Vec::new(),
                 now,
             );
-            effects.flush_immediately |= outcome.flush_immediately;
-            effects.schedule_coalesced_flush |= outcome.schedule_coalesced_flush;
-            effects.checkpoint_needed |= outcome.checkpoint_needed;
+            effects.merge_reducer_outcome(outcome);
         }
         ClientEvent::ToolInputDelta { delta } => {
             let metrics_update = core.metrics_tracker.record_tool_input_chunk(&delta, now);
@@ -423,9 +383,7 @@ fn apply_transcript_event(
             core.sync_metrics_external_wait(now);
             effects.reactive_settle_action =
                 core.note_reactive_model_activity(now, &mut effects.flush_immediately);
-            effects.flush_immediately |= outcome.flush_immediately;
-            effects.schedule_coalesced_flush |= outcome.schedule_coalesced_flush;
-            effects.checkpoint_needed |= outcome.checkpoint_needed;
+            effects.merge_reducer_outcome(outcome);
         }
         ClientEvent::ToolCallUpdated(update) => {
             let outcome = core.publisher.apply_event(
@@ -437,9 +395,7 @@ fn apply_transcript_event(
             core.sync_metrics_external_wait(now);
             effects.reactive_settle_action =
                 core.note_reactive_model_activity(now, &mut effects.flush_immediately);
-            effects.flush_immediately |= outcome.flush_immediately;
-            effects.schedule_coalesced_flush |= outcome.schedule_coalesced_flush;
-            effects.checkpoint_needed |= outcome.checkpoint_needed;
+            effects.merge_reducer_outcome(outcome);
         }
         ClientEvent::ContextCompacted { message } => {
             core.publisher.finish_streaming_blocks();
@@ -500,14 +456,12 @@ fn apply_session_meta_event(
                 .replace_slot(ViewSlotPatch::Commands(commands));
             effects.flush_immediately = true;
         }
-        ClientEvent::ConfigOptionsUpdated(mut options) => {
-            core.driver_has_native_full_access = config_options_have_native_full_access(&options);
-            apply_client_full_access_overlay(&mut options, &mut core.full_access_active);
-            let (active_model, active_thought) = extract_selected_model_and_thought(&options);
+        ClientEvent::ConfigOptionsUpdated(options) => {
+            core.set_config_options(options);
+            let (active_model, active_thought) =
+                extract_selected_model_and_thought(&core.publisher.slots().config_options);
             core.thought_level_tracker
                 .seed_if_absent(active_model.as_deref(), active_thought.as_deref());
-            core.publisher
-                .replace_slot(ViewSlotPatch::ConfigOptions(options));
             effects.flush_immediately = true;
         }
         ClientEvent::ModeChanged { mode_id } => {
@@ -524,10 +478,8 @@ fn apply_session_meta_event(
             core.last_mode_id = Some(effective_mode.clone());
             let mut options = core.publisher.slots().config_options.clone();
 
-            for opt in &mut options {
-                if opt.id == "mode" || opt.category.as_deref() == Some("mode") {
-                    opt.current_value = effective_mode.clone();
-                }
+            for opt in options.iter_mut().filter(|opt| opt.is_mode()) {
+                opt.current_value = effective_mode.clone();
             }
 
             core.publisher
@@ -578,26 +530,25 @@ fn apply_session_meta_event(
             if turn > 0 && !id.trim().is_empty() {
                 let entry = core.turn_checkpoints.entry(turn).or_default();
 
-                match ty {
-                    TurnCheckpointType::UserMessage => {
-                        if entry.user_message_id.is_none() {
-                            entry.user_message_id = Some(id);
-                            effects.checkpoint_needed = true;
-                        }
+                let changed = match ty {
+                    TurnCheckpointType::UserMessage if entry.user_message_id.is_none() => {
+                        entry.user_message_id = Some(id);
+                        true
                     }
-                    TurnCheckpointType::AssistantMessage => {
-                        if entry.assistant_message_id.as_deref() != Some(id.as_str()) {
-                            entry.assistant_message_id = Some(id);
-                            effects.checkpoint_needed = true;
-                        }
+                    TurnCheckpointType::AssistantMessage
+                        if entry.assistant_message_id.as_deref() != Some(id.as_str()) =>
+                    {
+                        entry.assistant_message_id = Some(id);
+                        true
                     }
-                    TurnCheckpointType::RemoteTurn => {
-                        if entry.remote_turn_id.is_none() {
-                            entry.remote_turn_id = Some(id);
-                            effects.checkpoint_needed = true;
-                        }
+                    TurnCheckpointType::RemoteTurn if entry.remote_turn_id.is_none() => {
+                        entry.remote_turn_id = Some(id);
+                        true
                     }
-                }
+                    _ => false,
+                };
+
+                effects.checkpoint_needed |= changed;
             }
         }
         _ => {}
@@ -626,20 +577,9 @@ fn apply_subagent_and_bg_event(
 
             core.sync_metrics_external_wait(now);
             effects.reactive_settle_action = core.note_background_work_updated();
-
-            if (core.turn_in_flight && core.has_active_background_work())
-                || (core.waiting_for_background_work
-                    && !core.turn_in_flight
-                    && core.has_awaited_background_work())
-            {
-                effects.ensure_bg_poller = true;
-            }
-
+            effects.ensure_bg_poller |= core.should_poll_background_work();
             effects.flush_immediately = true;
-
-            if is_terminal {
-                effects.checkpoint_needed = true;
-            }
+            effects.checkpoint_needed |= is_terminal;
         }
         ClientEvent::SubagentTranscript {
             subagent_id,
@@ -693,15 +633,7 @@ fn apply_subagent_and_bg_event(
             upsert_background_task(core, task, now);
             core.sync_metrics_external_wait(now);
             effects.reactive_settle_action = core.note_background_work_updated();
-
-            if (core.turn_in_flight && core.has_active_background_work())
-                || (core.waiting_for_background_work
-                    && !core.turn_in_flight
-                    && core.has_awaited_background_work())
-            {
-                effects.ensure_bg_poller = true;
-            }
-
+            effects.ensure_bg_poller |= core.should_poll_background_work();
             effects.flush_immediately = true;
         }
         ClientEvent::BackgroundTaskRebound {
@@ -748,7 +680,12 @@ fn apply_interaction_event(
                 let _ = responder.send(PermissionDecision::Selected {
                     option_id: allow_opt.option_id.clone(),
                 });
-            } else if !prompt.is_question
+                return;
+            }
+
+            let mut mcp_native_allow_option_id = None;
+
+            if !prompt.is_question
                 && let Some(mcp_target) = prompt.mcp_target.as_ref()
                 && let Some(native_allow_id) = find_native_mcp_allow_option_id(&prompt.options)
             {
@@ -767,33 +704,24 @@ fn apply_interaction_event(
                     let _ = responder.send(PermissionDecision::Selected {
                         option_id: native_allow_id,
                     });
-                } else {
-                    prompt.options = inject_client_mcp_permission_options(prompt.options);
-                    core.metrics_tracker.pause_generation(now);
-
-                    core.interactions.permissions.push(PendingPermission {
-                        prompt,
-                        mcp_native_allow_option_id: Some(native_allow_id),
-                        responder,
-                    });
-
-                    core.sync_pending_slots();
-                    effects.reactive_settle_action = ReactiveSettleAction::Cancel;
-                    effects.flush_immediately = true;
+                    return;
                 }
-            } else {
-                core.metrics_tracker.pause_generation(now);
 
-                core.interactions.permissions.push(PendingPermission {
-                    prompt,
-                    mcp_native_allow_option_id: None,
-                    responder,
-                });
-
-                core.sync_pending_slots();
-                effects.reactive_settle_action = ReactiveSettleAction::Cancel;
-                effects.flush_immediately = true;
+                prompt.options = inject_client_mcp_permission_options(prompt.options);
+                mcp_native_allow_option_id = Some(native_allow_id);
             }
+
+            core.metrics_tracker.pause_generation(now);
+
+            core.interactions.permissions.push(PendingPermission {
+                prompt,
+                mcp_native_allow_option_id,
+                responder,
+            });
+
+            core.sync_pending_slots();
+            effects.reactive_settle_action = ReactiveSettleAction::Cancel;
+            effects.flush_immediately = true;
         }
         ClientEvent::QuestionRequested {
             mut prompt,
@@ -803,9 +731,8 @@ fn apply_interaction_event(
                 prompt.subagent_id.as_ref(),
                 &mut prompt.subagent_label,
             );
-            let blocks_turn = prompt.blocks_turn();
 
-            if blocks_turn {
+            if prompt.blocks_turn() {
                 core.metrics_tracker.pause_generation(now);
                 effects.reactive_settle_action = ReactiveSettleAction::Cancel;
             }
@@ -915,29 +842,15 @@ fn apply_disconnect_event(
     now: u64,
     effects: &mut EventEffects,
 ) {
-    core.turn_in_flight = false;
-    core.waiting_for_background_work = false;
-    core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
-    core.cancel_all_pending_interactions();
-    core.publisher.finish_streaming_blocks();
-
-    core.settle_active_background_work(
+    core.reset_active_turn_for_stop(
         BackgroundTaskStatus::Stopped,
         SubagentStatus::Unknown,
-        false,
+        TurnOutcome::Error,
         now,
     );
 
     effects.reactive_settle_action = ReactiveSettleAction::Cancel;
     effects.cancel_bg_poller = true;
-
-    if let MetricsUpdate::EmitNow(metrics) =
-        core.metrics_tracker.settle_turn(TurnOutcome::Error, now)
-    {
-        core.publisher
-            .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
-    }
-
     core.client = None;
 
     if !core.tearing_down {

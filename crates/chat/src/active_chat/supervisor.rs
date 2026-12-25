@@ -2,7 +2,7 @@
 //! timer, reactive settle timer, background work polling, external watermark follow-ups, turn task
 //! ownership, and serialized SQLite checkpoints in a single `tokio::select!` loop.
 
-use std::future::pending;
+use std::future::{Future, pending};
 use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
@@ -25,26 +25,12 @@ use crate::external_sessions::{
 use crate::time::now_ms;
 
 pub(super) enum SupervisorCmd {
-    AttachClientStream(mpsc::UnboundedReceiver<ClientEvent>),
+    Local(Box<dyn FnOnce(&mut SupervisorLocal) + Send>),
     DrainEvents {
         reply: oneshot::Sender<()>,
     },
-    CancelFlush,
-    ScheduleReactiveSettle {
-        epoch: u64,
-        delay_ms: u64,
-    },
-    CancelReactiveSettle,
-    EnsureBackgroundPoller,
-    StartBackgroundPoller,
-    CancelBackgroundPoller,
     ScheduleExternalWatermark {
         chat_id: ChatId,
-    },
-    CancelExternalWatermark,
-    ScheduleCheckpoint {
-        skip_if_closed: bool,
-        schedule_followup: bool,
     },
     CheckpointNow {
         skip_if_closed: bool,
@@ -54,7 +40,6 @@ pub(super) enum SupervisorCmd {
     AcquirePersistenceLease {
         reply: oneshot::Sender<oneshot::Sender<()>>,
     },
-    RegisterTurnTask(JoinHandle<()>),
     StopActivities {
         reply: oneshot::Sender<()>,
     },
@@ -85,18 +70,8 @@ impl SupervisorBoot {
         weak_chat: Weak<ActiveChat>,
         cmd_rx: mpsc::UnboundedReceiver<SupervisorCmd>,
     ) {
-        let mut guard = boot.lock();
-        let runtime = TokioHandle::try_current()
-            .ok()
-            .or_else(|| guard.handle.clone());
-
-        if let Some(handle) = runtime {
-            guard.handle = Some(handle.clone());
-            drop(guard);
-            handle.spawn(run_session_supervisor(weak_chat, cmd_rx));
-        } else {
-            guard.pending = Some(SupervisorPending { weak_chat, cmd_rx });
-        }
+        boot.lock().pending = Some(SupervisorPending { weak_chat, cmd_rx });
+        let _ = Self::ensure_started(boot);
     }
 
     pub(super) fn set_handle(boot: &Mutex<Self>, handle: TokioHandle) {
@@ -118,11 +93,12 @@ impl SupervisorBoot {
                 .ok()
                 .or_else(|| guard.handle.clone());
 
-            if let Some(ref handle) = runtime {
-                guard.handle = Some(handle.clone());
-                (Some(handle.clone()), guard.pending.take())
-            } else {
-                (None, None)
+            match runtime {
+                Some(handle) => {
+                    guard.handle = Some(handle.clone());
+                    (Some(handle), guard.pending.take())
+                }
+                None => (None, None),
             }
         };
 
@@ -173,6 +149,10 @@ impl SupervisorLocal {
             pending_bg_checkpoint: None,
             flags,
         }
+    }
+
+    pub(super) fn attach_client_stream(&mut self, rx: mpsc::UnboundedReceiver<ClientEvent>) {
+        self.client_rx = Some(rx);
     }
 
     pub(super) fn schedule_flush(&mut self, delay_ms: u64) {
@@ -234,7 +214,11 @@ impl SupervisorLocal {
         self.turn_task = Some(handle);
     }
 
-    fn queue_background_checkpoint(&mut self, skip_if_closed: bool, schedule_followup: bool) {
+    pub(super) fn queue_background_checkpoint(
+        &mut self,
+        skip_if_closed: bool,
+        schedule_followup: bool,
+    ) {
         self.pending_bg_checkpoint = Some(match self.pending_bg_checkpoint {
             Some((prev_skip, prev_followup)) => (
                 prev_skip && skip_if_closed,
@@ -287,12 +271,7 @@ async fn run_session_supervisor(
             biased;
 
             maybe_cmd = cmd_rx.recv() => {
-                let Some(cmd) = maybe_cmd else {
-                    local.stop_all_activities();
-                    break;
-                };
-
-                let Some(active) = weak_chat.upgrade() else {
+                let (Some(cmd), Some(active)) = (maybe_cmd, weak_chat.upgrade()) else {
                     local.stop_all_activities();
                     break;
                 };
@@ -315,14 +294,14 @@ async fn run_session_supervisor(
                 }
             }
 
-            _ = poll_optional_sleep(&mut local.flush_timer), if local.flush_timer.is_some() => {
+            _ = poll_pin_opt(&mut local.flush_timer), if local.flush_timer.is_some() => {
                 local.flush_timer = None;
                 if let Some(active) = weak_chat.upgrade() {
                     active.flush_now_inner();
                 }
             }
 
-            _ = poll_reactive_settle(&mut local.reactive_settle_timer), if local.reactive_settle_timer.is_some() => {
+            _ = poll_mapped_pin(&mut local.reactive_settle_timer, |(_, sleep_fut)| sleep_fut), if local.reactive_settle_timer.is_some() => {
                 let Some((expected_epoch, _)) = local.reactive_settle_timer.take() else {
                     continue;
                 };
@@ -339,7 +318,7 @@ async fn run_session_supervisor(
                 }
             }
 
-            _ = poll_optional_future(&mut local.active_bg_poll), if local.active_bg_poll.is_some() => {
+            _ = poll_pin_opt(&mut local.active_bg_poll), if local.active_bg_poll.is_some() => {
                 local.active_bg_poll = None;
 
                 if let Some(active) = weak_chat.upgrade()
@@ -351,7 +330,7 @@ async fn run_session_supervisor(
                 }
             }
 
-            _ = poll_optional_sleep(&mut local.background_poll_timer), if local.background_poll_timer.is_some() => {
+            _ = poll_pin_opt(&mut local.background_poll_timer), if local.background_poll_timer.is_some() => {
                 local.background_poll_timer = None;
 
                 if let Some(active) = weak_chat.upgrade()
@@ -363,7 +342,7 @@ async fn run_session_supervisor(
                 }
             }
 
-            _ = poll_watermark(&mut local.watermark_followup), if local.watermark_followup.is_some() => {
+            _ = poll_mapped_pin(&mut local.watermark_followup, |state| &mut state.timer), if local.watermark_followup.is_some() => {
                 let Some(followup) = local.watermark_followup.take() else {
                     continue;
                 };
@@ -382,53 +361,19 @@ async fn handle_supervisor_cmd(
     local: &mut SupervisorLocal,
 ) {
     match cmd {
-        SupervisorCmd::AttachClientStream(rx) => {
-            local.client_rx = Some(rx);
-        }
+        SupervisorCmd::Local(apply) => apply(local),
         SupervisorCmd::DrainEvents { reply } => {
             while let Some(event) = local.client_rx.as_mut().and_then(|rx| rx.try_recv().ok()) {
                 active.handle_client_event(event, local).await;
             }
             let _ = reply.send(());
         }
-        SupervisorCmd::CancelFlush => {
-            local.cancel_flush();
-        }
-        SupervisorCmd::ScheduleReactiveSettle { epoch, delay_ms } => {
-            local.schedule_reactive_settle(epoch, delay_ms);
-        }
-        SupervisorCmd::CancelReactiveSettle => {
-            local.cancel_reactive_settle();
-        }
-        SupervisorCmd::EnsureBackgroundPoller => {
-            local.ensure_background_poller();
-        }
-        SupervisorCmd::StartBackgroundPoller => {
-            local.start_background_poller();
-        }
-        SupervisorCmd::CancelBackgroundPoller => {
-            local.cancel_background_poller();
-        }
         SupervisorCmd::ScheduleExternalWatermark { chat_id } => {
-            if active.is_external_sync_monitoring_enabled()
-                && active
-                    .external_sync
-                    .allow_local_watermark_sync
-                    .load(Ordering::Relaxed)
-            {
+            if active.should_sync_external_watermark() {
                 local.schedule_external_watermark(chat_id);
             } else {
                 local.cancel_external_watermark();
             }
-        }
-        SupervisorCmd::CancelExternalWatermark => {
-            local.cancel_external_watermark();
-        }
-        SupervisorCmd::ScheduleCheckpoint {
-            skip_if_closed,
-            schedule_followup,
-        } => {
-            local.queue_background_checkpoint(skip_if_closed, schedule_followup);
         }
         SupervisorCmd::CheckpointNow {
             skip_if_closed,
@@ -454,9 +399,6 @@ async fn handle_supervisor_cmd(
                 let _ = release_rx.await;
             }
         }
-        SupervisorCmd::RegisterTurnTask(handle) => {
-            local.register_turn_task(handle);
-        }
         SupervisorCmd::StopActivities { reply } => {
             local.stop_all_activities();
             let _ = reply.send(());
@@ -469,12 +411,7 @@ async fn advance_watermark_followup(
     followup: WatermarkFollowup,
     local: &mut SupervisorLocal,
 ) {
-    if !active.is_external_sync_monitoring_enabled()
-        || !active
-            .external_sync
-            .allow_local_watermark_sync
-            .load(Ordering::Relaxed)
-    {
+    if !active.should_sync_external_watermark() {
         return;
     }
 
@@ -515,30 +452,19 @@ async fn poll_client_rx(
     }
 }
 
-async fn poll_optional_sleep(timer: &mut Option<Pin<Box<Sleep>>>) {
-    match timer.as_mut() {
-        Some(sleep_fut) => sleep_fut.as_mut().await,
-        None => pending().await,
-    }
-}
-
-async fn poll_reactive_settle(timer: &mut Option<(u64, Pin<Box<Sleep>>)>) {
-    match timer.as_mut() {
-        Some((_, sleep_fut)) => sleep_fut.as_mut().await,
-        None => pending().await,
-    }
-}
-
-async fn poll_optional_future(fut: &mut Option<BoxFuture<'static, ()>>) {
+async fn poll_pin_opt<F: Future + ?Sized>(fut: &mut Option<Pin<Box<F>>>) -> F::Output {
     match fut.as_mut() {
         Some(active) => active.as_mut().await,
         None => pending().await,
     }
 }
 
-async fn poll_watermark(followup: &mut Option<WatermarkFollowup>) {
-    match followup.as_mut() {
-        Some(state) => state.timer.as_mut().await,
+async fn poll_mapped_pin<T, F: Future + ?Sized>(
+    slot: &mut Option<T>,
+    project: impl FnOnce(&mut T) -> &mut Pin<Box<F>>,
+) -> F::Output {
+    match slot.as_mut() {
+        Some(value) => project(value).as_mut().await,
         None => pending().await,
     }
 }
