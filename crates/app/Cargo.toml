@@ -20,6 +20,7 @@ gpui_platform.workspace = true
 gpui_tokio = { workspace = true, features = ["gpui"] }
 image.workspace = true
 mimalloc.workspace = true
+nmd_app_core.workspace = true
 nmd_base.workspace = true
 nmd_bot.workspace = true
 nmd_chat_core.workspace = true

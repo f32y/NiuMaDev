@@ -89,7 +89,7 @@ use self::topbar_view::{TopbarEvent, TopbarLeftCluster, TopbarRightCluster, Topb
 use crate::app_runtime::{AppRuntime, HydratedShellState};
 use crate::app_state::{
     ActiveSurface, AppState, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
-    ShellLayoutSlice, TerminalSummary, display_chat_title, is_chat_busy,
+    ShellLayoutSlice, TerminalSummary, display_chat_title, is_chat_busy, terminal_display_title,
 };
 #[cfg(not(test))]
 use crate::cli::CliAction;
@@ -699,7 +699,7 @@ impl MainView {
 
                 ActiveCloseTarget::Terminal {
                     id: term.id.clone(),
-                    title: term.display_title(&profiles, &fallback),
+                    title: terminal_display_title(term, &profiles, &fallback),
                     is_busy: term.is_busy_or_spawning(),
                     confirm_pref,
                 }

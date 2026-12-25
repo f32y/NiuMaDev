@@ -4766,6 +4766,7 @@ dependencies = [
  "hex",
  "image",
  "mimalloc",
+ "nmd_app_core",
  "nmd_base",
  "nmd_bot",
  "nmd_chat",
@@ -4795,6 +4796,18 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "zip",
+]
+
+[[package]]
+name = "nmd_app_core"
+version = "3.8.410"
+dependencies = [
+ "nmd_base",
+ "nmd_platform",
+ "nmd_protocol",
+ "nmd_storage",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

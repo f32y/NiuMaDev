@@ -31,7 +31,7 @@ use super::super::terminal_panes::{
     build_terminal_drawer_labels, build_terminal_header_state, build_terminal_theme,
 };
 use super::WorkspaceView;
-use crate::app_state::{TerminalRuntimeState, TerminalSummary};
+use crate::app_state::{TerminalRuntimeState, TerminalSummary, terminal_display_title};
 use crate::utils::local_path_to_native_path_buf;
 
 pub(super) struct HostedTerminal {
@@ -136,7 +136,8 @@ impl WorkspaceView {
         {
             let fallback = tr!(cx, "terminal.default_title");
             let profiles = self.store.read(cx).merged_terminal_profiles();
-            let display_title = SharedString::from(drawer.display_title(&profiles, &fallback));
+            let display_title =
+                SharedString::from(terminal_display_title(drawer, &profiles, &fallback));
             let profile_icon =
                 find_terminal_profile(&profiles, drawer.profile_id.as_ref().map(|id| id.as_str()))
                     .map(|profile| profile.icon);
@@ -952,7 +953,7 @@ impl WorkspaceView {
         let term_id_close = term.id.clone();
         let profiles = self.store.read(cx).merged_terminal_profiles();
         let fallback_title = tr!(cx, "terminal.default_title");
-        let display_title = term.display_title(&profiles, &fallback_title);
+        let display_title = terminal_display_title(term, &profiles, &fallback_title);
         let title_for_close = display_title.clone();
 
         let profile_label =

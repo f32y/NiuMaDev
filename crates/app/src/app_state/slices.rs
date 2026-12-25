@@ -16,7 +16,7 @@ use nmd_terminal::{find_terminal_profile, resolve_effective_default_profile};
 use super::AppState;
 use super::models::{
     ActiveSurface, ChatSummary, TerminalRuntimeState, TerminalSummary,
-    count_closable_workspace_tabs,
+    count_closable_workspace_tabs, terminal_display_title,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,7 +154,7 @@ impl AppState {
             if let Some(term) = active_terminal {
                 let merged_profiles = self.merged_terminal_profiles();
 
-                let title = term.display_title(&merged_profiles, "Terminal");
+                let title = terminal_display_title(term, &merged_profiles, "Terminal");
                 let icon = find_terminal_profile(&merged_profiles, term.profile_id.as_deref())
                     .map(|profile| profile.icon);
                 (Some(title), icon)

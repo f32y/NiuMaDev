@@ -26,6 +26,7 @@ use super::{
 use crate::app_state::{
     ActiveSurface, ChatSummary, ResolvedTabSlot, TerminalRuntimeState, TerminalSummary,
     WorkspaceTabRef, display_chat_title, format_relative_time, is_chat_busy,
+    terminal_display_title,
 };
 use crate::utils::resolve_provider_logo;
 
@@ -1001,7 +1002,8 @@ impl SidebarView {
         let icon_name = terminal_profile_icon(profile_icon_key);
 
         let fallback_title = tr!(cx, "terminal.default_title");
-        let display_title = term.display_title(&self.last_slice.terminal_profiles, &fallback_title);
+        let display_title =
+            terminal_display_title(term, &self.last_slice.terminal_profiles, &fallback_title);
         let title_for_rename = term
             .custom_title
             .clone()

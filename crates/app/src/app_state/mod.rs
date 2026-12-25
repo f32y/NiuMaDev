@@ -10,7 +10,7 @@ pub use self::models::{
     SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, TerminalRuntimeState, TerminalSummary, WorkspaceTabRef,
     clamp_sidebar_width, display_chat_title, format_relative_time, is_chat_busy,
     next_relative_time_refresh_delay_ms, relative_time_bucket, resolve_right_panel_split_bounds,
-    resolve_workspace_tab_slots, resolve_workspace_tabs,
+    resolve_workspace_tab_slots, resolve_workspace_tabs, terminal_display_title,
 };
 #[cfg(test)]
 pub use self::right_panel::AuxTabId;

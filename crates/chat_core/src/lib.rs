@@ -2,6 +2,7 @@
 //! preview formatting, question-form folding, and progress/thought extraction shared across
 //! desktop, mobile, and web clients.
 
+pub use self::draft::ComposerDraftState;
 pub use self::interactions::{
     ASYNC_QUESTION_REPLY_CLOSE_TAG, ASYNC_QUESTION_REPLY_OPEN_TAG,
     ASYNC_QUESTION_REQUEST_ID_PREFIX, ASYNC_QUESTION_TOOL_NAME, AnsweredAsyncQuestionIndex,
@@ -25,6 +26,7 @@ pub use self::transcript::{
 };
 
 pub mod diff;
+pub mod draft;
 pub mod interactions;
 pub mod preview;
 pub mod transcript;

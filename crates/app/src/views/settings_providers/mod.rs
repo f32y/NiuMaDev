@@ -15,6 +15,10 @@ use gpui::{
 };
 #[cfg(test)]
 use gpui::{EntityInputHandler, Pixels, point};
+use nmd_app_core::providers_form::{
+    ProviderFormTextFields, apply_text_fields_to_config, apply_text_fields_to_options,
+    extract_provider_text_fields, parse_custom_cache_ttl,
+};
 use nmd_base::id::ProviderId;
 #[cfg(test)]
 use nmd_chat::drivers::ACP_PRESETS;
@@ -26,8 +30,8 @@ use nmd_chat_ui::ProviderLogo;
 use nmd_i18n::tr;
 use nmd_protocol::provider::{ModelDiscoverySource, ProviderApiProtocol, ProviderStatusSnapshot};
 use nmd_storage::provider::{
-    DEFAULT_CUSTOM_CACHE_TTL_MINUTES, PROMPT_CACHE_TTL_MAX_MINUTES, PROMPT_CACHE_TTL_MIN_MINUTES,
-    PromptCacheTtl, ProviderApiConfig, ProviderConfig, ProviderOptions,
+    DEFAULT_CUSTOM_CACHE_TTL_MINUTES, PromptCacheTtl, ProviderApiConfig, ProviderConfig,
+    ProviderOptions,
 };
 use nmd_ui::{
     MasterDetailLayout, OVERLAY_PRIORITY_DIALOG, TextInputEvent, TextInputView, ToastTone,
@@ -141,16 +145,20 @@ impl ProviderDraft {
     }
 
     fn custom_cache_ttl(&self, cx: &App) -> PromptCacheTtl {
-        let minutes = self
-            .cache_minutes_input
-            .read(cx)
-            .text()
-            .trim()
-            .parse::<u32>()
-            .unwrap_or(DEFAULT_CUSTOM_CACHE_TTL_MINUTES)
-            .clamp(PROMPT_CACHE_TTL_MIN_MINUTES, PROMPT_CACHE_TTL_MAX_MINUTES);
+        parse_custom_cache_ttl(self.cache_minutes_input.read(cx).text())
+    }
 
-        PromptCacheTtl::Custom { minutes }
+    fn text_fields(&self, cx: &App) -> ProviderFormTextFields {
+        ProviderFormTextFields {
+            name: self.name_input.read(cx).text().to_string(),
+            binary: self.binary_input.read(cx).text().to_string(),
+            dir: self.dir_input.read(cx).text().to_string(),
+            api_endpoint: self.api_endpoint_input.read(cx).text().to_string(),
+            api_key: self.api_key_input.read(cx).text().to_string(),
+            api_key_redacted: self.api_key_redacted,
+            args: parse_shell_args(self.args_input.read(cx).text()),
+            custom_cache_minutes_raw: self.cache_minutes_input.read(cx).text().to_string(),
+        }
     }
 
     pub(super) fn sync_api_key_redaction(
@@ -177,20 +185,6 @@ impl ProviderDraft {
             view.set_placeholder(placeholder, cx);
         });
     }
-}
-
-fn resolve_custom_api_config(
-    endpoint: String,
-    api_key: String,
-    api_key_redacted: bool,
-    protocol: Option<ProviderApiProtocol>,
-) -> Option<ProviderApiConfig> {
-    Some(if !api_key.is_empty() {
-        ProviderApiConfig::with_plaintext_key(endpoint, api_key).with_protocol(protocol)
-    } else {
-        ProviderApiConfig::redacted(endpoint, api_key_redacted).with_protocol(protocol)
-    })
-    .filter(|cfg| !cfg.is_empty())
 }
 
 impl ProvidersSettingsPanel {
@@ -404,27 +398,7 @@ impl ProvidersSettingsPanel {
         self.models_cache = None;
         self.command_preview_cache = None;
 
-        let (binary_val, dir_val, args_list) = match &provider.options {
-            ProviderOptions::Antigravity(opts) => {
-                (opts.binary_path.as_str(), "", opts.extra_args.as_slice())
-            }
-            ProviderOptions::Claude(opts) => (
-                opts.binary_path.as_str(),
-                opts.config_dir.as_str(),
-                opts.extra_args.as_slice(),
-            ),
-            ProviderOptions::Codex(opts) => (
-                opts.binary_path.as_str(),
-                opts.home_path.as_str(),
-                opts.extra_args.as_slice(),
-            ),
-            ProviderOptions::Dsh(opts) => (
-                opts.binary_path.as_str(),
-                opts.home_path.as_str(),
-                opts.extra_args.as_slice(),
-            ),
-            ProviderOptions::Acp(opts) => (opts.command.as_str(), "", opts.args.as_slice()),
-        };
+        let (binary_val, dir_val, args_list) = extract_provider_text_fields(&provider.options);
 
         let binary_placeholder = tr!(
             cx,
@@ -553,60 +527,13 @@ impl ProvidersSettingsPanel {
         options: &mut ProviderOptions,
         cx: &App,
     ) {
-        let binary = draft.binary_input.read(cx).text().trim().to_string();
-        let dir = draft.dir_input.read(cx).text().trim().to_string();
-        let api_endpoint = draft.api_endpoint_input.read(cx).text().trim().to_string();
-        let api_key = draft.api_key_input.read(cx).text().trim().to_string();
-
-        let protocol = options.custom_api_protocol();
-        let custom_api =
-            resolve_custom_api_config(api_endpoint, api_key, draft.api_key_redacted, protocol);
-        let args = parse_shell_args(draft.args_input.read(cx).text());
-
-        match options {
-            ProviderOptions::Antigravity(opts) => {
-                opts.binary_path = binary;
-                opts.extra_args = args;
-                opts.custom_api = custom_api;
-            }
-            ProviderOptions::Claude(opts) => {
-                opts.binary_path = binary;
-                opts.config_dir = dir;
-                opts.extra_args = args;
-                opts.custom_api = custom_api;
-            }
-            ProviderOptions::Codex(opts) => {
-                opts.binary_path = binary;
-                opts.home_path = dir;
-                opts.extra_args = args;
-                opts.custom_api = custom_api;
-            }
-            ProviderOptions::Dsh(opts) => {
-                opts.binary_path = binary;
-                opts.home_path = dir;
-                opts.extra_args = args;
-                opts.custom_api = custom_api;
-            }
-            ProviderOptions::Acp(opts) => {
-                opts.command = binary;
-                opts.args = args;
-                opts.custom_api = custom_api;
-            }
-        }
+        let fields = draft.text_fields(cx);
+        apply_text_fields_to_options(&fields, options);
     }
 
     fn apply_text_inputs_to_config(draft: &ProviderDraft, config: &mut ProviderConfig, cx: &App) {
-        let trimmed_name = draft.name_input.read(cx).text().trim().to_string();
-
-        if !trimmed_name.is_empty() {
-            config.name = trimmed_name;
-        }
-
-        Self::apply_text_inputs_to_options(draft, &mut config.options, cx);
-
-        if let Some(PromptCacheTtl::Custom { .. }) = config.prompt_cache_ttl {
-            config.prompt_cache_ttl = Some(draft.custom_cache_ttl(cx));
-        }
+        let fields = draft.text_fields(cx);
+        apply_text_fields_to_config(&fields, config);
     }
 
     fn ensure_command_preview_cache(&mut self, cx: &App) {
@@ -1643,47 +1570,6 @@ mod tests {
         });
 
         assert_eq!(count.get(), 1);
-    }
-
-    #[test]
-    fn resolve_custom_api_config_handles_unmodified_cleared_overwritten_and_redacted() {
-        // 1. Unmodified empty stays None.
-        assert_eq!(
-            resolve_custom_api_config(String::new(), String::new(), false, None),
-            None
-        );
-
-        // 2. Preserved redacted key keeps redacted flag without plaintext key.
-        let preserved =
-            resolve_custom_api_config("https://proxy.example".into(), String::new(), true, None)
-                .expect("redacted config preserved");
-        assert!(preserved.is_redacted());
-        assert!(preserved.plaintext_key().is_none());
-        assert_eq!(preserved.endpoint, "https://proxy.example");
-
-        // 3. Overwriting with a plaintext key replaces redaction and preserves protocol.
-        let overwritten = resolve_custom_api_config(
-            "https://proxy.example".into(),
-            "sk-new".into(),
-            true,
-            Some(ProviderApiProtocol::Anthropic),
-        )
-        .expect("plaintext config");
-        assert_eq!(overwritten.plaintext_key(), Some("sk-new"));
-        assert!(!overwritten.is_redacted());
-        assert_eq!(overwritten.protocol, Some(ProviderApiProtocol::Anthropic));
-
-        // 4. Clearing a redacted key drops redaction while keeping endpoint (or None if empty).
-        let cleared_keep_ep =
-            resolve_custom_api_config("https://proxy.example".into(), String::new(), false, None)
-                .expect("endpoint kept");
-        assert!(!cleared_keep_ep.is_redacted());
-        assert!(cleared_keep_ep.plaintext_key().is_none());
-
-        assert_eq!(
-            resolve_custom_api_config(String::new(), String::new(), false, None),
-            None
-        );
     }
 
     #[gpui::test]

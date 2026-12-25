@@ -1,5 +1,7 @@
 //! Main window geometry, bounds persistence, titlebar layout, and platform chrome configuration.
 
+pub use nmd_app_core::PersistedWindowBounds;
+
 use std::env;
 use std::time::Instant;
 
@@ -9,7 +11,6 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
 use nmd_ui::Theme;
-use serde::{Deserialize, Serialize};
 
 use crate::app_runtime::{AppRuntime, GlobalAppRuntime, HydratedShellState};
 use crate::views::MainView;
@@ -30,17 +31,6 @@ const MIN_VISIBLE_OVERLAP_WIDTH: f32 = 120.0;
 const MIN_VISIBLE_OVERLAP_HEIGHT: f32 = 60.0;
 const TITLEBAR_TOP_MARGIN: f32 = 16.0;
 const TITLEBAR_BOTTOM_MARGIN: f32 = 48.0;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PersistedWindowBounds {
-    pub x: i32,
-    pub y: i32,
-    pub width: u32,
-    pub height: u32,
-    #[serde(default)]
-    pub maximized: bool,
-}
 
 /// Resolves persisted window bounds against active display rectangles, falling back to `fallback`
 /// when the saved rectangle no longer sits visibly on any connected monitor.
