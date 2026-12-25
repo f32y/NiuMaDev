@@ -8,6 +8,8 @@ mod add_workspace_dialog;
 mod bot_create_dialog;
 mod bot_panel;
 mod cache_expiry;
+mod chat_draft;
+mod chat_stream;
 mod clipboard_media;
 mod composer_view;
 mod confirm_overlays;

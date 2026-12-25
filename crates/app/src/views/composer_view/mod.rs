@@ -20,7 +20,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui::{
     App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle,
@@ -28,13 +27,13 @@ use gpui::{
     MouseDownEvent, ParentElement, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
-use nmd_base::id::{ChatId, ProviderId, SubagentId};
+use nmd_base::id::{BlobId, ChatId, ProviderId, SubagentId};
+use nmd_chat_core::ComposerDraftState;
 use nmd_chat_ui::{
     AuthRequiredCardHandlers, ClientSlashCommand, CompletionPopupState, ImageLightboxRequest,
-    InputHistoryNavigator, ModelOptionsPicker, ModelOptionsPickerEvent, PromptCardsPanel,
-    PromptCardsPanelEvent, PromptCardsPanelStyle, QueuedPromptsPanel, QueuedPromptsPanelEvent,
-    append_quote_block, parse_client_command, render_auth_required_card, render_completion_popup,
-    render_plan_bar,
+    ModelOptionsPicker, ModelOptionsPickerEvent, PromptCardsPanel, PromptCardsPanelEvent,
+    PromptCardsPanelStyle, QueuedPromptsPanel, QueuedPromptsPanelEvent, parse_client_command,
+    render_auth_required_card, render_completion_popup, render_plan_bar,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
@@ -58,6 +57,7 @@ use nmd_ui::{
 use self::attachments::image_format_from_media_type;
 use self::context_usage_popover::is_context_usage_visible;
 use self::layout::{composer_placeholder, partition_config_options};
+use super::chat_draft::{ChatDraftController, insert_quote_into_input};
 use super::clipboard_media::clipboard_has_attachable_media;
 use crate::app_runtime::{AppRuntime, now_ms};
 use crate::app_state::{AppState, ComposerPrefsSlice};
@@ -228,8 +228,7 @@ impl ComposerSessionState {
 }
 
 #[derive(Clone)]
-struct DraftAttachment {
-    blob: BlobRef,
+struct AttachmentPreview {
     preview: Option<Arc<Image>>,
     label: SharedString,
 }
@@ -237,13 +236,13 @@ struct DraftAttachment {
 #[derive(Clone, Default)]
 struct SavedComposerDraft {
     input: TextAreaSnapshot,
-    attachments: Vec<DraftAttachment>,
-    references: Vec<FileReference>,
+    state: ComposerDraftState,
+    previews: HashMap<BlobId, AttachmentPreview>,
 }
 
 impl SavedComposerDraft {
     fn is_empty(&self) -> bool {
-        self.input.is_empty() && self.attachments.is_empty() && self.references.is_empty()
+        self.input.is_empty() && self.state.is_empty()
     }
 }
 
@@ -254,7 +253,6 @@ enum ActiveDropdown {
 }
 
 const PLAN_DISCLOSURE_KEY: &str = "composer-plan";
-pub(crate) const DRAFT_SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
 
 /// Independent floating composer pane isolated from streaming text updates.
 pub(crate) struct ComposerView {
@@ -266,19 +264,14 @@ pub(crate) struct ComposerView {
     session: ComposerSessionState,
     mode_option_index: Option<usize>,
     input: Entity<TextAreaView>,
-    attachments: Vec<DraftAttachment>,
-    references: Vec<FileReference>,
+    draft: ChatDraftController,
+    attachment_previews: HashMap<BlobId, AttachmentPreview>,
     draft_generation: u64,
     pending_image_slots: usize,
     drafts_by_chat: HashMap<ChatId, SavedComposerDraft>,
-    draft_dirty: bool,
-    suppress_draft_persist: bool,
-    draft_save_task: Option<Task<()>>,
     editing_queued_id: Option<String>,
     stashed_draft: Option<SavedComposerDraft>,
-    prompt_history: InputHistoryNavigator<TextAreaSnapshot>,
     history_by_chat: HashMap<ChatId, Vec<String>>,
-    history_load_gen: u64,
     queued_panel: Entity<QueuedPromptsPanel>,
     commands_rev: u64,
     slash_index_cache: Option<completion::CachedSlashCommandIndex>,
@@ -446,7 +439,7 @@ impl ComposerView {
                         this.handle_submit_text_with_steer(text.as_ref(), Some(window), None, cx);
                     }
                     TextInputEvent::Changed(text) => {
-                        if this.prompt_history.on_user_edit() {
+                        if this.draft.history.on_user_edit() {
                             this.sync_history_navigation_capture(cx);
                         }
 
@@ -613,19 +606,14 @@ impl ComposerView {
             session: ComposerSessionState::default(),
             mode_option_index: None,
             input,
-            attachments: Vec::new(),
-            references: Vec::new(),
+            draft: ChatDraftController::default(),
+            attachment_previews: HashMap::new(),
             draft_generation: 0,
             pending_image_slots: 0,
             drafts_by_chat: HashMap::new(),
-            draft_dirty: false,
-            suppress_draft_persist: false,
-            draft_save_task: None,
             editing_queued_id: None,
             stashed_draft: None,
-            prompt_history: InputHistoryNavigator::default(),
             history_by_chat: HashMap::new(),
-            history_load_gen: 0,
             queued_panel,
             commands_rev: 0,
             slash_index_cache: None,
@@ -680,8 +668,8 @@ impl ComposerView {
             question_body_height_px,
             self.active_provider(),
             self.plan_steps_height_px,
-            self.attachments.len(),
-            self.references.len(),
+            self.draft.state.attachments.len(),
+            self.draft.state.references.len(),
             show_all_queued,
             expanded_queued_ids,
             self.editing_queued_id.is_some(),
@@ -747,22 +735,21 @@ impl ComposerView {
         cx: &mut Context<Self>,
     ) {
         self.bump_draft_generation();
-        let prev_suppress = self.suppress_draft_persist;
-        self.suppress_draft_persist = true;
-        self.input.update(cx, |input, cx| {
-            input.set_text_and_emit(text, window, cx);
-        });
-        self.suppress_draft_persist = prev_suppress;
-
-        self.references = references.to_vec();
-        self.attachments.clear();
+        self.draft.set_input_silently(&self.input, text, window, cx);
+        self.draft.state.clear();
+        self.attachment_previews.clear();
+        self.draft.state.references = references.to_vec();
 
         for blob_ref in attachments {
-            self.attachments.push(DraftAttachment {
-                blob: blob_ref.clone(),
-                preview: None,
-                label: SharedString::from("image"),
-            });
+            self.draft.state.attachments.push(blob_ref.clone());
+
+            self.attachment_previews.insert(
+                blob_ref.blob_id.clone(),
+                AttachmentPreview {
+                    preview: None,
+                    label: SharedString::from("image"),
+                },
+            );
         }
 
         self.load_missing_attachment_previews(cx);
@@ -774,10 +761,16 @@ impl ComposerView {
 
     fn load_missing_attachment_previews(&mut self, cx: &mut Context<Self>) {
         let pending_blobs: Vec<BlobRef> = self
+            .draft
+            .state
             .attachments
             .iter()
-            .filter(|attachment| attachment.preview.is_none())
-            .map(|attachment| attachment.blob.clone())
+            .filter(|blob| {
+                self.attachment_previews
+                    .get(&blob.blob_id)
+                    .is_none_or(|meta| meta.preview.is_none())
+            })
+            .cloned()
             .collect();
 
         if pending_blobs.is_empty() {
@@ -822,9 +815,22 @@ impl ComposerView {
                 let mut updated = false;
 
                 for (blob_id, image) in loaded {
-                    for attachment in &mut this.attachments {
-                        if attachment.blob.blob_id == blob_id && attachment.preview.is_none() {
-                            attachment.preview = Some(Arc::clone(&image));
+                    if this
+                        .draft
+                        .state
+                        .attachments
+                        .iter()
+                        .any(|blob| blob.blob_id == blob_id)
+                    {
+                        let entry = this.attachment_previews.entry(blob_id).or_insert_with(|| {
+                            AttachmentPreview {
+                                preview: None,
+                                label: SharedString::from("image"),
+                            }
+                        });
+
+                        if entry.preview.is_none() {
+                            entry.preview = Some(Arc::clone(&image));
                             updated = true;
                         }
                     }
@@ -833,10 +839,17 @@ impl ComposerView {
                 let mut pruned = false;
 
                 if !missing.is_empty() {
-                    let before = this.attachments.len();
-                    this.attachments
-                        .retain(|attachment| !missing.contains(&attachment.blob.blob_id));
-                    pruned = this.attachments.len() != before;
+                    let before = this.draft.state.attachments.len();
+                    this.draft
+                        .state
+                        .attachments
+                        .retain(|blob| !missing.contains(&blob.blob_id));
+
+                    for id in &missing {
+                        this.attachment_previews.remove(id);
+                    }
+
+                    pruned = this.draft.state.attachments.len() != before;
                 }
 
                 if pruned {
@@ -854,20 +867,8 @@ impl ComposerView {
     fn capture_draft(&self, cx: &App) -> SavedComposerDraft {
         SavedComposerDraft {
             input: self.input.read(cx).snapshot(),
-            attachments: self.attachments.clone(),
-            references: self.references.clone(),
-        }
-    }
-
-    fn capture_stored_draft(&self, cx: &App) -> StoredComposerDraft {
-        StoredComposerDraft {
-            text: self.input.read(cx).text().to_string(),
-            attachments: self
-                .attachments
-                .iter()
-                .map(|entry| entry.blob.clone())
-                .collect(),
-            references: self.references.clone(),
+            state: self.draft.state.clone(),
+            previews: self.attachment_previews.clone(),
         }
     }
 
@@ -879,70 +880,49 @@ impl ComposerView {
     }
 
     fn schedule_draft_persist(&mut self, cx: &mut Context<Self>) {
-        if self.suppress_draft_persist
-            || self.editing_queued_id.is_some()
-            || self.session.chat_id.is_none()
-        {
+        if self.editing_queued_id.is_some() {
             return;
         }
-
-        self.draft_dirty = true;
-
-        if self.input.read(cx).text().is_empty()
-            && self.attachments.is_empty()
-            && self.references.is_empty()
-        {
-            self.flush_pending_draft(cx);
-            return;
-        }
-
-        self.draft_save_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(DRAFT_SAVE_DEBOUNCE).await;
-            let _ = this.update(cx, |this, cx| {
-                this.draft_save_task = None;
-                this.flush_pending_draft(cx);
-            });
-        }));
-    }
-
-    pub(super) fn persist_active_draft_now(&mut self, cx: &mut Context<Self>) {
-        if self.suppress_draft_persist
-            || self.editing_queued_id.is_some()
-            || self.session.chat_id.is_none()
-        {
-            return;
-        }
-
-        self.draft_dirty = true;
-        self.flush_pending_draft(cx);
-    }
-
-    /// Immediately persists any pending debounced edits for the active chat to `AppState` and SQLite.
-    pub(crate) fn flush_pending_draft(&mut self, cx: &mut App) {
-        self.draft_save_task = None;
-
-        if !self.draft_dirty || self.editing_queued_id.is_some() {
-            return;
-        }
-
-        self.draft_dirty = false;
-
         let Some(chat_id) = self.session.chat_id.clone() else {
             return;
         };
 
-        let stored = self.capture_stored_draft(cx);
-        self.store.update(cx, |store, _| {
-            store.save_chat_draft(&chat_id, stored);
-        });
+        self.draft.schedule_persist(
+            &chat_id,
+            &self.input,
+            &self.store,
+            |this| &mut this.draft,
+            cx,
+        );
+    }
+
+    pub(super) fn persist_active_draft_now(&mut self, cx: &mut Context<Self>) {
+        if self.editing_queued_id.is_some() {
+            return;
+        }
+
+        let chat_id = self.session.chat_id.clone();
+        self.draft
+            .persist_now(chat_id.as_ref(), &self.input, &self.store, cx);
+    }
+
+    /// Immediately persists any pending debounced edits for the active chat to `AppState` and SQLite.
+    pub(crate) fn flush_pending_draft(&mut self, cx: &mut App) {
+        if self.editing_queued_id.is_some() {
+            self.draft.cancel_pending_save();
+            return;
+        }
+
+        let chat_id = self.session.chat_id.clone();
+        self.draft
+            .flush_now(chat_id.as_ref(), &self.input, &self.store, cx);
     }
 
     fn restore_persisted_draft(&mut self, draft: &StoredComposerDraft, cx: &mut Context<Self>) {
-        let prev_suppress = self.suppress_draft_persist;
-        self.suppress_draft_persist = true;
-        self.draft_dirty = false;
+        let prev_suppress = self.draft.set_suppress_persist(true);
+        self.draft.clear_dirty();
         self.load_draft_content(&draft.text, &draft.attachments, &draft.references, None, cx);
-        self.suppress_draft_persist = prev_suppress;
+        self.draft.set_suppress_persist(prev_suppress);
     }
 
     fn apply_draft(
@@ -956,8 +936,8 @@ impl ComposerView {
         self.input.update(cx, |input, cx| {
             input.restore_snapshot(draft.input, window, cx);
         });
-        self.attachments = draft.attachments;
-        self.references = draft.references;
+        self.draft.state = draft.state;
+        self.attachment_previews = draft.previews;
         self.load_missing_attachment_previews(cx);
         self.sync_input_flags(cx);
     }
@@ -1054,17 +1034,12 @@ impl ComposerView {
 
         let trimmed = raw.trim();
 
-        if trimmed.is_empty() && self.attachments.is_empty() && self.references.is_empty() {
+        if !self.draft.state.has_payload(trimmed) {
             return false;
         }
 
-        let attachments: Vec<BlobRef> = self
-            .attachments
-            .iter()
-            .map(|entry| entry.blob.clone())
-            .collect();
-
-        let references = self.references.clone();
+        let attachments = self.draft.state.attachments.clone();
+        let references = self.draft.state.references.clone();
         self.editing_queued_id = None;
         self.sync_history_navigation_capture(cx);
         self.sync_queued_panel(cx);
@@ -1085,7 +1060,7 @@ impl ComposerView {
     pub(crate) fn set_draft_text(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
         self.suppress_next_completion_refresh = false;
 
-        if self.prompt_history.on_user_edit() {
+        if self.draft.history.on_user_edit() {
             self.sync_history_navigation_capture(cx);
         }
 
@@ -1106,12 +1081,12 @@ impl ComposerView {
 
     #[cfg(test)]
     pub(crate) fn attachments_len(&self) -> usize {
-        self.attachments.len()
+        self.draft.state.attachments.len()
     }
 
     #[cfg(test)]
     pub(crate) fn references(&self) -> &[FileReference] {
-        &self.references
+        &self.draft.state.references
     }
 
     #[cfg(test)]
@@ -1121,7 +1096,7 @@ impl ComposerView {
 
     #[cfg(test)]
     pub(crate) fn prompt_history_len_for_test(&self) -> usize {
-        self.prompt_history.entries().len()
+        self.draft.history.entries().len()
     }
 
     #[cfg(test)]
@@ -1135,7 +1110,9 @@ impl ComposerView {
             self.emit_images_unsupported(cx);
             return;
         }
-        if self.attachments.len() + self.pending_image_slots >= MAX_ATTACHMENTS_PER_MESSAGE {
+        if self.draft.state.attachments.len() + self.pending_image_slots
+            >= MAX_ATTACHMENTS_PER_MESSAGE
+        {
             self.emit_attachment_limit(cx);
             return;
         }
@@ -1182,30 +1159,22 @@ impl ComposerView {
 
     pub fn clear_draft(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.bump_draft_generation();
-        self.draft_save_task = None;
-        self.draft_dirty = false;
+        self.draft.discard_pending_save();
 
         self.suppress_next_completion_refresh = false;
-        self.prompt_history.on_user_edit();
-        let prev_suppress = self.suppress_draft_persist;
-        self.suppress_draft_persist = true;
-        self.input.update(cx, |input, cx| {
-            input.clear(window, cx);
-        });
-        self.suppress_draft_persist = prev_suppress;
+        self.draft.history.on_user_edit();
+        self.draft.clear_input_silently(&self.input, window, cx);
         self.sync_history_navigation_capture(cx);
 
-        self.attachments.clear();
-        self.references.clear();
+        self.draft.state.clear();
+        self.attachment_previews.clear();
         self.last_input_has_text = false;
         self.last_input_is_client_command = false;
 
-        if self.editing_queued_id.is_none()
-            && let Some(chat_id) = self.session.chat_id.clone()
-        {
-            self.store.update(cx, |store, _| {
-                store.clear_chat_draft(&chat_id);
-            });
+        if self.editing_queued_id.is_none() {
+            let chat_id = self.session.chat_id.clone();
+            self.draft
+                .clear_persisted(chat_id.as_ref(), &self.store, cx);
         }
 
         self.dismiss_completion(cx);
@@ -1220,18 +1189,8 @@ impl ComposerView {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let current = self.input.read(cx).text().to_string();
-
-        let Some(next) = append_quote_block(&current, raw_text) else {
+        if !insert_quote_into_input(&self.input, raw_text, window, cx) {
             return false;
-        };
-
-        self.input.update(cx, |input, cx| {
-            input.set_text_and_emit(next, window.as_deref(), cx);
-        });
-
-        if let Some(window) = window {
-            window.focus(&self.input.focus_handle(cx), cx);
         }
 
         self.report_height_if_changed(cx);
@@ -1287,18 +1246,12 @@ impl ComposerView {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self
-            .references
-            .iter()
-            .any(|existing| existing.absolute_path == file_ref.absolute_path)
-        {
+        if !self.draft.state.add_reference(file_ref) {
             if let Some(window) = window {
                 window.focus(&self.input.focus_handle(cx), cx);
             }
             return false;
         }
-
-        self.references.push(file_ref);
 
         if let Some(window) = window {
             window.focus(&self.input.focus_handle(cx), cx);
@@ -1433,7 +1386,7 @@ impl ComposerView {
             self.session = next;
 
             if chat_changed {
-                self.draft_save_task = None;
+                self.draft.cancel_pending_save();
                 self.queued_panel.update(cx, |panel, cx| {
                     panel.reset_for_chat_switch(cx);
                 });
@@ -1456,7 +1409,7 @@ impl ComposerView {
                 if let Some(prev_id) = previous_chat_id.as_ref() {
                     if self.store.read(cx).has_open_chat(prev_id) {
                         let outgoing = self.capture_draft(cx);
-                        let stored = self.capture_stored_draft(cx);
+                        let stored = self.draft.capture_stored(&self.input, cx);
 
                         if outgoing.is_empty() {
                             self.drafts_by_chat.remove(prev_id);
@@ -1464,7 +1417,7 @@ impl ComposerView {
                             self.drafts_by_chat.insert(prev_id.clone(), outgoing);
                         }
 
-                        if self.draft_dirty {
+                        if self.draft.is_dirty() {
                             self.store.update(cx, |store, _| {
                                 store.save_chat_draft(prev_id, stored);
                             });
@@ -1474,7 +1427,7 @@ impl ComposerView {
                     }
                 }
 
-                self.draft_dirty = false;
+                self.draft.clear_dirty();
 
                 if let Some(incoming) = next_chat_id
                     .as_ref()
@@ -1679,7 +1632,7 @@ impl ComposerView {
 
         let trimmed = raw.trim();
 
-        if trimmed.is_empty() && self.attachments.is_empty() && self.references.is_empty() {
+        if !self.draft.state.has_payload(trimmed) {
             return false;
         }
 
@@ -1687,13 +1640,8 @@ impl ComposerView {
             self.is_running() && self.prefs.busy_submit_behavior == BusySubmitBehavior::Steer
         });
 
-        let attachments: Vec<BlobRef> = self
-            .attachments
-            .iter()
-            .map(|entry| entry.blob.clone())
-            .collect();
-
-        let references = self.references.clone();
+        let attachments = self.draft.state.attachments.clone();
+        let references = self.draft.state.references.clone();
         self.dismiss_completion(cx);
         let check_now = now_ms();
 
@@ -1745,8 +1693,7 @@ impl ComposerView {
             return;
         }
 
-        let has_content =
-            !raw.trim().is_empty() || !self.attachments.is_empty() || !self.references.is_empty();
+        let has_content = self.draft.state.has_payload(raw);
 
         if self.is_running() {
             if has_content {
@@ -1775,9 +1722,8 @@ impl ComposerView {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.editing_queued_id.is_some()
-            || self.prompt_history.is_browsing()
-            || !self.attachments.is_empty()
-            || !self.references.is_empty()
+            || self.draft.history.is_browsing()
+            || !self.draft.state.is_empty()
             || !self.input.read(cx).text().is_empty()
         {
             return false;
@@ -1936,7 +1882,7 @@ impl Render for ComposerView {
         let is_focused = self.input.focus_handle(cx).is_focused(window);
         let has_text = !self.input.read(cx).text().trim().is_empty();
         self.last_input_has_text = has_text;
-        let has_content = has_text || !self.attachments.is_empty() || !self.references.is_empty();
+        let has_content = has_text || !self.draft.state.is_empty();
         let running = self.is_running();
 
         let surface = theme.elevated_surface();

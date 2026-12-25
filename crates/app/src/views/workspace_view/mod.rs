@@ -32,7 +32,7 @@ use nmd_chat_ui::{
     render_external_sync_banner,
 };
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::chat::{ChatPatch, ChatPhase, RewoundPromptDraft, SlashCommand, ViewSlots};
+use nmd_protocol::chat::{ChatPhase, RewoundPromptDraft, SlashCommand, ViewSlots};
 use nmd_protocol::state::ChatWidthPreference;
 use nmd_protocol::terminal::{DEFAULT_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT};
 use nmd_protocol::trust::WorkspaceTrustPrepareResult;
@@ -46,12 +46,12 @@ use nmd_terminal_ui::{TerminalPane, WakeReceiver, WakeSignal};
 use nmd_ui::{
     ActiveTheme, CollapsiblePane, InsetCanvas, PaneEdge, PaneSlot, ResizableSplit, Theme,
 };
-use tokio::sync::broadcast;
 use tracing::warn;
 
 use self::prompt_pipeline::{AuthRequiredOverride, PendingTrustCheck};
 use self::terminals::HostedTerminal;
 use self::trust_modal_host::WorkspaceTrustModalHost;
+use super::chat_stream::{ChatStreamAttachment, StreamAttachmentEvent};
 use super::composer_view::{ComposerSessionState, ComposerView};
 use super::right_sidebar::{ParentChatContext, RightSidebarEvent, RightSidebarPane};
 use super::settings_helpers::OverlayToastExt;
@@ -64,16 +64,14 @@ use super::terminal_panes::{
 };
 use super::topbar_view::{TopbarView, sidebar_occupied_width_px};
 use super::{INSET_MARGIN, ShellOverlayState, TerminalControlCommand};
-use crate::app_runtime::{
-    AppRuntime, AttachedChat, DEFAULT_HISTORY_TAIL_SIZE, RecoveredChatStream,
-};
+use crate::app_runtime::AppRuntime;
 use crate::app_state::{
     ActiveContentSlice, ActiveSurface, AppState, ChatSummary, RIGHT_PANEL_DEFAULT_RATIO,
     RightPanelSizing, TerminalSummary, resolve_right_panel_split_bounds,
 };
 use crate::memory_diagnostics::WorkspaceUiMemorySnapshot;
 use crate::shortcuts::is_escape_bound_to_stop_generation;
-use crate::utils::{BroadcastBatch, local_path_to_native_path_buf, recv_broadcast_batch};
+use crate::utils::local_path_to_native_path_buf;
 use crate::window::TITLEBAR_HEIGHT;
 
 const STATUS_BAR_SLOT_HEIGHT: f32 = 34.0;
@@ -82,10 +80,8 @@ const EXTERNAL_SYNC_FOCUS_THROTTLE: Duration = Duration::from_secs(2);
 
 struct CachedChatEntry {
     pane: Entity<ChatView>,
-    attached_live: bool,
     _pane_sub: Subscription,
-    _attach_task: Option<Task<()>>,
-    _patch_task: Option<Task<()>>,
+    stream: ChatStreamAttachment,
 }
 
 #[derive(Default)]
@@ -1765,7 +1761,7 @@ impl WorkspaceView {
 
         let needs_attach = match self.cached_views.get(&chat_id) {
             None => true,
-            Some(entry) => runtime_ready && !entry.attached_live,
+            Some(entry) => runtime_ready && !entry.stream.is_live(),
         };
 
         if needs_attach {
@@ -2414,96 +2410,47 @@ impl WorkspaceView {
         let pane_weak = pane.downgrade();
         let attach_bridge = bridge.clone();
         let attach_chat_id = chat_id.clone();
-        let attach_fut = bridge.attach_chat(&chat_id, DEFAULT_HISTORY_TAIL_SIZE, cx);
 
-        let attach_task = cx.spawn(async move |this, cx| {
-            let attached = attach_fut.await;
-
-            let _ = this.update(cx, |this, cx| {
-                let Some(pane) = pane_weak.upgrade() else {
-                    return;
-                };
-
-                let still_matches = this
-                    .cached_views
-                    .get(&attach_chat_id)
-                    .is_some_and(|entry| entry.pane == pane);
-
-                if !still_matches {
-                    return;
-                }
-
-                match attached {
-                    Ok(AttachedChat::Live {
-                        prepared_snapshot,
-                        patches_rx,
-                    }) => {
-                        let snap = prepared_snapshot.snapshot();
-                        let has_unloaded_history = snap.cursor.start_index > 0;
-                        let title = snap.slots.title.clone();
-
-                        let existing_has_content = {
-                            let pane_ref = pane.read(cx);
-                            pane_ref.cursor().revision > 0 || !pane_ref.items().is_empty()
-                        };
-
-                        let incoming_is_empty = snap.cursor.revision == 0 && snap.items.is_empty();
-
-                        if !(existing_has_content && incoming_is_empty) {
-                            pane.update(cx, |pane, cx| {
-                                pane.apply_preparsed_snapshot(prepared_snapshot, cx);
-                            });
-                        }
-
-                        let patch_task = this.spawn_patch_pump(
+        let stream = ChatStreamAttachment::attach(
+            chat_id.clone(),
+            &pane,
+            bridge,
+            move |this, event, cx| match event {
+                StreamAttachmentEvent::Attached(meta) => {
+                    if meta.has_unloaded_history {
+                        this.spawn_outline_load(
+                            attach_bridge.clone(),
                             attach_chat_id.clone(),
-                            pane.clone(),
-                            patches_rx,
-                            cx,
-                        );
-
-                        let snapshot_activity_at_ms = pane.read(cx).latest_activity_at_ms();
-
-                        if let Some(entry) = this.cached_views.get_mut(&attach_chat_id) {
-                            entry.attached_live = true;
-                            entry._patch_task = Some(patch_task);
-                        }
-
-                        if has_unloaded_history {
-                            this.spawn_outline_load(
-                                attach_bridge.clone(),
-                                attach_chat_id.clone(),
-                                pane.downgrade(),
-                                cx,
-                            );
-                        }
-
-                        this.sync_attached_chat_metadata(
-                            &attach_chat_id,
-                            Some(title),
-                            snapshot_activity_at_ms,
+                            pane_weak.clone(),
                             cx,
                         );
                     }
-                    Err(err) => {
-                        this.overlays.toast_err(
-                            "Failed to load conversation",
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    }
+
+                    this.sync_attached_chat_metadata(
+                        &attach_chat_id,
+                        Some(meta.title),
+                        meta.latest_activity_at_ms,
+                        cx,
+                    );
                 }
-            });
-        });
+                StreamAttachmentEvent::AttachError(err) => {
+                    this.overlays.toast_err(
+                        "Failed to load conversation",
+                        Some(SharedString::from(err.to_string())),
+                        cx,
+                    );
+                }
+                StreamAttachmentEvent::Updated => {}
+            },
+            cx,
+        );
 
         self.cached_views.insert(
             chat_id,
             CachedChatEntry {
                 pane,
-                attached_live: false,
                 _pane_sub: pane_sub,
-                _attach_task: Some(attach_task),
-                _patch_task: None,
+                stream,
             },
         );
     }
@@ -2545,106 +2492,6 @@ impl WorkspaceView {
                     store.sync_chat_updated_at(chat_id, updated_at_ms, cx);
                 }
             });
-        }
-    }
-
-    fn spawn_patch_pump(
-        &self,
-        chat_id: ChatId,
-        pane: Entity<ChatView>,
-        mut patches_rx: broadcast::Receiver<ChatPatch>,
-        cx: &mut Context<Self>,
-    ) -> Task<()> {
-        let pane_weak = pane.downgrade();
-
-        cx.spawn(async move |this, cx| {
-            loop {
-                match recv_broadcast_batch(&mut patches_rx, None).await {
-                    BroadcastBatch::Items { items, lagged } => {
-                        let apply_res =
-                            pane_weak.update(cx, |pane, cx| pane.apply_patches_batch(&items, cx));
-
-                        let Ok(summary) = apply_res else {
-                            break;
-                        };
-
-                        if lagged || summary.revision_gap {
-                            let _ = this.update(cx, |this, cx| {
-                                this.recover_chat_stream(&chat_id, cx);
-                            });
-                        }
-                    }
-                    BroadcastBatch::Lagged => {
-                        let _ = this.update(cx, |this, cx| {
-                            this.recover_chat_stream(&chat_id, cx);
-                        });
-                    }
-                    BroadcastBatch::Closed => break,
-                }
-            }
-        })
-    }
-
-    fn recover_chat_stream(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
-        let Some(entry) = self.cached_views.get(chat_id) else {
-            return;
-        };
-
-        let pane = entry.pane.clone();
-        let revision = pane.read(cx).cursor().revision;
-        let bridge = self.store.read(cx).runtime().clone();
-        let target_chat_id = chat_id.clone();
-        let pane_weak = pane.downgrade();
-        let recover_fut =
-            bridge.recover_chat_stream(&target_chat_id, revision, DEFAULT_HISTORY_TAIL_SIZE, cx);
-
-        let recover_task = cx.spawn(async move |this, cx| {
-            let Ok(recovered) = recover_fut.await else {
-                return;
-            };
-
-            let _ = this.update(cx, |this, cx| {
-                let Some(pane) = pane_weak.upgrade() else {
-                    return;
-                };
-
-                let still_matches = this
-                    .cached_views
-                    .get(&target_chat_id)
-                    .is_some_and(|entry| entry.pane == pane);
-
-                if !still_matches {
-                    return;
-                }
-
-                match recovered {
-                    RecoveredChatStream::Patches(missed) => {
-                        pane.update(cx, |pane, cx| {
-                            pane.apply_patches_batch(&missed, cx);
-                        });
-                    }
-                    RecoveredChatStream::Snapshot(attached) => {
-                        let AttachedChat::Live {
-                            prepared_snapshot,
-                            patches_rx,
-                        } = *attached;
-                        pane.update(cx, |pane, cx| {
-                            pane.apply_preparsed_snapshot(prepared_snapshot, cx);
-                        });
-                        let task =
-                            this.spawn_patch_pump(target_chat_id.clone(), pane, patches_rx, cx);
-
-                        if let Some(entry) = this.cached_views.get_mut(&target_chat_id) {
-                            entry.attached_live = true;
-                            entry._patch_task = Some(task);
-                        }
-                    }
-                }
-            });
-        });
-
-        if let Some(entry) = self.cached_views.get_mut(chat_id) {
-            entry._attach_task = Some(recover_task);
         }
     }
 

@@ -7,30 +7,29 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, Edges, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use nmd_base::id::ChatId;
 use nmd_chat_ui::{
-    ChatTranscriptHost, ChatView, ChatViewEvent, InputHistoryNavigator, MAX_PROMPT_HISTORY_ENTRIES,
-    PromptCardsPanel, PromptCardsPanelEvent, PromptCardsPanelStyle, append_quote_block,
+    ChatTranscriptHost, ChatView, ChatViewEvent, PromptCardsPanel, PromptCardsPanelEvent,
+    PromptCardsPanelStyle,
 };
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::chat::{ChatPatch, ChatPhase, StoredComposerDraft, ViewSlots};
+use nmd_protocol::chat::{ChatPhase, ViewSlots};
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_storage::preferences::SendShortcut;
 use nmd_ui::{
     ActiveTheme, Button, ButtonVariant, Disableable, DotPulseSpinner, Icon, IconButton, IconName,
-    TextAreaEvent, TextAreaSnapshot, TextAreaView, TextInputEvent, Theme, UiSize, tooltip_text,
+    TextAreaEvent, TextAreaView, TextInputEvent, Theme, UiSize, tooltip_text,
 };
-use tokio::sync::broadcast;
 
 use super::super::ShellOverlayState;
-use super::super::composer_view::{DRAFT_SAVE_DEBOUNCE, map_submit_shortcut};
+use super::super::chat_draft::{ChatDraftController, insert_quote_into_input};
+use super::super::chat_stream::{ChatStreamAttachment, StreamAttachmentEvent};
+use super::super::composer_view::map_submit_shortcut;
 use super::super::settings_helpers::OverlayToastExt;
-use crate::app_runtime::{AppRuntime, AttachedChat, DEFAULT_HISTORY_TAIL_SIZE};
 use crate::app_state::{AppState, SideChatEntry};
 use crate::shortcuts::{ACTION_CHAT_FIND, FindInChat, tooltip_for_action};
-use crate::utils::{BroadcastBatch, recv_broadcast_batch};
 
 #[derive(Clone, Debug)]
 pub(crate) enum SideChatPaneEvent {
@@ -59,15 +58,11 @@ pub(crate) struct SideChatPane {
     chat_view: Entity<ChatView>,
     prompt_cards: Entity<PromptCardsPanel>,
     input: Entity<TextAreaView>,
-    prompt_history: InputHistoryNavigator<TextAreaSnapshot>,
+    draft: ChatDraftController,
     has_draft_text: bool,
-    draft_dirty: bool,
-    suppress_draft_persist: bool,
-    draft_save_task: Option<Task<()>>,
     phase: ChatPhase,
     last_title: String,
     last_error: Option<String>,
-    attached_live: bool,
     confirming_delete: bool,
     promoting: bool,
     send_shortcut: SendShortcut,
@@ -75,8 +70,7 @@ pub(crate) struct SideChatPane {
     last_settings_revision: u64,
     window_handle: AnyWindowHandle,
     window_visible: bool,
-    attach_task: Option<Task<()>>,
-    patch_task: Option<Task<()>>,
+    stream: ChatStreamAttachment,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -214,8 +208,7 @@ impl SideChatPane {
                 let window_handle = this.window_handle;
                 let input_entity = this.input.clone();
 
-                let prev_suppress = this.suppress_draft_persist;
-                this.suppress_draft_persist = true;
+                let prev_suppress = this.draft.set_suppress_persist(true);
 
                 let cleared = window_handle
                     .update(cx, |_, window, cx| {
@@ -225,7 +218,7 @@ impl SideChatPane {
                     })
                     .is_ok();
 
-                this.suppress_draft_persist = prev_suppress;
+                this.draft.set_suppress_persist(prev_suppress);
 
                 if cleared {
                     this.clear_persisted_draft(cx);
@@ -240,7 +233,7 @@ impl SideChatPane {
                 this.submit_prompt(text, None, cx);
             }
             TextInputEvent::Changed(text) => {
-                if this.prompt_history.on_user_edit() {
+                if this.draft.history.on_user_edit() {
                     this.sync_history_navigation_capture(cx);
                 }
 
@@ -335,15 +328,11 @@ impl SideChatPane {
             chat_view,
             prompt_cards,
             input,
-            prompt_history: InputHistoryNavigator::default(),
+            draft: ChatDraftController::default(),
             has_draft_text: initial_has_draft,
-            draft_dirty: false,
-            suppress_draft_persist: false,
-            draft_save_task: None,
             phase: initial_phase,
             last_title: initial_title,
             last_error: None,
-            attached_live: false,
             confirming_delete: false,
             promoting: false,
             send_shortcut,
@@ -351,8 +340,7 @@ impl SideChatPane {
             last_settings_revision,
             window_handle: init.window_handle,
             window_visible: init.window_visible,
-            attach_task: None,
-            patch_task: None,
+            stream: ChatStreamAttachment::detached(),
             _subscriptions: vec![
                 chat_sub,
                 prompt_cards_sub,
@@ -391,21 +379,7 @@ impl SideChatPane {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let current = self.input.read(cx).text().to_string();
-
-        let Some(next) = append_quote_block(&current, raw_text) else {
-            return false;
-        };
-
-        self.input.update(cx, |input, cx| {
-            input.set_text_and_emit(next, window.as_deref(), cx);
-        });
-
-        if let Some(window) = window {
-            self.focus_input(window, cx);
-        }
-
-        true
+        insert_quote_into_input(&self.input, raw_text, window, cx)
     }
 
     pub(crate) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -426,7 +400,7 @@ impl SideChatPane {
 
     #[cfg(test)]
     pub(crate) fn prompt_history_len_for_test(&self) -> usize {
-        self.prompt_history.entries().len()
+        self.draft.history.entries().len()
     }
 
     pub(crate) fn is_working(&self) -> bool {
@@ -441,34 +415,33 @@ impl SideChatPane {
     }
 
     fn sync_history_navigation_capture(&self, cx: &mut Context<Self>) {
-        self.prompt_history
+        self.draft
+            .history
             .sync_text_area_capture(&self.input, true, cx);
     }
 
     fn load_prompt_history(&mut self, cx: &mut Context<Self>) {
         let bridge = self.store.read(cx).runtime().clone();
         let chat_id = self.entry.chat_id.clone();
-        let load_fut = bridge.load_recent_user_prompts(&chat_id, MAX_PROMPT_HISTORY_ENTRIES, cx);
 
-        cx.spawn(async move |this, cx| {
-            let Ok(prompts) = load_fut.await else {
-                return;
-            };
-
-            let _ = this.update(cx, |this, cx| {
-                this.prompt_history.hydrate_loaded_entries(prompts);
+        self.draft.load_history(
+            chat_id,
+            &bridge,
+            |this| &mut this.draft,
+            |this, cx| {
                 this.sync_history_navigation_capture(cx);
-            });
-        })
-        .detach();
+            },
+            cx,
+        );
     }
 
     fn navigate_history_up(&mut self, cx: &mut Context<Self>) {
-        if !self.prompt_history.is_browsing() {
-            self.flush_pending_draft(cx);
-        }
+        let chat_id = self.entry.chat_id.clone();
 
-        if self.prompt_history.step_up_text_area(&self.input, None, cx) {
+        if self
+            .draft
+            .step_history_up(Some(&chat_id), &self.input, &self.store, None, cx)
+        {
             self.finish_history_input_update(cx);
         } else {
             self.sync_history_navigation_capture(cx);
@@ -476,10 +449,7 @@ impl SideChatPane {
     }
 
     fn navigate_history_down(&mut self, cx: &mut Context<Self>) {
-        if self
-            .prompt_history
-            .step_down_text_area(&self.input, None, cx)
-        {
+        if self.draft.step_history_down(&self.input, None, cx) {
             self.finish_history_input_update(cx);
         } else {
             self.sync_history_navigation_capture(cx);
@@ -496,59 +466,30 @@ impl SideChatPane {
     }
 
     fn schedule_draft_persist(&mut self, cx: &mut Context<Self>) {
-        if self.suppress_draft_persist {
-            return;
-        }
+        let chat_id = self.entry.chat_id.clone();
 
-        self.draft_dirty = true;
-
-        if self.input.read(cx).text().is_empty() {
-            self.flush_pending_draft(cx);
-            return;
-        }
-
-        self.draft_save_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(DRAFT_SAVE_DEBOUNCE).await;
-            let _ = this.update(cx, |this, cx| {
-                this.draft_save_task = None;
-                this.flush_pending_draft(cx);
-            });
-        }));
+        self.draft.schedule_persist(
+            &chat_id,
+            &self.input,
+            &self.store,
+            |this| &mut this.draft,
+            cx,
+        );
     }
 
     pub(crate) fn flush_pending_draft(&mut self, cx: &mut App) {
-        self.draft_save_task = None;
-
-        if !self.draft_dirty {
-            return;
-        }
-
-        self.draft_dirty = false;
         let chat_id = self.entry.chat_id.clone();
-
-        let draft = StoredComposerDraft {
-            text: self.input.read(cx).text().to_string(),
-            attachments: Vec::new(),
-            references: Vec::new(),
-        };
-
-        self.store.update(cx, |store, _| {
-            store.save_chat_draft(&chat_id, draft);
-        });
+        self.draft
+            .flush_now(Some(&chat_id), &self.input, &self.store, cx);
     }
 
     pub(crate) fn discard_pending_draft_save(&mut self) {
-        self.draft_save_task = None;
-        self.draft_dirty = false;
+        self.draft.discard_pending_save();
     }
 
     fn clear_persisted_draft(&mut self, cx: &mut App) {
-        self.draft_save_task = None;
-        self.draft_dirty = false;
         let chat_id = self.entry.chat_id.clone();
-        self.store.update(cx, |store, _| {
-            store.clear_chat_draft(&chat_id);
-        });
+        self.draft.clear_persisted(Some(&chat_id), &self.store, cx);
     }
 
     pub(crate) fn sync_entry(&mut self, next: &SideChatEntry, cx: &mut Context<Self>) {
@@ -629,7 +570,7 @@ impl SideChatPane {
             return;
         }
 
-        self.prompt_history.record_submitted(&text);
+        self.draft.history.record_submitted(&text);
         self.sync_history_navigation_capture(cx);
 
         let (bridge, provider) = {
@@ -645,17 +586,12 @@ impl SideChatPane {
             self.overlays.toast_err("No provider configured", None, cx);
             return;
         };
-        if !self.attached_live && bridge.chat_runtime().is_some() {
+        if !self.stream.is_live() && bridge.chat_runtime().is_some() {
             self.attach_stream(cx);
         }
 
         if let Some(window) = clear_window {
-            let prev_suppress = self.suppress_draft_persist;
-            self.suppress_draft_persist = true;
-            self.input.update(cx, |input, cx| {
-                input.clear(window, cx);
-            });
-            self.suppress_draft_persist = prev_suppress;
+            self.draft.clear_input_silently(&self.input, window, cx);
             self.clear_persisted_draft(cx);
 
             if self.has_draft_text {
@@ -784,98 +720,19 @@ impl SideChatPane {
     fn attach_stream(&mut self, cx: &mut Context<Self>) {
         let bridge = self.store.read(cx).runtime().clone();
         let chat_id = self.entry.chat_id.clone();
-        let attach_fut = bridge.attach_chat(&chat_id, DEFAULT_HISTORY_TAIL_SIZE, cx);
 
-        self.attach_task = Some(cx.spawn(async move |this, cx| {
-            let attached = attach_fut.await;
-
-            let _ = this.update(cx, |this, cx| {
-                if let Ok(AttachedChat::Live {
-                    prepared_snapshot,
-                    patches_rx,
-                }) = attached
-                {
-                    let existing_has_content = {
-                        let view = this.chat_view.read(cx);
-                        view.cursor().revision > 0 || !view.items().is_empty()
-                    };
-
-                    let snap = prepared_snapshot.snapshot();
-                    let incoming_is_empty = snap.cursor.revision == 0 && snap.items.is_empty();
-
-                    if !(existing_has_content && incoming_is_empty) {
-                        this.chat_view.update(cx, |view, cx| {
-                            view.apply_preparsed_snapshot(prepared_snapshot, cx);
-                        });
-                    }
-
-                    this.attached_live = true;
-                    this.patch_task = Some(this.spawn_patch_pump(patches_rx, cx));
+        self.stream = ChatStreamAttachment::attach(
+            chat_id,
+            &self.chat_view,
+            bridge,
+            |this, event, cx| match event {
+                StreamAttachmentEvent::Attached(_) | StreamAttachmentEvent::Updated => {
                     this.sync_slots_from_chat_view(cx);
                 }
-            });
-        }));
-    }
-
-    fn spawn_patch_pump(
-        &self,
-        mut patches_rx: broadcast::Receiver<ChatPatch>,
-        cx: &mut Context<Self>,
-    ) -> Task<()> {
-        let view_weak = self.chat_view.downgrade();
-
-        cx.spawn(async move |this, cx| {
-            loop {
-                match recv_broadcast_batch(&mut patches_rx, None).await {
-                    BroadcastBatch::Items { items, lagged } => {
-                        let apply_res =
-                            view_weak.update(cx, |view, cx| view.apply_patches_batch(&items, cx));
-
-                        let Ok(summary) = apply_res else {
-                            break;
-                        };
-
-                        let _ = this.update(cx, |this, cx| {
-                            this.sync_slots_from_chat_view(cx);
-                            if lagged || summary.revision_gap {
-                                this.recover_stream(cx);
-                            }
-                        });
-                    }
-                    BroadcastBatch::Lagged => {
-                        let _ = this.update(cx, |this, cx| {
-                            this.recover_stream(cx);
-                        });
-                    }
-                    BroadcastBatch::Closed => break,
-                }
-            }
-        })
-    }
-
-    fn recover_stream(&mut self, cx: &mut Context<Self>) {
-        let bridge: AppRuntime = self.store.read(cx).runtime().clone();
-        let chat_id = self.entry.chat_id.clone();
-        let attach_fut = bridge.attach_chat(&chat_id, DEFAULT_HISTORY_TAIL_SIZE, cx);
-
-        self.attach_task = Some(cx.spawn(async move |this, cx| {
-            let Ok(AttachedChat::Live {
-                prepared_snapshot,
-                patches_rx,
-            }) = attach_fut.await
-            else {
-                return;
-            };
-
-            let _ = this.update(cx, |this, cx| {
-                this.chat_view.update(cx, |view, cx| {
-                    view.apply_preparsed_snapshot(prepared_snapshot, cx);
-                });
-                this.attached_live = true;
-                this.patch_task = Some(this.spawn_patch_pump(patches_rx, cx));
-                this.sync_slots_from_chat_view(cx);
-            });
-        }));
+                StreamAttachmentEvent::AttachError(_) => {}
+            },
+            cx,
+        );
     }
 
     fn sync_slots_from_chat_view(&mut self, cx: &mut Context<Self>) {

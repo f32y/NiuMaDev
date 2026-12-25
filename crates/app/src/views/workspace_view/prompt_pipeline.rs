@@ -78,7 +78,7 @@ impl WorkspaceView {
         if self
             .cached_views
             .get(&chat.chat_id)
-            .is_none_or(|entry| !entry.attached_live)
+            .is_none_or(|entry| !entry.stream.is_live())
             && bridge.chat_runtime().is_some()
         {
             self.attach_chat_entry(&chat, cx);
@@ -361,7 +361,7 @@ impl WorkspaceView {
         if self
             .cached_views
             .get(&chat.chat_id)
-            .is_none_or(|entry| !entry.attached_live)
+            .is_none_or(|entry| !entry.stream.is_live())
             && bridge.chat_runtime().is_some()
         {
             self.attach_chat_entry(&chat, cx);

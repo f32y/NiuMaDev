@@ -23,27 +23,21 @@ use super::super::clipboard_media::{
     ClipboardMediaAction, ExternalPathOutcome, PrepareImageError, classify_clipboard_item,
     fallback_file_reference, inspect_external_path, prepare_image_bytes_for_attachment,
 };
-use super::{ComposerEvent, ComposerView, DraftAttachment};
+use super::{AttachmentPreview, ComposerEvent, ComposerView};
 
 impl ComposerView {
     pub(super) fn push_file_reference(&mut self, file_ref: FileReference, cx: &mut Context<Self>) {
-        if self
-            .references
-            .iter()
-            .any(|existing| existing.absolute_path == file_ref.absolute_path)
-        {
+        if !self.draft.state.add_reference(file_ref) {
             return;
         }
 
-        self.references.push(file_ref);
         self.report_height_if_changed(cx);
         self.persist_active_draft_now(cx);
         cx.notify();
     }
 
     pub(super) fn remove_file_reference(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index < self.references.len() {
-            self.references.remove(index);
+        if self.draft.state.remove_reference(index).is_some() {
             self.sync_cache_expiry_timer(cx);
             self.report_height_if_changed(cx);
             self.persist_active_draft_now(cx);
@@ -52,8 +46,8 @@ impl ComposerView {
     }
 
     pub(super) fn remove_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index < self.attachments.len() {
-            self.attachments.remove(index);
+        if let Some(removed) = self.draft.state.remove_attachment(index) {
+            self.attachment_previews.remove(&removed.blob_id);
             self.sync_cache_expiry_timer(cx);
             self.report_height_if_changed(cx);
             self.persist_active_draft_now(cx);
@@ -62,16 +56,22 @@ impl ComposerView {
     }
 
     pub(super) fn open_attachment_lightbox(&self, index: usize, cx: &mut Context<Self>) {
-        if index >= self.attachments.len() {
+        if index >= self.draft.state.attachments.len() {
             return;
         }
 
         let images = self
+            .draft
+            .state
             .attachments
             .iter()
-            .map(|attachment| {
-                let alt = (!attachment.label.trim().is_empty()).then(|| attachment.label.clone());
-                ImageGalleryItem::from_source(ImageSourceRef::from_blob_ref(&attachment.blob), alt)
+            .map(|blob| {
+                let alt = self
+                    .attachment_previews
+                    .get(&blob.blob_id)
+                    .map(|meta| meta.label.clone())
+                    .filter(|label| !label.trim().is_empty());
+                ImageGalleryItem::from_source(ImageSourceRef::from_blob_ref(blob), alt)
             })
             .collect();
 
@@ -132,10 +132,14 @@ impl ComposerView {
     }
 
     pub(super) fn try_reserve_image_slot(&mut self) -> bool {
-        if self.attachments.len() + self.pending_image_slots >= MAX_ATTACHMENTS_PER_MESSAGE {
+        if self.draft.state.attachments.len() + self.pending_image_slots
+            >= MAX_ATTACHMENTS_PER_MESSAGE
+        {
             return false;
         }
+
         self.pending_image_slots += 1;
+
         true
     }
 
@@ -174,22 +178,26 @@ impl ComposerView {
         label: String,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .attachments
-            .iter()
-            .any(|existing| existing.blob.blob_id == blob.blob_id)
+        let blob_id = blob.blob_id.clone();
+        let format = image_format_from_media_type(&blob.media_type).unwrap_or(ImageFormat::Png);
+
+        if !self
+            .draft
+            .state
+            .add_attachment(blob, MAX_ATTACHMENTS_PER_MESSAGE)
         {
             return;
         }
 
-        let format = image_format_from_media_type(&blob.media_type).unwrap_or(ImageFormat::Png);
         let preview = Arc::new(Image::from_bytes(format, bytes));
 
-        self.attachments.push(DraftAttachment {
-            blob,
-            preview: Some(preview),
-            label: SharedString::from(label),
-        });
+        self.attachment_previews.insert(
+            blob_id,
+            AttachmentPreview {
+                preview: Some(preview),
+                label: SharedString::from(label),
+            },
+        );
 
         self.report_height_if_changed(cx);
         self.persist_active_draft_now(cx);
@@ -434,16 +442,26 @@ impl ComposerView {
     }
 
     pub(super) fn render_attachment_strip(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        if self.attachments.is_empty() && self.references.is_empty() {
+        if self.draft.state.is_empty() {
             return None;
         }
 
+        let fallback_label = SharedString::from("image");
+
         let thumbs: Vec<AttachmentThumbnailRef<'_>> = self
+            .draft
+            .state
             .attachments
             .iter()
-            .map(|att| AttachmentThumbnailRef {
-                label: &att.label,
-                preview: att.preview.as_ref(),
+            .map(|blob| match self.attachment_previews.get(&blob.blob_id) {
+                Some(meta) => AttachmentThumbnailRef {
+                    label: &meta.label,
+                    preview: meta.preview.as_ref(),
+                },
+                None => AttachmentThumbnailRef {
+                    label: &fallback_label,
+                    preview: None,
+                },
             })
             .collect();
 
@@ -453,7 +471,7 @@ impl ComposerView {
 
         render_attachment_strip(
             &thumbs,
-            &self.references,
+            &self.draft.state.references,
             AttachmentStripHandlers {
                 on_open_lightbox: Rc::new(move |idx, _window, cx| {
                     let _ = weak_open.update(cx, |this, cx| {

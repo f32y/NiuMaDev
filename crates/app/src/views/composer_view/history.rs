@@ -9,7 +9,7 @@ use super::ComposerView;
 
 impl ComposerView {
     pub(super) fn sync_history_navigation_capture(&self, cx: &mut Context<Self>) {
-        self.prompt_history.sync_text_area_capture(
+        self.draft.history.sync_text_area_capture(
             &self.input,
             self.editing_queued_id.is_none(),
             cx,
@@ -21,7 +21,7 @@ impl ComposerView {
         window: Option<&Window>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(stashed_input) = self.prompt_history.cancel_browsing() {
+        if let Some(stashed_input) = self.draft.history.cancel_browsing() {
             self.input.update(cx, |input, cx| {
                 input.restore_snapshot(stashed_input, window, cx);
             });
@@ -36,15 +36,11 @@ impl ComposerView {
             return;
         }
 
-        if !self.prompt_history.is_browsing() {
-            // Persist any pending debounced draft edits before entering history browse mode so
-            // quitting while browsing never loses the real unsent draft.
-            self.flush_pending_draft(cx);
-        }
+        let chat_id = self.session.chat_id.clone();
 
         if self
-            .prompt_history
-            .step_up_text_area(&self.input, Some(window), cx)
+            .draft
+            .step_history_up(chat_id.as_ref(), &self.input, &self.store, Some(window), cx)
         {
             self.dismiss_completion(cx);
             self.finish_history_input_update(cx);
@@ -58,10 +54,7 @@ impl ComposerView {
             return;
         }
 
-        if self
-            .prompt_history
-            .step_down_text_area(&self.input, Some(window), cx)
-        {
+        if self.draft.step_history_down(&self.input, Some(window), cx) {
             self.dismiss_completion(cx);
             self.finish_history_input_update(cx);
         } else {
@@ -90,7 +83,7 @@ impl ComposerView {
         cx: &mut Context<Self>,
     ) {
         if chat_id.is_none() || chat_id == self.session.chat_id.as_ref() {
-            self.prompt_history.record_submitted(raw_text);
+            self.draft.history.record_submitted(raw_text);
             self.sync_history_navigation_capture(cx);
             return;
         }
@@ -110,7 +103,7 @@ impl ComposerView {
     ) {
         if let Some(prev_id) = previous_chat_id {
             if self.store.read(cx).has_open_chat(prev_id) {
-                let entries = self.prompt_history.take_entries();
+                let entries = self.draft.history.take_entries();
 
                 if entries.is_empty() {
                     self.history_by_chat.remove(prev_id);
@@ -118,11 +111,11 @@ impl ComposerView {
                     self.history_by_chat.insert(prev_id.clone(), entries);
                 }
             } else {
-                let _ = self.prompt_history.take_entries();
+                let _ = self.draft.history.take_entries();
                 self.history_by_chat.remove(prev_id);
             }
         } else {
-            let _ = self.prompt_history.take_entries();
+            let _ = self.draft.history.take_entries();
         }
 
         self.load_history_for_chat(next_chat_id.cloned(), true, cx);
@@ -133,7 +126,7 @@ impl ComposerView {
         if let Some(ref id) = chat_id {
             self.history_by_chat.remove(id);
         }
-        let _ = self.prompt_history.take_entries();
+        let _ = self.draft.history.take_entries();
         self.load_history_for_chat(chat_id, false, cx);
     }
 
@@ -143,45 +136,33 @@ impl ComposerView {
         use_cache: bool,
         cx: &mut Context<Self>,
     ) {
-        self.history_load_gen = self.history_load_gen.wrapping_add(1);
-
         let Some(chat_id) = chat_id else {
-            self.prompt_history.reset_with_entries(Vec::new());
+            self.draft.bump_history_load_gen();
+            self.draft.history.reset_with_entries(Vec::new());
             self.sync_history_navigation_capture(cx);
             return;
         };
 
         if use_cache && let Some(cached) = self.history_by_chat.remove(&chat_id) {
-            self.prompt_history.reset_with_entries(cached);
+            self.draft.history.reset_with_entries(cached);
         } else {
-            self.prompt_history.reset_with_entries(Vec::new());
+            self.draft.history.reset_with_entries(Vec::new());
         }
 
         self.sync_history_navigation_capture(cx);
-        let expected_gen = self.history_load_gen;
         let target_chat_id = chat_id.clone();
-        let load_fut =
-            self.bridge
-                .load_recent_user_prompts(&chat_id, MAX_PROMPT_HISTORY_ENTRIES, cx);
+        let bridge = self.bridge.clone();
 
-        cx.spawn(async move |this, cx| {
-            let loaded = load_fut.await;
-
-            let Ok(prompts) = loaded else {
-                return;
-            };
-
-            let _ = this.update(cx, |this, cx| {
-                if this.history_load_gen != expected_gen
-                    || this.session.chat_id.as_ref() != Some(&target_chat_id)
-                {
-                    return;
+        self.draft.load_history(
+            chat_id,
+            &bridge,
+            |this| &mut this.draft,
+            move |this, cx| {
+                if this.session.chat_id.as_ref() == Some(&target_chat_id) {
+                    this.sync_history_navigation_capture(cx);
                 }
-
-                this.prompt_history.hydrate_loaded_entries(prompts);
-                this.sync_history_navigation_capture(cx);
-            });
-        })
-        .detach();
+            },
+            cx,
+        );
     }
 }
