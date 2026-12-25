@@ -5,10 +5,10 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui::{App, Context};
+use gpui::Context;
 use nmd_base::id::{BotId, ChatId, WorkspaceId};
 use nmd_chat_ui::release_chat_html_previews;
-use nmd_protocol::bot::{BotAutomationsSnapshot, BotCatalogSnapshot, BotItemsSnapshot, BotSummary};
+use nmd_protocol::bot::{BotCatalogSnapshot, BotSummary};
 use nmd_storage::records::{ChatRecord, WorkspaceConfig};
 
 use super::models::{ActiveSurface, ChatSummary};
@@ -21,26 +21,8 @@ impl AppState {
         self.bots_revision
     }
 
-    /// Monotonic revision incremented only when `BotItemsSnapshot` changes.
-    pub fn bot_items_revision(&self, cx: &App) -> u64 {
-        self.bot_items_store.read(cx).revision()
-    }
-
-    /// Monotonic revision incremented only when `BotAutomationsSnapshot` changes.
-    pub fn bot_automations_revision(&self, cx: &App) -> u64 {
-        self.bot_automations_store.read(cx).revision()
-    }
-
     pub fn bot_catalog(&self) -> &Arc<BotCatalogSnapshot> {
         &self.bot_catalog
-    }
-
-    pub fn bot_items(&self, cx: &App) -> Arc<BotItemsSnapshot> {
-        Arc::clone(self.bot_items_store.read(cx).snapshot())
-    }
-
-    pub fn bot_automations(&self, cx: &App) -> Arc<BotAutomationsSnapshot> {
-        Arc::clone(self.bot_automations_store.read(cx).snapshot())
     }
 
     pub fn bot_summary(&self, bot_id: &BotId) -> Option<&BotSummary> {

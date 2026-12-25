@@ -1,74 +1,255 @@
-//! Automations sub-tab inside `BotPanelView`: schedule CRUD, pause/resume switches,
+//! Automations sub-tab view for `BotPanelView`: schedule CRUD, pause/resume switches,
 //! manual `Run Now`, and expandable execution history with precheck and chat links.
 
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, Context, Div, Entity, FontWeight, InteractiveElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    App, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, px,
 };
 use nmd_base::FieldPatch;
-use nmd_base::id::BotAutomationId;
+use nmd_base::id::{BotAutomationId, BotId};
 use nmd_bot::{
     CreateBotAutomationRequest, UpdateBotAutomationRequest, describe_schedule, validate_schedule,
 };
 use nmd_chat_ui::format_exact_timestamp;
-use nmd_i18n::tr;
+use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::bot::{
     BotAutomationPrecheck, BotAutomationRecord, BotAutomationRunRecord, BotAutomationRunStatus,
     BotAutomationSchedule, BotAutomationTargetMode, DEFAULT_BOT_PRECHECK_TIMEOUT_SECS,
 };
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, EmptyState, Icon, IconButton, IconName, Select,
-    SelectAlign, SelectOption, TextInputView, ToastTone, ToggleSwitch, UiSize, UiTone,
+    SelectAlign, SelectOption, TextAreaView, TextInputView, Theme, ToggleSwitch, UiSize, UiTone,
     tooltip_text,
 };
 
-use super::{AutomationPresetChoice, BotPanelView};
+use super::spawn_bot_mutation;
 use crate::app_runtime::now_ms;
+use crate::app_state::{AppState, BotAutomationsStore};
+use crate::views::ShellOverlayState;
+use crate::views::settings_helpers::OverlayToastExt;
 
-impl BotPanelView {
-    pub(super) fn render_automations_tab(&mut self, cx: &mut Context<Self>) -> Div {
-        let mut container = div().flex().flex_col().gap(px(12.0)).w_full();
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AutomationPresetChoice {
+    Hourly,
+    Daily,
+    Weekdays,
+    Weekly,
+    Cron,
+    Once,
+}
 
-        container = container.child(
-            div().flex().items_center().justify_end().child(
-                Button::new("bot-auto-toggle-new", tr!(cx, "bot.automation_new"))
-                    .size(UiSize::Xs)
-                    .secondary()
-                    .icon(if self.show_new_automation_form {
-                        IconName::X
-                    } else {
-                        IconName::Plus
-                    })
-                    .on_click(cx.listener(|this, _ev, _window, cx| {
-                        this.show_new_automation_form = !this.show_new_automation_form;
-                        cx.notify();
-                    })),
-            ),
-        );
+impl AutomationPresetChoice {
+    const ALL: [Self; 6] = [
+        Self::Hourly,
+        Self::Daily,
+        Self::Weekdays,
+        Self::Weekly,
+        Self::Cron,
+        Self::Once,
+    ];
 
-        if self.show_new_automation_form {
-            container = container.child(self.render_new_automation_form(cx));
+    const fn index(self) -> usize {
+        match self {
+            Self::Hourly => 0,
+            Self::Daily => 1,
+            Self::Weekdays => 2,
+            Self::Weekly => 3,
+            Self::Cron => 4,
+            Self::Once => 5,
         }
+    }
 
-        let automations = Rc::clone(&self.cached_automations);
+    const fn from_index(idx: usize) -> Self {
+        match idx {
+            0 => Self::Hourly,
+            1 => Self::Daily,
+            2 => Self::Weekdays,
+            3 => Self::Weekly,
+            4 => Self::Cron,
+            _ => Self::Once,
+        }
+    }
+}
 
-        if automations.is_empty() {
-            container = container.child(div().py(px(24.0)).child(EmptyState::new(
-                IconName::Clock,
-                tr!(cx, "bot.automations_empty"),
-            )));
-        } else {
-            let mut list = div().flex().flex_col().gap(px(8.0)).w_full();
-            for auto in automations.iter() {
-                list = list.child(self.render_automation_card(auto, cx));
+pub(super) struct BotAutomationsTab {
+    bot_id: BotId,
+    store: Entity<AppState>,
+    bot_automations_store: Entity<BotAutomationsStore>,
+    overlays: Entity<ShellOverlayState>,
+    active: bool,
+    last_automations_revision: u64,
+    cached_automations_key: u64,
+    cached_automations: Rc<[BotAutomationRecord]>,
+    cached_runs_by_auto: HashMap<BotAutomationId, Rc<[BotAutomationRunRecord]>>,
+    expanded_keys: HashSet<SharedString>,
+    show_new_automation_form: bool,
+    new_auto_name: Entity<TextInputView>,
+    new_auto_prompt: Entity<TextAreaView>,
+    new_auto_preset: AutomationPresetChoice,
+    new_auto_hour: Entity<TextInputView>,
+    new_auto_minute: Entity<TextInputView>,
+    new_auto_weekday: Entity<TextInputView>,
+    new_auto_cron: Entity<TextInputView>,
+    new_auto_once_mins: Entity<TextInputView>,
+    new_auto_precheck: Entity<TextInputView>,
+    new_auto_use_home_chat: bool,
+    busy: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl BotAutomationsTab {
+    pub(super) fn new(
+        bot_id: BotId,
+        store: Entity<AppState>,
+        overlays: Entity<ShellOverlayState>,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let bot_automations_store = store.read(cx).bot_automations_store().clone();
+        let last_automations_revision = bot_automations_store.read(cx).revision();
+
+        let new_auto_name = cx.new(|cx| {
+            TextInputView::new(cx).placeholder(tr!(cx, "bot.automation_name_placeholder"))
+        });
+
+        let new_auto_prompt = cx.new(|cx| {
+            TextAreaView::new(cx)
+                .placeholder(tr!(cx, "bot.automation_prompt_placeholder"))
+                .min_lines(2)
+                .max_lines(5)
+        });
+
+        let new_auto_hour = cx.new(|cx| TextInputView::new(cx).placeholder("9"));
+        let new_auto_minute = cx.new(|cx| TextInputView::new(cx).placeholder("0"));
+        let new_auto_weekday = cx.new(|cx| TextInputView::new(cx).placeholder("1"));
+        let new_auto_cron = cx.new(|cx| {
+            TextInputView::new(cx).placeholder(tr!(cx, "bot.automation_cron_placeholder"))
+        });
+        let new_auto_once_mins = cx.new(|cx| TextInputView::new(cx).placeholder("30"));
+        let new_auto_precheck = cx.new(|cx| {
+            TextInputView::new(cx).placeholder(tr!(cx, "bot.automation_precheck_placeholder"))
+        });
+
+        let automations_sub = cx.observe(&bot_automations_store, |this, _autos, cx| {
+            if !this.active {
+                return;
             }
-            container = container.child(list);
+            if this.sync_from_store(cx) {
+                cx.notify();
+            }
+        });
+
+        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
+            if this.active {
+                cx.notify();
+            }
+        });
+
+        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
+            if this.active {
+                cx.notify();
+            }
+        });
+
+        let mut tab = Self {
+            bot_id,
+            store,
+            bot_automations_store,
+            overlays,
+            active,
+            last_automations_revision,
+            cached_automations_key: u64::MAX,
+            cached_automations: Rc::from([]),
+            cached_runs_by_auto: HashMap::new(),
+            expanded_keys: HashSet::new(),
+            show_new_automation_form: false,
+            new_auto_name,
+            new_auto_prompt,
+            new_auto_preset: AutomationPresetChoice::Daily,
+            new_auto_hour,
+            new_auto_minute,
+            new_auto_weekday,
+            new_auto_cron,
+            new_auto_once_mins,
+            new_auto_precheck,
+            new_auto_use_home_chat: false,
+            busy: false,
+            _subscriptions: vec![automations_sub, theme_sub, locale_sub],
+        };
+        tab.ensure_cache(cx);
+
+        tab
+    }
+
+    pub(super) fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.active == active {
+            return;
         }
 
-        container
+        self.active = active;
+
+        if active {
+            self.sync_from_store(cx);
+            cx.notify();
+        }
+    }
+
+    fn sync_from_store(&mut self, cx: &Context<Self>) -> bool {
+        let rev = self.bot_automations_store.read(cx).revision();
+
+        if rev == self.last_automations_revision {
+            return false;
+        }
+
+        self.last_automations_revision = rev;
+        self.ensure_cache(cx)
+    }
+
+    fn ensure_cache(&mut self, cx: &Context<Self>) -> bool {
+        if self.cached_automations_key == self.last_automations_revision {
+            return false;
+        }
+
+        self.cached_automations_key = self.last_automations_revision;
+        let snapshot = self.bot_automations_store.read(cx).snapshot();
+
+        let next_automations: Vec<BotAutomationRecord> = snapshot
+            .automations
+            .iter()
+            .filter(|auto| auto.bot_id == self.bot_id)
+            .cloned()
+            .collect();
+
+        let mut grouped_runs: HashMap<BotAutomationId, Vec<BotAutomationRunRecord>> =
+            HashMap::new();
+
+        for run in &snapshot.recent_runs {
+            if run.bot_id == self.bot_id {
+                grouped_runs
+                    .entry(run.automation_id.clone())
+                    .or_default()
+                    .push(run.clone());
+            }
+        }
+
+        let next_runs: HashMap<BotAutomationId, Rc<[BotAutomationRunRecord]>> = grouped_runs
+            .into_iter()
+            .map(|(id, runs)| (id, Rc::from(runs)))
+            .collect();
+        let changed = self.cached_automations.as_ref() != next_automations.as_slice()
+            || self.cached_runs_by_auto != next_runs;
+
+        if changed {
+            self.cached_automations = Rc::from(next_automations);
+            self.cached_runs_by_auto = next_runs;
+        }
+
+        changed
     }
 
     fn render_new_automation_form(&self, cx: &mut Context<Self>) -> Div {
@@ -274,7 +455,7 @@ impl BotPanelView {
                         )
                         .size(UiSize::Sm)
                         .primary()
-                        .disabled(self.automation_busy)
+                        .disabled(self.busy)
                         .on_click(cx.listener(|this, _ev, window, cx| {
                             this.submit_create_automation(window, cx);
                         })),
@@ -610,7 +791,7 @@ impl BotPanelView {
     }
 
     fn submit_create_automation(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.automation_busy {
+        if self.busy {
             return;
         }
 
@@ -621,15 +802,8 @@ impl BotPanelView {
             return;
         }
         let Some(schedule) = self.build_schedule_from_form(cx) else {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.push_toast(
-                    ToastTone::Error,
-                    tr!(cx, "bot.automation_invalid_schedule"),
-                    None,
-                    cx,
-                );
-            });
-
+            let msg = tr!(cx, "bot.automation_invalid_schedule");
+            self.overlays.toast_err(msg, None, cx);
             return;
         };
 
@@ -658,7 +832,7 @@ impl BotPanelView {
         };
 
         let runtime = self.store.read(cx).runtime().clone();
-        self.automation_busy = true;
+        self.busy = true;
         self.show_new_automation_form = false;
         self.new_auto_name
             .update(cx, |input, cx| input.clear(window, cx));
@@ -667,40 +841,19 @@ impl BotPanelView {
         self.new_auto_precheck
             .update(cx, |input, cx| input.clear(window, cx));
         cx.notify();
+
         let fut = runtime.create_bot_automation(request, cx);
-        let overlays = self.overlays.downgrade();
 
-        cx.spawn(async move |this, cx| {
-            let res = fut.await;
-            let _ = this.update(cx, |this, cx| {
-                this.automation_busy = false;
+        spawn_bot_mutation(
+            &self.overlays,
+            fut,
+            Some(tr!(cx, "bot.automation_created_toast")),
+            |this, _res, cx| {
+                this.busy = false;
                 cx.notify();
-            });
-
-            match res {
-                Ok(_) => {
-                    let _ = overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Success,
-                            tr!(cx, "bot.automation_created_toast"),
-                            None,
-                            cx,
-                        );
-                    });
-                }
-                Err(err) => {
-                    let _ = overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            tr!(cx, "bot.save_failed"),
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    });
-                }
-            }
-        })
-        .detach();
+            },
+            cx,
+        );
     }
 
     fn set_automation_enabled(
@@ -723,81 +876,80 @@ impl BotPanelView {
             missed_run_grace_ms: None,
         };
         let fut = runtime.update_bot_automation(request, cx);
-        let overlays = self.overlays.downgrade();
 
-        cx.spawn(async move |_this, cx| {
-            if let Err(err) = fut.await {
-                let _ = overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Error,
-                        tr!(cx, "bot.save_failed"),
-                        Some(SharedString::from(err.to_string())),
-                        cx,
-                    );
-                });
-            }
-        })
-        .detach();
+        spawn_bot_mutation(&self.overlays, fut, None, |_this, _res, _cx| {}, cx);
     }
 
     fn run_automation_now(&self, automation_id: BotAutomationId, cx: &mut Context<Self>) {
         let runtime = self.store.read(cx).runtime().clone();
         let fut = runtime.run_bot_automation_now(automation_id, cx);
-        let overlays = self.overlays.downgrade();
 
-        cx.spawn(async move |_this, cx| match fut.await {
-            Ok(_) => {
-                let _ = overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Success,
-                        tr!(cx, "bot.automation_run_started_toast"),
-                        None,
-                        cx,
-                    );
-                });
-            }
-            Err(err) => {
-                let _ = overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Error,
-                        tr!(cx, "bot.save_failed"),
-                        Some(SharedString::from(err.to_string())),
-                        cx,
-                    );
-                });
-            }
-        })
-        .detach();
+        spawn_bot_mutation(
+            &self.overlays,
+            fut,
+            Some(tr!(cx, "bot.automation_run_started_toast")),
+            |_this, _res, _cx| {},
+            cx,
+        );
     }
 
     fn delete_automation(&self, automation_id: BotAutomationId, cx: &mut Context<Self>) {
         let runtime = self.store.read(cx).runtime().clone();
         let fut = runtime.delete_bot_automation(automation_id, cx);
-        let overlays = self.overlays.downgrade();
 
-        cx.spawn(async move |_this, cx| match fut.await {
-            Ok(_) => {
-                let _ = overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Success,
-                        tr!(cx, "bot.automation_deleted_toast"),
-                        None,
-                        cx,
-                    );
-                });
+        spawn_bot_mutation(
+            &self.overlays,
+            fut,
+            Some(tr!(cx, "bot.automation_deleted_toast")),
+            |_this, _res, _cx| {},
+            cx,
+        );
+    }
+}
+
+impl Render for BotAutomationsTab {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_cache(cx);
+
+        let mut container = div().flex().flex_col().gap(px(12.0)).w_full();
+
+        container = container.child(
+            div().flex().items_center().justify_end().child(
+                Button::new("bot-auto-toggle-new", tr!(cx, "bot.automation_new"))
+                    .size(UiSize::Xs)
+                    .secondary()
+                    .icon(if self.show_new_automation_form {
+                        IconName::X
+                    } else {
+                        IconName::Plus
+                    })
+                    .on_click(cx.listener(|this, _ev, _window, cx| {
+                        this.show_new_automation_form = !this.show_new_automation_form;
+                        cx.notify();
+                    })),
+            ),
+        );
+
+        if self.show_new_automation_form {
+            container = container.child(self.render_new_automation_form(cx));
+        }
+
+        let automations = Rc::clone(&self.cached_automations);
+
+        if automations.is_empty() {
+            container = container.child(div().py(px(24.0)).child(EmptyState::new(
+                IconName::Clock,
+                tr!(cx, "bot.automations_empty"),
+            )));
+        } else {
+            let mut list = div().flex().flex_col().gap(px(8.0)).w_full();
+            for auto in automations.iter() {
+                list = list.child(self.render_automation_card(auto, cx));
             }
-            Err(err) => {
-                let _ = overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Error,
-                        tr!(cx, "bot.save_failed"),
-                        Some(SharedString::from(err.to_string())),
-                        cx,
-                    );
-                });
-            }
-        })
-        .detach();
+            container = container.child(list);
+        }
+
+        container
     }
 }
 

@@ -1,36 +1,36 @@
-//! Auxiliary right-sidebar Bot management panel hosting `Items`, `Automations`,
-//! and `Soul & Memory` sub-tabs for a single persistent Bot.
+//! Auxiliary right-sidebar Bot management panel hosting lazy `Items`,
+//! `Automations`, and `Soul & Memory` sub-tabs for a single persistent Bot.
 
 mod automations_tab;
 mod items_tab;
 mod memory_tab;
 
-use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::fmt::Display;
+use std::future::Future;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyWindowHandle, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    div, px,
+    AnyElement, AnyWindowHandle, AppContext, AsyncApp, Context, Div, Entity, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px,
 };
-use nmd_base::id::{BotAutomationId, BotId, BotItemId};
-use nmd_bot::BotItemDetail;
+use nmd_base::id::BotId;
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::bot::{
-    BotAutomationRecord, BotAutomationRunRecord, BotItemRecord, BotItemStatus,
-    BotMemoryHistoryEntry, BotRecordPatch, BotSummary,
-};
+use nmd_protocol::bot::{BotRecordPatch, BotSummary};
 use nmd_ui::{
     ActiveTheme, Badge, EmptyState, Icon, IconButton, IconName, SegmentOption, SegmentedControl,
-    TextAreaView, TextInputView, Theme, ToastTone, UiSize, UiTone, tooltip_text,
+    Theme, ToastTone, UiSize, UiTone, tooltip_text,
 };
 
+use self::automations_tab::BotAutomationsTab;
+use self::items_tab::BotItemsTab;
+use self::memory_tab::BotMemoryTab;
 use super::ShellOverlayState;
+use super::settings_helpers::OverlayToastExt;
 use crate::app_state::AppState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum BotPanelSubTab {
+enum BotPanelSubTab {
     Items,
     Automations,
     Memory,
@@ -54,102 +54,66 @@ impl BotPanelSubTab {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum AutomationPresetChoice {
-    Hourly,
-    Daily,
-    Weekdays,
-    Weekly,
-    Cron,
-    Once,
+pub(super) fn push_bot_mutation_toast(
+    overlays: &WeakEntity<ShellOverlayState>,
+    error_detail: Option<String>,
+    success_title: Option<SharedString>,
+    error_title: SharedString,
+    cx: &mut AsyncApp,
+) {
+    match error_detail {
+        None => {
+            if let Some(title) = success_title {
+                overlays.toast_async(ToastTone::Success, title, None, cx);
+            }
+        }
+        Some(detail) => {
+            overlays.toast_err_async(error_title, Some(SharedString::from(detail)), cx);
+        }
+    }
 }
 
-impl AutomationPresetChoice {
-    pub(super) const ALL: [Self; 6] = [
-        Self::Hourly,
-        Self::Daily,
-        Self::Weekdays,
-        Self::Weekly,
-        Self::Cron,
-        Self::Once,
-    ];
+pub(super) fn spawn_bot_mutation<V, T, E, Fut>(
+    overlays: &Entity<ShellOverlayState>,
+    fut: Fut,
+    success_title: Option<SharedString>,
+    on_done: impl FnOnce(&mut V, Result<T, &E>, &mut Context<V>) + 'static,
+    cx: &mut Context<V>,
+) where
+    V: 'static,
+    T: 'static,
+    E: Display + 'static,
+    Fut: Future<Output = Result<T, E>> + 'static,
+{
+    let overlays = overlays.downgrade();
+    let error_title = tr!(cx, "bot.save_failed");
 
-    pub(super) const fn index(self) -> usize {
-        match self {
-            Self::Hourly => 0,
-            Self::Daily => 1,
-            Self::Weekdays => 2,
-            Self::Weekly => 3,
-            Self::Cron => 4,
-            Self::Once => 5,
-        }
-    }
+    cx.spawn(async move |this, cx| {
+        let res = fut.await;
+        let error_detail = res.as_ref().err().map(ToString::to_string);
 
-    pub(super) const fn from_index(idx: usize) -> Self {
-        match idx {
-            0 => Self::Hourly,
-            1 => Self::Daily,
-            2 => Self::Weekdays,
-            3 => Self::Weekly,
-            4 => Self::Cron,
-            _ => Self::Once,
-        }
-    }
+        let _ = this.update(cx, |this, cx| match res {
+            Ok(value) => on_done(this, Ok(value), cx),
+            Err(ref err) => on_done(this, Err(err), cx),
+        });
+
+        push_bot_mutation_toast(&overlays, error_detail, success_title, error_title, cx);
+    })
+    .detach();
 }
 
 pub(crate) struct BotPanelView {
-    pub(super) bot_id: BotId,
-    pub(super) store: Entity<AppState>,
-    pub(super) overlays: Entity<ShellOverlayState>,
-    pub(super) window_handle: AnyWindowHandle,
+    bot_id: BotId,
+    store: Entity<AppState>,
+    overlays: Entity<ShellOverlayState>,
+    window_handle: AnyWindowHandle,
     active: bool,
     active_tab: BotPanelSubTab,
     summary: Option<BotSummary>,
     last_bots_revision: u64,
-    last_items_revision: u64,
-    last_automations_revision: u64,
-
-    // Cached derived Items view model keyed by `(bot_items_revision, item_filter)`.
-    pub(super) item_filter: Option<BotItemStatus>,
-    cached_items_key: (u64, Option<BotItemStatus>),
-    pub(super) cached_needs_you: Rc<[BotItemRecord]>,
-    pub(super) cached_filtered_items: Rc<[BotItemRecord]>,
-    pub(super) show_new_item_form: bool,
-    pub(super) new_item_title: Entity<TextInputView>,
-    pub(super) new_item_desc: Entity<TextInputView>,
-    pub(super) answering_item_id: Option<BotItemId>,
-    pub(super) answer_input: Entity<TextInputView>,
-    pub(super) expanded_keys: HashSet<SharedString>,
-    pub(super) item_details: HashMap<BotItemId, BotItemDetail>,
-    pub(super) loading_item_details: HashSet<BotItemId>,
-    pub(super) item_busy: bool,
-
-    // Cached derived Automations view model keyed by `bot_automations_revision`.
-    cached_automations_key: u64,
-    pub(super) cached_automations: Rc<[BotAutomationRecord]>,
-    pub(super) cached_runs_by_auto: HashMap<BotAutomationId, Rc<[BotAutomationRunRecord]>>,
-    pub(super) show_new_automation_form: bool,
-    pub(super) new_auto_name: Entity<TextInputView>,
-    pub(super) new_auto_prompt: Entity<TextAreaView>,
-    pub(super) new_auto_preset: AutomationPresetChoice,
-    pub(super) new_auto_hour: Entity<TextInputView>,
-    pub(super) new_auto_minute: Entity<TextInputView>,
-    pub(super) new_auto_weekday: Entity<TextInputView>,
-    pub(super) new_auto_cron: Entity<TextInputView>,
-    pub(super) new_auto_once_mins: Entity<TextInputView>,
-    pub(super) new_auto_precheck: Entity<TextInputView>,
-    pub(super) new_auto_use_home_chat: bool,
-    pub(super) automation_busy: bool,
-
-    // Soul & Memory sub-tab state (loaded asynchronously via Tokio).
-    pub(super) soul_editor: Entity<TextAreaView>,
-    pub(super) memory_editor: Entity<TextAreaView>,
-    pub(super) memory_history: Vec<BotMemoryHistoryEntry>,
-    pub(super) memory_loaded: bool,
-    pub(super) memory_loading: bool,
-    pub(super) memory_saving: bool,
-    pub(super) memory_load_error: Option<String>,
-
+    items_tab: Option<Entity<BotItemsTab>>,
+    automations_tab: Option<Entity<BotAutomationsTab>>,
+    memory_tab: Option<Entity<BotMemoryTab>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -161,81 +125,16 @@ impl BotPanelView {
         window_handle: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (
-            summary,
-            last_bots_revision,
-            last_items_revision,
-            last_automations_revision,
-            bot_items_store,
-            bot_automations_store,
-        ) = {
+        let (summary, last_bots_revision) = {
             let s = store.read(cx);
-            let items_store = s.bot_items_store().clone();
-            let auto_store = s.bot_automations_store().clone();
-
-            (
-                s.bot_summary(&bot_id).cloned(),
-                s.bots_revision(),
-                items_store.read(cx).revision(),
-                auto_store.read(cx).revision(),
-                items_store,
-                auto_store,
-            )
+            (s.bot_summary(&bot_id).cloned(), s.bots_revision())
         };
-
-        let new_item_title =
-            cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "bot.item_title_placeholder")));
-        let new_item_desc =
-            cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "bot.item_desc_placeholder")));
-        let answer_input =
-            cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "bot.item_answer_placeholder")));
-        let new_auto_name = cx.new(|cx| {
-            TextInputView::new(cx).placeholder(tr!(cx, "bot.automation_name_placeholder"))
-        });
-
-        let new_auto_prompt = cx.new(|cx| {
-            TextAreaView::new(cx)
-                .placeholder(tr!(cx, "bot.automation_prompt_placeholder"))
-                .min_lines(2)
-                .max_lines(5)
-        });
-
-        let new_auto_hour = cx.new(|cx| TextInputView::new(cx).placeholder("9"));
-        let new_auto_minute = cx.new(|cx| TextInputView::new(cx).placeholder("0"));
-        let new_auto_weekday = cx.new(|cx| TextInputView::new(cx).placeholder("1"));
-        let new_auto_cron = cx.new(|cx| {
-            TextInputView::new(cx).placeholder(tr!(cx, "bot.automation_cron_placeholder"))
-        });
-        let new_auto_once_mins = cx.new(|cx| TextInputView::new(cx).placeholder("30"));
-        let new_auto_precheck = cx.new(|cx| {
-            TextInputView::new(cx).placeholder(tr!(cx, "bot.automation_precheck_placeholder"))
-        });
-        let soul_editor = cx.new(|cx| TextAreaView::new(cx).min_lines(5).max_lines(14));
-        let memory_editor = cx.new(|cx| TextAreaView::new(cx).min_lines(6).max_lines(16));
 
         let store_sub = cx.observe(&store, |this, _store, cx| {
             if !this.active {
                 return;
             }
-            if this.sync_from_store(cx) {
-                cx.notify();
-            }
-        });
-
-        let items_sub = cx.observe(&bot_items_store, |this, _items, cx| {
-            if !this.active {
-                return;
-            }
-            if this.sync_from_store(cx) {
-                cx.notify();
-            }
-        });
-
-        let automations_sub = cx.observe(&bot_automations_store, |this, _autos, cx| {
-            if !this.active {
-                return;
-            }
-            if this.sync_from_store(cx) {
+            if this.sync_summary_from_store(cx) {
                 cx.notify();
             }
         });
@@ -252,7 +151,7 @@ impl BotPanelView {
             }
         });
 
-        let mut view = Self {
+        Self {
             bot_id,
             store,
             overlays,
@@ -261,49 +160,11 @@ impl BotPanelView {
             active_tab: BotPanelSubTab::Items,
             summary,
             last_bots_revision,
-            last_items_revision,
-            last_automations_revision,
-            item_filter: None,
-            cached_items_key: (u64::MAX, None),
-            cached_needs_you: Rc::from([]),
-            cached_filtered_items: Rc::from([]),
-            show_new_item_form: false,
-            new_item_title,
-            new_item_desc,
-            answering_item_id: None,
-            answer_input,
-            expanded_keys: HashSet::new(),
-            item_details: HashMap::new(),
-            loading_item_details: HashSet::new(),
-            item_busy: false,
-            cached_automations_key: u64::MAX,
-            cached_automations: Rc::from([]),
-            cached_runs_by_auto: HashMap::new(),
-            show_new_automation_form: false,
-            new_auto_name,
-            new_auto_prompt,
-            new_auto_preset: AutomationPresetChoice::Daily,
-            new_auto_hour,
-            new_auto_minute,
-            new_auto_weekday,
-            new_auto_cron,
-            new_auto_once_mins,
-            new_auto_precheck,
-            new_auto_use_home_chat: false,
-            automation_busy: false,
-            soul_editor,
-            memory_editor,
-            memory_history: Vec::new(),
-            memory_loaded: false,
-            memory_loading: false,
-            memory_saving: false,
-            memory_load_error: None,
-            _subscriptions: vec![store_sub, items_sub, automations_sub, theme_sub, locale_sub],
-        };
-        view.ensure_items_cache(cx);
-        view.ensure_automations_cache(cx);
-
-        view
+            items_tab: None,
+            automations_tab: None,
+            memory_tab: None,
+            _subscriptions: vec![store_sub, theme_sub, locale_sub],
+        }
     }
 
     pub(crate) fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
@@ -312,141 +173,104 @@ impl BotPanelView {
         }
 
         self.active = active;
+        self.sync_child_active_states(cx);
 
         if active {
-            self.sync_from_store(cx);
+            self.sync_summary_from_store(cx);
             cx.notify();
         }
     }
 
-    fn sync_from_store(&mut self, cx: &Context<Self>) -> bool {
-        let (bots_rev, items_rev, auto_rev) = {
-            let s = self.store.read(cx);
-            (
-                s.bots_revision(),
-                s.bot_items_revision(cx),
-                s.bot_automations_revision(cx),
-            )
-        };
-
-        if bots_rev == self.last_bots_revision
-            && items_rev == self.last_items_revision
-            && auto_rev == self.last_automations_revision
-        {
-            return false;
+    fn select_tab(&mut self, next: BotPanelSubTab, cx: &mut Context<Self>) {
+        if self.active_tab == next {
+            return;
         }
 
-        let mut changed = false;
-
-        if bots_rev != self.last_bots_revision {
-            self.last_bots_revision = bots_rev;
-            let next_summary = self.store.read(cx).bot_summary(&self.bot_id).cloned();
-            if self.summary != next_summary {
-                self.summary = next_summary;
-                changed = true;
-            }
-        }
-
-        if items_rev != self.last_items_revision {
-            self.last_items_revision = items_rev;
-            if self.ensure_items_cache(cx) {
-                changed = true;
-            }
-        }
-
-        if auto_rev != self.last_automations_revision {
-            self.last_automations_revision = auto_rev;
-            if self.ensure_automations_cache(cx) {
-                changed = true;
-            }
-        }
-
-        changed
+        self.active_tab = next;
+        self.sync_child_active_states(cx);
+        cx.notify();
     }
 
-    pub(super) fn ensure_items_cache(&mut self, cx: &Context<Self>) -> bool {
-        let key = (self.last_items_revision, self.item_filter);
-
-        if self.cached_items_key == key {
-            return false;
+    fn sync_child_active_states(&self, cx: &mut Context<Self>) {
+        if let Some(tab) = &self.items_tab {
+            let active = self.active && self.active_tab == BotPanelSubTab::Items;
+            tab.update(cx, |tab, cx| tab.set_active(active, cx));
         }
 
-        self.cached_items_key = key;
-        let snapshot = self.store.read(cx).bot_items(cx);
-        let mut needs_you = Vec::new();
-        let mut filtered = Vec::new();
-
-        for item in &snapshot.items {
-            if item.bot_id != self.bot_id {
-                continue;
-            }
-            if item.status == BotItemStatus::NeedsYou {
-                needs_you.push(item.clone());
-            }
-            if self.item_filter.is_none_or(|status| item.status == status) {
-                filtered.push(item.clone());
-            }
+        if let Some(tab) = &self.automations_tab {
+            let active = self.active && self.active_tab == BotPanelSubTab::Automations;
+            tab.update(cx, |tab, cx| tab.set_active(active, cx));
         }
 
-        let changed = self.cached_needs_you.as_ref() != needs_you.as_slice()
-            || self.cached_filtered_items.as_ref() != filtered.as_slice();
-
-        if changed {
-            self.cached_needs_you = Rc::from(needs_you);
-            self.cached_filtered_items = Rc::from(filtered);
+        if let Some(tab) = &self.memory_tab {
+            let active = self.active && self.active_tab == BotPanelSubTab::Memory;
+            tab.update(cx, |tab, cx| tab.set_active(active, cx));
         }
-
-        if self
-            .answering_item_id
-            .as_ref()
-            .is_some_and(|id| !self.cached_needs_you.iter().any(|item| &item.id == id))
-        {
-            self.answering_item_id = None;
-        }
-
-        changed
     }
 
-    pub(super) fn ensure_automations_cache(&mut self, cx: &Context<Self>) -> bool {
-        if self.cached_automations_key == self.last_automations_revision {
+    fn ensure_items_tab(&mut self, cx: &mut Context<Self>) -> Entity<BotItemsTab> {
+        if let Some(tab) = &self.items_tab {
+            return tab.clone();
+        }
+
+        let bot_id = self.bot_id.clone();
+        let store = self.store.clone();
+        let overlays = self.overlays.clone();
+        let active = self.active && self.active_tab == BotPanelSubTab::Items;
+        let tab = cx.new(|cx| BotItemsTab::new(bot_id, store, overlays, active, cx));
+        self.items_tab = Some(tab.clone());
+
+        tab
+    }
+
+    fn ensure_automations_tab(&mut self, cx: &mut Context<Self>) -> Entity<BotAutomationsTab> {
+        if let Some(tab) = &self.automations_tab {
+            return tab.clone();
+        }
+
+        let bot_id = self.bot_id.clone();
+        let store = self.store.clone();
+        let overlays = self.overlays.clone();
+        let active = self.active && self.active_tab == BotPanelSubTab::Automations;
+        let tab = cx.new(|cx| BotAutomationsTab::new(bot_id, store, overlays, active, cx));
+        self.automations_tab = Some(tab.clone());
+
+        tab
+    }
+
+    fn ensure_memory_tab(&mut self, cx: &mut Context<Self>) -> Entity<BotMemoryTab> {
+        if let Some(tab) = &self.memory_tab {
+            return tab.clone();
+        }
+
+        let bot_id = self.bot_id.clone();
+        let store = self.store.clone();
+        let overlays = self.overlays.clone();
+        let window_handle = self.window_handle;
+        let active = self.active && self.active_tab == BotPanelSubTab::Memory;
+        let tab =
+            cx.new(|cx| BotMemoryTab::new(bot_id, store, overlays, window_handle, active, cx));
+        self.memory_tab = Some(tab.clone());
+
+        tab
+    }
+
+    fn sync_summary_from_store(&mut self, cx: &Context<Self>) -> bool {
+        let bots_rev = self.store.read(cx).bots_revision();
+
+        if bots_rev == self.last_bots_revision {
             return false;
         }
 
-        self.cached_automations_key = self.last_automations_revision;
-        let snapshot = self.store.read(cx).bot_automations(cx);
+        self.last_bots_revision = bots_rev;
+        let next_summary = self.store.read(cx).bot_summary(&self.bot_id).cloned();
 
-        let next_automations: Vec<BotAutomationRecord> = snapshot
-            .automations
-            .iter()
-            .filter(|auto| auto.bot_id == self.bot_id)
-            .cloned()
-            .collect();
-
-        let mut grouped_runs: HashMap<BotAutomationId, Vec<BotAutomationRunRecord>> =
-            HashMap::new();
-
-        for run in &snapshot.recent_runs {
-            if run.bot_id == self.bot_id {
-                grouped_runs
-                    .entry(run.automation_id.clone())
-                    .or_default()
-                    .push(run.clone());
-            }
+        if self.summary != next_summary {
+            self.summary = next_summary;
+            return true;
         }
 
-        let next_runs: HashMap<BotAutomationId, Rc<[BotAutomationRunRecord]>> = grouped_runs
-            .into_iter()
-            .map(|(id, runs)| (id, Rc::from(runs)))
-            .collect();
-        let changed = self.cached_automations.as_ref() != next_automations.as_slice()
-            || self.cached_runs_by_auto != next_runs;
-
-        if changed {
-            self.cached_automations = Rc::from(next_automations);
-            self.cached_runs_by_auto = next_runs;
-        }
-
-        changed
+        false
     }
 
     fn toggle_paused(&mut self, cx: &mut Context<Self>) {
@@ -461,21 +285,8 @@ impl BotPanelView {
             ..BotRecordPatch::default()
         };
         let fut = runtime.update_bot(self.bot_id.clone(), patch, cx);
-        let overlays = self.overlays.downgrade();
 
-        cx.spawn(async move |_this, cx| {
-            if let Err(err) = fut.await {
-                let _ = overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Error,
-                        tr!(cx, "bot.save_failed"),
-                        Some(SharedString::from(err.to_string())),
-                        cx,
-                    );
-                });
-            }
-        })
-        .detach();
+        spawn_bot_mutation(&self.overlays, fut, None, |_this, _res, _cx| {}, cx);
     }
 
     fn render_header(&self, summary: &BotSummary, cx: &mut Context<Self>) -> Div {
@@ -624,9 +435,6 @@ impl BotPanelView {
 
 impl Render for BotPanelView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.ensure_items_cache(cx);
-        self.ensure_automations_cache(cx);
-
         let Some(summary) = self.summary.clone() else {
             return div()
                 .flex()
@@ -638,10 +446,16 @@ impl Render for BotPanelView {
                 .into_any_element();
         };
 
+        let body: AnyElement = match self.active_tab {
+            BotPanelSubTab::Items => self.ensure_items_tab(cx).into_any_element(),
+            BotPanelSubTab::Automations => self.ensure_automations_tab(cx).into_any_element(),
+            BotPanelSubTab::Memory => self.ensure_memory_tab(cx).into_any_element(),
+        };
+
         let bg_canvas = cx.theme().bg_canvas;
         let border_subtle = cx.theme().border_subtle;
         let this_tab = cx.entity().clone();
-        let needs_you_count = self.cached_needs_you.len();
+        let needs_you_count = summary.needs_you_count;
 
         let items_label = if needs_you_count > 0 {
             SharedString::from(format!("{} ({needs_you_count})", tr!(cx, "bot.tab_items")))
@@ -671,22 +485,10 @@ impl Render for BotPanelView {
                     let next = BotPanelSubTab::from_index(idx);
 
                     this_tab.update(cx, |this, cx| {
-                        if this.active_tab != next {
-                            this.active_tab = next;
-                            if next == BotPanelSubTab::Memory && !this.memory_loaded {
-                                this.load_memory_files(cx);
-                            }
-                            cx.notify();
-                        }
+                        this.select_tab(next, cx);
                     });
                 }),
             );
-
-        let body = match self.active_tab {
-            BotPanelSubTab::Items => self.render_items_tab(cx).into_any_element(),
-            BotPanelSubTab::Automations => self.render_automations_tab(cx).into_any_element(),
-            BotPanelSubTab::Memory => self.render_memory_tab(cx).into_any_element(),
-        };
 
         let header = self.render_header(&summary, cx);
 

@@ -3417,8 +3417,8 @@ mod tests {
                 s.chats_catalog_revision(),
                 s.feed_revision(),
                 s.bots_revision(),
-                s.bot_items_revision(app),
-                s.bot_automations_revision(app),
+                s.bot_items_store().read(app).revision(),
+                s.bot_automations_store().read(app).revision(),
                 s.right_panel_revision(),
             )
         });
@@ -3518,8 +3518,8 @@ mod tests {
                 s.chats_catalog_revision(),
                 s.feed_revision(),
                 s.bots_revision(),
-                s.bot_items_revision(app),
-                s.bot_automations_revision(app),
+                s.bot_items_store().read(app).revision(),
+                s.bot_automations_store().read(app).revision(),
             )
         });
 

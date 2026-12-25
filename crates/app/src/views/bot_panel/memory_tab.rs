@@ -1,24 +1,103 @@
-//! `Soul & Memory` sub-tab inside `BotPanelView`: async `SOUL.md` & `MEMORY.md` editing,
+//! `Soul & Memory` sub-tab view for `BotPanelView`: async `SOUL.md` & `MEMORY.md` editing,
 //! one-click Undo over memory audit history, and Home folder shortcut.
 
-use gpui::{Context, Div, FontWeight, ParentElement, SharedString, Styled, div, px};
-use nmd_i18n::tr;
-use nmd_protocol::bot::BotActorType;
-use nmd_ui::{ActiveTheme, Badge, Button, Disableable, IconName, ToastTone, UiSize, UiTone};
+use gpui::{
+    AnyWindowHandle, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render,
+    SharedString, Styled, Subscription, Window, div, px,
+};
+use nmd_base::id::BotId;
+use nmd_i18n::{UiLocale, tr};
+use nmd_protocol::bot::{BotActorType, BotMemoryHistoryEntry};
+use nmd_ui::{
+    ActiveTheme, Badge, Button, Disableable, IconName, TextAreaView, Theme, UiSize, UiTone,
+};
 
-use super::BotPanelView;
+use super::{push_bot_mutation_toast, spawn_bot_mutation};
 use crate::app_runtime::now_ms;
-use crate::app_state::format_relative_time;
+use crate::app_state::{AppState, format_relative_time};
+use crate::views::ShellOverlayState;
 
-impl BotPanelView {
-    pub(super) fn load_memory_files(&mut self, cx: &mut Context<Self>) {
-        if self.memory_loading {
+pub(super) struct BotMemoryTab {
+    bot_id: BotId,
+    store: Entity<AppState>,
+    overlays: Entity<ShellOverlayState>,
+    window_handle: AnyWindowHandle,
+    active: bool,
+    soul_editor: Entity<TextAreaView>,
+    memory_editor: Entity<TextAreaView>,
+    history: Vec<BotMemoryHistoryEntry>,
+    loaded: bool,
+    loading: bool,
+    saving: bool,
+    load_error: Option<String>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl BotMemoryTab {
+    pub(super) fn new(
+        bot_id: BotId,
+        store: Entity<AppState>,
+        overlays: Entity<ShellOverlayState>,
+        window_handle: AnyWindowHandle,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let soul_editor = cx.new(|cx| TextAreaView::new(cx).min_lines(5).max_lines(14));
+        let memory_editor = cx.new(|cx| TextAreaView::new(cx).min_lines(6).max_lines(16));
+
+        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
+            if this.active {
+                cx.notify();
+            }
+        });
+
+        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
+            if this.active {
+                cx.notify();
+            }
+        });
+
+        let mut tab = Self {
+            bot_id,
+            store,
+            overlays,
+            window_handle,
+            active,
+            soul_editor,
+            memory_editor,
+            history: Vec::new(),
+            loaded: false,
+            loading: false,
+            saving: false,
+            load_error: None,
+            _subscriptions: vec![theme_sub, locale_sub],
+        };
+        tab.load_files(cx);
+
+        tab
+    }
+
+    pub(super) fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.active == active {
             return;
         }
 
-        self.memory_loading = true;
-        self.memory_load_error = None;
+        self.active = active;
+
+        if active {
+            cx.notify();
+        }
+    }
+
+    fn load_files(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+
+        self.loading = true;
+        self.load_error = None;
         cx.notify();
+
         let runtime = self.store.read(cx).runtime().clone();
         let files_fut = runtime.read_bot_home_files(self.bot_id.clone(), cx);
         let history_fut = runtime.list_bot_memory_history(self.bot_id.clone(), 25, cx);
@@ -40,18 +119,18 @@ impl BotPanelView {
                             this.memory_editor.update(cx, |editor, cx| {
                                 editor.set_text(&files.memory, window, cx);
                             });
-                            this.memory_history = history;
-                            this.memory_loaded = true;
-                            this.memory_loading = false;
-                            this.memory_load_error = None;
+                            this.history = history;
+                            this.loaded = true;
+                            this.loading = false;
+                            this.load_error = None;
                             cx.notify();
                         });
                     });
                 }
                 Err(err) => {
                     let _ = this.update(cx, |this, cx| {
-                        this.memory_loading = false;
-                        this.memory_load_error = Some(err.to_string());
+                        this.loading = false;
+                        this.load_error = Some(err.to_string());
                         cx.notify();
                     });
                 }
@@ -60,7 +139,114 @@ impl BotPanelView {
         .detach();
     }
 
-    pub(super) fn render_memory_tab(&mut self, cx: &mut Context<Self>) -> Div {
+    fn save_soul(&mut self, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+
+        let content = self.soul_editor.read(cx).text().to_string();
+        let runtime = self.store.read(cx).runtime().clone();
+        self.saving = true;
+        cx.notify();
+
+        let fut = runtime.save_bot_soul(self.bot_id.clone(), content, cx);
+
+        spawn_bot_mutation(
+            &self.overlays,
+            fut,
+            Some(tr!(cx, "bot.soul_saved_toast")),
+            |this, _res, cx| {
+                this.saving = false;
+                cx.notify();
+            },
+            cx,
+        );
+    }
+
+    fn save_memory(&mut self, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+
+        let content = self.memory_editor.read(cx).text().to_string();
+        let runtime = self.store.read(cx).runtime().clone();
+        self.saving = true;
+        cx.notify();
+
+        let fut = runtime.save_bot_owner_memory(self.bot_id.clone(), content, cx);
+
+        spawn_bot_mutation(
+            &self.overlays,
+            fut,
+            Some(tr!(cx, "bot.memory_saved_toast")),
+            |this, res, cx| {
+                this.saving = false;
+                if let Ok(Some(entry)) = res {
+                    this.history.insert(0, entry);
+                }
+                cx.notify();
+            },
+            cx,
+        );
+    }
+
+    fn undo_memory_entry(&mut self, history_id: i64, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+
+        let runtime = self.store.read(cx).runtime().clone();
+        self.saving = true;
+        cx.notify();
+
+        let fut = runtime.undo_bot_memory_history(self.bot_id.clone(), history_id, cx);
+        let overlays = self.overlays.downgrade();
+        let window_handle = self.window_handle;
+        let success_title = tr!(cx, "bot.memory_undone_toast");
+        let error_title = tr!(cx, "bot.save_failed");
+
+        cx.spawn(async move |this, cx| {
+            let res = fut.await;
+
+            match res {
+                Ok(entry) => {
+                    let restored_text = entry.after_text.clone();
+
+                    let _ = window_handle.update(cx, |_, window, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            this.saving = false;
+                            this.memory_editor.update(cx, |editor, cx| {
+                                editor.set_text(&restored_text, window, cx);
+                            });
+                            this.history.insert(0, entry);
+                            cx.notify();
+                        });
+                    });
+
+                    push_bot_mutation_toast(&overlays, None, Some(success_title), error_title, cx);
+                }
+                Err(err) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.saving = false;
+                        cx.notify();
+                    });
+
+                    push_bot_mutation_toast(
+                        &overlays,
+                        Some(err.to_string()),
+                        None,
+                        error_title,
+                        cx,
+                    );
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+impl Render for BotMemoryTab {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let current_ms = now_ms();
         let store_home = self.store.clone();
@@ -89,14 +275,14 @@ impl BotPanelView {
                         .size(UiSize::Xs)
                         .ghost()
                         .icon(IconName::RefreshCw)
-                        .disabled(self.memory_loading)
+                        .disabled(self.loading)
                         .on_click(cx.listener(|this, _ev, _window, cx| {
-                            this.load_memory_files(cx);
+                            this.load_files(cx);
                         })),
                 ),
         );
 
-        if self.memory_loading && !self.memory_loaded {
+        if self.loading && !self.loaded {
             return container.child(
                 div()
                     .py(px(20.0))
@@ -106,7 +292,7 @@ impl BotPanelView {
             );
         }
 
-        if let Some(error) = &self.memory_load_error {
+        if let Some(error) = &self.load_error {
             container = container.child(
                 div()
                     .p(px(8.0))
@@ -145,7 +331,7 @@ impl BotPanelView {
                             Button::new("bot-soul-save", tr!(cx, "bot.soul_save"))
                                 .size(UiSize::Xs)
                                 .primary()
-                                .disabled(self.memory_saving)
+                                .disabled(self.saving)
                                 .on_click(cx.listener(|this, _ev, _window, cx| {
                                     this.save_soul(cx);
                                 })),
@@ -187,7 +373,7 @@ impl BotPanelView {
                             Button::new("bot-memory-save", tr!(cx, "bot.memory_save"))
                                 .size(UiSize::Xs)
                                 .primary()
-                                .disabled(self.memory_saving)
+                                .disabled(self.saving)
                                 .on_click(cx.listener(|this, _ev, _window, cx| {
                                     this.save_memory(cx);
                                 })),
@@ -220,7 +406,7 @@ impl BotPanelView {
                     .child(tr!(cx, "bot.memory_history_title")),
             );
 
-        if self.memory_history.is_empty() {
+        if self.history.is_empty() {
             history_box = history_box.child(
                 div()
                     .text_size(px(11.5))
@@ -228,7 +414,7 @@ impl BotPanelView {
                     .child(tr!(cx, "bot.memory_history_empty")),
             );
         } else {
-            for entry in &self.memory_history {
+            for entry in &self.history {
                 let history_id = entry.id;
 
                 let actor_label = match entry.author_type {
@@ -291,7 +477,7 @@ impl BotPanelView {
                             .size(UiSize::Xs)
                             .secondary()
                             .icon(IconName::RotateCcw)
-                            .disabled(self.memory_saving)
+                            .disabled(self.saving)
                             .on_click(cx.listener(
                                 move |this, _ev, _window, cx| {
                                     this.undo_memory_entry(history_id, cx);
@@ -303,158 +489,5 @@ impl BotPanelView {
         }
 
         container.child(history_box)
-    }
-
-    fn save_soul(&mut self, cx: &mut Context<Self>) {
-        if self.memory_saving {
-            return;
-        }
-
-        let content = self.soul_editor.read(cx).text().to_string();
-        let runtime = self.store.read(cx).runtime().clone();
-        self.memory_saving = true;
-        cx.notify();
-        let fut = runtime.save_bot_soul(self.bot_id.clone(), content, cx);
-        let overlays = self.overlays.downgrade();
-
-        cx.spawn(async move |this, cx| {
-            let res = fut.await;
-            let _ = this.update(cx, |this, cx| {
-                this.memory_saving = false;
-                cx.notify();
-            });
-
-            match res {
-                Ok(()) => {
-                    let _ = overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Success,
-                            tr!(cx, "bot.soul_saved_toast"),
-                            None,
-                            cx,
-                        );
-                    });
-                }
-                Err(err) => {
-                    let _ = overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            tr!(cx, "bot.save_failed"),
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    });
-                }
-            }
-        })
-        .detach();
-    }
-
-    fn save_memory(&mut self, cx: &mut Context<Self>) {
-        if self.memory_saving {
-            return;
-        }
-
-        let content = self.memory_editor.read(cx).text().to_string();
-        let runtime = self.store.read(cx).runtime().clone();
-        self.memory_saving = true;
-        cx.notify();
-        let fut = runtime.save_bot_owner_memory(self.bot_id.clone(), content, cx);
-        let overlays = self.overlays.downgrade();
-
-        cx.spawn(async move |this, cx| {
-            let res = fut.await;
-
-            let _ = this.update(cx, |this, cx| {
-                this.memory_saving = false;
-                if let Ok(Some(entry)) = &res {
-                    this.memory_history.insert(0, entry.clone());
-                }
-                cx.notify();
-            });
-
-            match res {
-                Ok(_) => {
-                    let _ = overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Success,
-                            tr!(cx, "bot.memory_saved_toast"),
-                            None,
-                            cx,
-                        );
-                    });
-                }
-                Err(err) => {
-                    let _ = overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            tr!(cx, "bot.save_failed"),
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    });
-                }
-            }
-        })
-        .detach();
-    }
-
-    fn undo_memory_entry(&mut self, history_id: i64, cx: &mut Context<Self>) {
-        if self.memory_saving {
-            return;
-        }
-
-        let runtime = self.store.read(cx).runtime().clone();
-        self.memory_saving = true;
-        cx.notify();
-        let fut = runtime.undo_bot_memory_history(self.bot_id.clone(), history_id, cx);
-        let overlays = self.overlays.downgrade();
-        let window_handle = self.window_handle;
-
-        cx.spawn(async move |this, cx| {
-            let res = fut.await;
-
-            match res {
-                Ok(entry) => {
-                    let restored_text = entry.after_text.clone();
-
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |this, cx| {
-                            this.memory_saving = false;
-                            this.memory_editor.update(cx, |editor, cx| {
-                                editor.set_text(&restored_text, window, cx);
-                            });
-                            this.memory_history.insert(0, entry);
-                            cx.notify();
-                        });
-                    });
-
-                    let _ = overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Success,
-                            tr!(cx, "bot.memory_undone_toast"),
-                            None,
-                            cx,
-                        );
-                    });
-                }
-                Err(err) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.memory_saving = false;
-                        cx.notify();
-                    });
-
-                    let _ = overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            tr!(cx, "bot.save_failed"),
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    });
-                }
-            }
-        })
-        .detach();
     }
 }
