@@ -1,20 +1,19 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use nmd_base::id::ProviderId;
 use nmd_platform::ProcessTracker;
 use nmd_platform::login_env::LoginShellEnv;
-use parking_lot::Mutex;
 use serde_json::{Value, json};
-use tokio::sync::{Mutex as AsyncMutex, mpsc};
-use tokio::task::JoinHandle;
-use tokio::time::sleep;
+use tokio::sync::mpsc;
 
 use crate::agent_client::BoxFuture;
-use crate::backend_pool::{HasProviderId, PooledServer, SharedBackendPool, SubscriberLifecycle};
+use crate::backend_pool::{
+    BootstrapOutcome, HasProviderId, MultiplexedBackendHost, MultiplexedProtocol, PooledServer,
+    ProtocolEventOutcome, RouteDispatcher, SharedBackendPool,
+};
 use crate::client_factory::ClientIdentity;
 use crate::codex::normalize::{
     CODEX_BYPASS_PERMISSIONS_FLAG, CodexModelDescriptor, extract_codex_parent_thread_id,
@@ -277,87 +276,458 @@ impl CodexServerConnector for ProcessCodexConnector {
     }
 }
 
-struct SharedServerInner {
-    rpc: Option<Arc<JsonRpcClient>>,
+struct CodexProtocol {
+    connector: Arc<dyn CodexServerConnector>,
+}
+
+struct CodexRunning {
+    rpc: Arc<JsonRpcClient>,
+    rpc_events: mpsc::UnboundedReceiver<JsonRpcEvent>,
     process: Option<ManagedProcess>,
-    catalog: Option<CodexCatalog>,
-    lifecycle: SubscriberLifecycle<CodexServerMessage>,
+}
+
+#[derive(Clone)]
+struct CodexReady {
+    catalog: CodexCatalog,
+    rpc: Option<Arc<JsonRpcClient>>,
+}
+
+#[derive(Default)]
+struct CodexRoutes {
     thread_routes: HashMap<String, u64>,
     child_to_parent: HashMap<String, String>,
-    router_task: Option<JoinHandle<()>>,
 }
 
-/// Shared single-process `codex app-server --stdio` connection multiplexing multiple
-/// `CodexClient` chats keyed by `threadId`, with cold-start deduplication and idle teardown.
-pub struct CodexSharedServer {
-    config: CodexServerConfig,
-    connector: Arc<dyn CodexServerConnector>,
-    next_subscriber_id: AtomicU64,
-    bootstrap_lock: AsyncMutex<()>,
-    inner: Arc<Mutex<SharedServerInner>>,
+impl CodexRoutes {
+    fn resolve_subscriber(&self, thread_id: &str) -> Option<u64> {
+        let mut current = thread_id;
+
+        for _ in 0..16 {
+            if let Some(&sub_id) = self.thread_routes.get(current) {
+                return Some(sub_id);
+            }
+            let Some(parent) = self.child_to_parent.get(current) else {
+                break;
+            };
+
+            current = parent.as_str();
+        }
+
+        None
+    }
+
+    fn prune_orphan_children(&mut self) {
+        let valid_children: Vec<String> = self
+            .child_to_parent
+            .keys()
+            .filter(|child| self.resolve_subscriber(child).is_some())
+            .cloned()
+            .collect();
+
+        self.child_to_parent
+            .retain(|child, _| valid_children.iter().any(|keep| keep == child));
+    }
 }
 
-impl CodexSharedServer {
-    pub fn new(config: CodexServerConfig, connector: Arc<dyn CodexServerConnector>) -> Arc<Self> {
-        Arc::new(Self {
-            config,
-            connector,
-            next_subscriber_id: AtomicU64::new(1),
-            bootstrap_lock: AsyncMutex::new(()),
-            inner: Arc::new(Mutex::new(SharedServerInner {
-                rpc: None,
-                process: None,
-                catalog: None,
-                lifecycle: SubscriberLifecycle::new(),
-                thread_routes: HashMap::new(),
-                child_to_parent: HashMap::new(),
-                router_task: None,
-            })),
+enum CodexRouteCmd {
+    Register {
+        thread_id: String,
+        subscriber_id: u64,
+    },
+    RegisterChild {
+        child_thread_id: String,
+        parent_thread_id: String,
+    },
+    Unregister {
+        thread_id: String,
+        subscriber_id: u64,
+    },
+}
+
+#[derive(Clone, Default)]
+struct CodexSnapshot {
+    rpc: Option<Arc<JsonRpcClient>>,
+    account: Option<Value>,
+}
+
+impl MultiplexedProtocol for CodexProtocol {
+    type Config = CodexServerConfig;
+
+    type Running = CodexRunning;
+
+    type Ready = CodexReady;
+
+    type Message = CodexServerMessage;
+
+    type RouteCmd = CodexRouteCmd;
+
+    type Routes = CodexRoutes;
+
+    type Event = JsonRpcEvent;
+
+    type Snapshot = CodexSnapshot;
+
+    const SHUTDOWN_MESSAGE: &'static str = "Codex shared server has been shut down";
+
+    fn idle_shutdown(config: &Self::Config) -> Duration {
+        config.idle_shutdown
+    }
+
+    fn make_closed_message(reason: String) -> Self::Message {
+        CodexServerMessage::ServerClosed { reason }
+    }
+
+    fn bootstrap(
+        &self,
+        config: Self::Config,
+    ) -> BoxFuture<'static, Result<BootstrapOutcome<Self::Running, Self::Ready>, ChatError>> {
+        let connector = Arc::clone(&self.connector);
+
+        Box::pin(async move {
+            let connected = connector.connect(&config).await?;
+            let (rpc, rpc_events) =
+                JsonRpcClient::start(connected.transport, connected.incoming_rx);
+
+            let init_result = rpc
+                .request(
+                    "initialize",
+                    json!({
+                        "clientInfo": {
+                            "name": config.client_identity.name,
+                            "version": config.client_identity.version,
+                        },
+                        "capabilities": {
+                            "experimentalApi": true,
+                            "requestAttestation": false,
+                        }
+                    }),
+                    CODEX_BOOTSTRAP_TIMEOUT,
+                )
+                .await;
+
+            let init_response = match init_result {
+                Ok(resp) => resp,
+                Err(error) => {
+                    rpc.close().await;
+                    if let Some(process) = connected.process {
+                        process.terminate(DEFAULT_TERMINATE_GRACE).await;
+                    }
+                    return Err(error);
+                }
+            };
+
+            let _ = rpc.notify("initialized", Value::Null).await;
+            let agent_version = init_response
+                .get("userAgent")
+                .and_then(Value::as_str)
+                .and_then(parse_version_from_user_agent);
+
+            let account_resp = rpc
+                .request(
+                    "account/read",
+                    json!({ "refreshToken": false }),
+                    CODEX_BOOTSTRAP_TIMEOUT,
+                )
+                .await;
+
+            let (requires_auth, account) = match account_resp {
+                Ok(resp) => {
+                    let needs_auth = resp.get("requiresOpenaiAuth").and_then(Value::as_bool)
+                        == Some(true)
+                        && resp.get("account").is_none_or(Value::is_null);
+                    (needs_auth, Some(resp))
+                }
+                Err(error) if is_codex_auth_error(&error.user_message()) => (true, None),
+                Err(_) => (false, None),
+            };
+
+            if requires_auth {
+                rpc.close().await;
+
+                if let Some(process) = connected.process {
+                    process.terminate(DEFAULT_TERMINATE_GRACE).await;
+                }
+
+                return Ok(BootstrapOutcome::NotStarted(CodexReady {
+                    catalog: CodexCatalog {
+                        agent_version,
+                        models: Vec::new(),
+                        requires_auth: true,
+                        account,
+                    },
+                    rpc: None,
+                }));
+            }
+
+            let models = match rpc
+                .request("model/list", json!({}), DEFAULT_JSON_RPC_TIMEOUT)
+                .await
+            {
+                Ok(resp) => parse_codex_models(&resp),
+                Err(_) => Vec::new(),
+            };
+
+            let catalog = CodexCatalog {
+                agent_version,
+                models,
+                requires_auth: false,
+                account,
+            };
+
+            Ok(BootstrapOutcome::Running {
+                ready: CodexReady {
+                    catalog,
+                    rpc: Some(Arc::clone(&rpc)),
+                },
+                running: CodexRunning {
+                    rpc,
+                    rpc_events,
+                    process: connected.process,
+                },
+            })
         })
     }
 
-    pub fn allow_bypass_permissions(&self) -> bool {
-        self.config.key.allow_bypass_permissions
+    fn is_running_alive(running: &Self::Running) -> bool {
+        !running.rpc.is_closed()
     }
 
-    pub fn process_tracker(&self) -> Option<ProcessTracker> {
-        self.inner
-            .lock()
+    fn process_tracker(running: &Self::Running) -> Option<ProcessTracker> {
+        running
             .process
             .as_ref()
             .and_then(ManagedProcess::process_tracker)
     }
 
+    fn build_snapshot(
+        running: Option<&Self::Running>,
+        ready: Option<&Self::Ready>,
+        _routes: &Self::Routes,
+    ) -> Self::Snapshot {
+        CodexSnapshot {
+            rpc: running.map(|r| Arc::clone(&r.rpc)),
+            account: ready.and_then(|r| r.catalog.account.clone()),
+        }
+    }
+
+    fn next_event<'a>(running: &'a mut Self::Running) -> BoxFuture<'a, Option<Self::Event>> {
+        Box::pin(running.rpc_events.recv())
+    }
+
+    fn handle_event(
+        _running: &mut Self::Running,
+        _ready: &mut Self::Ready,
+        routes: &mut Self::Routes,
+        subscribers: &HashMap<u64, mpsc::UnboundedSender<Self::Message>>,
+        event: Self::Event,
+        _dispatcher: &RouteDispatcher<Self>,
+    ) -> ProtocolEventOutcome {
+        match event {
+            JsonRpcEvent::Notification { method, params } => {
+                let thread_id = extract_codex_thread_id(&params);
+
+                if let Some(tid) = thread_id.as_deref() {
+                    if method == "thread/started"
+                        && routes.resolve_subscriber(tid).is_none()
+                        && let Some(parent_id) = extract_codex_parent_thread_id(&params)
+                        && parent_id != tid
+                        && routes.resolve_subscriber(&parent_id).is_some()
+                    {
+                        routes.child_to_parent.insert(tid.to_string(), parent_id);
+                    }
+
+                    if let Some(tx) = routes
+                        .resolve_subscriber(tid)
+                        .and_then(|sub_id| subscribers.get(&sub_id))
+                    {
+                        let _ = tx.send(CodexServerMessage::Notification {
+                            method,
+                            params,
+                            thread_id,
+                        });
+                    }
+                } else if method == "account/rateLimits/updated" {
+                    if let Some(tx) = subscribers.values().next() {
+                        let _ = tx.send(CodexServerMessage::Notification {
+                            method,
+                            params,
+                            thread_id: None,
+                        });
+                    }
+                } else if method == "error" {
+                    for tx in subscribers.values() {
+                        let _ = tx.send(CodexServerMessage::Notification {
+                            method: method.clone(),
+                            params: params.clone(),
+                            thread_id: None,
+                        });
+                    }
+                }
+
+                ProtocolEventOutcome::Continue {
+                    snapshot_dirty: false,
+                }
+            }
+            JsonRpcEvent::ServerRequest {
+                id,
+                method,
+                params,
+                responder,
+            } => {
+                let thread_id = extract_codex_thread_id(&params);
+                let direct = thread_id
+                    .as_deref()
+                    .and_then(|tid| routes.resolve_subscriber(tid));
+
+                let resolved = direct.or_else(|| {
+                    let parent_id = extract_codex_parent_thread_id(&params)?;
+                    let owner = routes.resolve_subscriber(&parent_id)?;
+
+                    if let Some(tid) = thread_id.as_deref()
+                        && tid != parent_id
+                    {
+                        routes.child_to_parent.insert(tid.to_string(), parent_id);
+                    }
+
+                    Some(owner)
+                });
+
+                if let Some(tx) = resolved.and_then(|sub_id| subscribers.get(&sub_id)) {
+                    let _ = tx.send(CodexServerMessage::ServerRequest {
+                        id,
+                        method,
+                        params,
+                        thread_id,
+                        responder,
+                    });
+                } else {
+                    let _ =
+                        responder.respond_error(-32001, "Target Codex thread is not subscribed");
+                }
+
+                ProtocolEventOutcome::Continue {
+                    snapshot_dirty: false,
+                }
+            }
+            JsonRpcEvent::Closed { reason } => ProtocolEventOutcome::Closed { reason },
+        }
+    }
+
+    fn handle_route_cmd(
+        _running: Option<&mut Self::Running>,
+        _ready: Option<&mut Self::Ready>,
+        routes: &mut Self::Routes,
+        subscribers: &HashMap<u64, mpsc::UnboundedSender<Self::Message>>,
+        cmd: Self::RouteCmd,
+    ) -> bool {
+        match cmd {
+            CodexRouteCmd::Register {
+                thread_id,
+                subscriber_id,
+            } => {
+                if subscribers.contains_key(&subscriber_id) {
+                    routes.child_to_parent.remove(&thread_id);
+                    routes.thread_routes.insert(thread_id, subscriber_id);
+                }
+            }
+            CodexRouteCmd::RegisterChild {
+                child_thread_id,
+                parent_thread_id,
+            } => {
+                if !routes.thread_routes.contains_key(&child_thread_id) {
+                    routes
+                        .child_to_parent
+                        .insert(child_thread_id, parent_thread_id);
+                }
+            }
+            CodexRouteCmd::Unregister {
+                thread_id,
+                subscriber_id,
+            } => {
+                if routes.thread_routes.get(&thread_id) == Some(&subscriber_id) {
+                    routes.thread_routes.remove(&thread_id);
+                    routes.prune_orphan_children();
+                }
+            }
+        }
+
+        false
+    }
+
+    fn on_subscriber_detached(routes: &mut Self::Routes, subscriber_id: u64) {
+        routes
+            .thread_routes
+            .retain(|_, &mut owner| owner != subscriber_id);
+        routes.prune_orphan_children();
+    }
+
+    fn clear_routes_on_teardown(routes: &mut Self::Routes, _clear_caches: bool) {
+        routes.thread_routes.clear();
+        routes.child_to_parent.clear();
+    }
+
+    fn teardown(running: Self::Running) -> BoxFuture<'static, ()> {
+        Box::pin(async move {
+            running.rpc.close().await;
+            if let Some(process) = running.process {
+                process.terminate(DEFAULT_TERMINATE_GRACE).await;
+            }
+        })
+    }
+}
+
+/// Shared single-process `codex app-server --stdio` connection multiplexing multiple
+/// `CodexClient` chats keyed by `threadId`, backed by a single-owner Tokio actor.
+pub struct CodexSharedServer {
+    allow_bypass_permissions: bool,
+    host: MultiplexedBackendHost<CodexProtocol>,
+}
+
+impl CodexSharedServer {
+    pub fn new(config: CodexServerConfig, connector: Arc<dyn CodexServerConnector>) -> Arc<Self> {
+        let allow_bypass_permissions = config.key.allow_bypass_permissions;
+        let protocol = Arc::new(CodexProtocol { connector });
+
+        Arc::new(Self {
+            allow_bypass_permissions,
+            host: MultiplexedBackendHost::new(protocol, config),
+        })
+    }
+
+    pub fn allow_bypass_permissions(&self) -> bool {
+        self.allow_bypass_permissions
+    }
+
+    pub fn process_tracker(&self) -> Option<ProcessTracker> {
+        self.host.process_tracker()
+    }
+
     pub fn active_subscriber_count(&self) -> usize {
-        self.inner.lock().lifecycle.subscriber_count()
+        self.host.active_subscriber_count()
     }
 
     pub fn is_running(&self) -> bool {
-        let guard = self.inner.lock();
-        guard.rpc.as_ref().is_some_and(|rpc| !rpc.is_closed())
+        self.host.is_running()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_disposed(&self) -> bool {
+        self.host.is_disposed()
     }
 
     pub fn cached_account(&self) -> Option<Value> {
-        self.inner
-            .lock()
-            .catalog
-            .as_ref()
-            .and_then(|catalog| catalog.account.clone())
+        self.host.read_snapshot(|snap| snap.account.clone())
     }
 
     pub fn attach_subscriber(&self) -> (u64, mpsc::UnboundedReceiver<CodexServerMessage>) {
-        let id = self.next_subscriber_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = mpsc::unbounded_channel();
-        self.inner.lock().lifecycle.attach(id, tx);
-        (id, rx)
+        self.host.attach_subscriber()
     }
 
     pub fn register_thread(&self, thread_id: String, subscriber_id: u64) {
-        let mut guard = self.inner.lock();
-        if guard.lifecycle.contains(subscriber_id) {
-            guard.child_to_parent.remove(&thread_id);
-            guard.thread_routes.insert(thread_id, subscriber_id);
-        }
+        self.host.send_route(CodexRouteCmd::Register {
+            thread_id,
+            subscriber_id,
+        });
     }
 
     pub fn register_child_thread(&self, child_thread_id: String, parent_thread_id: String) {
@@ -368,208 +738,27 @@ impl CodexSharedServer {
             return;
         }
 
-        let mut guard = self.inner.lock();
-
-        if !guard.thread_routes.contains_key(&child_thread_id) {
-            guard
-                .child_to_parent
-                .insert(child_thread_id, parent_thread_id);
-        }
+        self.host.send_route(CodexRouteCmd::RegisterChild {
+            child_thread_id,
+            parent_thread_id,
+        });
     }
 
     pub fn unregister_thread(&self, thread_id: &str, subscriber_id: u64) {
-        let mut guard = self.inner.lock();
-        if guard.thread_routes.get(thread_id) == Some(&subscriber_id) {
-            guard.thread_routes.remove(thread_id);
-            prune_orphan_child_routes(&mut guard);
-        }
+        self.host.send_route(CodexRouteCmd::Unregister {
+            thread_id: thread_id.to_string(),
+            subscriber_id,
+        });
     }
 
     pub fn detach_subscriber(self: &Arc<Self>, subscriber_id: u64) {
-        let should_schedule_idle = {
-            let mut guard = self.inner.lock();
-            guard
-                .thread_routes
-                .retain(|_, &mut owner| owner != subscriber_id);
-            prune_orphan_child_routes(&mut guard);
-            let live = guard.rpc.is_some();
-            guard.lifecycle.detach(subscriber_id, live)
-        };
-
-        if let Some(scheduled_gen) = should_schedule_idle {
-            let server = Arc::clone(self);
-            let delay = self.config.idle_shutdown;
-            let handle = tokio::spawn(async move {
-                sleep(delay).await;
-                server.teardown_if_still_idle(scheduled_gen).await;
-            });
-            self.inner
-                .lock()
-                .lifecycle
-                .install_idle_task(scheduled_gen, handle);
-        }
+        self.host.detach_subscriber(subscriber_id);
     }
 
     /// Ensures the shared `codex app-server` is started and initialized, deduplicating
     /// concurrent startup calls so only one process is spawned per pool key.
     pub async fn ensure_ready(self: &Arc<Self>) -> Result<CodexCatalog, ChatError> {
-        {
-            let guard = self.inner.lock();
-
-            if guard.lifecycle.is_disposed() {
-                return Err(ChatError::not_ready(
-                    "Codex shared server has been shut down",
-                ));
-            }
-            if let (Some(catalog), Some(rpc)) = (&guard.catalog, &guard.rpc)
-                && !rpc.is_closed()
-            {
-                return Ok(catalog.clone());
-            }
-        }
-
-        let _bootstrap_guard = self.bootstrap_lock.lock().await;
-
-        {
-            let guard = self.inner.lock();
-
-            if guard.lifecycle.is_disposed() {
-                return Err(ChatError::not_ready(
-                    "Codex shared server has been shut down",
-                ));
-            }
-            if let (Some(catalog), Some(rpc)) = (&guard.catalog, &guard.rpc)
-                && !rpc.is_closed()
-            {
-                return Ok(catalog.clone());
-            }
-        }
-
-        let connected = self.connector.connect(&self.config).await?;
-        let (rpc, rpc_events) = JsonRpcClient::start(connected.transport, connected.incoming_rx);
-        let router_task = spawn_event_router(Arc::clone(&self.inner), rpc_events);
-
-        let init_result = rpc
-            .request(
-                "initialize",
-                json!({
-                    "clientInfo": {
-                        "name": self.config.client_identity.name,
-                        "version": self.config.client_identity.version,
-                    },
-                    "capabilities": {
-                        "experimentalApi": true,
-                        "requestAttestation": false,
-                    }
-                }),
-                CODEX_BOOTSTRAP_TIMEOUT,
-            )
-            .await;
-
-        let init_response = match init_result {
-            Ok(resp) => resp,
-            Err(error) => {
-                router_task.abort();
-                rpc.close().await;
-                if let Some(process) = connected.process {
-                    process.terminate(DEFAULT_TERMINATE_GRACE).await;
-                }
-                return Err(error);
-            }
-        };
-
-        let _ = rpc.notify("initialized", Value::Null).await;
-        let agent_version = init_response
-            .get("userAgent")
-            .and_then(Value::as_str)
-            .and_then(parse_version_from_user_agent);
-
-        let account_resp = rpc
-            .request(
-                "account/read",
-                json!({ "refreshToken": false }),
-                CODEX_BOOTSTRAP_TIMEOUT,
-            )
-            .await;
-
-        let (requires_auth, account) = match account_resp {
-            Ok(resp) => {
-                let needs_auth = resp.get("requiresOpenaiAuth").and_then(Value::as_bool)
-                    == Some(true)
-                    && resp.get("account").is_none_or(Value::is_null);
-                (needs_auth, Some(resp))
-            }
-            Err(error) if is_codex_auth_error(&error.user_message()) => (true, None),
-            Err(_) => (false, None),
-        };
-
-        if requires_auth {
-            router_task.abort();
-            rpc.close().await;
-
-            if let Some(process) = connected.process {
-                process.terminate(DEFAULT_TERMINATE_GRACE).await;
-            }
-
-            return Ok(CodexCatalog {
-                agent_version,
-                models: Vec::new(),
-                requires_auth: true,
-                account,
-            });
-        }
-
-        let models = match rpc
-            .request("model/list", json!({}), DEFAULT_JSON_RPC_TIMEOUT)
-            .await
-        {
-            Ok(resp) => parse_codex_models(&resp),
-            Err(_) => Vec::new(),
-        };
-
-        let catalog = CodexCatalog {
-            agent_version,
-            models,
-            requires_auth: false,
-            account,
-        };
-
-        let commit_outcome = {
-            let mut guard = self.inner.lock();
-
-            if guard.lifecycle.is_disposed() {
-                Err((Some(rpc), connected.process, Some(router_task)))
-            } else {
-                let prev_rpc = guard.rpc.replace(rpc);
-                let prev_proc = guard.process.take();
-                let prev_router = guard.router_task.replace(router_task);
-                guard.process = connected.process;
-                guard.catalog = Some(catalog.clone());
-                Ok((prev_rpc, prev_proc, prev_router))
-            }
-        };
-
-        let (disposed, (old_rpc, old_process, old_router)) = match commit_outcome {
-            Ok(old) => (false, old),
-            Err(new_resources) => (true, new_resources),
-        };
-
-        if let Some(handle) = old_router {
-            handle.abort();
-        }
-        if let Some(prev) = old_rpc {
-            prev.close().await;
-        }
-        if let Some(prev_proc) = old_process {
-            prev_proc.terminate(DEFAULT_TERMINATE_GRACE).await;
-        }
-        if disposed {
-            return Err(ChatError::not_ready(
-                "Codex shared server has been shut down",
-            ));
-        }
-
-        Ok(catalog)
+        Ok(self.host.ensure_ready().await?.catalog)
     }
 
     pub async fn request(
@@ -577,15 +766,10 @@ impl CodexSharedServer {
         method: &str,
         params: Value,
     ) -> Result<Value, ChatError> {
-        self.ensure_ready().await?;
-
-        let rpc = self
-            .inner
-            .lock()
+        let ready = self.host.ensure_ready().await?;
+        let rpc = ready
             .rpc
-            .clone()
             .ok_or_else(|| ChatError::not_ready("Codex app-server is not running"))?;
-
         rpc.request(method, params, DEFAULT_JSON_RPC_TIMEOUT).await
     }
 
@@ -594,15 +778,10 @@ impl CodexSharedServer {
         method: &str,
         params: Value,
     ) -> Result<PendingJsonRpcCall, ChatError> {
-        self.ensure_ready().await?;
-
-        let rpc = self
-            .inner
-            .lock()
+        let ready = self.host.ensure_ready().await?;
+        let rpc = ready
             .rpc
-            .clone()
             .ok_or_else(|| ChatError::not_ready("Codex app-server is not running"))?;
-
         rpc.enqueue_request(method, params, DEFAULT_JSON_RPC_TIMEOUT)
     }
 
@@ -612,13 +791,13 @@ impl CodexSharedServer {
         &self,
         timeout_duration: Duration,
     ) -> Result<Option<(Option<Value>, Option<Value>)>, ChatError> {
-        let (rpc, cached_account) = {
-            let guard = self.inner.lock();
-            let Some(rpc) = guard.rpc.clone().filter(|client| !client.is_closed()) else {
-                return Ok(None);
-            };
-            let account = guard.catalog.as_ref().and_then(|c| c.account.clone());
-            (rpc, account)
+        let (rpc, cached_account) = self.host.read_snapshot(|snap| {
+            let rpc = snap.rpc.clone().filter(|client| !client.is_closed());
+            (rpc, snap.account.clone())
+        });
+
+        let Some(rpc) = rpc else {
+            return Ok(None);
         };
 
         let account = match cached_account {
@@ -645,69 +824,7 @@ impl CodexSharedServer {
     }
 
     pub async fn shutdown(&self) {
-        let (rpc, process, idle_task, router_task) = {
-            let mut guard = self.inner.lock();
-            guard.catalog = None;
-            guard.thread_routes.clear();
-            guard.child_to_parent.clear();
-
-            let idle_task =
-                guard
-                    .lifecycle
-                    .dispose_and_notify(|| CodexServerMessage::ServerClosed {
-                        reason: "Codex shared server shut down".to_string(),
-                    });
-
-            (
-                guard.rpc.take(),
-                guard.process.take(),
-                idle_task,
-                guard.router_task.take(),
-            )
-        };
-
-        if let Some(handle) = idle_task {
-            handle.abort();
-        }
-        if let Some(handle) = router_task {
-            handle.abort();
-        }
-        if let Some(client) = rpc {
-            client.close().await;
-        }
-        if let Some(proc_handle) = process {
-            proc_handle.terminate(DEFAULT_TERMINATE_GRACE).await;
-        }
-    }
-
-    async fn teardown_if_still_idle(&self, expected_gen: u64) {
-        let (rpc, process, router_task) = {
-            let mut guard = self.inner.lock();
-
-            if !guard.lifecycle.begin_idle_teardown(expected_gen) {
-                return;
-            }
-
-            guard.catalog = None;
-            guard.thread_routes.clear();
-            guard.child_to_parent.clear();
-
-            (
-                guard.rpc.take(),
-                guard.process.take(),
-                guard.router_task.take(),
-            )
-        };
-
-        if let Some(handle) = router_task {
-            handle.abort();
-        }
-        if let Some(client) = rpc {
-            client.close().await;
-        }
-        if let Some(proc_handle) = process {
-            proc_handle.terminate(DEFAULT_TERMINATE_GRACE).await;
-        }
+        self.host.shutdown().await;
     }
 }
 
@@ -912,163 +1029,6 @@ fn codex_account_skips_rate_limits(account: Option<&Value>) -> bool {
         && resp.get("requiresOpenaiAuth").and_then(Value::as_bool) == Some(true)
 }
 
-fn resolve_subscriber_for_thread(guard: &SharedServerInner, thread_id: &str) -> Option<u64> {
-    let mut current = thread_id;
-
-    for _ in 0..16 {
-        if let Some(&sub_id) = guard.thread_routes.get(current) {
-            return Some(sub_id);
-        }
-        let Some(parent) = guard.child_to_parent.get(current) else {
-            break;
-        };
-
-        current = parent.as_str();
-    }
-
-    None
-}
-
-fn prune_orphan_child_routes(guard: &mut SharedServerInner) {
-    let valid_children: Vec<String> = guard
-        .child_to_parent
-        .keys()
-        .filter(|child| resolve_subscriber_for_thread(guard, child).is_some())
-        .cloned()
-        .collect();
-
-    guard
-        .child_to_parent
-        .retain(|child, _| valid_children.iter().any(|keep| keep == child));
-}
-
-fn spawn_event_router(
-    inner: Arc<Mutex<SharedServerInner>>,
-    mut rpc_events: mpsc::UnboundedReceiver<JsonRpcEvent>,
-) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        while let Some(event) = rpc_events.recv().await {
-            match event {
-                JsonRpcEvent::Notification { method, params } => {
-                    let thread_id = extract_codex_thread_id(&params);
-
-                    if let Some(tid) = thread_id.as_deref() {
-                        let target = {
-                            let mut guard = inner.lock();
-
-                            if method == "thread/started"
-                                && resolve_subscriber_for_thread(&guard, tid).is_none()
-                                && let Some(parent_id) = extract_codex_parent_thread_id(&params)
-                                && parent_id != tid
-                                && resolve_subscriber_for_thread(&guard, &parent_id).is_some()
-                            {
-                                guard.child_to_parent.insert(tid.to_string(), parent_id);
-                            }
-
-                            resolve_subscriber_for_thread(&guard, tid)
-                                .and_then(|sub_id| guard.lifecycle.sender(sub_id))
-                        };
-
-                        if let Some(tx) = target {
-                            let _ = tx.send(CodexServerMessage::Notification {
-                                method,
-                                params,
-                                thread_id,
-                            });
-                        }
-                    } else if method == "account/rateLimits/updated" {
-                        if let Some(tx) =
-                            inner.lock().lifecycle.senders_snapshot().into_iter().next()
-                        {
-                            let _ = tx.send(CodexServerMessage::Notification {
-                                method,
-                                params,
-                                thread_id: None,
-                            });
-                        }
-                    } else if method == "error" {
-                        let targets = inner.lock().lifecycle.senders_snapshot();
-
-                        for tx in targets {
-                            let _ = tx.send(CodexServerMessage::Notification {
-                                method: method.clone(),
-                                params: params.clone(),
-                                thread_id: None,
-                            });
-                        }
-                    }
-                }
-                JsonRpcEvent::ServerRequest {
-                    id,
-                    method,
-                    params,
-                    responder,
-                } => {
-                    let thread_id = extract_codex_thread_id(&params);
-
-                    let target = {
-                        let mut guard = inner.lock();
-                        let direct = thread_id
-                            .as_deref()
-                            .and_then(|tid| resolve_subscriber_for_thread(&guard, tid));
-
-                        let resolved = direct.or_else(|| {
-                            let parent_id = extract_codex_parent_thread_id(&params)?;
-                            let owner = resolve_subscriber_for_thread(&guard, &parent_id)?;
-
-                            if let Some(tid) = thread_id.as_deref()
-                                && tid != parent_id
-                            {
-                                guard.child_to_parent.insert(tid.to_string(), parent_id);
-                            }
-
-                            Some(owner)
-                        });
-
-                        resolved.and_then(|sub_id| guard.lifecycle.sender(sub_id))
-                    };
-
-                    if let Some(tx) = target {
-                        let _ = tx.send(CodexServerMessage::ServerRequest {
-                            id,
-                            method,
-                            params,
-                            thread_id,
-                            responder,
-                        });
-                    } else {
-                        let _ = responder
-                            .respond_error(-32001, "Target Codex thread is not subscribed");
-                    }
-                }
-                JsonRpcEvent::Closed { reason } => {
-                    let (targets, old_process) = {
-                        let mut guard = inner.lock();
-                        guard.rpc = None;
-                        guard.catalog = None;
-                        guard.thread_routes.clear();
-                        guard.child_to_parent.clear();
-                        let subscribers = guard.lifecycle.senders_snapshot();
-                        (subscribers, guard.process.take())
-                    };
-
-                    if let Some(proc_handle) = old_process {
-                        proc_handle.terminate(DEFAULT_TERMINATE_GRACE).await;
-                    }
-
-                    for tx in targets {
-                        let _ = tx.send(CodexServerMessage::ServerClosed {
-                            reason: reason.clone(),
-                        });
-                    }
-
-                    break;
-                }
-            }
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1104,61 +1064,56 @@ mod tests {
             ]
         );
 
-        // 3. Endpoint-only (keyless local proxy) -> omits env_key so auth stays None.
-        let mut endpoint_only = BTreeMap::new();
-        endpoint_only.insert(
+        // 3. Only OPENAI_BASE_URL overridden (e.g. Ollama) -> no env_key injected.
+        let mut base_only = BTreeMap::new();
+        base_only.insert(
             "OPENAI_BASE_URL".to_string(),
             "http://127.0.0.1:11434/v1".to_string(),
         );
-        let keyless_args =
-            build_codex_env_config_override_args(&endpoint_only, &endpoint_only, &[]);
+        let ollama_args = build_codex_env_config_override_args(&base_only, &base_only, &[]);
 
-        assert!(
-            keyless_args
-                .iter()
-                .any(|a| a.contains("base_url=\"http://127.0.0.1:11434/v1\""))
-        );
-        assert!(!keyless_args.iter().any(|a| a.contains(".env_key=")));
-
-        // 4. CODEX_API_KEY without OPENAI_BASE_URL -> defaults to official OpenAI base_url + env_key="CODEX_API_KEY".
-        let mut codex_key_only = BTreeMap::new();
-        codex_key_only.insert("CODEX_API_KEY".to_string(), "sk-codex".to_string());
-        let codex_key_args =
-            build_codex_env_config_override_args(&codex_key_only, &codex_key_only, &[]);
-
-        assert!(
-            codex_key_args
-                .iter()
-                .any(|a| a.contains("base_url=\"https://api.openai.com/v1\""))
-        );
-        assert!(
-            codex_key_args
-                .iter()
-                .any(|a| a.contains("env_key=\"CODEX_API_KEY\""))
+        assert_eq!(
+            ollama_args,
+            vec![
+                "-c",
+                "model_provider=\"niumadev_env\"",
+                "-c",
+                "model_providers.niumadev_env.name=\"niumadev_env\"",
+                "-c",
+                "model_providers.niumadev_env.base_url=\"http://127.0.0.1:11434/v1\"",
+            ]
         );
 
-        // 5. Explicit model_provider in extra_args -> skipped so user's TOML provider wins.
-        assert!(
-            build_codex_env_config_override_args(
-                &overrides,
-                &overrides,
-                &["-c".to_string(), "model_provider=magnitude".to_string()]
-            )
-            .is_empty()
+        // 4. Only CODEX_API_KEY overridden -> falls back to default OpenAI base_url + CODEX_API_KEY.
+        let mut key_only = BTreeMap::new();
+        key_only.insert("CODEX_API_KEY".to_string(), "sk-codex-only".to_string());
+        let key_only_args = build_codex_env_config_override_args(&key_only, &key_only, &[]);
+
+        assert_eq!(
+            key_only_args,
+            vec![
+                "-c",
+                "model_provider=\"niumadev_env\"",
+                "-c",
+                "model_providers.niumadev_env.name=\"niumadev_env\"",
+                "-c",
+                "model_providers.niumadev_env.base_url=\"https://api.openai.com/v1\"",
+                "-c",
+                "model_providers.niumadev_env.env_key=\"CODEX_API_KEY\"",
+            ]
         );
-        assert!(
-            build_codex_env_config_override_args(
-                &overrides,
-                &overrides,
-                &["--config=model_provider=\"custom\"".to_string()]
-            )
-            .is_empty()
-        );
+
+        // 5. Explicit user extra_args configuring model_provider wins and suppresses injection.
+        let extra = vec!["-c".to_string(), "model_provider=\"my_custom\"".to_string()];
+        assert!(build_codex_env_config_override_args(&overrides, &overrides, &extra).is_empty());
+
+        let extra_eq = vec!["--config=model_provider=\"my_custom\"".to_string()];
+        assert!(build_codex_env_config_override_args(&overrides, &overrides, &extra_eq).is_empty());
     }
 
     #[tokio::test]
-    async fn codex_shared_server_shutdown_during_bootstrap_disposes_new_process() {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex, split};
+    async fn shutdown_during_bootstrap_disposes_new_process_without_leaking_router() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex};
         use tokio::sync::Notify;
 
         struct BlockingCodexConnector {
@@ -1175,58 +1130,38 @@ mod tests {
                 let release = Arc::clone(&self.release);
 
                 Box::pin(async move {
-                    let (client_io, server_io) = duplex(64 * 1024);
-                    let (client_read, client_write) = split(client_io);
-                    let (server_read, mut server_write) = split(server_io);
+                    entered.notify_one();
+                    release.notified().await;
+                    let (client_write, server_read) = duplex(16 * 1024);
+                    let (server_write, client_read) = duplex(16 * 1024);
 
-                    // Spawn fake Codex server replying to initialize, account/read, model/list.
                     tokio::spawn(async move {
-                        let mut lines = BufReader::new(server_read).lines();
+                        let mut reader = BufReader::new(server_read);
+                        let mut writer = server_write;
+                        let mut line = String::new();
 
-                        while let Ok(Some(line)) = lines.next_line().await {
-                            let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                        while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                            let req: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                            line.clear();
+
+                            let Some(id) = req.get("id").cloned() else {
                                 continue;
                             };
-                            let Some(id) = msg.get("id").cloned() else {
-                                continue;
-                            };
 
-                            let method = msg
-                                .get("method")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default();
+                            let method = req.get("method").and_then(Value::as_str).unwrap_or("");
 
                             let result = match method {
-                                "initialize" => json!({ "userAgent": "codex/1.0.0" }),
-                                "account/read" => json!({
-                                    "requiresOpenaiAuth": false,
-                                    "account": { "id": "acct-1" }
-                                }),
+                                "initialize" => json!({ "userAgent": "codex/0.1.0" }),
+                                "account/read" => json!({ "account": { "type": "chatgpt" } }),
                                 "model/list" => json!({ "data": [] }),
                                 _ => json!({}),
                             };
 
-                            let reply = json!({
-                                "jsonrpc": "2.0",
-                                "id": id,
-                                "result": result,
-                            })
-                            .to_string();
-
-                            if server_write
-                                .write_all(format!("{reply}\n").as_bytes())
-                                .await
-                                .is_err()
-                            {
-                                break;
-                            }
-
-                            let _ = server_write.flush().await;
+                            let resp = json!({ "jsonrpc": "2.0", "id": id, "result": result });
+                            let _ = writer.write_all(format!("{resp}\n").as_bytes()).await;
+                            let _ = writer.flush().await;
                         }
                     });
-
-                    entered.notify_one();
-                    release.notified().await;
 
                     let (transport, incoming_rx) = StdioLineTransport::start(
                         client_read,
@@ -1274,10 +1209,8 @@ mod tests {
             outcome.is_err(),
             "ensure_ready must fail if server was shut down during bootstrap"
         );
-        let guard = server.inner.lock();
-        assert!(guard.lifecycle.is_disposed());
-        assert!(guard.rpc.is_none());
-        assert!(guard.catalog.is_none());
-        assert!(guard.router_task.is_none());
+        assert!(server.is_disposed());
+        assert!(!server.is_running());
+        assert!(server.cached_account().is_none());
     }
 }
