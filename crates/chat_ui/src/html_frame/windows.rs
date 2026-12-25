@@ -18,7 +18,7 @@ use gpui::{
     App, BackgroundExecutor, Bounds, DevicePixels, Hsla, NativeView, Rgba, SharedString, Window,
     WindowsNativeViewBridge, WindowsNativeViewHost,
 };
-use nmd_protocol::chat::{
+use nmd_html_render::{
     HTML_RENDER_RESPONSE_HEADERS, HTML_RENDER_SCHEME, is_allowed_html_frame_navigation,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};

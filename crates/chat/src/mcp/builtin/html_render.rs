@@ -7,10 +7,12 @@ use std::sync::Arc;
 use std::{env, fs};
 
 use nmd_base::path::{is_network_or_device_path, strip_ascii_prefix};
+use nmd_html_render::{
+    HTML_RENDER_TOOL_DESCRIPTION, find_viewport_height_unit, inject_html_render_bootstrap,
+};
 use nmd_protocol::chat::{
     HTML_RENDER_DEFAULT_HEIGHT, HTML_RENDER_MAX_HEIGHT, HTML_RENDER_MAX_TITLE_LENGTH,
-    HTML_RENDER_MIN_HEIGHT, HTML_RENDER_TOOL_DESCRIPTION, HtmlRenderRef, clamp_html_render_height,
-    find_viewport_height_unit, inject_html_render_bootstrap,
+    HTML_RENDER_MIN_HEIGHT, HtmlRenderRef, clamp_html_render_height,
 };
 use nmd_storage::html_render_store::HtmlRenderStore;
 use rmcp::model::{JsonObject, Tool, ToolAnnotations};

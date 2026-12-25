@@ -4850,6 +4850,7 @@ dependencies = [
  "nmd_base",
  "nmd_chat",
  "nmd_chat_core",
+ "nmd_html_render",
  "nmd_platform",
  "nmd_protocol",
  "nmd_storage",
@@ -4896,6 +4897,7 @@ dependencies = [
  "merman",
  "nmd_base",
  "nmd_chat_core",
+ "nmd_html_render",
  "nmd_i18n",
  "nmd_protocol",
  "nmd_ui",
@@ -4921,6 +4923,16 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "resvg",
+]
+
+[[package]]
+name = "nmd_html_render"
+version = "0.1.0"
+dependencies = [
+ "nmd_base",
+ "nmd_protocol",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

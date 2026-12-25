@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use futures::channel::mpsc;
 use gpui::{App, BackgroundExecutor, Hsla, NativeView, SharedString, Window};
 use nmd_base::id::HtmlRenderId;
-use nmd_protocol::chat::{
+use nmd_html_render::{
     HTML_RENDER_RESPONSE_HEADERS, HTML_RENDER_SCHEME, is_allowed_html_frame_navigation,
 };
 use objc2::rc::{Allocated, Retained};

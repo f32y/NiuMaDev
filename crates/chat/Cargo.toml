@@ -34,6 +34,7 @@ hyper.workspace = true
 hyper-util.workspace = true
 nmd_base.workspace = true
 nmd_chat_core.workspace = true
+nmd_html_render.workspace = true
 nmd_platform.workspace = true
 nmd_protocol.workspace = true
 nmd_storage.workspace = true

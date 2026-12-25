@@ -24,12 +24,14 @@ use gpui::{
 };
 use nmd_base::id::{ChatId, HtmlRenderId};
 use nmd_base::time::now_ms;
-use nmd_protocol::chat::{
-    HTML_RENDER_DEFAULT_HEIGHT, HTML_RENDER_MAX_HEIGHT, HtmlBridgeImageItem, HtmlBridgeMessage,
-    HtmlRenderAppearance, HtmlRenderHeightDecision, HtmlRenderHeightGovernor, HtmlRenderRef,
-    HtmlRenderTheme, clamp_html_render_height, html_render_theme_fragment,
+use nmd_html_render::{
+    HtmlBridgeImageItem, HtmlBridgeMessage, HtmlRenderAppearance, HtmlRenderHeightDecision,
+    HtmlRenderHeightGovernor, HtmlRenderTheme, html_render_theme_fragment,
     html_render_theme_update_script, html_render_url, inject_html_render_bootstrap,
     parse_html_bridge_message,
+};
+use nmd_protocol::chat::{
+    HTML_RENDER_DEFAULT_HEIGHT, HTML_RENDER_MAX_HEIGHT, HtmlRenderRef, clamp_html_render_height,
 };
 use nmd_ui::{ActiveTheme, Theme};
 use rustc_hash::FxHashMap;

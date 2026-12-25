@@ -23,6 +23,7 @@ katex-native.workspace = true
 merman.workspace = true
 nmd_base.workspace = true
 nmd_chat_core.workspace = true
+nmd_html_render.workspace = true
 nmd_i18n = { workspace = true, features = ["gpui"] }
 nmd_protocol.workspace = true
 nmd_ui.workspace = true

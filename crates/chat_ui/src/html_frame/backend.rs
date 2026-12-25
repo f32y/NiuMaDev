@@ -12,7 +12,7 @@ use std::sync::Arc;
 use futures::channel::{mpsc, oneshot};
 use gpui::{App, BackgroundExecutor, Hsla, NativeView, SharedString, Window};
 use nmd_base::id::HtmlRenderId;
-use nmd_protocol::chat::parse_html_render_request_url;
+use nmd_html_render::parse_html_render_request_url;
 use rustc_hash::FxHashMap;
 
 /// UI-thread content-addressed registry of prepared HTML documents served by custom URL scheme
