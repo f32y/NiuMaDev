@@ -48,8 +48,6 @@ mod update_card;
 mod workspace_view;
 
 #[cfg(test)]
-mod terminal_tests;
-#[cfg(test)]
 mod test_support;
 #[cfg(test)]
 mod tests;

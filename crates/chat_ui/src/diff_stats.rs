@@ -280,9 +280,11 @@ fn compute_tool_diff_uncached(diff: &ToolDiff, content_hash: u64) -> FileDiffSum
 
 #[cfg(test)]
 mod tests {
-    use nmd_protocol::chat::{PrecomputedToolDiff, ToolDiffHunk};
+    use nmd_protocol::chat::{PrecomputedToolDiff, ToolCallStatus, ToolCallType, ToolDiffHunk};
 
     use super::*;
+    use crate::grouper::tests::{assistant_item, tool_item, user_item};
+    use crate::grouper::{PreparedRow, TranscriptGrouper, WorkStep};
 
     #[test]
     fn precomputed_diff_materializes_exact_lines_and_caches_in_o1() {
@@ -365,5 +367,120 @@ mod tests {
                 Some(SharedString::from("crates/chat_ui/src")),
             )
         );
+    }
+
+    #[test]
+    fn imara_diff_computes_hunks_separators_shared_cache_and_bounds() {
+        clear_diff_cache();
+        let mut old_lines = Vec::new();
+        let mut new_lines = Vec::new();
+
+        for idx in 1..=40 {
+            old_lines.push(format!("line {idx}"));
+            new_lines.push(format!("line {idx}"));
+        }
+
+        new_lines[2] = "line 3 edited".to_string();
+        new_lines[35] = "line 36 edited".to_string();
+        new_lines.push("line 41 added".to_string());
+
+        let diff = ToolDiff {
+            path: "src/engine.rs".to_string(),
+            old_text: Some(old_lines.join("\n")),
+            new_text: new_lines.join("\n"),
+            change_type: Some(ToolDiffChangeType::Edited),
+            truncated: None,
+            precomputed: None,
+        };
+        let summary = compute_tool_diff_summary(&diff);
+
+        assert_eq!(summary.added, 3);
+        assert_eq!(summary.deleted, 2);
+        assert!(
+            summary.lines.iter().any(
+                |line| matches!(line.ty, DiffLineType::HunkSeparator { omitted } if omitted > 15)
+            ),
+            "distant hunks must emit a collapsed hunk separator with omitted count"
+        );
+
+        let patch = summary.to_unified_patch();
+        assert!(patch.starts_with("--- a/src/engine.rs\n+++ b/src/engine.rs\n"));
+        assert!(patch.contains("@@ "));
+        assert!(patch.contains("-line 3\n+line 3 edited\n"));
+        assert!(patch.contains("+line 41 added\n"));
+
+        // Grouping a turn with one edited ToolDiff computes WorkGroup and TurnDiffSummary through the
+        // shared cache, reusing the exact `Arc<Vec<DiffPreviewLine>>` without recomputing.
+        let before = diff_cache_stats();
+        let mut grouper = TranscriptGrouper::new();
+
+        let items = vec![
+            user_item("u1", 1, "Edit engine", 1_750_000_000_000),
+            tool_item(
+                "t1",
+                1,
+                ToolCallType::Edit,
+                ToolCallStatus::Completed,
+                "Edit src/engine.rs",
+                Some(vec![diff]),
+                1_750_000_001_000,
+            ),
+            assistant_item("a1", 1, "Updated engine.", false, 1_750_000_002_000),
+        ];
+        grouper.reconcile(&items, &[], false);
+
+        let after = diff_cache_stats();
+        assert!(
+            after.hits >= before.hits + 2,
+            "WorkGroup and TurnDiffSummary must hit the shared diff cache"
+        );
+
+        let work_lines = grouper
+            .rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::WorkGroup(wg) => wg
+                    .semantic_groups
+                    .iter()
+                    .flat_map(|sg| &sg.steps)
+                    .find_map(|step| match step {
+                        WorkStep::Edit { summary, .. } => Some(Arc::clone(&summary.lines)),
+                        _ => None,
+                    }),
+                _ => None,
+            })
+            .expect("WorkGroup edit step");
+
+        let footer_lines = grouper
+            .rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::TurnFooter(footer) => footer
+                    .diff_files
+                    .first()
+                    .map(|file| Arc::clone(&file.lines)),
+                _ => None,
+            })
+            .expect("TurnFooter diff file");
+
+        assert!(
+            Arc::ptr_eq(&work_lines, &footer_lines),
+            "WorkGroup and TurnDiffSummary must share the cached Arc line buffer"
+        );
+
+        // Push past DIFF_CACHE_CAPACITY and verify the LRU bound holds strictly.
+        for idx in 0..(DIFF_CACHE_CAPACITY + 24) {
+            let unique = ToolDiff {
+                path: format!("src/file_{idx}.rs"),
+                old_text: Some(format!("old {idx}")),
+                new_text: format!("new {idx}"),
+                change_type: Some(ToolDiffChangeType::Edited),
+                truncated: None,
+                precomputed: None,
+            };
+            let _ = compute_tool_diff_summary(&unique);
+        }
+
+        assert_eq!(diff_cache_stats().len, DIFF_CACHE_CAPACITY);
     }
 }

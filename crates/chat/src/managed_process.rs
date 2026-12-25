@@ -850,6 +850,11 @@ mod tests {
             "synchronous fallback terminate must kill the child process"
         );
     }
+}
+
+#[cfg(test)]
+mod ring_buffer_tests {
+    use super::StderrRingBuffer;
 
     #[test]
     fn stderr_ring_buffer_evicts_oldest_lines_at_capacity() {

@@ -15,9 +15,12 @@ use nmd_terminal::{MockPty, MockPtyController, PtySize, SessionConfig, TerminalS
 use nmd_terminal_ui::{TerminalPane, TerminalPaneEvent, create_wake_hook};
 use tempfile::TempDir;
 
-use super::MainView;
-use super::settings_dialog::SettingsSection;
-use super::test_support::{click_debug, init_test_app as init_terminal_test_app, mount_main_view};
+use super::super::MainView;
+use super::super::settings_dialog::SettingsSection;
+use super::super::terminal_panes::ASK_AGENT_BLOCK_ACTION_ID;
+use super::super::test_support::{
+    click_debug, init_test_app as init_terminal_test_app, mount_main_view,
+};
 use crate::app_runtime::AppRuntime;
 use crate::app_state::{TerminalRuntimeState, WorkspaceTabRef};
 
@@ -643,7 +646,7 @@ async fn bidirectional_send_to_terminal_and_ask_agent_integration(cx: &mut TestA
     // Terminal -> Agent: custom block action appends formatted Markdown to bound chat composer.
     pane.update(visual_cx, |_pane, cx| {
         cx.emit(TerminalPaneEvent::CustomBlockAction {
-            action_id: super::terminal_panes::ASK_AGENT_BLOCK_ACTION_ID.into(),
+            action_id: ASK_AGENT_BLOCK_ACTION_ID.into(),
             command: Some("git status".to_string()),
             cwd: Some("file:///C:/repo".to_string()),
             exit_code: Some(1),
@@ -680,7 +683,7 @@ async fn bidirectional_send_to_terminal_and_ask_agent_integration(cx: &mut TestA
 
     pane.update(visual_cx, |_pane, cx| {
         cx.emit(TerminalPaneEvent::CustomBlockAction {
-            action_id: super::terminal_panes::ASK_AGENT_BLOCK_ACTION_ID.into(),
+            action_id: ASK_AGENT_BLOCK_ACTION_ID.into(),
             command: Some("echo hi".to_string()),
             cwd: None,
             exit_code: Some(0),
