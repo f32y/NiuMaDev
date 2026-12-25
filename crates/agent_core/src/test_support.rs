@@ -1,6 +1,7 @@
 //! Shared test-only `AgentClient` defaults and closure-based `AgentClientFactory` helpers.
 
 use std::collections::VecDeque;
+use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -340,6 +341,8 @@ type StopBgTaskHandlerFn =
 type LoadSubagentHistoryFn =
     Arc<dyn Fn(SubagentId) -> Result<Option<LoadedSubagentHistory>, ChatError> + Send + Sync>;
 
+type InitializeHandlerFn = Arc<dyn Fn() -> Result<InitializeOutcome, ChatError> + Send + Sync>;
+
 type OpenSessionHandlerFn =
     Arc<dyn Fn(OpenSessionRequest) -> Result<ChatSessionStart, ChatError> + Send + Sync>;
 
@@ -401,6 +404,19 @@ pub enum TurnScript {
     Custom(CustomTurnFn),
 }
 
+impl TurnScript {
+    pub fn custom<F, Fut>(f: F) -> Self
+    where
+        F: Fn(PromptSubmission, mpsc::UnboundedSender<ClientEvent>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<PromptOutcome, ChatError>> + Send + 'static,
+    {
+        Self::Custom(Arc::new(move |sub, tx| {
+            let fut = f(sub, tx.clone());
+            Box::pin(fut)
+        }))
+    }
+}
+
 struct ScriptedAgentState {
     capabilities: ClientCapabilities,
     external_chat_id: ExternalChatId,
@@ -409,6 +425,7 @@ struct ScriptedAgentState {
     listed_chats: Vec<ListedExternalChat>,
     turn_queue: Mutex<VecDeque<TurnScript>>,
     default_turn: Option<DefaultTurnFn>,
+    initialize_handler: Option<InitializeHandlerFn>,
     steer_handler: Option<SteerHandlerFn>,
     config_handler: Option<ConfigOptionHandlerFn>,
     rewind_handler: Option<RewindHandlerFn>,
@@ -420,6 +437,7 @@ struct ScriptedAgentState {
     latch_tx: mpsc::UnboundedSender<TurnLatch>,
     latch_rx: AsyncMutex<mpsc::UnboundedReceiver<TurnLatch>>,
     active_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    spawn_count: AtomicUsize,
     cancel_count: AtomicUsize,
     close_count: AtomicUsize,
     open_sessions: Mutex<Vec<OpenSessionRequest>>,
@@ -484,6 +502,10 @@ impl ScriptedAgentHandle {
         self.state.cancel_count.load(Ordering::Acquire)
     }
 
+    pub fn spawn_count(&self) -> usize {
+        self.state.spawn_count.load(Ordering::Acquire)
+    }
+
     pub fn close_count(&self) -> usize {
         self.state.close_count.load(Ordering::Acquire)
     }
@@ -510,6 +532,7 @@ pub struct ScriptedAgentClientBuilder {
     listed_chats: Vec<ListedExternalChat>,
     turns: VecDeque<TurnScript>,
     default_turn: Option<DefaultTurnFn>,
+    initialize_handler: Option<InitializeHandlerFn>,
     steer_handler: Option<SteerHandlerFn>,
     config_handler: Option<ConfigOptionHandlerFn>,
     rewind_handler: Option<RewindHandlerFn>,
@@ -533,6 +556,7 @@ impl Default for ScriptedAgentClientBuilder {
             listed_chats: Vec::new(),
             turns: VecDeque::new(),
             default_turn: None,
+            initialize_handler: None,
             steer_handler: None,
             config_handler: None,
             rewind_handler: None,
@@ -641,6 +665,14 @@ impl ScriptedAgentClientBuilder {
         self
     }
 
+    pub fn on_initialize<F>(mut self, f: F) -> Self
+    where
+        F: Fn() -> Result<InitializeOutcome, ChatError> + Send + Sync + 'static,
+    {
+        self.initialize_handler = Some(Arc::new(f));
+        self
+    }
+
     pub fn on_open_session<F>(mut self, f: F) -> Self
     where
         F: Fn(OpenSessionRequest) -> Result<ChatSessionStart, ChatError> + Send + Sync + 'static,
@@ -660,6 +692,7 @@ impl ScriptedAgentClientBuilder {
             listed_chats: self.listed_chats,
             turn_queue: Mutex::new(self.turns),
             default_turn: self.default_turn,
+            initialize_handler: self.initialize_handler,
             steer_handler: self.steer_handler,
             config_handler: self.config_handler,
             rewind_handler: self.rewind_handler,
@@ -671,6 +704,7 @@ impl ScriptedAgentClientBuilder {
             latch_tx,
             latch_rx: AsyncMutex::new(latch_rx),
             active_cancel: Mutex::new(None),
+            spawn_count: AtomicUsize::new(0),
             cancel_count: AtomicUsize::new(0),
             close_count: AtomicUsize::new(0),
             open_sessions: Mutex::new(Vec::new()),
@@ -713,11 +747,13 @@ impl ScriptedAgentClientBuilder {
         };
 
         let spawner = move || {
+            state.spawn_count.fetch_add(1, Ordering::AcqRel);
             let (tx, rx) = mpsc::unbounded_channel();
             *state.event_tx.lock() = Some(tx);
             let client = ScriptedAgentClient {
                 state: Arc::clone(&state),
             };
+
             (Arc::new(client) as SharedAgentClient, rx)
         };
 
@@ -781,6 +817,11 @@ impl ScriptedAgentClient {
 
 impl TestAgentClient for ScriptedAgentClient {
     fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, ChatError>> {
+        if let Some(handler) = &self.state.initialize_handler {
+            let result = handler();
+            return Box::pin(async move { result });
+        }
+
         let capabilities = self.state.capabilities.clone();
 
         Box::pin(async move {

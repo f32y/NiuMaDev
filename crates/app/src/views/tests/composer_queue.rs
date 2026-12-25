@@ -10,10 +10,13 @@ use nmd_chat::agent_client::{
     PromptStopReason, PromptSubmission,
 };
 use nmd_chat::error::ChatError;
-use nmd_chat::test_support::{TestAgentClient, simple_client_factory};
+use nmd_chat::test_support::{
+    ScriptedAgentClient, ScriptedAgentFactoryExt, TestAgentClient, TurnScript,
+    simple_client_factory,
+};
 use nmd_protocol::chat::{
-    ChatConfigOption, ChatPhase, ChatSnapshot, ConfigSelectOption, QueuedPromptItem, ViewCursor,
-    ViewSlots,
+    ChatConfigOption, ChatPhase, ChatSnapshot, ConfigSelectOption, QueuePauseReason,
+    QueuedPromptItem, SteeringMode, TranscriptItem, TurnOutcome, ViewCursor, ViewSlots,
 };
 use nmd_protocol::provider::{
     DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderType,
@@ -27,8 +30,8 @@ use tempfile::TempDir;
 use tokio::sync::{mpsc, oneshot};
 
 use super::super::test_support::{
-    click_debug, click_debug_no_park, init_test_app, mount_main_view, mount_main_view_raw,
-    wait_for_runtime, wait_until,
+    AppTestHarness, click_debug, click_debug_no_park, init_test_app, mount_main_view,
+    mount_main_view_raw, wait_for_runtime, wait_until,
 };
 use crate::app_runtime::{AppRuntime, now_ms};
 use crate::views::composer_view::{ComposerEvent, ComposerSessionState, is_queued_item_expandable};
@@ -498,191 +501,71 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
 async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
     cx: &mut TestAppContext,
 ) {
-    use nmd_protocol::chat::{QueuePauseReason, SteeringMode, TranscriptItem, TurnOutcome};
-    use tokio::sync::mpsc::UnboundedSender;
-    use tokio::sync::oneshot;
+    let (factory, handle) = ScriptedAgentClient::builder()
+        .capabilities(ClientCapabilities {
+            supports_images: true,
+            steering_mode: Some(SteeringMode::CancelRestart),
+            ..ClientCapabilities::default()
+        })
+        .on_next_turn(TurnScript::HoldUntilLatch {
+            on_start: vec![ClientEvent::AssistantTextDelta {
+                delta: "holding...".to_string(),
+            }],
+        })
+        .default_turn(|sub| TurnScript::Reply(format!("done:{}", sub.text)))
+        .build_factory();
 
-    struct BlockingQueueClient {
-        events_tx: UnboundedSender<ClientEvent>,
-        cancel_signal: Arc<Mutex<Option<oneshot::Sender<()>>>>,
-        sent_prompts: Arc<Mutex<Vec<String>>>,
-    }
-
-    impl TestAgentClient for BlockingQueueClient {
-        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, ChatError>> {
-            Box::pin(async {
-                Ok(InitializeOutcome {
-                    agent_name: Some("BlockingQueue".to_string()),
-                    agent_version: Some("1.0".to_string()),
-                    capabilities: ClientCapabilities {
-                        supports_images: true,
-                        steering_mode: Some(SteeringMode::CancelRestart),
-                        ..ClientCapabilities::default()
-                    },
-                })
-            })
-        }
-
-        fn send_prompt(
-            &self,
-            _external_chat_id: ExternalChatId,
-            submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-            let tx = self.events_tx.clone();
-            let cancel_signal = Arc::clone(&self.cancel_signal);
-            let sent_prompts = Arc::clone(&self.sent_prompts);
-
-            Box::pin(async move {
-                sent_prompts.lock().push(submission.text.clone());
-
-                if submission.text == "hold_turn" {
-                    let (cancel_tx, cancel_rx) = oneshot::channel();
-                    *cancel_signal.lock() = Some(cancel_tx);
-                    let _ = tx.send(ClientEvent::AssistantTextDelta {
-                        delta: "holding...".to_string(),
-                    });
-                    let _ = cancel_rx.await;
-
-                    return Ok(PromptOutcome {
-                        stop_reason: PromptStopReason::Cancelled,
-                        usage: None,
-                    });
-                }
-
-                let _ = tx.send(ClientEvent::AssistantTextDelta {
-                    delta: format!("done:{}", submission.text),
-                });
-
-                Ok(PromptOutcome {
-                    stop_reason: PromptStopReason::EndTurn,
-                    usage: None,
-                })
-            })
-        }
-
-        fn cancel_turn(
-            &self,
-            _external_chat_id: ExternalChatId,
-        ) -> BoxFuture<'_, Result<(), ChatError>> {
-            let cancel_signal = Arc::clone(&self.cancel_signal);
-
-            Box::pin(async move {
-                if let Some(tx) = cancel_signal.lock().take() {
-                    let _ = tx.send(());
-                }
-                Ok(())
-            })
-        }
-    }
-
-    init_test_app(cx);
-    let data_dir = TempDir::new().expect("data dir");
+    let mut h = AppTestHarness::with_factory(factory, cx);
+    h.wait_ready().await;
     let project_dir = TempDir::new().expect("project dir");
-    let sent_prompts = Arc::new(Mutex::new(Vec::new()));
-    let sent_prompts_for_factory = Arc::clone(&sent_prompts);
-
-    let factory = simple_client_factory(move |events_tx| BlockingQueueClient {
-        events_tx,
-        cancel_signal: Arc::new(Mutex::new(None)),
-        sent_prompts: Arc::clone(&sent_prompts_for_factory),
-    });
-    let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
-        .expect("in-memory bridge");
-    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-    wait_for_runtime(&bridge, visual_cx).await;
-    let store = view.read_with(visual_cx, |v, _| v.state().clone());
-
-    let workspace = store.update(visual_cx, |s, cx| {
-        s.add_workspace(
-            project_dir.path().to_string_lossy().to_string(),
-            Some("Queue UI WS".to_string()),
-            cx,
-        )
-        .expect("add workspace")
-    });
-
-    let provider_id = store.read_with(visual_cx, |s, _| {
+    let store = h.store();
+    let provider_id = store.read_with(h.visual_cx, |s, _| {
         s.default_provider().expect("default provider").id.clone()
     });
 
-    let chat = store.update(visual_cx, |s, cx| {
-        s.create_chat(
-            Some(workspace.id.clone()),
-            Some(provider_id),
-            Some("Queue UI Chat".to_string()),
-            cx,
-        )
-        .expect("create chat")
-    });
-
-    visual_cx.run_until_parked();
-    let composer = view.read_with(visual_cx, |v, cx| {
-        v.workspace_view().read(cx).composer_view().clone()
-    });
-
-    let chat_view = view.read_with(visual_cx, |v, cx| {
-        v.workspace_view()
-            .read(cx)
-            .active_chat_view()
-            .expect("active chat view")
-    });
-
-    // 1. Start a blocking turn so subsequent submissions enqueue.
-    composer.update_in(visual_cx, |composer, window, cx| {
-        composer.set_draft_text("hold_turn", window, cx);
-        composer.submit_current(window, cx);
-    });
-
-    for _ in 0..120 {
-        visual_cx.run_until_parked();
-
-        if chat_view.read_with(visual_cx, |pane, _| {
-            pane.slots().phase == ChatPhase::Prompting
-        }) {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
-
-    assert_eq!(
-        chat_view.read_with(visual_cx, |pane, _| pane.slots().phase),
-        ChatPhase::Prompting
+    let (_ws, _chat) = h.create_workspace_and_chat(
+        project_dir.path(),
+        Some("Queue UI WS"),
+        Some(provider_id),
+        Some("Queue UI Chat"),
     );
 
-    // 2. Queue 5 prompts sequentially so concurrent Tokio tasks cannot reorder enqueue order.
+    let composer = h.composer();
+    let chat_view = h.active_chat_view();
+
+    // 1. Start a blocking turn so subsequent submissions enqueue.
+    h.submit_prompt("hold_turn");
+
+    assert!(
+        wait_until(h.visual_cx, 120, 15, |vcx| {
+            chat_view.read_with(vcx, |pane, _| pane.slots().phase == ChatPhase::Prompting)
+        })
+        .await
+    );
+
+    // 2. Queue 5 prompts sequentially.
     for (idx, text) in ["q1", "q2", "q3", "q4", "q5"].into_iter().enumerate() {
         let expected_len = idx + 1;
-        composer.update_in(visual_cx, |composer, window, cx| {
-            composer.set_draft_text(text, window, cx);
-            composer.submit_current(window, cx);
-        });
+        h.submit_prompt(text);
 
-        for _ in 0..80 {
-            visual_cx.run_until_parked();
-
-            if chat_view.read_with(visual_cx, |pane, _| {
-                pane.slots().queued_prompts.as_ref().map(Vec::len) == Some(expected_len)
-            }) {
-                break;
-            }
-
-            visual_cx
-                .background_executor
-                .timer(Duration::from_millis(15))
-                .await;
-        }
+        assert!(
+            wait_until(h.visual_cx, 80, 15, |vcx| {
+                chat_view.read_with(vcx, |pane, _| {
+                    pane.slots().queued_prompts.as_ref().map(Vec::len) == Some(expected_len)
+                })
+            })
+            .await
+        );
     }
 
-    wait_until(visual_cx, 40, 15, |visual_cx| {
-        visual_cx.debug_bounds("queued-show-more").is_some()
-    })
-    .await;
+    assert!(
+        wait_until(h.visual_cx, 40, 15, |vcx| {
+            vcx.debug_bounds("queued-show-more").is_some()
+        })
+        .await
+    );
 
-    let queued_texts: Vec<String> = chat_view.read_with(visual_cx, |pane, _| {
+    let queued_texts: Vec<String> = chat_view.read_with(h.visual_cx, |pane, _| {
         pane.slots()
             .queued_prompts
             .as_deref()
@@ -692,212 +575,146 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
             .collect()
     });
     assert_eq!(queued_texts, vec!["q1", "q2", "q3", "q4", "q5"]);
+    assert!(h.bounds("queued-row:3").is_some());
+    assert!(h.bounds("queued-row:4").is_none());
 
-    assert!(visual_cx.debug_bounds("queued-row:3").is_some());
+    h.click("queued-show-more");
+    assert!(h.bounds("queued-row:4").is_some());
+
+    // 3. Manual Pause -> QueuePauseReason::Manual + Resume button.
+    click_debug_no_park(h.visual_cx, "queued-pause");
+
     assert!(
-        visual_cx.debug_bounds("queued-row:4").is_none(),
-        "5th queued row must stay collapsed until expanded"
-    );
-    click_debug(visual_cx, "queued-show-more");
-    assert!(
-        visual_cx.debug_bounds("queued-row:4").is_some(),
-        "5th queued row must appear after expanding"
-    );
-
-    // 3. Manual Pause -> verify QueuePauseReason::Manual and Resume button appears.
-    click_debug_no_park(visual_cx, "queued-pause");
-
-    for _ in 0..40 {
-        visual_cx.run_until_parked();
-
-        if visual_cx.debug_bounds("queued-resume").is_some()
-            && chat_view.read_with(visual_cx, |pane, _| {
-                pane.slots().queue_paused_reason == Some(QueuePauseReason::Manual)
-            })
-        {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
-
-    assert_eq!(
-        chat_view.read_with(visual_cx, |pane, _| pane.slots().queue_paused_reason),
-        Some(QueuePauseReason::Manual)
+        wait_until(h.visual_cx, 40, 15, |vcx| {
+            vcx.debug_bounds("queued-resume").is_some()
+                && chat_view.read_with(vcx, |pane, _| {
+                    pane.slots().queue_paused_reason == Some(QueuePauseReason::Manual)
+                })
+        })
+        .await
     );
 
     // 4. Move item #2 ("q2") up to index 0.
-    click_debug_no_park(visual_cx, "queued-up:1");
+    click_debug_no_park(h.visual_cx, "queued-up:1");
 
-    for _ in 0..40 {
-        visual_cx.run_until_parked();
-
-        let first_text = chat_view.read_with(visual_cx, |pane, _| {
-            pane.slots()
-                .queued_prompts
-                .as_ref()
-                .and_then(|q| q.first())
-                .map(|i| i.text.clone())
-        });
-
-        if first_text.as_deref() == Some("q2") {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
-
-    assert_eq!(
-        chat_view.read_with(visual_cx, |pane, _| {
-            pane.slots()
-                .queued_prompts
-                .as_ref()
-                .and_then(|q| q.first())
-                .map(|i| i.text.clone())
-        }),
-        Some("q2".to_string())
-    );
-
-    // 5. Type an unsent draft, edit queued row 0 ("q2"), save, and verify stashed draft restored.
-    composer.update_in(visual_cx, |composer, window, cx| {
-        composer.set_draft_text("unsent draft", window, cx);
-    });
-    visual_cx.run_until_parked();
-    click_debug_no_park(visual_cx, "queued-edit:0");
-
-    for _ in 0..40 {
-        visual_cx.run_until_parked();
-
-        if visual_cx.debug_bounds("queued-editing-banner").is_some()
-            && chat_view.read_with(visual_cx, |pane, _| {
+    assert!(
+        wait_until(h.visual_cx, 40, 15, |vcx| {
+            chat_view.read_with(vcx, |pane, _| {
                 pane.slots()
                     .queued_prompts
                     .as_ref()
                     .and_then(|q| q.first())
-                    .and_then(|i| i.editing)
-                    == Some(true)
+                    .is_some_and(|i| i.text == "q2")
             })
-        {
-            break;
-        }
+        })
+        .await
+    );
 
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    // 5. Type unsent draft, edit queued row 0 ("q2"), save, verify stashed draft restored.
+    composer.update_in(h.visual_cx, |c, window, cx| {
+        c.set_draft_text("unsent draft", window, cx);
+    });
+    h.visual_cx.run_until_parked();
+    click_debug_no_park(h.visual_cx, "queued-edit:0");
 
+    assert!(
+        wait_until(h.visual_cx, 40, 15, |vcx| {
+            vcx.debug_bounds("queued-editing-banner").is_some()
+                && chat_view.read_with(vcx, |pane, _| {
+                    pane.slots()
+                        .queued_prompts
+                        .as_ref()
+                        .and_then(|q| q.first())
+                        .and_then(|i| i.editing)
+                        == Some(true)
+                })
+        })
+        .await
+    );
     assert_eq!(
-        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        composer.read_with(h.visual_cx, |c, cx| c.draft_text(cx)),
         "q2"
     );
-    composer.update_in(visual_cx, |composer, window, cx| {
-        composer.set_draft_text("q2 updated", window, cx);
+
+    composer.update_in(h.visual_cx, |c, window, cx| {
+        c.set_draft_text("q2 updated", window, cx);
     });
-    visual_cx.run_until_parked();
-    click_debug_no_park(visual_cx, "queued-editing-save");
+    h.visual_cx.run_until_parked();
+    click_debug_no_park(h.visual_cx, "queued-editing-save");
 
-    for _ in 0..40 {
-        visual_cx.run_until_parked();
-
-        let first = chat_view.read_with(visual_cx, |pane, _| {
-            pane.slots()
-                .queued_prompts
-                .as_ref()
-                .and_then(|q| q.first())
-                .cloned()
-        });
-
-        if first
-            .as_ref()
-            .is_some_and(|i| i.text == "q2 updated" && i.editing == Some(false))
-        {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
-
-    assert!(visual_cx.debug_bounds("queued-editing-banner").is_none());
-    assert_eq!(
-        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
-        "unsent draft",
-        "saving a queued edit must restore the stashed composer draft"
-    );
-
-    // 6. Edit row 1 ("q1") then cancel -> stashed draft restored and item unlocked.
-    click_debug(visual_cx, "queued-edit:1");
-    assert_eq!(
-        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
-        "q1"
-    );
-    click_debug_no_park(visual_cx, "queued-editing-cancel");
-
-    for _ in 0..40 {
-        visual_cx.run_until_parked();
-
-        if visual_cx.debug_bounds("queued-editing-banner").is_none()
-            && chat_view.read_with(visual_cx, |pane, _| {
+    assert!(
+        wait_until(h.visual_cx, 40, 15, |vcx| {
+            chat_view.read_with(vcx, |pane, _| {
                 pane.slots()
                     .queued_prompts
                     .as_ref()
-                    .and_then(|q| q.get(1))
-                    .and_then(|i| i.editing)
-                    == Some(false)
+                    .and_then(|q| q.first())
+                    .is_some_and(|i| i.text == "q2 updated" && i.editing == Some(false))
             })
-        {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
-
+        })
+        .await
+    );
+    assert!(h.bounds("queued-editing-banner").is_none());
     assert_eq!(
-        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        composer.read_with(h.visual_cx, |c, cx| c.draft_text(cx)),
         "unsent draft"
     );
 
-    // 7. Steer row 0 ("q2 updated") while Turn 1 is blocking (queue stays manually paused for rest).
-    click_debug_no_park(visual_cx, "queued-steer:0");
+    // 6. Edit row 1 ("q1") then cancel -> stashed draft restored and item unlocked.
+    h.click("queued-edit:1");
+    assert_eq!(
+        composer.read_with(h.visual_cx, |c, cx| c.draft_text(cx)),
+        "q1"
+    );
+    click_debug_no_park(h.visual_cx, "queued-editing-cancel");
 
-    for _ in 0..120 {
-        visual_cx.run_until_parked();
+    assert!(
+        wait_until(h.visual_cx, 40, 15, |vcx| {
+            vcx.debug_bounds("queued-editing-banner").is_none()
+                && chat_view.read_with(vcx, |pane, _| {
+                    pane.slots()
+                        .queued_prompts
+                        .as_ref()
+                        .and_then(|q| q.get(1))
+                        .and_then(|i| i.editing)
+                        == Some(false)
+                })
+        })
+        .await
+    );
+    assert_eq!(
+        composer.read_with(h.visual_cx, |c, cx| c.draft_text(cx)),
+        "unsent draft"
+    );
 
-        let done_turns = chat_view.read_with(visual_cx, |pane, _| {
-            pane.items()
-                .iter()
-                .filter(|item| matches!(item, TranscriptItem::TurnStatus(_)))
-                .count()
-        });
+    // 7. Steer row 0 ("q2 updated") while Turn 1 is blocking.
+    let latch = handle.next_latch().await;
+    click_debug_no_park(h.visual_cx, "queued-steer:0");
+    assert!(wait_until(h.visual_cx, 40, 10, |_| latch.is_cancelled()).await);
+    latch.cancel();
 
-        if done_turns >= 2
-            && chat_view.read_with(visual_cx, |pane, _| pane.slots().phase == ChatPhase::Ready)
-        {
-            break;
-        }
+    assert!(
+        wait_until(h.visual_cx, 120, 15, |vcx| {
+            chat_view.read_with(vcx, |pane, _| {
+                pane.items()
+                    .iter()
+                    .filter(|item| matches!(item, TranscriptItem::TurnStatus(_)))
+                    .count()
+                    >= 2
+                    && pane.slots().phase == ChatPhase::Ready
+            })
+        })
+        .await
+    );
 
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    let captured: Vec<String> = handle
+        .recorded_prompts()
+        .into_iter()
+        .map(|p| p.text)
+        .collect();
 
-    let captured = sent_prompts.lock().clone();
     assert_eq!(captured, vec!["hold_turn", "q2 updated"]);
-
-    let turn1_cancelled = chat_view.read_with(visual_cx, |pane, _| {
+    assert!(chat_view.read_with(h.visual_cx, |pane, _| {
         pane.items().iter().any(|item| {
             matches!(
                 item,
@@ -905,110 +722,45 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
                     if status.turn == 1 && status.status == TurnOutcome::Cancelled
             )
         })
-    });
-    assert!(turn1_cancelled, "steered turn must cancel Turn 1 cleanly");
-
-    // 4 remaining items stay manually paused; clicking Clear removes them all.
+    }));
     assert_eq!(
-        chat_view.read_with(visual_cx, |pane, _| {
+        chat_view.read_with(h.visual_cx, |pane, _| {
             pane.slots().queued_prompts.as_ref().map(Vec::len)
         }),
         Some(4)
     );
 
-    click_debug_no_park(visual_cx, "queued-clear");
+    click_debug_no_park(h.visual_cx, "queued-clear");
 
-    for _ in 0..40 {
-        visual_cx.run_until_parked();
-
-        if chat_view.read_with(visual_cx, |pane, _| {
-            pane.slots().queued_prompts.as_ref().map(Vec::len) == Some(0)
-        }) {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
-
-    let _ = chat;
-
-    assert_eq!(
-        chat_view.read_with(visual_cx, |pane, _| {
-            pane.slots().queued_prompts.as_ref().map(Vec::len)
-        }),
-        Some(0)
+    assert!(
+        wait_until(h.visual_cx, 40, 15, |vcx| {
+            chat_view.read_with(vcx, |pane, _| {
+                pane.slots().queued_prompts.as_ref().map(Vec::len) == Some(0)
+            })
+        })
+        .await
     );
     assert_eq!(
-        chat_view.read_with(visual_cx, |pane, _| pane.slots().queue_paused_reason),
+        chat_view.read_with(h.visual_cx, |pane, _| pane.slots().queue_paused_reason),
         None
     );
 }
 
 #[gpui::test]
 async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut TestAppContext) {
-    struct CacheConfirmClient {
-        events_tx: mpsc::UnboundedSender<ClientEvent>,
-        sent_prompts: Arc<Mutex<Vec<String>>>,
-    }
+    let (factory, handle) = ScriptedAgentClient::builder()
+        .default_turn(|sub| TurnScript::Reply(format!("Echo: {}", sub.text)))
+        .build_factory();
 
-    impl TestAgentClient for CacheConfirmClient {
-        fn send_prompt(
-            &self,
-            _external_chat_id: ExternalChatId,
-            submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-            let events_tx = self.events_tx.clone();
-            let sent_prompts = Arc::clone(&self.sent_prompts);
-
-            Box::pin(async move {
-                sent_prompts.lock().push(submission.text.clone());
-                let _ = events_tx.send(ClientEvent::AssistantTextDelta {
-                    delta: format!("Echo: {}", submission.text),
-                });
-
-                Ok(PromptOutcome {
-                    stop_reason: PromptStopReason::EndTurn,
-                    usage: None,
-                })
-            })
-        }
-    }
-
-    init_test_app(cx);
-
-    let data_dir = TempDir::new().expect("data dir");
+    let mut h = AppTestHarness::with_factory(factory, cx);
+    h.wait_ready().await;
     let ws_dir = TempDir::new().expect("ws dir");
-    let sent_prompts = Arc::new(Mutex::new(Vec::new()));
-    let sent_prompts_for_factory = Arc::clone(&sent_prompts);
-    let factory = simple_client_factory(move |events_tx| CacheConfirmClient {
-        events_tx,
-        sent_prompts: Arc::clone(&sent_prompts_for_factory),
-    });
-    let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
-        .expect("in-memory bridge");
-    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-    wait_for_runtime(&bridge, visual_cx).await;
-
-    let store = view.read_with(visual_cx, |v, _| v.state().clone());
-    let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
-
-    let ws = store.update(visual_cx, |s, cx| {
-        s.add_workspace(
-            ws_dir.path().to_string_lossy().to_string(),
-            Some("Cache Lab".to_string()),
-            cx,
-        )
-        .expect("add workspace")
-    });
-
+    let store = h.store();
+    let overlays = h.overlays();
     let claude_id = ProviderId::from("claude");
 
-    // Configure 5-minute prompt cache TTL on Claude provider.
     store
-        .update(visual_cx, |s, cx| {
+        .update(h.visual_cx, |s, cx| {
             let mut provider = s
                 .provider_by_id(&claude_id)
                 .expect("claude provider")
@@ -1019,42 +771,26 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
         .await
         .expect("save claude prompt cache ttl");
 
-    let chat = store.update(visual_cx, |s, cx| {
-        s.create_chat(
-            Some(ws.id.clone()),
-            Some(claude_id.clone()),
-            Some("Cache Chat".to_string()),
-            cx,
-        )
-        .expect("create chat")
-    });
-
-    visual_cx.run_until_parked();
-
-    let (chat_view, composer) = view.read_with(visual_cx, |v, cx| {
-        let ws_view = v.workspace_view().read(cx);
-        (
-            ws_view.active_chat_view().expect("active chat view"),
-            ws_view.composer_view().clone(),
-        )
-    });
-
-    // 1. Fresh chat with no prior model activity does not show the expired banner.
-    assert!(
-        !composer.read_with(visual_cx, |c, _| c
-            .is_cache_expired_banner_visible_for_test()),
-        "brand new chat must not show cache expired banner"
-    );
-    assert!(
-        visual_cx
-            .debug_bounds("composer-cache-expired-banner")
-            .is_none()
+    let (_ws, chat) = h.create_workspace_and_chat(
+        ws_dir.path(),
+        Some("Cache Lab"),
+        Some(claude_id),
+        Some("Cache Chat"),
     );
 
-    // 2. Recent activity (1 minute ago < 5m TTL) stays non-expired.
+    let chat_view = h.active_chat_view();
+    let composer = h.composer();
+
+    // 1. Fresh chat does not show expired banner.
+    assert!(!composer.read_with(h.visual_cx, |c, _| {
+        c.is_cache_expired_banner_visible_for_test()
+    }));
+    assert!(h.bounds("composer-cache-expired-banner").is_none());
+
+    // 2. Recent activity (< 5m TTL) stays non-expired.
     let recent_ts = now_ms().saturating_sub(60_000);
 
-    chat_view.update(visual_cx, |pane, cx| {
+    chat_view.update(h.visual_cx, |pane, cx| {
         let mut slots = pane.slots().clone();
         slots.last_model_activity_at_ms = Some(recent_ts);
 
@@ -1069,20 +805,16 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
         );
     });
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
+    assert!(!composer.read_with(h.visual_cx, |c, _| {
+        c.is_cache_expired_banner_visible_for_test()
+    }));
+    let baseline_height = composer.read_with(h.visual_cx, |c, cx| c.desired_height(cx));
 
-    assert!(
-        !composer.read_with(visual_cx, |c, _| c
-            .is_cache_expired_banner_visible_for_test()),
-        "activity within TTL must not show cache expired banner"
-    );
-
-    let baseline_height = composer.read_with(visual_cx, |c, cx| c.desired_height(cx));
-
-    // 3. Stale activity (10 minutes ago > 5m TTL) surfaces the warning banner and grows height.
+    // 3. Stale activity (> 5m TTL) shows banner and grows height.
     let stale_ts = now_ms().saturating_sub(10 * 60_000);
 
-    chat_view.update(visual_cx, |pane, cx| {
+    chat_view.update(h.visual_cx, |pane, cx| {
         let mut slots = pane.slots().clone();
         slots.last_model_activity_at_ms = Some(stale_ts);
 
@@ -1097,115 +829,69 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
         );
     });
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
+    assert!(composer.read_with(h.visual_cx, |c, _| {
+        c.is_cache_expired_banner_visible_for_test()
+    }));
+    assert!(h.bounds("composer-cache-expired-banner").is_some());
+    assert!(composer.read_with(h.visual_cx, |c, cx| c.desired_height(cx)) > baseline_height);
 
-    assert!(
-        composer.read_with(visual_cx, |c, _| c
-            .is_cache_expired_banner_visible_for_test()),
-        "activity older than TTL must display cache expired banner"
-    );
-    assert!(
-        visual_cx
-            .debug_bounds("composer-cache-expired-banner")
-            .is_some(),
-        "cache expired banner element must be rendered"
-    );
-
-    let expired_height = composer.read_with(visual_cx, |c, cx| c.desired_height(cx));
-    assert!(
-        expired_height > baseline_height,
-        "expired banner must reserve additional vertical composer height"
-    );
-
-    // 4. Submitting while expired intercepts send, preserves draft, and opens warning confirmation.
-    composer.update_in(visual_cx, |c, window, cx| {
-        c.set_draft_text("Continue refactor", window, cx);
-        c.submit_current(window, cx);
-    });
-    visual_cx.run_until_parked();
-
-    assert!(
-        overlays.read_with(visual_cx, |o, _| o.is_confirm_open()),
-        "expired cache submit must open confirmation modal"
-    );
+    // 4. Submitting while expired opens confirmation and keeps draft intact.
+    h.submit_prompt("Continue refactor");
+    h.visual_cx.run_until_parked();
+    assert!(overlays.read_with(h.visual_cx, |o, _| o.is_confirm_open()));
     assert_eq!(
-        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
-        "Continue refactor",
-        "draft must stay intact while awaiting confirmation"
-    );
-    assert!(
-        sent_prompts.lock().is_empty(),
-        "prompt must not be dispatched before confirmation"
-    );
-
-    // 5. Cancelling confirmation dismisses dialog while preserving the draft.
-    click_debug_no_park(visual_cx, "confirm-cancel:confirm-cache-expired-send");
-    visual_cx
-        .background_executor
-        .advance_clock(OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(50));
-    visual_cx.run_until_parked();
-    assert!(!overlays.read_with(visual_cx, |o, _| o.is_confirm_open()));
-    assert_eq!(
-        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        composer.read_with(h.visual_cx, |c, cx| c.draft_text(cx)),
         "Continue refactor"
     );
-    assert!(sent_prompts.lock().is_empty());
+    assert!(handle.recorded_prompts().is_empty());
 
-    // 6. Confirming sends the prompt, clears the draft, and refreshes model activity on completion.
-    composer.update_in(visual_cx, |c, window, cx| {
-        c.submit_current(window, cx);
-    });
-    visual_cx.run_until_parked();
-    click_debug_no_park(visual_cx, "confirm-ok:confirm-cache-expired-send");
-
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        let turn_completed = chat_view.read_with(visual_cx, |pane, _| {
-            pane.slots().phase == ChatPhase::Ready
-                && pane
-                    .slots()
-                    .last_model_activity_at_ms
-                    .is_some_and(|ts| ts > stale_ts)
-        });
-
-        if !sent_prompts.lock().is_empty() && turn_completed {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
-
+    // 5. Cancelling confirmation preserves draft without sending.
+    click_debug_no_park(h.visual_cx, "confirm-cancel:confirm-cache-expired-send");
+    h.visual_cx
+        .background_executor
+        .advance_clock(OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(50));
+    h.visual_cx.run_until_parked();
+    assert!(!overlays.read_with(h.visual_cx, |o, _| o.is_confirm_open()));
     assert_eq!(
-        sent_prompts.lock().as_slice(),
-        &["Continue refactor".to_string()]
+        composer.read_with(h.visual_cx, |c, cx| c.draft_text(cx)),
+        "Continue refactor"
     );
-    assert_eq!(
-        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
-        "",
-        "draft must clear once confirmed send proceeds"
-    );
-    assert_eq!(
-        chat_view.read_with(visual_cx, |pane, _| pane.slots().phase),
-        ChatPhase::Ready,
-        "confirmed turn must settle back to Ready"
-    );
+    assert!(handle.recorded_prompts().is_empty());
+
+    // 6. Confirming sends prompt, clears draft, and advances last_model_activity_at_ms.
+    composer.update_in(h.visual_cx, |c, window, cx| c.submit_current(window, cx));
+    h.visual_cx.run_until_parked();
+    click_debug_no_park(h.visual_cx, "confirm-ok:confirm-cache-expired-send");
+
     assert!(
-        chat_view.read_with(visual_cx, |pane, _| {
-            pane.slots()
-                .last_model_activity_at_ms
-                .is_some_and(|ts| ts > stale_ts)
-        }),
-        "completing a fresh turn must advance last_model_activity_at_ms"
+        wait_until(h.visual_cx, 80, 15, |vcx| {
+            !handle.recorded_prompts().is_empty()
+                && chat_view.read_with(vcx, |pane, _| {
+                    pane.slots().phase == ChatPhase::Ready
+                        && pane
+                            .slots()
+                            .last_model_activity_at_ms
+                            .is_some_and(|ts| ts > stale_ts)
+                })
+        })
+        .await
     );
-    assert!(
-        !composer.read_with(visual_cx, |c, _| c
-            .is_cache_expired_banner_visible_for_test()),
-        "completing a fresh turn must update last_model_activity_at_ms and clear expired banner"
+
+    let sent: Vec<String> = handle
+        .recorded_prompts()
+        .into_iter()
+        .map(|p| p.text)
+        .collect();
+
+    assert_eq!(sent, vec!["Continue refactor"]);
+    assert_eq!(
+        composer.read_with(h.visual_cx, |c, cx| c.draft_text(cx)),
+        ""
     );
+    assert!(!composer.read_with(h.visual_cx, |c, _| {
+        c.is_cache_expired_banner_visible_for_test()
+    }));
 }
 
 #[gpui::test]

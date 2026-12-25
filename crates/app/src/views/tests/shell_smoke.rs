@@ -38,7 +38,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::sleep;
 
 use super::super::test_support::{
-    click_debug, init_test_app, mount_main_view, mount_main_view_raw, wait_for_runtime, wait_until,
+    click_debug, init_test_app, mount_main_view, mount_main_view_raw, selector_str,
+    wait_for_runtime, wait_until,
 };
 use crate::app_runtime::AppRuntime;
 use crate::app_state::{ActiveSurface, detect_os_system_locale, parse_locale_tag};
@@ -1227,8 +1228,7 @@ async fn popup_menu_buttons_toggle_switch_and_reopen_cleanly(cx: &mut TestAppCon
     );
 
     // 2. Clicking a sidebar menu button while topbar menu is open switches directly to the new menu.
-    let ws_more_sel: &'static str =
-        Box::leak(format!("ws-more:{}", ws.id.as_str()).into_boxed_str());
+    let ws_more_sel: &'static str = selector_str(&format!("ws-more:{}", ws.id.as_str()));
     let ws_more_bounds = visual_cx
         .debug_bounds(ws_more_sel)
         .expect("workspace more button bounds");
@@ -1252,8 +1252,7 @@ async fn popup_menu_buttons_toggle_switch_and_reopen_cleanly(cx: &mut TestAppCon
     assert!(!store.read_with(visual_cx, |s, _| s.is_workspace_collapsed(&ws.id)));
 
     // 4. Switching directly between two sidebar menu trigger buttons advances open_epoch cleanly.
-    let ws_add_sel: &'static str =
-        Box::leak(format!("ws-add-chat:{}", ws.id.as_str()).into_boxed_str());
+    let ws_add_sel: &'static str = selector_str(&format!("ws-add-chat:{}", ws.id.as_str()));
     let ws_add_bounds = visual_cx
         .debug_bounds(ws_add_sel)
         .expect("workspace add-chat button bounds");
@@ -1285,9 +1284,9 @@ async fn popup_menu_buttons_toggle_switch_and_reopen_cleanly(cx: &mut TestAppCon
     // 5. Right-clicking re-pops a fresh menu with a new open_epoch even on the exact same pixel,
     //    and right-clicking another chat switches the chat context menu cleanly.
     let chat_a_row_sel: &'static str =
-        Box::leak(format!("chat-row:{}", chat_a.chat_id.as_str()).into_boxed_str());
+        selector_str(&format!("chat-row:{}", chat_a.chat_id.as_str()));
     let chat_b_row_sel: &'static str =
-        Box::leak(format!("chat-row:{}", chat_b.chat_id.as_str()).into_boxed_str());
+        selector_str(&format!("chat-row:{}", chat_b.chat_id.as_str()));
     let chat_a_row = visual_cx
         .debug_bounds(chat_a_row_sel)
         .expect("chat A row bounds");

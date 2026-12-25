@@ -20,7 +20,7 @@ use super::super::MainView;
 use super::super::settings_dialog::SettingsSection;
 use super::super::terminal_panes::ASK_AGENT_BLOCK_ACTION_ID;
 use super::super::test_support::{
-    click_debug, init_test_app as init_terminal_test_app, mount_main_view,
+    click_debug, init_test_app as init_terminal_test_app, mount_main_view, selector_str,
 };
 use crate::app_runtime::AppRuntime;
 use crate::app_state::{TerminalRuntimeState, WorkspaceTabRef};
@@ -842,11 +842,11 @@ async fn temporary_shell_workspace_shows_badge_activates_and_purges_on_cleanup(
 
     visual_cx.run_until_parked();
     let keep_badge_sel: &'static str =
-        Box::leak(format!("ws-temp-badge:{}", temp_keep_ws.id.as_str()).into_boxed_str());
+        selector_str(&format!("ws-temp-badge:{}", temp_keep_ws.id.as_str()));
     let perm_badge_sel: &'static str =
-        Box::leak(format!("ws-temp-badge:{}", perm_ws.id.as_str()).into_boxed_str());
+        selector_str(&format!("ws-temp-badge:{}", perm_ws.id.as_str()));
     let keep_header_sel: &'static str =
-        Box::leak(format!("ws-header:{}", temp_keep_ws.id.as_str()).into_boxed_str());
+        selector_str(&format!("ws-header:{}", temp_keep_ws.id.as_str()));
 
     assert!(
         visual_cx.debug_bounds(keep_badge_sel).is_some(),

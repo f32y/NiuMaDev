@@ -42,7 +42,7 @@ use tokio::time::sleep;
 use super::super::settings_dialog::SettingsSection;
 use super::super::test_support::{
     click_debug, click_debug_no_park, init_test_app, mount_main_view, mount_main_view_raw,
-    pump_until, wait_for_runtime,
+    pump_until, selector_str, wait_for_runtime,
 };
 use super::helpers::mock_streaming_factory;
 use crate::app_runtime::{AppRuntime, now_ms};
@@ -450,8 +450,7 @@ async fn sidebar_workspace_plus_button_creates_chat_without_collapsing_list(
         !store.read_with(visual_cx, |store, _| store.is_workspace_collapsed(&ws.id)),
         "workspace should start expanded"
     );
-    let plus_selector: &'static str =
-        Box::leak(format!("ws-add-chat:{}", ws.id.as_str()).into_boxed_str());
+    let plus_selector: &'static str = selector_str(&format!("ws-add-chat:{}", ws.id.as_str()));
     click_debug(visual_cx, plus_selector);
     let sidebar = view.read_with(visual_cx, |v, _| v.sidebar().clone());
 
@@ -478,8 +477,7 @@ async fn sidebar_workspace_plus_button_creates_chat_without_collapsing_list(
         );
     });
 
-    let toggle_selector: &'static str =
-        Box::leak(format!("ws-toggle:{}", ws.id.as_str()).into_boxed_str());
+    let toggle_selector: &'static str = selector_str(&format!("ws-toggle:{}", ws.id.as_str()));
     click_debug(visual_cx, toggle_selector);
     assert!(
         store.read_with(visual_cx, |store, _| store.is_workspace_collapsed(&ws.id)),
@@ -798,17 +796,13 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
     visual_cx.run_until_parked();
 
     // 2. Indented chat titles align vertically with the workspace name and use 1px row spacing.
-    let ws_header_sel: &'static str =
-        Box::leak(format!("ws-header:{}", ws.id.as_str()).into_boxed_str());
-    let ws_name_sel: &'static str =
-        Box::leak(format!("ws-name:{}", ws.id.as_str()).into_boxed_str());
-    let row_a_sel: &'static str =
-        Box::leak(format!("chat-row:{}", chat_a.chat_id.as_str()).into_boxed_str());
+    let ws_header_sel: &'static str = selector_str(&format!("ws-header:{}", ws.id.as_str()));
+    let ws_name_sel: &'static str = selector_str(&format!("ws-name:{}", ws.id.as_str()));
+    let row_a_sel: &'static str = selector_str(&format!("chat-row:{}", chat_a.chat_id.as_str()));
 
-    let row_b_sel: &'static str =
-        Box::leak(format!("chat-row:{}", chat_b.chat_id.as_str()).into_boxed_str());
+    let row_b_sel: &'static str = selector_str(&format!("chat-row:{}", chat_b.chat_id.as_str()));
     let title_a_sel: &'static str =
-        Box::leak(format!("chat-row-title:{}", chat_a.chat_id.as_str()).into_boxed_str());
+        selector_str(&format!("chat-row-title:{}", chat_a.chat_id.as_str()));
     let ws_header_bounds = visual_cx
         .debug_bounds(ws_header_sel)
         .expect("workspace header bounds");
@@ -863,8 +857,7 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
         store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
         Some(chat_b.chat_id.clone())
     );
-    let ws_more_sel: &'static str =
-        Box::leak(format!("ws-more:{}", ws.id.as_str()).into_boxed_str());
+    let ws_more_sel: &'static str = selector_str(&format!("ws-more:{}", ws.id.as_str()));
     click_debug(visual_cx, ws_more_sel);
 
     assert!(
@@ -885,7 +878,7 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
     visual_cx.run_until_parked();
     assert!(visual_cx.debug_bounds("sidebar-ws-menu-new-chat").is_none());
     let chat_a_row_sel: &'static str =
-        Box::leak(format!("chat-row:{}", chat_a.chat_id.as_str()).into_boxed_str());
+        selector_str(&format!("chat-row:{}", chat_a.chat_id.as_str()));
     let chat_a_row_bounds = visual_cx
         .debug_bounds(chat_a_row_sel)
         .expect("chat row bounds");
@@ -1052,8 +1045,7 @@ async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut
 
     // Open NewTabMenu on ws_b and verify only the 3 expected items render:
     // New Chat Tab, the default terminal profile, and Manage Terminal Profiles.
-    let plus_b_sel: &'static str =
-        Box::leak(format!("ws-add-chat:{}", ws_b.id.as_str()).into_boxed_str());
+    let plus_b_sel: &'static str = selector_str(&format!("ws-add-chat:{}", ws_b.id.as_str()));
     let plus_b_bounds = visual_cx
         .debug_bounds(plus_b_sel)
         .expect("ws_b plus button bounds");
@@ -1338,8 +1330,7 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
     });
 
     visual_cx.run_until_parked();
-    let ws_more_sel: &'static str =
-        Box::leak(format!("ws-more:{}", ws.id.as_str()).into_boxed_str());
+    let ws_more_sel: &'static str = selector_str(&format!("ws-more:{}", ws.id.as_str()));
 
     // 1. Inline workspace rename via workspace context menu.
     let ws_more_bounds = visual_cx
@@ -1461,7 +1452,7 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
         1
     );
     let reopen_sel: &'static str =
-        Box::leak(format!("project-history-open:{}", chat_b.chat_id.as_str()).into_boxed_str());
+        selector_str(&format!("project-history-open:{}", chat_b.chat_id.as_str()));
     click_debug(visual_cx, reopen_sel);
 
     assert!(
@@ -1515,18 +1506,23 @@ async fn sidebar_chat_row_indicators_and_lifecycle_menus(cx: &mut TestAppContext
 
     // 1. Verify fork icon, external update dot, and hover archive button render,
     //    while provider icon and three-dot more button are omitted from chat rows.
-    let provider_icon_sel: &'static str = Box::leak(
-        format!("chat-row-provider-icon:{}", parent_chat.chat_id.as_str()).into_boxed_str(),
-    );
+    let provider_icon_sel: &'static str = selector_str(&format!(
+        "chat-row-provider-icon:{}",
+        parent_chat.chat_id.as_str()
+    ));
+
     let more_btn_sel: &'static str =
-        Box::leak(format!("chat-row-more:{}", parent_chat.chat_id.as_str()).into_boxed_str());
+        selector_str(&format!("chat-row-more:{}", parent_chat.chat_id.as_str()));
     let fork_icon_sel: &'static str =
-        Box::leak(format!("chat-row-fork:{}", forked_chat.chat_id.as_str()).into_boxed_str());
-    let ext_dot_sel: &'static str = Box::leak(
-        format!("chat-row-external-dot:{}", parent_chat.chat_id.as_str()).into_boxed_str(),
-    );
-    let archive_btn_sel: &'static str =
-        Box::leak(format!("chat-row-archive:{}", forked_chat.chat_id.as_str()).into_boxed_str());
+        selector_str(&format!("chat-row-fork:{}", forked_chat.chat_id.as_str()));
+    let ext_dot_sel: &'static str = selector_str(&format!(
+        "chat-row-external-dot:{}",
+        parent_chat.chat_id.as_str()
+    ));
+    let archive_btn_sel: &'static str = selector_str(&format!(
+        "chat-row-archive:{}",
+        forked_chat.chat_id.as_str()
+    ));
 
     assert!(visual_cx.debug_bounds(provider_icon_sel).is_none());
     assert!(visual_cx.debug_bounds(more_btn_sel).is_none());
@@ -1541,7 +1537,7 @@ async fn sidebar_chat_row_indicators_and_lifecycle_menus(cx: &mut TestAppContext
     visual_cx.run_until_parked();
 
     let parent_row_sel: &'static str =
-        Box::leak(format!("chat-row:{}", parent_chat.chat_id.as_str()).into_boxed_str());
+        selector_str(&format!("chat-row:{}", parent_chat.chat_id.as_str()));
     let parent_row = visual_cx
         .debug_bounds(parent_row_sel)
         .expect("parent chat row");
@@ -1961,9 +1957,9 @@ async fn sidebar_tabs_omit_active_time_for_terminals_empty_chats_and_resets(
     });
     visual_cx.run_until_parked();
     let empty_time_selector: &'static str =
-        Box::leak(format!("chat-row-time:{}", empty_chat.chat_id.as_str()).into_boxed_str());
+        selector_str(&format!("chat-row-time:{}", empty_chat.chat_id.as_str()));
     let term_status_selector: &'static str =
-        Box::leak(format!("terminal-row-status:{}", term.id.as_str()).into_boxed_str());
+        selector_str(&format!("terminal-row-status:{}", term.id.as_str()));
 
     assert_eq!(
         empty_chat.last_activity_at_ms, None,
@@ -2110,7 +2106,7 @@ async fn sidebar_tabs_omit_active_time_for_terminals_empty_chats_and_resets(
     );
 
     let after_clear_time_selector: &'static str =
-        Box::leak(format!("chat-row-time:{}", after_clear_id.as_str()).into_boxed_str());
+        selector_str(&format!("chat-row-time:{}", after_clear_id.as_str()));
     assert!(
         visual_cx.debug_bounds(after_clear_time_selector).is_none(),
         "/clear must hide the active timestamp on the reset chat tab"
@@ -2148,7 +2144,7 @@ async fn sidebar_tabs_omit_active_time_for_terminals_empty_chats_and_resets(
     );
 
     let after_new_time_selector: &'static str =
-        Box::leak(format!("chat-row-time:{}", after_new_id.as_str()).into_boxed_str());
+        selector_str(&format!("chat-row-time:{}", after_new_id.as_str()));
     assert!(
         visual_cx.debug_bounds(after_new_time_selector).is_none(),
         "/new must hide the active timestamp on the reset chat tab"
@@ -2206,10 +2202,8 @@ async fn sidebar_workspace_collapse_animates_smoothly_and_isolates_sibling_panes
     });
     visual_cx.run_until_parked();
 
-    let header_sel: &'static str =
-        Box::leak(format!("ws-header:{}", ws.id.as_str()).into_boxed_str());
-    let reveal_sel: &'static str =
-        Box::leak(format!("ws-body-reveal:{}", ws.id.as_str()).into_boxed_str());
+    let header_sel: &'static str = selector_str(&format!("ws-header:{}", ws.id.as_str()));
+    let reveal_sel: &'static str = selector_str(&format!("ws-body-reveal:{}", ws.id.as_str()));
     let header_bounds = visual_cx
         .debug_bounds(header_sel)
         .expect("workspace header rendered");
@@ -2583,8 +2577,7 @@ async fn sidebar_pin_workspaces_and_chats_partition_reorder_close_all_and_archiv
     visual_cx.run_until_parked();
 
     // 1. Pin ws_3 via workspace context menu and confirm it moves to the top with a pin icon.
-    let ws3_selector: &'static str =
-        Box::leak(format!("ws-header:{}", ws_3.id.as_str()).into_boxed_str());
+    let ws3_selector: &'static str = selector_str(&format!("ws-header:{}", ws_3.id.as_str()));
     let ws3_bounds = visual_cx
         .debug_bounds(ws3_selector)
         .expect("ws_3 header bounds");
@@ -2599,7 +2592,7 @@ async fn sidebar_pin_workspaces_and_chats_partition_reorder_close_all_and_archiv
     visual_cx.simulate_mouse_up(ws_pin_btn.center(), MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
     let ws3_pin_selector: &'static str =
-        Box::leak(format!("ws-pin-badge:{}", ws_3.id.as_str()).into_boxed_str());
+        selector_str(&format!("ws-pin-badge:{}", ws_3.id.as_str()));
     assert!(
         visual_cx.debug_bounds(ws3_pin_selector).is_some(),
         "pinned workspace should display a pin icon"
@@ -2626,7 +2619,7 @@ async fn sidebar_pin_workspaces_and_chats_partition_reorder_close_all_and_archiv
 
     // 2. Pin chat_1 via chat context menu, verify badge & ordering, and ensure new chats stay below pinned chats.
     let chat1_selector: &'static str =
-        Box::leak(format!("chat-row:{}", chat_1.chat_id.as_str()).into_boxed_str());
+        selector_str(&format!("chat-row:{}", chat_1.chat_id.as_str()));
     let chat1_bounds = visual_cx
         .debug_bounds(chat1_selector)
         .expect("chat_1 row bounds");
@@ -2641,7 +2634,7 @@ async fn sidebar_pin_workspaces_and_chats_partition_reorder_close_all_and_archiv
     visual_cx.simulate_mouse_up(chat_pin_btn.center(), MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
     let chat1_pin_selector: &'static str =
-        Box::leak(format!("chat-row-pin:{}", chat_1.chat_id.as_str()).into_boxed_str());
+        selector_str(&format!("chat-row-pin:{}", chat_1.chat_id.as_str()));
     assert!(
         visual_cx.debug_bounds(chat1_pin_selector).is_some(),
         "pinned chat should display a pin icon"
@@ -2807,16 +2800,22 @@ async fn empty_chat_tab_shows_close_button_disables_archive_menu_and_switches_on
     });
 
     visual_cx.run_until_parked();
+
     let empty_row_sel: &'static str =
-        Box::leak(format!("chat-row:{}", empty_chat.chat_id.as_str()).into_boxed_str());
+        selector_str(&format!("chat-row:{}", empty_chat.chat_id.as_str()));
     let empty_close_sel: &'static str =
-        Box::leak(format!("chat-row-close:{}", empty_chat.chat_id.as_str()).into_boxed_str());
+        selector_str(&format!("chat-row-close:{}", empty_chat.chat_id.as_str()));
     let empty_archive_sel: &'static str =
-        Box::leak(format!("chat-row-archive:{}", empty_chat.chat_id.as_str()).into_boxed_str());
-    let second_close_sel: &'static str =
-        Box::leak(format!("chat-row-close:{}", empty_to_close.chat_id.as_str()).into_boxed_str());
-    let second_archive_sel: &'static str =
-        Box::leak(format!("chat-row-archive:{}", empty_to_close.chat_id.as_str()).into_boxed_str());
+        selector_str(&format!("chat-row-archive:{}", empty_chat.chat_id.as_str()));
+    let second_close_sel: &'static str = selector_str(&format!(
+        "chat-row-close:{}",
+        empty_to_close.chat_id.as_str()
+    ));
+
+    let second_archive_sel: &'static str = selector_str(&format!(
+        "chat-row-archive:{}",
+        empty_to_close.chat_id.as_str()
+    ));
 
     // 1. Empty chat tabs render Close button instead of Archive button.
     assert!(
@@ -3015,8 +3014,7 @@ async fn sidebar_scrollbar_sits_clear_of_rows_reveals_only_on_scroll_and_isolate
         "sidebar scrollbar host must fill scroll height, got {sb_host_bounds:?} (scroll={scroll_bounds:?})"
     );
 
-    let row_sel: &'static str =
-        Box::leak(format!("chat-row:{}", first_chat.chat_id.as_str()).into_boxed_str());
+    let row_sel: &'static str = selector_str(&format!("chat-row:{}", first_chat.chat_id.as_str()));
     let row_bounds = visual_cx
         .debug_bounds(row_sel)
         .expect("chat row bounds rendered");

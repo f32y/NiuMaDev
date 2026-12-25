@@ -33,7 +33,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::super::test_support::{
     click_debug, click_debug_no_park, init_test_app, mount_main_view, mount_main_view_raw,
-    pump_until, wait_for_runtime, wait_until,
+    pump_until, selector_str, wait_for_runtime, wait_until,
 };
 use super::helpers::{TINY_PNG, mock_capture_factory};
 use crate::app_runtime::{AppRuntime, now_ms};
@@ -3411,9 +3411,9 @@ async fn chat_single_click_restores_composer_focus_across_states(cx: &mut TestAp
     assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
 
     let chat_viewport_sel: &'static str =
-        Box::leak(format!("chat-view:{}", chat.chat_id.as_str()).into_boxed_str());
+        selector_str(&format!("chat-view:{}", chat.chat_id.as_str()));
     let find_bar_sel: &'static str =
-        Box::leak(format!("chat-find-bar:{}", chat.chat_id.as_str()).into_boxed_str());
+        selector_str(&format!("chat-find-bar:{}", chat.chat_id.as_str()));
     let chat_viewport = visual_cx
         .debug_bounds(chat_viewport_sel)
         .expect("non-empty chat viewport bounds");
@@ -3542,7 +3542,7 @@ async fn switching_to_chat_tab_always_focuses_composer_across_entries(cx: &mut T
 
     // 1. Clicking Chat A row in Sidebar switches tabs and focuses composer.
     let chat_a_selector: &'static str =
-        Box::leak(format!("chat-row:{}", chat_a.chat_id.as_str()).into_boxed_str());
+        selector_str(&format!("chat-row:{}", chat_a.chat_id.as_str()));
     let chat_a_bounds = visual_cx
         .debug_bounds(chat_a_selector)
         .expect("chat A sidebar row");
@@ -3555,7 +3555,7 @@ async fn switching_to_chat_tab_always_focuses_composer_across_entries(cx: &mut T
 
     // 2. Clicking Chat B (which still has FindBar open) in Sidebar focuses composer.
     let chat_b_selector: &'static str =
-        Box::leak(format!("chat-row:{}", chat_b.chat_id.as_str()).into_boxed_str());
+        selector_str(&format!("chat-row:{}", chat_b.chat_id.as_str()));
     let chat_b_bounds = visual_cx
         .debug_bounds(chat_b_selector)
         .expect("chat B sidebar row");

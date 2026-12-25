@@ -19,7 +19,8 @@ use tempfile::TempDir;
 
 use super::super::INSET_MARGIN;
 use super::super::test_support::{
-    click_debug, click_debug_no_park, init_test_app, mount_main_view, pump_until, wait_for_runtime,
+    click_debug, click_debug_no_park, init_test_app, mount_main_view, pump_until, selector_str,
+    wait_for_runtime,
 };
 use crate::app_runtime::AppRuntime;
 use crate::app_state::{AuxTabId, RIGHT_PANEL_DEFAULT_RATIO};
@@ -210,7 +211,7 @@ async fn right_sidebar_toggle_btw_side_tabs_hide_reopen_delete_and_zero_sidebar_
     // 5. Closing tab 1 via its 'x' button only hides it (not deleted) and reveals hidden history.
     let sidebar_before_hide = sidebar.read_with(visual_cx, |s, _| s.render_count());
     let close_selector: &'static str =
-        Box::leak(format!("right-sidebar-tab-close-{}", side_chat_1.as_str()).into_boxed_str());
+        selector_str(&format!("right-sidebar-tab-close-{}", side_chat_1.as_str()));
     let close_bounds = visual_cx
         .debug_bounds(close_selector)
         .expect("close button for tab 1 must be visible");
@@ -262,8 +263,10 @@ async fn right_sidebar_toggle_btw_side_tabs_hide_reopen_delete_and_zero_sidebar_
 
     // 7. Clicking the hidden row in empty state reopens side_chat_1 without redrawing SidebarView.
     let sidebar_before_reopen = sidebar.read_with(visual_cx, |s, _| s.render_count());
-    let hidden_row_selector: &'static str =
-        Box::leak(format!("right-sidebar-hidden-row-{}", side_chat_1.as_str()).into_boxed_str());
+    let hidden_row_selector: &'static str = selector_str(&format!(
+        "right-sidebar-hidden-row-{}",
+        side_chat_1.as_str()
+    ));
     let hidden_row_bounds = visual_cx
         .debug_bounds(hidden_row_selector)
         .expect("hidden side chat row must appear in empty state");
@@ -599,9 +602,9 @@ async fn find_in_chat_topbar_button_and_side_chat_routing(cx: &mut TestAppContex
     );
 
     let main_viewport_sel: &'static str =
-        Box::leak(format!("chat-view:{}", main_chat.chat_id.as_str()).into_boxed_str());
+        selector_str(&format!("chat-view:{}", main_chat.chat_id.as_str()));
     let main_find_sel: &'static str =
-        Box::leak(format!("chat-find-bar:{}", main_chat.chat_id.as_str()).into_boxed_str());
+        selector_str(&format!("chat-find-bar:{}", main_chat.chat_id.as_str()));
     let main_viewport = visual_cx
         .debug_bounds(main_viewport_sel)
         .expect("main empty chat viewport bounds");
@@ -709,9 +712,9 @@ async fn find_in_chat_topbar_button_and_side_chat_routing(cx: &mut TestAppContex
     );
 
     let side_viewport_sel: &'static str =
-        Box::leak(format!("chat-view:{}", side.chat_id.as_str()).into_boxed_str());
+        selector_str(&format!("chat-view:{}", side.chat_id.as_str()));
     let side_find_sel: &'static str =
-        Box::leak(format!("chat-find-bar:{}", side.chat_id.as_str()).into_boxed_str());
+        selector_str(&format!("chat-find-bar:{}", side.chat_id.as_str()));
     let side_viewport = visual_cx
         .debug_bounds(side_viewport_sel)
         .expect("side chat viewport bounds");
@@ -2234,8 +2237,7 @@ async fn right_sidebar_tab_strip_scrolls_horizontally_on_wheel_keeps_pill_width_
 
     // 1. Every tab pill retains minimum readable width (flex_shrink_0 + min_w).
     for id in &side_ids {
-        let selector: &'static str =
-            Box::leak(format!("right-sidebar-tab-{}", id.as_str()).into_boxed_str());
+        let selector: &'static str = selector_str(&format!("right-sidebar-tab-{}", id.as_str()));
 
         if let Some(bounds) = visual_cx.debug_bounds(selector) {
             assert!(
@@ -2253,7 +2255,7 @@ async fn right_sidebar_tab_strip_scrolls_horizontally_on_wheel_keeps_pill_width_
         "creating overflowing 7th tab must auto-scroll right, got offset.x = {offset_at_end}"
     );
     let last_selector: &'static str =
-        Box::leak(format!("right-sidebar-tab-{}", side_ids[6].as_str()).into_boxed_str());
+        selector_str(&format!("right-sidebar-tab-{}", side_ids[6].as_str()));
     let last_bounds = visual_cx
         .debug_bounds(last_selector)
         .expect("active 7th tab bounds");
