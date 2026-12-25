@@ -6,6 +6,7 @@ use gpui::{
     Focusable, Keystroke, Modifiers, MouseButton, OperatingSystem, ScrollDelta, ScrollEvent,
     ScrollSource, TestAppContext, TextRenderingMode, TouchPhase, VisualTestContext, point, px,
 };
+use nmd_base::FieldPatch;
 use nmd_base::id::{
     ChatId, ExternalChatId, McpServerId, ProviderId, TerminalProfileId, ThemeId, TranscriptItemId,
     WorkspaceId,
@@ -109,9 +110,14 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
     );
 
     let select_y_before = f32::from(accent_select_bounds.origin.y);
+
     store.update(visual_cx, |store, cx| {
-        store.set_accent_color(Some("#8B5CF6"), cx);
+        store.update_prefs(
+            |p| p.accent_color = FieldPatch::Set("#8B5CF6".to_string()),
+            cx,
+        );
     });
+
     visual_cx.run_until_parked();
 
     let select_y_after = f32::from(
@@ -1371,18 +1377,23 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     assert_eq!(imported.id, ThemeId::from("amber-lab"));
 
     store.update(visual_cx, |store, cx| {
-        store.set_theme_preference(ThemePreference::Light, cx);
-        store.set_light_theme_id(ThemeId::from("amber-lab"), cx);
-        store.set_dark_theme_id(ThemeId::from("ocean"), cx);
-        store.set_ui_font_family(Some("Inter"), cx);
-        store.set_mono_font_family(Some("Cascadia Mono"), cx);
-        store.set_font_antialiasing(FontAntialiasing::Off, cx);
-        store.set_chat_font_size(18.5, cx);
-        store.set_transcript_font_size(15.5, cx);
-        store.set_chat_font_family(Some("Georgia"), cx);
-        store.set_code_theme("dracula", cx);
-        store.set_diff_palette(DiffPalettePreference::ColorblindSafe, cx);
-        store.set_chat_width(ChatWidthPreference::Wide, cx);
+        store.update_prefs(
+            |p| {
+                p.theme = Some(ThemePreference::Light);
+                p.light_theme_id = Some(ThemeId::from("amber-lab"));
+                p.dark_theme_id = Some(ThemeId::from("ocean"));
+                p.ui_font_family = FieldPatch::Set("Inter".to_string());
+                p.mono_font_family = FieldPatch::Set("Cascadia Mono".to_string());
+                p.font_antialiasing = Some(FontAntialiasing::Off);
+                p.font_size = Some(18.5);
+                p.transcript_font_size = Some(15.5);
+                p.chat_font_family = FieldPatch::Set("Georgia".to_string());
+                p.code_theme = Some("dracula".to_string());
+                p.diff_palette = Some(DiffPalettePreference::ColorblindSafe);
+                p.chat_width = Some(ChatWidthPreference::Wide);
+            },
+            cx,
+        );
     });
 
     visual_cx.run_until_parked();
@@ -1400,8 +1411,12 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     });
 
     store.update(visual_cx, |store, cx| {
-        store.set_font_antialiasing(FontAntialiasing::Grayscale, cx);
+        store.update_prefs(
+            |p| p.font_antialiasing = Some(FontAntialiasing::Grayscale),
+            cx,
+        );
     });
+
     visual_cx.run_until_parked();
     visual_cx.update(|_window, cx| {
         assert_eq!(cx.text_rendering_mode(), TextRenderingMode::Grayscale);
@@ -1409,7 +1424,7 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
 
     // Switch to Dark mode and verify independent dark theme ("ocean") activates.
     store.update(visual_cx, |store, cx| {
-        store.set_theme_preference(ThemePreference::Dark, cx);
+        store.update_prefs(|p| p.theme = Some(ThemePreference::Dark), cx);
     });
     visual_cx.run_until_parked();
     visual_cx.update(|_window, cx| {
@@ -1482,25 +1497,27 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
 
     // Reorder and reset status bar items.
     store.update(visual_cx, |store, cx| {
-        store.set_status_bar_items(
-            vec![
-                StatusBarItemConfig {
-                    id: StatusBarItemId::TokensPerSec,
-                    visible: true,
-                },
-                StatusBarItemConfig {
-                    id: StatusBarItemId::GitBranch,
-                    visible: false,
-                },
-                StatusBarItemConfig {
-                    id: StatusBarItemId::Ttft,
-                    visible: true,
-                },
-                StatusBarItemConfig {
-                    id: StatusBarItemId::CacheHitRate,
-                    visible: true,
-                },
-            ],
+        store.update_prefs(
+            |p| {
+                p.status_bar_items = Some(vec![
+                    StatusBarItemConfig {
+                        id: StatusBarItemId::TokensPerSec,
+                        visible: true,
+                    },
+                    StatusBarItemConfig {
+                        id: StatusBarItemId::GitBranch,
+                        visible: false,
+                    },
+                    StatusBarItemConfig {
+                        id: StatusBarItemId::Ttft,
+                        visible: true,
+                    },
+                    StatusBarItemConfig {
+                        id: StatusBarItemId::CacheHitRate,
+                        visible: true,
+                    },
+                ]);
+            },
             cx,
         );
     });
@@ -1509,9 +1526,14 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
         store.read_with(visual_cx, |s, _| s.preferences().status_bar_items[0].id),
         StatusBarItemId::TokensPerSec
     );
+
     store.update(visual_cx, |store, cx| {
-        store.set_status_bar_items(DEFAULT_STATUS_BAR_ITEMS.to_vec(), cx);
+        store.update_prefs(
+            |p| p.status_bar_items = Some(DEFAULT_STATUS_BAR_ITEMS.to_vec()),
+            cx,
+        );
     });
+
     assert_eq!(
         store.read_with(visual_cx, |s, _| s.preferences().status_bar_items[0].id),
         StatusBarItemId::GitBranch

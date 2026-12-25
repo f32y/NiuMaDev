@@ -1141,7 +1141,10 @@ impl ExternalSessionsSettingsPanel {
                         )
                         .on_toggle(move |&checked, _window, cx| {
                             store_monitor.update(cx, |store, cx| {
-                                store.set_monitor_external_session_changes(checked, cx);
+                                store.update_prefs(
+                                    |p| p.monitor_external_session_changes = Some(checked),
+                                    cx,
+                                );
                             });
                         }),
                     ),

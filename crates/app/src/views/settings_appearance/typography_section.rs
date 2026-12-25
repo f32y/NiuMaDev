@@ -5,6 +5,7 @@ use gpui::{
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled,
     Subscription, Window, div, px,
 };
+use nmd_base::FieldPatch;
 use nmd_i18n::{ActiveLocale, tr};
 use nmd_protocol::state::{
     CHAT_FONT_SIZE_DEFAULT, CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, CHAT_FONT_SIZE_STEP,
@@ -63,11 +64,16 @@ impl FontSlot {
     }
 
     fn write_pref(self, store: &mut AppState, family: Option<&str>, cx: &mut Context<AppState>) {
-        match self {
-            Self::Ui => store.set_ui_font_family(family, cx),
-            Self::Mono => store.set_mono_font_family(family, cx),
-            Self::Chat => store.set_chat_font_family(family, cx),
-        }
+        let patch = FieldPatch::from_option(family.map(str::to_string));
+
+        store.update_prefs(
+            |p| match self {
+                Self::Ui => p.ui_font_family = patch,
+                Self::Mono => p.mono_font_family = patch,
+                Self::Chat => p.chat_font_family = patch,
+            },
+            cx,
+        );
     }
 }
 
@@ -133,10 +139,13 @@ impl FontSizeSlot {
     }
 
     fn write_pref(self, store: &mut AppState, size: f32, cx: &mut Context<AppState>) {
-        match self {
-            Self::Chat => store.set_chat_font_size(size, cx),
-            Self::Transcript => store.set_transcript_font_size(size, cx),
-        }
+        store.update_prefs(
+            |p| match self {
+                Self::Chat => p.font_size = Some(size),
+                Self::Transcript => p.transcript_font_size = Some(size),
+            },
+            cx,
+        );
     }
 }
 
@@ -701,8 +710,9 @@ impl TypographySection {
                         ],
                         font_antialiasing,
                         move |next, _window, cx| {
-                            store_antialiasing
-                                .update(cx, |store, cx| store.set_font_antialiasing(next, cx));
+                            store_antialiasing.update(cx, |store, cx| {
+                                store.update_prefs(|p| p.font_antialiasing = Some(next), cx);
+                            });
                         },
                     ),
                 ),
@@ -732,7 +742,9 @@ impl TypographySection {
                     ],
                     chat_width,
                     move |next, _window, cx| {
-                        store_width.update(cx, |store, cx| store.set_chat_width(next, cx));
+                        store_width.update(cx, |store, cx| {
+                            store.update_prefs(|p| p.chat_width = Some(next), cx);
+                        });
                     },
                 )),
             )

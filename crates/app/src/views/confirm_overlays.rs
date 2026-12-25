@@ -260,7 +260,7 @@ impl ShellOverlayHostView {
 
                         let res = store.update(cx, |s, cx| {
                             if skip {
-                                s.set_confirm_before_close_tab(false, cx);
+                                s.update_prefs(|p| p.confirm_before_close_tab = Some(false), cx);
                             }
                             s.close_chat_tab(&chat_id, cx)
                         });
@@ -302,7 +302,7 @@ impl ShellOverlayHostView {
 
                         let res = store.update(cx, |s, cx| {
                             if skip {
-                                s.set_confirm_before_close_tab(false, cx);
+                                s.update_prefs(|p| p.confirm_before_close_tab = Some(false), cx);
                             }
                             s.close_terminal_tab(&terminal_id, cx)
                         });
@@ -403,7 +403,7 @@ impl ShellOverlayHostView {
 
                         let res = store.update(cx, |s, cx| {
                             if skip {
-                                s.set_confirm_before_close_tab(false, cx);
+                                s.update_prefs(|p| p.confirm_before_close_tab = Some(false), cx);
                             }
                             s.close_workspace_tabs(&workspace_id, cx)
                         });
@@ -466,7 +466,9 @@ impl ShellOverlayHostView {
                     focus,
                     move |window, cx| {
                         if busy_count == 0 && overlays.read(cx).confirm_dont_ask_again() {
-                            store.update(cx, |s, cx| s.set_confirm_before_close_window(false, cx));
+                            store.update(cx, |s, cx| {
+                                s.update_prefs(|p| p.confirm_before_close_window = Some(false), cx);
+                            });
                         }
 
                         overlays.update(cx, |o, cx| o.dismiss_confirm(cx));

@@ -445,7 +445,7 @@ impl Render for ShortcutsSettingsPanel {
                                 SendShortcut::Enter
                             };
 
-                            store.set_send_shortcut(next, cx);
+                            store.update_prefs(|p| p.send_shortcut = Some(next), cx);
                         });
                     },
                 )),
@@ -873,7 +873,7 @@ mod tests {
         });
 
         store.update(cx, |s, cx| {
-            s.set_theme_preference(ThemePreference::Light, cx);
+            s.update_prefs(|p| p.theme = Some(ThemePreference::Light), cx);
             s.toggle_locale(cx);
             s.set_keybinding(SHORTCUT_SPECS[0].id, Some("ctrl-alt-k".to_string()), cx);
         });

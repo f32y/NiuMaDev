@@ -133,7 +133,7 @@ impl StatusBarEditorSection {
         let current = self.store.read(cx).preferences().status_bar_items.clone();
         let next = apply_status_bar_drop(&current, dragged_id, target_lane, insert_index);
         self.store.update(cx, |store, cx| {
-            store.set_status_bar_items(next, cx);
+            store.update_prefs(|p| p.status_bar_items = Some(next), cx);
         });
         cx.notify();
     }
@@ -150,7 +150,7 @@ impl StatusBarEditorSection {
         let current = self.store.read(cx).preferences().status_bar_items.clone();
         let next = apply_status_bar_drop(&current, id, target_lane, usize::MAX);
         self.store.update(cx, |store, cx| {
-            store.set_status_bar_items(next, cx);
+            store.update_prefs(|p| p.status_bar_items = Some(next), cx);
         });
     }
 
@@ -521,7 +521,12 @@ impl StatusBarEditorSection {
                         .icon(IconName::RotateCcw)
                         .on_click(move |_event, _window, cx| {
                             store_reset.update(cx, |store, cx| {
-                                store.set_status_bar_items(DEFAULT_STATUS_BAR_ITEMS.to_vec(), cx);
+                                store.update_prefs(
+                                    |p| {
+                                        p.status_bar_items = Some(DEFAULT_STATUS_BAR_ITEMS.to_vec())
+                                    },
+                                    cx,
+                                );
                             });
                         }),
                     ),

@@ -7,6 +7,7 @@ use nmd_base::id::ProviderId;
 use nmd_protocol::provider::ProviderStatusSnapshot;
 
 use super::super::ProviderModelNotice;
+use super::VisibilityNotifier;
 
 /// Standalone GPUI entity holding volatile provider health and model-discovery status.
 ///
@@ -20,8 +21,7 @@ pub struct ProviderHealthStore {
     notices_revision: u64,
     refreshing_models: HashSet<ProviderId>,
     refreshing_revision: u64,
-    window_visible: bool,
-    dirty_while_hidden: bool,
+    notifier: VisibilityNotifier,
 }
 
 impl Default for ProviderHealthStore {
@@ -40,8 +40,7 @@ impl ProviderHealthStore {
             notices_revision: 0,
             refreshing_models: HashSet::new(),
             refreshing_revision: 0,
-            window_visible: true,
-            dirty_while_hidden: false,
+            notifier: VisibilityNotifier::new(),
         }
     }
 
@@ -74,25 +73,11 @@ impl ProviderHealthStore {
     }
 
     pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if self.window_visible == visible {
-            return;
-        }
-
-        self.window_visible = visible;
-
-        if visible && self.dirty_while_hidden {
-            self.dirty_while_hidden = false;
-            cx.notify();
-        }
+        self.notifier.set_visible(visible, cx);
     }
 
     fn emit_change(&mut self, cx: &mut Context<Self>) {
-        if self.window_visible {
-            self.dirty_while_hidden = false;
-            cx.notify();
-        } else {
-            self.dirty_while_hidden = true;
-        }
+        self.notifier.notify(cx);
     }
 
     fn apply_status_inner(&mut self, snapshot: ProviderStatusSnapshot) -> bool {

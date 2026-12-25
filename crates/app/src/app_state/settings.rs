@@ -4,7 +4,6 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::{Result, anyhow, bail};
 use gpui::{Context, Task};
-use nmd_base::FieldPatch;
 use nmd_base::id::{McpServerId, ProviderId, ThemeId, WorkspaceId};
 use nmd_chat::quota::is_subscription_quota_provider;
 use nmd_chat::usage::RefreshTokenUsageOptions;
@@ -15,22 +14,18 @@ use nmd_chat::workspace::{
 #[cfg(test)]
 use nmd_i18n::ResolvedLocale;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
-use nmd_protocol::quota::QuotaDisplayMode;
-use nmd_protocol::remote::MobilePushQuietHoursPatch;
-use nmd_protocol::state::{
-    CHAT_FONT_SIZE_DEFAULT, ChatWidthPreference, TRANSCRIPT_FONT_SIZE_DEFAULT,
-    normalize_font_family_preference,
-};
+use nmd_protocol::state::{CHAT_FONT_SIZE_DEFAULT, TRANSCRIPT_FONT_SIZE_DEFAULT};
 use nmd_protocol::theme::ThemeAppearance;
 use nmd_storage::mcp::{McpManagedLaunch, McpServerConfig, McpServerScope, McpTransportConfig};
+#[cfg(test)]
+use nmd_storage::preferences::LocalePreference;
 use nmd_storage::preferences::{
-    AppPreferencesPatch, FontAntialiasing, LocalePreference, SendShortcut, StatusBarItemConfig,
-    StatusBarItemId, ThemePreference, clamp_chat_font_size, clamp_transcript_font_size,
-    normalize_status_bar_items,
+    AppPreferencesPatch, StatusBarItemId, ThemePreference, clamp_chat_font_size,
+    clamp_transcript_font_size, normalize_status_bar_items,
 };
 use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
 use nmd_storage::records::WorkspaceConfig;
-use nmd_storage::theme::{CustomThemeFile, DEFAULT_THEME_ID, DiffPalettePreference};
+use nmd_storage::theme::{CustomThemeFile, DEFAULT_THEME_ID};
 use nmd_storage::theme_store::{ThemeDeleteResult, ThemeImportResult};
 use nmd_ui::ThemeContrast;
 use uuid::Uuid;
@@ -154,24 +149,15 @@ impl AppState {
         true
     }
 
-    pub fn set_confirm_before_close_tab(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                confirm_before_close_tab: Some(enabled),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
-    pub fn set_confirm_before_close_window(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                confirm_before_close_window: Some(enabled),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
+    /// Convenience helper for patching one or more fields on `AppPreferencesPatch`.
+    pub fn update_prefs(
+        &mut self,
+        mutate: impl FnOnce(&mut AppPreferencesPatch),
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut patch = AppPreferencesPatch::default();
+        mutate(&mut patch);
+        self.patch_preferences(patch, cx)
     }
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) -> bool {
@@ -196,59 +182,12 @@ impl AppState {
             ThemeAppearance::Dark => ThemePreference::Light,
         };
 
-        self.set_theme_preference(next, cx);
-    }
-
-    pub fn set_theme_preference(&mut self, preference: ThemePreference, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                theme: Some(preference),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
+        self.update_prefs(|p| p.theme = Some(next), cx);
     }
 
     pub fn set_contrast(&mut self, contrast: ThemeContrast, cx: &mut Context<Self>) {
         let pref = contrast_to_preference(contrast);
-
-        self.patch_preferences(
-            AppPreferencesPatch {
-                theme_contrast: Some(pref),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
-    pub fn set_accent_color(&mut self, accent: Option<&str>, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                accent_color: FieldPatch::from_option(accent.map(str::to_string)),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
-    pub fn set_diff_palette(&mut self, palette: DiffPalettePreference, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                diff_palette: Some(palette),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
-    pub fn set_locale_preference(&mut self, locale: LocalePreference, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                locale: Some(locale),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
+        self.update_prefs(|p| p.theme_contrast = Some(pref), cx);
     }
 
     #[cfg(test)]
@@ -258,91 +197,7 @@ impl AppState {
             ResolvedLocale::ZhCn => LocalePreference::En,
         };
 
-        self.set_locale_preference(next, cx);
-    }
-
-    pub fn set_send_shortcut(&mut self, shortcut: SendShortcut, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                send_shortcut: Some(shortcut),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
-    pub fn set_notify_mobile_push(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                notify_mobile_push: Some(enabled),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
-    pub fn patch_notify_mobile_push_quiet_hours(
-        &mut self,
-        patch: MobilePushQuietHoursPatch,
-        cx: &mut Context<Self>,
-    ) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                notify_mobile_push_quiet_hours: Some(patch),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
-    pub fn set_monitor_external_session_changes(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                monitor_external_session_changes: Some(enabled),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
-    pub fn set_light_theme_id(&mut self, theme_id: ThemeId, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                light_theme_id: Some(theme_id),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
-    pub fn set_dark_theme_id(&mut self, theme_id: ThemeId, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                dark_theme_id: Some(theme_id),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
-    pub fn set_chat_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                font_size: Some(clamp_chat_font_size(f64::from(size))),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
-    pub fn set_transcript_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                transcript_font_size: Some(clamp_transcript_font_size(f64::from(size))),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
+        self.update_prefs(|p| p.locale = Some(next), cx);
     }
 
     pub fn step_font_sizes(&mut self, delta: f32, cx: &mut Context<Self>) -> bool {
@@ -350,75 +205,23 @@ impl AppState {
         let next_transcript =
             clamp_transcript_font_size(f64::from(self.preferences.transcript_font_size + delta));
 
-        self.patch_preferences(
-            AppPreferencesPatch {
-                font_size: Some(next_chat),
-                transcript_font_size: Some(next_transcript),
-                ..AppPreferencesPatch::default()
+        self.update_prefs(
+            |p| {
+                p.font_size = Some(next_chat);
+                p.transcript_font_size = Some(next_transcript);
             },
             cx,
         )
     }
 
     pub fn reset_font_sizes(&mut self, cx: &mut Context<Self>) -> bool {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                font_size: Some(CHAT_FONT_SIZE_DEFAULT),
-                transcript_font_size: Some(TRANSCRIPT_FONT_SIZE_DEFAULT),
-                ..AppPreferencesPatch::default()
+        self.update_prefs(
+            |p| {
+                p.font_size = Some(CHAT_FONT_SIZE_DEFAULT);
+                p.transcript_font_size = Some(TRANSCRIPT_FONT_SIZE_DEFAULT);
             },
             cx,
         )
-    }
-
-    pub fn set_ui_font_family(&mut self, family: Option<&str>, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                ui_font_family: FieldPatch::from_option(normalize_font_family_preference(family)),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
-    pub fn set_mono_font_family(&mut self, family: Option<&str>, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                mono_font_family: FieldPatch::from_option(normalize_font_family_preference(family)),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
-    pub fn set_font_antialiasing(&mut self, mode: FontAntialiasing, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                font_antialiasing: Some(mode),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
-    pub fn set_chat_font_family(&mut self, family: Option<&str>, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                chat_font_family: FieldPatch::from_option(normalize_font_family_preference(family)),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
-    pub fn set_code_theme(&mut self, code_theme: &str, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                code_theme: Some(code_theme.to_string()),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
     }
 
     pub fn set_custom_themes(&mut self, themes: Vec<CustomThemeFile>, cx: &mut Context<Self>) {
@@ -572,6 +375,15 @@ impl AppState {
         Ok(revoked)
     }
 
+    fn commit_keybindings(&mut self, cx: &mut Context<Self>) {
+        self.persist_preferences(AppPreferencesPatch {
+            keybindings: Some(self.preferences.keybindings.clone()),
+            ..AppPreferencesPatch::default()
+        });
+        apply_keybindings(&self.preferences.keybindings, cx);
+        self.notify_changed(StateChange::SETTINGS, cx);
+    }
+
     pub fn set_keybinding(
         &mut self,
         action_id: &str,
@@ -585,40 +397,20 @@ impl AppState {
         self.preferences
             .keybindings
             .insert(action_id.to_string(), normalized);
-
-        self.persist_preferences(AppPreferencesPatch {
-            keybindings: Some(self.preferences.keybindings.clone()),
-            ..AppPreferencesPatch::default()
-        });
-        apply_keybindings(&self.preferences.keybindings, cx);
-        self.notify_changed(StateChange::SETTINGS, cx);
+        self.commit_keybindings(cx);
     }
 
     pub fn reset_keybinding(&mut self, action_id: &str, cx: &mut Context<Self>) {
-        if self.preferences.keybindings.remove(action_id).is_none() {
-            return;
+        if self.preferences.keybindings.remove(action_id).is_some() {
+            self.commit_keybindings(cx);
         }
-
-        self.persist_preferences(AppPreferencesPatch {
-            keybindings: Some(self.preferences.keybindings.clone()),
-            ..AppPreferencesPatch::default()
-        });
-        apply_keybindings(&self.preferences.keybindings, cx);
-        self.notify_changed(StateChange::SETTINGS, cx);
     }
 
     pub fn reset_all_keybindings(&mut self, cx: &mut Context<Self>) {
-        if self.preferences.keybindings.is_empty() {
-            return;
+        if !self.preferences.keybindings.is_empty() {
+            self.preferences.keybindings.clear();
+            self.commit_keybindings(cx);
         }
-
-        self.preferences.keybindings.clear();
-        self.persist_preferences(AppPreferencesPatch {
-            keybindings: Some(self.preferences.keybindings.clone()),
-            ..AppPreferencesPatch::default()
-        });
-        apply_keybindings(&self.preferences.keybindings, cx);
-        self.notify_changed(StateChange::SETTINGS, cx);
     }
 
     pub fn save_mcp_server(
@@ -664,6 +456,8 @@ impl AppState {
                 }))
             };
 
+        let is_http = matches!(server.transport, McpTransportConfig::Http { .. });
+
         server.transport = match server.transport {
             McpTransportConfig::Stdio {
                 command,
@@ -692,20 +486,30 @@ impl AppState {
                 url,
                 headers,
                 launch,
-            } => McpTransportConfig::Http {
-                url: validate_mcp_http_url(&url).map_err(|err| anyhow!(err.user_message()))?,
-                headers: normalize_mcp_key_value_entries(&headers),
-                launch: normalize_launch(launch)?,
-            },
-            McpTransportConfig::Sse {
+            }
+            | McpTransportConfig::Sse {
                 url,
                 headers,
                 launch,
-            } => McpTransportConfig::Sse {
-                url: validate_mcp_http_url(&url).map_err(|err| anyhow!(err.user_message()))?,
-                headers: normalize_mcp_key_value_entries(&headers),
-                launch: normalize_launch(launch)?,
-            },
+            } => {
+                let url = validate_mcp_http_url(&url).map_err(|err| anyhow!(err.user_message()))?;
+                let headers = normalize_mcp_key_value_entries(&headers);
+                let launch = normalize_launch(launch)?;
+
+                if is_http {
+                    McpTransportConfig::Http {
+                        url,
+                        headers,
+                        launch,
+                    }
+                } else {
+                    McpTransportConfig::Sse {
+                        url,
+                        headers,
+                        launch,
+                    }
+                }
+            }
         };
 
         if server.id.as_str().trim().is_empty() {
@@ -784,32 +588,6 @@ impl AppState {
                 Ok(report)
             })?
         })
-    }
-
-    pub fn set_chat_width(&mut self, width: ChatWidthPreference, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                chat_width: Some(width),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    }
-
-    pub fn set_status_bar_items(
-        &mut self,
-        items: Vec<StatusBarItemConfig>,
-        cx: &mut Context<Self>,
-    ) {
-        let normalized = normalize_status_bar_items(&items);
-
-        self.patch_preferences(
-            AppPreferencesPatch {
-                status_bar_items: Some(normalized),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
     }
 
     pub fn set_default_provider_id(
@@ -1113,6 +891,14 @@ impl AppState {
         }
     }
 
+    fn notify_provider_models_changed(&mut self, cx: &mut Context<Self>) {
+        self.providers_revision = self.providers_revision.wrapping_add(1);
+        self.quota_store.update(cx, |store, cx| {
+            store.on_providers_changed(None, true, cx);
+        });
+        self.notify_changed(StateChange::SETTINGS, cx);
+    }
+
     pub fn apply_provider_status(
         &mut self,
         snapshot: ProviderStatusSnapshot,
@@ -1124,11 +910,7 @@ impl AppState {
         });
 
         if models_changed {
-            self.providers_revision = self.providers_revision.wrapping_add(1);
-            self.quota_store.update(cx, |store, cx| {
-                store.on_providers_changed(None, true, cx);
-            });
-            self.notify_changed(StateChange::SETTINGS, cx);
+            self.notify_provider_models_changed(cx);
         }
     }
 
@@ -1152,11 +934,7 @@ impl AppState {
         });
 
         if models_changed {
-            self.providers_revision = self.providers_revision.wrapping_add(1);
-            self.quota_store.update(cx, |store, cx| {
-                store.on_providers_changed(None, true, cx);
-            });
-            self.notify_changed(StateChange::SETTINGS, cx);
+            self.notify_provider_models_changed(cx);
         }
     }
 
@@ -1254,7 +1032,7 @@ impl AppState {
         if let Some(entry) = items.iter_mut().find(|entry| entry.id == id) {
             entry.visible = !entry.visible;
         }
-        self.set_status_bar_items(items, cx);
+        self.update_prefs(|p| p.status_bar_items = Some(items), cx);
     }
 
     pub fn refresh_provider_quotas(
@@ -1267,16 +1045,6 @@ impl AppState {
         self.quota_store.update(cx, |store, cx| {
             store.refresh(provider_id, force, &providers, cx);
         });
-    }
-
-    pub fn set_quota_display_mode(&mut self, mode: QuotaDisplayMode, cx: &mut Context<Self>) {
-        self.patch_preferences(
-            AppPreferencesPatch {
-                quota_display_mode: Some(mode),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
     }
 
     pub fn refresh_token_usage(

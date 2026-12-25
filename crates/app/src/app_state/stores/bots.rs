@@ -7,6 +7,7 @@ use nmd_base::id::ChatId;
 use nmd_protocol::bot::{BotAutomationsSnapshot, BotItemsSnapshot};
 
 use super::super::AppState;
+use super::{VisibilityNotifier, spawn_watch_loop, spawn_watch_loop_then};
 use crate::app_runtime::AppRuntime;
 
 /// Standalone GPUI entity holding the latest `BotItemsSnapshot`.
@@ -16,8 +17,7 @@ use crate::app_runtime::AppRuntime;
 pub struct BotItemsStore {
     snapshot: Arc<BotItemsSnapshot>,
     revision: u64,
-    window_visible: bool,
-    dirty_while_hidden: bool,
+    notifier: VisibilityNotifier,
     watch_task: Option<Task<()>>,
 }
 
@@ -32,8 +32,7 @@ impl BotItemsStore {
         Self {
             snapshot: Arc::new(BotItemsSnapshot::default()),
             revision: 0,
-            window_visible: true,
-            dirty_while_hidden: false,
+            notifier: VisibilityNotifier::new(),
             watch_task: None,
         }
     }
@@ -47,16 +46,7 @@ impl BotItemsStore {
     }
 
     pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if self.window_visible == visible {
-            return;
-        }
-
-        self.window_visible = visible;
-
-        if visible && self.dirty_while_hidden {
-            self.dirty_while_hidden = false;
-            cx.notify();
-        }
+        self.notifier.set_visible(visible, cx);
     }
 
     pub fn apply_snapshot(&mut self, next: Arc<BotItemsSnapshot>, cx: &mut Context<Self>) -> bool {
@@ -66,13 +56,7 @@ impl BotItemsStore {
 
         self.snapshot = next;
         self.revision = self.revision.wrapping_add(1);
-
-        if self.window_visible {
-            self.dirty_while_hidden = false;
-            cx.notify();
-        } else {
-            self.dirty_while_hidden = true;
-        }
+        self.notifier.notify(cx);
 
         true
     }
@@ -81,25 +65,9 @@ impl BotItemsStore {
         let initial = runtime.bot_items_snapshot();
         self.apply_snapshot(initial, cx);
 
-        if let Some(mut rx) = runtime.subscribe_bot_items() {
-            self.watch_task = Some(cx.spawn(async move |this, cx| {
-                loop {
-                    if rx.changed().await.is_err() {
-                        break;
-                    }
-
-                    let next = Arc::clone(&*rx.borrow_and_update());
-
-                    let alive = this
-                        .update(cx, |store, cx| {
-                            store.apply_snapshot(next, cx);
-                        })
-                        .is_ok();
-
-                    if !alive {
-                        break;
-                    }
-                }
+        if let Some(rx) = runtime.subscribe_bot_items() {
+            self.watch_task = Some(spawn_watch_loop(rx, cx, |store, next, cx| {
+                store.apply_snapshot(next, cx);
             }));
         }
     }
@@ -109,8 +77,7 @@ impl BotItemsStore {
 pub struct BotAutomationsStore {
     snapshot: Arc<BotAutomationsSnapshot>,
     revision: u64,
-    window_visible: bool,
-    dirty_while_hidden: bool,
+    notifier: VisibilityNotifier,
     watch_task: Option<Task<()>>,
 }
 
@@ -125,8 +92,7 @@ impl BotAutomationsStore {
         Self {
             snapshot: Arc::new(BotAutomationsSnapshot::default()),
             revision: 0,
-            window_visible: true,
-            dirty_while_hidden: false,
+            notifier: VisibilityNotifier::new(),
             watch_task: None,
         }
     }
@@ -140,16 +106,7 @@ impl BotAutomationsStore {
     }
 
     pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if self.window_visible == visible {
-            return;
-        }
-
-        self.window_visible = visible;
-
-        if visible && self.dirty_while_hidden {
-            self.dirty_while_hidden = false;
-            cx.notify();
-        }
+        self.notifier.set_visible(visible, cx);
     }
 
     pub fn apply_snapshot(
@@ -169,13 +126,7 @@ impl BotAutomationsStore {
 
         self.snapshot = next;
         self.revision = self.revision.wrapping_add(1);
-
-        if self.window_visible {
-            self.dirty_while_hidden = false;
-            cx.notify();
-        } else {
-            self.dirty_while_hidden = true;
-        }
+        self.notifier.notify(cx);
 
         Some(run_chat_ids)
     }
@@ -196,23 +147,12 @@ impl BotAutomationsStore {
             });
         }
 
-        if let Some(mut rx) = runtime.subscribe_bot_automations() {
-            self.watch_task = Some(cx.spawn(async move |this, cx| {
-                loop {
-                    if rx.changed().await.is_err() {
-                        break;
-                    }
-
-                    let next = Arc::clone(&*rx.borrow_and_update());
-
-                    let run_chat_ids = this
-                        .update(cx, |store, cx| store.apply_snapshot(next, cx))
-                        .ok();
-
-                    let Some(maybe_ids) = run_chat_ids else {
-                        break;
-                    };
-
+        if let Some(rx) = runtime.subscribe_bot_automations() {
+            self.watch_task = Some(spawn_watch_loop_then(
+                rx,
+                cx,
+                |store, next, cx| store.apply_snapshot(next, cx),
+                move |maybe_ids, cx| {
                     if let Some(ids) = maybe_ids
                         && !ids.is_empty()
                     {
@@ -220,8 +160,8 @@ impl BotAutomationsStore {
                             store.ensure_bot_run_chats_loaded(&ids, cx);
                         });
                     }
-                }
-            }));
+                },
+            ));
         }
     }
 }

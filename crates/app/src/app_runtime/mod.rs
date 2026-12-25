@@ -13,6 +13,7 @@ mod workspace_trust;
 mod tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Display;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
@@ -333,11 +334,27 @@ fn spawn_bg<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
     on_result: impl FnOnce(T, &mut AsyncApp) + 'static,
 ) {
-    let task = cx.background_spawn(async move { work() });
+    spawn_bg_async(cx, async move { work() }, on_result);
+}
+
+pub(super) fn spawn_bg_async<T: Send + 'static>(
+    cx: &mut App,
+    fut: impl Future<Output = T> + Send + 'static,
+    on_result: impl FnOnce(T, &mut AsyncApp) + 'static,
+) {
+    let task = cx.background_spawn(fut);
     cx.spawn(async move |cx| {
         on_result(task.await, cx);
     })
     .detach();
+}
+
+async fn shutdown_with_timeout(fut: impl Future<Output = ()>) {
+    if TokioHandle::try_current().is_ok() {
+        let _ = timeout(Duration::from_secs(5), fut).await;
+    } else {
+        fut.await;
+    }
 }
 
 fn load_desktop_ui_state(db: &DbRead<'_>) -> Result<DesktopUiState, StorageError> {
@@ -644,35 +661,24 @@ impl AppRuntime {
     /// temporary workspaces, and flushes/closes SQLite worker threads last.
     pub async fn shutdown(&self) {
         self.shutdown_all_terminals();
+
         let scheduler = self.inner.automation_scheduler.lock().take();
 
         if let Some(scheduler) = scheduler {
-            if TokioHandle::try_current().is_ok() {
-                let _ = timeout(Duration::from_secs(5), scheduler.shutdown()).await;
-            } else {
-                scheduler.shutdown().await;
-            }
+            shutdown_with_timeout(scheduler.shutdown()).await;
         }
 
         let bot_service = self.inner.bot_service.lock().take();
 
         if let Some(bot_service) = bot_service {
-            if TokioHandle::try_current().is_ok() {
-                let _ = timeout(Duration::from_secs(5), bot_service.shutdown()).await;
-            } else {
-                bot_service.shutdown().await;
-            }
+            shutdown_with_timeout(bot_service.shutdown()).await;
         }
 
         if let Some(host) = self.inner.remote_host.lock().take() {
             host.shutdown();
         }
 
-        if TokioHandle::try_current().is_ok() {
-            let _ = timeout(Duration::from_secs(5), self.inner.chat_runtime.shutdown()).await;
-        } else {
-            self.inner.chat_runtime.shutdown().await;
-        }
+        shutdown_with_timeout(self.inner.chat_runtime.shutdown()).await;
 
         let _ = self.cleanup_temporary_workspaces().await;
         self.inner.db.shutdown().await;
@@ -785,24 +791,122 @@ impl AppRuntime {
         self.chat_runtime().map(|rt| rt.subscribe_host_events())
     }
 
+    pub(super) fn call_runtime<T, E, F, Fut>(
+        &self,
+        cx: &App,
+        join_err_label: &'static str,
+        op: F,
+    ) -> impl Future<Output = Result<T>> + 'static + use<T, E, F, Fut>
+    where
+        T: Send + 'static,
+        E: Into<anyhow::Error> + 'static,
+        F: FnOnce(Arc<ChatRuntime>) -> Fut + Send + 'static,
+        Fut: Future<Output = result::Result<T, E>> + Send + 'static,
+    {
+        let runtime = Arc::clone(&self.inner.chat_runtime);
+        call_tokio(cx, join_err_label, async move {
+            op(runtime).await.map_err(Into::into)
+        })
+    }
+
+    pub(super) fn call_runtime_flushed<T, E, F, Fut>(
+        &self,
+        cx: &App,
+        join_err_label: &'static str,
+        op: F,
+    ) -> impl Future<Output = Result<T>> + 'static + use<T, E, F, Fut>
+    where
+        T: Send + 'static,
+        E: Into<anyhow::Error> + 'static,
+        F: FnOnce(Arc<ChatRuntime>) -> Fut + Send + 'static,
+        Fut: Future<Output = result::Result<T, E>> + Send + 'static,
+    {
+        let db = self.inner.db.clone();
+        let runtime = Arc::clone(&self.inner.chat_runtime);
+        call_tokio(cx, join_err_label, async move {
+            let _ = db.flush().await;
+            op(runtime).await.map_err(Into::into)
+        })
+    }
+
+    pub(super) fn call_db_read<T, F>(
+        &self,
+        cx: &App,
+        join_err_label: &'static str,
+        op: F,
+    ) -> impl Future<Output = Result<T>> + 'static + use<T, F>
+    where
+        T: Send + 'static,
+        F: FnOnce(DbRead<'_>) -> result::Result<T, StorageError> + Send + 'static,
+    {
+        let db = self.inner.db.clone();
+        call_tokio(cx, join_err_label, async move { Ok(db.read(op).await?) })
+    }
+
+    pub(super) fn spawn_ready_runtime<T, E, F, Fut>(
+        &self,
+        cx: &mut App,
+        join_err_label: &'static str,
+        not_ready_err: &'static str,
+        op: F,
+        on_result: impl FnOnce(result::Result<T, String>, &mut AsyncApp) + 'static,
+    ) where
+        T: Send + 'static,
+        E: Display + 'static,
+        F: FnOnce(Arc<ChatRuntime>) -> Fut + Send + 'static,
+        Fut: Future<Output = result::Result<T, E>> + Send + 'static,
+    {
+        let runtime = self.chat_runtime();
+
+        spawn_tokio_result(
+            cx,
+            join_err_label,
+            async move {
+                let runtime = runtime.ok_or_else(|| not_ready_err.to_string())?;
+                op(runtime).await.map_err(|err| err.to_string())
+            },
+            on_result,
+        );
+    }
+
+    pub(super) fn spawn_ready_runtime_or<T, E, F, Fut>(
+        &self,
+        cx: &mut App,
+        join_err_label: &'static str,
+        fallback: impl FnOnce() -> T + Send + 'static,
+        op: F,
+        on_result: impl FnOnce(result::Result<T, String>, &mut AsyncApp) + 'static,
+    ) where
+        T: Send + 'static,
+        E: Display + 'static,
+        F: FnOnce(Arc<ChatRuntime>) -> Fut + Send + 'static,
+        Fut: Future<Output = result::Result<T, E>> + Send + 'static,
+    {
+        let runtime = self.chat_runtime();
+
+        spawn_tokio_result(
+            cx,
+            join_err_label,
+            async move {
+                let Some(runtime) = runtime else {
+                    return Ok(fallback());
+                };
+                op(runtime).await.map_err(|err| err.to_string())
+            },
+            on_result,
+        );
+    }
+
     pub fn load_workspaces_snapshot(
         &self,
         cx: &App,
     ) -> impl Future<Output = Result<WorkspacesSnapshot>> + 'static {
-        let db = self.inner.db.clone();
-
-        call_tokio(cx, "load workspaces snapshot", async move {
-            let snapshot = db
-                .read(|rx| {
-                    Ok(WorkspacesSnapshot {
-                        workspaces: rx.list_workspaces()?,
-                        bot_home_workspaces: rx.list_bot_home_workspaces()?,
-                        removed_workspaces: rx.list_removed_workspaces()?,
-                    })
-                })
-                .await?;
-
-            Ok(snapshot)
+        self.call_db_read(cx, "load workspaces snapshot", |rx| {
+            Ok(WorkspacesSnapshot {
+                workspaces: rx.list_workspaces()?,
+                bot_home_workspaces: rx.list_bot_home_workspaces()?,
+                removed_workspaces: rx.list_removed_workspaces()?,
+            })
         })
     }
 
@@ -810,20 +914,12 @@ impl AppRuntime {
         &self,
         cx: &App,
     ) -> impl Future<Output = Result<ProvidersSnapshot>> + 'static {
-        let db = self.inner.db.clone();
-
-        call_tokio(cx, "load providers snapshot", async move {
-            let snapshot = db
-                .read(|rx| {
-                    Ok(ProvidersSnapshot {
-                        providers: rx.list_providers_redacted()?,
-                        global_env: rx.get_global_env_redacted()?,
-                        model_caches: rx.list_provider_model_caches()?,
-                    })
-                })
-                .await?;
-
-            Ok(snapshot)
+        self.call_db_read(cx, "load providers snapshot", |rx| {
+            Ok(ProvidersSnapshot {
+                providers: rx.list_providers_redacted()?,
+                global_env: rx.get_global_env_redacted()?,
+                model_caches: rx.list_provider_model_caches()?,
+            })
         })
     }
 
@@ -832,12 +928,7 @@ impl AppRuntime {
         chat_id: ChatId,
         cx: &App,
     ) -> impl Future<Output = Result<Option<ChatRecord>>> + 'static {
-        let db = self.inner.db.clone();
-
-        call_tokio(cx, "load chat record", async move {
-            let record = db.read(move |rx| rx.get_chat(&chat_id)).await?;
-            Ok(record)
-        })
+        self.call_db_read(cx, "load chat record", move |rx| rx.get_chat(&chat_id))
     }
 
     pub fn remote_host(&self) -> Option<RemoteHostService> {
@@ -1743,23 +1834,25 @@ impl AppRuntime {
         page_size: usize,
         cx: &App,
     ) -> impl Future<Output = Result<PreparedHistoryPage>> + 'static + use<> {
-        let runtime = Arc::clone(&self.inner.chat_runtime);
         let chat_id = chat_id.clone();
 
-        call_tokio(cx, "load history page task failed", async move {
-            let page = runtime
-                .load_history_page_before(&chat_id, before_seq as i64, page_size)
-                .await?;
-            let start_index = page.cursor_start_index();
-            let total_items = page.total_items;
-            let prepared_items = PreparsedHistoryItems::new(page.items);
+        self.call_runtime(
+            cx,
+            "load history page task failed",
+            move |runtime| async move {
+                let page = runtime
+                    .load_history_page_before(&chat_id, before_seq as i64, page_size)
+                    .await?;
+                let start_index = page.cursor_start_index();
+                let total_items = page.total_items;
 
-            Ok(PreparedHistoryPage {
-                start_index,
-                total_items,
-                prepared_items,
-            })
-        })
+                Ok::<_, ChatError>(PreparedHistoryPage {
+                    start_index,
+                    total_items,
+                    prepared_items: PreparsedHistoryItems::new(page.items),
+                })
+            },
+        )
     }
 
     pub fn outline(
@@ -1767,11 +1860,10 @@ impl AppRuntime {
         chat_id: &ChatId,
         cx: &App,
     ) -> impl Future<Output = Result<ConversationOutline>> + 'static + use<> {
-        let runtime = Arc::clone(&self.inner.chat_runtime);
         let chat_id = chat_id.clone();
 
-        call_tokio(cx, "outline task failed", async move {
-            Ok(runtime.outline(&chat_id).await?)
+        self.call_runtime(cx, "outline task failed", move |runtime| async move {
+            runtime.outline(&chat_id).await
         })
     }
 

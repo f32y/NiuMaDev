@@ -2011,7 +2011,7 @@ async fn right_panel_wide_ratio_persistence_maximize_restore_left_inset_and_chat
     );
 
     store.update(visual_cx, |s, cx| {
-        s.set_chat_width(ChatWidthPreference::Full, cx);
+        s.update_prefs(|p| p.chat_width = Some(ChatWidthPreference::Full), cx);
     });
     visual_cx.run_until_parked();
     assert_eq!(
@@ -2020,8 +2020,12 @@ async fn right_panel_wide_ratio_persistence_maximize_restore_left_inset_and_chat
     );
 
     store.update(visual_cx, |s, cx| {
-        s.set_chat_width(ChatWidthPreference::Comfortable, cx);
+        s.update_prefs(
+            |p| p.chat_width = Some(ChatWidthPreference::Comfortable),
+            cx,
+        );
     });
+
     visual_cx.run_until_parked();
     assert_eq!(
         side_chat_view.read_with(visual_cx, |v, _| v.chat_width()),

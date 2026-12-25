@@ -891,7 +891,7 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
 
         // Close Tab button respects confirm_before_close_tab.
         store.update(visual_cx, |s, cx| {
-            s.set_confirm_before_close_tab(true, cx);
+            s.update_prefs(|p| p.confirm_before_close_tab = Some(true), cx);
         });
         visual_cx.run_until_parked();
         click_debug(visual_cx, "hibernated-close-btn");
@@ -1843,7 +1843,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
 
     // Enabling the preference immediately runs external sync detection and surfaces the banner.
     store.update(visual_cx, |store, cx| {
-        store.set_monitor_external_session_changes(true, cx);
+        store.update_prefs(|p| p.monitor_external_session_changes = Some(true), cx);
     });
     let mut banner_appeared = false;
 
@@ -1880,7 +1880,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
 
     // Turning monitoring back off clears the banner and dot immediately; re-enabling restores them.
     store.update(visual_cx, |store, cx| {
-        store.set_monitor_external_session_changes(false, cx);
+        store.update_prefs(|p| p.monitor_external_session_changes = Some(false), cx);
     });
     visual_cx.run_until_parked();
 
@@ -1899,7 +1899,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     );
 
     store.update(visual_cx, |store, cx| {
-        store.set_monitor_external_session_changes(true, cx);
+        store.update_prefs(|p| p.monitor_external_session_changes = Some(true), cx);
     });
 
     assert!(
@@ -3135,7 +3135,7 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
 
     // Enabling monitoring live baselines the active chat without a false banner.
     store.update(visual_cx, |store, cx| {
-        store.set_monitor_external_session_changes(true, cx);
+        store.update_prefs(|p| p.monitor_external_session_changes = Some(true), cx);
     });
 
     for _ in 0..20 {

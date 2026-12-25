@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
-use gpui::{App, AppContext, AsyncApp};
+use gpui::{App, AsyncApp};
 use gpui_tokio::Tokio;
 use nmd_base::id::{ChatId, ExternalChatId};
 #[cfg(test)]
@@ -23,7 +23,7 @@ use nmd_protocol::workspace::{
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::{ChatRecord, WorkspaceConfig};
 
-use super::{AppRuntime, now_ms, spawn_bg, spawn_tokio_result};
+use super::{AppRuntime, now_ms, spawn_bg, spawn_bg_async, spawn_tokio_result};
 
 impl AppRuntime {
     #[cfg(test)]
@@ -46,61 +46,59 @@ impl AppRuntime {
         let overrides = None;
         let bridge = self.clone();
 
-        let task = cx.background_spawn(async move {
-            let scan_now = now_ms();
-            let _ = db.flush().await;
-            let snapshot = db
-                .read(|db| Ok(load_external_scan_db_snapshot(db)))
-                .await
-                .unwrap_or_default();
+        spawn_bg_async(
+            cx,
+            async move {
+                let scan_now = now_ms();
+                let _ = db.flush().await;
+                let snapshot = db
+                    .read(|db| Ok(load_external_scan_db_snapshot(db)))
+                    .await
+                    .unwrap_or_default();
 
-            let (mut candidates, cache_updates) = run_parallel_external_disk_scan(
-                &snapshot,
-                &workspace,
-                &providers,
-                overrides.as_ref(),
-                DEFAULT_MAX_FILES_PER_SOURCE,
-            );
+                let (mut candidates, cache_updates) = run_parallel_external_disk_scan(
+                    &snapshot,
+                    &workspace,
+                    &providers,
+                    overrides.as_ref(),
+                    DEFAULT_MAX_FILES_PER_SOURCE,
+                );
 
-            let update_chat_ids: Vec<&ChatId> = candidates
-                .iter()
-                .filter(|candidate| candidate.has_external_update == Some(true))
-                .filter_map(|candidate| candidate.existing_chat_id.as_ref())
-                .collect();
+                let update_chat_ids: Vec<&ChatId> = candidates
+                    .iter()
+                    .filter(|candidate| candidate.has_external_update == Some(true))
+                    .filter_map(|candidate| candidate.existing_chat_id.as_ref())
+                    .collect();
 
-            if !update_chat_ids.is_empty() {
-                let active_ids =
-                    bridge.collect_starting_or_locally_active_chats(update_chat_ids, scan_now);
+                if !update_chat_ids.is_empty() {
+                    let active_ids =
+                        bridge.collect_starting_or_locally_active_chats(update_chat_ids, scan_now);
 
-                if !active_ids.is_empty() {
-                    for candidate in &mut candidates {
-                        if candidate.has_external_update == Some(true)
-                            && candidate
-                                .existing_chat_id
-                                .as_ref()
-                                .is_some_and(|id| active_ids.contains(id))
-                        {
-                            candidate.has_external_update = None;
+                    if !active_ids.is_empty() {
+                        for candidate in &mut candidates {
+                            if candidate.has_external_update == Some(true)
+                                && candidate
+                                    .existing_chat_id
+                                    .as_ref()
+                                    .is_some_and(|id| active_ids.contains(id))
+                            {
+                                candidate.has_external_update = None;
+                            }
                         }
                     }
                 }
-            }
 
-            let _ = db
-                .write(move |db| {
-                    commit_external_scan_cache_updates(db, &cache_updates);
-                    Ok(())
-                })
-                .await;
+                let _ = db
+                    .write(move |db| {
+                        commit_external_scan_cache_updates(db, &cache_updates);
+                        Ok(())
+                    })
+                    .await;
 
-            candidates
-        });
-
-        cx.spawn(async move |cx| {
-            let candidates = task.await;
-            on_result(candidates, cx);
-        })
-        .detach();
+                candidates
+            },
+            on_result,
+        );
     }
 
     /// Queries enabled ACP and DSH providers via `list_chats` and merges results with disk candidates.
@@ -312,46 +310,44 @@ impl AppRuntime {
         let db = self.inner.db.clone();
         let bridge = self.clone();
 
-        let task = cx.background_spawn(async move {
-            let check_now = now_ms();
+        spawn_bg_async(
+            cx,
+            async move {
+                let check_now = now_ms();
 
-            let records: Vec<ChatRecord> = db
-                .read(move |db| {
-                    Ok(chat_ids
-                        .into_iter()
-                        .filter_map(|chat_id| db.get_chat(&chat_id).ok().flatten())
-                        .filter(|record| record.backend_meta.external_import.is_some())
-                        .collect())
-                })
-                .await
-                .unwrap_or_default();
+                let records: Vec<ChatRecord> = db
+                    .read(move |db| {
+                        Ok(chat_ids
+                            .into_iter()
+                            .filter_map(|chat_id| db.get_chat(&chat_id).ok().flatten())
+                            .filter(|record| record.backend_meta.external_import.is_some())
+                            .collect())
+                    })
+                    .await
+                    .unwrap_or_default();
 
-            if records.is_empty() {
-                return Vec::new();
-            }
+                if records.is_empty() {
+                    return Vec::new();
+                }
 
-            let active_ids = bridge.collect_starting_or_locally_active_chats(
-                records.iter().map(|record| &record.chat_id),
-                check_now,
-            );
+                let active_ids = bridge.collect_starting_or_locally_active_chats(
+                    records.iter().map(|record| &record.chat_id),
+                    check_now,
+                );
 
-            records
-                .iter()
-                .map(|record| {
-                    if active_ids.contains(&record.chat_id) {
-                        build_local_activity_sync_status(record)
-                    } else {
-                        inspect_chat_external_sync(record, check_now)
-                    }
-                })
-                .collect()
-        });
-
-        cx.spawn(async move |cx| {
-            let statuses = task.await;
-            on_result(statuses, cx);
-        })
-        .detach();
+                records
+                    .iter()
+                    .map(|record| {
+                        if active_ids.contains(&record.chat_id) {
+                            build_local_activity_sync_status(record)
+                        } else {
+                            inspect_chat_external_sync(record, check_now)
+                        }
+                    })
+                    .collect()
+            },
+            on_result,
+        );
     }
 
     /// Reloads an imported chat from its external JSONL file and updates its sync watermark.

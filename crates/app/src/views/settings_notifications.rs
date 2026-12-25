@@ -420,7 +420,7 @@ impl NotificationsSettingsPanel {
 
     fn patch_quiet_hours(&self, patch: MobilePushQuietHoursPatch, cx: &mut Context<Self>) {
         self.store.update(cx, |store, cx| {
-            store.patch_notify_mobile_push_quiet_hours(patch, cx);
+            store.update_prefs(|p| p.notify_mobile_push_quiet_hours = Some(patch), cx);
         });
     }
 
@@ -614,7 +614,10 @@ impl Render for NotificationsSettingsPanel {
                                 .on_toggle(
                                     move |&checked, _window, cx| {
                                         store_mobile.update(cx, |store, cx| {
-                                            store.set_notify_mobile_push(checked, cx);
+                                            store.update_prefs(
+                                                |p| p.notify_mobile_push = Some(checked),
+                                                cx,
+                                            );
                                         });
                                     },
                                 ),
@@ -890,11 +893,13 @@ mod tests {
         });
 
         store.update(visual_cx, |s, cx| {
-            s.patch_notify_mobile_push_quiet_hours(
-                MobilePushQuietHoursPatch {
-                    enabled: Some(true),
-                    weekdays: Some(QUIET_HOURS_WEEKDAYS_WORKDAYS),
-                    ..MobilePushQuietHoursPatch::default()
+            s.update_prefs(
+                |p| {
+                    p.notify_mobile_push_quiet_hours = Some(MobilePushQuietHoursPatch {
+                        enabled: Some(true),
+                        weekdays: Some(QUIET_HOURS_WEEKDAYS_WORKDAYS),
+                        ..MobilePushQuietHoursPatch::default()
+                    });
                 },
                 cx,
             );
@@ -967,10 +972,12 @@ mod tests {
 
         // Weekday presets and toggles persist cleanly.
         store.update(visual_cx, |s, cx| {
-            s.patch_notify_mobile_push_quiet_hours(
-                MobilePushQuietHoursPatch {
-                    weekdays: Some(QUIET_HOURS_WEEKDAYS_WEEKENDS),
-                    ..MobilePushQuietHoursPatch::default()
+            s.update_prefs(
+                |p| {
+                    p.notify_mobile_push_quiet_hours = Some(MobilePushQuietHoursPatch {
+                        weekdays: Some(QUIET_HOURS_WEEKDAYS_WEEKENDS),
+                        ..MobilePushQuietHoursPatch::default()
+                    });
                 },
                 cx,
             );
@@ -986,10 +993,12 @@ mod tests {
         );
 
         store.update(visual_cx, |s, cx| {
-            s.patch_notify_mobile_push_quiet_hours(
-                MobilePushQuietHoursPatch {
-                    weekdays: Some(QUIET_HOURS_WEEKDAYS_ALL),
-                    ..MobilePushQuietHoursPatch::default()
+            s.update_prefs(
+                |p| {
+                    p.notify_mobile_push_quiet_hours = Some(MobilePushQuietHoursPatch {
+                        weekdays: Some(QUIET_HOURS_WEEKDAYS_ALL),
+                        ..MobilePushQuietHoursPatch::default()
+                    });
                 },
                 cx,
             );

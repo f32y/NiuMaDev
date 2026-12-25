@@ -1586,7 +1586,7 @@ async fn sidebar_chat_row_indicators_and_lifecycle_menus(cx: &mut TestAppContext
 
     // 4. Right-click Close Tab respects confirm_before_close_tab preference when enabled.
     store.update(visual_cx, |store, cx| {
-        store.set_confirm_before_close_tab(true, cx);
+        store.update_prefs(|p| p.confirm_before_close_tab = Some(true), cx);
     });
     visual_cx.run_until_parked();
     let parent_row = visual_cx

@@ -872,7 +872,7 @@ impl OnboardingDialog {
                                         };
 
                                         store_locale.update(cx, |store, cx| {
-                                            store.set_locale_preference(next, cx);
+                                            store.update_prefs(|p| p.locale = Some(next), cx);
                                         });
                                     },
                                 ),
@@ -909,7 +909,7 @@ impl OnboardingDialog {
                                         };
 
                                         store_theme.update(cx, |store, cx| {
-                                            store.set_theme_preference(next, cx);
+                                            store.update_prefs(|p| p.theme = Some(next), cx);
                                         });
                                     },
                                 ),

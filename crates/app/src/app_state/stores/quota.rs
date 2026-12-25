@@ -10,6 +10,7 @@ use nmd_protocol::quota::{ProviderQuotaSnapshot, ProviderQuotaStatus, QuotaDispl
 use nmd_storage::provider::ProviderConfig;
 
 use super::super::AppState;
+use super::{VisibilityNotifier, spawn_periodic_refresh, spawn_watch_loop};
 use crate::app_runtime::AppRuntime;
 
 /// Standalone GPUI entity tracking provider subscription quota snapshots and display mode.
@@ -24,9 +25,8 @@ pub struct QuotaStore {
     providers_revision: u64,
     in_flight_all: bool,
     in_flight_providers: HashSet<ProviderId>,
-    window_visible: bool,
+    notifier: VisibilityNotifier,
     window_active: bool,
-    dirty_while_hidden: bool,
     watch_task: Option<Task<()>>,
     periodic_task: Option<Task<()>>,
 }
@@ -41,9 +41,8 @@ impl QuotaStore {
             providers_revision: 0,
             in_flight_all: false,
             in_flight_providers: HashSet::new(),
-            window_visible: true,
+            notifier: VisibilityNotifier::new(),
             window_active: true,
-            dirty_while_hidden: false,
             watch_task: None,
             periodic_task: None,
         }
@@ -77,16 +76,7 @@ impl QuotaStore {
     }
 
     pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if self.window_visible == visible {
-            return;
-        }
-
-        self.window_visible = visible;
-
-        if visible && self.dirty_while_hidden {
-            self.dirty_while_hidden = false;
-            cx.notify();
-        }
+        self.notifier.set_visible(visible, cx);
     }
 
     pub fn set_window_active(&mut self, active: bool) {
@@ -94,12 +84,7 @@ impl QuotaStore {
     }
 
     fn emit_change(&mut self, cx: &mut Context<Self>) {
-        if self.window_visible {
-            self.dirty_while_hidden = false;
-            cx.notify();
-        } else {
-            self.dirty_while_hidden = true;
-        }
+        self.notifier.notify(cx);
     }
 
     pub fn apply_quotas_silent(&mut self, quotas: Vec<ProviderQuotaSnapshot>) -> bool {
@@ -232,68 +217,38 @@ impl QuotaStore {
             self.emit_change(cx);
         }
 
-        let mut rx = self.runtime.subscribe_provider_quotas();
-
-        self.watch_task = Some(cx.spawn(async move |this, cx| {
-            loop {
-                if rx.changed().await.is_err() {
-                    break;
-                }
-
-                let next = rx.borrow_and_update().clone();
-
-                let alive = this
-                    .update(cx, |store, cx| {
-                        store.apply_quotas(next, cx);
-                    })
-                    .is_ok();
-
-                if !alive {
-                    break;
-                }
-            }
+        let rx = self.runtime.subscribe_provider_quotas();
+        self.watch_task = Some(spawn_watch_loop(rx, cx, |store, next, cx| {
+            store.apply_quotas(next, cx);
         }));
 
         if self.runtime.data_dir().is_none() {
             return;
         }
 
-        self.periodic_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(2)).await;
+        self.periodic_task = Some(spawn_periodic_refresh(
+            Duration::from_secs(2),
+            Duration::from_secs(15 * 60),
+            cx,
+            move |this, is_initial, cx| {
+                if !is_initial {
+                    let should_poll = this
+                        .read_with(cx, |store, _| {
+                            store.notifier.is_visible() && store.window_active
+                        })
+                        .unwrap_or(false);
 
-            let alive = app_state
-                .update(cx, |store, cx| {
-                    store.refresh_provider_quotas(None, false, cx);
-                })
-                .is_ok();
-
-            if !alive {
-                return;
-            }
-
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(15 * 60))
-                    .await;
-
-                let should_poll = this
-                    .read_with(cx, |store, _| store.window_visible && store.window_active)
-                    .unwrap_or(false);
-
-                if !should_poll {
-                    continue;
+                    if !should_poll {
+                        return true;
+                    }
                 }
 
-                let alive = app_state
+                app_state
                     .update(cx, |store, cx| {
                         store.refresh_provider_quotas(None, false, cx);
                     })
-                    .is_ok();
-
-                if !alive {
-                    break;
-                }
-            }
-        }));
+                    .is_ok()
+            },
+        ));
     }
 }

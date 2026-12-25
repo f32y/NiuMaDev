@@ -24,9 +24,9 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::provider::DiscoveredProviderModel;
 use nmd_protocol::workspace::ChatType;
-use nmd_storage::CoalesceKey;
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::{ChatListFilter, ChatRecord};
+use nmd_storage::{CoalesceKey, Database};
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::{debug, warn};
 
@@ -130,16 +130,17 @@ impl AppRuntime {
         up_to_turn: Option<u32>,
         cx: &App,
     ) -> impl Future<Output = Result<ChatRecord>> + 'static + use<> {
-        let db = self.inner.db.clone();
-        let runtime = Arc::clone(&self.inner.chat_runtime);
         let source_chat_id = source_chat_id.clone();
 
-        call_tokio(cx, "fork local chat task failed", async move {
-            let _ = db.flush().await;
-            Ok(runtime
-                .fork_local_chat(&source_chat_id, title, up_to_turn)
-                .await?)
-        })
+        self.call_runtime_flushed(
+            cx,
+            "fork local chat task failed",
+            move |runtime| async move {
+                runtime
+                    .fork_local_chat(&source_chat_id, title, up_to_turn)
+                    .await
+            },
+        )
     }
 
     pub fn create_side_chat(
@@ -148,14 +149,13 @@ impl AppRuntime {
         title: Option<String>,
         cx: &App,
     ) -> impl Future<Output = Result<ChatRecord>> + 'static + use<> {
-        let db = self.inner.db.clone();
-        let runtime = Arc::clone(&self.inner.chat_runtime);
         let parent_chat_id = parent_chat_id.clone();
 
-        call_tokio(cx, "create side chat task failed", async move {
-            let _ = db.flush().await;
-            Ok(runtime.create_side_chat(&parent_chat_id, title).await?)
-        })
+        self.call_runtime_flushed(
+            cx,
+            "create side chat task failed",
+            move |runtime| async move { runtime.create_side_chat(&parent_chat_id, title).await },
+        )
     }
 
     pub async fn list_side_chats_for_parent(
@@ -186,14 +186,13 @@ impl AppRuntime {
         side_chat_id: &ChatId,
         cx: &App,
     ) -> impl Future<Output = Result<Option<ChatRecord>>> + 'static + use<> {
-        let db = self.inner.db.clone();
-        let runtime = Arc::clone(&self.inner.chat_runtime);
         let side_chat_id = side_chat_id.clone();
 
-        call_tokio(cx, "promote side chat task failed", async move {
-            let _ = db.flush().await;
-            Ok(runtime.promote_side_chat(&side_chat_id).await?)
-        })
+        self.call_runtime_flushed(
+            cx,
+            "promote side chat task failed",
+            move |runtime| async move { runtime.promote_side_chat(&side_chat_id).await },
+        )
     }
 
     pub fn rename_chat(
@@ -735,23 +734,7 @@ impl AppRuntime {
         let chat_id = chat_id.clone();
 
         call_tokio(cx, "attach chat task failed", async move {
-            if let Some(active) = runtime.get_active_chat(&chat_id) {
-                let (snapshot, patches_rx) = active.attach(Some(page_size));
-                let prepared_snapshot = PreparsedChatSnapshot::new(snapshot);
-                return Ok(AttachedChat::Live {
-                    prepared_snapshot,
-                    patches_rx,
-                });
-            }
-
-            let _ = db.flush().await;
-
-            let (snapshot, patches_rx) = runtime.attach_chat(&chat_id, Some(page_size)).await?;
-            let prepared_snapshot = PreparsedChatSnapshot::new(snapshot);
-            Ok(AttachedChat::Live {
-                prepared_snapshot,
-                patches_rx,
-            })
+            attach_or_load_chat(&runtime, &db, &chat_id, page_size).await
         })
     }
 
@@ -775,29 +758,8 @@ impl AppRuntime {
                 return Ok(RecoveredChatStream::Patches(missed));
             }
 
-            if let Some(active) = runtime.get_active_chat(&chat_id) {
-                let (snapshot, patches_rx) = active.attach(Some(page_size));
-                let prepared_snapshot = PreparsedChatSnapshot::new(snapshot);
-
-                return Ok(RecoveredChatStream::Snapshot(Box::new(
-                    AttachedChat::Live {
-                        prepared_snapshot,
-                        patches_rx,
-                    },
-                )));
-            }
-
-            let _ = db.flush().await;
-
-            let (snapshot, patches_rx) = runtime.attach_chat(&chat_id, Some(page_size)).await?;
-            let prepared_snapshot = PreparsedChatSnapshot::new(snapshot);
-
-            Ok(RecoveredChatStream::Snapshot(Box::new(
-                AttachedChat::Live {
-                    prepared_snapshot,
-                    patches_rx,
-                },
-            )))
+            let attached = attach_or_load_chat(&runtime, &db, &chat_id, page_size).await?;
+            Ok(RecoveredChatStream::Snapshot(Box::new(attached)))
         })
     }
 
@@ -1001,21 +963,11 @@ impl AppRuntime {
         cx: &mut App,
         on_result: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
     ) {
-        let runtime = self.chat_runtime();
-
-        spawn_tokio_result(
+        self.spawn_ready_runtime_or(
             cx,
             "Cancel task failed",
-            async move {
-                let Some(runtime) = runtime else {
-                    return Ok(());
-                };
-
-                runtime
-                    .cancel_turn(&chat_id)
-                    .await
-                    .map_err(|err| err.to_string())
-            },
+            || (),
+            move |runtime| async move { runtime.cancel_turn(&chat_id).await },
             on_result,
         );
     }
@@ -1031,16 +983,11 @@ impl AppRuntime {
         cx: &mut App,
         on_result: impl FnOnce(Result<RewindChatOutcome, String>, &mut AsyncApp) + 'static,
     ) {
-        let runtime = self.chat_runtime();
-
-        spawn_tokio_result(
+        self.spawn_ready_runtime(
             cx,
             "Rewind task failed",
-            async move {
-                let Some(runtime) = runtime else {
-                    return Err("Runtime is still starting".to_string());
-                };
-
+            "Runtime is still starting",
+            move |runtime| async move {
                 let mcp_servers = runtime
                     .effective_mcp_servers(&workspace_id)
                     .await
@@ -1056,7 +1003,6 @@ impl AppRuntime {
                         allow_html_file_read: false,
                     })
                     .await
-                    .map_err(|err| err.to_string())
             },
             on_result,
         );
@@ -1275,19 +1221,11 @@ impl AppRuntime {
         cx: &mut App,
         on_result: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
     ) {
-        let runtime = self.chat_runtime();
-
-        spawn_tokio_result(
+        self.spawn_ready_runtime(
             cx,
             "Steer queued prompt task failed",
-            async move {
-                let Some(rt) = runtime else {
-                    return Err("Chat is not running".to_string());
-                };
-                rt.steer_queued_prompt(&chat_id, &item_id)
-                    .await
-                    .map_err(|err| err.to_string())
-            },
+            "Chat is not running",
+            move |rt| async move { rt.steer_queued_prompt(&chat_id, &item_id).await },
             on_result,
         );
     }
@@ -1313,16 +1251,11 @@ impl AppRuntime {
         status: ArtifactStatus,
         cx: &App,
     ) {
-        let Some(runtime) = self.chat_runtime() else {
-            return;
-        };
-
         let chat_id = chat_id.clone();
         let artifact_id = artifact_id.to_string();
-        Tokio::spawn(cx, async move {
+        self.spawn_chat_runtime(cx, move |runtime| {
             let _ = runtime.set_artifact_status(&chat_id, &artifact_id, status);
-        })
-        .detach();
+        });
     }
 
     pub fn respond_permission(
@@ -1333,16 +1266,12 @@ impl AppRuntime {
         cx: &mut App,
         on_result: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
     ) {
-        let runtime = self.chat_runtime();
-
-        spawn_tokio_result(
+        self.spawn_ready_runtime(
             cx,
             "Respond permission task failed",
-            async move {
-                let runtime = runtime.ok_or_else(|| "runtime is not ready".to_string())?;
-                runtime
-                    .respond_permission(&chat_id, &permission_request_id, decision)
-                    .map_err(|err| err.to_string())
+            "runtime is not ready",
+            move |runtime| async move {
+                runtime.respond_permission(&chat_id, &permission_request_id, decision)
             },
             on_result,
         );
@@ -1414,21 +1343,11 @@ impl AppRuntime {
         cx: &mut App,
         on_result: impl FnOnce(Result<SubagentStopOutcome, String>, &mut AsyncApp) + 'static,
     ) {
-        let runtime = self.chat_runtime();
-
-        spawn_tokio_result(
+        self.spawn_ready_runtime_or(
             cx,
             "Stop subagent task failed",
-            async move {
-                let Some(runtime) = runtime else {
-                    return Ok(SubagentStopOutcome::NotRunning);
-                };
-
-                runtime
-                    .stop_subagent(&chat_id, subagent_id)
-                    .await
-                    .map_err(|err| err.to_string())
-            },
+            || SubagentStopOutcome::NotRunning,
+            move |runtime| async move { runtime.stop_subagent(&chat_id, subagent_id).await },
             on_result,
         );
     }
@@ -1440,21 +1359,11 @@ impl AppRuntime {
         cx: &mut App,
         on_result: impl FnOnce(Result<SubagentStopOutcome, String>, &mut AsyncApp) + 'static,
     ) {
-        let runtime = self.chat_runtime();
-
-        spawn_tokio_result(
+        self.spawn_ready_runtime_or(
             cx,
             "Stop background task failed",
-            async move {
-                let Some(runtime) = runtime else {
-                    return Ok(SubagentStopOutcome::NotRunning);
-                };
-
-                runtime
-                    .stop_background_task(&chat_id, task_id)
-                    .await
-                    .map_err(|err| err.to_string())
-            },
+            || SubagentStopOutcome::NotRunning,
+            move |runtime| async move { runtime.stop_background_task(&chat_id, task_id).await },
             on_result,
         );
     }
@@ -1555,17 +1464,11 @@ impl AppRuntime {
         cx: &mut App,
         on_result: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
     ) {
-        let runtime = self.chat_runtime();
-
-        spawn_tokio_result(
+        self.spawn_ready_runtime(
             cx,
             "Reopen async question task failed",
-            async move {
-                let runtime = runtime.ok_or_else(|| "runtime is not ready".to_string())?;
-                runtime
-                    .reopen_async_question(&chat_id, &message_id)
-                    .map_err(|err| err.to_string())
-            },
+            "runtime is not ready",
+            move |runtime| async move { runtime.reopen_async_question(&chat_id, &message_id) },
             on_result,
         );
     }
@@ -1578,18 +1481,33 @@ impl AppRuntime {
         cx: &mut App,
         on_result: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
     ) {
-        let runtime = self.chat_runtime();
-
-        spawn_tokio_result(
+        self.spawn_ready_runtime(
             cx,
             "Respond url task failed",
-            async move {
-                let runtime = runtime.ok_or_else(|| "runtime is not ready".to_string())?;
-                runtime
-                    .respond_url(&chat_id, &elicitation_request_id, decision)
-                    .map_err(|err| err.to_string())
+            "runtime is not ready",
+            move |runtime| async move {
+                runtime.respond_url(&chat_id, &elicitation_request_id, decision)
             },
             on_result,
         );
     }
+}
+
+async fn attach_or_load_chat(
+    runtime: &ChatRuntime,
+    db: &Database,
+    chat_id: &ChatId,
+    page_size: usize,
+) -> Result<AttachedChat> {
+    let (snapshot, patches_rx) = if let Some(active) = runtime.get_active_chat(chat_id) {
+        active.attach(Some(page_size))
+    } else {
+        let _ = db.flush().await;
+        runtime.attach_chat(chat_id, Some(page_size)).await?
+    };
+
+    Ok(AttachedChat::Live {
+        prepared_snapshot: PreparsedChatSnapshot::new(snapshot),
+        patches_rx,
+    })
 }

@@ -2440,7 +2440,7 @@ mod tests {
 
         // Toggling quota display mode also isolates redraws to QuotaStore.
         store.update(cx, |s, cx| {
-            s.set_quota_display_mode(QuotaDisplayMode::Used, cx);
+            s.update_prefs(|p| p.quota_display_mode = Some(QuotaDisplayMode::Used), cx);
         });
 
         store.read_with(cx, |s, app| {

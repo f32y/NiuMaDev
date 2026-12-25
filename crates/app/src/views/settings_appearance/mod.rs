@@ -11,6 +11,7 @@ use gpui::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, Hsla, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
+use nmd_base::FieldPatch;
 use nmd_base::id::ThemeId;
 use nmd_chat_ui::{ActiveDiffTheme, CURATED_CODE_THEMES};
 use nmd_i18n::{ActiveLocale, ResolvedLocale, tr, translate_in_app};
@@ -300,7 +301,7 @@ impl AppearanceSettingsPanel {
         if raw.is_empty() {
             self.custom_accent_open = false;
             self.store.update(cx, |store, cx| {
-                store.set_accent_color(None, cx);
+                store.update_prefs(|p| p.accent_color = FieldPatch::Clear, cx);
             });
             cx.notify();
             return;
@@ -321,7 +322,7 @@ impl AppearanceSettingsPanel {
 
         self.custom_accent_open = false;
         self.store.update(cx, |store, cx| {
-            store.set_accent_color(Some(&normalized), cx);
+            store.update_prefs(|p| p.accent_color = FieldPatch::Set(normalized), cx);
         });
         cx.notify();
     }
@@ -566,12 +567,18 @@ impl AppearanceSettingsPanel {
                 move |this, index, window, cx| {
                     if index == 0 {
                         this.custom_accent_open = false;
-                        this.store
-                            .update(cx, |store, cx| store.set_accent_color(None, cx));
+                        this.store.update(cx, |store, cx| {
+                            store.update_prefs(|p| p.accent_color = FieldPatch::Clear, cx);
+                        });
                     } else if let Some(&(hex, _)) = ACCENT_PRESETS.get(index - 1) {
                         this.custom_accent_open = false;
-                        this.store
-                            .update(cx, |store, cx| store.set_accent_color(Some(hex), cx));
+
+                        this.store.update(cx, |store, cx| {
+                            store.update_prefs(
+                                |p| p.accent_color = FieldPatch::Set(hex.to_string()),
+                                cx,
+                            );
+                        });
                     } else {
                         this.custom_accent_open = true;
                         let focus_handle = this.accent_hex_input.read(cx).focus_handle(cx);
@@ -649,8 +656,9 @@ impl AppearanceSettingsPanel {
                     ],
                     theme_pref,
                     move |next, _window, cx| {
-                        store_appearance
-                            .update(cx, |store, cx| store.set_theme_preference(next, cx));
+                        store_appearance.update(cx, |store, cx| {
+                            store.update_prefs(|p| p.theme = Some(next), cx);
+                        });
                     },
                 )),
             )
@@ -666,8 +674,9 @@ impl AppearanceSettingsPanel {
                             .and_then(|cache| cache.theme_ids.get(index))
                             .cloned()
                         {
-                            this.store
-                                .update(cx, |store, cx| store.set_light_theme_id(theme_id, cx));
+                            this.store.update(cx, |store, cx| {
+                                store.update_prefs(|p| p.light_theme_id = Some(theme_id), cx);
+                            });
                         }
                     },
                     cx,
@@ -685,8 +694,9 @@ impl AppearanceSettingsPanel {
                             .and_then(|cache| cache.theme_ids.get(index))
                             .cloned()
                         {
-                            this.store
-                                .update(cx, |store, cx| store.set_dark_theme_id(theme_id, cx));
+                            this.store.update(cx, |store, cx| {
+                                store.update_prefs(|p| p.dark_theme_id = Some(theme_id), cx);
+                            });
                         }
                     },
                     cx,
@@ -715,7 +725,9 @@ impl AppearanceSettingsPanel {
                     ],
                     locale_pref,
                     move |next, _window, cx| {
-                        store_locale.update(cx, |store, cx| store.set_locale_preference(next, cx));
+                        store_locale.update(cx, |store, cx| {
+                            store.update_prefs(|p| p.locale = Some(next), cx);
+                        });
                     },
                 )),
             )
@@ -737,8 +749,9 @@ impl AppearanceSettingsPanel {
                             .and_then(|cache| cache.code_theme_ids.get(index))
                             .cloned()
                         {
-                            this.store
-                                .update(cx, |store, cx| store.set_code_theme(&theme_id, cx));
+                            this.store.update(cx, |store, cx| {
+                                store.update_prefs(|p| p.code_theme = Some(theme_id), cx);
+                            });
                         }
                     },
                     cx,
@@ -751,8 +764,9 @@ impl AppearanceSettingsPanel {
                     diff_palette_index,
                     move |this, index, _window, cx| {
                         if let Some(&palette) = diff_palettes.get(index) {
-                            this.store
-                                .update(cx, |store, cx| store.set_diff_palette(palette, cx));
+                            this.store.update(cx, |store, cx| {
+                                store.update_prefs(|p| p.diff_palette = Some(palette), cx);
+                            });
                         }
                     },
                     cx,

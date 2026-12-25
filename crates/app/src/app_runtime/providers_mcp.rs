@@ -34,7 +34,7 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 
 use super::{
-    AppRuntime, McpVerifyOutcome, call_tokio, call_tokio_unit, now_ms, spawn_bg, spawn_tokio_opt,
+    AppRuntime, McpVerifyOutcome, call_tokio_unit, now_ms, spawn_bg, spawn_tokio_opt,
     spawn_tokio_or_else, spawn_tokio_result,
 };
 
@@ -71,10 +71,11 @@ impl AppRuntime {
         cwd: Option<PathBuf>,
         cx: &App,
     ) -> impl Future<Output = Result<SharedMcpStatus>> + 'static + use<> {
-        let runtime = Arc::clone(&self.inner.chat_runtime);
-        call_tokio(cx, "start shared MCP task failed", async move {
-            Ok(runtime.start_shared_mcp_server(server, cwd).await?)
-        })
+        self.call_runtime(
+            cx,
+            "start shared MCP task failed",
+            move |runtime| async move { runtime.start_shared_mcp_server(server, cwd).await },
+        )
     }
 
     pub fn stop_shared_mcp_server(
@@ -94,10 +95,11 @@ impl AppRuntime {
         cwd: Option<PathBuf>,
         cx: &App,
     ) -> impl Future<Output = Result<SharedMcpStatus>> + 'static + use<> {
-        let runtime = Arc::clone(&self.inner.chat_runtime);
-        call_tokio(cx, "restart shared MCP task failed", async move {
-            Ok(runtime.restart_shared_mcp_server(server, cwd).await?)
-        })
+        self.call_runtime(
+            cx,
+            "restart shared MCP task failed",
+            move |runtime| async move { runtime.restart_shared_mcp_server(server, cwd).await },
+        )
     }
 
     /// Lock-free snapshot of currently always-allowed MCP servers.
@@ -115,21 +117,23 @@ impl AppRuntime {
         server_name: &str,
         cx: &App,
     ) -> impl Future<Output = Result<bool>> + 'static + use<> {
-        let runtime = Arc::clone(&self.inner.chat_runtime);
         let server_name = server_name.to_string();
-        call_tokio(cx, "revoke MCP approval task failed", async move {
-            Ok(runtime.revoke_mcp_server_approval(&server_name).await?)
-        })
+        self.call_runtime(
+            cx,
+            "revoke MCP approval task failed",
+            move |runtime| async move { runtime.revoke_mcp_server_approval(&server_name).await },
+        )
     }
 
     pub fn clear_all_mcp_server_approvals(
         &self,
         cx: &App,
     ) -> impl Future<Output = Result<bool>> + 'static + use<> {
-        let runtime = Arc::clone(&self.inner.chat_runtime);
-        call_tokio(cx, "clear MCP approvals task failed", async move {
-            Ok(runtime.clear_all_mcp_server_approvals().await?)
-        })
+        self.call_runtime(
+            cx,
+            "clear MCP approvals task failed",
+            move |runtime| async move { runtime.clear_all_mcp_server_approvals().await },
+        )
     }
 
     pub fn discover_external_mcp(
@@ -205,9 +209,8 @@ impl AppRuntime {
         submitted: ProviderConfig,
         cx: &App,
     ) -> impl Future<Output = Result<ProviderConfig>> + 'static {
-        let runtime = Arc::clone(&self.inner.chat_runtime);
-        call_tokio(cx, "Save provider task failed", async move {
-            Ok(runtime.save_provider(&submitted).await?)
+        self.call_runtime(cx, "Save provider task failed", move |runtime| async move {
+            runtime.save_provider(&submitted).await
         })
     }
 
@@ -216,10 +219,11 @@ impl AppRuntime {
         submitted: Vec<ProviderConfig>,
         cx: &App,
     ) -> impl Future<Output = Result<Vec<ProviderConfig>>> + 'static + use<> {
-        let runtime = Arc::clone(&self.inner.chat_runtime);
-        call_tokio(cx, "Batch save providers task failed", async move {
-            Ok(runtime.save_providers_batch(&submitted).await?)
-        })
+        self.call_runtime(
+            cx,
+            "Batch save providers task failed",
+            move |runtime| async move { runtime.save_providers_batch(&submitted).await },
+        )
     }
 
     pub fn delete_provider(&self, provider_id: &ProviderId, cx: &App) {
@@ -248,10 +252,11 @@ impl AppRuntime {
         submitted: Vec<ProviderEnvVar>,
         cx: &App,
     ) -> impl Future<Output = Result<Vec<ProviderEnvVar>>> + 'static {
-        let runtime = Arc::clone(&self.inner.chat_runtime);
-        call_tokio(cx, "Save global env task failed", async move {
-            Ok(runtime.set_global_env(&submitted).await?)
-        })
+        self.call_runtime(
+            cx,
+            "Save global env task failed",
+            move |runtime| async move { runtime.set_global_env(&submitted).await },
+        )
     }
 
     /// Verifies a saved or unsaved provider draft CLI on Tokio and relays the status snapshot.
@@ -382,23 +387,11 @@ impl AppRuntime {
         cx: &mut App,
         on_result: impl FnOnce(Result<ModelDiscoveryOutcome, String>, &mut AsyncApp) + 'static,
     ) {
-        let Some(runtime) = self.chat_runtime() else {
-            cx.spawn(async move |cx| {
-                on_result(Err("Runtime is still starting".to_string()), cx);
-            })
-            .detach();
-            return;
-        };
-
-        spawn_tokio_result(
+        self.spawn_ready_runtime(
             cx,
             "Model discovery failed",
-            async move {
-                runtime
-                    .refresh_provider_models(&provider_id)
-                    .await
-                    .map_err(|err| err.to_string())
-            },
+            "Runtime is still starting",
+            move |runtime| async move { runtime.refresh_provider_models(&provider_id).await },
             on_result,
         );
     }
@@ -410,23 +403,11 @@ impl AppRuntime {
         cx: &mut App,
         on_result: impl FnOnce(Result<ModelDiscoveryOutcome, String>, &mut AsyncApp) + 'static,
     ) {
-        let Some(runtime) = self.chat_runtime() else {
-            cx.spawn(async move |cx| {
-                on_result(Err("Runtime is still starting".to_string()), cx);
-            })
-            .detach();
-            return;
-        };
-
-        spawn_tokio_result(
+        self.spawn_ready_runtime(
             cx,
             "Model discovery failed",
-            async move {
-                runtime
-                    .refresh_provider_models_for_draft(&draft)
-                    .await
-                    .map_err(|err| err.to_string())
-            },
+            "Runtime is still starting",
+            move |runtime| async move { runtime.refresh_provider_models_for_draft(&draft).await },
             on_result,
         );
     }
@@ -449,24 +430,13 @@ impl AppRuntime {
         cx: &mut App,
         on_result: impl FnOnce(Result<Vec<ProviderQuotaSnapshot>, String>, &mut AsyncApp) + 'static,
     ) {
-        let Some(runtime) = self.chat_runtime() else {
-            let cached = self.get_provider_quotas();
-            cx.spawn(async move |cx| {
-                on_result(Ok(cached), cx);
-            })
-            .detach();
-            return;
-        };
+        let cached = self.get_provider_quotas();
 
-        spawn_tokio_result(
+        self.spawn_ready_runtime_or(
             cx,
             "Quota refresh failed",
-            async move {
-                runtime
-                    .refresh_provider_quota(provider_id, force)
-                    .await
-                    .map_err(|err| err.to_string())
-            },
+            move || cached,
+            move |runtime| async move { runtime.refresh_provider_quota(provider_id, force).await },
             on_result,
         );
     }
@@ -488,26 +458,23 @@ impl AppRuntime {
         cx: &mut App,
         on_result: impl FnOnce(Result<TokenUsageSnapshot, String>, &mut AsyncApp) + 'static,
     ) {
-        let Some(runtime) = self.chat_runtime() else {
-            let snapshot = self.get_token_usage();
-            cx.spawn(async move |cx| {
-                on_result(Ok(snapshot), cx);
-            })
-            .detach();
-            return;
-        };
+        let cached = self.get_token_usage();
 
-        spawn_tokio_result(
+        self.spawn_ready_runtime_or(
             cx,
             "Token usage refresh failed",
-            async move {
-                runtime
-                    .refresh_token_usage(options)
-                    .await
-                    .map_err(|err| err.to_string())
-            },
+            move || cached,
+            move |runtime| async move { runtime.refresh_token_usage(options).await },
             on_result,
         );
+    }
+}
+
+fn verify_outcome(ok: bool, detail: impl Into<String>, started: Instant) -> McpVerifyOutcome {
+    McpVerifyOutcome {
+        ok,
+        detail: detail.into(),
+        latency_ms: started.elapsed().as_millis() as u64,
     }
 }
 
@@ -516,27 +483,15 @@ fn probe_mcp_stdio(command: &str) -> McpVerifyOutcome {
     let trimmed = command.trim();
 
     if trimmed.is_empty() {
-        return McpVerifyOutcome {
-            ok: false,
-            detail: "Command is empty".to_string(),
-            latency_ms: started.elapsed().as_millis() as u64,
-        };
+        return verify_outcome(false, "Command is empty", started);
     }
 
     let env_map = LoginShellEnv::resolve();
 
     if let Some(resolved) = LoginShellEnv::resolve_executable(trimmed, &env_map) {
-        McpVerifyOutcome {
-            ok: true,
-            detail: resolved.display().to_string(),
-            latency_ms: started.elapsed().as_millis() as u64,
-        }
+        verify_outcome(true, resolved.display().to_string(), started)
     } else {
-        McpVerifyOutcome {
-            ok: false,
-            detail: format!("Executable not found: {trimmed}"),
-            latency_ms: started.elapsed().as_millis() as u64,
-        }
+        verify_outcome(false, format!("Executable not found: {trimmed}"), started)
     }
 }
 
@@ -545,60 +500,36 @@ async fn probe_mcp_http(url: &str, launch: Option<&McpManagedLaunch>) -> McpVeri
 
     let valid = match validate_mcp_http_url(url) {
         Ok(u) => u,
-        Err(err) => {
-            return McpVerifyOutcome {
-                ok: false,
-                detail: err.user_message(),
-                latency_ms: started.elapsed().as_millis() as u64,
-            };
-        }
+        Err(err) => return verify_outcome(false, err.user_message(), started),
     };
 
     if valid.contains("${PORT}") {
         return match launch {
             Some(cfg) => probe_mcp_stdio(&cfg.command),
-            None => McpVerifyOutcome {
-                ok: false,
-                detail: "Dynamic ${PORT} URL requires enabling managed process launch".to_string(),
-                latency_ms: started.elapsed().as_millis() as u64,
-            },
+            None => verify_outcome(
+                false,
+                "Dynamic ${PORT} URL requires enabling managed process launch",
+                started,
+            ),
         };
     }
     let Some(addr) = extract_http_host_port(&valid) else {
-        return McpVerifyOutcome {
-            ok: false,
-            detail: format!("Could not resolve host from URL: {valid}"),
-            latency_ms: started.elapsed().as_millis() as u64,
-        };
+        return verify_outcome(
+            false,
+            format!("Could not resolve host from URL: {valid}"),
+            started,
+        );
     };
 
     match timeout(Duration::from_secs(4), TcpStream::connect(&addr)).await {
-        Ok(Ok(_stream)) => McpVerifyOutcome {
-            ok: true,
-            detail: format!("Connected to {addr}"),
-            latency_ms: started.elapsed().as_millis() as u64,
-        },
-        Ok(Err(err)) => {
-            if let Some(cfg) = launch {
-                return probe_mcp_stdio(&cfg.command);
-            }
-
-            McpVerifyOutcome {
-                ok: false,
-                detail: format!("Connection failed ({addr}): {err}"),
-                latency_ms: started.elapsed().as_millis() as u64,
-            }
-        }
-        Err(_) => {
-            if let Some(cfg) = launch {
-                return probe_mcp_stdio(&cfg.command);
-            }
-
-            McpVerifyOutcome {
-                ok: false,
-                detail: format!("Connection timed out ({addr})"),
-                latency_ms: started.elapsed().as_millis() as u64,
-            }
-        }
+        Ok(Ok(_stream)) => verify_outcome(true, format!("Connected to {addr}"), started),
+        Ok(Err(err)) => launch.map_or_else(
+            || verify_outcome(false, format!("Connection failed ({addr}): {err}"), started),
+            |cfg| probe_mcp_stdio(&cfg.command),
+        ),
+        Err(_) => launch.map_or_else(
+            || verify_outcome(false, format!("Connection timed out ({addr})"), started),
+            |cfg| probe_mcp_stdio(&cfg.command),
+        ),
     }
 }

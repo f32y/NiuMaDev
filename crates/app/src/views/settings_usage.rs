@@ -1034,7 +1034,7 @@ impl Render for UsageSettingsPanel {
             };
 
             store_for_mode.update(cx, |store, cx| {
-                store.set_quota_display_mode(next, cx);
+                store.update_prefs(|p| p.quota_display_mode = Some(next), cx);
             });
         });
 
@@ -1178,7 +1178,7 @@ mod tests {
 
         // Changing display mode bumps quota_revision and rebuilds the view cache.
         store.update(cx, |s, cx| {
-            s.set_quota_display_mode(QuotaDisplayMode::Used, cx);
+            s.update_prefs(|p| p.quota_display_mode = Some(QuotaDisplayMode::Used), cx);
         });
         let after_mode = panel.update(cx, |p, cx| p.ensure_view_cache(cx));
         assert_ne!(Rc::as_ptr(&after_mode), first_ptr);

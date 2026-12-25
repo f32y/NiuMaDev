@@ -1708,7 +1708,7 @@ async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestApp
     // Idle chat with confirm_before_close_window enabled offers "Don't ask again".
     store.update(visual_cx, |s, cx| {
         s.update_chat_phase(&chat.chat_id, ChatPhase::Ready, cx);
-        s.set_confirm_before_close_window(true, cx);
+        s.update_prefs(|p| p.confirm_before_close_window = Some(true), cx);
     });
     visual_cx.run_until_parked();
     view.update_in(visual_cx, |main_view, window, cx| {
@@ -1727,7 +1727,7 @@ async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestApp
 
     // Close Tab with "Don't ask again" checked disables confirm_before_close_tab upon confirmation.
     store.update(visual_cx, |s, cx| {
-        s.set_confirm_before_close_tab(true, cx);
+        s.update_prefs(|p| p.confirm_before_close_tab = Some(true), cx);
     });
     visual_cx.run_until_parked();
     overlays.update(visual_cx, |o, cx| {
@@ -1776,7 +1776,7 @@ async fn system_locale_detection_and_three_way_selector_roundtrip(cx: &mut TestA
     );
 
     store.update(visual_cx, |s, cx| {
-        s.set_locale_preference(LocalePreference::En, cx);
+        s.update_prefs(|p| p.locale = Some(LocalePreference::En), cx);
     });
     visual_cx.run_until_parked();
     assert_eq!(
@@ -1785,7 +1785,7 @@ async fn system_locale_detection_and_three_way_selector_roundtrip(cx: &mut TestA
     );
 
     store.update(visual_cx, |s, cx| {
-        s.set_locale_preference(LocalePreference::System, cx);
+        s.update_prefs(|p| p.locale = Some(LocalePreference::System), cx);
     });
     visual_cx.run_until_parked();
     assert_eq!(
