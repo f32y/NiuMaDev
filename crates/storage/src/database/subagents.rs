@@ -8,7 +8,8 @@ use tracing::warn;
 
 use super::query_helpers::RowCursor;
 use super::transcripts::{
-    build_keyset_page, insert_media_refs_for_item, replace_media_refs_for_item,
+    build_keyset_page, decode_transcript_payload_rows, insert_media_refs_for_item,
+    query_seq_payload_rows, replace_media_refs_for_item,
 };
 use super::{DbRead, DbWrite, i64_to_u64, now_ms, u64_to_i64};
 use crate::error::StorageError;
@@ -91,24 +92,15 @@ fn decode_subagent_items(
     subagent_id: &SubagentId,
     rows: &[(i64, String)],
 ) -> Vec<TranscriptItem> {
-    let mut items = Vec::with_capacity(rows.len());
-
-    for (seq, payload_json) in rows {
-        match serde_json::from_str::<TranscriptItem>(payload_json) {
-            Ok(item) => items.push(item),
-            Err(error) => {
-                warn!(
-                    chat_id = %chat_id,
-                    subagent_id = %subagent_id,
-                    seq = *seq,
-                    %error,
-                    "skipping corrupted subagent_transcript_items.payload_json"
-                );
-            }
-        }
-    }
-
-    items
+    decode_transcript_payload_rows(rows, |seq, error| {
+        warn!(
+            chat_id = %chat_id,
+            subagent_id = %subagent_id,
+            seq,
+            %error,
+            "skipping corrupted subagent_transcript_items.payload_json"
+        );
+    })
 }
 
 impl DbRead<'_> {
@@ -143,19 +135,14 @@ impl DbRead<'_> {
             total_items,
             page_size,
             |fetch_limit| {
-                let mut stmt = self.raw().prepare_cached(
+                query_seq_payload_rows(
+                    self.raw(),
                     "SELECT seq, payload_json FROM subagent_transcript_items
                      WHERE chat_id = ?1 AND subagent_id = ?2
                      ORDER BY seq DESC
                      LIMIT ?3",
-                )?;
-
-                let mapped = stmt.query_map(
                     params![chat_id.as_str(), subagent_id.as_str(), fetch_limit],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )?;
-
-                mapped.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+                )
             },
             |rows| decode_subagent_items(chat_id, subagent_id, rows),
         )
@@ -174,24 +161,19 @@ impl DbRead<'_> {
             total_items,
             page_size,
             |fetch_limit| {
-                let mut stmt = self.raw().prepare_cached(
+                query_seq_payload_rows(
+                    self.raw(),
                     "SELECT seq, payload_json FROM subagent_transcript_items
                      WHERE chat_id = ?1 AND subagent_id = ?2 AND seq < ?3
                      ORDER BY seq DESC
                      LIMIT ?4",
-                )?;
-
-                let mapped = stmt.query_map(
                     params![
                         chat_id.as_str(),
                         subagent_id.as_str(),
                         before_seq,
                         fetch_limit
                     ],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )?;
-
-                mapped.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+                )
             },
             |rows| decode_subagent_items(chat_id, subagent_id, rows),
         )

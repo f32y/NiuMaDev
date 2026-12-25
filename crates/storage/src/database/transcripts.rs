@@ -7,7 +7,7 @@ use nmd_chat_core::{
     truncate_preview_text,
 };
 use nmd_protocol::chat::{ConversationOutline, OutlineEntry, TranscriptItem};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Params, params};
 use serde::Deserialize;
 use tracing::warn;
 
@@ -116,24 +116,41 @@ struct UserPromptRow {
     text: String,
 }
 
-fn decode_transcript_rows(chat_id: &ChatId, rows: &[(i64, String)]) -> Vec<TranscriptItem> {
+pub(super) fn decode_transcript_payload_rows(
+    rows: &[(i64, String)],
+    mut on_corrupt: impl FnMut(i64, serde_json::Error),
+) -> Vec<TranscriptItem> {
     let mut items = Vec::with_capacity(rows.len());
 
     for (seq, payload_json) in rows {
         match serde_json::from_str::<TranscriptItem>(payload_json) {
             Ok(item) => items.push(item),
-            Err(error) => {
-                warn!(
-                    chat_id = %chat_id,
-                    seq = *seq,
-                    %error,
-                    "skipping corrupted transcript_items.payload_json"
-                );
-            }
+            Err(error) => on_corrupt(*seq, error),
         }
     }
 
     items
+}
+
+pub(super) fn query_seq_payload_rows(
+    conn: &Connection,
+    sql: &str,
+    params: impl Params,
+) -> Result<Vec<(i64, String)>, StorageError> {
+    let mut stmt = conn.prepare_cached(sql)?;
+    let mapped = stmt.query_map(params, |row| Ok((row.get(0)?, row.get(1)?)))?;
+    mapped.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+}
+
+fn decode_transcript_rows(chat_id: &ChatId, rows: &[(i64, String)]) -> Vec<TranscriptItem> {
+    decode_transcript_payload_rows(rows, |seq, error| {
+        warn!(
+            chat_id = %chat_id,
+            seq,
+            %error,
+            "skipping corrupted transcript_items.payload_json"
+        );
+    })
 }
 
 fn decode_outline_user_row(payload_json: &str, seq: usize) -> Option<OutlineEntry> {
@@ -327,18 +344,14 @@ impl DbRead<'_> {
             total_items,
             page_size,
             |fetch_limit| {
-                let mut stmt = self.raw().prepare_cached(
+                query_seq_payload_rows(
+                    self.raw(),
                     "SELECT seq, payload_json FROM transcript_items
                      WHERE chat_id = ?1
                      ORDER BY seq DESC
                      LIMIT ?2",
-                )?;
-
-                let mapped = stmt.query_map(params![chat_id.as_str(), fetch_limit], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?;
-
-                mapped.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+                    params![chat_id.as_str(), fetch_limit],
+                )
             },
             |rows| decode_transcript_rows(chat_id, rows),
         )
@@ -356,19 +369,14 @@ impl DbRead<'_> {
             total_items,
             page_size,
             |fetch_limit| {
-                let mut stmt = self.raw().prepare_cached(
+                query_seq_payload_rows(
+                    self.raw(),
                     "SELECT seq, payload_json FROM transcript_items
                      WHERE chat_id = ?1 AND seq < ?2
                      ORDER BY seq DESC
                      LIMIT ?3",
-                )?;
-
-                let mapped = stmt
-                    .query_map(params![chat_id.as_str(), before_seq, fetch_limit], |row| {
-                        Ok((row.get(0)?, row.get(1)?))
-                    })?;
-
-                mapped.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+                    params![chat_id.as_str(), before_seq, fetch_limit],
+                )
             },
             |rows| decode_transcript_rows(chat_id, rows),
         )

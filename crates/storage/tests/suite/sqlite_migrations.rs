@@ -1,7 +1,13 @@
 use std::collections::HashSet;
 
-use nmd_base::id::{BlobId, ChatId, TerminalId, TerminalProfileId, WorkspaceId};
-use nmd_protocol::chat::{ChatBackendMeta, ExternalImportMeta, StoredComposerDraft};
+use nmd_base::id::{
+    BackgroundTaskId, BlobId, ChatId, SubagentId, TerminalId, TerminalProfileId, ToolCallId,
+    WorkspaceId,
+};
+use nmd_protocol::chat::{
+    BackgroundTask, BackgroundTaskResourceLink, BackgroundTaskStatus, BackgroundTaskType,
+    ChatBackendMeta, ExternalImportMeta, StoredComposerDraft,
+};
 use nmd_protocol::remote::RemoteDevicePlatform;
 use nmd_protocol::workspace::{ChatLifecycle, ExternalChatSource};
 use nmd_storage::Database;
@@ -764,4 +770,201 @@ fn remove_workspace_keep_data_hides_and_restores_all_child_records() {
         Ok(())
     })
     .unwrap();
+}
+
+#[test]
+fn v14_to_v15_migration_preserves_background_tasks_and_remote_host_config() {
+    run_migration_roundtrip(
+        "migrate-v14-v15.sqlite",
+        |db| {
+            db.upsert_workspace(&make_workspace("ws-v14", "/repo/v14", None), None)?;
+            db.upsert_chat(&make_chat("chat-v14", "ws-v14", None))?;
+            Ok(())
+        },
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE chat_background_tasks;
+         CREATE TABLE chat_background_tasks (
+           chat_id              TEXT NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
+           task_id              TEXT NOT NULL,
+           group_id             TEXT NOT NULL,
+           turn                 INTEGER NOT NULL DEFAULT 0,
+           task_kind            TEXT NOT NULL,
+           label                TEXT NOT NULL,
+           command              TEXT,
+           cwd                  TEXT,
+           status               TEXT NOT NULL,
+           exit_code            INTEGER,
+           progress             TEXT,
+           summary              TEXT,
+           error                TEXT,
+           output_preview       TEXT,
+           output_file          TEXT,
+           resource_links_json  TEXT,
+           parent_tool_call_id  TEXT,
+           parent_subagent_id   TEXT,
+           started_at_ms        INTEGER NOT NULL,
+           settled_at_ms        INTEGER,
+           duration_ms          INTEGER,
+           can_stop             INTEGER NOT NULL DEFAULT 0,
+           has_output           INTEGER NOT NULL DEFAULT 0,
+           updated_at_ms        INTEGER NOT NULL,
+           PRIMARY KEY (chat_id, task_id)
+         );
+         INSERT INTO chat_background_tasks (
+           chat_id, task_id, group_id, turn, task_kind, label, command, cwd, status, exit_code,
+           progress, summary, error, output_preview, output_file, resource_links_json,
+           parent_tool_call_id, parent_subagent_id, started_at_ms, settled_at_ms, duration_ms,
+           can_stop, has_output, updated_at_ms
+         ) VALUES (
+           'chat-v14', 'bg-legacy', 'grp-1', 2, 'command', 'Build', 'cargo build', '/repo/v14',
+           'completed', 0, '100%', 'done', NULL, 'ok', '/tmp/out.log',
+           '[{\"name\":\"Log\",\"uri\":\"file:///tmp/out.log\"}]', 'tc-1', 'sub-1',
+           1000, 2000, 1000, 0, 1, 2000
+         );
+         DROP TABLE remote_host_config;
+         CREATE TABLE remote_host_config (
+           id                         INTEGER PRIMARY KEY CHECK (id = 1),
+           enabled                    INTEGER NOT NULL DEFAULT 0,
+           device_name                TEXT NOT NULL,
+           lan_enabled                INTEGER NOT NULL DEFAULT 1,
+           lan_port                   INTEGER NOT NULL DEFAULT 47470,
+           lan_announce               INTEGER NOT NULL DEFAULT 1,
+           lan_wss_urls_json          TEXT NOT NULL DEFAULT '[]',
+           web_app_url                TEXT,
+           relay_url                  TEXT,
+           relay_fallback_url         TEXT,
+           relay_access_key_enc       BLOB,
+           relay_host_token_enc       BLOB,
+           device_private_key_enc     BLOB NOT NULL,
+           device_public_key_b64      TEXT NOT NULL,
+           wt_cert_current_der        BLOB,
+           wt_cert_current_key_enc    BLOB,
+           wt_cert_current_expires_ms INTEGER,
+           wt_cert_next_der           BLOB,
+           wt_cert_next_key_enc       BLOB,
+           wt_cert_next_expires_ms    INTEGER,
+           updated_at_ms              INTEGER NOT NULL
+         );
+         INSERT INTO remote_host_config (
+           id, enabled, device_name, lan_enabled, lan_port, lan_announce,
+           lan_wss_urls_json, web_app_url, relay_url, relay_fallback_url,
+           relay_access_key_enc, relay_host_token_enc, device_private_key_enc,
+           device_public_key_b64, wt_cert_current_der, wt_cert_current_key_enc,
+           wt_cert_current_expires_ms, wt_cert_next_der, wt_cert_next_key_enc,
+           wt_cert_next_expires_ms, updated_at_ms
+         ) VALUES (
+           1, 1, 'Legacy Mac', 1, 47480, 0,
+           '[\"wss://host.ts.net/v3\"]', 'https://nmd.f32.io',
+           'https://relay-a.example', 'https://relay-b.example',
+           X'010203', X'0405', X'AABBCC', 'pub-v14',
+           X'3082', X'DDEE', 999999, X'3083', X'FF00', 1111111, 5000
+         );
+         PRAGMA user_version = 14;
+         PRAGMA foreign_keys = ON;",
+        |db| {
+            let chat_id = ChatId::from("chat-v14");
+            let tasks = db.read().list_chat_background_tasks(&chat_id)?;
+            assert_eq!(tasks.len(), 1);
+
+            let task = &tasks[0].summary;
+
+            assert_eq!(task.task_id, BackgroundTaskId::from("bg-legacy"));
+            assert_eq!(task.group_id, "grp-1");
+            assert_eq!(task.turn, 2);
+            assert_eq!(task.task_type, BackgroundTaskType::Command);
+            assert_eq!(task.command.as_deref(), Some("cargo build"));
+            assert_eq!(task.status, BackgroundTaskStatus::Completed);
+            assert_eq!(task.exit_code, Some(0));
+            assert_eq!(task.parent_tool_call_id, Some(ToolCallId::from("tc-1")));
+            assert_eq!(task.parent_subagent_id, Some(SubagentId::from("sub-1")));
+            assert_eq!(
+                task.resource_links,
+                Some(vec![BackgroundTaskResourceLink {
+                    name: "Log".to_string(),
+                    uri: "file:///tmp/out.log".to_string(),
+                    title: None,
+                    description: None,
+                }])
+            );
+            assert_eq!(task.has_output, Some(true));
+            assert_eq!(task.can_stop, Some(false));
+
+            // Verify v15 preserves is_daemon and merges omitted fields on conflict.
+            let daemon = BackgroundTask {
+                task_id: BackgroundTaskId::from("bg-daemon"),
+                group_id: "grp-2".to_string(),
+                turn: 3,
+                task_type: BackgroundTaskType::Command,
+                label: "Dev Server".to_string(),
+                command: Some("pnpm dev".to_string()),
+                cwd: Some("/repo/v14".to_string()),
+                status: BackgroundTaskStatus::Running,
+                started_at_ms: 3000,
+                settled_at_ms: None,
+                duration_ms: None,
+                exit_code: None,
+                progress: None,
+                summary: None,
+                error: None,
+                output_preview: None,
+                output_file: None,
+                resource_links: None,
+                parent_tool_call_id: None,
+                parent_subagent_id: None,
+                can_stop: Some(true),
+                has_output: Some(true),
+                is_daemon: Some(true),
+            };
+            db.upsert_chat_background_task(&chat_id, &daemon, Some(3000))?;
+
+            let patch = BackgroundTask {
+                command: None,
+                cwd: None,
+                is_daemon: None,
+                status: BackgroundTaskStatus::Stopped,
+                settled_at_ms: Some(4000),
+                ..daemon
+            };
+            db.upsert_chat_background_task(&chat_id, &patch, Some(4000))?;
+
+            let updated_tasks = db.read().list_chat_background_tasks(&chat_id)?;
+            assert_eq!(updated_tasks.len(), 2);
+            let saved_daemon = &updated_tasks[1].summary;
+            assert_eq!(saved_daemon.command.as_deref(), Some("pnpm dev"));
+            assert_eq!(saved_daemon.is_daemon, Some(true));
+            assert_eq!(saved_daemon.status, BackgroundTaskStatus::Stopped);
+
+            let cfg = db
+                .read()
+                .get_remote_host_config()?
+                .expect("migrated remote_host_config");
+
+            assert!(cfg.enabled);
+            assert_eq!(cfg.device_name, "Legacy Mac");
+            assert_eq!(cfg.lan_port, 47480);
+            assert!(!cfg.lan_announce);
+            assert_eq!(cfg.lan_wss_urls, vec!["wss://host.ts.net/v3"]);
+            assert_eq!(cfg.relay_url.as_deref(), Some("https://relay-a.example"));
+            assert_eq!(
+                cfg.relay_fallback_url.as_deref(),
+                Some("https://relay-b.example")
+            );
+            assert_eq!(cfg.relay_access_key_enc, Some(vec![0x01, 0x02, 0x03]));
+            assert_eq!(cfg.relay_host_token_enc, Some(vec![0x04, 0x05]));
+            assert_eq!(cfg.device_private_key_enc, vec![0xAA, 0xBB, 0xCC]);
+            assert_eq!(cfg.device_public_key_b64, "pub-v14");
+
+            let cur = cfg.wt_cert_current.expect("current wt cert");
+            assert_eq!(cur.cert_der, vec![0x30, 0x82]);
+            assert_eq!(cur.key_der_enc, vec![0xDD, 0xEE]);
+            assert_eq!(cur.expires_at_ms, 999_999);
+            let next = cfg.wt_cert_next.expect("next wt cert");
+            assert_eq!(next.cert_der, vec![0x30, 0x83]);
+            assert_eq!(next.key_der_enc, vec![0xFF, 0x00]);
+            assert_eq!(next.expires_at_ms, 1_111_111);
+            assert_eq!(cfg.updated_at_ms, 5000);
+
+            Ok(())
+        },
+    );
 }

@@ -3,6 +3,8 @@ pub use self::bots::{DEFAULT_BOT_AUTOMATION_RUNS_RETENTION, DEFAULT_BOT_MEMORY_H
 pub use self::recap::RecapBackfillProgress;
 pub use self::workspaces::{TemporaryWorkspacePurge, normalize_workspace_path_key};
 
+pub(crate) use self::remote::{RemoteHostConfigPayload, StoredWtCertPayload};
+
 mod actor;
 mod app_state;
 mod background_tasks;

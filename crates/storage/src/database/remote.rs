@@ -1,9 +1,11 @@
 use nmd_base::id::DeviceId;
 use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushType};
-use rusqlite::{Result as SqliteResult, Row, params};
+use rusqlite::types::Type;
+use rusqlite::{Error as SqlError, Result as SqliteResult, Row, params};
+use serde::{Deserialize, Serialize};
 
 use super::query_helpers::{RowCursor, exec_cached, query_all, query_opt};
-use super::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
+use super::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::{
     RemoteDeviceHandshakeUpdate, RemoteDevicePushUpdate, StoredRemoteHostConfig,
@@ -14,53 +16,76 @@ const REMOTE_PAIRED_DEVICE_COLUMNS: &str = "device_id, public_key_b64, name, pla
   paired_at_ms, last_seen_at_ms, last_hello_ms,
   push_endpoint, push_token, push_environment, push_key_enc, push_kinds_json";
 
-fn map_wt_cert(
-    der: Option<Vec<u8>>,
-    key_enc: Option<Vec<u8>>,
-    expires_ms: Option<i64>,
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StoredWtCertPayload {
+    pub(crate) cert_der: Vec<u8>,
+    pub(crate) expires_at_ms: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RemoteHostConfigPayload {
+    pub(crate) enabled: bool,
+    pub(crate) device_name: String,
+    pub(crate) lan_enabled: bool,
+    pub(crate) lan_port: u16,
+    pub(crate) lan_announce: bool,
+    #[serde(default)]
+    pub(crate) lan_wss_urls: Vec<String>,
+    #[serde(default)]
+    pub(crate) web_app_url: Option<String>,
+    #[serde(default)]
+    pub(crate) relay_url: Option<String>,
+    #[serde(default)]
+    pub(crate) relay_fallback_url: Option<String>,
+    pub(crate) device_public_key_b64: String,
+    #[serde(default)]
+    pub(crate) wt_cert_current: Option<StoredWtCertPayload>,
+    #[serde(default)]
+    pub(crate) wt_cert_next: Option<StoredWtCertPayload>,
+}
+
+fn assemble_wt_cert(
+    meta: Option<StoredWtCertPayload>,
+    key_der_enc: Option<Vec<u8>>,
 ) -> Option<StoredWebTransportCert> {
+    let meta = meta?;
     Some(StoredWebTransportCert {
-        cert_der: der?,
-        key_der_enc: key_enc?,
-        expires_at_ms: i64_to_u64(expires_ms?),
+        cert_der: meta.cert_der,
+        key_der_enc: key_der_enc?,
+        expires_at_ms: meta.expires_at_ms,
     })
 }
 
 fn map_remote_host_config_row(row: &Row<'_>) -> SqliteResult<StoredRemoteHostConfig> {
     let mut c = RowCursor::new(row);
-    let enabled = c.bool_eq_one()?;
-    let device_name = c.text()?;
-    let lan_enabled = c.bool_eq_one()?;
-    let lan_port = u16::try_from(c.next::<i64>()?).unwrap_or(47470);
-    let lan_announce = c.bool_eq_one()?;
-    let lan_wss_urls = c.json_array::<String>("remote_host_config.lan_wss_urls_json")?;
-    let web_app_url = c.opt_text()?;
-    let relay_url = c.opt_text()?;
-    let relay_fallback_url = c.opt_text()?;
+    let config_json = c.text()?;
+    let payload: RemoteHostConfigPayload = serde_json::from_str(&config_json)
+        .map_err(|err| SqlError::FromSqlConversionFailure(0, Type::Text, Box::new(err)))?;
     let relay_access_key_enc: Option<Vec<u8>> = c.next()?;
     let relay_host_token_enc: Option<Vec<u8>> = c.next()?;
     let device_private_key_enc: Vec<u8> = c.next()?;
-    let device_public_key_b64 = c.text()?;
-    let wt_cert_current = map_wt_cert(c.next()?, c.next()?, c.next()?);
-    let wt_cert_next = map_wt_cert(c.next()?, c.next()?, c.next()?);
+    let wt_cert_current_key_enc: Option<Vec<u8>> = c.next()?;
+    let wt_cert_next_key_enc: Option<Vec<u8>> = c.next()?;
     let updated_at_ms = c.u64_ms()?;
 
     Ok(StoredRemoteHostConfig {
-        enabled,
-        device_name,
-        lan_enabled,
-        lan_port,
-        lan_announce,
-        lan_wss_urls,
-        web_app_url,
-        relay_url,
-        relay_fallback_url,
+        enabled: payload.enabled,
+        device_name: payload.device_name,
+        lan_enabled: payload.lan_enabled,
+        lan_port: payload.lan_port,
+        lan_announce: payload.lan_announce,
+        lan_wss_urls: payload.lan_wss_urls,
+        web_app_url: payload.web_app_url,
+        relay_url: payload.relay_url,
+        relay_fallback_url: payload.relay_fallback_url,
         relay_access_key_enc,
         relay_host_token_enc,
         device_private_key_enc,
-        device_public_key_b64,
-        wt_cert_current,
-        wt_cert_next,
+        device_public_key_b64: payload.device_public_key_b64,
+        wt_cert_current: assemble_wt_cert(payload.wt_cert_current, wt_cert_current_key_enc),
+        wt_cert_next: assemble_wt_cert(payload.wt_cert_next, wt_cert_next_key_enc),
         updated_at_ms,
     })
 }
@@ -107,12 +132,8 @@ impl DbRead<'_> {
     pub fn get_remote_host_config(&self) -> Result<Option<StoredRemoteHostConfig>, StorageError> {
         query_opt(
             self.raw(),
-            "SELECT enabled, device_name, lan_enabled, lan_port, lan_announce,
-                    lan_wss_urls_json, web_app_url, relay_url, relay_fallback_url,
-                    relay_access_key_enc, relay_host_token_enc,
-                    device_private_key_enc, device_public_key_b64,
-                    wt_cert_current_der, wt_cert_current_key_enc, wt_cert_current_expires_ms,
-                    wt_cert_next_der, wt_cert_next_key_enc, wt_cert_next_expires_ms,
+            "SELECT config_json, relay_access_key_enc, relay_host_token_enc,
+                    device_private_key_enc, wt_cert_current_key_enc, wt_cert_next_key_enc,
                     updated_at_ms
              FROM remote_host_config
              WHERE id = 1",
@@ -174,77 +195,61 @@ impl DbWrite<'_> {
         &mut self,
         config: &StoredRemoteHostConfig,
     ) -> Result<(), StorageError> {
-        let lan_wss_urls_json = serde_json::to_string(&config.lan_wss_urls)?;
+        let payload = RemoteHostConfigPayload {
+            enabled: config.enabled,
+            device_name: config.device_name.clone(),
+            lan_enabled: config.lan_enabled,
+            lan_port: config.lan_port,
+            lan_announce: config.lan_announce,
+            lan_wss_urls: config.lan_wss_urls.clone(),
+            web_app_url: config.web_app_url.clone(),
+            relay_url: config.relay_url.clone(),
+            relay_fallback_url: config.relay_fallback_url.clone(),
+            device_public_key_b64: config.device_public_key_b64.clone(),
+            wt_cert_current: config
+                .wt_cert_current
+                .as_ref()
+                .map(|c| StoredWtCertPayload {
+                    cert_der: c.cert_der.clone(),
+                    expires_at_ms: c.expires_at_ms,
+                }),
+            wt_cert_next: config.wt_cert_next.as_ref().map(|c| StoredWtCertPayload {
+                cert_der: c.cert_der.clone(),
+                expires_at_ms: c.expires_at_ms,
+            }),
+        };
+        let config_json = serde_json::to_string(&payload)?;
 
         let mut statement = self.raw().prepare_cached(
             "INSERT INTO remote_host_config (
-               id, enabled, device_name, lan_enabled, lan_port, lan_announce,
-               lan_wss_urls_json, web_app_url, relay_url, relay_fallback_url,
-               relay_access_key_enc, relay_host_token_enc,
-               device_private_key_enc, device_public_key_b64,
-               wt_cert_current_der, wt_cert_current_key_enc, wt_cert_current_expires_ms,
-               wt_cert_next_der, wt_cert_next_key_enc, wt_cert_next_expires_ms,
+               id, config_json, relay_access_key_enc, relay_host_token_enc,
+               device_private_key_enc, wt_cert_current_key_enc, wt_cert_next_key_enc,
                updated_at_ms
              )
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(id) DO UPDATE SET
-               enabled = excluded.enabled,
-               device_name = excluded.device_name,
-               lan_enabled = excluded.lan_enabled,
-               lan_port = excluded.lan_port,
-               lan_announce = excluded.lan_announce,
-               lan_wss_urls_json = excluded.lan_wss_urls_json,
-               web_app_url = excluded.web_app_url,
-               relay_url = excluded.relay_url,
-               relay_fallback_url = excluded.relay_fallback_url,
+               config_json = excluded.config_json,
                relay_access_key_enc = excluded.relay_access_key_enc,
                relay_host_token_enc = excluded.relay_host_token_enc,
                device_private_key_enc = excluded.device_private_key_enc,
-               device_public_key_b64 = excluded.device_public_key_b64,
-               wt_cert_current_der = excluded.wt_cert_current_der,
                wt_cert_current_key_enc = excluded.wt_cert_current_key_enc,
-               wt_cert_current_expires_ms = excluded.wt_cert_current_expires_ms,
-               wt_cert_next_der = excluded.wt_cert_next_der,
                wt_cert_next_key_enc = excluded.wt_cert_next_key_enc,
-               wt_cert_next_expires_ms = excluded.wt_cert_next_expires_ms,
                updated_at_ms = excluded.updated_at_ms",
         )?;
 
         statement.execute(params![
-            i64::from(config.enabled),
-            config.device_name,
-            i64::from(config.lan_enabled),
-            i64::from(config.lan_port),
-            i64::from(config.lan_announce),
-            lan_wss_urls_json,
-            config.web_app_url.as_deref(),
-            config.relay_url.as_deref(),
-            config.relay_fallback_url.as_deref(),
+            config_json,
             config.relay_access_key_enc.as_deref(),
             config.relay_host_token_enc.as_deref(),
             config.device_private_key_enc.as_slice(),
-            config.device_public_key_b64,
-            config
-                .wt_cert_current
-                .as_ref()
-                .map(|c| c.cert_der.as_slice()),
             config
                 .wt_cert_current
                 .as_ref()
                 .map(|c| c.key_der_enc.as_slice()),
             config
-                .wt_cert_current
-                .as_ref()
-                .map(|c| u64_to_i64(c.expires_at_ms)),
-            config.wt_cert_next.as_ref().map(|c| c.cert_der.as_slice()),
-            config
                 .wt_cert_next
                 .as_ref()
                 .map(|c| c.key_der_enc.as_slice()),
-            config
-                .wt_cert_next
-                .as_ref()
-                .map(|c| u64_to_i64(c.expires_at_ms)),
             u64_to_i64(config.updated_at_ms),
         ])?;
 

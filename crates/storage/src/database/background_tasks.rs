@@ -1,10 +1,9 @@
 use std::collections::HashSet;
 
-use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId, ToolCallId};
-use nmd_protocol::chat::{
-    BackgroundTask, BackgroundTaskResourceLink, BackgroundTaskStatus, BackgroundTaskType,
-};
-use rusqlite::{Result as SqliteResult, Row, params};
+use nmd_base::id::{BackgroundTaskId, ChatId};
+use nmd_protocol::chat::BackgroundTask;
+use rusqlite::types::Type;
+use rusqlite::{Error as SqlError, OptionalExtension, Result as SqliteResult, Row, params};
 use serde::Deserialize;
 
 use super::query_helpers::RowCursor;
@@ -20,65 +19,39 @@ struct BackgroundTaskPayloadRef {
 
 fn decode_background_task_row(row: &Row<'_>) -> SqliteResult<StoredBackgroundTaskRecord> {
     let mut c = RowCursor::new(row);
-    let task_id: BackgroundTaskId = c.id()?;
-    let group_id = c.text()?;
-    let turn = c.u32_clamped()?;
-    let task_type = BackgroundTaskType::parse(&c.text()?);
-    let label = c.text()?;
-    let command = c.opt_text()?;
-    let cwd = c.opt_text()?;
-    let status = BackgroundTaskStatus::parse(&c.text()?);
-    let exit_code = c
-        .next::<Option<i64>>()?
-        .and_then(|value| i32::try_from(value).ok());
-
-    let progress = c.opt_text()?;
-    let summary_text = c.opt_text()?;
-    let error = c.opt_text()?;
-    let output_preview = c.opt_text()?;
-    let output_file = c.opt_text()?;
-
-    let links =
-        c.json_array::<BackgroundTaskResourceLink>("chat_background_tasks.resource_links_json")?;
-    let parent_tool_call_id = c.opt_text()?.map(ToolCallId::from);
-    let parent_subagent_id = c.opt_text()?.map(SubagentId::from);
-    let started_at_ms = c.u64_ms()?;
-    let settled_at_ms = c.opt_u64_ms()?;
-    let duration_ms = c.opt_u64_ms()?;
-    let can_stop = c.bool_nonzero()?;
-    let has_output = c.bool_nonzero()?;
+    let payload_json = c.text()?;
     let updated_at_ms = c.u64_ms()?;
-
-    let summary = BackgroundTask {
-        task_id,
-        group_id,
-        turn,
-        task_type,
-        label,
-        command,
-        cwd,
-        status,
-        started_at_ms,
-        settled_at_ms,
-        duration_ms,
-        exit_code,
-        progress,
-        summary: summary_text,
-        error,
-        output_preview,
-        output_file,
-        resource_links: (!links.is_empty()).then_some(links),
-        parent_tool_call_id,
-        parent_subagent_id,
-        can_stop: Some(can_stop),
-        has_output: Some(has_output),
-        is_daemon: None,
-    };
+    let summary: BackgroundTask = serde_json::from_str(&payload_json)
+        .map_err(|err| SqlError::FromSqlConversionFailure(0, Type::Text, Box::new(err)))?;
 
     Ok(StoredBackgroundTaskRecord {
         summary,
         updated_at_ms,
     })
+}
+
+fn merge_background_task(prev: BackgroundTask, incoming: &BackgroundTask) -> BackgroundTask {
+    let mut merged = incoming.clone();
+    merged.command = merged.command.or(prev.command);
+    merged.cwd = merged.cwd.or(prev.cwd);
+    merged.exit_code = merged.exit_code.or(prev.exit_code);
+    merged.progress = merged.progress.or(prev.progress);
+    merged.summary = merged.summary.or(prev.summary);
+    merged.error = merged.error.or(prev.error);
+    merged.output_preview = merged.output_preview.or(prev.output_preview);
+    merged.output_file = merged.output_file.or(prev.output_file);
+
+    if merged.resource_links.as_ref().is_none_or(Vec::is_empty) {
+        merged.resource_links = prev.resource_links;
+    }
+
+    merged.parent_tool_call_id = merged.parent_tool_call_id.or(prev.parent_tool_call_id);
+    merged.parent_subagent_id = merged.parent_subagent_id.or(prev.parent_subagent_id);
+    merged.settled_at_ms = merged.settled_at_ms.or(prev.settled_at_ms);
+    merged.duration_ms = merged.duration_ms.or(prev.duration_ms);
+    merged.is_daemon = merged.is_daemon.or(prev.is_daemon);
+
+    merged
 }
 
 impl DbRead<'_> {
@@ -87,11 +60,7 @@ impl DbRead<'_> {
         chat_id: &ChatId,
     ) -> Result<Vec<StoredBackgroundTaskRecord>, StorageError> {
         let mut statement = self.raw().prepare_cached(
-            "SELECT
-               task_id, group_id, turn, task_kind, label, command, cwd, status, exit_code,
-               progress, summary, error, output_preview, output_file, resource_links_json,
-               parent_tool_call_id, parent_subagent_id, started_at_ms, settled_at_ms,
-               duration_ms, can_stop, has_output, updated_at_ms
+            "SELECT payload_json, updated_at_ms
              FROM chat_background_tasks
              WHERE chat_id = ?1
              ORDER BY started_at_ms ASC, task_id ASC",
@@ -111,80 +80,40 @@ impl DbWrite<'_> {
     ) -> Result<(), StorageError> {
         let updated_at = u64_to_i64(updated_at_ms.unwrap_or_else(now_ms));
 
-        let resource_links_json = match &summary.resource_links {
-            Some(links) if !links.is_empty() => Some(serde_json::to_string(links)?),
-            _ => None,
+        let existing_json: Option<String> = self
+            .raw()
+            .prepare_cached(
+                "SELECT payload_json FROM chat_background_tasks
+                 WHERE chat_id = ?1 AND task_id = ?2",
+            )?
+            .query_row(params![chat_id.as_str(), summary.task_id.as_str()], |row| {
+                row.get(0)
+            })
+            .optional()?;
+
+        let merged = match existing_json.and_then(|raw| serde_json::from_str(&raw).ok()) {
+            Some(prev) => merge_background_task(prev, summary),
+            None => summary.clone(),
         };
+
+        let payload_json = serde_json::to_string(&merged)?;
 
         let mut statement = self.raw().prepare_cached(
             "INSERT INTO chat_background_tasks (
-               chat_id, task_id, group_id, turn, task_kind, label, command, cwd,
-               status, exit_code, progress, summary, error, output_preview, output_file,
-               resource_links_json, parent_tool_call_id, parent_subagent_id,
-               started_at_ms, settled_at_ms, duration_ms, can_stop, has_output, updated_at_ms
+               chat_id, task_id, started_at_ms, payload_json, updated_at_ms
              )
-             VALUES (
-               ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-               ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24
-             )
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(chat_id, task_id) DO UPDATE SET
-               group_id = excluded.group_id,
-               turn = excluded.turn,
-               task_kind = excluded.task_kind,
-               label = excluded.label,
-               command = COALESCE(excluded.command, chat_background_tasks.command),
-               cwd = COALESCE(excluded.cwd, chat_background_tasks.cwd),
-               status = excluded.status,
-               exit_code = COALESCE(excluded.exit_code, chat_background_tasks.exit_code),
-               progress = COALESCE(excluded.progress, chat_background_tasks.progress),
-               summary = COALESCE(excluded.summary, chat_background_tasks.summary),
-               error = COALESCE(excluded.error, chat_background_tasks.error),
-               output_preview = COALESCE(excluded.output_preview, chat_background_tasks.output_preview),
-               output_file = COALESCE(excluded.output_file, chat_background_tasks.output_file),
-               resource_links_json = COALESCE(
-                 excluded.resource_links_json,
-                 chat_background_tasks.resource_links_json
-               ),
-               parent_tool_call_id = COALESCE(
-                 excluded.parent_tool_call_id,
-                 chat_background_tasks.parent_tool_call_id
-               ),
-               parent_subagent_id = COALESCE(
-                 excluded.parent_subagent_id,
-                 chat_background_tasks.parent_subagent_id
-               ),
                started_at_ms = excluded.started_at_ms,
-               settled_at_ms = COALESCE(excluded.settled_at_ms, chat_background_tasks.settled_at_ms),
-               duration_ms = COALESCE(excluded.duration_ms, chat_background_tasks.duration_ms),
-               can_stop = excluded.can_stop,
-               has_output = excluded.has_output,
+               payload_json = excluded.payload_json,
                updated_at_ms = excluded.updated_at_ms",
         )?;
 
         statement.execute(params![
             chat_id.as_str(),
-            summary.task_id.as_str(),
-            summary.group_id,
-            i64::from(summary.turn),
-            summary.task_type.as_str(),
-            summary.label,
-            summary.command.as_deref(),
-            summary.cwd.as_deref(),
-            summary.status.as_str(),
-            summary.exit_code.map(i64::from),
-            summary.progress.as_deref(),
-            summary.summary.as_deref(),
-            summary.error.as_deref(),
-            summary.output_preview.as_deref(),
-            summary.output_file.as_deref(),
-            resource_links_json.as_deref(),
-            summary.parent_tool_call_id.as_deref(),
-            summary.parent_subagent_id.as_deref(),
-            u64_to_i64(summary.started_at_ms),
-            summary.settled_at_ms.map(u64_to_i64),
-            summary.duration_ms.map(u64_to_i64),
-            i64::from(summary.can_stop.unwrap_or(false)),
-            i64::from(summary.has_output.unwrap_or(false)),
+            merged.task_id.as_str(),
+            u64_to_i64(merged.started_at_ms),
+            payload_json,
             updated_at,
         ])?;
 
@@ -230,16 +159,9 @@ impl DbWrite<'_> {
 
         let mut copy_task = self.raw().prepare_cached(
             "INSERT OR REPLACE INTO chat_background_tasks (
-               chat_id, task_id, group_id, turn, task_kind, label, command, cwd,
-               status, exit_code, progress, summary, error, output_preview, output_file,
-               resource_links_json, parent_tool_call_id, parent_subagent_id,
-               started_at_ms, settled_at_ms, duration_ms, can_stop, has_output, updated_at_ms
+               chat_id, task_id, started_at_ms, payload_json, updated_at_ms
              )
-             SELECT
-               ?1, task_id, group_id, turn, task_kind, label, command, cwd,
-               status, exit_code, progress, summary, error, output_preview, output_file,
-               resource_links_json, parent_tool_call_id, parent_subagent_id,
-               started_at_ms, settled_at_ms, duration_ms, can_stop, has_output, updated_at_ms
+             SELECT ?1, task_id, started_at_ms, payload_json, updated_at_ms
              FROM chat_background_tasks
              WHERE chat_id = ?2 AND task_id = ?3",
         )?;

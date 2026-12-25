@@ -1,8 +1,13 @@
-use rusqlite::Connection;
+use nmd_base::id::{BackgroundTaskId, SubagentId, ToolCallId};
+use nmd_protocol::chat::{
+    BackgroundTask, BackgroundTaskResourceLink, BackgroundTaskStatus, BackgroundTaskType,
+};
+use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::database::{RemoteHostConfigPayload, StoredWtCertPayload};
 use crate::error::StorageError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 14;
+pub const CURRENT_SCHEMA_VERSION: u32 = 15;
 
 pub const SEARCH_INDEX_BACKFILL_STATE_KEY: &str = "search_index_backfill_v1";
 pub const RECAP_STATS_BACKFILL_STATE_KEY: &str = "recap_stats_backfill_v1";
@@ -275,30 +280,11 @@ CREATE UNIQUE INDEX idx_subagent_transcript_item
   ON subagent_transcript_items(chat_id, subagent_id, item_id);
 
 CREATE TABLE chat_background_tasks (
-  chat_id              TEXT NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
-  task_id              TEXT NOT NULL,
-  group_id             TEXT NOT NULL,
-  turn                 INTEGER NOT NULL DEFAULT 0,
-  task_kind            TEXT NOT NULL CHECK (task_kind IN ('command', 'workflow', 'monitor', 'unknown')),
-  label                TEXT NOT NULL,
-  command              TEXT,
-  cwd                  TEXT,
-  status               TEXT NOT NULL CHECK (status IN ('pending', 'running', 'stopping', 'completed', 'failed', 'stopped', 'unknown')),
-  exit_code            INTEGER,
-  progress             TEXT,
-  summary              TEXT,
-  error                TEXT,
-  output_preview       TEXT,
-  output_file          TEXT,
-  resource_links_json  TEXT,
-  parent_tool_call_id  TEXT,
-  parent_subagent_id   TEXT,
-  started_at_ms        INTEGER NOT NULL,
-  settled_at_ms        INTEGER,
-  duration_ms          INTEGER,
-  can_stop             INTEGER NOT NULL DEFAULT 0 CHECK (can_stop IN (0, 1)),
-  has_output           INTEGER NOT NULL DEFAULT 0 CHECK (has_output IN (0, 1)),
-  updated_at_ms        INTEGER NOT NULL,
+  chat_id       TEXT NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
+  task_id       TEXT NOT NULL,
+  started_at_ms INTEGER NOT NULL,
+  payload_json  TEXT NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
   PRIMARY KEY (chat_id, task_id)
 );
 
@@ -335,27 +321,14 @@ CREATE INDEX idx_external_cache_external
   ON external_chat_cache(provider_kind, external_chat_id);
 
 CREATE TABLE remote_host_config (
-  id                         INTEGER PRIMARY KEY CHECK (id = 1),
-  enabled                    INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
-  device_name                TEXT NOT NULL,
-  lan_enabled                INTEGER NOT NULL DEFAULT 1 CHECK (lan_enabled IN (0, 1)),
-  lan_port                   INTEGER NOT NULL DEFAULT 47470 CHECK (lan_port BETWEEN 1 AND 65535),
-  lan_announce               INTEGER NOT NULL DEFAULT 1 CHECK (lan_announce IN (0, 1)),
-  lan_wss_urls_json          TEXT NOT NULL DEFAULT '[]',
-  web_app_url                TEXT,
-  relay_url                  TEXT,
-  relay_fallback_url         TEXT,
-  relay_access_key_enc       BLOB,
-  relay_host_token_enc       BLOB,
-  device_private_key_enc     BLOB NOT NULL,
-  device_public_key_b64      TEXT NOT NULL,
-  wt_cert_current_der        BLOB,
-  wt_cert_current_key_enc    BLOB,
-  wt_cert_current_expires_ms INTEGER,
-  wt_cert_next_der           BLOB,
-  wt_cert_next_key_enc       BLOB,
-  wt_cert_next_expires_ms    INTEGER,
-  updated_at_ms              INTEGER NOT NULL
+  id                      INTEGER PRIMARY KEY CHECK (id = 1),
+  config_json             TEXT NOT NULL,
+  relay_access_key_enc    BLOB,
+  relay_host_token_enc    BLOB,
+  device_private_key_enc  BLOB NOT NULL,
+  wt_cert_current_key_enc BLOB,
+  wt_cert_next_key_enc    BLOB,
+  updated_at_ms           INTEGER NOT NULL
 );
 
 CREATE TABLE remote_paired_devices (
@@ -657,7 +630,7 @@ fn seed_backfill_flag(conn: &Connection, state_key: &str) -> Result<(), StorageE
         "INSERT INTO app_state (key, value_json, updated_at_ms)
          VALUES (?1, ?2, 0)
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
-        rusqlite::params![state_key, backfill_done],
+        params![state_key, backfill_done],
     )?;
 
     Ok(())
@@ -748,6 +721,12 @@ const MIGRATIONS: &[MigrationStep] = &[
         target_version: 14,
         disable_foreign_keys: false,
         apply: apply_v13_to_v14_migration,
+    },
+    MigrationStep {
+        from_version: 14,
+        target_version: 15,
+        disable_foreign_keys: true,
+        apply: apply_v14_to_v15_migration,
     },
 ];
 
@@ -932,6 +911,10 @@ fn apply_v3_to_v4_migration(conn: &Connection) -> Result<(), StorageError> {
 }
 
 fn apply_v4_to_v5_migration(conn: &Connection) -> Result<(), StorageError> {
+    if has_column(conn, "remote_host_config", "config_json")? {
+        return Ok(());
+    }
+
     ensure_column(
         conn,
         "remote_host_config",
@@ -941,20 +924,22 @@ fn apply_v4_to_v5_migration(conn: &Connection) -> Result<(), StorageError> {
 }
 
 fn apply_v5_to_v6_migration(conn: &Connection) -> Result<(), StorageError> {
-    // Extend remote_host_config with Web Remote settings and persisted WebTransport ECDSA certs.
-    let new_columns = [
-        ("lan_wss_urls_json", "TEXT NOT NULL DEFAULT '[]'"),
-        ("web_app_url", "TEXT"),
-        ("wt_cert_current_der", "BLOB"),
-        ("wt_cert_current_key_enc", "BLOB"),
-        ("wt_cert_current_expires_ms", "INTEGER"),
-        ("wt_cert_next_der", "BLOB"),
-        ("wt_cert_next_key_enc", "BLOB"),
-        ("wt_cert_next_expires_ms", "INTEGER"),
-    ];
+    if !has_column(conn, "remote_host_config", "config_json")? {
+        // Extend remote_host_config with Web Remote settings and persisted WebTransport ECDSA certs.
+        let new_columns = [
+            ("lan_wss_urls_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("web_app_url", "TEXT"),
+            ("wt_cert_current_der", "BLOB"),
+            ("wt_cert_current_key_enc", "BLOB"),
+            ("wt_cert_current_expires_ms", "INTEGER"),
+            ("wt_cert_next_der", "BLOB"),
+            ("wt_cert_next_key_enc", "BLOB"),
+            ("wt_cert_next_expires_ms", "INTEGER"),
+        ];
 
-    for (col, def) in new_columns {
-        ensure_column(conn, "remote_host_config", col, def)?;
+        for (col, def) in new_columns {
+            ensure_column(conn, "remote_host_config", col, def)?;
+        }
     }
 
     // Rebuild remote_paired_devices to expand the platform CHECK constraint with 'web'.
@@ -1057,6 +1042,10 @@ fn apply_v9_to_v10_migration(conn: &Connection) -> Result<(), StorageError> {
 }
 
 fn apply_v10_to_v11_migration(conn: &Connection) -> Result<(), StorageError> {
+    if has_column(conn, "remote_host_config", "config_json")? {
+        return Ok(());
+    }
+
     ensure_column(conn, "remote_host_config", "relay_fallback_url", "TEXT")
 }
 
@@ -1082,4 +1071,246 @@ fn apply_v12_to_v13_migration(conn: &Connection) -> Result<(), StorageError> {
 fn apply_v13_to_v14_migration(conn: &Connection) -> Result<(), StorageError> {
     conn.execute_batch(V13_TO_V14_RECAP_STATS_SQL)?;
     seed_backfill_flag(conn, RECAP_STATS_BACKFILL_STATE_KEY)
+}
+
+fn apply_v14_to_v15_migration(conn: &Connection) -> Result<(), StorageError> {
+    migrate_background_tasks_to_v15(conn)?;
+    migrate_remote_host_config_to_v15(conn)?;
+    Ok(())
+}
+
+fn migrate_background_tasks_to_v15(conn: &Connection) -> Result<(), StorageError> {
+    if has_column(conn, "chat_background_tasks", "payload_json")? {
+        return Ok(());
+    }
+
+    let mut migrated = Vec::new();
+
+    {
+        let mut stmt = conn.prepare(
+            "SELECT
+               chat_id, task_id, group_id, turn, task_kind, label, command, cwd, status,
+               exit_code, progress, summary, error, output_preview, output_file,
+               resource_links_json, parent_tool_call_id, parent_subagent_id,
+               started_at_ms, settled_at_ms, duration_ms, can_stop, has_output, updated_at_ms
+             FROM chat_background_tasks",
+        )?;
+        let mut rows = stmt.query([])?;
+
+        while let Some(row) = rows.next()? {
+            let chat_id: String = row.get(0)?;
+            let task_id: String = row.get(1)?;
+            let links_json: Option<String> = row.get(15)?;
+            let links: Vec<BackgroundTaskResourceLink> = links_json
+                .as_deref()
+                .and_then(|raw| serde_json::from_str(raw).ok())
+                .unwrap_or_default();
+            let started_at_ms = row.get::<_, i64>(18)?.max(0) as u64;
+            let updated_at_ms: i64 = row.get(23)?;
+
+            let task = BackgroundTask {
+                task_id: BackgroundTaskId::from(task_id.clone()),
+                group_id: row.get(2)?,
+                turn: row.get::<_, i64>(3)?.max(0) as u32,
+                task_type: BackgroundTaskType::parse(&row.get::<_, String>(4)?),
+                label: row.get(5)?,
+                command: row.get(6)?,
+                cwd: row.get(7)?,
+                status: BackgroundTaskStatus::parse(&row.get::<_, String>(8)?),
+                exit_code: row
+                    .get::<_, Option<i64>>(9)?
+                    .and_then(|v| i32::try_from(v).ok()),
+                progress: row.get(10)?,
+                summary: row.get(11)?,
+                error: row.get(12)?,
+                output_preview: row.get(13)?,
+                output_file: row.get(14)?,
+                resource_links: (!links.is_empty()).then_some(links),
+                parent_tool_call_id: row.get::<_, Option<String>>(16)?.map(ToolCallId::from),
+                parent_subagent_id: row.get::<_, Option<String>>(17)?.map(SubagentId::from),
+                started_at_ms,
+                settled_at_ms: row.get::<_, Option<i64>>(19)?.map(|v| v.max(0) as u64),
+                duration_ms: row.get::<_, Option<i64>>(20)?.map(|v| v.max(0) as u64),
+                can_stop: Some(row.get::<_, i64>(21)? != 0),
+                has_output: Some(row.get::<_, i64>(22)? != 0),
+                is_daemon: None,
+            };
+
+            migrated.push((
+                chat_id,
+                task_id,
+                started_at_ms as i64,
+                serde_json::to_string(&task)?,
+                updated_at_ms,
+            ));
+        }
+    }
+
+    conn.execute_batch(
+        "CREATE TABLE chat_background_tasks_v15 (
+           chat_id       TEXT NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
+           task_id       TEXT NOT NULL,
+           started_at_ms INTEGER NOT NULL,
+           payload_json  TEXT NOT NULL,
+           updated_at_ms INTEGER NOT NULL,
+           PRIMARY KEY (chat_id, task_id)
+         );",
+    )?;
+
+    {
+        let mut insert = conn.prepare(
+            "INSERT INTO chat_background_tasks_v15 (
+               chat_id, task_id, started_at_ms, payload_json, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+
+        for (chat_id, task_id, started_at_ms, payload_json, updated_at_ms) in migrated {
+            insert.execute(params![
+                chat_id,
+                task_id,
+                started_at_ms,
+                payload_json,
+                updated_at_ms
+            ])?;
+        }
+    }
+
+    conn.execute_batch(
+        "DROP TABLE chat_background_tasks;
+         ALTER TABLE chat_background_tasks_v15 RENAME TO chat_background_tasks;
+         CREATE INDEX idx_chat_bg_tasks_order
+           ON chat_background_tasks(chat_id, started_at_ms ASC, task_id ASC);",
+    )?;
+
+    Ok(())
+}
+
+fn migrate_remote_host_config_to_v15(conn: &Connection) -> Result<(), StorageError> {
+    if has_column(conn, "remote_host_config", "config_json")? {
+        return Ok(());
+    }
+
+    type LegacyRemoteRow = (
+        String,
+        Option<Vec<u8>>,
+        Option<Vec<u8>>,
+        Vec<u8>,
+        Option<Vec<u8>>,
+        Option<Vec<u8>>,
+        i64,
+    );
+
+    let existing: Option<LegacyRemoteRow> = conn
+        .prepare(
+            "SELECT enabled, device_name, lan_enabled, lan_port, lan_announce,
+                    lan_wss_urls_json, web_app_url, relay_url, relay_fallback_url,
+                    relay_access_key_enc, relay_host_token_enc,
+                    device_private_key_enc, device_public_key_b64,
+                    wt_cert_current_der, wt_cert_current_key_enc, wt_cert_current_expires_ms,
+                    wt_cert_next_der, wt_cert_next_key_enc, wt_cert_next_expires_ms,
+                    updated_at_ms
+             FROM remote_host_config
+             WHERE id = 1",
+        )?
+        .query_row([], |row| {
+            let lan_wss_json: String = row.get(5)?;
+            let lan_wss_urls: Vec<String> = serde_json::from_str(&lan_wss_json).unwrap_or_default();
+
+            let wt_cert_current = match (
+                row.get::<_, Option<Vec<u8>>>(13)?,
+                row.get::<_, Option<i64>>(15)?,
+            ) {
+                (Some(cert_der), Some(expires)) => Some(StoredWtCertPayload {
+                    cert_der,
+                    expires_at_ms: expires.max(0) as u64,
+                }),
+                _ => None,
+            };
+
+            let wt_cert_next = match (
+                row.get::<_, Option<Vec<u8>>>(16)?,
+                row.get::<_, Option<i64>>(18)?,
+            ) {
+                (Some(cert_der), Some(expires)) => Some(StoredWtCertPayload {
+                    cert_der,
+                    expires_at_ms: expires.max(0) as u64,
+                }),
+                _ => None,
+            };
+
+            let payload = RemoteHostConfigPayload {
+                enabled: row.get::<_, i64>(0)? == 1,
+                device_name: row.get(1)?,
+                lan_enabled: row.get::<_, i64>(2)? == 1,
+                lan_port: u16::try_from(row.get::<_, i64>(3)?).unwrap_or(47470),
+                lan_announce: row.get::<_, i64>(4)? == 1,
+                lan_wss_urls,
+                web_app_url: row.get(6)?,
+                relay_url: row.get(7)?,
+                relay_fallback_url: row.get(8)?,
+                device_public_key_b64: row.get(12)?,
+                wt_cert_current,
+                wt_cert_next,
+            };
+            let config_json = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+
+            Ok((
+                config_json,
+                row.get(9)?,
+                row.get(10)?,
+                row.get(11)?,
+                row.get(14)?,
+                row.get(17)?,
+                row.get(19)?,
+            ))
+        })
+        .optional()?;
+
+    conn.execute_batch(
+        "CREATE TABLE remote_host_config_v15 (
+           id                      INTEGER PRIMARY KEY CHECK (id = 1),
+           config_json             TEXT NOT NULL,
+           relay_access_key_enc    BLOB,
+           relay_host_token_enc    BLOB,
+           device_private_key_enc  BLOB NOT NULL,
+           wt_cert_current_key_enc BLOB,
+           wt_cert_next_key_enc    BLOB,
+           updated_at_ms           INTEGER NOT NULL
+         );",
+    )?;
+
+    if let Some((
+        config_json,
+        relay_access_key_enc,
+        relay_host_token_enc,
+        device_private_key_enc,
+        wt_cert_current_key_enc,
+        wt_cert_next_key_enc,
+        updated_at_ms,
+    )) = existing
+    {
+        conn.execute(
+            "INSERT INTO remote_host_config_v15 (
+               id, config_json, relay_access_key_enc, relay_host_token_enc,
+               device_private_key_enc, wt_cert_current_key_enc, wt_cert_next_key_enc,
+               updated_at_ms
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                config_json,
+                relay_access_key_enc,
+                relay_host_token_enc,
+                device_private_key_enc,
+                wt_cert_current_key_enc,
+                wt_cert_next_key_enc,
+                updated_at_ms,
+            ],
+        )?;
+    }
+
+    conn.execute_batch(
+        "DROP TABLE remote_host_config;
+         ALTER TABLE remote_host_config_v15 RENAME TO remote_host_config;",
+    )?;
+
+    Ok(())
 }
