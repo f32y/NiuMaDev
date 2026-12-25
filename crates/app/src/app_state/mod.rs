@@ -19,6 +19,9 @@ pub use self::slices::{
     ActiveContentSlice, ComposerPrefsSlice, ShellLayoutSlice, SidebarProviderSummary, SidebarSlice,
     StatusBarPrefsSlice, TopbarSlice,
 };
+pub use self::stores::{
+    BotAutomationsStore, BotItemsStore, ProviderHealthStore, QuotaStore, TokenUsageStore,
+};
 #[cfg(test)]
 pub use self::theme_locale::parse_locale_tag;
 pub use self::theme_locale::{
@@ -27,10 +30,12 @@ pub use self::theme_locale::{
 
 mod bots;
 mod chats;
+mod host_sync;
 mod models;
 mod right_panel;
 mod settings;
 mod slices;
+mod stores;
 mod terminals;
 mod theme_locale;
 
@@ -41,23 +46,21 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use gpui::{
-    App, AppContext, BorrowAppContext, Context, Global, SharedString, Task, WindowAppearance,
+    App, AppContext, BorrowAppContext, Context, Entity, Global, SharedString, Task,
+    WindowAppearance,
 };
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ProviderId, TerminalId, TranscriptItemId, WorkspaceId};
-use nmd_chat::quota::is_subscription_quota_provider;
 use nmd_chat::usage::RefreshTokenUsageOptions;
 use nmd_chat::workspace::sort_mcp_servers;
 use nmd_i18n::{ResolvedLocale, UiLocale};
 use nmd_platform::fonts::probe_installed_font_families;
-use nmd_protocol::bot::{BotAutomationsSnapshot, BotCatalogSnapshot, BotItemsSnapshot};
+use nmd_protocol::bot::BotCatalogSnapshot;
 use nmd_protocol::chat::StoredComposerDraft;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
-use nmd_protocol::quota::{ProviderQuotaSnapshot, ProviderQuotaStatus, QuotaDisplayMode};
 use nmd_protocol::state::FrameRateLimit;
 use nmd_protocol::terminal::TerminalProfile;
 use nmd_protocol::theme::ThemeAppearance;
-use nmd_protocol::token_usage::{TokenUsageSnapshot, TokenUsageStatus};
 use nmd_protocol::workspace::{ExternalChatSyncStatus, WorkspaceType};
 use nmd_storage::mcp::McpServerConfig;
 use nmd_storage::preferences::{
@@ -295,23 +298,9 @@ impl StateChange {
 
     pub(super) const LAYOUT: Self = Self(1 << 4);
 
-    pub(super) const QUOTA: Self = Self(1 << 5);
+    pub(super) const BOTS: Self = Self(1 << 5);
 
-    pub(super) const TOKEN_USAGE: Self = Self(1 << 6);
-
-    pub(super) const PROVIDER_MODEL_NOTICES: Self = Self(1 << 7);
-
-    pub(super) const PROVIDER_STATUS: Self = Self(1 << 8);
-
-    pub(super) const PROVIDER_MODELS_REFRESHING: Self = Self(1 << 9);
-
-    pub(super) const BOTS: Self = Self(1 << 10);
-
-    pub(super) const BOT_ITEMS: Self = Self(1 << 11);
-
-    pub(super) const BOT_AUTOMATIONS: Self = Self(1 << 12);
-
-    pub(super) const ALL: Self = Self(0b0001_1111_1111_1111);
+    pub(super) const ALL: Self = Self(0b0011_1111);
 
     pub(super) const fn is_empty(self) -> bool {
         self.0 == 0
@@ -349,35 +338,17 @@ pub struct AppState {
     providers: Vec<ProviderConfig>,
     global_env: Vec<ProviderEnvVar>,
     provider_model_caches: BTreeMap<ProviderId, Vec<DiscoveredProviderModel>>,
-    provider_model_notices: BTreeMap<ProviderId, ProviderModelNotice>,
-    provider_model_notices_revision: u64,
-    refreshing_model_providers: HashSet<ProviderId>,
-    provider_models_refreshing_revision: u64,
-    provider_statuses: BTreeMap<ProviderId, ProviderStatusSnapshot>,
-    providers_last_checked_ms: Option<u64>,
-    provider_status_revision: u64,
     providers_revision: u64,
-    provider_quotas: BTreeMap<ProviderId, ProviderQuotaSnapshot>,
-    in_flight_all_quotas: bool,
-    in_flight_quota_providers: HashSet<ProviderId>,
-    quota_revision: u64,
+    provider_health_store: Entity<ProviderHealthStore>,
+    quota_store: Entity<QuotaStore>,
+    token_usage_store: Entity<TokenUsageStore>,
+    bot_items_store: Entity<BotItemsStore>,
+    bot_automations_store: Entity<BotAutomationsStore>,
     last_quota_focus_check_ms: u64,
-    quota_watch_task: Option<Task<()>>,
-    quota_periodic_task: Option<Task<()>>,
-    token_usage: TokenUsageSnapshot,
-    in_flight_token_usage_sessions: Option<bool>,
-    token_usage_revision: u64,
-    token_usage_watch_task: Option<Task<()>>,
-    token_usage_periodic_task: Option<Task<()>>,
     bot_catalog: Arc<BotCatalogSnapshot>,
-    bot_items: Arc<BotItemsSnapshot>,
-    bot_automations: Arc<BotAutomationsSnapshot>,
     bots_revision: u64,
-    bot_items_revision: u64,
-    bot_automations_revision: u64,
     bot_catalog_watch_task: Option<Task<()>>,
-    bot_items_watch_task: Option<Task<()>>,
-    bot_automations_watch_task: Option<Task<()>>,
+    host_events_watch_task: Option<Task<()>>,
     chats: Vec<ChatSummary>,
     terminals: Vec<TerminalSummary>,
     detected_terminal_profiles: Vec<TerminalProfile>,
@@ -635,6 +606,12 @@ impl AppState {
         });
 
         let initial_contrast = contrast_from_preference(preferences.theme_contrast);
+        let provider_health_store = cx.new(|_| ProviderHealthStore::new());
+        let quota_store =
+            cx.new(|_| QuotaStore::new(runtime.clone(), preferences.quota_display_mode));
+        let token_usage_store = cx.new(|_| TokenUsageStore::new(runtime.clone()));
+        let bot_items_store = cx.new(|_| BotItemsStore::new());
+        let bot_automations_store = cx.new(|_| BotAutomationsStore::new());
 
         let store = Self {
             runtime,
@@ -644,35 +621,17 @@ impl AppState {
             providers,
             global_env,
             provider_model_caches,
-            provider_model_notices: BTreeMap::new(),
-            provider_model_notices_revision: 0,
-            refreshing_model_providers: HashSet::new(),
-            provider_models_refreshing_revision: 0,
-            provider_statuses: BTreeMap::new(),
-            providers_last_checked_ms: None,
-            provider_status_revision: 0,
             providers_revision: 0,
-            provider_quotas: BTreeMap::new(),
-            in_flight_all_quotas: false,
-            in_flight_quota_providers: HashSet::new(),
-            quota_revision: 0,
+            provider_health_store,
+            quota_store,
+            token_usage_store,
+            bot_items_store,
+            bot_automations_store,
             last_quota_focus_check_ms: 0,
-            quota_watch_task: None,
-            quota_periodic_task: None,
-            token_usage: TokenUsageSnapshot::default(),
-            in_flight_token_usage_sessions: None,
-            token_usage_revision: 0,
-            token_usage_watch_task: None,
-            token_usage_periodic_task: None,
             bot_catalog: Arc::new(BotCatalogSnapshot::default()),
-            bot_items: Arc::new(BotItemsSnapshot::default()),
-            bot_automations: Arc::new(BotAutomationsSnapshot::default()),
             bots_revision: 0,
-            bot_items_revision: 0,
-            bot_automations_revision: 0,
             bot_catalog_watch_task: None,
-            bot_items_watch_task: None,
-            bot_automations_watch_task: None,
+            host_events_watch_task: None,
             chats,
             terminals,
             detected_terminal_profiles: Vec::new(),
@@ -820,67 +779,28 @@ impl AppState {
         self.terminal_prefs_revision
     }
 
-    /// Monotonic revision incremented on subscription quota snapshot, refreshing state,
-    /// quota display mode, or provider list mutations. Isolated from `data_revision` so
-    /// quota updates never trigger unrelated shell/sidebar/chat redraws.
-    pub fn quota_revision(&self) -> u64 {
-        self.quota_revision
+    pub fn quota_store(&self) -> &Entity<QuotaStore> {
+        &self.quota_store
+    }
+
+    pub fn token_usage_store(&self) -> &Entity<TokenUsageStore> {
+        &self.token_usage_store
+    }
+
+    pub fn bot_items_store(&self) -> &Entity<BotItemsStore> {
+        &self.bot_items_store
+    }
+
+    pub fn bot_automations_store(&self) -> &Entity<BotAutomationsStore> {
+        &self.bot_automations_store
+    }
+
+    pub fn provider_health_store(&self) -> &Entity<ProviderHealthStore> {
+        &self.provider_health_store
     }
 
     pub fn providers_revision(&self) -> u64 {
         self.providers_revision
-    }
-
-    /// Monotonic revision incremented only when provider model discovery notices change.
-    /// Isolated from `data_revision`, `settings_revision`, and `providers_revision` so
-    /// warning/error banner updates never wake unrelated shell, composer, or quota views.
-    pub fn provider_model_notices_revision(&self) -> u64 {
-        self.provider_model_notices_revision
-    }
-
-    /// Monotonic revision incremented when provider CLI probe statuses or last-checked timestamps
-    /// change. Isolated from `data_revision`, `settings_revision`, and `providers_revision`.
-    pub fn provider_status_revision(&self) -> u64 {
-        self.provider_status_revision
-    }
-
-    /// Monotonic revision incremented when a provider starts or finishes background model discovery.
-    /// Isolated from `data_revision`, `settings_revision`, and `providers_revision`.
-    pub fn provider_models_refreshing_revision(&self) -> u64 {
-        self.provider_models_refreshing_revision
-    }
-
-    pub fn provider_quotas(&self) -> &BTreeMap<ProviderId, ProviderQuotaSnapshot> {
-        &self.provider_quotas
-    }
-
-    pub fn is_refreshing_all_quotas(&self) -> bool {
-        self.providers.iter().any(|p| {
-            p.enabled
-                && is_subscription_quota_provider(p)
-                && self
-                    .provider_quotas
-                    .get(&p.id)
-                    .is_some_and(|snap| snap.status == ProviderQuotaStatus::Fetching)
-        })
-    }
-
-    pub fn quota_display_mode(&self) -> QuotaDisplayMode {
-        self.preferences.quota_display_mode
-    }
-
-    /// Monotonic revision incremented on ccusage token usage snapshot or refresh-state mutations.
-    /// Isolated from `data_revision` so token scans never redraw unrelated shell/chat views.
-    pub fn token_usage_revision(&self) -> u64 {
-        self.token_usage_revision
-    }
-
-    pub fn token_usage(&self) -> &TokenUsageSnapshot {
-        &self.token_usage
-    }
-
-    pub fn is_refreshing_token_usage(&self) -> bool {
-        self.token_usage.status == TokenUsageStatus::Fetching
     }
 
     pub fn workspaces(&self) -> &[WorkspaceConfig] {
@@ -902,12 +822,20 @@ impl AppState {
             .unwrap_or(&[])
     }
 
-    pub fn provider_model_notice(&self, provider_id: &ProviderId) -> Option<&ProviderModelNotice> {
-        self.provider_model_notices.get(provider_id)
+    pub fn provider_model_notice<'a>(
+        &self,
+        provider_id: &ProviderId,
+        cx: &'a App,
+    ) -> Option<&'a ProviderModelNotice> {
+        self.provider_health_store
+            .read(cx)
+            .model_notice(provider_id)
     }
 
-    pub fn is_provider_models_refreshing(&self, provider_id: &ProviderId) -> bool {
-        self.refreshing_model_providers.contains(provider_id)
+    pub fn is_provider_models_refreshing(&self, provider_id: &ProviderId, cx: &App) -> bool {
+        self.provider_health_store
+            .read(cx)
+            .is_models_refreshing(provider_id)
     }
 
     #[cfg(test)]
@@ -932,12 +860,16 @@ impl AppState {
         self.notify_changed(StateChange::SETTINGS, cx);
     }
 
-    pub fn provider_status(&self, provider_id: &ProviderId) -> Option<&ProviderStatusSnapshot> {
-        self.provider_statuses.get(provider_id)
+    pub fn provider_status<'a>(
+        &self,
+        provider_id: &ProviderId,
+        cx: &'a App,
+    ) -> Option<&'a ProviderStatusSnapshot> {
+        self.provider_health_store.read(cx).status(provider_id)
     }
 
-    pub fn providers_last_checked_ms(&self) -> Option<u64> {
-        self.providers_last_checked_ms
+    pub fn providers_last_checked_ms(&self, cx: &App) -> Option<u64> {
+        self.provider_health_store.read(cx).last_checked_ms()
     }
 
     pub fn default_provider_id(&self) -> &ProviderId {
@@ -1221,9 +1153,15 @@ impl AppState {
             Ok(()) => {
                 self.runtime_ready = true;
                 self.runtime_error = None;
-                self.start_quota_watchers(cx);
-                self.start_token_usage_watchers(cx);
+                let app_weak = cx.weak_entity();
+                self.quota_store.update(cx, |store, cx| {
+                    store.start_watchers(app_weak, cx);
+                });
+                self.token_usage_store.update(cx, |store, cx| {
+                    store.start_watchers(cx);
+                });
                 self.start_bot_watchers(cx);
+                self.start_host_event_watcher(cx);
             }
             Err(message) => {
                 self.runtime_ready = false;
@@ -1241,6 +1179,16 @@ impl AppState {
 
         self.window_visible = visible;
         self.sync_stream_coalesce();
+        self.quota_store
+            .update(cx, |store, cx| store.set_window_visible(visible, cx));
+        self.token_usage_store
+            .update(cx, |store, cx| store.set_window_visible(visible, cx));
+        self.bot_items_store
+            .update(cx, |store, cx| store.set_window_visible(visible, cx));
+        self.bot_automations_store
+            .update(cx, |store, cx| store.set_window_visible(visible, cx));
+        self.provider_health_store
+            .update(cx, |store, cx| store.set_window_visible(visible, cx));
 
         if visible {
             if self.clear_foreground_chat_unread() {
@@ -1252,6 +1200,10 @@ impl AppState {
 
     pub fn set_window_active(&mut self, active: bool, cx: &mut Context<Self>) {
         self.window_active = active;
+        self.quota_store
+            .update(cx, |store, _| store.set_window_active(active));
+        self.token_usage_store
+            .update(cx, |store, _| store.set_window_active(active));
 
         if active {
             if self.clear_foreground_chat_unread() {
@@ -2180,14 +2132,7 @@ impl AppState {
     }
 
     fn bump_revisions(&mut self, change: StateChange) {
-        const ISOLATED_REVISIONS: u16 = StateChange::QUOTA.0
-            | StateChange::TOKEN_USAGE.0
-            | StateChange::PROVIDER_MODEL_NOTICES.0
-            | StateChange::PROVIDER_STATUS.0
-            | StateChange::PROVIDER_MODELS_REFRESHING.0
-            | StateChange::BOTS.0
-            | StateChange::BOT_ITEMS.0
-            | StateChange::BOT_AUTOMATIONS.0;
+        const ISOLATED_REVISIONS: u16 = StateChange::BOTS.0;
 
         if (change.0 & !ISOLATED_REVISIONS) != 0 {
             self.data_revision = self.data_revision.wrapping_add(1);
@@ -2201,45 +2146,8 @@ impl AppState {
         if change.contains(StateChange::FEED) {
             self.feed_revision = self.feed_revision.wrapping_add(1);
         }
-        if change.contains(StateChange::QUOTA) {
-            self.quota_revision = self.quota_revision.wrapping_add(1);
-        }
-        if change.contains(StateChange::TOKEN_USAGE) {
-            self.token_usage_revision = self.token_usage_revision.wrapping_add(1);
-        }
-        if change.contains(StateChange::PROVIDER_MODEL_NOTICES) {
-            self.provider_model_notices_revision =
-                self.provider_model_notices_revision.wrapping_add(1);
-        }
-        if change.contains(StateChange::PROVIDER_STATUS) {
-            self.provider_status_revision = self.provider_status_revision.wrapping_add(1);
-        }
-        if change.contains(StateChange::PROVIDER_MODELS_REFRESHING) {
-            self.provider_models_refreshing_revision =
-                self.provider_models_refreshing_revision.wrapping_add(1);
-        }
         if change.contains(StateChange::BOTS) {
             self.bots_revision = self.bots_revision.wrapping_add(1);
-        }
-        if change.contains(StateChange::BOT_ITEMS) {
-            self.bot_items_revision = self.bot_items_revision.wrapping_add(1);
-        }
-        if change.contains(StateChange::BOT_AUTOMATIONS) {
-            self.bot_automations_revision = self.bot_automations_revision.wrapping_add(1);
-        }
-    }
-
-    pub(super) fn notify_quota_only(&mut self, cx: &mut Context<Self>) {
-        self.quota_revision = self.quota_revision.wrapping_add(1);
-        if self.window_visible {
-            cx.notify();
-        }
-    }
-
-    pub(super) fn notify_token_usage_only(&mut self, cx: &mut Context<Self>) {
-        self.token_usage_revision = self.token_usage_revision.wrapping_add(1);
-        if self.window_visible {
-            cx.notify();
         }
     }
 
@@ -2248,134 +2156,6 @@ impl AppState {
         if self.window_visible {
             cx.notify();
         }
-    }
-
-    fn start_quota_watchers(&mut self, cx: &mut Context<Self>) {
-        let initial = self.runtime.get_provider_quotas();
-
-        if !initial.is_empty() {
-            self.apply_provider_quotas_inner(initial);
-        }
-
-        let mut rx = self.runtime.subscribe_provider_quotas();
-
-        self.quota_watch_task = Some(cx.spawn(async move |this, cx| {
-            loop {
-                if rx.changed().await.is_err() {
-                    break;
-                }
-
-                let next = rx.borrow_and_update().clone();
-
-                let alive = this
-                    .update(cx, |store, cx| {
-                        store.apply_provider_quotas(next, cx);
-                    })
-                    .is_ok();
-
-                if !alive {
-                    break;
-                }
-            }
-        }));
-
-        if self.runtime.data_dir().is_none() {
-            return;
-        }
-
-        self.quota_periodic_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(2)).await;
-
-            let alive = this
-                .update(cx, |store, cx| {
-                    store.refresh_provider_quotas(None, false, cx);
-                })
-                .is_ok();
-
-            if !alive {
-                return;
-            }
-
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(15 * 60))
-                    .await;
-
-                let alive = this
-                    .update(cx, |store, cx| {
-                        if store.window_visible && store.window_active {
-                            store.refresh_provider_quotas(None, false, cx);
-                        }
-                    })
-                    .is_ok();
-
-                if !alive {
-                    break;
-                }
-            }
-        }));
-    }
-
-    fn start_token_usage_watchers(&mut self, cx: &mut Context<Self>) {
-        let initial = self.runtime.get_token_usage();
-        self.apply_token_usage_inner(initial);
-        let mut rx = self.runtime.subscribe_token_usage();
-
-        self.token_usage_watch_task = Some(cx.spawn(async move |this, cx| {
-            loop {
-                if rx.changed().await.is_err() {
-                    break;
-                }
-
-                let next = rx.borrow_and_update().clone();
-
-                let alive = this
-                    .update(cx, |store, cx| {
-                        store.apply_token_usage(next, cx);
-                    })
-                    .is_ok();
-
-                if !alive {
-                    break;
-                }
-            }
-        }));
-
-        if self.runtime.data_dir().is_none() {
-            return;
-        }
-
-        self.token_usage_periodic_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(2)).await;
-
-            let alive = this
-                .update(cx, |store, cx| {
-                    store.refresh_token_usage(RefreshTokenUsageOptions::default(), cx);
-                })
-                .is_ok();
-
-            if !alive {
-                return;
-            }
-
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(15 * 60))
-                    .await;
-
-                let alive = this
-                    .update(cx, |store, cx| {
-                        if store.window_visible && store.window_active {
-                            store.refresh_token_usage(RefreshTokenUsageOptions::default(), cx);
-                        }
-                    })
-                    .is_ok();
-
-                if !alive {
-                    break;
-                }
-            }
-        }));
     }
 
     fn notify_changed(&mut self, change: StateChange, cx: &mut Context<Self>) {
@@ -2673,14 +2453,25 @@ mod tests {
             cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
         });
 
+        let app_notifies = Rc::new(Cell::new(0usize));
+        let app_counter = Rc::clone(&app_notifies);
+
+        let _app_sub = cx.update(|cx| {
+            cx.observe(&store, move |_, _| {
+                app_counter.set(app_counter.get() + 1);
+            })
+        });
+
+        let quota_store = store.read_with(cx, |s, _| s.quota_store().clone());
+
         let (base_data, base_settings, base_catalog, base_feed, base_quota) =
-            store.read_with(cx, |s, _| {
+            store.read_with(cx, |s, app| {
                 (
                     s.data_revision(),
                     s.settings_revision(),
                     s.chats_catalog_revision(),
                     s.feed_revision(),
-                    s.quota_revision(),
+                    s.quota_store().read(app).revision(),
                 )
             });
 
@@ -2709,39 +2500,52 @@ mod tests {
             retry_at_ms: None,
         };
 
-        store.update(cx, |s, cx| {
-            s.apply_provider_quotas(vec![snap.clone()], cx);
+        quota_store.update(cx, |q, cx| {
+            q.apply_quotas(vec![snap.clone()], cx);
         });
 
-        let rev_after_first = store.read_with(cx, |s, _| {
+        let rev_after_first = store.read_with(cx, |s, app| {
             assert_eq!(s.data_revision(), base_data);
             assert_eq!(s.settings_revision(), base_settings);
             assert_eq!(s.chats_catalog_revision(), base_catalog);
             assert_eq!(s.feed_revision(), base_feed);
-            assert_eq!(s.quota_revision(), base_quota + 1);
-            s.quota_revision()
+            assert_eq!(s.quota_store().read(app).revision(), base_quota + 1);
+            s.quota_store().read(app).revision()
         });
 
+        assert_eq!(
+            app_notifies.get(),
+            0,
+            "quota update must not notify AppState"
+        );
+
         // Applying an identical snapshot is a strict no-op (zero redraw).
-        store.update(cx, |s, cx| {
-            s.apply_provider_quotas(vec![snap], cx);
+        quota_store.update(cx, |q, cx| {
+            q.apply_quotas(vec![snap], cx);
         });
-        store.read_with(cx, |s, _| {
-            assert_eq!(s.quota_revision(), rev_after_first);
+        store.read_with(cx, |s, app| {
+            assert_eq!(s.quota_store().read(app).revision(), rev_after_first);
             assert_eq!(s.data_revision(), base_data);
         });
 
-        // Toggling quota display mode also isolates redraws to quota_revision.
+        // Toggling quota display mode also isolates redraws to QuotaStore.
         store.update(cx, |s, cx| {
             s.set_quota_display_mode(QuotaDisplayMode::Used, cx);
         });
 
-        store.read_with(cx, |s, _| {
-            assert_eq!(s.quota_display_mode(), QuotaDisplayMode::Used);
-            assert_eq!(s.quota_revision(), rev_after_first + 1);
+        store.read_with(cx, |s, app| {
+            let quota = s.quota_store().read(app);
+            assert_eq!(quota.display_mode(), QuotaDisplayMode::Used);
+            assert_eq!(quota.revision(), rev_after_first + 1);
             assert_eq!(s.data_revision(), base_data);
             assert_eq!(s.settings_revision(), base_settings);
         });
+
+        assert_eq!(
+            app_notifies.get(),
+            0,
+            "quota display mode toggle must not notify AppState"
+        );
     }
 
     #[gpui::test]
@@ -2798,11 +2602,12 @@ mod tests {
             retry_at_ms: None,
         };
 
-        store.update(cx, |s, cx| {
-            s.apply_provider_quotas(vec![snap], cx);
+        let quota_store = store.read_with(cx, |s, _| s.quota_store().clone());
+        quota_store.update(cx, |q, cx| {
+            q.apply_quotas(vec![snap], cx);
         });
-        store.read_with(cx, |s, _| {
-            assert!(s.provider_quotas().contains_key(&claude_id));
+        store.read_with(cx, |s, app| {
+            assert!(s.quota_store().read(app).quotas().contains_key(&claude_id));
         });
 
         claude
@@ -2814,18 +2619,20 @@ mod tests {
 
         let save_task = store.update(cx, |s, cx| s.save_provider(claude, cx));
         save_task.await.expect("save provider with custom endpoint");
-        store.read_with(cx, |s, _| {
-            assert!(!s.provider_quotas().contains_key(&claude_id));
+        store.read_with(cx, |s, app| {
+            assert!(!s.quota_store().read(app).quotas().contains_key(&claude_id));
         });
 
         // Refreshing a custom-endpoint provider is a strict no-op (zero speculative redraws).
-        let quota_rev_before = store.read_with(cx, |s, _| s.quota_revision());
+        let quota_rev_before = quota_store.read_with(cx, |q, _| q.revision());
         store.update(cx, |s, cx| {
             s.refresh_provider_quotas(Some(claude_id.clone()), true, cx);
         });
-        store.read_with(cx, |s, _| {
-            assert_eq!(s.quota_revision(), quota_rev_before);
-            assert!(!s.is_refreshing_all_quotas());
+
+        store.read_with(cx, |s, app| {
+            let quota = s.quota_store().read(app);
+            assert_eq!(quota.revision(), quota_rev_before);
+            assert!(!quota.is_refreshing_all(s.providers()));
         });
     }
 
@@ -2844,15 +2651,26 @@ mod tests {
             cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
         });
 
+        let app_notifies = Rc::new(Cell::new(0usize));
+        let app_counter = Rc::clone(&app_notifies);
+
+        let _app_sub = cx.update(|cx| {
+            cx.observe(&store, move |_, _| {
+                app_counter.set(app_counter.get() + 1);
+            })
+        });
+
+        let token_usage_store = store.read_with(cx, |s, _| s.token_usage_store().clone());
+
         let (base_data, base_settings, base_catalog, base_feed, base_quota, base_token) = store
-            .read_with(cx, |s, _| {
+            .read_with(cx, |s, app| {
                 (
                     s.data_revision(),
                     s.settings_revision(),
                     s.chats_catalog_revision(),
                     s.feed_revision(),
-                    s.quota_revision(),
-                    s.token_usage_revision(),
+                    s.quota_store().read(app).revision(),
+                    s.token_usage_store().read(app).revision(),
                 )
             });
 
@@ -2864,28 +2682,35 @@ mod tests {
             total_tokens: 42_000,
             ..TokenUsageTotals::default()
         };
-        store.update(cx, |s, cx| {
-            s.apply_token_usage(snap.clone(), cx);
+        token_usage_store.update(cx, |u, cx| {
+            u.apply_snapshot(snap.clone(), cx);
         });
 
-        let rev_after_first = store.read_with(cx, |s, _| {
+        let rev_after_first = store.read_with(cx, |s, app| {
+            let usage = s.token_usage_store().read(app);
             assert_eq!(s.data_revision(), base_data);
             assert_eq!(s.settings_revision(), base_settings);
             assert_eq!(s.chats_catalog_revision(), base_catalog);
             assert_eq!(s.feed_revision(), base_feed);
-            assert_eq!(s.quota_revision(), base_quota);
-            assert_eq!(s.token_usage_revision(), base_token + 1);
-            assert_eq!(s.token_usage().totals.total_tokens, 42_000);
+            assert_eq!(s.quota_store().read(app).revision(), base_quota);
+            assert_eq!(usage.revision(), base_token + 1);
+            assert_eq!(usage.snapshot().totals.total_tokens, 42_000);
 
-            s.token_usage_revision()
+            usage.revision()
         });
+
+        assert_eq!(
+            app_notifies.get(),
+            0,
+            "token usage update must not notify AppState"
+        );
 
         // Applying an identical snapshot is a strict no-op (zero redraw).
-        store.update(cx, |s, cx| {
-            s.apply_token_usage(snap, cx);
+        token_usage_store.update(cx, |u, cx| {
+            u.apply_snapshot(snap, cx);
         });
-        store.read_with(cx, |s, _| {
-            assert_eq!(s.token_usage_revision(), rev_after_first);
+        store.read_with(cx, |s, app| {
+            assert_eq!(s.token_usage_store().read(app).revision(), rev_after_first);
             assert_eq!(s.data_revision(), base_data);
         });
     }
@@ -3221,12 +3046,12 @@ mod tests {
 
         let provider_id = store.read_with(cx, |s, _| s.providers()[0].id.clone());
 
-        let base_revs = store.read_with(cx, |s, _| {
+        let base_revs = store.read_with(cx, |s, app| {
             (
                 s.data_revision(),
                 s.settings_revision(),
                 s.providers_revision(),
-                s.provider_status_revision(),
+                s.provider_health_store().read(app).status_revision(),
             )
         });
 
@@ -3260,12 +3085,12 @@ mod tests {
             s.apply_provider_status(first_snap.clone(), cx);
         });
 
-        let after_first = store.read_with(cx, |s, _| {
+        let after_first = store.read_with(cx, |s, app| {
             (
                 s.data_revision(),
                 s.settings_revision(),
                 s.providers_revision(),
-                s.provider_status_revision(),
+                s.provider_health_store().read(app).status_revision(),
             )
         });
         assert_eq!(after_first.0, base_revs.0 + 1);
@@ -3280,7 +3105,7 @@ mod tests {
         });
         assert_eq!(notify_count.get(), count_before_dup);
 
-        // Routine re-probe with unchanged models and newer checked_at_ms bumps only status revision.
+        // Routine re-probe with unchanged models and newer checked_at_ms bumps only ProviderHealthStore.
         let routine_reprobe = ProviderStatusSnapshot {
             checked_at_ms: 2000,
             ..first_snap
@@ -3289,18 +3114,24 @@ mod tests {
             s.apply_provider_statuses(vec![routine_reprobe], cx);
         });
 
-        let after_reprobe = store.read_with(cx, |s, _| {
+        let after_reprobe = store.read_with(cx, |s, app| {
             (
                 s.data_revision(),
                 s.settings_revision(),
                 s.providers_revision(),
-                s.provider_status_revision(),
+                s.provider_health_store().read(app).status_revision(),
             )
         });
+
         assert_eq!(after_reprobe.0, after_first.0);
         assert_eq!(after_reprobe.1, after_first.1);
         assert_eq!(after_reprobe.2, after_first.2);
         assert_eq!(after_reprobe.3, after_first.3 + 1);
+        assert_eq!(
+            notify_count.get(),
+            count_before_dup,
+            "status-only reprobe must not notify AppState"
+        );
     }
 
     #[gpui::test]
@@ -3315,22 +3146,24 @@ mod tests {
         });
         let provider_id = store.read_with(cx, |s, _| s.providers()[0].id.clone());
 
-        let snapshot_revs = |s: &AppState| {
+        let snapshot_revs = |s: &AppState, app: &gpui::App| {
+            let health = s.provider_health_store().read(app);
+
             (
                 s.data_revision(),
                 s.settings_revision(),
                 s.providers_revision(),
-                s.provider_models_refreshing_revision(),
-                s.provider_model_notices_revision(),
+                health.refreshing_revision(),
+                health.notices_revision(),
             )
         };
-        let base = store.read_with(cx, |s, _| snapshot_revs(s));
+        let base = store.read_with(cx, snapshot_revs);
 
         // Toggling refreshing state advances only provider_models_refreshing_revision.
         store.update(cx, |s, cx| {
             s.set_provider_models_refreshing(provider_id.clone(), true, cx);
         });
-        let after_start = store.read_with(cx, |s, _| snapshot_revs(s));
+        let after_start = store.read_with(cx, snapshot_revs);
         assert_eq!(after_start.0, base.0);
         assert_eq!(after_start.1, base.1);
         assert_eq!(after_start.2, base.2);
@@ -3347,7 +3180,7 @@ mod tests {
             );
         });
 
-        let after_empty_finish = store.read_with(cx, |s, _| snapshot_revs(s));
+        let after_empty_finish = store.read_with(cx, snapshot_revs);
         assert_eq!(after_empty_finish.0, after_start.0);
         assert_eq!(after_empty_finish.1, after_start.1);
         assert_eq!(after_empty_finish.2, after_start.2);
@@ -3366,12 +3199,12 @@ mod tests {
         store.update(cx, |s, cx| {
             s.set_provider_models_refreshing(provider_id.clone(), true, cx);
         });
-        let before_models = store.read_with(cx, |s, _| snapshot_revs(s));
+        let before_models = store.read_with(cx, snapshot_revs);
         store.update(cx, |s, cx| {
             s.complete_provider_models_refresh(provider_id.clone(), Some(vec![model]), None, cx);
         });
 
-        let after_models = store.read_with(cx, |s, _| snapshot_revs(s));
+        let after_models = store.read_with(cx, snapshot_revs);
         assert_eq!(after_models.0, before_models.0 + 1);
         assert_eq!(after_models.1, before_models.1 + 1);
         assert_eq!(after_models.2, before_models.2 + 1);
@@ -3553,15 +3386,39 @@ mod tests {
             })
         });
 
-        let base = store.read_with(cx, |s, _| {
+        let items_notifies = Rc::new(Cell::new(0usize));
+        let items_counter = Rc::clone(&items_notifies);
+        let auto_notifies = Rc::new(Cell::new(0usize));
+        let auto_counter = Rc::clone(&auto_notifies);
+
+        let (items_store, auto_store) = store.read_with(cx, |s, _| {
+            (
+                s.bot_items_store().clone(),
+                s.bot_automations_store().clone(),
+            )
+        });
+
+        let _items_sub = cx.update(|cx| {
+            cx.observe(&items_store, move |_, _| {
+                items_counter.set(items_counter.get() + 1);
+            })
+        });
+
+        let _auto_sub = cx.update(|cx| {
+            cx.observe(&auto_store, move |_, _| {
+                auto_counter.set(auto_counter.get() + 1);
+            })
+        });
+
+        let base = store.read_with(cx, |s, app| {
             (
                 s.data_revision(),
                 s.settings_revision(),
                 s.chats_catalog_revision(),
                 s.feed_revision(),
                 s.bots_revision(),
-                s.bot_items_revision(),
-                s.bot_automations_revision(),
+                s.bot_items_revision(app),
+                s.bot_automations_revision(app),
                 s.right_panel_revision(),
             )
         });
@@ -3615,8 +3472,13 @@ mod tests {
                 updated_at_ms: 200,
             }],
         });
-        store.update(cx, |s, cx| s.apply_bot_items(Arc::clone(&items), cx));
-        store.update(cx, |s, cx| s.apply_bot_items(Arc::clone(&items), cx));
+
+        items_store.update(cx, |s, cx| {
+            s.apply_snapshot(Arc::clone(&items), cx);
+        });
+        items_store.update(cx, |s, cx| {
+            s.apply_snapshot(Arc::clone(&items), cx);
+        });
 
         let automations = Arc::new(BotAutomationsSnapshot {
             automations: vec![BotAutomationRecord {
@@ -3639,23 +3501,25 @@ mod tests {
             recent_runs: Vec::new(),
         });
 
-        store.update(cx, |s, cx| {
-            s.apply_bot_automations(Arc::clone(&automations), cx);
+        auto_store.update(cx, |s, cx| {
+            s.apply_snapshot(Arc::clone(&automations), cx);
         });
-        store.update(cx, |s, cx| {
-            s.apply_bot_automations(Arc::clone(&automations), cx);
+        auto_store.update(cx, |s, cx| {
+            s.apply_snapshot(Arc::clone(&automations), cx);
         });
-        assert_eq!(notify_count.get(), 3);
+        assert_eq!(notify_count.get(), 1, "only catalog notifies AppState");
+        assert_eq!(items_notifies.get(), 1);
+        assert_eq!(auto_notifies.get(), 1);
 
-        let after_snaps = store.read_with(cx, |s, _| {
+        let after_snaps = store.read_with(cx, |s, app| {
             (
                 s.data_revision(),
                 s.settings_revision(),
                 s.chats_catalog_revision(),
                 s.feed_revision(),
                 s.bots_revision(),
-                s.bot_items_revision(),
-                s.bot_automations_revision(),
+                s.bot_items_revision(app),
+                s.bot_automations_revision(app),
             )
         });
 
@@ -3809,5 +3673,198 @@ mod tests {
             next_relative_time_refresh_delay_ms(base, one_hour_in),
             3_600_000
         );
+    }
+
+    #[gpui::test]
+    async fn host_events_reconcile_external_workspace_and_chat_mutations_idempotently(
+        cx: &mut TestAppContext,
+    ) {
+        use std::sync::Arc;
+
+        use gpui_tokio::Tokio;
+        use nmd_base::id::{ChatId, ExternalChatId, WorkspaceId};
+        use nmd_protocol::chat::ChatBackendMeta;
+        use nmd_protocol::provider::ProviderType;
+        use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
+        use nmd_storage::records::{ChatRecord, WorkspaceConfig};
+
+        cx.background_executor.allow_parking();
+        cx.update(gpui_tokio::init);
+
+        let dir = TempDir::new().expect("create temp dir");
+        let bridge = AppRuntime::open_in_memory(dir.path()).expect("open in-memory bridge");
+        let hydrated = bridge.hydrate_initial_state().expect("hydrate state");
+
+        let store = cx.update(|cx| {
+            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
+        });
+
+        let store_weak = store.downgrade();
+
+        cx.update(|cx| {
+            bridge.boot_async_runtime(cx, move |outcome, async_cx| {
+                let _ = store_weak.update(async_cx, |s, cx| s.mark_runtime_ready(outcome, cx));
+            });
+        });
+
+        for _ in 0..80 {
+            cx.run_until_parked();
+
+            if store.read_with(cx, |s, _| s.runtime_ready()) {
+                break;
+            }
+
+            cx.background_executor
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+
+        assert!(store.read_with(cx, |s, _| s.runtime_ready()));
+
+        let chat_runtime = bridge.chat_runtime().expect("chat runtime ready");
+        let external_ws_id = WorkspaceId::from("ws-remote-sync");
+
+        let external_ws = WorkspaceConfig {
+            id: external_ws_id.clone(),
+            name: "Remote Project".to_string(),
+            root_path: dir.path().to_string_lossy().into_owned(),
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: None,
+            workspace_type: WorkspaceType::Standard,
+            bot_id: None,
+            temporary: false,
+            pinned: false,
+            created_at_ms: 100,
+            updated_at_ms: 100,
+        };
+
+        let rt_ws = Arc::clone(&chat_runtime);
+
+        cx.update(|cx| {
+            Tokio::spawn(cx, async move {
+                rt_ws.upsert_workspace(&external_ws, None).await
+            })
+        })
+        .await
+        .expect("tokio join")
+        .expect("upsert workspace");
+
+        for _ in 0..40 {
+            cx.run_until_parked();
+            let synced = store.read_with(cx, |s, _| {
+                s.workspaces().iter().any(|ws| ws.id == external_ws_id)
+            });
+
+            if synced {
+                break;
+            }
+
+            cx.background_executor
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+
+        store.read_with(cx, |s, _| {
+            assert!(
+                s.workspaces().iter().any(|ws| ws.id == external_ws_id),
+                "WorkspacesChanged HostEvent must reconcile new remote workspace into AppState"
+            );
+        });
+
+        let remote_chat_id = ChatId::from("chat-remote-sync");
+
+        let remote_chat = ChatRecord {
+            chat_id: remote_chat_id.clone(),
+            workspace_id: external_ws_id.clone(),
+            provider_id: None,
+            provider_type: ProviderType::Claude,
+            external_chat_id: ExternalChatId::from("local-chat-remote-sync"),
+            cwd: dir.path().to_string_lossy().into_owned(),
+            title: "Remote Created".to_string(),
+            custom_title: None,
+            lifecycle: ChatLifecycle::Open,
+            hibernated: false,
+            pinned: false,
+            chat_type: ChatType::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: 0,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: ChatBackendMeta::default(),
+            created_at_ms: 200,
+            updated_at_ms: 200,
+            last_activity_at_ms: Some(200),
+            archived_at_ms: None,
+        };
+
+        let rt_chat = Arc::clone(&chat_runtime);
+
+        cx.update(|cx| {
+            Tokio::spawn(
+                cx,
+                async move { rt_chat.persist_local_chat(&remote_chat).await },
+            )
+        })
+        .await
+        .expect("tokio join")
+        .expect("create remote chat");
+
+        for _ in 0..40 {
+            cx.run_until_parked();
+            let synced = store.read_with(cx, |s, _| {
+                s.chats().iter().any(|c| c.chat_id == remote_chat_id)
+            });
+
+            if synced {
+                break;
+            }
+
+            cx.background_executor
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+
+        store.read_with(cx, |s, _| {
+            assert!(
+                s.chats().iter().any(|c| c.chat_id == remote_chat_id),
+                "ChatSummaryChanged HostEvent must insert remote chat into AppState"
+            );
+        });
+
+        let rt_del = Arc::clone(&chat_runtime);
+        let del_id = remote_chat_id.clone();
+        cx.update(|cx| Tokio::spawn(cx, async move { rt_del.delete_chat(&del_id).await }))
+            .await
+            .expect("tokio join")
+            .expect("delete remote chat");
+
+        for _ in 0..40 {
+            cx.run_until_parked();
+            let gone = store.read_with(cx, |s, _| {
+                !s.chats().iter().any(|c| c.chat_id == remote_chat_id)
+            });
+
+            if gone {
+                break;
+            }
+
+            cx.background_executor
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+
+        store.read_with(cx, |s, _| {
+            assert!(
+                !s.chats().iter().any(|c| c.chat_id == remote_chat_id),
+                "ChatDeleted HostEvent must remove deleted remote chat from AppState"
+            );
+        });
     }
 }

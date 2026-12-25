@@ -3,6 +3,7 @@
 //! Subscribes only to `(quota_revision, providers_revision)` and skips redraws whenever the
 //! popover is closed and the trigger icon's health tone is unchanged.
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -11,11 +12,12 @@ use gpui::{
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
     Window, div, px, svg,
 };
+use nmd_base::id::ProviderId;
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::{ActiveLocale, ResolvedLocale, UiLocale, tr};
 use nmd_protocol::quota::{
-    ProviderQuotaStatus, QuotaDisplayMode, QuotaHealthTone, quota_health_tone,
-    remaining_quota_percent,
+    ProviderQuotaSnapshot, ProviderQuotaStatus, QuotaDisplayMode, QuotaHealthTone,
+    quota_health_tone, remaining_quota_percent,
 };
 use nmd_ui::{
     ActiveTheme, HoverPopoverController, Icon, IconName, Spinner, Theme, hover_popover_card,
@@ -83,24 +85,28 @@ impl SidebarQuotaButton {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let quota_store = store.read(cx).quota_store().clone();
+
         let (initial_revs, initial_tone) = {
+            let quota = quota_store.read(cx);
             let state = store.read(cx);
             (
-                (state.quota_revision(), state.providers_revision()),
-                compute_button_tone(state),
+                (quota.revision(), quota.providers_revision()),
+                compute_button_tone(state, quota.quotas()),
             )
         };
 
-        let store_sub = cx.observe(&store, |this, store, cx| {
-            let state = store.read(cx);
-            let revs = (state.quota_revision(), state.providers_revision());
+        let store_sub = cx.observe(&quota_store, |this, quota_store, cx| {
+            let quota = quota_store.read(cx);
+            let revs = (quota.revision(), quota.providers_revision());
 
             if revs == this.last_revisions {
                 return;
             }
 
             this.last_revisions = revs;
-            let next_tone = compute_button_tone(state);
+            let state = this.store.read(cx);
+            let next_tone = compute_button_tone(state, quota.quotas());
             let tone_changed = next_tone != this.last_tone;
             this.last_tone = next_tone;
 
@@ -160,7 +166,8 @@ impl SidebarQuotaButton {
     fn ensure_popover_cache(&mut self, cx: &App) -> Rc<PopoverQuotaCache> {
         let locale = cx.ui_locale();
         let state = self.store.read(cx);
-        let key = (state.quota_revision(), state.providers_revision(), locale);
+        let quota = state.quota_store().read(cx);
+        let key = (quota.revision(), quota.providers_revision(), locale);
 
         if let Some(cached) = self.popover_cache.as_ref()
             && cached.key == key
@@ -168,9 +175,9 @@ impl SidebarQuotaButton {
             return Rc::clone(cached);
         }
 
-        let any_fetching = state.is_refreshing_all_quotas();
+        let any_fetching = quota.is_refreshing_all(state.providers());
 
-        let entries = signed_in_quota_entries(state.providers(), state.provider_quotas())
+        let entries = signed_in_quota_entries(state.providers(), quota.quotas())
             .into_iter()
             .map(|(provider, snapshot)| {
                 let logo = resolve_provider_logo(Some(provider.ty()), Some(&provider.icon));
@@ -596,8 +603,11 @@ impl Render for SidebarQuotaButton {
     }
 }
 
-fn compute_button_tone(state: &AppState) -> Option<QuotaHealthTone> {
-    let signed_in = signed_in_quota_entries(state.providers(), state.provider_quotas());
+fn compute_button_tone(
+    state: &AppState,
+    quotas: &BTreeMap<ProviderId, ProviderQuotaSnapshot>,
+) -> Option<QuotaHealthTone> {
+    let signed_in = signed_in_quota_entries(state.providers(), quotas);
     let max_used = highest_used_percent_across(signed_in.into_iter().map(|(_, snap)| snap))?;
     Some(quota_health_tone(max_used))
 }

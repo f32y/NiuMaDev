@@ -517,7 +517,11 @@ impl ProvidersSettingsPanel {
 
         let mut content = div().flex().flex_col().gap(px(8.0)).w_full();
 
-        if let Some(notice) = self.store.read(cx).provider_model_notice(&draft.base.id) {
+        if let Some(notice) = self
+            .store
+            .read(cx)
+            .provider_model_notice(&draft.base.id, cx)
+        {
             match notice {
                 ProviderModelNotice::FallbackWarning(warning_detail) => {
                     content = content.child(

@@ -102,14 +102,16 @@ impl UsageSettingsPanel {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let quota_store = store.read(cx).quota_store().clone();
+
         let initial_revs = {
-            let state = store.read(cx);
-            (state.quota_revision(), state.providers_revision())
+            let quota = quota_store.read(cx);
+            (quota.revision(), quota.providers_revision())
         };
 
-        let store_sub = cx.observe(&store, |this, store, cx| {
-            let state = store.read(cx);
-            let revs = (state.quota_revision(), state.providers_revision());
+        let store_sub = cx.observe(&quota_store, |this, quota_store, cx| {
+            let quota = quota_store.read(cx);
+            let revs = (quota.revision(), quota.providers_revision());
 
             if revs == this.last_revisions {
                 return;
@@ -198,7 +200,8 @@ impl UsageSettingsPanel {
     fn ensure_view_cache(&mut self, cx: &App) -> Rc<UsageViewCache> {
         let locale = cx.ui_locale();
         let state = self.store.read(cx);
-        let key = (state.quota_revision(), state.providers_revision(), locale);
+        let quota = state.quota_store().read(cx);
+        let key = (quota.revision(), quota.providers_revision(), locale);
 
         if let Some(cached) = self.view_cache.as_ref()
             && cached.key == key
@@ -206,9 +209,9 @@ impl UsageSettingsPanel {
             return Rc::clone(cached);
         }
 
-        let quotas_map = state.provider_quotas();
-        let refreshing_all = state.is_refreshing_all_quotas();
-        let display_mode = state.quota_display_mode();
+        let quotas_map = quota.quotas();
+        let refreshing_all = quota.is_refreshing_all(state.providers());
+        let display_mode = quota.display_mode();
         let mut signed_in_count = 0usize;
         let mut latest_checked_ms = 0u64;
         let mut has_enabled_supported = false;

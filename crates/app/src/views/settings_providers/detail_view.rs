@@ -39,7 +39,7 @@ impl ProvidersSettingsPanel {
         let total = providers.len();
         let enabled_count = providers.iter().filter(|p| p.enabled).count();
 
-        let checked_label = match store.providers_last_checked_ms() {
+        let checked_label = match store.providers_last_checked_ms(cx) {
             Some(ts) => {
                 let rel = format_relative_time(ts, now_ms());
                 tr!(cx, "providers_page.checked_ago", time = rel)
@@ -128,7 +128,7 @@ impl ProvidersSettingsPanel {
         for (index, provider) in providers.iter().enumerate() {
             let selected = self.selection == RailSelection::Provider(provider.id.clone());
             let is_default = provider.id == default_id;
-            let status_snap = store.provider_status(&provider.id);
+            let status_snap = store.provider_status(&provider.id, cx);
 
             let (dot_tone, status_subtitle) = if !provider.enabled {
                 (UiTone::Neutral, tr!(cx, "providers_page.status_disabled"))

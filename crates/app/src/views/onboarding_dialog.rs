@@ -546,7 +546,7 @@ impl OnboardingDialog {
                     let already_cached_or_running = {
                         let state = this.store.read(cx);
                         !state.provider_models(&provider_id).is_empty()
-                            || state.is_provider_models_refreshing(&provider_id)
+                            || state.is_provider_models_refreshing(&provider_id, cx)
                     };
 
                     if already_cached_or_running
@@ -599,7 +599,7 @@ impl OnboardingDialog {
 
                 (installed
                     && store.provider_models(&provider.id).is_empty()
-                    && !store.is_provider_models_refreshing(&provider.id)
+                    && !store.is_provider_models_refreshing(&provider.id, cx)
                     && store.runtime_ready())
                 .then(|| provider.id.clone())
             })

@@ -61,10 +61,11 @@ pub(crate) struct TokenStatsSettingsPanel {
 
 impl TokenStatsSettingsPanel {
     pub(crate) fn new(store: Entity<AppState>, cx: &mut Context<Self>) -> Self {
-        let initial_rev = store.read(cx).token_usage_revision();
+        let token_usage_store = store.read(cx).token_usage_store().clone();
+        let initial_rev = token_usage_store.read(cx).revision();
 
-        let store_sub = cx.observe(&store, |this, store, cx| {
-            let rev = store.read(cx).token_usage_revision();
+        let store_sub = cx.observe(&token_usage_store, |this, usage_store, cx| {
+            let rev = usage_store.read(cx).revision();
 
             if rev == this.last_revision {
                 return;
@@ -151,16 +152,16 @@ impl Render for TokenStatsSettingsPanel {
             is_fetching,
             revision,
         ) = {
-            let state = self.store.read(cx);
-            let snap = state.token_usage();
+            let usage = self.store.read(cx).token_usage_store().read(cx);
+            let snap = usage.snapshot();
 
             (
                 snap.status,
                 snap.updated_at_ms,
                 snap.sessions_loaded,
                 snap.error.clone(),
-                state.is_refreshing_token_usage(),
-                state.token_usage_revision(),
+                usage.is_refreshing(),
+                usage.revision(),
             )
         };
 
@@ -178,10 +179,10 @@ impl Render for TokenStatsSettingsPanel {
 
         if !cache_hit {
             let vm = {
-                let state = self.store.read(cx);
+                let usage = self.store.read(cx).token_usage_store().read(cx);
 
                 build_token_stats_view_model(
-                    state.token_usage(),
+                    usage.snapshot(),
                     self.range_days,
                     &self.selected_agent,
                     anchor_date,
@@ -932,8 +933,9 @@ mod tests {
             retry_at_ms: None,
         };
 
-        store.update(cx, |s, cx| {
-            s.apply_token_usage(snapshot, cx);
+        let token_usage_store = store.read_with(cx, |s, _| s.token_usage_store().clone());
+        token_usage_store.update(cx, |s, cx| {
+            s.apply_snapshot(snapshot, cx);
         });
         let panel = cx.update(|cx| cx.new(|cx| TokenStatsSettingsPanel::new(store.clone(), cx)));
         let (_host, visual_cx) = cx.add_window_view(|_window, _cx| TokenStatsTestHost {

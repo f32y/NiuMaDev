@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui::Context;
+use gpui::{App, Context};
 use nmd_base::id::{BotId, ChatId, WorkspaceId};
 use nmd_chat_ui::release_chat_html_previews;
 use nmd_protocol::bot::{BotAutomationsSnapshot, BotCatalogSnapshot, BotItemsSnapshot, BotSummary};
@@ -22,25 +22,25 @@ impl AppState {
     }
 
     /// Monotonic revision incremented only when `BotItemsSnapshot` changes.
-    pub fn bot_items_revision(&self) -> u64 {
-        self.bot_items_revision
+    pub fn bot_items_revision(&self, cx: &App) -> u64 {
+        self.bot_items_store.read(cx).revision()
     }
 
     /// Monotonic revision incremented only when `BotAutomationsSnapshot` changes.
-    pub fn bot_automations_revision(&self) -> u64 {
-        self.bot_automations_revision
+    pub fn bot_automations_revision(&self, cx: &App) -> u64 {
+        self.bot_automations_store.read(cx).revision()
     }
 
     pub fn bot_catalog(&self) -> &Arc<BotCatalogSnapshot> {
         &self.bot_catalog
     }
 
-    pub fn bot_items(&self) -> &Arc<BotItemsSnapshot> {
-        &self.bot_items
+    pub fn bot_items(&self, cx: &App) -> Arc<BotItemsSnapshot> {
+        Arc::clone(self.bot_items_store.read(cx).snapshot())
     }
 
-    pub fn bot_automations(&self) -> &Arc<BotAutomationsSnapshot> {
-        &self.bot_automations
+    pub fn bot_automations(&self, cx: &App) -> Arc<BotAutomationsSnapshot> {
+        Arc::clone(self.bot_automations_store.read(cx).snapshot())
     }
 
     pub fn bot_summary(&self, bot_id: &BotId) -> Option<&BotSummary> {
@@ -127,20 +127,6 @@ impl AppState {
         }
     }
 
-    pub(super) fn notify_bot_items_only(&mut self, cx: &mut Context<Self>) {
-        self.bot_items_revision = self.bot_items_revision.wrapping_add(1);
-        if self.window_visible {
-            cx.notify();
-        }
-    }
-
-    pub(super) fn notify_bot_automations_only(&mut self, cx: &mut Context<Self>) {
-        self.bot_automations_revision = self.bot_automations_revision.wrapping_add(1);
-        if self.window_visible {
-            cx.notify();
-        }
-    }
-
     pub(crate) fn apply_bot_catalog(
         &mut self,
         next: Arc<BotCatalogSnapshot>,
@@ -165,31 +151,14 @@ impl AppState {
         }
     }
 
-    pub(crate) fn apply_bot_items(&mut self, next: Arc<BotItemsSnapshot>, cx: &mut Context<Self>) {
-        if *self.bot_items == *next {
-            return;
-        }
-        self.bot_items = next;
-        self.notify_bot_items_only(cx);
-    }
-
-    pub(crate) fn apply_bot_automations(
-        &mut self,
-        next: Arc<BotAutomationsSnapshot>,
+    pub(super) fn ensure_bot_run_chats_loaded(
+        &self,
+        run_chat_ids: &[ChatId],
         cx: &mut Context<Self>,
     ) {
-        if *self.bot_automations == *next {
-            return;
-        }
-
-        let has_unknown_run_chat = next.recent_runs.iter().any(|run| {
-            run.chat_id
-                .as_ref()
-                .is_some_and(|chat_id| !self.chats.iter().any(|chat| &chat.chat_id == chat_id))
-        });
-
-        self.bot_automations = next;
-        self.notify_bot_automations_only(cx);
+        let has_unknown_run_chat = run_chat_ids
+            .iter()
+            .any(|chat_id| !self.chats.iter().any(|chat| &chat.chat_id == chat_id));
 
         if has_unknown_run_chat {
             self.refresh_bot_chats_async(cx);
@@ -198,20 +167,10 @@ impl AppState {
 
     pub(super) fn start_bot_watchers(&mut self, cx: &mut Context<Self>) {
         let initial_catalog = self.runtime.bot_catalog_snapshot();
-        let initial_items = self.runtime.bot_items_snapshot();
-        let initial_automations = self.runtime.bot_automations_snapshot();
 
         if *self.bot_catalog != *initial_catalog {
             self.bot_catalog = initial_catalog;
             self.bots_revision = self.bots_revision.wrapping_add(1);
-        }
-        if *self.bot_items != *initial_items {
-            self.bot_items = initial_items;
-            self.bot_items_revision = self.bot_items_revision.wrapping_add(1);
-        }
-        if *self.bot_automations != *initial_automations {
-            self.bot_automations = initial_automations;
-            self.bot_automations_revision = self.bot_automations_revision.wrapping_add(1);
         }
 
         if let Some(mut catalog_rx) = self.runtime.subscribe_bot_catalog() {
@@ -236,49 +195,15 @@ impl AppState {
             }));
         }
 
-        if let Some(mut items_rx) = self.runtime.subscribe_bot_items() {
-            self.bot_items_watch_task = Some(cx.spawn(async move |this, cx| {
-                loop {
-                    if items_rx.changed().await.is_err() {
-                        break;
-                    }
+        let runtime = self.runtime.clone();
+        self.bot_items_store.update(cx, |store, cx| {
+            store.start_watcher(&runtime, cx);
+        });
 
-                    let next = Arc::clone(&*items_rx.borrow_and_update());
-
-                    let alive = this
-                        .update(cx, |store, cx| {
-                            store.apply_bot_items(next, cx);
-                        })
-                        .is_ok();
-
-                    if !alive {
-                        break;
-                    }
-                }
-            }));
-        }
-
-        if let Some(mut automations_rx) = self.runtime.subscribe_bot_automations() {
-            self.bot_automations_watch_task = Some(cx.spawn(async move |this, cx| {
-                loop {
-                    if automations_rx.changed().await.is_err() {
-                        break;
-                    }
-
-                    let next = Arc::clone(&*automations_rx.borrow_and_update());
-
-                    let alive = this
-                        .update(cx, |store, cx| {
-                            store.apply_bot_automations(next, cx);
-                        })
-                        .is_ok();
-
-                    if !alive {
-                        break;
-                    }
-                }
-            }));
-        }
+        let app_weak = cx.weak_entity();
+        self.bot_automations_store.update(cx, |store, cx| {
+            store.start_watcher(&runtime, app_weak, cx);
+        });
     }
 
     pub fn upsert_bot_home_workspace(

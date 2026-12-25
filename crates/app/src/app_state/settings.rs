@@ -1,6 +1,6 @@
 //! Preferences, appearance, themes, workspaces, trusts, keybindings, MCP servers, and providers mutations.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Result, anyhow, bail};
 use gpui::{Context, Task};
@@ -15,14 +15,13 @@ use nmd_chat::workspace::{
 #[cfg(test)]
 use nmd_i18n::ResolvedLocale;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
-use nmd_protocol::quota::{ProviderQuotaSnapshot, QuotaDisplayMode};
+use nmd_protocol::quota::QuotaDisplayMode;
 use nmd_protocol::remote::MobilePushQuietHoursPatch;
 use nmd_protocol::state::{
     CHAT_FONT_SIZE_DEFAULT, ChatWidthPreference, FrameRateLimit, TRANSCRIPT_FONT_SIZE_DEFAULT,
     UpdateChannel, normalize_font_family_preference,
 };
 use nmd_protocol::theme::ThemeAppearance;
-use nmd_protocol::token_usage::TokenUsageSnapshot;
 use nmd_storage::mcp::{
     McpManagedLaunch, McpServerConfig, McpServerScope, McpSharedIdleShutdown, McpTransportConfig,
 };
@@ -38,80 +37,164 @@ use nmd_storage::theme_store::{ThemeDeleteResult, ThemeImportResult};
 use nmd_ui::ThemeContrast;
 use uuid::Uuid;
 
-use super::theme_locale::contrast_to_preference;
+use super::theme_locale::{contrast_from_preference, contrast_to_preference};
 use super::{AppState, ProviderModelNotice, StateChange};
 use crate::app_runtime::now_ms;
 use crate::shortcuts::{apply_keybindings, normalize_shortcut_spec};
 
-macro_rules! pref_setter {
-    ($vis:vis fn $name:ident($arg:ident: $ty:ty) -> $field:ident $(, after: $after:expr)? ) => {
-        $vis fn $name(&mut self, $arg: $ty, cx: &mut Context<Self>) {
-            if self.preferences.$field == $arg {
-                return;
-            }
-            self.preferences.$field = $arg;
-            self.persist_preferences(AppPreferencesPatch {
-                $field: Some($arg),
-                ..AppPreferencesPatch::default()
-            });
-            $( ($after)(self, cx); )?
-            self.notify_changed(StateChange::SETTINGS, cx);
-        }
-    };
-    (clone $vis:vis fn $name:ident($arg:ident: $ty:ty) -> $field:ident $(, after: $after:expr)? ) => {
-        $vis fn $name(&mut self, $arg: $ty, cx: &mut Context<Self>) {
-            if self.preferences.$field == $arg {
-                return;
-            }
-            self.preferences.$field = $arg.clone();
-            self.persist_preferences(AppPreferencesPatch {
-                $field: Some($arg),
-                ..AppPreferencesPatch::default()
-            });
-            $( ($after)(self, cx); )?
-            self.notify_changed(StateChange::SETTINGS, cx);
-        }
-    };
-    (font_family $vis:vis fn $name:ident -> $field:ident) => {
-        $vis fn $name(&mut self, family: Option<&str>, cx: &mut Context<Self>) {
-            let normalized = normalize_font_family_preference(family);
-            if self.preferences.$field == normalized {
-                return;
-            }
-            self.preferences.$field = normalized.clone();
-            self.persist_preferences(AppPreferencesPatch {
-                $field: FieldPatch::from_option(normalized),
-                ..AppPreferencesPatch::default()
-            });
-            self.apply_theme(cx);
-            self.notify_changed(StateChange::SETTINGS, cx);
-        }
-    };
-    (font_size $vis:vis fn $name:ident -> $field:ident, clamp: $clamp:path) => {
-        $vis fn $name(&mut self, size: f32, cx: &mut Context<Self>) {
-            let clamped = $clamp(f64::from(size));
-            if (self.preferences.$field - clamped).abs() < f32::EPSILON {
-                return;
-            }
-            self.preferences.$field = clamped;
-            self.persist_preferences(AppPreferencesPatch {
-                $field: Some(clamped),
-                ..AppPreferencesPatch::default()
-            });
-            self.apply_theme(cx);
-            self.notify_changed(StateChange::SETTINGS, cx);
-        }
-    };
-}
-
 impl AppState {
-    pref_setter!(pub fn set_confirm_before_close_tab(enabled: bool) -> confirm_before_close_tab);
+    /// Applies a partial preferences patch, persists it, runs affected UI/runtime side effects,
+    /// and notifies only when the effective preferences value changed.
+    pub fn patch_preferences(
+        &mut self,
+        mut patch: AppPreferencesPatch,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some(code_theme) = patch.code_theme.as_mut() {
+            let trimmed = code_theme.trim();
+            *code_theme = if trimmed.is_empty() {
+                "follow-theme".to_string()
+            } else {
+                trimmed.to_string()
+            };
+        }
 
-    pref_setter!(pub fn set_confirm_before_close_window(enabled: bool) -> confirm_before_close_window);
+        let prev = self.preferences.clone();
+        self.preferences.apply_patch(patch.clone());
 
-    pref_setter!(pub fn set_auto_check_updates(enabled: bool) -> auto_check_updates);
+        if self.preferences == prev {
+            return false;
+        }
 
-    pref_setter!(pub fn set_update_channel(channel: UpdateChannel) -> update_channel);
+        let quota_mode_changed = self.preferences.quota_display_mode != prev.quota_display_mode;
+
+        let quota_only = quota_mode_changed && {
+            let mut probe = prev.clone();
+            probe.quota_display_mode = self.preferences.quota_display_mode;
+            probe == self.preferences
+        };
+
+        let contrast_changed = self.preferences.theme_contrast != prev.theme_contrast;
+        let reduce_motion_changed = self.preferences.reduce_motion != prev.reduce_motion;
+        let antialiasing_changed = self.preferences.font_antialiasing != prev.font_antialiasing;
+        let locale_changed = self.preferences.locale != prev.locale;
+        let frame_rate_changed = self.preferences.frame_rate_limit != prev.frame_rate_limit;
+        let mcp_idle_changed =
+            self.preferences.mcp_shared_idle_shutdown != prev.mcp_shared_idle_shutdown;
+        let keybindings_changed = self.preferences.keybindings != prev.keybindings;
+        let terminal_changed = self.preferences.terminal != prev.terminal;
+        let monitor_ext_disabled = prev.monitor_external_session_changes
+            && !self.preferences.monitor_external_session_changes;
+
+        let theme_changed = self.preferences.theme != prev.theme
+            || contrast_changed
+            || self.preferences.light_theme_id != prev.light_theme_id
+            || self.preferences.dark_theme_id != prev.dark_theme_id
+            || self.preferences.accent_color != prev.accent_color
+            || self.preferences.code_theme != prev.code_theme
+            || self.preferences.diff_palette != prev.diff_palette
+            || reduce_motion_changed
+            || (self.preferences.font_size - prev.font_size).abs() >= f32::EPSILON
+            || (self.preferences.transcript_font_size - prev.transcript_font_size).abs()
+                >= f32::EPSILON
+            || self.preferences.ui_font_family != prev.ui_font_family
+            || self.preferences.mono_font_family != prev.mono_font_family
+            || self.preferences.chat_font_family != prev.chat_font_family
+            || antialiasing_changed;
+
+        if contrast_changed {
+            self.contrast = contrast_from_preference(self.preferences.theme_contrast);
+        }
+
+        if monitor_ext_disabled {
+            self.external_sync_statuses.clear();
+            for chat in &mut self.chats {
+                chat.has_external_update = false;
+            }
+        }
+
+        if terminal_changed {
+            self.terminal_prefs_revision = self.terminal_prefs_revision.wrapping_add(1);
+        }
+
+        self.persist_preferences(patch);
+
+        if reduce_motion_changed {
+            cx.set_reduce_motion(self.preferences.reduce_motion);
+        }
+        if theme_changed {
+            self.apply_theme(cx);
+        }
+        if antialiasing_changed {
+            cx.refresh_windows();
+        }
+        if locale_changed {
+            self.apply_locale(cx);
+        }
+        if frame_rate_changed {
+            self.sync_stream_coalesce();
+        }
+        if mcp_idle_changed {
+            self.runtime
+                .set_mcp_shared_idle_shutdown(self.preferences.mcp_shared_idle_shutdown);
+        }
+        if keybindings_changed {
+            apply_keybindings(&self.preferences.keybindings, cx);
+        }
+
+        if quota_mode_changed {
+            let mode = self.preferences.quota_display_mode;
+            self.quota_store.update(cx, |store, cx| {
+                store.set_display_mode(mode, cx);
+            });
+        }
+
+        if !quota_only {
+            self.notify_changed(StateChange::SETTINGS, cx);
+        }
+
+        true
+    }
+
+    pub fn set_confirm_before_close_tab(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                confirm_before_close_tab: Some(enabled),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
+
+    pub fn set_confirm_before_close_window(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                confirm_before_close_window: Some(enabled),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
+
+    pub fn set_auto_check_updates(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                auto_check_updates: Some(enabled),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
+
+    pub fn set_update_channel(&mut self, channel: UpdateChannel, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                update_channel: Some(channel),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(target) = self.nav_history.go_back() else {
@@ -138,43 +221,57 @@ impl AppState {
         self.set_theme_preference(next, cx);
     }
 
-    pref_setter!(pub fn set_theme_preference(preference: ThemePreference) -> theme, after: Self::apply_theme);
+    pub fn set_theme_preference(&mut self, preference: ThemePreference, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                theme: Some(preference),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
     pub fn set_contrast(&mut self, contrast: ThemeContrast, cx: &mut Context<Self>) {
-        if self.contrast == contrast {
-            return;
-        }
-
         let pref = contrast_to_preference(contrast);
-        self.contrast = contrast;
-        self.preferences.theme_contrast = pref;
-        self.persist_preferences(AppPreferencesPatch {
-            theme_contrast: Some(pref),
-            ..AppPreferencesPatch::default()
-        });
-        self.apply_theme(cx);
-        self.notify_changed(StateChange::SETTINGS, cx);
+
+        self.patch_preferences(
+            AppPreferencesPatch {
+                theme_contrast: Some(pref),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
     }
 
     pub fn set_accent_color(&mut self, accent: Option<&str>, cx: &mut Context<Self>) {
-        let next = accent.map(str::to_string);
-
-        if self.preferences.accent_color == next {
-            return;
-        }
-
-        self.preferences.accent_color = next.clone();
-        self.persist_preferences(AppPreferencesPatch {
-            accent_color: FieldPatch::from_option(next),
-            ..AppPreferencesPatch::default()
-        });
-        self.apply_theme(cx);
-        self.notify_changed(StateChange::SETTINGS, cx);
+        self.patch_preferences(
+            AppPreferencesPatch {
+                accent_color: FieldPatch::from_option(accent.map(str::to_string)),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
     }
 
-    pref_setter!(pub fn set_diff_palette(palette: DiffPalettePreference) -> diff_palette, after: Self::apply_theme);
+    pub fn set_diff_palette(&mut self, palette: DiffPalettePreference, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                diff_palette: Some(palette),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
-    pref_setter!(pub fn set_locale_preference(locale: LocalePreference) -> locale, after: Self::apply_locale);
+    pub fn set_locale_preference(&mut self, locale: LocalePreference, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                locale: Some(locale),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
     #[cfg(test)]
     pub fn toggle_locale(&mut self, cx: &mut Context<Self>) {
@@ -186,149 +283,248 @@ impl AppState {
         self.set_locale_preference(next, cx);
     }
 
-    pref_setter!(pub fn set_send_shortcut(shortcut: SendShortcut) -> send_shortcut);
+    pub fn set_send_shortcut(&mut self, shortcut: SendShortcut, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                send_shortcut: Some(shortcut),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
-    pref_setter!(pub fn set_busy_submit_behavior(behavior: BusySubmitBehavior) -> busy_submit_behavior);
+    pub fn set_busy_submit_behavior(
+        &mut self,
+        behavior: BusySubmitBehavior,
+        cx: &mut Context<Self>,
+    ) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                busy_submit_behavior: Some(behavior),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
-    pref_setter!(pub fn set_merge_provider_skills_in_slash(enabled: bool) -> merge_provider_skills_in_slash);
+    pub fn set_merge_provider_skills_in_slash(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                merge_provider_skills_in_slash: Some(enabled),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
-    pref_setter!(pub fn set_notify_on_turn_complete(enabled: bool) -> notify_on_turn_complete);
+    pub fn set_notify_on_turn_complete(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                notify_on_turn_complete: Some(enabled),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
-    pref_setter!(pub fn set_notify_on_approval(enabled: bool) -> notify_on_approval);
+    pub fn set_notify_on_approval(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                notify_on_approval: Some(enabled),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
-    pref_setter!(pub fn set_notify_show_output_preview(enabled: bool) -> notify_show_output_preview);
+    pub fn set_notify_show_output_preview(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                notify_show_output_preview: Some(enabled),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
-    pref_setter!(pub fn set_notify_mobile_push(enabled: bool) -> notify_mobile_push);
+    pub fn set_notify_mobile_push(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                notify_mobile_push: Some(enabled),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
     pub fn patch_notify_mobile_push_quiet_hours(
         &mut self,
         patch: MobilePushQuietHoursPatch,
         cx: &mut Context<Self>,
     ) {
-        let mut next = self.preferences.notify_mobile_push_quiet_hours;
-        next.apply_patch(patch);
-
-        if next == self.preferences.notify_mobile_push_quiet_hours {
-            return;
-        }
-
-        self.preferences.notify_mobile_push_quiet_hours = next;
-        self.persist_preferences(AppPreferencesPatch {
-            notify_mobile_push_quiet_hours: Some(patch),
-            ..AppPreferencesPatch::default()
-        });
-        self.notify_changed(StateChange::SETTINGS, cx);
+        self.patch_preferences(
+            AppPreferencesPatch {
+                notify_mobile_push_quiet_hours: Some(patch),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
     }
 
-    pref_setter!(pub fn set_auto_pre_trust_workspaces(enabled: bool) -> auto_pre_trust_workspaces);
+    pub fn set_auto_pre_trust_workspaces(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                auto_pre_trust_workspaces: Some(enabled),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
-    pref_setter!(pub fn set_auto_load_external_images(enabled: bool) -> auto_load_external_images);
+    pub fn set_auto_load_external_images(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                auto_load_external_images: Some(enabled),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
     pub fn set_monitor_external_session_changes(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.preferences.monitor_external_session_changes == enabled {
-            return;
-        }
-
-        self.preferences.monitor_external_session_changes = enabled;
-
-        if !enabled {
-            self.external_sync_statuses.clear();
-            for chat in &mut self.chats {
-                chat.has_external_update = false;
-            }
-        }
-
-        self.persist_preferences(AppPreferencesPatch {
-            monitor_external_session_changes: Some(enabled),
-            ..AppPreferencesPatch::default()
-        });
-        self.notify_changed(StateChange::SETTINGS, cx);
+        self.patch_preferences(
+            AppPreferencesPatch {
+                monitor_external_session_changes: Some(enabled),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
     }
 
-    pref_setter!(pub fn set_reduce_motion(enabled: bool) -> reduce_motion, after: |this: &mut Self, cx: &mut Context<Self>| {
-        cx.set_reduce_motion(this.preferences.reduce_motion);
-        this.apply_theme(cx);
-    });
+    pub fn set_reduce_motion(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                reduce_motion: Some(enabled),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
-    pref_setter!(clone pub fn set_light_theme_id(theme_id: ThemeId) -> light_theme_id, after: Self::apply_theme);
+    pub fn set_light_theme_id(&mut self, theme_id: ThemeId, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                light_theme_id: Some(theme_id),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
-    pref_setter!(clone pub fn set_dark_theme_id(theme_id: ThemeId) -> dark_theme_id, after: Self::apply_theme);
+    pub fn set_dark_theme_id(&mut self, theme_id: ThemeId, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                dark_theme_id: Some(theme_id),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
-    pref_setter!(font_size pub fn set_chat_font_size -> font_size, clamp: clamp_chat_font_size);
+    pub fn set_chat_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                font_size: Some(clamp_chat_font_size(f64::from(size))),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
-    pref_setter!(font_size pub fn set_transcript_font_size -> transcript_font_size, clamp: clamp_transcript_font_size);
+    pub fn set_transcript_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                transcript_font_size: Some(clamp_transcript_font_size(f64::from(size))),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
     pub fn step_font_sizes(&mut self, delta: f32, cx: &mut Context<Self>) -> bool {
         let next_chat = clamp_chat_font_size(f64::from(self.preferences.font_size + delta));
         let next_transcript =
             clamp_transcript_font_size(f64::from(self.preferences.transcript_font_size + delta));
-        self.apply_font_size_pair(next_chat, next_transcript, cx)
+
+        self.patch_preferences(
+            AppPreferencesPatch {
+                font_size: Some(next_chat),
+                transcript_font_size: Some(next_transcript),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        )
     }
 
     pub fn reset_font_sizes(&mut self, cx: &mut Context<Self>) -> bool {
-        self.apply_font_size_pair(CHAT_FONT_SIZE_DEFAULT, TRANSCRIPT_FONT_SIZE_DEFAULT, cx)
+        self.patch_preferences(
+            AppPreferencesPatch {
+                font_size: Some(CHAT_FONT_SIZE_DEFAULT),
+                transcript_font_size: Some(TRANSCRIPT_FONT_SIZE_DEFAULT),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        )
     }
 
-    fn apply_font_size_pair(
-        &mut self,
-        next_chat: f32,
-        next_transcript: f32,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let chat_changed = (self.preferences.font_size - next_chat).abs() >= f32::EPSILON;
-        let transcript_changed =
-            (self.preferences.transcript_font_size - next_transcript).abs() >= f32::EPSILON;
-
-        if !chat_changed && !transcript_changed {
-            return false;
-        }
-
-        self.preferences.font_size = next_chat;
-        self.preferences.transcript_font_size = next_transcript;
-
-        self.persist_preferences(AppPreferencesPatch {
-            font_size: chat_changed.then_some(next_chat),
-            transcript_font_size: transcript_changed.then_some(next_transcript),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.apply_theme(cx);
-        self.notify_changed(StateChange::SETTINGS, cx);
-
-        true
+    pub fn set_ui_font_family(&mut self, family: Option<&str>, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                ui_font_family: FieldPatch::from_option(normalize_font_family_preference(family)),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
     }
 
-    pref_setter!(font_family pub fn set_ui_font_family -> ui_font_family);
+    pub fn set_mono_font_family(&mut self, family: Option<&str>, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                mono_font_family: FieldPatch::from_option(normalize_font_family_preference(family)),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
-    pref_setter!(font_family pub fn set_mono_font_family -> mono_font_family);
+    pub fn set_font_antialiasing(&mut self, mode: FontAntialiasing, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                font_antialiasing: Some(mode),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
-    pref_setter!(pub fn set_font_antialiasing(mode: FontAntialiasing) -> font_antialiasing, after: |this: &mut Self, cx: &mut Context<Self>| {
-        this.apply_theme(cx);
-        cx.refresh_windows();
-    });
-
-    pref_setter!(font_family pub fn set_chat_font_family -> chat_font_family);
+    pub fn set_chat_font_family(&mut self, family: Option<&str>, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                chat_font_family: FieldPatch::from_option(normalize_font_family_preference(family)),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
     pub fn set_code_theme(&mut self, code_theme: &str, cx: &mut Context<Self>) {
-        let trimmed = code_theme.trim();
-
-        let next = if trimmed.is_empty() {
-            "follow-theme".to_string()
-        } else {
-            trimmed.to_string()
-        };
-
-        if self.preferences.code_theme == next {
-            return;
-        }
-
-        self.preferences.code_theme = next.clone();
-        self.persist_preferences(AppPreferencesPatch {
-            code_theme: Some(next),
-            ..AppPreferencesPatch::default()
-        });
-        self.apply_theme(cx);
-        self.notify_changed(StateChange::SETTINGS, cx);
+        self.patch_preferences(
+            AppPreferencesPatch {
+                code_theme: Some(code_theme.to_string()),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
     }
 
     pub fn set_custom_themes(&mut self, themes: Vec<CustomThemeFile>, cx: &mut Context<Self>) {
@@ -531,10 +727,19 @@ impl AppState {
         self.notify_changed(StateChange::SETTINGS, cx);
     }
 
-    pref_setter!(pub fn set_mcp_shared_idle_shutdown(policy: McpSharedIdleShutdown) -> mcp_shared_idle_shutdown, after: |this: &mut Self, _: &mut Context<Self>| {
-        this.runtime
-            .set_mcp_shared_idle_shutdown(this.preferences.mcp_shared_idle_shutdown);
-    });
+    pub fn set_mcp_shared_idle_shutdown(
+        &mut self,
+        policy: McpSharedIdleShutdown,
+        cx: &mut Context<Self>,
+    ) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                mcp_shared_idle_shutdown: Some(policy),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
     pub fn save_mcp_server(
         &mut self,
@@ -701,11 +906,25 @@ impl AppState {
         })
     }
 
-    pref_setter!(pub fn set_frame_rate_limit(limit: FrameRateLimit) -> frame_rate_limit, after: |this: &mut Self, _: &mut Context<Self>| {
-        this.sync_stream_coalesce();
-    });
+    pub fn set_frame_rate_limit(&mut self, limit: FrameRateLimit, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                frame_rate_limit: Some(limit),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
-    pref_setter!(pub fn set_chat_width(width: ChatWidthPreference) -> chat_width);
+    pub fn set_chat_width(&mut self, width: ChatWidthPreference, cx: &mut Context<Self>) {
+        self.patch_preferences(
+            AppPreferencesPatch {
+                chat_width: Some(width),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    }
 
     pub fn set_status_bar_items(
         &mut self,
@@ -714,16 +933,13 @@ impl AppState {
     ) {
         let normalized = normalize_status_bar_items(&items);
 
-        if self.preferences.status_bar_items == normalized {
-            return;
-        }
-
-        self.preferences.status_bar_items = normalized.clone();
-        self.persist_preferences(AppPreferencesPatch {
-            status_bar_items: Some(normalized),
-            ..AppPreferencesPatch::default()
-        });
-        self.notify_changed(StateChange::SETTINGS, cx);
+        self.patch_preferences(
+            AppPreferencesPatch {
+                status_bar_items: Some(normalized),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
     }
 
     pub fn set_default_provider_id(
@@ -800,13 +1016,12 @@ impl AppState {
                         .then_with(|| left.id.as_str().cmp(right.id.as_str()))
                 });
 
-                if !is_subscription_quota_provider(&saved) {
-                    this.provider_quotas.remove(&saved.id);
-                    this.in_flight_quota_providers.remove(&saved.id);
-                }
-
+                let clear_quota = (!is_subscription_quota_provider(&saved)).then_some(&saved.id);
                 this.providers_revision = this.providers_revision.wrapping_add(1);
                 this.ensure_valid_default_provider();
+                this.quota_store.update(cx, |store, cx| {
+                    store.on_providers_changed(clear_quota, true, cx);
+                });
                 this.notify_changed(StateChange::SETTINGS, cx);
 
                 Ok(saved)
@@ -884,8 +1099,9 @@ impl AppState {
                     }
 
                     if !is_subscription_quota_provider(saved) {
-                        this.provider_quotas.remove(&saved.id);
-                        this.in_flight_quota_providers.remove(&saved.id);
+                        this.quota_store.update(cx, |store, cx| {
+                            store.on_providers_changed(Some(&saved.id), false, cx);
+                        });
                     }
                 }
 
@@ -896,6 +1112,9 @@ impl AppState {
                 });
 
                 this.providers_revision = this.providers_revision.wrapping_add(1);
+                this.quota_store.update(cx, |store, cx| {
+                    store.on_providers_changed(None, true, cx);
+                });
 
                 if let Some(default_id) = default_provider_id
                     && this
@@ -945,22 +1164,16 @@ impl AppState {
         self.runtime.delete_provider(provider_id, cx);
 
         self.providers.retain(|entry| &entry.id != provider_id);
-        self.provider_statuses.remove(provider_id);
         self.provider_model_caches.remove(provider_id);
-        let notice_removed = self.provider_model_notices.remove(provider_id).is_some();
-        self.refreshing_model_providers.remove(provider_id);
-        self.provider_quotas.remove(provider_id);
-        self.in_flight_quota_providers.remove(provider_id);
+        self.provider_health_store.update(cx, |store, cx| {
+            store.remove_provider(provider_id, cx);
+        });
+        self.quota_store.update(cx, |store, cx| {
+            store.on_providers_changed(Some(provider_id), true, cx);
+        });
         self.providers_revision = self.providers_revision.wrapping_add(1);
         self.ensure_valid_default_provider();
-
-        let change = if notice_removed {
-            StateChange::SETTINGS.union(StateChange::PROVIDER_MODEL_NOTICES)
-        } else {
-            StateChange::SETTINGS
-        };
-
-        self.notify_changed(change, cx);
+        self.notify_changed(StateChange::SETTINGS, cx);
 
         Ok(())
     }
@@ -987,19 +1200,15 @@ impl AppState {
             self.providers.push(restored.clone());
         }
 
-        let notice_removed = self.provider_model_notices.remove(provider_id).is_some();
-        self.provider_quotas.remove(provider_id);
-        self.in_flight_quota_providers.remove(provider_id);
+        self.provider_health_store.update(cx, |store, cx| {
+            store.clear_notice(provider_id, cx);
+        });
+        self.quota_store.update(cx, |store, cx| {
+            store.on_providers_changed(Some(provider_id), true, cx);
+        });
         self.providers_revision = self.providers_revision.wrapping_add(1);
         self.ensure_valid_default_provider();
-
-        let change = if notice_removed {
-            StateChange::SETTINGS.union(StateChange::PROVIDER_MODEL_NOTICES)
-        } else {
-            StateChange::SETTINGS
-        };
-
-        self.notify_changed(change, cx);
+        self.notify_changed(StateChange::SETTINGS, cx);
 
         Ok(restored)
     }
@@ -1021,54 +1230,17 @@ impl AppState {
         })
     }
 
-    fn apply_provider_status_inner(&mut self, snapshot: ProviderStatusSnapshot) -> (bool, bool) {
-        let mut models_changed = false;
-
+    fn apply_discovered_models_from_status(&mut self, snapshot: &ProviderStatusSnapshot) -> bool {
         if let Some(models) = &snapshot.discovered_models
             && !models.is_empty()
             && self.provider_model_caches.get(&snapshot.provider_id) != Some(models)
         {
             self.provider_model_caches
                 .insert(snapshot.provider_id.clone(), models.clone());
-            models_changed = true;
+            true
+        } else {
+            false
         }
-
-        let next_checked = Some(
-            self.providers_last_checked_ms
-                .map_or(snapshot.checked_at_ms, |prev| {
-                    prev.max(snapshot.checked_at_ms)
-                }),
-        );
-        let checked_changed = self.providers_last_checked_ms != next_checked;
-        self.providers_last_checked_ms = next_checked;
-        let status_changed = self.provider_statuses.get(&snapshot.provider_id) != Some(&snapshot);
-
-        if status_changed {
-            self.provider_statuses
-                .insert(snapshot.provider_id.clone(), snapshot);
-        }
-
-        (models_changed, status_changed || checked_changed)
-    }
-
-    fn emit_provider_status_update(
-        &mut self,
-        models_changed: bool,
-        status_changed: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if models_changed {
-            self.providers_revision = self.providers_revision.wrapping_add(1);
-        }
-
-        let change = match (models_changed, status_changed) {
-            (true, true) => StateChange::SETTINGS.union(StateChange::PROVIDER_STATUS),
-            (true, false) => StateChange::SETTINGS,
-            (false, true) => StateChange::PROVIDER_STATUS,
-            (false, false) => return,
-        };
-
-        self.notify_changed(change, cx);
     }
 
     pub fn apply_provider_status(
@@ -1076,8 +1248,18 @@ impl AppState {
         snapshot: ProviderStatusSnapshot,
         cx: &mut Context<Self>,
     ) {
-        let (models_changed, status_changed) = self.apply_provider_status_inner(snapshot);
-        self.emit_provider_status_update(models_changed, status_changed, cx);
+        let models_changed = self.apply_discovered_models_from_status(&snapshot);
+        self.provider_health_store.update(cx, |store, cx| {
+            store.apply_status(snapshot, cx);
+        });
+
+        if models_changed {
+            self.providers_revision = self.providers_revision.wrapping_add(1);
+            self.quota_store.update(cx, |store, cx| {
+                store.on_providers_changed(None, true, cx);
+            });
+            self.notify_changed(StateChange::SETTINGS, cx);
+        }
     }
 
     pub fn apply_provider_statuses(
@@ -1090,15 +1272,22 @@ impl AppState {
         }
 
         let mut models_changed = false;
-        let mut status_changed = false;
 
-        for snapshot in snapshots {
-            let (entry_models, entry_status) = self.apply_provider_status_inner(snapshot);
-            models_changed |= entry_models;
-            status_changed |= entry_status;
+        for snapshot in &snapshots {
+            models_changed |= self.apply_discovered_models_from_status(snapshot);
         }
 
-        self.emit_provider_status_update(models_changed, status_changed, cx);
+        self.provider_health_store.update(cx, |store, cx| {
+            store.apply_statuses(snapshots, cx);
+        });
+
+        if models_changed {
+            self.providers_revision = self.providers_revision.wrapping_add(1);
+            self.quota_store.update(cx, |store, cx| {
+                store.on_providers_changed(None, true, cx);
+            });
+            self.notify_changed(StateChange::SETTINGS, cx);
+        }
     }
 
     pub fn set_provider_models_refreshing(
@@ -1107,15 +1296,9 @@ impl AppState {
         refreshing: bool,
         cx: &mut Context<Self>,
     ) {
-        let changed = if refreshing {
-            self.refreshing_model_providers.insert(provider_id)
-        } else {
-            self.refreshing_model_providers.remove(&provider_id)
-        };
-
-        if changed {
-            self.notify_changed(StateChange::PROVIDER_MODELS_REFRESHING, cx);
-        }
+        self.provider_health_store.update(cx, |store, cx| {
+            store.set_models_refreshing(provider_id, refreshing, cx);
+        });
     }
 
     pub fn set_provider_discovered_models(
@@ -1131,50 +1314,19 @@ impl AppState {
         }
     }
 
-    fn apply_provider_model_notice_change(
-        &mut self,
-        provider_id: &ProviderId,
-        notice: Option<ProviderModelNotice>,
-    ) -> bool {
-        let normalized = notice.and_then(|entry| match entry {
-            ProviderModelNotice::FallbackWarning(msg) => {
-                let trimmed = msg.trim();
-                (!trimmed.is_empty())
-                    .then(|| ProviderModelNotice::FallbackWarning(trimmed.to_string()))
-            }
-            ProviderModelNotice::FetchError(msg) => {
-                let trimmed = msg.trim();
-                (!trimmed.is_empty()).then(|| ProviderModelNotice::FetchError(trimmed.to_string()))
-            }
-        });
-
-        match normalized {
-            Some(next) => {
-                if self.provider_model_notices.get(provider_id) == Some(&next) {
-                    false
-                } else {
-                    self.provider_model_notices
-                        .insert(provider_id.clone(), next);
-                    true
-                }
-            }
-            None => self.provider_model_notices.remove(provider_id).is_some(),
-        }
-    }
-
     pub fn set_provider_model_notice(
         &mut self,
         provider_id: ProviderId,
         notice: Option<ProviderModelNotice>,
         cx: &mut Context<Self>,
     ) {
-        if self.apply_provider_model_notice_change(&provider_id, notice) {
-            self.notify_changed(StateChange::PROVIDER_MODEL_NOTICES, cx);
-        }
+        self.provider_health_store.update(cx, |store, cx| {
+            store.set_model_notice(provider_id, notice, cx);
+        });
     }
 
     /// Atomically settles a provider model refresh, updating refreshing state, discovered
-    /// models, and discovery notices with a single notification and isolated revisions.
+    /// models, and discovery notices with isolated notifications per domain.
     pub fn complete_provider_models_refresh(
         &mut self,
         provider_id: ProviderId,
@@ -1182,7 +1334,6 @@ impl AppState {
         notice: Option<ProviderModelNotice>,
         cx: &mut Context<Self>,
     ) {
-        let refreshing_changed = self.refreshing_model_providers.remove(&provider_id);
         let mut models_changed = false;
 
         if let Some(discovered) = models
@@ -1194,29 +1345,17 @@ impl AppState {
             models_changed = true;
         }
 
-        let notice_changed = self.apply_provider_model_notice_change(&provider_id, notice);
+        self.provider_health_store.update(cx, |store, cx| {
+            store.complete_models_refresh(&provider_id, notice, cx);
+        });
 
         if models_changed {
             self.providers_revision = self.providers_revision.wrapping_add(1);
-        }
-
-        let mut change = StateChange::EMPTY;
-
-        if models_changed {
-            change = change.union(StateChange::SETTINGS);
-        }
-        if refreshing_changed {
-            change = change.union(StateChange::PROVIDER_MODELS_REFRESHING);
-        }
-        if notice_changed {
-            change = change.union(StateChange::PROVIDER_MODEL_NOTICES);
-        }
-        if !change.is_empty() {
-            self.notify_changed(change, cx);
+            self.notify_changed(StateChange::SETTINGS, cx);
         }
     }
 
-    fn ensure_valid_default_provider(&mut self) {
+    pub(super) fn ensure_valid_default_provider(&mut self) {
         let current_valid = self
             .providers
             .iter()
@@ -1248,114 +1387,26 @@ impl AppState {
         self.set_status_bar_items(items, cx);
     }
 
-    pub(super) fn apply_provider_quotas_inner(
-        &mut self,
-        quotas: Vec<ProviderQuotaSnapshot>,
-    ) -> bool {
-        let next: BTreeMap<ProviderId, ProviderQuotaSnapshot> = quotas
-            .into_iter()
-            .map(|snap| (snap.provider_id.clone(), snap))
-            .collect();
-
-        if self.provider_quotas == next {
-            return false;
-        }
-
-        self.provider_quotas = next;
-
-        true
-    }
-
-    pub fn apply_provider_quotas(
-        &mut self,
-        quotas: Vec<ProviderQuotaSnapshot>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.apply_provider_quotas_inner(quotas) {
-            self.notify_quota_only(cx);
-        }
-    }
-
     pub fn refresh_provider_quotas(
         &mut self,
         provider_id: Option<ProviderId>,
         force: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Some(ref pid) = provider_id {
-            if self
-                .provider_by_id(pid)
-                .is_some_and(|p| !p.enabled || !is_subscription_quota_provider(p))
-            {
-                return;
-            }
-            if !self.in_flight_quota_providers.insert(pid.clone()) {
-                return;
-            }
-        } else {
-            if !self.providers.is_empty()
-                && !self
-                    .providers
-                    .iter()
-                    .any(|p| p.enabled && is_subscription_quota_provider(p))
-            {
-                return;
-            }
-            if self.in_flight_all_quotas {
-                return;
-            }
-
-            self.in_flight_all_quotas = true;
-        }
-
-        // Do not eagerly emit a GPUI notification here: when `ProviderQuotaService` hits its
-        // in-memory TTL or error backoff it returns immediately without starting a probe,
-        // avoiding spurious observer wakeups across the shell. Real probes transition affected
-        // snapshots to `ProviderQuotaStatus::Fetching` via the watch channel.
-        let store_weak = cx.weak_entity();
-        let target_for_done = provider_id.clone();
-
-        self.runtime
-            .refresh_provider_quota(provider_id, force, cx, move |result, async_cx| {
-                let _ = store_weak.update(async_cx, |store, cx| {
-                    if let Some(pid) = target_for_done {
-                        store.in_flight_quota_providers.remove(&pid);
-                    } else {
-                        store.in_flight_all_quotas = false;
-                    }
-
-                    if let Ok(quotas) = result {
-                        store.apply_provider_quotas(quotas, cx);
-                    }
-                });
-            });
+        let providers = self.providers.clone();
+        self.quota_store.update(cx, |store, cx| {
+            store.refresh(provider_id, force, &providers, cx);
+        });
     }
 
     pub fn set_quota_display_mode(&mut self, mode: QuotaDisplayMode, cx: &mut Context<Self>) {
-        if self.preferences.quota_display_mode == mode {
-            return;
-        }
-
-        self.preferences.quota_display_mode = mode;
-        self.persist_preferences(AppPreferencesPatch {
-            quota_display_mode: Some(mode),
-            ..AppPreferencesPatch::default()
-        });
-        self.notify_quota_only(cx);
-    }
-
-    pub(super) fn apply_token_usage_inner(&mut self, incoming: TokenUsageSnapshot) -> bool {
-        if self.token_usage == incoming {
-            return false;
-        }
-        self.token_usage = incoming;
-        true
-    }
-
-    pub fn apply_token_usage(&mut self, incoming: TokenUsageSnapshot, cx: &mut Context<Self>) {
-        if self.apply_token_usage_inner(incoming) {
-            self.notify_token_usage_only(cx);
-        }
+        self.patch_preferences(
+            AppPreferencesPatch {
+                quota_display_mode: Some(mode),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
     }
 
     pub fn refresh_token_usage(
@@ -1363,30 +1414,8 @@ impl AppState {
         options: RefreshTokenUsageOptions,
         cx: &mut Context<Self>,
     ) {
-        let wants_sessions = options.include_sessions;
-
-        if let Some(in_flight_sessions) = self.in_flight_token_usage_sessions
-            && !options.force
-            && (!wants_sessions || in_flight_sessions)
-        {
-            return;
-        }
-
-        // Do not eagerly emit a GPUI notification here: when `TokenUsageService` hits its
-        // in-memory TTL or error backoff it returns immediately without starting a probe,
-        // avoiding spurious observer wakeups across the shell. Real probes transition the
-        // snapshot to `TokenUsageStatus::Fetching` via the watch channel.
-        self.in_flight_token_usage_sessions = Some(wants_sessions);
-        let store_weak = cx.weak_entity();
-
-        self.runtime
-            .refresh_token_usage(options, cx, move |result, async_cx| {
-                let _ = store_weak.update(async_cx, |store, cx| {
-                    store.in_flight_token_usage_sessions = None;
-                    if let Ok(snapshot) = result {
-                        store.apply_token_usage(snapshot, cx);
-                    }
-                });
-            });
+        self.token_usage_store.update(cx, |store, cx| {
+            store.refresh(options, cx);
+        });
     }
 }

@@ -161,14 +161,25 @@ impl BotPanelView {
         window_handle: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (summary, last_bots_revision, last_items_revision, last_automations_revision) = {
+        let (
+            summary,
+            last_bots_revision,
+            last_items_revision,
+            last_automations_revision,
+            bot_items_store,
+            bot_automations_store,
+        ) = {
             let s = store.read(cx);
+            let items_store = s.bot_items_store().clone();
+            let auto_store = s.bot_automations_store().clone();
 
             (
                 s.bot_summary(&bot_id).cloned(),
                 s.bots_revision(),
-                s.bot_items_revision(),
-                s.bot_automations_revision(),
+                items_store.read(cx).revision(),
+                auto_store.read(cx).revision(),
+                items_store,
+                auto_store,
             )
         };
 
@@ -203,6 +214,24 @@ impl BotPanelView {
         let memory_editor = cx.new(|cx| TextAreaView::new(cx).min_lines(6).max_lines(16));
 
         let store_sub = cx.observe(&store, |this, _store, cx| {
+            if !this.active {
+                return;
+            }
+            if this.sync_from_store(cx) {
+                cx.notify();
+            }
+        });
+
+        let items_sub = cx.observe(&bot_items_store, |this, _items, cx| {
+            if !this.active {
+                return;
+            }
+            if this.sync_from_store(cx) {
+                cx.notify();
+            }
+        });
+
+        let automations_sub = cx.observe(&bot_automations_store, |this, _autos, cx| {
             if !this.active {
                 return;
             }
@@ -269,7 +298,7 @@ impl BotPanelView {
             memory_loading: false,
             memory_saving: false,
             memory_load_error: None,
-            _subscriptions: vec![store_sub, theme_sub, locale_sub],
+            _subscriptions: vec![store_sub, items_sub, automations_sub, theme_sub, locale_sub],
         };
         view.ensure_items_cache(cx);
         view.ensure_automations_cache(cx);
@@ -295,8 +324,8 @@ impl BotPanelView {
             let s = self.store.read(cx);
             (
                 s.bots_revision(),
-                s.bot_items_revision(),
-                s.bot_automations_revision(),
+                s.bot_items_revision(cx),
+                s.bot_automations_revision(cx),
             )
         };
 
@@ -343,8 +372,7 @@ impl BotPanelView {
         }
 
         self.cached_items_key = key;
-        let store = self.store.read(cx);
-        let snapshot = store.bot_items();
+        let snapshot = self.store.read(cx).bot_items(cx);
         let mut needs_you = Vec::new();
         let mut filtered = Vec::new();
 
@@ -385,8 +413,7 @@ impl BotPanelView {
         }
 
         self.cached_automations_key = self.last_automations_revision;
-        let store = self.store.read(cx);
-        let snapshot = store.bot_automations();
+        let snapshot = self.store.read(cx).bot_automations(cx);
 
         let next_automations: Vec<BotAutomationRecord> = snapshot
             .automations

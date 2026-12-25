@@ -184,6 +184,8 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let provider_health_store = store.read(cx).provider_health_store().clone();
+
         let (
             last_slice,
             last_data_revision,
@@ -201,7 +203,7 @@ impl WorkspaceView {
                 s.drawer_height_revision(),
                 s.right_panel_revision(),
                 s.right_panel_width_revision(),
-                s.provider_models_refreshing_revision(),
+                provider_health_store.read(cx).refreshing_revision(),
                 s.right_panel_sizing(),
             )
         };
@@ -247,7 +249,6 @@ impl WorkspaceView {
                 live_drawer_height,
                 right_panel_rev,
                 right_width_rev,
-                models_refreshing_rev,
                 live_right_sizing,
             ) = {
                 let s = store.read(cx);
@@ -258,7 +259,6 @@ impl WorkspaceView {
                     s.terminal_drawer_height(),
                     s.right_panel_revision(),
                     s.right_panel_width_revision(),
-                    s.provider_models_refreshing_revision(),
                     s.right_panel_sizing(),
                 )
             };
@@ -297,10 +297,6 @@ impl WorkspaceView {
                     }
                 }
 
-                if models_refreshing_rev != this.last_provider_models_refreshing_revision {
-                    this.last_provider_models_refreshing_revision = models_refreshing_rev;
-                    this.sync_composer_models_refreshing(cx);
-                }
                 if should_notify {
                     cx.notify();
                 }
@@ -310,13 +306,10 @@ impl WorkspaceView {
 
             let right_panel_rev_changed = right_panel_rev != this.last_right_panel_revision;
             let right_width_changed = !this.right_panel_sizing.approx_eq(live_right_sizing);
-            let models_refreshing_rev_changed =
-                models_refreshing_rev != this.last_provider_models_refreshing_revision;
             this.last_data_revision = data_rev;
             this.last_drawer_height_revision = drawer_rev;
             this.last_right_panel_revision = right_panel_rev;
             this.last_right_panel_width_revision = right_width_rev;
-            this.last_provider_models_refreshing_revision = models_refreshing_rev;
 
             if right_width_changed {
                 this.right_panel_sizing = live_right_sizing;
@@ -420,15 +413,23 @@ impl WorkspaceView {
                 if right_panel_rev_changed && this.sync_right_panel_visibility(store.read(cx)) {
                     should_notify = true;
                 }
-                if models_refreshing_rev_changed {
-                    this.sync_composer_models_refreshing(cx);
-                }
                 if should_notify {
                     cx.notify();
                 }
             }
 
             this.sync_git_branch_polling(cx);
+        });
+
+        let provider_health_sub = cx.observe(&provider_health_store, |this, health_store, cx| {
+            let rev = health_store.read(cx).refreshing_revision();
+
+            if rev == this.last_provider_models_refreshing_revision {
+                return;
+            }
+
+            this.last_provider_models_refreshing_revision = rev;
+            this.sync_composer_models_refreshing(cx);
         });
 
         let minimap_sub = cx.subscribe(&minimap, |this, _minimap, event, cx| {
@@ -565,6 +566,7 @@ impl WorkspaceView {
             allow_local_pty_spawn: false,
             _subscriptions: vec![
                 store_sub,
+                provider_health_sub,
                 minimap_sub,
                 composer_sub,
                 drawer_sub,
@@ -2089,7 +2091,7 @@ impl WorkspaceView {
             self.last_slice.active_chat.as_ref().is_some_and(|chat| {
                 store
                     .provider_by_id(&chat.provider_id)
-                    .is_some_and(|provider| store.is_provider_models_refreshing(&provider.id))
+                    .is_some_and(|provider| store.is_provider_models_refreshing(&provider.id, cx))
             })
         };
 
@@ -2135,7 +2137,7 @@ impl WorkspaceView {
         let bridge = store.runtime();
 
         if let Some(provider) = store.provider_by_id(&chat.provider_id) {
-            state.models_refreshing = store.is_provider_models_refreshing(&provider.id);
+            state.models_refreshing = store.is_provider_models_refreshing(&provider.id, cx);
             let discovered_models = store.provider_models(&provider.id);
 
             let mut effective_options = if !slots.config_options.is_empty() {

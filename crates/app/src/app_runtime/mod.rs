@@ -35,6 +35,7 @@ use nmd_bot::{
 use nmd_chat::error::ChatError;
 #[cfg(test)]
 use nmd_chat::external_sessions::ExternalScanRootsOverride;
+use nmd_chat::host_events::HostEvent;
 #[cfg(test)]
 use nmd_chat::provider_ops::OnboardingHarnessCandidate;
 use nmd_chat::provider_ops::PendingChatOptions;
@@ -181,6 +182,20 @@ struct StartupDbHydration {
     state: HydratedShellState,
     persisted_mcp_approvals: PersistedMcpApprovals,
     purge: TemporaryWorkspacePurge,
+}
+
+/// Snapshot of active, bot-home, and soft-removed workspaces loaded off-thread for sync.
+pub struct WorkspacesSnapshot {
+    pub workspaces: Vec<WorkspaceConfig>,
+    pub bot_home_workspaces: Vec<WorkspaceConfig>,
+    pub removed_workspaces: Vec<WorkspaceConfig>,
+}
+
+/// Snapshot of redacted providers, global env, and model caches loaded off-thread for sync.
+pub struct ProvidersSnapshot {
+    pub providers: Vec<ProviderConfig>,
+    pub global_env: Vec<ProviderEnvVar>,
+    pub model_caches: BTreeMap<ProviderId, Vec<DiscoveredProviderModel>>,
 }
 
 /// Combined SQLite, blob store, terminal, and process memory diagnostics shown in
@@ -764,6 +779,65 @@ impl AppRuntime {
             .runtime_services_ready
             .load(Ordering::Acquire)
             .then(|| Arc::clone(&self.inner.chat_runtime))
+    }
+
+    pub fn subscribe_host_events(&self) -> Option<broadcast::Receiver<HostEvent>> {
+        self.chat_runtime().map(|rt| rt.subscribe_host_events())
+    }
+
+    pub fn load_workspaces_snapshot(
+        &self,
+        cx: &App,
+    ) -> impl Future<Output = Result<WorkspacesSnapshot>> + 'static {
+        let db = self.inner.db.clone();
+
+        call_tokio(cx, "load workspaces snapshot", async move {
+            let snapshot = db
+                .read(|rx| {
+                    Ok(WorkspacesSnapshot {
+                        workspaces: rx.list_workspaces()?,
+                        bot_home_workspaces: rx.list_bot_home_workspaces()?,
+                        removed_workspaces: rx.list_removed_workspaces()?,
+                    })
+                })
+                .await?;
+
+            Ok(snapshot)
+        })
+    }
+
+    pub fn load_providers_snapshot(
+        &self,
+        cx: &App,
+    ) -> impl Future<Output = Result<ProvidersSnapshot>> + 'static {
+        let db = self.inner.db.clone();
+
+        call_tokio(cx, "load providers snapshot", async move {
+            let snapshot = db
+                .read(|rx| {
+                    Ok(ProvidersSnapshot {
+                        providers: rx.list_providers_redacted()?,
+                        global_env: rx.get_global_env_redacted()?,
+                        model_caches: rx.list_provider_model_caches()?,
+                    })
+                })
+                .await?;
+
+            Ok(snapshot)
+        })
+    }
+
+    pub fn load_chat_record(
+        &self,
+        chat_id: ChatId,
+        cx: &App,
+    ) -> impl Future<Output = Result<Option<ChatRecord>>> + 'static {
+        let db = self.inner.db.clone();
+
+        call_tokio(cx, "load chat record", async move {
+            let record = db.read(move |rx| rx.get_chat(&chat_id)).await?;
+            Ok(record)
+        })
     }
 
     pub fn remote_host(&self) -> Option<RemoteHostService> {

@@ -15,7 +15,7 @@ use gpui::{
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::token_usage::{
-    TokenUsageAgentBreakdown, TokenUsageModelBreakdown, TokenUsageStatus,
+    TokenUsageAgentBreakdown, TokenUsageModelBreakdown, TokenUsageSnapshot, TokenUsageStatus,
     format_compact_token_count,
 };
 use nmd_ui::{
@@ -67,21 +67,23 @@ impl SidebarTokenUsageButton {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let token_usage_store = store.read(cx).token_usage_store().clone();
+
         let (initial_rev, initial_label) = {
-            let state = store.read(cx);
-            (state.token_usage_revision(), compute_compact_label(state))
+            let usage = token_usage_store.read(cx);
+            (usage.revision(), compute_compact_label(usage.snapshot()))
         };
 
-        let store_sub = cx.observe(&store, |this, store, cx| {
-            let state = store.read(cx);
-            let rev = state.token_usage_revision();
+        let store_sub = cx.observe(&token_usage_store, |this, usage_store, cx| {
+            let usage = usage_store.read(cx);
+            let rev = usage.revision();
 
             if rev == this.last_revision {
                 return;
             }
 
             this.last_revision = rev;
-            let next_label = compute_compact_label(state);
+            let next_label = compute_compact_label(usage.snapshot());
             let label_changed = next_label != this.last_label;
             this.last_label = next_label;
 
@@ -118,8 +120,8 @@ impl SidebarTokenUsageButton {
     }
 
     fn ensure_popover_cache(&mut self, cx: &App) -> &PopoverTodayCache {
-        let state = self.store.read(cx);
-        let rev = state.token_usage_revision();
+        let usage = self.store.read(cx).token_usage_store().read(cx);
+        let rev = usage.revision();
         let anchor_date = Local::now().date_naive();
         let is_valid = self
             .popover_cache
@@ -127,7 +129,7 @@ impl SidebarTokenUsageButton {
             .is_some_and(|cache| cache.revision == rev && cache.anchor_date == anchor_date);
 
         if !is_valid {
-            let snapshot = state.token_usage();
+            let snapshot = usage.snapshot();
             let today_key = SharedString::from(anchor_date.format("%Y-%m-%d").to_string());
 
             let today = get_today_day_entry(snapshot, anchor_date)
@@ -180,10 +182,10 @@ impl SidebarTokenUsageButton {
             .as_ref()
             .expect("popover cache populated above");
         let theme = cx.theme();
-        let state = self.store.read(cx);
-        let snapshot = state.token_usage();
+        let usage = self.store.read(cx).token_usage_store().read(cx);
+        let snapshot = usage.snapshot();
         let has_snapshot_data = snapshot.updated_at_ms.is_some();
-        let is_fetching = state.is_refreshing_token_usage();
+        let is_fetching = usage.is_refreshing();
         let today_key = cache.today_key.clone();
         let mut header_status = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
 
@@ -654,9 +656,7 @@ impl Render for SidebarTokenUsageButton {
     }
 }
 
-fn compute_compact_label(state: &AppState) -> String {
-    let snapshot = state.token_usage();
-
+fn compute_compact_label(snapshot: &TokenUsageSnapshot) -> String {
     if snapshot.updated_at_ms.is_none() {
         return "--".to_string();
     }

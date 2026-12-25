@@ -202,14 +202,8 @@ impl ProvidersSettingsPanel {
                 RailSelection::Provider(p.id.clone())
             });
 
-        let mut last_revs = {
-            let s = store.read(cx);
-            (
-                s.settings_revision(),
-                s.provider_model_notices_revision(),
-                s.provider_status_revision(),
-            )
-        };
+        let provider_health_store = store.read(cx).provider_health_store().clone();
+        let mut last_settings_rev = store.read(cx).settings_revision();
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
             if !this
@@ -220,27 +214,41 @@ impl ProvidersSettingsPanel {
                 return;
             }
 
-            let revs = {
-                let s = store.read(cx);
-                (
-                    s.settings_revision(),
-                    s.provider_model_notices_revision(),
-                    s.provider_status_revision(),
-                )
-            };
+            let settings_rev = store.read(cx).settings_revision();
 
-            if revs == last_revs {
+            if settings_rev == last_settings_rev {
                 return;
             }
 
-            let settings_changed = revs.0 != last_revs.0;
-            last_revs = revs;
+            last_settings_rev = settings_rev;
+            this.sync_after_store_change(&store, cx);
+        });
 
-            if settings_changed {
-                this.sync_after_store_change(&store, cx);
-            } else {
-                cx.notify();
+        let mut last_health_revs = {
+            let health = provider_health_store.read(cx);
+            (health.notices_revision(), health.status_revision())
+        };
+
+        let health_sub = cx.observe(&provider_health_store, move |this, health_store, cx| {
+            if !this
+                .overlays
+                .read(cx)
+                .is_settings_section_active(super::settings_dialog::SettingsSection::Providers)
+            {
+                return;
             }
+
+            let revs = {
+                let health = health_store.read(cx);
+                (health.notices_revision(), health.status_revision())
+            };
+
+            if revs == last_health_revs {
+                return;
+            }
+
+            last_health_revs = revs;
+            cx.notify();
         });
 
         let [theme_sub, locale_sub] =
@@ -282,6 +290,7 @@ impl ProvidersSettingsPanel {
             has_probed_once: false,
             _subscriptions: vec![
                 store_sub,
+                health_sub,
                 theme_sub,
                 locale_sub,
                 quit_sub,

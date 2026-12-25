@@ -535,10 +535,10 @@ pub(super) fn probe_provider_and_warm_models(
             return;
         };
 
-        let should_refresh = store_ref.read_with(async_cx, |store, _| {
+        let should_refresh = store_ref.read_with(async_cx, |store, app| {
             store.runtime_ready()
                 && store.provider_models(&ready_id).is_empty()
-                && !store.is_provider_models_refreshing(&ready_id)
+                && !store.is_provider_models_refreshing(&ready_id, app)
         });
 
         if should_refresh {

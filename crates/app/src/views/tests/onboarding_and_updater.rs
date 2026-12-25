@@ -1548,12 +1548,12 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
 
     for _ in 0..80 {
         visual_cx.run_until_parked();
-        let claude_ready = store.read_with(visual_cx, |s, _| {
+        let claude_ready = store.read_with(visual_cx, |s, app| {
             !s.provider_models(&ProviderId::from("claude")).is_empty()
-                && !s.is_provider_models_refreshing(&ProviderId::from("claude"))
+                && !s.is_provider_models_refreshing(&ProviderId::from("claude"), app)
         });
 
-        let gemini_ready = store.read_with(visual_cx, |s, _| {
+        let gemini_ready = store.read_with(visual_cx, |s, app| {
             s.providers()
                 .iter()
                 .find(|p| {
@@ -1563,12 +1563,13 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
                     )
                 })
                 .is_some_and(|p| {
-                    !s.provider_models(&p.id).is_empty() && !s.is_provider_models_refreshing(&p.id)
+                    !s.provider_models(&p.id).is_empty()
+                        && !s.is_provider_models_refreshing(&p.id, app)
                 })
         });
 
-        let codex_settled = store.read_with(visual_cx, |s, _| {
-            !s.is_provider_models_refreshing(&ProviderId::from("codex"))
+        let codex_settled = store.read_with(visual_cx, |s, app| {
+            !s.is_provider_models_refreshing(&ProviderId::from("codex"), app)
         });
 
         if claude_ready && gemini_ready && codex_settled {
