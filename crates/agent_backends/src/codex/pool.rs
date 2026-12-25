@@ -3,19 +3,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nmd_agent_spi::agent_client::{BoxFuture, ClientIdentity};
-use nmd_agent_spi::backend_pool::{
+use nmd_agent_core::agent_client::{BoxFuture, ClientIdentity};
+use nmd_agent_core::backend_pool::{
     BootstrapOutcome, HasProviderId, MultiplexedBackendHost, MultiplexedProtocol, PooledServer,
     ProtocolEventOutcome, RouteDispatcher, SharedBackendPool,
 };
-use nmd_agent_spi::error::ChatError;
-use nmd_agent_spi::json_rpc::{
+use nmd_agent_core::error::ChatError;
+use nmd_agent_core::json_rpc::{
     DEFAULT_JSON_RPC_TIMEOUT, JsonRpcClient, JsonRpcEvent, JsonRpcId, JsonRpcResponder,
     PendingJsonRpcCall,
 };
-use nmd_agent_spi::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
-use nmd_agent_spi::provider_env::{apply_env_overrides_and_unsets, get_env_value, set_env_key};
-use nmd_agent_spi::stdio_transport::{StdioIncoming, StdioLineTransport, StdioTransportConfig};
+use nmd_agent_core::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
+use nmd_agent_core::provider_env::{apply_env_overrides_and_unsets, get_env_value, set_env_key};
+use nmd_agent_core::stdio_transport::{StdioIncoming, StdioLineTransport, StdioTransportConfig};
 use nmd_base::id::ProviderId;
 use nmd_platform::ProcessTracker;
 use nmd_platform::login_env::LoginShellEnv;

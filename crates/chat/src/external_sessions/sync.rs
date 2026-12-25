@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui_tokio::spawn_blocking;
-use nmd_agent_spi::time::now_ms;
+use nmd_agent_core::time::now_ms;
 use nmd_base::id::ChatId;
 use nmd_protocol::workspace::{ExternalChatSyncState, ExternalChatSyncStatus};
 use nmd_storage::records::{ChatRecord, ChatRecordPatch};

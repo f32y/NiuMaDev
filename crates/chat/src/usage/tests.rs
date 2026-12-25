@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use chrono::NaiveDate;
-use nmd_agent_spi::agent_client::BoxFuture;
-use nmd_agent_spi::error::ChatError;
+use nmd_agent_core::agent_client::BoxFuture;
+use nmd_agent_core::error::ChatError;
 use nmd_protocol::token_usage::{
     TOKEN_USAGE_MAX_RECENT_SESSIONS, TokenUsageSnapshot, TokenUsageStatus, TokenUsageTotals,
     TokenUsageUnavailableReason,

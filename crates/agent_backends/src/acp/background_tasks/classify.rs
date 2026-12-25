@@ -1,7 +1,7 @@
 //! Tool classification and normalized field extraction for ACP background tasks.
 
-use nmd_agent_spi::agent_client::ClientEvent;
-use nmd_agent_spi::mcp_approvals::{extract_mcp_target_from_acp_fields, parse_mcp_tool_name};
+use nmd_agent_core::agent_client::ClientEvent;
+use nmd_agent_core::mcp_approvals::{extract_mcp_target_from_acp_fields, parse_mcp_tool_name};
 use nmd_protocol::chat::{BackgroundTaskStatus, BackgroundTaskType, ToolCallStatus, ToolCallType};
 use serde_json::{Map, Value};
 

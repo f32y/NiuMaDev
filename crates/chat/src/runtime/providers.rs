@@ -1,6 +1,6 @@
 //! Provider CRUD, secret encryption, pool invalidation, status probing, model discovery, and defaults.
 
-pub use nmd_agent_spi::drivers::default_builtin_providers;
+pub use nmd_agent_core::drivers::default_builtin_providers;
 
 use std::collections::BTreeMap;
 use std::env;

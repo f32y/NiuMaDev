@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, Days, Local, NaiveDate, TimeZone, Utc};
-use nmd_agent_spi::error::ChatError;
-use nmd_agent_spi::utils::{
+use nmd_agent_core::error::ChatError;
+use nmd_agent_core::utils::{
     BoundedCommandError, BoundedCommandSpec, extract_str_any, parse_embedded_json_object,
     run_bounded_command,
 };

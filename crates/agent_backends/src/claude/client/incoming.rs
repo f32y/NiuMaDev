@@ -2,13 +2,13 @@
 
 use std::sync::Arc;
 
-use nmd_agent_spi::agent_client::{
+use nmd_agent_core::agent_client::{
     ClientEvent, LiveRateLimitEvent, PromptOutcome, PromptStopReason, ToolCallUpdateData,
     TranscriptEvent, TranscriptTarget, TurnCheckpointType, TurnUsageMetricsScope,
     emit_transcript_event, extract_inline_image_from_block, normalize_chat_title,
 };
-use nmd_agent_spi::error::ChatError;
-use nmd_agent_spi::time::now_ms;
+use nmd_agent_core::error::ChatError;
+use nmd_agent_core::time::now_ms;
 use nmd_base::id::{BackgroundTaskId, ToolCallId};
 use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskStatus, BackgroundTaskType, SlashCommandType,
@@ -1774,7 +1774,7 @@ mod error_dedup_tests {
     fn rate_limit_event_routes_directly_to_telemetry_sink_without_emitting_client_event() {
         use nmd_base::id::ProviderId;
 
-        use nmd_agent_spi::agent_client::{ProviderTelemetryHandle, ProviderTelemetrySink};
+        use nmd_agent_core::agent_client::{ProviderTelemetryHandle, ProviderTelemetrySink};
 
         struct RecordingSink {
             recorded: Mutex<Vec<(ProviderId, LiveRateLimitEvent)>>,

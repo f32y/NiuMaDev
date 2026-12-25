@@ -4,11 +4,11 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use nmd_agent_spi::error::ChatError;
-use nmd_agent_spi::normalize_common::contains_any_ascii_ci;
-use nmd_agent_spi::provider_env::{remove_env_key, set_env_key};
-use nmd_agent_spi::time::parse_timestamp_ms;
-use nmd_agent_spi::utils::{
+use nmd_agent_core::error::ChatError;
+use nmd_agent_core::normalize_common::contains_any_ascii_ci;
+use nmd_agent_core::provider_env::{remove_env_key, set_env_key};
+use nmd_agent_core::time::parse_timestamp_ms;
+use nmd_agent_core::utils::{
     BoundedCommandError, BoundedCommandSpec, extract_str_any, parse_embedded_json_object,
     run_bounded_command,
 };

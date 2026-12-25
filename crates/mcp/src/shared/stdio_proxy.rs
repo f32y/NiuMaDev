@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
-use nmd_agent_spi::error::ChatError;
-use nmd_agent_spi::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
-use nmd_agent_spi::stdio_transport::{StdioIncoming, StdioLineTransport, StdioTransportConfig};
+use nmd_agent_core::error::ChatError;
+use nmd_agent_core::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
+use nmd_agent_core::stdio_transport::{StdioIncoming, StdioLineTransport, StdioTransportConfig};
 use nmd_platform::login_env::{LoginShellEnv, set_env_key};
 use nmd_storage::mcp::McpKeyValueEntry;
 use parking_lot::Mutex;

@@ -2,16 +2,16 @@
 
 use std::sync::Arc;
 
-use nmd_agent_spi::agent_client::{
+use nmd_agent_core::agent_client::{
     ClientEvent, LiveRateLimitEvent, PermissionDecision, PromptOutcome, PromptStopReason,
     QuestionDecision, SubagentDelta, ToolCallUpdateData, TranscriptEvent, TranscriptTarget,
     TurnCheckpointType, UrlDecision, emit_transcript_event, extract_inline_images_from_value,
     normalize_chat_title,
 };
-use nmd_agent_spi::error::ChatError;
-use nmd_agent_spi::interaction_bridge::bridge_cancellable_interaction;
-use nmd_agent_spi::json_rpc::{JsonRpcId, JsonRpcResponder};
-use nmd_agent_spi::time::now_ms;
+use nmd_agent_core::error::ChatError;
+use nmd_agent_core::interaction_bridge::bridge_cancellable_interaction;
+use nmd_agent_core::json_rpc::{JsonRpcId, JsonRpcResponder};
+use nmd_agent_core::time::now_ms;
 use nmd_base::FieldPatch;
 use nmd_base::id::{SubagentId, ToolCallId};
 use nmd_protocol::chat::{SubagentStatus, ToolCallStatus, ToolCallType};

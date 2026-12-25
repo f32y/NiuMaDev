@@ -1,10 +1,10 @@
 //! Strict JSON capability parsers and URL builders for custom-endpoint model discovery.
 
-pub(crate) use nmd_agent_spi::provider_env::normalize_http_base_url;
+pub(crate) use nmd_agent_core::provider_env::normalize_http_base_url;
 
 use std::collections::HashSet;
 
-use nmd_agent_spi::utils::{extract_str_any, extract_str_ref_any};
+use nmd_agent_core::utils::{extract_str_any, extract_str_ref_any};
 use nmd_protocol::provider::{DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor};
 use nmd_storage::provider::{format_thought_level_label, thought_level_sort_rank};
 use serde_json::{Map, Value};

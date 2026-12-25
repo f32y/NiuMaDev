@@ -2,12 +2,12 @@
 
 use std::collections::HashSet;
 
-use nmd_agent_spi::agent_client::{InlineImageSource, extract_inline_image_from_block};
-use nmd_agent_spi::diff_builder::build_precomputed_tool_diff;
-use nmd_agent_spi::mcp_approvals::{
+use nmd_agent_core::agent_client::{InlineImageSource, extract_inline_image_from_block};
+use nmd_agent_core::diff_builder::build_precomputed_tool_diff;
+use nmd_agent_core::mcp_approvals::{
     extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
 };
-use nmd_agent_spi::normalize_common::{classify_common_tool_name, truncate_single_line};
+use nmd_agent_core::normalize_common::{classify_common_tool_name, truncate_single_line};
 use nmd_base::format::collapse_whitespace;
 use nmd_protocol::chat::{ToolCallStatus, ToolCallType, ToolDiff, ToolLocation};
 use serde_json::{Map, Value};

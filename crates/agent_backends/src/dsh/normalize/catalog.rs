@@ -2,8 +2,8 @@
 
 use std::collections::HashSet;
 
-use nmd_agent_spi::drivers::is_elevated_permission_mode;
-use nmd_agent_spi::normalize_common::{
+use nmd_agent_core::drivers::is_elevated_permission_mode;
+use nmd_agent_core::normalize_common::{
     NormalizedModelEntry, StandardConfigSpec, build_standard_config_options,
     discovered_models_from_normalized,
 };

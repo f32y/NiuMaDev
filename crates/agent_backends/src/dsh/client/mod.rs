@@ -7,15 +7,15 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use nmd_agent_spi::agent_client::{
+use nmd_agent_core::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, LoadedSubagentHistory, OpenSessionMode, OpenSessionRequest,
     OwnedProcessTree, ProcessOwnership, PromptOutcome, PromptStopReason, PromptSubmission,
     normalize_chat_title,
 };
-use nmd_agent_spi::drivers::driver_for_kind;
-use nmd_agent_spi::error::ChatError;
-use nmd_agent_spi::interaction_bridge::PendingInteractionMap;
+use nmd_agent_core::drivers::driver_for_kind;
+use nmd_agent_core::error::ChatError;
+use nmd_agent_core::interaction_bridge::PendingInteractionMap;
 use nmd_base::id::{ExternalChatId, SubagentId};
 use nmd_protocol::chat::{
     ChatConfigOption, ContextUsage, SlashCommand, SlashCommandType, SteeringMode,

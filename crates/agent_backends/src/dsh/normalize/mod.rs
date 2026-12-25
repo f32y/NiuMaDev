@@ -1,9 +1,9 @@
 //! DSH protocol normalization across launch config, catalogs, tools, waterfall prompts, and stream updates.
 
-pub use nmd_agent_spi::drivers::DSH_DEFAULT_COMMAND;
+pub use nmd_agent_core::drivers::DSH_DEFAULT_COMMAND;
 #[cfg(any(test, feature = "test-support"))]
-pub use nmd_agent_spi::normalize_common::DSH_DEFAULT_PACKAGE;
-pub use nmd_agent_spi::normalize_common::{
+pub use nmd_agent_core::normalize_common::DSH_DEFAULT_PACKAGE;
+pub use nmd_agent_core::normalize_common::{
     DSH_BYPASS_MODE_ID, DSH_CUSTOM_MODE_ID, DSH_CUSTOM_PROVIDER_ID, DSH_DEFAULT_MODE_ID,
     DSH_DEFAULT_PROVIDER_ID, DSH_PLAN_MODE_ID,
 };
@@ -20,11 +20,11 @@ mod waterfall;
 
 use std::collections::HashSet;
 
-use nmd_agent_spi::agent_client::{
+use nmd_agent_core::agent_client::{
     ClientEvent, PromptSubmission, TurnUsageMetricsSample, TurnUsageMetricsScope,
     extract_inline_image_from_block,
 };
-use nmd_agent_spi::normalize_common::{contains_any_ascii_ci, json_u64};
+use nmd_agent_core::normalize_common::{contains_any_ascii_ci, json_u64};
 use nmd_base::id::BackgroundTaskId;
 use nmd_base::utils::normalize_supported_image_media_type;
 use nmd_protocol::chat::{

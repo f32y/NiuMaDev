@@ -3,10 +3,12 @@
 use std::mem;
 use std::sync::Arc;
 
-use nmd_agent_spi::agent_client::{ClientEvent, PermissionDecision, QuestionDecision, UrlDecision};
-use nmd_agent_spi::error::ChatError;
-use nmd_agent_spi::interaction_bridge::bridge_cancellable_interaction;
-use nmd_agent_spi::normalize_common::{ParsedMcpElicitation, parse_mcp_elicitation_request};
+use nmd_agent_core::agent_client::{
+    ClientEvent, PermissionDecision, QuestionDecision, UrlDecision,
+};
+use nmd_agent_core::error::ChatError;
+use nmd_agent_core::interaction_bridge::bridge_cancellable_interaction;
+use nmd_agent_core::normalize_common::{ParsedMcpElicitation, parse_mcp_elicitation_request};
 use nmd_protocol::chat::SlashCommandType;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};

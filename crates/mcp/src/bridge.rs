@@ -3,7 +3,7 @@
 use std::env;
 use std::path::Path;
 
-use nmd_agent_spi::error::ChatError;
+use nmd_agent_core::error::ChatError;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,

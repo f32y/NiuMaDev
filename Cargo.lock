@@ -4763,7 +4763,7 @@ dependencies = [
  "gpui_tokio",
  "hex",
  "http",
- "nmd_agent_spi",
+ "nmd_agent_core",
  "nmd_base",
  "nmd_chat_core",
  "nmd_mcp",
@@ -4784,7 +4784,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "nmd_agent_spi"
+name = "nmd_agent_core"
 version = "0.1.0"
 dependencies = [
  "chrono",
@@ -4910,7 +4910,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "nmd_agent_backends",
- "nmd_agent_spi",
+ "nmd_agent_core",
  "nmd_base",
  "nmd_chat",
  "nmd_chat_core",
@@ -5020,7 +5020,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
- "nmd_agent_spi",
+ "nmd_agent_core",
  "nmd_base",
  "nmd_html_render",
  "nmd_platform",

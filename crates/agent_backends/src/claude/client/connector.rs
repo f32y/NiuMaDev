@@ -5,14 +5,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use nmd_agent_spi::agent_client::BoxFuture;
-use nmd_agent_spi::drivers::driver_for_kind;
-use nmd_agent_spi::error::ChatError;
-use nmd_agent_spi::managed_process::{ManagedProcess, ProcessLaunchSpec};
-use nmd_agent_spi::provider_env::{
+use nmd_agent_core::agent_client::BoxFuture;
+use nmd_agent_core::drivers::driver_for_kind;
+use nmd_agent_core::error::ChatError;
+use nmd_agent_core::managed_process::{ManagedProcess, ProcessLaunchSpec};
+use nmd_agent_core::provider_env::{
     contains_env_key, env_key_eq, get_env_value, sanitize_endpoint_for_log, set_env_key,
 };
-use nmd_agent_spi::stdio_transport::{StdioIncoming, StdioLineTransport, StdioTransportConfig};
+use nmd_agent_core::stdio_transport::{StdioIncoming, StdioLineTransport, StdioTransportConfig};
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::provider::ProviderType;
 use serde_json::Value;

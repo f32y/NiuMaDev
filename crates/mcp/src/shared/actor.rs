@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nmd_agent_spi::error::ChatError;
+use nmd_agent_core::error::ChatError;
 use nmd_base::id::{ChatId, McpServerId};
 use nmd_storage::mcp::{McpServerConfig, McpSharedIdleShutdown, McpTransportConfig};
 use tokio::sync::{mpsc, oneshot, watch};

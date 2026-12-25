@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_tokio::spawn_blocking;
-use nmd_agent_spi::agent_client::{BoxFuture, ClientEvent, LoadedSubagentHistory, SubagentDelta};
-use nmd_agent_spi::error::ChatError;
+use nmd_agent_core::agent_client::{BoxFuture, ClientEvent, LoadedSubagentHistory, SubagentDelta};
+use nmd_agent_core::error::ChatError;
 use nmd_base::id::SubagentId;
 use nmd_protocol::chat::SubagentStatus;
 use nmd_protocol::provider::ProviderType;

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use nmd_agent_spi::agent_client::BoxFuture;
+use nmd_agent_core::agent_client::BoxFuture;
 use nmd_base::id::{BotId, ChatId, HtmlRenderId};
 use nmd_protocol::bot::BotSessionMode;
 use nmd_storage::html_render_store::HtmlRenderStore;

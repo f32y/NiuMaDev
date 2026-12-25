@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use nmd_agent_spi::agent_client::{ClientEvent, provisional_title_from_prompt};
+use nmd_agent_core::agent_client::{ClientEvent, provisional_title_from_prompt};
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};

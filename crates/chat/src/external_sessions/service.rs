@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use gpui_tokio::spawn_blocking;
-use nmd_agent_spi::agent_client::ListedExternalChat;
-use nmd_agent_spi::error::ChatError;
-use nmd_agent_spi::time::now_ms;
+use nmd_agent_core::agent_client::ListedExternalChat;
+use nmd_agent_core::error::ChatError;
+use nmd_agent_core::time::now_ms;
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId};
 use nmd_protocol::chat::{ChatBackendMeta, ExternalImportMeta, TranscriptItem};

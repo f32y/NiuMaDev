@@ -13,14 +13,14 @@ path = "src/lib.rs"
 workspace = true
 
 [features]
-test-support = ["nmd_agent_backends/test-support", "nmd_agent_spi/test-support"]
+test-support = ["nmd_agent_backends/test-support", "nmd_agent_core/test-support"]
 
 [dependencies]
 base64.workspace = true
 chrono.workspace = true
 gpui_tokio.workspace = true
 nmd_agent_backends.workspace = true
-nmd_agent_spi.workspace = true
+nmd_agent_core.workspace = true
 nmd_base.workspace = true
 nmd_chat_core.workspace = true
 nmd_mcp.workspace = true

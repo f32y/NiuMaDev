@@ -13,8 +13,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nmd_agent_spi::error::ChatError;
-use nmd_agent_spi::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess};
+use nmd_agent_core::error::ChatError;
+use nmd_agent_core::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess};
 use nmd_base::id::{ChatId, McpServerId};
 use nmd_storage::mcp::{McpServerConfig, McpSharedIdleShutdown};
 use tokio::process::ChildStdin;

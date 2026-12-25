@@ -2,14 +2,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-use nmd_agent_spi::agent_client::{
+use nmd_agent_core::agent_client::{
     ClientEvent, LoadedSubagentHistory, SubagentDelta, ToolCallUpdateData, TranscriptEvent,
     extract_inline_image_from_block,
 };
-use nmd_agent_spi::jsonl::{for_each_jsonl_line, parse_jsonl_bytes};
-use nmd_agent_spi::normalize_common::truncate_chars;
-use nmd_agent_spi::provider_env::get_env_value;
-use nmd_agent_spi::time::parse_timestamp_ms;
+use nmd_agent_core::jsonl::{for_each_jsonl_line, parse_jsonl_bytes};
+use nmd_agent_core::normalize_common::truncate_chars;
+use nmd_agent_core::provider_env::get_env_value;
+use nmd_agent_core::time::parse_timestamp_ms;
 use nmd_base::FieldPatch;
 use nmd_base::id::{SubagentId, ToolCallId};
 use nmd_platform::path::{resolve_home_dir as default_home_dir, resolve_home_dir_from_lookup};

@@ -1,13 +1,13 @@
-pub use nmd_agent_spi::normalize_common::{
+pub use nmd_agent_core::normalize_common::{
     extract_tool_input_text, extract_tool_locations, infer_tool_kind_and_title,
 };
-pub use nmd_agent_spi::time::{parse_rfc3339_ms, parse_timestamp_ms};
+pub use nmd_agent_core::time::{parse_rfc3339_ms, parse_timestamp_ms};
 pub use nmd_platform::path::normalize_path_for_compare;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use nmd_agent_spi::drivers::driver_for_kind;
+use nmd_agent_core::drivers::driver_for_kind;
 use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_ascii_ellipsis};
 use nmd_base::id::{ExternalChatId, ProviderId};
 use nmd_base::path::{is_windows_drive_path, parse_file_uri_to_local_path};

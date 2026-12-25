@@ -1,10 +1,10 @@
 //! DSH CLI command-line parsing, package version pinning, web args, and MCP YAML patch files.
 
 #[cfg(any(test, feature = "test-support"))]
-pub use nmd_agent_spi::normalize_common::{
+pub use nmd_agent_core::normalize_common::{
     ParsedDshCommandLine, extract_pinned_dsh_package_version, is_npx_executable_name,
 };
-pub use nmd_agent_spi::normalize_common::{
+pub use nmd_agent_core::normalize_common::{
     build_dsh_web_cli_args, ensure_npx_yes_arg, is_dsh_js_entrypoint, parse_dsh_command_line,
 };
 
@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::{env, fs, io, process};
 
-use nmd_agent_spi::provider_env::{
+use nmd_agent_core::provider_env::{
     get_env_value, provider_custom_api_env_names, provider_has_custom_endpoint,
     resolve_custom_endpoint_base_url, resolve_effective_thought_option,
     resolve_provider_api_protocol, validate_custom_endpoint_url,

@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use nmd_agent_spi::agent_client::PromptSubmission;
+use nmd_agent_core::agent_client::PromptSubmission;
 use nmd_chat_core::is_inline_sigil_boundary;
 use nmd_protocol::chat::SlashCommand;
 use nmd_storage::mcp::{McpServerConfig, McpTransportConfig};

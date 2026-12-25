@@ -6,7 +6,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use http::header::{CONTENT_TYPE, COOKIE, HeaderValue, ORIGIN, SET_COOKIE};
-use nmd_agent_spi::error::ChatError;
+use nmd_agent_core::error::ChatError;
 use parking_lot::Mutex;
 use reqwest::Client as HttpClient;
 use reqwest::redirect::Policy as RedirectPolicy;

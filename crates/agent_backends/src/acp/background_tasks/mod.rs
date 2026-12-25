@@ -11,8 +11,8 @@ mod tests;
 
 use std::collections::{HashMap, HashSet};
 
-use nmd_agent_spi::agent_client::ClientEvent;
-use nmd_agent_spi::time::now_ms;
+use nmd_agent_core::agent_client::ClientEvent;
+use nmd_agent_core::time::now_ms;
 use nmd_base::id::{BackgroundTaskId, SubagentId, ToolCallId};
 use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskStatus, BackgroundTaskType, ToolCallStatus, ToolCallType,

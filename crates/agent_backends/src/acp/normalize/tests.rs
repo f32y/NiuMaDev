@@ -1,6 +1,6 @@
 //! Unit tests for ACP protocol normalization.
 
-use nmd_agent_spi::agent_client::{ClientEvent, InlineImageSource};
+use nmd_agent_core::agent_client::{ClientEvent, InlineImageSource};
 use nmd_protocol::chat::{ArtifactStatus, ArtifactType, PlanStepStatus};
 use serde_json::json;
 
@@ -223,7 +223,7 @@ fn normalizes_available_commands_update_with_input_hint() {
 fn normalizes_generic_acp_subagent_summary_and_meta_attributed_tools() {
     use nmd_protocol::chat::SubagentStatus;
 
-    use nmd_agent_spi::agent_client::TranscriptEvent;
+    use nmd_agent_core::agent_client::TranscriptEvent;
 
     let spawned = normalize_session_update_params(&json!({
         "update": {

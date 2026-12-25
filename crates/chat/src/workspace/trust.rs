@@ -1,4 +1,4 @@
-pub use nmd_agent_spi::drivers::AgentTrustPreset;
+pub use nmd_agent_core::drivers::AgentTrustPreset;
 pub use nmd_base::path::strip_windows_verbatim_prefix;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -8,8 +8,8 @@ use std::io::{self, ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 
-use nmd_agent_spi::drivers::driver_for_kind;
-use nmd_agent_spi::provider_env::get_env_value;
+use nmd_agent_core::drivers::driver_for_kind;
+use nmd_agent_core::provider_env::get_env_value;
 use nmd_base::id::WorkspaceId;
 use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically as write_atomic_with_options};
 use nmd_platform::path::{

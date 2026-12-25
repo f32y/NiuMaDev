@@ -1,7 +1,7 @@
-use nmd_agent_spi::agent_client::{ClientEvent, SubagentDelta, TranscriptEvent};
-use nmd_agent_spi::normalize_common::truncate_chars;
-use nmd_agent_spi::time::now_ms;
-use nmd_agent_spi::utils::extract_str_any;
+use nmd_agent_core::agent_client::{ClientEvent, SubagentDelta, TranscriptEvent};
+use nmd_agent_core::normalize_common::truncate_chars;
+use nmd_agent_core::time::now_ms;
+use nmd_agent_core::utils::extract_str_any;
 use nmd_base::FieldPatch;
 use nmd_base::id::SubagentId;
 use nmd_protocol::chat::{SubagentOperation, SubagentStatus};

@@ -7,13 +7,13 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nmd_agent_spi::agent_client::{
+use nmd_agent_core::agent_client::{
     BoxFuture, ClaudeUsageProbeData, LiveRateLimitEvent, ProviderTelemetrySink,
 };
-use nmd_agent_spi::error::ChatError;
-use nmd_agent_spi::host_events::{HostEvent, HostEventBus};
-use nmd_agent_spi::provider_env::provider_has_custom_endpoint;
-use nmd_agent_spi::time::now_ms;
+use nmd_agent_core::error::ChatError;
+use nmd_agent_core::host_events::{HostEvent, HostEventBus};
+use nmd_agent_core::provider_env::provider_has_custom_endpoint;
+use nmd_agent_core::time::now_ms;
 use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::provider::ProviderType;

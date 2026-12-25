@@ -1,6 +1,6 @@
 //! Agent client factory trait, default multi-driver spawner, and ACP/provider launch builders.
 
-pub use nmd_agent_spi::agent_client::ClientIdentity;
+pub use nmd_agent_core::agent_client::ClientIdentity;
 
 use std::collections::{BTreeMap, HashMap};
 use std::env;

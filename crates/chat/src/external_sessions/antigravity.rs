@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use nmd_agent_spi::normalize_common::extract_xml_tag;
+use nmd_agent_core::normalize_common::extract_xml_tag;
 use nmd_base::id::ExternalChatId;
 use nmd_protocol::chat::{BlobRef, ToolCallStatus, TranscriptItem};
 use nmd_protocol::provider::ProviderType;

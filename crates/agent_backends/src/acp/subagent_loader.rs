@@ -1,21 +1,21 @@
-pub use nmd_agent_spi::antigravity_paths::{is_valid_antigravity_id, resolve_antigravity_roots};
+pub use nmd_agent_core::antigravity_paths::{is_valid_antigravity_id, resolve_antigravity_roots};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use nmd_agent_spi::agent_client::{
+use nmd_agent_core::agent_client::{
     ClientEvent, LoadedSubagentHistory, SubagentDelta, ToolCallUpdateData, TranscriptEvent,
     normalize_chat_title,
 };
-use nmd_agent_spi::jsonl::{for_each_jsonl_line, parse_jsonl_bytes};
-use nmd_agent_spi::normalize_common::{
+use nmd_agent_core::jsonl::{for_each_jsonl_line, parse_jsonl_bytes};
+use nmd_agent_core::normalize_common::{
     extract_tool_input_text, extract_tool_locations, extract_xml_tag, infer_tool_kind_and_title,
     truncate_chars,
 };
-use nmd_agent_spi::time::{now_ms, parse_timestamp_ms};
-use nmd_agent_spi::utils::extract_str_any;
+use nmd_agent_core::time::{now_ms, parse_timestamp_ms};
+use nmd_agent_core::utils::extract_str_any;
 use nmd_base::FieldPatch;
 use nmd_base::id::{SubagentId, ToolCallId};
 use nmd_protocol::chat::{SubagentStatus, ToolCallStatus};

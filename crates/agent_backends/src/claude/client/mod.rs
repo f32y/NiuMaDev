@@ -14,18 +14,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_tokio::spawn_blocking;
-use nmd_agent_spi::agent_client::{
+use nmd_agent_core::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClaudeUsageProbeData, ClientCapabilities,
     ClientEvent, InitializeOutcome, ListedExternalChat, LoadedSubagentHistory, OpenSessionMode,
     OpenSessionRequest, OwnedProcessTree, ProcessOwnership, PromptOutcome, PromptStopReason,
     PromptSubmission, ProviderTelemetryHandle, RewindChatOutcome, RewindChatRequest,
     normalize_chat_title, provisional_title_from_prompt, sanitize_additional_dirs,
 };
-use nmd_agent_spi::drivers::driver_for_kind;
-use nmd_agent_spi::error::ChatError;
-use nmd_agent_spi::interaction_bridge::PendingInteractionMap;
-use nmd_agent_spi::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess};
-use nmd_agent_spi::stdio_transport::{
+use nmd_agent_core::drivers::driver_for_kind;
+use nmd_agent_core::error::ChatError;
+use nmd_agent_core::interaction_bridge::PendingInteractionMap;
+use nmd_agent_core::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess};
+use nmd_agent_core::stdio_transport::{
     StdioIncoming, StdioLineTransport, WriteCancelOutcome, WriteCancelToken,
 };
 use nmd_base::id::{ExternalChatId, SubagentId};

@@ -1,8 +1,8 @@
 //! Codex mode presets, sandbox policies, model discovery parsing, and config option builders.
 
-pub use nmd_agent_spi::normalize_common::{CODEX_MODE_PRESETS, CodexModePreset};
+pub use nmd_agent_core::normalize_common::{CODEX_MODE_PRESETS, CodexModePreset};
 
-use nmd_agent_spi::normalize_common::{
+use nmd_agent_core::normalize_common::{
     NormalizedModelEntry, StandardConfigSpec, build_standard_config_options,
     discovered_models_from_normalized, effort_options_from_levels,
 };

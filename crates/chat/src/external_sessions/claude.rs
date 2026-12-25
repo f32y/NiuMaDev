@@ -2,7 +2,7 @@ use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
 use std::{fs, mem};
 
-use nmd_agent_spi::normalize_common::{
+use nmd_agent_core::normalize_common::{
     classify_claude_tool_kind, extract_claude_tool_input_text, extract_claude_tool_locations,
     format_claude_tool_title,
 };

@@ -1,6 +1,6 @@
 //! Broadcast event bus for host-level state changes and mobile attention triggers.
 
-pub use nmd_agent_spi::host_events::{
+pub use nmd_agent_core::host_events::{
     HostAttentionEvent, HostAttentionType, HostEvent, HostEventBus,
 };
 

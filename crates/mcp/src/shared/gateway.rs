@@ -11,7 +11,7 @@ use hyper::body::Incoming;
 use hyper::server::conn::http1::Builder as Http1ServerBuilder;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use nmd_agent_spi::error::ChatError;
+use nmd_agent_core::error::ChatError;
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};

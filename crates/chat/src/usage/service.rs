@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nmd_agent_spi::agent_client::BoxFuture;
-use nmd_agent_spi::error::ChatError;
-use nmd_agent_spi::time::now_ms;
+use nmd_agent_core::agent_client::BoxFuture;
+use nmd_agent_core::error::ChatError;
+use nmd_agent_core::time::now_ms;
 use nmd_platform::timezone::resolve_local_timezone;
 use nmd_protocol::token_usage::{
     TOKEN_USAGE_DEFAULT_RANGE_DAYS, TokenUsageSnapshot, TokenUsageStatus, TokenUsageTotals,

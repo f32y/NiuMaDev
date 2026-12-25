@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use nmd_agent_spi::utils::{extract_str_any, extract_str_ref_any};
+use nmd_agent_core::utils::{extract_str_any, extract_str_ref_any};
 use nmd_base::format::truncate_chars_ascii_ellipsis;
 use nmd_protocol::provider::DiscoveredProviderModel;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderName, HeaderValue};

@@ -3,10 +3,10 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use nmd_agent_spi::normalize_common::{
+use nmd_agent_core::normalize_common::{
     format_codex_async_question_fields_text, parse_codex_async_question_fields,
 };
-use nmd_agent_spi::utils::extract_str_any;
+use nmd_agent_core::utils::extract_str_any;
 use nmd_base::id::ExternalChatId;
 use nmd_protocol::chat::{AsyncQuestionAttachment, BlobRef, TranscriptItem};
 use nmd_protocol::provider::ProviderType;

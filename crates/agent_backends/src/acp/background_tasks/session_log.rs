@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use nmd_agent_spi::jsonl::{for_each_jsonl_tail_line, parse_jsonl_bytes};
+use nmd_agent_core::jsonl::{for_each_jsonl_tail_line, parse_jsonl_bytes};
 use serde_json::Value;
 
 use super::SESSION_LOG_TAIL_BYTES;

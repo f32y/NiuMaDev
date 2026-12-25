@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use agent_client_protocol::v1::schema as acp;
-use nmd_agent_spi::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
-use nmd_agent_spi::mcp_approvals::extract_mcp_target_from_acp_fields;
-use nmd_agent_spi::normalize_common::{
+use nmd_agent_core::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
+use nmd_agent_core::mcp_approvals::extract_mcp_target_from_acp_fields;
+use nmd_agent_core::normalize_common::{
     parse_json_schema_form_fields, truncate_chars, validate_http_url_host,
 };
 use nmd_base::id::ToolCallId;

@@ -4,10 +4,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use nmd_agent_spi::agent_client::{BoxFuture, LiveRateLimitEvent};
-use nmd_agent_spi::drivers::default_builtin_providers;
-use nmd_agent_spi::error::ChatError;
-use nmd_agent_spi::host_events::{HostEvent, HostEventBus};
+use nmd_agent_core::agent_client::{BoxFuture, LiveRateLimitEvent};
+use nmd_agent_core::drivers::default_builtin_providers;
+use nmd_agent_core::error::ChatError;
+use nmd_agent_core::host_events::{HostEvent, HostEventBus};
 use nmd_base::id::ProviderId;
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::quota::{

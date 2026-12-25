@@ -4,7 +4,7 @@ use std::env;
 use std::fs;
 use std::path::Path;
 
-use nmd_agent_spi::provider_env::{
+use nmd_agent_core::provider_env::{
     build_command_preview_for_platform, parse_shell_args_for_platform,
 };
 use nmd_base::id::ProviderId;

@@ -8,7 +8,7 @@ use http::header::{ALLOW, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HOST};
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::{Body as HttpBody, Incoming};
-use nmd_agent_spi::error::ChatError;
+use nmd_agent_core::error::ChatError;
 use reqwest::Client as HttpClient;
 use serde_json::{Value, json};
 use tokio::time::timeout;

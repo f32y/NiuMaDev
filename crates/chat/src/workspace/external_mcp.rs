@@ -1,11 +1,11 @@
-pub use nmd_agent_spi::utils::extract_http_host_port;
+pub use nmd_agent_core::utils::extract_http_host_port;
 pub use nmd_storage::mcp::McpImportConflictStrategy;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use nmd_agent_spi::error::ChatError;
+use nmd_agent_core::error::ChatError;
 use nmd_base::id::{McpServerId, WorkspaceId};
 use nmd_storage::DbWrite;
 use nmd_storage::mcp::{

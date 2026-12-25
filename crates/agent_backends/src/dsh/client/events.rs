@@ -3,14 +3,14 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use nmd_agent_spi::agent_client::{
+use nmd_agent_core::agent_client::{
     ClientEvent, PermissionDecision, PromptOutcome, PromptStopReason, QuestionDecision,
     SubagentDelta, ToolCallUpdateData, TranscriptEvent, TranscriptTarget, emit_transcript_event,
     extract_inline_image_from_block,
 };
-use nmd_agent_spi::error::ChatError;
-use nmd_agent_spi::interaction_bridge::bridge_cancellable_interaction_async;
-use nmd_agent_spi::time::now_ms;
+use nmd_agent_core::error::ChatError;
+use nmd_agent_core::interaction_bridge::bridge_cancellable_interaction_async;
+use nmd_agent_core::time::now_ms;
 use nmd_base::FieldPatch;
 use nmd_base::id::{BackgroundTaskId, SubagentId, ToolCallId};
 use nmd_protocol::chat::{

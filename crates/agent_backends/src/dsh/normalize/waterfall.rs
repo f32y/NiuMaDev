@@ -1,7 +1,7 @@
 //! DSH waterfall approval and user-question request parsing and outcome builders.
 
-use nmd_agent_spi::agent_client::{PermissionDecision, QuestionDecision};
-use nmd_agent_spi::mcp_approvals::extract_mcp_target_from_tool_and_input;
+use nmd_agent_core::agent_client::{PermissionDecision, QuestionDecision};
+use nmd_agent_core::mcp_approvals::extract_mcp_target_from_tool_and_input;
 use nmd_base::id::ToolCallId;
 use nmd_protocol::chat::{
     PermissionOption, PermissionOptionType, PermissionPrompt, QuestionField, QuestionFieldType,

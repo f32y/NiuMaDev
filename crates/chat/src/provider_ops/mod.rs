@@ -1,7 +1,7 @@
 pub use nmd_agent_backends::claude::normalize::claude_models_to_discovered;
 pub use nmd_agent_backends::codex::normalize::codex_models_to_discovered;
 pub use nmd_agent_backends::dsh::normalize::dsh_catalog_to_discovered;
-pub use nmd_agent_spi::provider_env::{
+pub use nmd_agent_core::provider_env::{
     EffectiveProviderEnv, PendingChatOptions, antigravity_args_have_endpoint,
     antigravity_endpoint_from_args, apply_driver_dir_env, apply_env_overrides_and_unsets,
     apply_pending_option_overlay, apply_provider_model_curation, apply_resolved_env,

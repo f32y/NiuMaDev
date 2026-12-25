@@ -15,13 +15,13 @@ mod tools;
 mod tests;
 
 use agent_client_protocol::v1::schema as acp;
-use nmd_agent_spi::agent_client::{
+use nmd_agent_core::agent_client::{
     ClientEvent, TurnUsageMetricsSample, TurnUsageMetricsScope, extract_inline_image_from_block,
     normalize_chat_title,
 };
-use nmd_agent_spi::drivers::is_elevated_permission_mode;
-use nmd_agent_spi::normalize_common::json_u64;
-use nmd_agent_spi::time::parse_timestamp_ms;
+use nmd_agent_core::drivers::is_elevated_permission_mode;
+use nmd_agent_core::normalize_common::json_u64;
+use nmd_agent_core::time::parse_timestamp_ms;
 use nmd_protocol::chat::{
     ChatConfigOption, ChatConfigOptionCategory, ChatConfigOptionType, ConfigSelectOption,
     ContextUsage, PlanStep, PlanStepPriority, PlanStepStatus, SlashCommand,

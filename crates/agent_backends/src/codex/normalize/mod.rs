@@ -1,6 +1,6 @@
 //! Codex item lifecycle, plan, usage, diff, and tool result normalization.
 
-pub use nmd_agent_spi::normalize_common::{
+pub use nmd_agent_core::normalize_common::{
     CODEX_BYPASS_PERMISSIONS_FLAG, CODEX_DEFAULT_MODE_ID, CODEX_FULL_ACCESS_UI_MODE,
 };
 
@@ -14,13 +14,13 @@ mod interactions;
 mod skills;
 mod subagent;
 
-use nmd_agent_spi::agent_client::{
+use nmd_agent_core::agent_client::{
     InlineImageSource, ToolCallUpdateData, TranscriptEvent, TurnUsageMetricsSample,
     TurnUsageMetricsScope, extract_inline_images_from_value,
 };
-use nmd_agent_spi::diff_builder::build_precomputed_unified_diff;
-use nmd_agent_spi::mcp_approvals::format_mcp_tool_display;
-use nmd_agent_spi::normalize_common::{
+use nmd_agent_core::diff_builder::build_precomputed_unified_diff;
+use nmd_agent_core::mcp_approvals::format_mcp_tool_display;
+use nmd_agent_core::normalize_common::{
     contains_any_ascii_ci, json_u64, truncate_chars, truncate_single_line,
 };
 use nmd_base::id::ToolCallId;
@@ -566,7 +566,7 @@ fn extract_mcp_tool_result_text(result: Option<&Value>, error: Option<&Value>) -
 mod tests {
     use std::collections::HashMap;
 
-    use nmd_agent_spi::agent_client::PromptSubmission;
+    use nmd_agent_core::agent_client::PromptSubmission;
     use nmd_protocol::chat::{SlashCommand, SlashCommandType};
     use serde_json::json;
 
@@ -696,7 +696,7 @@ mod tests {
             extract_codex_parent_thread_id, normalize_codex_collab_subagent_deltas,
             normalize_codex_thread_read_history,
         };
-        use nmd_agent_spi::agent_client::TranscriptEvent;
+        use nmd_agent_core::agent_client::TranscriptEvent;
         use nmd_base::id::SubagentId;
 
         let started = json!({

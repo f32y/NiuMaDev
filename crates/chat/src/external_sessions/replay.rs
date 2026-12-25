@@ -1,6 +1,6 @@
-use nmd_agent_spi::agent_client::{ToolCallUpdateData, TranscriptEvent};
-use nmd_agent_spi::transcript_reducer::TranscriptReducer;
-use nmd_agent_spi::view_publisher::ViewPublisherConfig;
+use nmd_agent_core::agent_client::{ToolCallUpdateData, TranscriptEvent};
+use nmd_agent_core::transcript_reducer::TranscriptReducer;
+use nmd_agent_core::view_publisher::ViewPublisherConfig;
 use nmd_base::id::{ChatId, ExternalChatId, ToolCallId, TranscriptItemId};
 use nmd_chat_core::normalize_update_focus_tool;
 use nmd_protocol::chat::{

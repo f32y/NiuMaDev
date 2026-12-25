@@ -1,6 +1,6 @@
 //! ACP plan and file artifact extraction helpers.
 
-use nmd_agent_spi::agent_client::ArtifactUpsertData;
+use nmd_agent_core::agent_client::ArtifactUpsertData;
 use nmd_base::path::normalize_local_path;
 use nmd_chat_core::format_assistant_reply_preview;
 use nmd_protocol::chat::{ArtifactStatus, ArtifactType, ToolLocation};

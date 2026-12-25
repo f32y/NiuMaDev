@@ -1,16 +1,16 @@
 //! Codex server request normalization (approvals, user input, MCP elicitation) and responses.
 
-pub use nmd_agent_spi::normalize_common::{
+pub use nmd_agent_core::normalize_common::{
     format_codex_async_question_fields_text, parse_codex_async_question_fields,
 };
 
 use std::collections::BTreeMap;
 
-use nmd_agent_spi::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
-use nmd_agent_spi::normalize_common::{
+use nmd_agent_core::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
+use nmd_agent_core::normalize_common::{
     ParsedMcpElicitation, parse_mcp_elicitation_request, truncate_chars, truncate_single_line,
 };
-use nmd_agent_spi::utils::extract_str_any;
+use nmd_agent_core::utils::extract_str_any;
 use nmd_base::id::ToolCallId;
 use nmd_chat_core::{build_async_question_prompt, parse_async_question_reply_message};
 use nmd_protocol::chat::{

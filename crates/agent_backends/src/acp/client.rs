@@ -8,15 +8,15 @@ use agent_client_protocol::{
     Agent, ByteStreams, Client, Error as AcpError, UntypedMessage, on_receive_notification,
     on_receive_request,
 };
-use nmd_agent_spi::agent_client::{
+use nmd_agent_core::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, ClientIdentity,
     InitializeOutcome, ListedExternalChat, LoadedSubagentHistory, OpenSessionMode,
     OpenSessionRequest, OwnedProcessTree, PermissionDecision, ProcessOwnership, PromptOutcome,
     PromptStopReason, PromptSubmission, QuestionDecision, UrlDecision, sanitize_additional_dirs,
 };
-use nmd_agent_spi::drivers::driver_for_kind;
-use nmd_agent_spi::error::ChatError;
-use nmd_agent_spi::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
+use nmd_agent_core::drivers::driver_for_kind;
+use nmd_agent_core::error::ChatError;
+use nmd_agent_core::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
 use nmd_base::id::{ExternalChatId, SubagentId, ToolCallId};
 use nmd_base::path::local_path_to_file_uri;
 use nmd_mcp::{HTML_RENDER_MCP_SERVER_NAME, MCP_BRIDGE_TOKEN_ENV, is_loopback_http_url};
@@ -1030,7 +1030,7 @@ mod tests {
 
     #[test]
     fn untyped_notification_handles_elicitation_complete_and_opencode_child_updates() {
-        use nmd_agent_spi::agent_client::TranscriptEvent;
+        use nmd_agent_core::agent_client::TranscriptEvent;
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         let shared = Mutex::new(AcpSharedState::default());

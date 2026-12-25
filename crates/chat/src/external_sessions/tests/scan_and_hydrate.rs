@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::{fs, slice};
 
-use nmd_agent_spi::time::now_ms;
+use nmd_agent_core::time::now_ms;
 use nmd_base::id::ExternalChatId;
 use nmd_protocol::chat::{ToolCallStatus, ToolCallType, TranscriptItem};
 use nmd_protocol::workspace::{ChatLifecycle, ExternalChatSource, ExternalChatSyncState};

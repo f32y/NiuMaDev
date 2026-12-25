@@ -1,6 +1,6 @@
 //! Codex live thread collaboration-mode, model, and reasoning-effort update methods.
 
-use nmd_agent_spi::error::ChatError;
+use nmd_agent_core::error::ChatError;
 use nmd_protocol::chat::ChatConfigOption;
 use serde_json::{Map, Value, json};
 

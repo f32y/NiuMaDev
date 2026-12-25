@@ -1,4 +1,4 @@
-pub use nmd_agent_spi::normalize_common::{
+pub use nmd_agent_core::normalize_common::{
     CLAUDE_DEFAULT_PERMISSION_MODE, CLAUDE_FULL_ACCESS_UI_MODE, CLAUDE_MODE_PRESETS,
     classify_claude_tool_kind, extract_claude_tool_input_text, extract_claude_tool_locations,
     format_claude_tool_title,
@@ -6,18 +6,18 @@ pub use nmd_agent_spi::normalize_common::{
 
 use std::collections::{BTreeMap, HashMap};
 
-use nmd_agent_spi::agent_client::{
+use nmd_agent_core::agent_client::{
     InlineImageSource, PermissionDecision, PromptSubmission, QuestionDecision,
     TurnUsageMetricsSample, TurnUsageMetricsScope, UrlDecision, extract_inline_images_from_value,
 };
-use nmd_agent_spi::diff_builder::{MAX_RAW_DIFF_INPUT_BYTES, build_precomputed_tool_diff};
-use nmd_agent_spi::mcp_approvals::extract_mcp_target_from_tool_and_input;
-use nmd_agent_spi::normalize_common::{
+use nmd_agent_core::diff_builder::{MAX_RAW_DIFF_INPUT_BYTES, build_precomputed_tool_diff};
+use nmd_agent_core::mcp_approvals::extract_mcp_target_from_tool_and_input;
+use nmd_agent_core::normalize_common::{
     NormalizedModelEntry, StandardConfigSpec, build_standard_config_options, contains_any_ascii_ci,
     discovered_models_from_normalized, effort_options_from_levels, json_u64, options_from_presets,
     truncate_chars,
 };
-use nmd_agent_spi::provider_env::{apply_env_overrides_and_unsets, set_env_key};
+use nmd_agent_core::provider_env::{apply_env_overrides_and_unsets, set_env_key};
 use nmd_base::id::ToolCallId;
 use nmd_base::utils::normalize_supported_image_media_type as normalize_anthropic_image_media_type;
 use nmd_protocol::chat::{

@@ -1,7 +1,7 @@
 //! Codex subscription quota normalization (`account/rateLimits/read` and `account/rateLimits/updated`).
 
-use nmd_agent_spi::time::parse_timestamp_ms;
-use nmd_agent_spi::utils::extract_str_any;
+use nmd_agent_core::time::parse_timestamp_ms;
+use nmd_agent_core::utils::extract_str_any;
 use nmd_base::id::ProviderId;
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::quota::{

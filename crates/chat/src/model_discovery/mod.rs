@@ -1,6 +1,6 @@
 //! Direct HTTP model and thought-level discovery against provider custom API endpoints.
 
-pub use nmd_agent_spi::provider_env::validate_custom_endpoint_url;
+pub use nmd_agent_core::provider_env::validate_custom_endpoint_url;
 
 mod parsing;
 mod protocols;
@@ -11,7 +11,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use nmd_agent_spi::provider_env::{
+use nmd_agent_core::provider_env::{
     EffectiveProviderEnv, apply_resolved_env, get_env_value, provider_custom_api_env_names,
     provider_has_custom_endpoint, resolve_custom_endpoint_base_url, resolve_provider_api_protocol,
 };

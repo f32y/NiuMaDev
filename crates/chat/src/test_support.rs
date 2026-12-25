@@ -1,6 +1,6 @@
 //! Shared test-only `AgentClient` re-exports and closure-based `AgentClientFactory` helpers.
 
-pub use nmd_agent_spi::test_support::*;
+pub use nmd_agent_core::test_support::*;
 
 use std::sync::Arc;
 
