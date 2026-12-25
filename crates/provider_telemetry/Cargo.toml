@@ -1,0 +1,35 @@
+[package]
+name = "nmd_provider_telemetry"
+version = "0.1.0"
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[lib]
+name = "nmd_provider_telemetry"
+path = "src/lib.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+nmd_agent_spi.workspace = true
+nmd_base.workspace = true
+nmd_external_sessions.workspace = true
+nmd_platform.workspace = true
+nmd_protocol.workspace = true
+nmd_storage.workspace = true
+parking_lot.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true

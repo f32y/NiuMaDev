@@ -9,10 +9,6 @@ publish.workspace = true
 name = "nmd_chat"
 path = "src/lib.rs"
 
-[[bin]]
-name = "nmd-mcp-bridge"
-path = "src/bin/nmd-mcp-bridge.rs"
-
 [lints]
 workspace = true
 
@@ -25,24 +21,21 @@ base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 futures.workspace = true
-getrandom.workspace = true
 gpui_tokio.workspace = true
 hex.workspace = true
 http.workspace = true
-http-body-util.workspace = true
-hyper.workspace = true
-hyper-util.workspace = true
 nmd_agent_spi.workspace = true
 nmd_base.workspace = true
 nmd_chat_core.workspace = true
-nmd_html_render.workspace = true
+nmd_external_sessions.workspace = true
+nmd_mcp.workspace = true
 nmd_platform.workspace = true
 nmd_protocol.workspace = true
+nmd_provider_telemetry.workspace = true
 nmd_storage.workspace = true
 nmd_workspace_ops.workspace = true
 parking_lot.workspace = true
 reqwest.workspace = true
-rmcp.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
@@ -53,10 +46,8 @@ tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
 
-[target.'cfg(unix)'.dependencies]
-libc.workspace = true
-
 [dev-dependencies]
 nmd_chat = { path = ".", features = ["test-support"] }
 nmd_storage = { workspace = true, features = ["test-support"] }
+rmcp.workspace = true
 tempfile.workspace = true

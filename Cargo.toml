@@ -15,13 +15,16 @@ members = [
     "crates/chat",
     "crates/chat_core",
     "crates/chat_ui",
+    "crates/external_sessions",
     "crates/file_icons",
     "crates/html_render",
     "crates/i18n",
+    "crates/mcp",
     "crates/mobile",
     "crates/platform",
     "crates/profiling",
     "crates/protocol",
+    "crates/provider_telemetry",
     "crates/relay_server",
     "crates/remote",
     "crates/remote_core",
@@ -52,12 +55,15 @@ nmd_bot = { path = "crates/bot" }
 nmd_chat = { path = "crates/chat" }
 nmd_chat_core = { path = "crates/chat_core" }
 nmd_chat_ui = { path = "crates/chat_ui" }
+nmd_external_sessions = { path = "crates/external_sessions" }
 nmd_file_icons = { path = "crates/file_icons" }
 nmd_html_render = { path = "crates/html_render" }
 nmd_i18n = { path = "crates/i18n", default-features = false }
+nmd_mcp = { path = "crates/mcp" }
 nmd_platform = { path = "crates/platform" }
 nmd_profiling = { path = "crates/profiling" }
 nmd_protocol = { path = "crates/protocol" }
+nmd_provider_telemetry = { path = "crates/provider_telemetry" }
 nmd_remote = { path = "crates/remote", default-features = false }
 nmd_remote_core = { path = "crates/remote_core" }
 nmd_storage = { path = "crates/storage" }

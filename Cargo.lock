@@ -4875,21 +4875,18 @@ dependencies = [
  "bytes",
  "chrono",
  "futures",
- "getrandom 0.4.4",
  "gpui_tokio",
  "hex",
  "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "libc",
  "nmd_agent_spi",
  "nmd_base",
  "nmd_chat",
  "nmd_chat_core",
- "nmd_html_render",
+ "nmd_external_sessions",
+ "nmd_mcp",
  "nmd_platform",
  "nmd_protocol",
+ "nmd_provider_telemetry",
  "nmd_storage",
  "nmd_workspace_ops",
  "parking_lot 0.13.0",
@@ -4954,6 +4951,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "nmd_external_sessions"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "chrono",
+ "gpui_tokio",
+ "nmd_agent_spi",
+ "nmd_base",
+ "nmd_chat_core",
+ "nmd_platform",
+ "nmd_protocol",
+ "nmd_storage",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "nmd_file_icons"
 version = "0.1.0"
 dependencies = [
@@ -4978,6 +4995,39 @@ dependencies = [
  "gpui",
  "rust-i18n",
  "serde_json",
+]
+
+[[package]]
+name = "nmd_mcp"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "getrandom 0.4.4",
+ "gpui_tokio",
+ "hex",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "nmd_agent_spi",
+ "nmd_base",
+ "nmd_html_render",
+ "nmd_platform",
+ "nmd_protocol",
+ "nmd_storage",
+ "nmd_workspace_ops",
+ "parking_lot 0.13.0",
+ "reqwest",
+ "rmcp",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -5035,6 +5085,30 @@ dependencies = [
  "nmd_base",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "nmd_provider_telemetry"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "chrono",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "nmd_agent_spi",
+ "nmd_base",
+ "nmd_external_sessions",
+ "nmd_platform",
+ "nmd_protocol",
+ "nmd_storage",
+ "parking_lot 0.13.0",
+ "reqwest",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]
